@@ -128,6 +128,7 @@ pub(super) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         lan: false,
         site_port: None,
         store: Store::new(dirs, true, limit),
+        space: None,
         peers: 1,
         library: None,
         seen: Default::default(),

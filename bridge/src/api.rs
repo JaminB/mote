@@ -456,7 +456,13 @@ async fn downloads_resume(State(app): S, body: Bytes) -> Response {
 }
 
 async fn state(State(app): S) -> Response {
-    Json(store::state_json(&app)).into_response()
+    let now = std::time::Instant::now();
+    if let Some(s) = &app.space {
+        s.refresh(now);
+    }
+    let mut v = store::state_json(&app);
+    crate::space::put(&mut v, app.space.as_ref(), now);
+    Json(v).into_response()
 }
 
 fn parse_mode(body: &[u8]) -> Result<Mode, Response> {
@@ -1031,6 +1037,10 @@ async fn events(
     let mut told = HashMap::<[u8; 20], crate::peers::Told>::new();
     let ticks = IntervalStream::new(tokio::time::interval(Duration::from_secs(1))).map(move |_| {
         app.seen.store(now(), Ordering::Relaxed);
+        // so that the next `/state` has it
+        if let Some(s) = &app.space {
+            s.refresh(std::time::Instant::now());
+        }
         let all = app.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
         let watched = app.viewers.lock().unwrap().watched(now());
         let mut before = std::mem::take(&mut told);

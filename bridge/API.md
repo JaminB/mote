@@ -368,9 +368,12 @@ a restart (of the page or of the bridge).
     "dir": "C:\\Users\\a\\AppData\\Local\\Mote\\Cache",
     "used": 129302391,
     "limit": 20000000000,
-    "persistent": true
+    "persistent": true,
+    "free": 61200000000
   },
   "keepDir": "C:\\Users\\a\\Downloads\\Mote",
+  "keepFree": 61200000000,
+  "keepSameVolume": true,
   "torrents": [
     {
       "infoHash": "08ada5a7a6183aae1e09d831df6748d566095a10",
@@ -418,6 +421,17 @@ a restart (of the page or of the bridge).
   save). With `available: false` every number is 0.
 - `used`: verified bytes in the cache directory (kept files not included). `limit` is `null`
   and `keepDir` is `null` with `--no-cache`.
+- `cache.free`, `keepFree` (0.10.0): bytes free to the user the bridge runs as, on the disk of the
+  cache directory and on the keep directory's (while that is not made yet, on the disk it would be
+  made on). `keepSameVolume`: both directories are on one volume, so a kept file is the cached one
+  moved and needs no room of its own. (On Linux, two bind mounts of one volume read as `true`, though a
+  file cannot be moved between them and is copied.) A directory that is there but leads nowhere (a
+  junction or link whose disk is gone) is unknown. `null`, or missing on older bridges, means unknown:
+  do not check.
+  They are read in the background, at most every 15 s while a page asks for `/state` or listens to
+  `/events`, and an answer never waits for a disk: it has what the last read found, and `null` before
+  the first read, when the disk could not be read, when that read began 90 s ago or more, and with
+  `--no-cache`.
 - `state`: `unloaded` (no data loaded, e.g. after eviction), `checking` (librqbit is verifying
   data on disk), `paused`, `live` (connected to peers), `error` (librqbit stopped it: a write that
   failed, a disk that was full). From 0.7.4 a torrent in `error` is started again while something

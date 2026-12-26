@@ -481,6 +481,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
+                space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
+                never waited for, the last known value or null (tested)
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
                 settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
@@ -1518,6 +1520,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   place, so the picture does not move. Not possible: over the browser's own full screen (that is the `<video>` alone).
   Run in headless Chrome against a stand-in bridge in Node (1280, 1920, 390 and 844 px, forced colours, a seek, two
   lenders, a bridge without `fromMotes`). Never run: two real Motes, a phone, a TV, a screen reader.
+* **Room on the disks** (0.10, `space.rs`, `/state` `cache.free` / `keepFree` / `keepSameVolume`): a dead or sleeping disk must
+  delay nothing, so the disk is asked only in a thread of its own (not `spawn_blocking`: a runtime waits for those when it
+  ends), one a directory, never with a lock held; the routes copy what the last read found, `null` when unknown or 90 s old.
+  `keepSameVolume` compares the volume only: a keep is a move there, on FAT too. Only what does not exist is looked for
+  one directory up (`existing`): a junction or link whose disk is gone is unknown, not on its parent's disk.
+  Run: the real disk of a Windows computer (one volume), a junction that leads nowhere, a hanging disk as a fake. Never run: two volumes, a FAT disk, a
+  network share, a quota, macOS and Linux outside CI.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
