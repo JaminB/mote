@@ -34,7 +34,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 mod holds;
 mod index_file;
 mod keep;
-mod preroll;
+pub mod preroll;
 mod retry;
 mod saves;
 mod session;

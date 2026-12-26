@@ -1135,6 +1135,8 @@ pub struct Pull {
     /// Torrents a prepare is under way for: a second request uses what is known, at once.
     preparing: Mutex<std::collections::HashSet<Hash>>,
     with_shim: Mutex<std::collections::HashSet<Hash>>,
+    /// How long a load waits for a prepare: `PREPARE` (a test may pass another).
+    prepare_for: Duration,
 }
 
 impl Pull {
@@ -1143,7 +1145,11 @@ impl Pull {
     }
 
     pub fn with(on: bool, scope: Scope) -> Pull {
-        let motes = Motes::new(scope, None, Waits::default());
+        Pull::with_limits(on, scope, Waits::default(), PREPARE)
+    }
+
+    fn with_limits(on: bool, scope: Scope, waits: Waits, prepare_for: Duration) -> Pull {
+        let motes = Motes::new(scope, None, waits);
         motes.set_on(usable(on, AVAILABLE));
         Pull {
             motes,
@@ -1155,6 +1161,7 @@ impl Pull {
             list_fails: Mutex::default(),
             preparing: Mutex::default(),
             with_shim: Mutex::default(),
+            prepare_for,
         }
     }
 
@@ -1294,7 +1301,7 @@ impl Pull {
             };
             me.prepare_now(hash, g, hosts, since).await;
         });
-        let _ = timeout(PREPARE, work).await;
+        let _ = timeout(self.prepare_for, work).await;
     }
 
     async fn prepare_now(
@@ -1801,7 +1808,7 @@ mod tests {
                 loaded: None,
             });
         let b = Arc::new(testkit::Host {
-            lender: Arc::new(Lender::with_epoch(E)),
+            lender: Arc::new(Lender::with_epoch(E).reading_within(PATIENT)),
             nearby: Mutex::new(n),
             torrents: Arc::new(testkit::Torrents(vec![(t.id, held)])),
             port: Default::default(),
@@ -2497,7 +2504,7 @@ mod tests {
             r#"{{"v":1,"relay":1,"torrents":[{{"infoHash":"{}"}}]}}"#,
             hex(&t.id.0)
         );
-        let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+        let pull = patient();
         assert_eq!(pull.initial_peer(t.id.0, false), None, "nothing known yet");
         pull.note_list(&h.id, list.as_bytes());
         let g = geometry(&t);
@@ -3038,7 +3045,7 @@ mod tests {
             id: "b9b8b7b6".into(),
             ..b0
         };
-        let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+        let pull = patient();
         pull.note_list(&a.id, lends(&t).as_bytes());
         let g = (*geometry(&t)).clone();
         pull.prepare(t.id.0, false, move || Some(g), vec![a.clone(), b.clone()])
@@ -3533,6 +3540,20 @@ mod tests {
     }
 
     // ---- from the second review of #88 ----
+
+    /// A limit for a test about what is answered, not how soon: the disk of a busy machine may
+    /// take longer than the bridge itself waits.
+    const PATIENT: Duration = Duration::from_secs(120);
+
+    /// A `Pull` that waits for its lenders' answers however slow the machine is.
+    fn patient() -> Arc<Pull> {
+        let waits = Waits {
+            headers: PATIENT,
+            body: None,
+        };
+        let p = Pull::with_limits(true, Scope::TestLoopback, waits, PATIENT);
+        Arc::new(p)
+    }
 
     /// Until no prepare of `hash` is under way (its background part included).
     async fn settled(pull: &Pull, hash: &Hash) {

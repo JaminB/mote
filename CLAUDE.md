@@ -1808,7 +1808,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   pre-roll, and that every way out lets go of the streams (`take_out`, `drop_from_session`, `forget_runtime`, the
   errored arm, the tick's sweep) and a lease change brings every holder in line. Against two real librqbit sessions on 127.0.0.1
   (Linux in CI only): a held stream on an unselected file brings exactly the head, then the tail, and the file
-  stays unselected. Never run: a real swarm, a real bridge with the page (the page's side ran in no browser),
+  stays unselected. The stream is opened twice, the second let go at once (`open_stream`): librqbit 9.1 calls back the
+  peers it had let go before it notes the new stream, and its dialler could let go of them again meanwhile, for good on a
+  torrent with nothing selected (a pre-roll then got nothing from them, a lending Mote included, until the play).
+  Never run: a real swarm, a real bridge with the page (the page's side ran in no browser),
   a torrent not yet loaded in this run (after a restart a stream-mode torrent loads at its first play, so its
   first play is still cold), a file whose pieces never arrive (the stream then stays at the start until the
   lease ends), and how much sooner a play really starts. Not covered by tests: `hold_prerolls` and
