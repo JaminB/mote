@@ -607,14 +607,15 @@ struct KeepMove {
 
 /// Which finished keep files move in this batch, and under which names. `files`: each file and its
 /// place in the cache (`None`: not inside the torrent's folder); `waiting`: whether one is within
-/// its backoff now; `name(i, n)`: its `n`th name; `taken`: a name used in the keep directory. A
+/// its backoff now; `name(i, n)`: its `n`th name; `taken(i, r)`: a name used in the keep directory,
+/// or by the index for another file. A
 /// name is never given twice in one batch, also not two that differ only in case (one file on most
 /// keep volumes). A file with no free name is skipped and the others go on.
 fn plan_keep(
     files: Vec<(usize, Option<PathBuf>)>,
     waiting: impl Fn(usize) -> bool,
     name: impl Fn(usize, usize) -> PathBuf,
-    taken: impl Fn(&Path) -> bool,
+    taken: impl Fn(usize, &Path) -> bool,
 ) -> (Vec<KeepMove>, Vec<(usize, KeepSkip)>) {
     let mut moves: Vec<KeepMove> = Vec::new();
     let mut skips = Vec::new();
@@ -630,7 +631,7 @@ fn plan_keep(
         };
         let rel = (0..KEEP_NAMES)
             .map(|n| name(i, n))
-            .find(|r| !taken(r) && !moves.iter().any(|m| fold(&m.rel) == fold(r)));
+            .find(|r| !taken(i, r) && !moves.iter().any(|m| fold(&m.rel) == fold(r)));
         match rel {
             Some(rel) => moves.push(KeepMove { i, src, rel }),
             None => skips.push((i, KeepSkip::NoName)),
@@ -683,7 +684,8 @@ fn piece_hashes(info: &[u8]) -> Result<Vec<u8>, String> {
 /// a save of the index begun and the pieces left written to its resume file, so a quit or an update
 /// part way loses no kept file and no piece (the exit waits for the save). Nothing waits for the save
 /// here, under `ops`: the file moved already, so a crash before the index says so costs the same
-/// waited for or not (its data fetched again, the copy in the keep directory left there unnamed).
+/// waited for or not (its data fetched again, the copy in the keep directory left there unnamed;
+/// `keep_batch` gave it no name the older index has for another file).
 async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Geo) {
     let hx = out.hx.clone();
     if let (Some(have), Some(&(off, len))) = (out.resume.as_mut(), geo.offsets.get(i)) {
@@ -704,7 +706,7 @@ async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Ge
 }
 
 /// A path as the keep volume may see it: two names that differ only in case are one file there.
-fn folded(p: &Path) -> String {
+pub(super) fn folded(p: &Path) -> String {
     p.to_string_lossy().to_lowercase()
 }
 
@@ -752,7 +754,8 @@ pub(super) async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result
 /// out, so a neighbour's piece cleared by one does not fail another's commit. A file that could not
 /// be moved stays in the cache and is tried again after a backoff (`ErrorRetry`, keyed
 /// `<hash>/<file>`), not under the next free name 2 s later. A name a copy of another torrent is
-/// writing to counts as taken. `None`: nothing taken out.
+/// writing to counts as taken, and one the index in memory or on disk has for another file
+/// (`Store::kept_names`). `None`: nothing taken out.
 async fn keep_batch(
     session: &Arc<librqbit::Session>,
     store: &Store,
@@ -785,15 +788,22 @@ async fn keep_batch(
         })
         .collect();
     let places = store.copy_places();
+    let names = store.kept_names();
+    // an index entry whose file is gone, on disk still after a crash, must not find this one there
+    let anothers = |i: usize, r: &Path| {
+        names
+            .get(&folded(r))
+            .is_some_and(|of| of.iter().any(|(h, k)| (h.as_str(), *k) != (hx, i)))
+    };
     let (moves, skips) = {
         let retry = store.retry.lock().unwrap();
         plan_keep(
             cands,
             |i| !retry.ready(&key(i), now),
             |i, n| keep_rel_path(&name, &meta.files[i].0, multi, n as u32),
-            |r| {
+            |i, r| {
                 let p = store.dirs.keep.join(r);
-                p.exists() || places.contains(&folded(&p))
+                p.exists() || places.contains(&folded(&p)) || anothers(i, r)
             },
         )
     };
@@ -2137,7 +2147,7 @@ mod tests {
                 p(&format!("{base} ({n})"))
             }
         };
-        let none = |_: &Path| false;
+        let none = |_: usize, _: &Path| false;
         let rel = |m: &[KeepMove]| m.iter().map(|m| (m.i, m.rel.clone())).collect::<Vec<_>>();
 
         // all free: each its own first name
@@ -2157,13 +2167,13 @@ mod tests {
         assert_eq!(sk, [(0, KeepSkip::Unsafe)]);
 
         // no free name for one: it waits, and does not stop the next
-        let full = |r: &Path| r.to_string_lossy().starts_with("f0");
+        let full = |_: usize, r: &Path| r.to_string_lossy().starts_with("f0");
         let (m, sk) = plan_keep(vec![(0, src(0)), (3, src(3))], |_| false, name, full);
         assert_eq!(rel(&m), [(3, p("f3"))]);
         assert_eq!(sk, [(0, KeepSkip::NoName)]);
 
         // taken on disk: the next name
-        let first = |r: &Path| r == Path::new("f3");
+        let first = |_: usize, r: &Path| r == Path::new("f3");
         let (m, _) = plan_keep(vec![(3, src(3))], |_| false, name, first);
         assert_eq!(rel(&m), [(3, p("f3 (1)"))]);
 
@@ -3768,6 +3778,101 @@ mod tests {
         }
         taken.discard();
         session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A kept file is gone and the index on disk does not say so yet when another torrent's file
+    /// lands (Linux in CI only): never under that name, so after a crash the old entry finds
+    /// nothing there, neither to play nor to delete. Once the index is saved the name is free.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_never_lands_under_a_name_the_index_on_disk_has_for_another() {
+        let d = copy_dir("mote-keptname");
+        let made = d.join("data");
+        std::fs::create_dir_all(&made).unwrap();
+        let files = keep_files();
+        let info = test_torrent(&made, &files);
+        let out = d.join(hex(parse_info(&info).unwrap().hash));
+        std::fs::rename(&made, &out).unwrap();
+        let session = test_session(&d, None).await;
+        let store = test_store(&d);
+        let h = test_add(&session, &out, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        let (id, hx) = (h.info_hash(), hex(h.info_hash()));
+        drop(h);
+        std::fs::create_dir_all(store.info_path(&hx).parent().unwrap()).unwrap();
+        std::fs::write(store.info_path(&hx), &info).unwrap();
+        let lens: Vec<u64> = files.iter().map(|f| f.1.len() as u64).collect();
+        // the other torrent kept files of these names and, so that only the name tells, lengths
+        let mut other = keep_entry(&lens);
+        for (f, (name, _)) in other.files.iter_mut().zip(&files) {
+            f.kept = Some(Path::new("t").join(name));
+        }
+        {
+            let mut index = store.index.lock().unwrap();
+            index.torrents.insert(hx.clone(), keep_entry(&lens));
+            index.torrents.insert(H.into(), other);
+        }
+        store.mark_dirty();
+        store.saved().await;
+        // both deleted; no save that says so, nor one that says what lands, reaches the disk
+        *store.file.hook.lock().unwrap() = Some(Arc::new(|| Err(std::io::Error::other("full"))));
+        for f in &mut store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .get_mut(H)
+            .unwrap()
+            .files
+        {
+            f.kept = None;
+        }
+        store.mark_dirty();
+        let (taken, _) = keep_batch(&session, &store, &hx, &[0], keep_first_on_disk)
+            .await
+            .unwrap()
+            .expect("moved");
+        let kept = store.kept_path_of(&hx, 0).expect("kept, not waited for");
+        assert_eq!(std::fs::read(&kept).unwrap(), files[0].1);
+        let crashed = test_store(&d);
+        assert!(
+            crashed.entry(H).unwrap().files[0].kept.is_some(),
+            "the old index"
+        );
+        assert_eq!(crashed.kept_path_of(H, 0), None, "another torrent's file");
+        let reload = async {
+            let h = test_add(&session, &out, &info).await;
+            h.wait_until_initialized().await.map(|()| h.info_hash())
+        };
+        taken.load_by(&d, reload).await.unwrap();
+        *store.file.hook.lock().unwrap() = None;
+        store.saved().await;
+        let (taken, _) = keep_batch(&session, &store, &hx, &[1], keep_first_on_disk)
+            .await
+            .unwrap()
+            .expect("moved");
+        let kept = store.kept_path_of(&hx, 1).unwrap();
+        assert_eq!(kept, store.dirs.keep.join("t").join("b"), "free again");
+        taken.discard();
+        assert!(session.get(TorrentIdOrHash::Hash(id)).is_none());
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A file of another length in a kept file's place is not it: neither played nor deleted.
+    #[test]
+    fn a_kept_file_is_one_of_its_length() {
+        let d = copy_dir("mote-keptlen");
+        let store = test_store(&d);
+        let mut e = keep_entry(&[5]);
+        e.files[0].kept = Some("a".into());
+        store.index.lock().unwrap().torrents.insert(H.into(), e);
+        assert_eq!(store.kept_path_of(H, 0), None);
+        for (bytes, is) in [(&b"12345"[..], true), (b"1234", false), (b"123456", false)] {
+            std::fs::write(d.join("keep").join("a"), bytes).unwrap();
+            assert_eq!(store.kept_path_of(H, 0).is_some(), is, "{}", bytes.len());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }
