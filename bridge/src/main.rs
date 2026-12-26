@@ -228,6 +228,7 @@ struct Restart {
     /// A new token (`POST /pairing/rotate`): the new process opens its pairing link.
     open: bool,
     lock: Option<std::fs::File>,
+    index: Arc<store::IndexFile>,
 }
 
 /// Set only by a restart after `POST /pairing/rotate`: open the new pairing link.
@@ -392,6 +393,8 @@ fn main() -> anyhow_free::Result {
     }
     log::flush(Duration::from_secs(1));
     if let Some(r) = restart? {
+        // a save the shutdown did not wait for must not land on the new process's index
+        r.index.stop();
         drop(r.lock);
         if let Err(e) = relaunch(&r.exe, r.port, &r.token, r.open) {
             // nothing else will say why the bridge did not come back
@@ -783,6 +786,7 @@ async fn run(
     // librqbit writes its resume files only every 16 MiB and at the end, and its last write at
     // drop fails by now: the pieces since then are written here
     store::flush_at_exit(&app).await;
+    store::save_at_exit(&app.store).await;
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }
@@ -798,6 +802,7 @@ async fn run(
         open: next.is_some(),
         token: next.unwrap_or(token),
         lock,
+        index: app.store.file.clone(),
     }))
 }
 
