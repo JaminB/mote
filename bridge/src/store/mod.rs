@@ -466,6 +466,11 @@ fn hex(id: Id20) -> String {
 }
 
 impl Store {
+    /// Has `pause_all` begun the exit?
+    fn exiting(&self) -> bool {
+        self.exiting.load(Ordering::SeqCst)
+    }
+
     pub fn limit(&self) -> u64 {
         self.limit.load(Ordering::Relaxed)
     }
@@ -1262,7 +1267,7 @@ pub async fn apply(app: &App, id: Id20) {
 /// `apply`, for a press of the user's (`Asked::User`: a resume) or the bridge's own pass: who
 /// wants an errored torrent started again (`restart_errored`).
 async fn apply_as(app: &App, id: Id20, asked: Asked) {
-    if app.store.exiting.load(Ordering::SeqCst) {
+    if app.store.exiting() {
         return;
     }
     let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
@@ -1778,7 +1783,7 @@ pub async fn housekeeping(app: Arc<App>) {
 
 pub async fn tick(app: &App) {
     let _g = app.store.ops.lock().await;
-    if app.store.exiting.load(Ordering::SeqCst) {
+    if app.store.exiting() {
         return;
     }
     app.viewers.lock().unwrap().sweep(now());
@@ -2893,7 +2898,7 @@ mod tests {
     fn requests_take_ops_only_through_the_helper() {
         let allowed = [
             "pubasyncfntick(",
-            "asyncfnrefresh_trackers(",
+            "pub(super)asyncfnrefresh_trackers(",
             "pubasyncfnreconcile(",
             "pubasyncfnsweep_parts_at_start(",
             "pub(super)asyncfnflush_all(",
@@ -2933,7 +2938,7 @@ mod tests {
             // that would take it out, load it or delete it waits first
             for (sig, want) in [
                 (
-                    "asyncfnrefresh_trackers(",
+                    "pub(super)asyncfnrefresh_trackers(",
                     "due=act==Act::Reload&&!app.store.saves.leave(h.info_hash());",
                 ),
                 ("asyncfnrecount(", "||app.store.saves.busy(id)"),

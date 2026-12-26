@@ -387,8 +387,11 @@ pub(super) fn handle_trackers(h: &Handle) -> Vec<String> {
 /// nobody reads it (`trackers::view`, `Held::need`, `action`); at most `RELOADS_PER_PASS` at a time, since each one
 /// checks some of its data. A running one keeps its list until it is next paused. Whether some were
 /// left for a later pass.
-async fn refresh_trackers(app: &App) -> bool {
+pub(super) async fn refresh_trackers(app: &App) -> bool {
     let _g = app.store.ops.lock().await;
+    if app.store.exiting() {
+        return false; // `pause_all` woke this: a take-out now would lose what `flush_all` is to write
+    }
     let handles: Vec<(Handle, TorrentEntry)> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>())
@@ -505,6 +508,9 @@ pub(super) fn reload_wanted(need: bool, for_motes: bool) -> bool {
 pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<Handle, Fail> {
     let id = h.info_hash();
     let hx = hex(id);
+    if app.store.exiting() {
+        return Err(Fail::Busy("the bridge is stopping".into()));
+    }
     let due = refused_reload_due(app, &h, own);
     let need = match reload_made(due, || app.store.has_info(&hx)) {
         Made::Reload => true,

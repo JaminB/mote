@@ -1044,6 +1044,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The exit's own pause wakes tracker upkeep for a torrent that lacks a tracker found usable
+    /// since its load. A take-out then keeps only what its resume file claims already, and leaves
+    /// `flush_all` nothing to write.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upkeep_takes_nothing_out_once_the_exit_began() {
+        let (d, app, hs) = app_with("upkeep", u64::MAX, 1).await;
+        let (h, id) = (&hs[0], hs[0].info_hash());
+        let hx = hex(id);
+        let own = "udp://tracker.invalid:1/announce";
+        app.store.seen.lock().unwrap().mark_usable(own);
+        let info = h.with_metadata(|m| m.info_bytes.to_vec()).unwrap();
+        std::fs::create_dir_all(app.store.info_path(&hx).parent().unwrap()).unwrap();
+        std::fs::write(app.store.info_path(&hx), info).unwrap();
+        app.session.unpause(h).await.unwrap();
+        until("live", || run_of(h) == Run::Live).await;
+        app.store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .get_mut(&hx)
+            .unwrap()
+            .trackers = vec![own.into()];
+        pause_all(&app).await;
+        let need = reload_of(&app, h, &[own.into()]);
+        assert_eq!(need, crate::trackers::Reload::Gain, "one is due");
+        assert!(!refresh_trackers(&app).await);
+        assert!(reload_refused(&app, h.clone(), None).await.is_err());
+        assert!(in_session(&app, id));
+        app.session.stop().await;
+        let said = flush_all(&app.session, &app.store, no_sync, LONG).await;
+        assert_eq!(said, None);
+        let file = std::fs::read(resume_path(&d, &hx)).unwrap();
+        assert_eq!(file, [0xf0]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_long_sync_is_said_once() {
         let said = std::cell::Cell::new(0);

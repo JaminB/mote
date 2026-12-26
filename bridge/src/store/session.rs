@@ -1300,8 +1300,9 @@ pub(super) async fn flush_all(
     let handles: Vec<Handle> = session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
     // One a plan under way at `pause_all` started again: a running torrent's pieces are not written
     // (`Snapshot::take`), and nothing starts one from here on.
+    let mut running = 0;
     for h in handles.iter().filter(|h| run_of(h) == Run::Live) {
-        let _ = session.pause(h).await;
+        running += usize::from(session.pause(h).await.is_err());
     }
     let total = handles.len();
     let flush = |h: Handle| {
@@ -1316,7 +1317,7 @@ pub(super) async fn flush_all(
         .into_iter()
         .map(|h| tokio::spawn(flush(h)))
         .collect();
-    let (mut reached, mut failed, mut first) = (0, 0, None);
+    let (mut reached, mut failed, mut first) = (0, running, None);
     let mut count = |r: Result<Flush, Option<i32>>| {
         if let Err(os) = r {
             failed += 1;
