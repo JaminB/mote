@@ -35,6 +35,7 @@ mod holds;
 mod keep;
 mod preroll;
 mod retry;
+mod saves;
 mod session;
 #[cfg(test)]
 mod test_support;
@@ -42,6 +43,7 @@ mod tracking;
 
 pub use self::preroll::preroll_holders;
 use self::preroll::{hold_prerolls, picked_prerolls, with_preroll};
+use self::saves::*;
 pub use self::{holds::*, keep::*, retry::*, session::*, tracking::*};
 
 pub type Handle = Arc<ManagedTorrent>;
@@ -146,6 +148,8 @@ pub struct Store {
     copies: Mutex<Vec<KeepCopy>>,
     /// How many of them copy at once (`COPIES_AT_ONCE`): the rest wait their turn.
     copy_slots: Arc<tokio::sync::Semaphore>,
+    /// The pieces of torrents just paused on their way to their resume files (`saves.rs`).
+    saves: Arc<Saves>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -496,6 +500,7 @@ impl Store {
             stuck: Default::default(),
             copies: Default::default(),
             copy_slots: Arc::new(tokio::sync::Semaphore::new(COPIES_AT_ONCE)),
+            saves: Default::default(),
         }
     }
 
@@ -2845,7 +2850,7 @@ mod tests {
             "asyncfnrefresh_trackers(",
             "pubasyncfnreconcile(",
             "pubasyncfnsweep_parts_at_start(",
-            "pubasyncfnflush_at_exit(",
+            "pub(super)asyncfnflush_all(",
         ];
         for (file, _, code) in sources() {
             if file == "main.rs" {
@@ -2870,75 +2875,171 @@ mod tests {
                     "a plain ops lock at {at}"
                 );
             }
-            assert_eq!(owned.len(), 2);
-            assert!(within("asyncfnops_owned(", owned[0]));
-            assert!(within("asyncfnunder<", owned[1]));
+            // a save after a pause is a task of its own too, and gives the lock to its write
+            assert_eq!(owned.len(), 3);
+            assert!(within("asyncfnsave(", owned[0]));
+            assert!(within("asyncfnops_owned(", owned[1]));
+            assert!(within("asyncfnunder<", owned[2]));
             assert!(body_of(&code, "pubasyncfnto_end").contains("tokio::spawn("));
         }
     }
 
     /// A paused torrent's pieces are written to its resume file only where nothing can start it
-    /// meanwhile: by `pause` straight after its own pause (under the tick's `ops`), and at exit by
-    /// `flush_at_exit`, after the session stopped and under `ops`; `pause_all` (no `ops`) does not.
+    /// meanwhile, under `ops`, and only after their data was synced: after `pause`, by `save`, whose
+    /// sync holds no `ops`; at exit by `flush_all`, after the session stopped. `pause_all` (no
+    /// `ops`) writes nothing.
     #[test]
     fn pieces_are_written_only_after_a_pause_or_the_stop() {
         let all = sources();
         for (file, _, code) in &all {
-            let found: Vec<usize> = code
-                .match_indices("flush_resume(")
-                .map(|(i, _)| i)
-                .collect();
-            if file != "store" {
-                assert!(found.is_empty(), "{file}");
-                continue;
-            }
             let within = |sig: &str, at: usize| {
                 let from = code.find(sig).unwrap();
                 (from..from + body_of(code, sig).len()).contains(&at)
             };
-            // the definition, then one call in each
-            assert_eq!(found.len(), 3, "{found:?}");
-            assert!(within("pub(super)asyncfnpause(", found[0]));
-            assert!(within("pubasyncfnflush_at_exit(", found[2]));
+            // every place that can sync or write, the definition included
+            for (call, sites) in [
+                (
+                    "save_later(",
+                    &["pub(super)fnsave_later(", "pub(super)asyncfnpause("][..],
+                ),
+                (
+                    "flush_resume(",
+                    &["asyncfnflush_resume(", "pub(super)asyncfnflush_all("][..],
+                ),
+                (
+                    "flush_all(",
+                    &["pubasyncfnflush_at_exit(", "pub(super)asyncfnflush_all("][..],
+                ),
+                (
+                    "Snapshot::take(",
+                    &["asyncfnsave(", "asyncfnflush_resume("][..],
+                ),
+                ("snap.sync(", &["asyncfnsave(", "asyncfnflush_resume("][..]),
+                ("snap.write(", &["asyncfnsave(", "asyncfnflush_resume("][..]),
+                (
+                    "write_resume(",
+                    &["fnwrite_resume(", "pub(super)fnwrite(&self,"][..],
+                ),
+            ] {
+                let found: Vec<usize> = code.match_indices(call).map(|(i, _)| i).collect();
+                if file != "store" {
+                    assert!(found.is_empty(), "{call} in {file}");
+                    continue;
+                }
+                assert_eq!(found.len(), sites.len(), "{call} {found:?}");
+                for s in sites {
+                    assert!(found.iter().any(|&at| within(s, at)), "{call} in {s}");
+                }
+            }
+            if file != "store" {
+                continue;
+            }
             let inner = |sig: &str| {
                 let b = body_of(code, sig);
                 &b[b.find('{').unwrap()..]
             };
-            let pause = inner("pub(super)asyncfnpause(");
-            assert!(pause.starts_with("{ifpause_only(app,h).await{ifletErr(os)=flush_resume("));
+            let in_order = |body: &str, steps: &[&str]| {
+                let mut at = 0;
+                for s in steps {
+                    let i = body[at..].find(s);
+                    at += i.unwrap_or_else(|| panic!("{s} not there, or out of order")) + s.len();
+                }
+            };
+            assert_eq!(
+                inner("pub(super)asyncfnpause("),
+                "{ifpause_only(app,h).await{save_later(&app.session,&app.store,h,sync_file);}}"
+            );
             let all_ = inner("pubasyncfnpause_all(");
-            assert!(all_.contains("pause_only(app,&h).await;") && !all_.contains("flush"));
-            let exit = inner("pubasyncfnflush_at_exit(");
+            assert!(all_.contains("pause_only(app,&h).await;"));
+            assert!(!all_.contains("flush") && !all_.contains("save_later"));
+
+            // the save: a slot, the pieces, their data, and only then `ops`, the look again, the
+            // write; `ops` is let go before the file's own sync
+            let save = inner("asyncfnsave(");
+            in_order(
+                save,
+                &[
+                    "saves.slots.acquire().await;",
+                    "if!saves.wanted(session,h){returnOk(Flush::Skip);}",
+                    "Snapshot::take(session,h)",
+                    "one.lock()",
+                    "snap.sync(&c,sync,||all.wanted(&s,&of))?",
+                    "letguard=ops.clone().lock_owned().await;\
+                     if!saves.wanted(session,h){returnOk(Flush::Skip);}",
+                    "snap.write(&c,&synced)?;drop(guard);",
+                    "f.sync_all()",
+                ],
+            );
+            assert_eq!(save.matches("ops").count(), 1, "ops once");
+            let wanted = inner("fnwanted(");
+            for w in [
+                "!self.closed.load(",
+                "s.again.is_none()",
+                "Arc::ptr_eq(&now,h)",
+                "run_of(h)==Run::Paused",
+            ] {
+                assert!(wanted.contains(w), "{w}");
+            }
+            assert!(!wanted.contains("||!") && !wanted.contains(")||"));
+
+            // the exit: bounded for `ops` and for the pass, the saves closed once it has `ops`
+            assert!(
+                inner("pubasyncfnflush_at_exit(").starts_with("{if!app.store.persistent{return;}")
+            );
+            let exit = inner("pub(super)asyncfnflush_all(");
             assert!(exit.starts_with(
-                "{if!app.store.persistent{return;}\
-                 letOk(_g)=tokio::time::timeout(EXIT_FLUSH_WAIT,app.store.ops.lock()).awaitelse{"
+                "{letOk(_g)=tokio::time::timeout(EXIT_FLUSH_WAIT,store.ops.lock()).awaitelse{"
             ));
-            // the pass itself is bounded, and each failure is counted for the one line
-            assert!(exit.contains("letpass=async{forhinhandles{ifletErr(os)=flush_resume("));
-            assert!(exit.contains("{failed+=1;first=first.or(os);}"));
-            assert!(exit.contains("tokio::time::timeout(EXIT_FLUSH_WAIT,pass).await;"));
-            assert!(exit.contains("reached+=1;"));
-            assert!(exit.contains("exit_flush_line(total,reached,failed,first)"));
+            in_order(
+                exit,
+                &[
+                    "store.saves.close();",
+                    "session.with_torrents(",
+                    "store.saves.sync_lock(h.info_hash())",
+                    "store.saves.syncing(h.info_hash())",
+                    "tokio::spawn(flush(h))",
+                    // each failure is counted for the one line
+                    "{failed+=1;first=first.or(os);}reached+=1;",
+                    "forhinrest{count(flush(h).await);}",
+                    "fortinsyncing{count(t.await.unwrap_or(Err(None)));}",
+                    "tokio::time::timeout(EXIT_FLUSH_WAIT,pass).await;",
+                    "exit_flush_line(total,reached,failed,first)",
+                ],
+            );
             assert!(!exit.contains("slow"), "a failure is not slowness");
+            in_order(
+                inner("asyncfnflush_resume("),
+                &[
+                    "Snapshot::take(&session,&h)",
+                    "spawn_blocking(",
+                    "one.lock()",
+                    "snap.sync(&cache,sync,||true)?",
+                    "snap.write(&cache,&synced)?",
+                    "f.sync_all()",
+                ],
+            );
+            assert!(inner("pub(super)fntake(session")
+                .starts_with("{ifrun_of(h)!=Run::Paused{returnNone;}"));
+            // it writes only what was synced
+            in_order(
+                inner("pub(super)fnwrite(&self,"),
+                &[
+                    "read_resume(",
+                    "if!need.iter().all(|i|synced.contains(i)){returnOk((Flush::Skip,None));}",
+                    "write_resume(cache,&self.hx,how,&self.mem)?",
+                ],
+            );
             // both writes of a resume file are tried again as `put_resume` is
             let write = inner("fnwrite_resume(");
-            assert!(write.contains("Flush::Create=>put_resume(cache,hx,data),"));
+            assert!(write.contains("Flush::Create=>put_resume(cache,hx,data)?,"));
             assert!(write.contains(
                 "Flush::InPlace=>put_resume_by(cache,hx,data,cfg!(windows),std::thread::sleep,"
             ));
             assert!(inner("pub(super)fnput_resume(")
                 .starts_with("{put_resume_by(cache,hx,data,cfg!(windows),std::thread::sleep,"));
-            let resume = inner("pub(super)asyncfnflush_resume(");
-            assert!(resume.starts_with("{ifrun_of(h)!=Run::Paused{returnOk(Flush::Skip);}"));
-            // the data is made durable before the bitfield that claims it
-            let sync = resume.find("sync_files(&c.join(&hx),&rels)").unwrap();
-            let write = resume.find("write_resume(&c,&hx,how,d)").unwrap();
-            assert!(sync < write);
-            assert!(resume.contains("flush_by(disk.as_deref(),&mem,sync,|how,d|"));
-            assert!(inner("fnflush_by(").contains("{sync()?;write(how,mem)?;}"));
-            assert!(inner("fnsync_files(").contains(".write(true).open(p)?.sync_data()?;"));
+            assert!(inner("pub(super)fnsync_file(").ends_with(".write(true).open(p)?.sync_data()}"));
             assert!(inner("fnwrite_in_place(")
-                .ends_with("f.write_all(data)?;f.set_len(data.len()asu64)?;f.sync_all()}"));
+                .ends_with("f.write_all(data)?;f.set_len(data.len()asu64)?;Ok(f)}"));
         }
         let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
         assert!(main.contains(
@@ -3664,6 +3765,8 @@ mod tests {
             copies: _,
             // bridge-wide, nothing of one torrent
             copy_slots: _,
+            // per torrent, ended by its own task, which writes nothing for one that left
+            saves: _,
             // not per torrent
             dirs: _,
             persistent: _,

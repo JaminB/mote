@@ -468,7 +468,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
-                resume files, restarts, `ops` through `with_ops` / `to_end`), retry.rs (`ErrorRetry`), keep.rs (keep
+                resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
@@ -916,17 +916,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   volumes (a copy that fails part way, or whose source cannot be deleted, removes its copy: unit-tested with a failing copy).
   librqbit 9.1 writes a torrent's `<hash>.bitv` only every 16 MiB of verified pieces and when its selection finishes,
   never at a pause, and its write when a handle is dropped at exit fails ("flusher task is dead", still logged, now
-  harmless): so the bridge writes it after each pause it makes (`pause`, under the tick's `ops`) and at exit after
-  `session.stop()` (`flush_at_exit`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line; from 0.8.1 that line counts the torrents not
+  harmless): so the bridge writes it after each pause it makes (`pause`, then `save_later` in `saves.rs`, "Saves after a pause" below) and at exit after
+  `session.stop()` (`flush_at_exit`, `flush_all`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line; from 0.8.1 that line counts the torrents not
   reached and the writes that failed, `exit_flush_line`, rather than calling the disk slow), from librqbit's memory
   (`resume_data`), only when the file says otherwise and memory holds a piece (`flush_plan`), only while the torrent
   is paused (librqbit's own flusher is then sent nothing; any mix of the two writes is a copy of memory, which only
   gains pieces), over the file librqbit holds open (`unpause` keeps that file; a rename over it would take its later
   writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone); both tried again (0.8.1,
   `RESUME_RETRY_MS`) only while the error may pass (`may_pass`: on Windows access denied, a sharing or lock violation;
-  never a missing path, a full disk or a read-only volume, and nothing elsewhere), so a failing disk holds `ops` once. Before it,
-  in the same blocking task, the data of every cache file overlapping a piece the write adds (`files_to_sync`, padding
-  and empty files skipped; a missing or wrong-length file counts as none had) is made durable (`sync_files`: opened as
+  never a missing path, a full disk or a read-only volume, and nothing elsewhere), so a failing disk holds `ops` once. Before it
+  the data of every cache file overlapping a piece the write adds (`files_to_sync`, padding
+  and empty files skipped; a missing or wrong-length file counts as none had) is made durable (`Snapshot::sync`, `sync_file`: opened as
   it is, inside `<cache>/<hash>` only, write access for Windows' flush, `sync_data`); a sync that fails or a file that is
   missing writes no bitfield (stale is safe). Without it a power cut just after the write could leave a claimed piece
   of zeros, which librqbit 9.1's sample check passes (it counts only a piece it cannot read). A failed sync or write is
@@ -941,9 +941,27 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   16 of ~32; a quit mid-download kept all where 0.8.0 lost ~14 MB; a pause then a hard kill kept all. Against a real
   session (Linux in CI only): 4 MiB fetched and unwritten while running, written once paused, over the same file.
   With the sync, a pause still wrote the file within 0.1 s of `/state` saying paused (0.0-1.2 s without it, 100 ms
-  polling), and a quit then a restart still lost nothing. Never run: a real power cut, the exit giving up on `ops` or on
+  polling), and a quit then a restart still lost nothing (0.8.1, before the saves left `ops`). Never run: a real power cut, the exit giving up on `ops` or on
   the disk, a failed sync or write, a missing file at a pause, closing the console window mid-exit. A stored info dict that
   is torn or another torrent's is refused before librqbit sees it (`info_usable`) and written again by the next add (0.8.0).
+* Saves after a pause (0.9.1, `store/saves.rs`): 0.9.0 synced the data under the tick's `ops`, so on a busy disk every
+  play, mode change and add waited for it (one fsync took up to 16 s). Now `pause` only starts a task (`save_later`), and
+  `save` takes a snapshot of the bitfield (`Snapshot`), syncs the data without `ops`, then takes `ops`, looks again
+  (`Saves::wanted`: the same handle in the session, still paused, not paused again since, no exit under way) and writes
+  that snapshot, never newer pieces; otherwise nothing (the file is only older). The write stays under `ops`: outside it a
+  take-out could put back a file with fewer pieces (a keep move) between the look and the write, which would claim them
+  again. The bitfield file's own fsync runs after `ops` is let go, through the open file: it only makes durable what is
+  there. `write` reads the file again and writes nothing if it lost pieces whose data was not synced. At most
+  `SAVES_AT_ONCE` (2) torrents at a time, one task per torrent: a pause during its save makes it go round again, and a
+  resume, a take-out or an eviction ends its sync between two files. The exit (`flush_all`) closes the saves once it
+  has `ops` and writes every torrent itself; one whose sync is under way is written as soon as that sync ends (its lock,
+  `sync_lock`, waited for in a blocking task, so also after the 3 s while the runtime's 10 s shutdown lasts), beside the
+  others. A failure is said only of a torrent still paused. A file being synced can be renamed, linked and deleted, and
+  its directory removed (tested on Windows, NTFS; on a volume without POSIX deletes, exFAT, an eviction during a sync
+  can leave that file, and a load right after a take-out during the bitfield's fsync can fail and be tried again by the
+  tick). Costs: a crash within a slow sync loses what 0.9.0 had saved by then (refetched); a torrent resumed while one
+  of its files is synced may wait for the disk on its own writes, as any program's would. Still under `ops`: the
+  index's own save (`Store::save`, an fsync, in the tick and in most requests). Never run on a busy disk by hand.
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no
   name given twice in a batch, also not two differing only in case), then the files moved one per blocking task under
