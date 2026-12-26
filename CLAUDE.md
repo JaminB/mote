@@ -910,6 +910,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   The licence texts are inside the program (`licenses.rs`, `--licenses`), never a second file in an archive or a
   manifest line: installed bridges refuse both, and could then not update. Only Mote's MIT licence and librqbit's (notice
   and full Apache 2.0) are there; the other crates' texts are not.
+  The text says the librqbit in the program is modified and links the fork at the pinned commit: a new `rev` in
+  `Cargo.toml` changes it there too (a test compares the two).
 * Bridge cache: only run by hand on Windows. The per-OS directory defaults are unit-tested for macOS,
   Linux and Android but never run there; moving kept files across volumes (copy + delete) was never run across real
   volumes (a copy that fails part way, or whose source cannot be deleted, removes its copy: unit-tested with a failing copy).
