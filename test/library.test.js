@@ -863,13 +863,15 @@ describe('library: prefs', () => {
 
 // ids spread over the bucket space, so a library of them spans several segments
 const HX = n => ((n * 2654435761) >>> 0).toString(16).padStart(8, '0') + 'a'.repeat(32)
-// A detail backend whose writes wait until release() is called.
+// A detail backend whose writes wait until release() is called. `reached` resolves at the first one: by
+// then the load has read the blob. Before that, whether it reads the blob a test puts there next is a race.
 function gated () {
   let release; const gate = new Promise(resolve => { release = resolve })
+  let arrive; const reached = new Promise(resolve => { arrive = resolve })
   const be = durable()
   const putMany = be.putMany
-  be.putMany = async (...a) => { await gate; return putMany(...a) }
-  return { be, release }
+  be.putMany = async (...a) => { arrive(); await gate; return putMany(...a) }
+  return { be, release, reached }
 }
 async function loading (be) {
   vi.resetModules()
@@ -919,7 +921,7 @@ describe('library: review fixes', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000, files: [{ p: 'a.mkv', l: 1 }] }], cols: [] })
     const g = gated()
-    const b = await loading(g.be) // tab B: read the blob, now waiting on its detail writes
+    const b = await loading(g.be); await g.reached // tab B: read the blob, now waiting on its detail writes
     lib = await fresh() // tab A migrates completely and removes the blob
     expect(localStorage.getItem(KEY)).toBeNull()
     localStorage.quota = [...localStorage.m].reduce((n, [k, v]) => n + k.length + v.length, 0) // B's index will not fit
@@ -934,7 +936,7 @@ describe('library: review fixes', () => {
   it('removes only the blob it verified: one an older tab wrote meanwhile stays, for the next load', async () => {
     await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000 }], cols: [] }, 'magnetic:library:v1')
     const g = gated()
-    const b = await loading(g.be)
+    const b = await loading(g.be); await g.reached
     await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000 }, { h: H(2), n: 'two', added: 1000, opened: Date.now() + 5000 }], cols: [] })
     const newer = localStorage.getItem(KEY)
     g.release(); await b.done
@@ -950,7 +952,7 @@ describe('library: review fixes', () => {
     await reload()
     await put({ v: 2, items: [{ h: H(1), n: 'one again', added: 1000, opened: Date.now() + 5000 }], cols: [] })
     const g = gated()
-    const b = await loading(g.be)
+    const b = await loading(g.be); await g.reached
     await put({ v: 2, items: [{ h: H(3), n: 'three', added: 1000, opened: Date.now() + 9000 }], cols: [] })
     const newest = localStorage.getItem(KEY)
     g.release(); await b.done
