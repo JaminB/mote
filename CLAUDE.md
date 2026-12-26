@@ -464,7 +464,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 store/ is one module in files: mod.rs (`Store`, the index, add, forget, apply, tick, reconcile,
                 the per-torrent record `Runtime` (`private`, bytes fetched) and `forget_runtime`, the one place a
                 dropped or forgotten torrent's runtime state is cleared (a test names every `Store` field), the
-                stuck-piece kick (`unstick`, `requeue`), the source scans, which read every file of `store/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
+                `Held:` line (`note_held`), the source scans, which read every file of `store/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
@@ -502,10 +502,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 through a cfg(test)-only scope)
                 streams.rs reads through librqbit: the cap on open reads (players, peeks), the stalled-read end (tested
                 with paused tokio time)
-                stuck.rs a player's read waiting on one piece a slow peer holds: when to ask for it again
-                (`decide`, the per-torrent `Watch`, `step`; `hole_at`; whether librqbit would hand the piece
-                out first, `first_queued` over `spans` / `file_order`; `oldest`, `watched`, `kickable`, `selected`,
-                `reselect`; the log `line`) (tested)
+                stuck.rs a player's read waiting on one piece: only what is said about it (0.8.1; helping
+                with the piece is the patched librqbit's work): `oldest`, the `Held:` log line (`say_due`,
+                `waiting`, `piece_at`, `line`), and `selected`, which `recount` asks (tested)
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
                 peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
@@ -564,7 +563,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `main.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
+  `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `main.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `say_due` / `waiting` / `piece_at` / `oldest` / `selected` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
   `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`,
   `parse_request` / `parse_connect` / `parse_scrape` / `reply_from_ok` / `targets` / `Rank` / `Budget` / `Cache` / `merge` / `Observed` / `facts_json` in `health.rs`) and unit-test those. Take a torrent out of the session with its data
@@ -1087,74 +1086,59 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   reads from librqbit (needs a session). Never run: a real swarm with 4 s and 250 (time to first peer before and after),
   a real open-file limit on macOS, Linux or Termux (their defaults, 256 and 1024, are from memory), EMFILE, a real
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
-* One piece holding a player (0.8.0, `stuck.rs`, `unstick` / `requeue` in `store/mod.rs`): seen on a live bridge, a
-  read at the play head waited 70 s and more on one piece while the torrent fetched at 2.8 MB/s and dozens of later
-  pieces arrived. Read in librqbit 9.1's source (`piece_tracker.rs` `acquire_piece` / `try_steal`): a stream's piece goes
-  to the first peer that asks and is not given again by priority while it is in flight; another peer takes it over only
-  once it has been in flight ten times that peer's own mean piece time (three times, after the queue is empty), there is
-  no deadline per piece or request, and a choke mid-piece leaves it with its peer. The tick now looks, per torrent, where
-  a player's read waits (`Activity`'s open waits: each read of a file puts in its own entry, the byte and since when, on
-  its first pending poll there and takes it out when its bytes come or it ends; the oldest is watched, `stuck::oldest`.
-  One entry per read, not one mark per file: librqbit wakes a waiting stream only when its own piece completes, so a
-  waiting read is not polled again and could not mark its place again after another read's bytes. Never a peek, a kept
-  file or a pre-roll, whose streams are never read; of the files, the lowest whose hole may be kicked, handed out first
-  included, is watched, `watched` / `kickable`; from 0.8.1 a hole stays, with its age, for up to 8 s since a read
-  last waited on it (`ABSENT_MS`: a player between two requests; a time, since a tick waits for `ops`, which a tracker
-  upkeep pass can hold), while a held file or a paused torrent drops it
-  at once, so `stuck_reading` reports a held file's hole too) and, when the same missing piece has been the hole
-  for 12 s with 4 other pieces done meanwhile, three times their mean piece time, 2 live peers or more, the torrent live and the file
-  selected and not held, deselects and at once reselects the file (`requeue`). What that does in librqbit
-  (`ChunkTracker::update_only_files`): every missing piece of the file is marked queued again with its received chunks
-  forgotten (`mark_piece_broken_if_not_have`), the in-flight ones too, but librqbit's `inflight` is left as it is and their
-  peers are not told: they do not ask for those chunks again, so each such piece is fetched afresh by whichever peer the
-  file-order loop next gives it to (`reserve_piece` takes it over). The priority loop skips in-flight pieces, so the stuck
-  one comes only from that loop, which walks the files by path and each file's queued pieces first, last, then the rest in
-  order. So the bridge kicks only when the hole is at most the second piece that loop would hand out (`first_queued`: at
-  most one missing piece ahead of it in librqbit's order (`AHEAD_MAX`: the file's last piece comes second there, and a
-  player reading from the start leaves it missing; one piece ahead costs one peer's ask, the next peer takes the hole), no
-  missing selected piece in a file walked earlier, and the hole not inside another selected file's pieces, which the
-  deselect would leave selected): after a seek forward into pieces not fetched, earlier pieces would go first, and a kick
-  would only throw away the other in-flight pieces' work. Such a hole waits, spending
-  no kick. At most twice a hole (a pause and its counters starting again do not give it more), a minute apart, and 4
-  times a torrent in 10 minutes; one `Stuck:` log line each, only once the deselect succeeded, numbers only. The page's
-  loader says "waiting for one piece" once a read waited 12 s (the same `HOLD_MS`, `PIECE_WAIT` in `stages.js`) while
-  data still arrives (`serving` `waited`, `bufferStep`). A piece being hash-checked at the moment of a kick has its
-  chunk bits cleared too and can be completed a second time; librqbit's per-file counter (`file_progress`) then counts
-  its bytes twice. It does so without any kick too: in a real swarm (0.8.0 before the fix, the default request window,
-  no kick that run) it ran one piece ahead of the bitfield, reached the file's length with the piece a player waited
-  on still missing, and the bridge took the file for complete, deselected it and paused the torrent: the read waited
-  for ever (the hand run's "hang after the kick" fits this or curl's own 80 s timeout, after which the 30 s read grace
-  paused the stream as designed; its log cannot tell which). Which librqbit path counts twice without a kick was not
-  found; one candidate was read in its code, not proven: peer A completes a piece, the stream priority path reserves
-  it again to peer B while A's piece is being hash-checked, B dies and its pieces are released, and peer C completes
-  it again. So the bridge never takes that counter for a file's bytes: a file's bytes are those of its pieces in the bitfield
-  (`cache::file_have`, `file_bytes`, `/events` `files` too), pinned by a scan. librqbit itself still skips a file
-  whose counter reached its length when it hands out queued pieces (`iter_queued_pieces`), so a piece missing that
-  way comes only when a stream asks for it, and a pause or a kick does not reset the counter: a `warm`/`keep` or
-  pre-roll file would stay one piece short for ever. So the tick (`recount`, after the kick) loads a live torrent
-  again, its pieces kept, when a file it fetches has a counter at or past its length with pieces missing
-  (`cache::counter_ran_ahead`, the one place it reads the counter, `file_counter`) and nobody reads the torrent (a
-  watched file gets the piece from its own stream, and a read holds the old handle), at most once a torrent in 10
-  minutes (`counter_reload_due`, a table), with its info dict whole; one `Counter:` line, numbers only. Never seen
-  firing: the over-count showed in 1 of about 12 runs, and that once under a reader. Unit-tested: the decision table (each threshold mutation-checked),
-  `first_queued` against librqbit's own order (its piece-order test rows, files by path, one piece ahead and two, a seek
-  forward, an earlier file, a shared boundary piece, a season pack's first piece, 5,000 files; `AHEAD_MAX`
-  mutation-checked), padding files never selected, the hole, which read and which file are watched, `Tracked`'s waits with
-  two reads (the first never polled again), source scans that pin
-  where the selection changes, that the glue asks these decisions, and that the kick is the tick's; against a real
-  librqbit session (Linux in CI only) a `requeue` of a live torrent leaves its selection, progress and state as they
-  were. **Run against a real swarm (2026-12-24, Windows, a debug bridge with fresh folders, the CC-BY Sintel torrent
-  added as a bare magnet, its 129 MB file of 128 KiB pieces read with curl at 1 MB/s from a fresh cache, 40-60 peers at
-  1-3 MB/s):** the wait is mostly not one slow peer but librqbit's request window: the piece a read waits on is asked of
-  one peer after the 2 MiB already asked of it (`REQUEST_WINDOW` in `main.rs`). With librqbit's 128 the longest wait
-  of the read on one piece was 18, 25, 43 and 72 s and once for ever (the counter above; the 240 s is curl's timeout),
-  full reads 168-260 s, the mean piece time 10-11.5 s; with 32 (3 runs before the change, 6 after, kick on) 7-37 s,
-  every read whole in 134-170 s, mean piece time 6-7 s; with 16, 4-16 s (3 runs), much the same. The kick fired 6
-  times in all: the piece came 4 s after it twice and 8, 10, 36 and 53 s after it the other times, no read hung after
-  one and no counter ran ahead after one, so a kick neither clearly helps nor was seen to harm; it is kept unchanged,
-  with its 12 s / three-times-the-mean trigger (with 32 it fired after 18-28 s). Peers stayed connected through every
-  kick. Not measured: a torrent of 2 MiB pieces (the window cannot shorten one piece's own time at one peer), more than
-  one reader, seeks, the page. Never run: a real bridge with the page showing the words.
+* One piece holding a player (0.8.1: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
+  **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers`: upstream commit
+  `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
+  `crates/librqbit/src`. Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht, lsd,
+  peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path dependencies in
+  that workspace: their code there is the published code, and `librqbit-utp` and `librqbit-dualstack-sockets` still come
+  from crates.io. `Cargo.lock` records the commit for those 11 instead of a checksum, so the branch must never be
+  rewritten or deleted: a new patch is new commits and a new `rev`. Stock librqbit has no `inflight_holder`, so a bridge
+  without the patch does not compile. Drop the patch when a published librqbit has it.
+  Why: stock librqbit 9.1 gives a piece to the first peer that asks and to nobody else until it has been in flight ten
+  times the asking peer's own mean piece time, with no deadline, and a choke mid-piece leaves it where it is; seen on a
+  live bridge, a read at the play head waited 70 s and more on one piece while dozens of later ones arrived. What the
+  patch does (read its commits): while a stream's read waits on a piece (a peek, a kept file and a pre-roll are never
+  read, so never wait), up to 6 more peers fetch its missing chunks, the first peer from the front and helpers from the
+  back, then whatever is still missing whoever was asked for it (some data arrives twice); a helper idle for 3 s gives its
+  place up; a peer busy with a piece of its own switches between chunks; requests a choke dropped are asked again; a piece
+  being hashed is never handed out or written again and goes back in the queue if its check never ends; a piece several
+  peers wrote that fails its hash drops nobody and is fetched from one peer next time.
+  So 0.8.0's kick (`unstick`, `requeue`: deselect and reselect the file after 12 s) is gone: it threw away the received
+  chunks of the file's other in-flight pieces to hand the slow one to another single peer. A file's selection now changes
+  only in `apply_as` (scan). What stays: the page's loader says "waiting for one piece" once a read waited 12 s
+  (`HOLD_SECS`, `PIECE_WAIT` in `stages.js`) while data still arrives (`serving` `waited`, `bufferStep`), from `Activity`'s
+  open waits (one entry per read, not one mark per file: librqbit wakes a waiting stream only when its own piece
+  completes, so a waiting read is not polled again and could not mark its place again after another read's bytes). And the
+  tick writes one `Held:` line a torrent a minute at most while such a read's piece is in flight: the piece's number, the
+  read's wait, how long the first peer has had it and how many help now; never an address (scan). No line when no peer has
+  the piece in flight (a dead swarm).
+  `REQUEST_WINDOW` stays 32: the patch's tests give no reason for another number, and helpers do not make a long queue at
+  one peer shorter (a peer's chunks of a waited piece still come after what was already asked of it).
+  librqbit's per-file counter (`file_progress`) can count a piece twice: in a real swarm (stock librqbit, 0.8.0 before its
+  fix, the default request window) it ran one piece ahead of the bitfield, reached the file's length with the piece a
+  player waited on still missing, and the bridge took the file for complete, deselected it and paused the torrent: the
+  read waited for ever. The patch closes the one way that was read in librqbit's code (a piece handed out again while it
+  is hashed, then completed twice); that this was the way it happened was never proven. So the bridge still never takes
+  that counter for a file's bytes: those are the file's pieces in the bitfield (`cache::file_have`, `file_bytes`, `/events`
+  `files` too), pinned by a scan. And `recount` stays as a guard: librqbit skips a file whose counter reached its length
+  when it hands out queued pieces, and a pause does not reset the counter, so the tick loads a live torrent again, its
+  pieces kept, when a file it fetches has a counter at or past its length with pieces missing (`cache::counter_ran_ahead`,
+  the one place it reads the counter, `file_counter`) and nobody reads the torrent, at most once a torrent in 10 minutes
+  (`counter_reload_due`, a table), with its info dict whole; one `Counter:` line, numbers only. Never seen firing.
+  Unit-tested: the line's rules and words, which reads count, the piece under a read, `Tracked`'s waits with two reads,
+  and source scans (where the selection changes, that the line reads no address, the bitfield rule). Against real librqbit
+  sessions (Linux in CI only): a slow seed holds the piece a read waits on, a fast one joins, and the read has its bytes
+  within 10 s; with stock librqbit it does not. The patch's own tests are in the fork.
+  **Measured with the kick, before the patch (2026-12-24, Windows, the Sintel torrent, a 129 MB file of 128 KiB pieces
+  read at 1 MB/s, 40-60 peers):** the longest wait on one piece was 18, 25, 43 and 72 s and once for ever with librqbit's
+  window of 128, 7-37 s with 32 (9 runs), 4-16 s with 16 (3 runs); the kick fired 6 times and neither clearly helped nor
+  was seen to harm.
+  **PLACEHOLDER, fill in from the final measurement of the patch at the commit in `Cargo.toml`, then delete this line:**
+  date and system `<...>`; torrents, piece sizes and peers `<...>`; runs per arm `<...>`; first byte, stock / patched
+  `<...>`; longest wait on one piece, stock / patched `<...>`; data received twice `<...>`; hash failures `<...>`.
+  Never run: the page showing the words with the patched bridge, more than one reader, a real `Held:` line.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
@@ -1361,7 +1345,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   127.0.0.1, and against real librqbit sessions (Linux in CI only, `relay_proof_i`: a file's pieces from the lender over
   HTTP while a seed held the other file, then a lender that went away mid-way with the torrent completed from the seed).
   Never run between two real bridges, on a real network or over Tailscale, or on Linux outside CI. Not done: the swarm
-  peer counts (`/state`, the `Peers:` line, the stuck-piece kick's 2 live peers) still count the loopback peer as one
+  peer counts (`/state`, the `Peers:` line) still count the loopback peer as one
   (the page leaves it out: `stages.js` `peersOf` drops one peer of a torrent whose `/state` `fromMotes` is attached and
   has given pieces, `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections`; between a Mote's attaching
   and its first piece the torrent's page counts one peer more than the bridge page. A Mote is a source only while
@@ -1753,6 +1737,5 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
   over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
   (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may
-  leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again only
-  when no read waits for more than 8 s (`ABSENT_MS`, 0.8.1). A tracker upkeep pass holds `ops` for its
+  leave a torrent out of the session for 30 s. A tracker upkeep pass holds `ops` for its
   whole length (a keep copy across volumes no longer does from 0.8.1, "Keep moves" above).
