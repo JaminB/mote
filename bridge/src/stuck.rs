@@ -3,8 +3,8 @@
 //! the bridge asked for the file again then (the "kick", 0.8.0). The patched librqbit it builds
 //! against from 0.8.1 (`Cargo.toml`, `[patch.crates-io]`) lets other peers help with the piece a
 //! read waits on, so nothing is decided here any more but what is said: the page's "waiting for one
-//! piece" (`oldest`) and one `Held:` log line (`say_due`, `waiting`, `piece_at`, `line`). Pure:
-//! time, the waits and the torrent's layout are passed in.
+//! piece" (`oldest`) and one `Held:` log line (`to_say`, `line`). Pure: time, the waits, the torrent's
+//! layout and the pieces in flight are passed in.
 
 /// Of the waits of one file's reads, (the byte, since when), the one that counts: the oldest,
 /// and of two as old the one nearer the start.
@@ -26,8 +26,17 @@ pub struct Read {
     pub waited: u64,
 }
 
-/// One `Held:` line's numbers: the piece, how long the read has waited there, how long the peer that
-/// has the piece has had it, and how many others help with it now. Never an address.
+/// Where a file lies in its torrent: the piece length, the byte the file starts at, its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub piece_len: u64,
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// One `Held:` line's numbers: the piece, how long the read has waited there, how long the piece has
+/// been in flight (with one peer or, when it changed hands, several in turn), and how many others
+/// help with it now. Never an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     pub piece: u32,
@@ -37,7 +46,7 @@ pub struct Held {
 }
 
 /// May a torrent's `Held:` line be written at `now`, its last one written at `said` (ms, monotonic)?
-pub fn say_due(said: Option<u64>, now: u64) -> bool {
+fn say_due(said: Option<u64>, now: u64) -> bool {
     said.is_none_or(|s| now.saturating_sub(s) >= SAY_MS)
 }
 
@@ -49,17 +58,44 @@ pub fn waiting(mut reads: Vec<Read>) -> Vec<Read> {
 }
 
 /// The piece that holds byte `at` of a file which starts `file_offset` bytes into the torrent.
-pub fn piece_at(piece_len: u64, file_offset: u64, file_len: u64, at: u64) -> Option<u32> {
+fn piece_at(piece_len: u64, file_offset: u64, file_len: u64, at: u64) -> Option<u32> {
     if piece_len == 0 || at >= file_len {
         return None;
     }
     u32::try_from((file_offset + at) / piece_len).ok()
 }
 
+/// A torrent's `Held:` line at `now`, its last one written at `said` (ms, monotonic): of its `reads`
+/// that waited long enough, the longest whose piece is in flight. `span` says where a file lies,
+/// `flying` how long a piece has been in flight (s) and how many help with it, None when it is not.
+/// None: nothing to say, or not yet.
+pub fn to_say(
+    said: Option<u64>,
+    now: u64,
+    reads: Vec<Read>,
+    span: impl Fn(usize) -> Option<Span>,
+    flying: impl Fn(u32) -> Option<(u64, usize)>,
+) -> Option<Held> {
+    if !say_due(said, now) {
+        return None;
+    }
+    waiting(reads).into_iter().find_map(|r| {
+        let s = span(r.file)?;
+        let piece = piece_at(s.piece_len, s.offset, s.len, r.at)?;
+        let (held, helpers) = flying(piece)?;
+        Some(Held {
+            piece,
+            waited: r.waited,
+            held,
+            helpers,
+        })
+    })
+}
+
 /// The log line: numbers only (never a hash, a name or an address).
 pub fn line(h: &Held) -> String {
     format!(
-        "Held: a read has waited {} s on piece {}; one peer has had it for {} s, {} more helping",
+        "Held: a read has waited {} s on piece {}; in flight for {} s, {} more helping",
         h.waited, h.piece, h.held, h.helpers
     )
 }
@@ -133,6 +169,86 @@ mod tests {
     }
 
     #[test]
+    fn what_is_said_is_the_longest_wait_on_a_piece_in_flight() {
+        // file 0: pieces 0-2, file 1: pieces 2-12 (it starts inside piece 2); pieces 5 and 9 are in
+        // flight, for 31 s with 2 helpers and for 8 s with none
+        let span = |file: usize| {
+            let (offset, len) = *[(0, 250), (250, 1000)].get(file)?;
+            Some(Span {
+                piece_len: 100,
+                offset,
+                len,
+            })
+        };
+        let flying = |p| match p {
+            5 => Some((31, 2)),
+            9 => Some((8, 0)),
+            _ => None,
+        };
+        let r = |file, at, waited| Read { file, at, waited };
+        let h = |piece, waited, held, helpers| {
+            Some(Held {
+                piece,
+                waited,
+                held,
+                helpers,
+            })
+        };
+        // (last said, now, the reads): the line
+        let rows = [
+            ("nobody waits", None, 0, vec![], None),
+            ("11 s", None, 0, vec![r(1, 300, 11)], None),
+            (
+                "the file's own offset counts",
+                None,
+                0,
+                vec![r(1, 300, 12)],
+                h(5, 12, 31, 2),
+            ),
+            (
+                "the same byte of file 0 is past its end",
+                None,
+                0,
+                vec![r(0, 300, 12)],
+                None,
+            ),
+            ("not in flight", None, 0, vec![r(0, 100, 99)], None),
+            ("no such file", None, 0, vec![r(2, 0, 99)], None),
+            (
+                "the longest wait first",
+                None,
+                0,
+                vec![r(1, 300, 20), r(1, 700, 40)],
+                h(9, 40, 8, 0),
+            ),
+            (
+                "a longer wait on a piece nobody has hides nothing",
+                None,
+                0,
+                vec![r(0, 0, 90), r(1, 300, 20)],
+                h(5, 20, 31, 2),
+            ),
+            (
+                "said within the minute",
+                Some(5_000),
+                64_999,
+                vec![r(1, 300, 20)],
+                None,
+            ),
+            (
+                "a minute on",
+                Some(5_000),
+                65_000,
+                vec![r(1, 300, 20)],
+                h(5, 20, 31, 2),
+            ),
+        ];
+        for (name, said, now, reads, want) in rows {
+            assert_eq!(to_say(said, now, reads, span, flying), want, "{name}");
+        }
+    }
+
+    #[test]
     fn the_line_says_numbers_only() {
         let h = Held {
             piece: 812,
@@ -142,7 +258,7 @@ mod tests {
         };
         assert_eq!(
             line(&h),
-            "Held: a read has waited 14 s on piece 812; one peer has had it for 31 s, 2 more helping"
+            "Held: a read has waited 14 s on piece 812; in flight for 31 s, 2 more helping"
         );
     }
 

@@ -866,10 +866,22 @@ impl Store {
         runtime.get(&id).copied().unwrap_or_default()
     }
 
-    /// A `Held:` line of `id` is written at `t` (ms on `app.clock`).
-    fn note_said(&self, id: Id20, t: u64) {
+    /// The `Held:` line of `id` to write at `t` (ms on `app.clock`; `secs` is `now()`), if one is
+    /// due, which is then marked as said. `span` and `flying` are librqbit's answers
+    /// (`stuck::to_say`), asked with no lock held.
+    fn held_to_say(
+        &self,
+        id: Id20,
+        t: u64,
+        secs: u64,
+        span: impl Fn(usize) -> Option<crate::stuck::Span>,
+        flying: impl Fn(u32) -> Option<(u64, usize)>,
+    ) -> Option<crate::stuck::Held> {
+        let said = self.record(id).held_said;
+        let x = crate::stuck::to_say(said, t, self.waits_of(id, secs), span, flying)?;
         let mut runtime = self.runtime.lock().unwrap();
         runtime.entry(id).or_default().held_said = Some(t);
+        Some(x)
     }
 
     /// Where the players' reads of `id` wait at `t` (`now()`), each of them: two reads of one file
@@ -1879,40 +1891,39 @@ fn note_held(app: &App, ids: &[Id20]) {
     let t = u64::try_from(app.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
     let secs = now();
     for &id in ids {
-        let said = app.store.record(id).held_said;
-        if !crate::stuck::say_due(said, t) {
-            continue;
-        }
-        let reads = crate::stuck::waiting(app.store.waits_of(id, secs));
-        if reads.is_empty() {
-            continue;
-        }
         let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
             continue;
         };
-        if let Some(x) = reads.iter().find_map(|r| held_by(&h, r)) {
-            app.store.note_said(id, t);
+        let say = app
+            .store
+            .held_to_say(id, t, secs, |f| span_of(&h, f), |p| in_flight(&h, p));
+        if let Some(x) = say {
             logln!("{}", crate::stuck::line(&x));
         }
     }
 }
 
-/// The piece read `r` waits on and who has it in flight, as numbers. None when no peer has it: it
-/// is here, being hashed or not asked for yet, or the torrent is not live.
-fn held_by(h: &ManagedTorrent, r: &crate::stuck::Read) -> Option<crate::stuck::Held> {
-    let piece = h.with_metadata(|m| {
-        let fi = m.file_infos.get(r.file)?;
-        let len = u64::from(m.lengths().default_piece_length());
-        crate::stuck::piece_at(len, fi.offset_in_torrent, fi.len, r.at)
-    });
-    let piece = piece.ok().flatten()?;
-    let i = h.inflight_holder(piece)?;
-    Some(crate::stuck::Held {
-        piece,
-        waited: r.waited,
-        held: i.held.as_secs(),
-        helpers: i.walkers.len(),
+/// Where a file lies in its torrent. None before the info dict is here.
+fn span_of(h: &ManagedTorrent, file: usize) -> Option<crate::stuck::Span> {
+    h.with_metadata(|m| {
+        let fi = m.file_infos.get(file)?;
+        Some(crate::stuck::Span {
+            piece_len: u64::from(m.lengths().default_piece_length()),
+            offset: fi.offset_in_torrent,
+            len: fi.len,
+        })
     })
+    .ok()
+    .flatten()
+}
+
+/// How long a piece has been in flight (s) and how many peers help with it. The one place that
+/// reads what librqbit says about a piece's peers, their addresses among it: only these two numbers
+/// leave it. None when no peer has the piece: it is here, being hashed or not asked for yet, or the
+/// torrent is not live.
+fn in_flight(h: &ManagedTorrent, piece: u32) -> Option<(u64, usize)> {
+    let i = h.inflight_holder(piece)?;
+    Some((i.held.as_secs(), i.walkers.len()))
 }
 
 /// librqbit's own per-file counter (`TorrentStats::file_progress`): the one place the bridge reads
@@ -3016,45 +3027,97 @@ mod tests {
         }
     }
 
-    /// The `Held:` line, by the sources: written only by the tick, by the pure rules, and of what
-    /// librqbit says about a piece's peers only times and counts are read, never an address.
+    /// The `Held:` line, by the sources: what librqbit says about a piece's peers is turned into two
+    /// numbers in one place, whose whole body is pinned (as is every other place that has the
+    /// torrent's handle), so no address can reach the log; and one place writes the line.
     #[test]
     fn a_held_piece_is_said_without_an_address() {
         for (file, _, code) in sources() {
+            assert!(!code.contains("InflightHolder"), "{file}");
             if file != "store" {
                 assert!(!code.contains("inflight_holder("), "{file}");
                 continue;
             }
             assert_eq!(code.matches("inflight_holder(").count(), 1);
-            let by = body_of(&code, "fnheld_by(");
-            assert!(by.contains("leti=h.inflight_holder(piece)?;"));
-            assert_eq!(by.matches("i.").count(), by.matches("fi.").count() + 2);
-            for want in ["held:i.held.as_secs(),", "helpers:i.walkers.len(),"] {
-                assert!(by.contains(want), "{want}");
-            }
-            let note = body_of(&code, "fnnote_held(");
-            for want in [
-                "crate::stuck::say_due(said,t)",
-                "crate::stuck::waiting(app.store.waits_of(id,secs))",
-                "reads.iter().find_map(|r|held_by(&h,r))",
-                "letsecs=now();", // the clock `Tracked` marks a wait by
-                "app.store.note_said(id,t);logln!(\"{}\",crate::stuck::line(&x));",
-            ] {
-                assert!(note.contains(want), "{want}");
-            }
-            assert_eq!(note.matches("logln!(").count(), 1);
             assert_eq!(
-                code.matches("note_held(").count(),
-                2,
-                "defined, called once"
+                body_of(&code, "fnin_flight("),
+                "fnin_flight(h:&ManagedTorrent,piece:u32)->Option<(u64,usize)>{\
+                 leti=h.inflight_holder(piece)?;Some((i.held.as_secs(),i.walkers.len()))}"
             );
+            assert_eq!(
+                body_of(&code, "fnspan_of("),
+                "fnspan_of(h:&ManagedTorrent,file:usize)->Option<crate::stuck::Span>{\
+                 h.with_metadata(|m|{letfi=m.file_infos.get(file)?;Some(crate::stuck::Span{\
+                 piece_len:u64::from(m.lengths().default_piece_length()),\
+                 offset:fi.offset_in_torrent,len:fi.len,})}).ok().flatten()}"
+            );
+            // `now()` is the clock `Tracked` marks a wait by
+            assert_eq!(
+                body_of(&code, "fnnote_held("),
+                "fnnote_held(app:&App,ids:&[Id20]){\
+                 lett=u64::try_from(app.clock.elapsed().as_millis()).unwrap_or(u64::MAX);\
+                 letsecs=now();for&idinids{\
+                 letSome(h)=app.session.get(TorrentIdOrHash::Hash(id))else{continue;};\
+                 letsay=app.store.held_to_say(id,t,secs,|f|span_of(&h,f),|p|in_flight(&h,p));\
+                 ifletSome(x)=say{logln!(\"{}\",crate::stuck::line(&x));}}}"
+            );
+            let say = body_of(&code, "fnheld_to_say(");
+            for bad in ["ln!(", "log::", "format!"] {
+                assert!(!say.contains(bad), "{bad}");
+            }
+            for (call, n) in [("note_held(", 2), ("in_flight(", 2), ("span_of(", 2)] {
+                assert_eq!(code.matches(call).count(), n, "{call} defined, used once");
+            }
             assert!(body_of(&code, "pubasyncfntick(").contains("note_held(app,&ids);"));
         }
     }
 
+    /// The `Held:` line of a store's torrent, librqbit's two answers passed in: once a minute by its
+    /// own mark (not the reload's, `recounted`), the mark set only when a line is written, and the
+    /// read's own wait and piece in it, of a file that does not start at 0.
+    #[test]
+    fn a_held_line_is_said_once_a_minute_a_torrent() {
+        let d = std::env::temp_dir().join(format!("mote-heldsay-{}", std::process::id()));
+        let store = test_store(&d);
+        let id = Id20::from_str(H).unwrap();
+        store.activity(id, 1).wait_begin(1, 700, 80);
+        let span = |file| {
+            assert_eq!(file, 1);
+            Some(crate::stuck::Span {
+                piece_len: 100,
+                offset: 250,
+                len: 1000,
+            })
+        };
+        let say = |t, secs| store.held_to_say(id, t, secs, span, |p| (p == 9).then_some((31, 2)));
+        let line = |waited| {
+            Some(crate::stuck::Held {
+                piece: 9,
+                waited,
+                held: 31,
+                helpers: 2,
+            })
+        };
+        assert_eq!(say(5_000, 91), None, "11 s");
+        assert_eq!(store.held_to_say(id, 5_000, 95, span, |_| None), None);
+        assert_eq!(store.record(id).held_said, None, "nothing said, no mark");
+        assert_eq!(say(5_000, 95), line(15));
+        assert_eq!(store.record(id).held_said, Some(5_000));
+        assert_eq!(say(64_999, 154), None, "said within the minute");
+        store
+            .runtime
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .recounted = Some(64_999);
+        assert_eq!(say(65_000, 155), line(75), "the reload's mark is another");
+        assert_eq!(store.record(id).held_said, Some(65_000));
+    }
+
     /// Where a torrent's reads wait, for the `Held:` line: its own files only, every read of a file
     /// (the older may wait on a piece nobody has while the other's is held), a file nobody waits in
-    /// left out. And what was said is kept per torrent.
+    /// left out.
     #[test]
     fn the_waits_of_a_torrent_are_its_own() {
         let d = std::env::temp_dir().join(format!("mote-waits-{}", std::process::id()));
@@ -3078,9 +3141,6 @@ mod tests {
             store.waits_of(id, 70).iter().all(|r| r.waited == 0),
             "a clock set back"
         );
-        store.note_said(id, 7);
-        assert_eq!(store.record(id).held_said, Some(7));
-        assert_eq!(store.record(other).held_said, None);
     }
 
     /// Against a real librqbit session (Linux in CI only, as the others): `file_bytes` (the
@@ -3141,8 +3201,10 @@ mod tests {
         let (seed_dir, get_dir) = (d.join("seed"), d.join("get"));
         std::fs::create_dir_all(&seed_dir).unwrap();
         std::fs::create_dir_all(&get_dir).unwrap();
+        // the file read starts at piece 1, behind another nobody fetches
         let data: Vec<u8> = (0..PIECE).map(|i| (i % 251) as u8).collect();
-        let info = test_torrent_of(&seed_dir, &[("a.mkv", data.clone())], PIECE);
+        let files = [("a.mkv", vec![7; PIECE]), ("b.mkv", data.clone())];
+        let info = test_torrent_of(&seed_dir, &files, PIECE);
         let session = |dir: &Path, upload: Option<u32>| {
             let o = SessionOptions {
                 dht: None,
@@ -3168,54 +3230,72 @@ mod tests {
             };
             Session::new_with_opts(dir.to_path_buf(), o)
         };
-        let add = |s: Arc<Session>, dir: &Path, peers: Vec<SocketAddr>| {
-            let opts = AddTorrentOptions {
-                overwrite: true,
-                output_folder: Some(dir.to_str().unwrap().into()),
-                initial_peers: Some(peers),
-                ..Default::default()
+        let add =
+            |s: Arc<Session>, dir: &Path, only: Option<Vec<usize>>, peers: Vec<SocketAddr>| {
+                let opts = AddTorrentOptions {
+                    overwrite: true,
+                    only_files: only,
+                    output_folder: Some(dir.to_str().unwrap().into()),
+                    initial_peers: Some(peers),
+                    ..Default::default()
+                };
+                let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
+                async move {
+                    let h = s.add_torrent(add, Some(opts)).await.unwrap();
+                    let h = h.into_handle().unwrap();
+                    h.wait_until_initialized().await.unwrap();
+                    h
+                }
             };
-            let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
-            async move {
-                let h = s.add_torrent(add, Some(opts)).await.unwrap();
-                let h = h.into_handle().unwrap();
-                h.wait_until_initialized().await.unwrap();
-                h
-            }
-        };
         let slow = session(&seed_dir, Some(SLOW)).await.unwrap();
-        add(slow.clone(), &seed_dir, vec![]).await;
+        add(slow.clone(), &seed_dir, None, vec![]).await;
         let get = session(&get_dir, None).await.unwrap();
-        let h = add(get.clone(), &get_dir, vec![slow.listen_addr().unwrap()]).await;
-        let mut stream = h.clone().stream(0).await.unwrap();
+        let h = add(
+            get.clone(),
+            &get_dir,
+            Some(vec![1]),
+            vec![slow.listen_addr().unwrap()],
+        )
+        .await;
+        let mut stream = h.clone().stream(1).await.unwrap();
         let read = tokio::spawn(async move {
             let mut b = vec![0u8; PIECE];
             stream.read_exact(&mut b).await.map(|_| b)
         });
         // the slow seed has the piece and sends it
-        let r = crate::stuck::Read {
-            file: 0,
-            at: 0,
-            waited: 12,
+        let said = || {
+            let r = crate::stuck::Read {
+                file: 1,
+                at: 0,
+                waited: 12,
+            };
+            let (span, flying) = (|f| span_of(&h, f), |p| in_flight(&h, p));
+            crate::stuck::to_say(None, 0, vec![r], span, flying)
         };
         let deadline = Instant::now() + Duration::from_secs(20);
         while h.live().map_or(0, |l| l.stats_snapshot().fetched_bytes) == 0 {
             assert!(Instant::now() < deadline, "the slow seed never sent");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let held = held_by(&h, &r).expect("in flight");
-        assert_eq!((held.piece, held.waited, held.helpers), (0, 12, 0));
+        let held = said().expect("in flight");
+        assert_eq!((held.piece, held.waited, held.helpers), (1, 12, 0));
         assert!(!read.is_finished());
 
         // the fast one joins: it dials the bridge's side
         let fast = session(&seed_dir, None).await.unwrap();
         let t0 = Instant::now();
-        add(fast.clone(), &seed_dir, vec![get.listen_addr().unwrap()]).await;
+        add(
+            fast.clone(),
+            &seed_dir,
+            None,
+            vec![get.listen_addr().unwrap()],
+        )
+        .await;
         let got = tokio::time::timeout(Duration::from_secs(10), read).await;
         let got = got.expect("the piece stayed with the slow seed");
         assert!(got.unwrap().unwrap() == data, "its bytes");
         println!("the read had its piece {:?} after the join", t0.elapsed());
-        assert_eq!(held_by(&h, &r), None, "here");
+        assert_eq!(said(), None, "here");
         for s in [get, slow, fast] {
             s.stop().await;
         }
