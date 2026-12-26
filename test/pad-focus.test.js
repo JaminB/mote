@@ -23,6 +23,11 @@ const PAGE = `
     <button class="btn sec" data-k="adopt" data-pad="no" data-want="skip">add to library</button>
     <label class="speed">speed <select class="rate" data-want="skip"></select></label>
   </div>
+  <div class="diskline"><span class="cs">not cached</span><span class="dd">4.2 GB</span><div class="dacts"><button class="link" data-k="disk:0" data-want="target">warm</button><button class="link" data-k="disk:1" data-want="target">keep</button></div></div>
+  <div class="diskline"><span class="cs">kept</span><div class="dacts"><a class="link" href="#/t/1" data-k="disk:0" data-pad="skip" data-want="skip">files</a></div></div>
+  <div class="diskline"><span class="cs">on Den</span><div class="dacts"><button class="link" data-k="disk:0" data-pad="no" data-want="skip">warm</button></div></div>
+  <div class="diskbar"><button class="link" data-want="skip">warm all</button></div>
+  <div class="diskbar diskline"><div class="dacts"><button class="link" data-k="disk:0" data-want="skip">warm all</button><button class="link" data-k="disk:1" data-want="skip">keep all</button></div></div>
   <p class="small"><button class="link" data-want="skip">look up again</button></p>
   <button class="hline" type="button" data-want="target">stream health 82 · streams well</button>
   <p class="hline" data-want="skip">stream health needs the bridge</p></div></section>
@@ -55,7 +60,7 @@ const PAGE = `
 <div id="dock" class="dock"><div class="ctl"><button class="ib go" data-want="skip">play</button><button class="ib tp" data-want="skip">next</button></div></div>
 <div id="dock2" class="dock full"><div class="ctl"><button class="ib go" data-want="skip">mini dock: not full</button></div></div>
 <div id="theater"><header><button class="ib" data-want="skip">close</button></header>
-  <div class="stage"><div class="loader"><div class="lbox"><div class="lact"><button class="btn sec sm" data-want="target">cancel</button><button class="link" data-want="skip">get the bridge</button></div></div></div>
+  <div class="stage"><div class="loader"><div class="lbox"><div class="lact"><button class="btn sec sm" data-want="target">cancel</button><button class="link" data-want="skip">get the bridge</button><button class="link lpeers" data-want="target">hide peers</button></div></div></div>
     <div class="upnext"><div class="actions"><button class="btn sm" data-want="target">play now</button><button class="btn sec sm" data-want="target">cancel</button></div><button class="link un-auto" data-want="skip">auto</button></div></div>
   <footer><button class="btn sec sm" data-want="target">fix audio</button><span class="pbtns"><button class="btn sec sm" data-want="skip">plugin</button></span></footer></div>
 <div id="modal"><div class="dlg"><input class="url" data-want="skip"><button class="btn sm sec" data-want="target">cancel</button>

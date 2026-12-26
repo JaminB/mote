@@ -14,7 +14,7 @@ The loader stays on **finding peers**, or says "No WebRTC peers yet" or "No peer
 
 The loader stays on **buffering video**, or a playing video stops to buffer.
 
-- Look at the speed and the peers it shows. A few slow peers cannot keep up with a large video; with the bridge, **warm** the file on the torrent's page so it is fetched whole before you watch.
+- Look at the speed and the peers it shows. A few slow peers cannot keep up with a large video; with the bridge, press **warm** on the film's or season's page so it is fetched whole before you watch.
 - "waiting for one piece": one slow peer holds the piece playback needs. The bridge asks another peer for it after a while. It usually resolves by itself.
 - "No data for a while": peers stopped sending. Wait, or try again later.
 - Check the bridge's **download** limit and **peers per torrent** on its page.

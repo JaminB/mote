@@ -425,6 +425,30 @@ body.dock-full { overflow: hidden; }
 .lhead { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); }
 .lh { color: var(--text); }
 .lpos { font-size: var(--t-small); color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lpos:empty { display: none; }
+/* the Mote mark (js/motemark.js): a diamond and a name. Hollow: that Mote holds part of this and stands by. Filled: it
+   sends now. The name sits on the baseline of the words beside it, whatever their size; the diamond is centred on it. */
+.mm { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; font-size: var(--t-small); line-height: 1.4; color: var(--faint); white-space: nowrap; transition: color var(--dur-2) linear; }
+.mm i { flex: none; align-self: center; width: 7px; height: 7px; margin: 0 2px; transform: rotate(45deg); border: 1.5px solid var(--accent-lo); transition: background-color var(--dur-2) linear, border-color var(--dur-2) linear; }
+.mm b { font-weight: var(--w-reg); overflow: hidden; text-overflow: ellipsis; }
+.mm.giving { color: var(--text); }
+.mm.giving i { background: var(--accent); border-color: var(--accent); }
+.lhead .mm { margin-left: auto; flex-shrink: 1000; } /* on a narrow screen the name gives way, not the step */
+.lhead .mm + .lpos { margin-left: var(--s1); }
+/* on a phone the player's title has about 90 px beside its buttons: the torrent's own name ran under them, and a row more
+   for the mark would move the picture when playback starts. So: one row, the mark in the chips' place while it is there. */
+.theater header .rs { min-height: 1.4em; }
+.theater header .mm { max-width: 100%; position: relative; z-index: 3; } /* above the picture while it walks there from the loader */
+.theater header .mm.walk { pointer-events: none; }
+@media (max-width: 560px) {
+  .theater header .rs > span:first-child:not(.mm), .theater header .rs:has(> .mm:not([hidden])) > .chip { display: none; }
+  .theater header .rs { height: 1.4em; gap: 1.4em var(--s1); }
+  .theater header .rs:not(:has(> .mm:not([hidden]))) { overflow: hidden; } /* a chip that does not fit is not there, never half a one */
+}
+/* over the film, only while the player fills the window (its header is off screen) */
+.mmover { position: absolute; left: calc(var(--s4) + env(safe-area-inset-left, 0px)); top: calc(var(--s4) + var(--safe-t)); z-index: 2; padding: 3px var(--s2) 3px 6px; font-size: var(--t-body);
+  background: var(--veil); border-radius: var(--r); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--dur-2) linear, visibility var(--dur-2) linear, color var(--dur-2) linear; }
+.mmover.on { opacity: 1; visibility: visible; }
 .lline { position: relative; height: 2px; margin: var(--s3) 0 var(--s2); background: var(--line); overflow: hidden; }
 .lline i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); transition: width var(--dur-2) linear; }
 .lline.ind i { width: 30%; animation: slide 1.6s ease-in-out infinite; }
@@ -442,7 +466,17 @@ body.dock-full { overflow: hidden; }
 .lsteps li.active .mk { background: var(--accent); }
 .lsteps li.failed .mk { background: var(--warn); }
 .lact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-top: var(--s5); font-size: var(--t-small); }
-.lact:empty { display: none; }
+.lact:not(:has(> :not([hidden]))) { display: none; }
+.lact .lpeers { margin-left: auto; color: var(--faint); text-decoration-color: transparent; }
+.lact .lpeers:hover, .lact .lpeers:focus-visible { color: var(--dim); text-decoration-color: var(--ctl); }
+/* the swarm (js/swarm.js): one canvas above the words. Its box is kept from the first frame, so the words never move when
+   it fades in; --sw comes from swarmSize() */
+.lswarm { display: block; width: var(--sw); height: var(--sw); margin: 0 auto var(--s4); opacity: 0; transition: opacity var(--dur-2) linear; }
+.lswarm.on { opacity: 1; }
+/* playback starts: the loader dissolves over the first frames */
+.loader.out { opacity: 0; transition: opacity var(--dur-2) linear; }
+.loader.out .lbox { pointer-events: none; }
+.loader.out .lswarm { transform: scale(.94); transition: opacity var(--dur-2) linear, transform var(--dur-2) var(--ease-out); }
 .loader.compact { place-items: end center; padding-bottom: 72px; } /* clear of the native controls */
 .loader.compact .lbox { width: min(360px, 100%); padding: var(--s3) var(--s4); background: var(--veil); border-radius: var(--r); }
 .loader.compact .lh { font-size: var(--t-body); font-weight: var(--w-reg); }
@@ -463,6 +497,31 @@ body.dock-full { overflow: hidden; }
 .diskbar .quietline { margin: 0; }
 .diskbar .dlabel { text-transform: lowercase; }
 .diskbar .dsum { color: var(--text); }
+/* the disk line on an item's own page: what is on disk, and warm / keep. Its height is there before its words are */
+/* --disk-w: about as wide as its words are, and the same whatever they say */
+.diskline { --disk-w: 340px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: var(--s4); margin-top: var(--s4);
+  font-size: var(--t-small); line-height: 20px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.diskline .warnw, .cs.stuck { color: var(--warn); }
+/* the bar keeps its room while there is none, so the links under it stand still in every state */
+.diskline .meter { grid-column: 1 / -1; width: min(var(--disk-w), 100%); margin: var(--s2) 0 var(--s1); }
+/* without a bar the links come up to the words, and what they leave stays below them: nothing under the line moves */
+.diskline .meter.off { height: 0; margin: 0 0 var(--s1); }
+.meter.off + .dacts { margin-bottom: calc(var(--s2) + 2px); }
+.dacts { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s4); width: min(var(--disk-w), 100%); min-height: 20px; }
+.dacts .link { font-size: var(--t-small); text-transform: lowercase; }
+/* under the bar's far end: away from what started it, and from what goes on with it */
+.dacts .stop { margin-left: auto; }
+.dsec .diskline { margin: 0 0 var(--s4); }
+.fetchword { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 760px) {
+  /* one under the other: state, words, bar, and links a thumb can press */
+  .diskline { --disk-w: 100%; grid-template-columns: minmax(0, 1fr); }
+  .diskline .meter { margin: var(--s1) 0 0; }
+  .diskline .meter.off { margin: 0; }
+  .meter.off + .dacts { margin-bottom: calc(var(--s1) + 2px); }
+  .dacts { min-height: 44px; }
+  .dacts .link { min-height: 44px; display: inline-flex; align-items: center; }
+}
 .badge .disk.cached, .badge .disk.kept, .badge.disk.cached, .badge.disk.kept { color: var(--accent); }
 .tile .art .badge.disk { left: auto; right: var(--s2); top: auto; bottom: var(--s2); }
 ul.kept { list-style: none; margin: var(--s1) 0 0; padding: 0; font-size: var(--t-small); color: var(--dim); position: relative; z-index: 1; }
@@ -620,6 +679,8 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .tile .unw, .dot { forced-color-adjust: none; background: CanvasText; }
   .dot.live, .tile .unw { background: Highlight; }
   .prog i, .meter i, .bar i, .lline i { forced-color-adjust: none; background: Highlight; }
+  .mm i { forced-color-adjust: none; border-color: CanvasText; }
+  .mm.giving i { background: Highlight; border-color: Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -908,6 +969,9 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
   /* "mote · everywhere ▾   ● open settings" on one line, the search field on its own below it */
   .bar1 { position: relative; flex-wrap: wrap; row-gap: var(--s2); }
   .bar1 .qbox { order: 10; flex: 1 0 100%; }
+  /* "fetching 3" stands beside the search field: on the first line it would push settings onto a line of its own */
+  .bar1 .fetchword { order: 11; min-height: 44px; display: inline-flex; align-items: center; }
+  .bar1:has(.fetchword:not([hidden])) .qbox { flex: 1 0 calc(100% - 120px); }
   .bar1 .mode { font-size: 0; } .bar1 .mode .dot { margin: 0; }
   .scope-wrap { position: static; }
   .scope { min-height: 44px; }
@@ -967,7 +1031,7 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
   /* the scope switch and its menu (nav.js), and a place tile's actions: 44 px like the rest */
   .scope, .scope-item, .pacts .link { min-height: 44px; }
   /* media uplift: the season heading's mark-watched link and the up-next card's autoplay link */
-  .dsec-h .link, .upnext .un-auto { min-height: 44px; }
+  .dsec-h .link, .upnext .un-auto, .lact .lpeers { min-height: 44px; }
   /* the edit dialogs' fields (album artist, album, year; a film's title and year) */
   .field input, .field select { min-height: 44px; }
   input[type=range] { height: 28px; margin-block: -8px; } /* the hit area grows, the layout keeps 12 px */
@@ -989,6 +1053,10 @@ body.pad :is(#tabs, .stabs, .apptabs, .ptabs) :focus { color: var(--text); }
 body.pad .tile:has(> :focus) { z-index: 2; }
 body.pad .tile > :focus .art { transform: scale(1.06); transition: transform var(--dur-1) var(--ease-out); }
 body.pad .tile > :focus .t { color: var(--text); }
+body.pad .diskline { --disk-w: 520px; font-size: var(--t-body); line-height: 1.5; gap: var(--s2) var(--s5); }
+body.pad .dmain .diskline { margin-top: var(--s5); }
+body.pad .diskline .link { font-size: var(--t-body); color: var(--text); padding: var(--s1) var(--s2); margin: calc(-1 * var(--s1)) calc(-1 * var(--s2)); }
+body.pad .diskline .cs { font-size: var(--t-small); }
 body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 @media (prefers-reduced-motion: reduce) { #padring { transition: none; } body.pad .tile > :focus .art { transform: none; } }
 /* "fill": a remote cannot ask for real full screen (that needs a press on this device), so the player
