@@ -7,7 +7,7 @@
 // lies over what the bridge says, in memory only: a page closed before a torrent's file details arrive has
 // started nothing.
 import { fmtBytes, fmtSpeed, plural } from './format.js'
-import { pct, keptPlace, STATE_LABEL, MARK_LABEL } from './cache.js'
+import { pct, keptPlace, STATE_LABEL, MARK_LABEL, NO_DETAILS } from './cache.js'
 import { etaWords } from './downloads.js'
 import { fromText } from './stages.js'
 
@@ -49,6 +49,7 @@ export function targetsOf (item, kind, { season = null, length = () => 0 } = {})
 
 // pending: Map<hash, { files: Map<index, mode>, at, resolving }>. Index ALL stands for every file of a torrent
 // whose file list nobody has yet. resolving: the bridge is getting the file details; nothing is sent until then.
+// queued: that request waits for others like it.
 export const ALL = -1
 
 /**
@@ -97,23 +98,65 @@ export function settle (pending, hash, put) {
 }
 
 /**
- * The torrents whose file details are asked for, a few at a time in the order asked: each holds one of the browser's
- * six connections to the bridge for as long as peers take, and playing, stopping and the page itself need the others.
- * run(hash) -> Promise. drop(hash) -> 'running' (the caller ends it), 'waiting' (nothing was sent) or null.
+ * A request for a mode that took too long: whether the bridge did it is not known, so its state is read before anything
+ * is said or asked again. put: nextPut's; files: the torrent's fileStates read since, or null when the bridge does not
+ * know it; read: that state could be read at all; tries: how often this torrent's requests took too long.
+ * -> 'done' | 'again' (a mode is set, not added to, so the same request twice does no harm) | 'failed' | 'silent'
+ */
+export function afterTimeout (put, { files, read, tries }) {
+  if (!read) return 'silent'
+  if (files?.length && !modePlan(put.files.map(i => ({ h: '', i })), put.mode, () => files).puts.length) return 'done'
+  return tries < 2 ? 'again' : 'failed'
+}
+export const LATE = {
+  failed: 'The bridge did not answer in time. Try again in a moment.',
+  silent: 'The bridge does not answer, so it is not known whether it did this. Look again in a moment.'
+}
+
+/** One message for a press that asked for `total` torrents, of which n ended for this reason (cache.js bridgeError's words). */
+export function failWords (why, n, total) {
+  if (total < 2) return why
+  return why === NO_DETAILS ? `The bridge could not get the file details of ${n} of ${total} torrents. Try again when they have peers.` : `${n} of ${total} torrents: ${why}`
+}
+
+/**
+ * The torrents whose file details are asked for, a few at a time: each holds one of the browser's six connections to the
+ * bridge for as long as peers take, and playing, stopping and the page itself need the others. Presses take turns, the
+ * newest first, and one with nothing under way may start one beside the two: a season nobody shares does not hold up the
+ * film asked for after it. run(hash) -> Promise. drop(hash) -> 'running' (the caller ends it), 'waiting' (nothing was
+ * sent) or null.
  */
 export const DETAILS_AT_ONCE = 2
 export function createAskQueue ({ run, max = DETAILS_AT_ONCE }) {
-  const waiting = new Set(); const running = new Set()
-  function pump () {
-    for (const hash of waiting) {
-      if (running.size >= max) return
+  const waiting = new Map() // hash -> its press, in the order asked
+  const running = new Map()
+  const turns = new Map() // press -> its last turn; one that had none is before all others
+  let turn = 0
+  function next () {
+    let best = null
+    for (const [hash, press] of waiting) {
       if (running.has(hash)) continue // stopped and asked again: once the first is over
-      waiting.delete(hash); running.add(hash)
-      Promise.resolve().then(() => run(hash)).catch(() => {}).finally(() => { running.delete(hash); pump() })
+      const mine = [...running.values()].filter(p => p === press).length
+      if (running.size >= max && (mine || running.size > max)) continue
+      const at = turns.get(press) ?? -press
+      if (!best || mine < best.mine || (mine === best.mine && at < best.at)) best = { hash, press, mine, at }
+    }
+    return best
+  }
+  function pump () {
+    for (let n = next(); n; n = next()) {
+      const { hash, press } = n
+      waiting.delete(hash); running.set(hash, press); turns.set(press, ++turn)
+      Promise.resolve().then(() => run(hash)).catch(() => {}).finally(() => {
+        running.delete(hash)
+        if (!waiting.size && !running.size) turns.clear()
+        pump()
+      })
     }
   }
   return {
-    add (hash) { waiting.add(hash); pump() },
+    /** press: a number that grows with each press, from 1. */
+    add (hash, press = 1) { if (waiting.get(hash) !== press) waiting.delete(hash); waiting.set(hash, press); pump() },
     drop (hash) { const w = waiting.delete(hash); return running.has(hash) ? 'running' : w ? 'waiting' : null },
     running: hash => running.has(hash),
     get size () { return running.size + waiting.size }
@@ -179,7 +222,7 @@ function overlay (r, fs, ask) {
 // Why a file being fetched stands where it stands. The first that applies.
 function statusOf (r, f, w) {
   const e = w.pending?.get(r.h)
-  if (e?.resolving && askOf(w.pending, r.h, r.i)) return 'resolving'
+  if (e?.resolving && askOf(w.pending, r.h, r.i)) return e.queued ? 'queued' : 'resolving'
   if (askOf(w.pending, r.h, r.i)) return 'starting'
   const live = w.liveOf(r.h)
   if (live?.state === 'error') return 'error'
@@ -193,7 +236,7 @@ function statusOf (r, f, w) {
 }
 // What a set says when its files differ: something arriving first, then what will go on by itself, then what needs
 // the user. A torrent in error beside one still fetching is said once the other is done.
-const ORDER = ['fetching', 'checking', 'starting', 'resolving', 'waiting', 'error', 'peers', 'stalled', 'paused']
+const ORDER = ['fetching', 'checking', 'starting', 'resolving', 'queued', 'waiting', 'error', 'peers', 'stalled', 'paused']
 
 /**
  * How a set of files stands. refs: targetsOf's; fileOf(h, i): fileState or null (the bridge does not know it);
@@ -363,6 +406,7 @@ export function lineWords (st, fit = ANY, live = null, { version = '', noun = ''
     const label = STATE_LABEL[st.mode === 'keep' ? 'keeping' : 'warming']
     const cls = st.mode === 'keep' ? 'keeping' : 'warming'
     if (st.status === 'resolving') return line(label, cls, `getting file details · ${st.waited} s`)
+    if (st.status === 'queued') return line(label, cls, 'waiting its turn')
     if (st.status === 'error') return line(label, cls, `stopped by an error · ${pct(st.fraction)} is on disk`, { warn: true, fraction: st.fraction })
     if (st.status === 'starting' && !st.have) return line(label, cls, 'starting', { fraction: 0 })
     const amount = `${pct(st.fraction)} of ${fmtBytes(st.size)}`
@@ -439,6 +483,7 @@ export function cornerWords (st, { noun = '' } = {}) {
   }
   const verb = STATE_LABEL[st.mode === 'keep' ? 'keeping' : 'warming']
   if (st.status === 'resolving') return at('wait', '', verb + ', getting file details')
+  if (st.status === 'queued') return at('wait', '', verb + ', waiting its turn')
   const text = noun ? `${st.done} of ${st.units}` : pct(st.fraction)
   const why = { waiting: 'waiting for the stream', paused: 'paused', stalled: 'waiting for peers', error: 'stopped by an error' }[st.status]
   const cls = AMBER.has(st.status) ? 'stuck' : why ? 'wait' : 'going'

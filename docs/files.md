@@ -49,7 +49,8 @@ What a press fetches:
 
 The line can also say:
 
-- **getting file details**: the bridge does not have the torrent's file list yet and asks peers for it first, for two torrents at a time, so the first episodes of a season can be on their way while the others wait here. If you close Mote before it arrives, nothing was started for that torrent.
+- **getting file details**: the bridge does not have the torrent's file list yet and asks peers for it first. If you close Mote before it arrives, nothing was started for that torrent.
+- **waiting its turn**: Mote asks for the file details of a few torrents at a time, and this one is not asked for yet. What you pressed last goes first.
 - **waiting for the stream**: something is playing and needs the connection. It goes on by itself.
 - **paused**: you paused it under **fetching now** on the bridge's page. **resume** starts it again.
 - **waiting for peers**: nobody is sending it right now. The words turn amber after two minutes; the bridge keeps trying.

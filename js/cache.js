@@ -300,9 +300,10 @@ export function adoptEntry (t, trackers = []) {
 }
 
 /** A bridge refusal, in words for a toast. resolving: it was asked for the torrent's file details first. */
+export const NO_DETAILS = 'The bridge could not get this torrent\'s file details. Try again when it has peers.'
 export function bridgeError (status, text = '', { resolving = false } = {}) {
   const t = String(text || '').trim()
-  if (resolving && (status === 404 || status === 504)) return 'The bridge could not get this torrent\'s file details. Try again when it has peers.'
+  if (resolving && (status === 404 || status === 504)) return NO_DETAILS
   if (resolving && status === 409 && /stopped/.test(t)) return 'Everything was stopped on the bridge page. Resume there, then try again.'
   if (/being read/.test(t)) return 'It is being played right now. Close the player, wait a moment and try again.'
   if (/cache limit/.test(t)) return 'That is larger than the cache limit. Keep it instead, or start the bridge with a bigger --cache-limit.'

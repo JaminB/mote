@@ -33,9 +33,9 @@ import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, nor
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
   ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
-  servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
+  servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord } from './disk.js'
+import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -110,6 +110,7 @@ const S = {
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
+  saving: new Map(), // infohash -> downloads pressed there and not over, from the press on
   exact: new Map(), // "hash:idx" -> seconds a plugin or a book's timeline asked to start at (applied as given, stages.js startAt)
   hold: new Set(), // "hash:idx" opened by moving through a paused book: loaded there, not started
   rate: new Map(), // "hash:idx" -> a playback speed a plugin asked for with that file
@@ -136,12 +137,14 @@ function attach (t) {
   t.on('error', e => {
     t.__failed = !t.ready // it never got its file details: fileDetails() makes a new one when asked again
     // keep or warm asked for them: that says so itself, in its own words
-    if (!(t.__failed && DISK.asks.running(hash))) toast('Torrent error: ' + (e.message || e), 'bad')
+    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast('Torrent error: ' + (e.message || e), 'bad')
   })
   t.on('close', () => { if (S.live.get(hash) === t) S.live.delete(hash) })
   t.__t0 = Date.now()
   whenReady(t).then(onReady).catch(() => {})
 }
+
+const magnetOf = hash => { const e = lib.get(hash); return buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }) }
 
 // bg: the background peek queue (the bridge then makes it wait while a stream plays). handles.js decides
 // who gets which object: a background add the user now wants becomes theirs (a stream elsewhere no longer
@@ -151,7 +154,7 @@ const connect = createConnector({
   live: S.live,
   connecting: S.connecting,
   find: hash => engine.find(hash),
-  add: (hash, bg) => { const e = lib.get(hash); return engine.add(buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }), { bg }) },
+  add: (hash, bg) => engine.add(magnetOf(hash), { bg }),
   attach
 })
 
@@ -184,6 +187,8 @@ function maybeAutoplay (t) {
 
 // opened, playing or about to play, or being saved
 const inUse = hash => peekBusy(hash) || S.opening?.hash === hash || tv?.hash === hash
+// something reads through its object, which must then stay the one it is (the torrent's page takes another)
+const inHand = hash => peeking.has(hash) || S.saving.has(hash) || [S.play, S.video, S.opening, tv].some(x => x?.hash === hash)
 
 // Free peers/sockets for torrents nobody is looking at or listening to.
 function gc () {
@@ -211,14 +216,22 @@ function release (hash) {
 // The bridge's /state: what is on disk. Read from the bridge every time, never stored by the page
 // (the bridge is the source of truth; the library keeps names and metadata).
 // changed: the torrents the page set a mode of since the answer under way was asked for
-const C = { state: null, loading: null, sig: '', at: 0, rev: 0, changed: new Set() }
+const C = { state: null, loading: null, sig: '', at: 0, rev: 0, changed: new Set(), reads: 0 }
+const ANSWER_MS = 20000 // the bridge answers /state and a mode at once: after this something hangs, and the rest goes on
 function refreshCache () {
   if (engine.mode !== 'bridge') { C.state = null; return Promise.resolve(null) }
   if (C.loading) return C.loading
   C.changed.clear()
   // an answer asked for before a mode was set would bring that torrent's old modes back for a moment (mergeState)
-  C.loading = engine.cacheState().then(st => { C.state = mergeState(st, C.state, C.changed); C.at = Date.now(); C.failed = false; return C.state }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
+  C.loading = engine.cacheState(AbortSignal.timeout(ANSWER_MS)).then(st => { C.reads++; C.state = mergeState(st, C.state, C.changed); C.at = Date.now(); C.failed = false; return C.state }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
   return C.loading
+}
+// The state as it is from now on (an answer under way was asked for before). -> whether the bridge gave it
+async function readState () {
+  await C.loading
+  const n = C.reads
+  await refreshCache()
+  return C.reads !== n
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
 // Trackers the library holds that the bridge lost (trackersToRestore): sent one at a time, a second
@@ -394,8 +407,8 @@ async function setModes (hash, idxs, mode) {
 /* ---- keep and warm without playing: an item page's disk line (js/disk.js decides and words it) ---- */
 // pending: what the user asked and the bridge has not answered, in memory only (disk.js want); line: the one line
 // of the page on screen; rows: the words of the rows under it; asks: the torrents whose file details are asked for, two
-// at a time; stops: what is said once the bridge has done it
-const DISK = { pending: new Map(), asks: createAskQueue({ run: hash => fileDetails(hash) }), stops: [], growth: createGrowth(), line: null, rows: [], sending: false, pressed: 0 }
+// at a time; stops: what is said once the bridge has done it; presses: what failed of each, said once when it is over
+const DISK = { pending: new Map(), asks: createAskQueue({ run: hash => fileDetails(hash) }), stops: [], presses: new Set(), n: 0, growth: createGrowth(), line: null, rows: [], sending: false, pressed: 0 }
 const lengthAt = (hh, i) => (lib.get(hh) || merged().byHash?.get(hh))?.files?.[i]?.l || 0
 const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, length: lengthAt })
 const diskSet = refs => {
@@ -467,6 +480,7 @@ function fillDiskLine (L, w, press, { files = '', adds = false } = {}) {
 }
 
 function drawDisk () {
+  sayEnds()
   setText(fetchWord, engine.mode === 'bridge' ? fetchingWord(dlSnap()) : '')
   fetchWord.hidden = !fetchWord.textContent
   if (DISK.line?.el.isConnected) drawDiskLine()
@@ -502,23 +516,34 @@ function pressDisk (a, refs, name) {
   const stop = a.mode === 'stream'
   const words = pressWords(a.mode, name, stop || typeof refs === 'string' ? 0 : diskSet(refs).need)
   DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
+  const press = { n: ++DISK.n, total: by.size, failed: new Map() }
+  DISK.presses.add(press)
   for (const [hash, idxs] of by) {
     if (!stop) adoptRemote(hash)
     want(DISK.pending, hash, a.mode, idxs, now)
     const e = DISK.pending.get(hash)
-    if (e) e.mine ||= lib.has(hash); else endAsk(hash) // taken back before the bridge had its file details
+    if (e) { e.mine ||= lib.has(hash); e.press = press } else endAsk(hash) // taken back before the bridge had its file details
   }
   // a stop is said when it is true: at once where nothing had been started, else when the bridge has done it
   if (stop) DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words }); else say(words)
-  sayStops()
   sendModes()
   drawDisk()
 }
 
-function sayStops () {
+// What the last press came to, once it is over: a stop that is done, and what failed, one message for each reason.
+function sayEnds () {
   const done = s => !s.hashes.some(hh => DISK.pending.has(hh))
   for (const s of DISK.stops.filter(done)) say(s.words)
   DISK.stops = DISK.stops.filter(s => !done(s))
+  for (const p of DISK.presses) {
+    if ([...DISK.pending.values()].some(e => e.press === p)) continue
+    DISK.presses.delete(p)
+    for (const [why, n] of p.failed) toast(failWords(why, n, p.total), 'bad')
+  }
+}
+function failAsk (hash, e, why) {
+  e.press.failed.set(why, (e.press.failed.get(why) || 0) + 1)
+  dropAsk(hash)
 }
 // What was asked of a torrent is over without being done: removed from the library, or refused.
 function dropAsk (hash) {
@@ -542,7 +567,6 @@ async function sendModes () {
   if (DISK.sending) return
   DISK.sending = true
   let sent = false
-  const told = new Set() // a season refused twenty times for one reason is one message
   try {
     for (let more = true; more;) {
       more = false
@@ -550,28 +574,31 @@ async function sendModes () {
         if (e.resolving || DISK.pending.get(hash) !== e) continue
         if (leftLibrary(hash, e)) { dropAsk(hash); continue }
         const files = fileStates(hash)
-        if (!files) { e.resolving = true; DISK.asks.add(hash); continue }
+        if (!files) { e.resolving = e.queued = true; DISK.asks.add(hash, e.press.n); continue }
         const put = nextPut(DISK.pending, hash, files)
         if (!put) continue
         more = sent = true
         try {
-          putTorrent(await engine.setMode(hash, put.idx, put.mode))
+          putTorrent(await engine.setMode(hash, put.idx, put.mode, AbortSignal.timeout(ANSWER_MS)))
           settle(DISK.pending, hash, put)
+          e.late = 0
         } catch (err) {
-          // the bridge forgot it since /state was read: get the file details, once
-          if (err.status === 404 && /unknown torrent/.test(err.message) && !e.again) { e.again = true; dropTorrent(hash) } else {
-            dropAsk(hash)
-            const why = bridgeError(err.status, err.message, { resolving: e.again })
-            if (!told.has(why)) toast(why, 'bad')
-            told.add(why)
-          }
+          const still = DISK.pending.get(hash) === e
+          if (err.name === 'TimeoutError') {
+            const read = await readState()
+            const then = afterTimeout(put, { files: fileStates(hash), read, tries: e.late = (e.late || 0) + 1 })
+            if (then === 'done') settle(DISK.pending, hash, put)
+            else if (then !== 'again' && DISK.pending.get(hash) === e) failAsk(hash, e, LATE[then])
+          } else if (err.status === 404 && /unknown torrent/.test(err.message) && !e.again) {
+            // the bridge forgot it since /state was read: get the file details, once
+            e.again = true; dropTorrent(hash)
+          } else if (still) failAsk(hash, e, bridgeError(err.status, err.message, { resolving: e.again }))
         }
-        sayStops()
         drawDisk()
       }
     }
   } finally { DISK.sending = false }
-  sayStops() // also what needed no request
+  drawDisk() // also for what needed no request
   if (!sent) return
   await C.loading
   await refreshCache()
@@ -580,33 +607,40 @@ async function sendModes () {
 
 // The bridge does not know this torrent's files: it gets them (from the library's magnet, as opening the torrent's page
 // does), then what was asked is sent. Closing the page before that starts nothing.
+const DETAILS_MS = 70000 // the bridge itself gives up on peers after 60 s and says so
 async function fileDetails (hash) {
   const e = DISK.pending.get(hash)
   if (!e) return // stopped or removed while it waited its turn
   const over = () => DISK.pending.get(hash) !== e // stopped meanwhile, and perhaps asked again: that is another ask
   if ([...e.files.values()].every(m => m === 'stream')) { DISK.pending.delete(hash); return } // a stop of what was never started
+  e.queued = false; e.at = Date.now()
+  const letGo = t => { if (!t.ready && !inUse(hash) && !peekWaiting.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) } }
   try {
     if (!fileStates(hash)) {
       let t = await connect(hash)
-      // one that failed, or is left from before the bridge forgot the torrent, asks nothing more
-      if (t.__failed || t.ready) { S.live.delete(hash); engine.destroy(t); t = await connect(hash) }
+      if (t.ready) await readState() // the page has its details: so has the bridge, though the last state read came before
+      const stale = !over() && !fileStates(hash) && (t.__failed || t.ready)
+      // one that failed, or is left from before the bridge forgot the torrent, asks nothing more: another takes its
+      // place, unless something reads through it, which then goes on with it
+      if (stale && t.ready && inHand(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS))
+      else if (stale) {
+        S.live.delete(hash); engine.destroy(t); t = await connect(hash)
+      }
       t.__asked = true
-      if (over()) { if (!t.ready && !inUse(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) } return }
-      await whenReady(t)
+      if (over()) return letGo(t)
+      const came = await Promise.race([whenReady(t).then(() => true), sleep(DETAILS_MS).then(() => false)])
       // the bridge has it now. An answer that does not come says nothing about the torrent, so it is asked again.
       for (let n = 0; !over() && !fileStates(hash); n++) {
-        if (n === 5) throw new Error('The bridge did not answer. Try again in a moment.')
         if (n) await sleep(1000)
-        await C.loading // asked for before the bridge had it
-        await refreshCache()
+        if (await readState() && !came && !fileStates(hash)) { letGo(t); throw Object.assign(new Error('no metadata'), { status: 504 }) }
+        if (n === 2 && !fileStates(hash)) throw new Error(LATE.failed)
       }
     }
     if (over()) return
     e.resolving = false
   } catch (err) {
     if (over()) return
-    DISK.pending.delete(hash)
-    toast(bridgeError(err.status, err.message, { resolving: true }), 'bad')
+    failAsk(hash, e, err.name === 'TimeoutError' ? NO_DETAILS : bridgeError(err.status, err.message, { resolving: true }))
   }
   drawDisk()
   sendModes()
@@ -719,7 +753,7 @@ const peeking = new Map() // hash -> the pass in flight
 const peekRelease = new Set() // gc skipped these while they were peeked: let them go when the pass ends
 const peekWaiting = new Set() // connected by the background queue, which lets them go itself
 const peekOn = () => lib.pref('peek') !== 0
-const peekBusy = hash => S.cur === hash || S.play?.hash === hash || S.video?.hash === hash || [...S.dl.keys()].some(k => k.startsWith(hash))
+const peekBusy = hash => S.cur === hash || S.play?.hash === hash || S.video?.hash === hash || S.saving.has(hash) || [...S.dl.keys()].some(k => k.startsWith(hash))
 const peekStats = { bytes: 0, torrents: 0, files: 0, pictures: 0, failed: 0 } // for automated checks
 function peekTorrent (t) {
   const hash = t.infoHash
@@ -4572,12 +4606,22 @@ audio.addEventListener('timeupdate', () => {
 /* --------------------------------------------------------------- downloading */
 
 async function saveFile (hash, idx, dirHandle) {
-  const t = await connect(hash).catch(() => null)
-  if (!t) return toast('Could not connect to download.', 'bad')
-  await whenReady(t)
-  const f = t.files[idx]
   const k = key(hash, idx)
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
+  S.saving.set(hash, (S.saving.get(hash) || 0) + 1) // from the press on: nothing else lets go of the torrent while it connects
+  try { return await saveNow(hash, idx, dirHandle) } finally {
+    const n = S.saving.get(hash) - 1
+    if (n) S.saving.set(hash, n); else S.saving.delete(hash)
+  }
+}
+async function saveNow (hash, idx, dirHandle) {
+  const k = key(hash, idx)
+  const t = await connect(hash).catch(() => null)
+  try { if (!t) throw new Error('no torrent'); await whenReady(t) } catch {
+    if (!t?.__failed) toast('Could not connect to download.', 'bad') // else its error was just shown
+    return false
+  }
+  const f = t.files[idx]
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
@@ -4609,7 +4653,7 @@ async function saveAll (hash) {
   try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }) } catch { return }
   const e = lib.get(hash)
   toast(`Saving ${e.files.length} files…`)
-  for (let i = 0; i < e.files.length; i++) await saveFile(hash, i, dir)
+  for (let i = 0; i < e.files.length; i++) if (await saveFile(hash, i, dir) === false) return // no connection: said once
   toast('All files saved.')
 }
 

@@ -464,13 +464,16 @@ body.dock-full { overflow: hidden; }
 .diskbar .dlabel { text-transform: lowercase; }
 .diskbar .dsum { color: var(--text); }
 /* the disk line on an item's own page: what is on disk, and warm / keep. Its height is there before its words are */
-.diskline { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: var(--s4); margin-top: var(--s4);
+/* --disk-w: about as wide as its words are, and the same whatever they say */
+.diskline { --disk-w: 340px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: var(--s4); margin-top: var(--s4);
   font-size: var(--t-small); line-height: 20px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .diskline .warnw, .cs.stuck { color: var(--warn); }
 /* the bar keeps its room while there is none, so the links under it stand still in every state */
-.diskline .meter { grid-column: 1 / -1; width: min(520px, 100%); margin: var(--s2) 0 var(--s1); }
-.diskline .meter.off { visibility: hidden; }
-.dacts { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s4); width: min(520px, 100%); min-height: 20px; }
+.diskline .meter { grid-column: 1 / -1; width: min(var(--disk-w), 100%); margin: var(--s2) 0 var(--s1); }
+/* without a bar the links come up to the words, and what they leave stays below them: nothing under the line moves */
+.diskline .meter.off { height: 0; margin: 0 0 var(--s1); }
+.meter.off + .dacts { margin-bottom: calc(var(--s2) + 2px); }
+.dacts { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s4); width: min(var(--disk-w), 100%); min-height: 20px; }
 .dacts .link { font-size: var(--t-small); text-transform: lowercase; }
 /* under the bar's far end: away from what started it, and from what goes on with it */
 .dacts .stop { margin-left: auto; }
@@ -478,8 +481,10 @@ body.dock-full { overflow: hidden; }
 .fetchword { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 760px) {
   /* one under the other: state, words, bar, and links a thumb can press */
-  .diskline { grid-template-columns: minmax(0, 1fr); }
+  .diskline { --disk-w: 100%; grid-template-columns: minmax(0, 1fr); }
   .diskline .meter { margin: var(--s1) 0 0; }
+  .diskline .meter.off { margin: 0; }
+  .meter.off + .dacts { margin-bottom: calc(var(--s1) + 2px); }
   .dacts { min-height: 44px; }
   .dacts .link { min-height: 44px; display: inline-flex; align-items: center; }
 }
@@ -1012,7 +1017,7 @@ body.pad :is(#tabs, .stabs, .apptabs, .ptabs) :focus { color: var(--text); }
 body.pad .tile:has(> :focus) { z-index: 2; }
 body.pad .tile > :focus .art { transform: scale(1.06); transition: transform var(--dur-1) var(--ease-out); }
 body.pad .tile > :focus .t { color: var(--text); }
-body.pad .diskline { font-size: var(--t-body); line-height: 1.5; gap: var(--s2) var(--s5); }
+body.pad .diskline { --disk-w: 520px; font-size: var(--t-body); line-height: 1.5; gap: var(--s2) var(--s5); }
 body.pad .dmain .diskline { margin-top: var(--s5); }
 body.pad .diskline .link { font-size: var(--t-body); color: var(--text); padding: var(--s1) var(--s2); margin: calc(-1 * var(--s1)) calc(-1 * var(--s2)); }
 body.pad .diskline .cs { font-size: var(--t-small); }

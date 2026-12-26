@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { fileState } from '../js/cache.js'
+import { fileState, bridgeError } from '../js/cache.js'
 import {
-  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, modePlan, createGrowth, setState, fits, choices, lineWords, rowWord,
+  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, choices, lineWords, rowWord,
   pressWords, finishWords, fetchingWord, cornerWords, headWords
 } from '../js/disk.js'
 
@@ -160,6 +160,32 @@ describe('an ask across the bridge\'s answers', () => {
   })
 })
 
+describe('afterTimeout', () => {
+  const put = { idx: null, mode: 'keep', files: [0, 1] }
+  const at = (...fs) => ({ files: fs.map(f => fileState(f)), read: true, tries: 1 })
+  it('is done when the bridge did it, whoever answered', () => {
+    expect(afterTimeout(put, at(file('keep', 0), kept()))).toBe('done')
+    expect(afterTimeout({ idx: 0, mode: 'stream', files: [0] }, at(file('stream', 5)))).toBe('done')
+    expect(afterTimeout({ idx: 0, mode: 'warm', files: [0] }, at(cached()))).toBe('done')
+  })
+  it('asks once more when it did not, then says so', () => {
+    expect(afterTimeout(put, at(file('keep', 0), none()))).toBe('again')
+    expect(afterTimeout(put, { ...at(none(), none()), tries: 2 })).toBe('failed')
+    expect(afterTimeout(put, { files: null, read: true, tries: 1 })).toBe('again')
+  })
+  it('claims nothing when the state cannot be read either', () => {
+    expect(afterTimeout(put, { ...at(none(), none()), read: false })).toBe('silent')
+  })
+})
+
+describe('failWords', () => {
+  it('counts only where there is something to count', () => {
+    expect(failWords('No peers.', 1, 1)).toBe('No peers.')
+    expect(failWords('No peers.', 4, 20)).toBe('4 of 20 torrents: No peers.')
+    expect(failWords(bridgeError(504, '', { resolving: true }), 4, 20)).toBe('The bridge could not get the file details of 4 of 20 torrents. Try again when they have peers.')
+  })
+})
+
 describe('createAskQueue', () => {
   const tick = () => new Promise(resolve => setTimeout(resolve))
   function make () {
@@ -179,6 +205,25 @@ describe('createAskQueue', () => {
     end.a.resolve(); await tick()
     expect(began).toEqual(['a', 'b', 'c', 'd'])
     expect([q.running('a'), q.running('d')]).toEqual([false, true])
+  })
+  it('takes turns between presses, the newest first', async () => {
+    const { q, began, end } = make()
+    for (const h of ['a1', 'a2', 'a3', 'a4', 'a5']) q.add(h, 1)
+    await tick()
+    expect(began).toEqual(['a1', 'a2'])
+    for (const h of ['b1', 'b2', 'b3']) q.add(h, 2)
+    q.add('c1', 3)
+    await tick()
+    expect(began).toEqual(['a1', 'a2', 'b1']) // one beside the two, for a press with nothing under way, never more
+    expect(q.size).toBe(9)
+    end.a1.reject(new Error('no peers')); await tick()
+    expect(began.slice(3)).toEqual(['c1'])
+    end.a2.reject(new Error('no peers')); await tick()
+    expect(began.slice(4)).toEqual(['a3'])
+    end.b1.resolve(); await tick()
+    expect(began.slice(5)).toEqual(['b2'])
+    end.c1.resolve(); await tick()
+    expect(began.slice(6)).toEqual([]) // two presses again, and each has its one
   })
   it('forgets what waits when it is stopped, and says what is under way', async () => {
     const { q, began, end } = make()
@@ -381,6 +426,9 @@ describe('lineWords', () => {
     expect(bad.links.map(a => a.label)).toEqual(['try again', 'stop keeping'])
     const p = new Map(); want(p, A, 'keep', [0], 0); p.get(A).resolving = true
     expect(line(setOf({}, refsOf(A, 1), { pending: p, now: 12000 }))).toMatchObject({ label: 'keeping', words: 'getting file details · 12 s', fraction: null })
+    p.get(A).queued = true
+    expect(lineWords(one(none(), { pending: p })).words).toBe('waiting its turn')
+    expect(cornerWords(one(none(), { pending: p })).said).toBe('keeping, waiting its turn')
   })
   it('says what is whole', () => {
     const c = line(one(cached(S42)))

@@ -1167,13 +1167,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   not know, and the header's "fetching N". An ask is shown at once from `DISK.pending` (memory only) laid over what the
   bridge says, and sent one request at a time, read again before each, so the last press wins; a torrent the bridge
   does not know is asked for its file details first (`POST /t`, never `bg`), and `gc` leaves that object alone. These
-  go through `createAskQueue`, two at a time: each holds one of the browser's six connections to the bridge for up to a
-  minute. A stop drops what waits and ends what runs, unless the page uses that torrent otherwise (`endAsk`). A page
-  closed before they arrive has started nothing. A `/state` answer asked for before a mode was set is merged
-  (`mergeState`), never thrown away: thrown away, a torrent the bridge had just got to know looked unknown and its ask
-  was dropped with an error. An ask ends as sent, taken back or reported, or when its torrent leaves the library; a
-  stop is announced when it is done. A request to the bridge has no time limit: one that never returns holds up those
-  after it. `setState` goes by `/state`, the events stream and `_dl`; a bridge without `_dl` (before 0.6) gives no ETA
+  go through `createAskQueue`, two at a time, and one more for a press that has none under way: each holds one of the
+  browser's six connections to the bridge for up to a minute. Presses take turns, the newest first, and an item not
+  asked for yet says "waiting its turn". A stop drops what waits and ends what runs, unless the page uses that torrent
+  otherwise (`endAsk`). A page closed before they arrive has started nothing. A `/state` answer asked for before a mode
+  was set is merged (`mergeState`), never thrown away: thrown away, a torrent the bridge had just got to know looked
+  unknown and its ask was dropped with an error. An ask ends as sent, taken back or reported, or when its torrent
+  leaves the library; what fails of one press is one message for each reason, once the press is over (`sayEnds`), and a
+  stop is announced when it is done. `/state` and a mode wait 20 s and file details 70 s, so a request that hangs does
+  not hold up the rest for good; whether the bridge did a mode that timed out is read from `/state` before it is asked
+  again, once, or called failed (`afterTimeout`). The same mode can so be sent twice, which does no harm: it is set,
+  not added to. A torrent something reads through keeps its object (`inHand`): the bridge is then asked for the details
+  beside it. `setState` goes by `/state`, the events stream and `_dl`; a bridge without `_dl` (before 0.6) gives no ETA
   of its own and no header word. `fits` takes free space (`cacheFree`, `keepFree`, `sameVolume`), which no bridge sends
   yet: only the cache limit is checked, and a full disk shows as "stopped by an error". "waiting for peers" turns amber
   after 120 s this page saw without peers or growth (`createGrowth`), so a reload starts it again. Nothing orders a
@@ -1184,8 +1189,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   which one episode is only another Mote's, a season partly kept, a season of 20 torrents (known to the bridge and
   unknown to it, each at seven pairs of `/state` and mode delays up to 900 and 400 ms; four of the twenty failing; none
   ever answering while another film is kept and played; stopped, and asked again at once), a removal while the details
-  come, an album, a book, a bare magnet, a remote's keys through the page's own message handler, `--no-cache`, a bridge
-  without `_dl`, no bridge. Never run: the real bridge, a real phone or TV, a screen reader, two pages asking at once.
+  come, a mode request that hangs once and for good, one answered too late, `/state` hanging too (the 20 s cut to 2 for
+  these), a dead season with another film asked for after it, a download pressed on a file being resolved and the keep
+  then stopped, an album, a book, a bare magnet, a remote's keys through the page's own message handler, `--no-cache`,
+  a bridge without `_dl`, no bridge. Never run: the real bridge, a real phone or TV, a screen reader, two pages asking
+  at once.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
