@@ -757,10 +757,11 @@ async fn keep_batch(
     files: &[usize],
     first: First,
 ) -> Result<Option<(Removed, Vec<ToCopy>)>, Fail> {
-    if store.copying(hx, None) {
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    // nor while its data is synced after its pause: a link or a rename would wait for the disk
+    if store.copying(hx, None) || store.saves.busy(id) {
         return Ok(None);
     }
-    let id = Id20::from_str(hx).map_err(fail_internal)?;
     let h = session
         .get(TorrentIdOrHash::Hash(id))
         .ok_or_else(|| fail_internal("not loaded"))?;
@@ -1548,6 +1549,10 @@ async fn take_ended(store: &Store, hx: &str) -> Vec<(KeepCopy, Ended)> {
 async fn settle_all(session: &Arc<librqbit::Session>, store: &Store) -> Vec<Removed> {
     let mut out = Vec::new();
     for hx in store.due_copies() {
+        // one whose data is still being synced: the tick after that
+        if Id20::from_str(&hx).is_ok_and(|id| store.saves.busy(id)) {
+            continue;
+        }
         if let Some(r) = settle_torrent(session, store, &hx).await {
             out.push(r);
         }
@@ -3634,6 +3639,60 @@ mod tests {
             Some(&[0x00][..]),
             "cleared once, both"
         );
+        taken.discard();
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A torrent whose data is synced after its pause (Linux in CI only): its finished files are not
+    /// moved, nor its ended copies placed, until that save ended; then they are.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_being_synced_is_not_moved_until_its_save_ended() {
+        let d = copy_dir("mote-keepsync");
+        let made = d.join("data");
+        std::fs::create_dir_all(&made).unwrap();
+        let files = keep_files();
+        let info = test_torrent(&made, &files);
+        let out = d.join(hex(parse_info(&info).unwrap().hash));
+        std::fs::rename(&made, &out).unwrap();
+        let session = test_session(&d, None).await;
+        let store = test_store(&d);
+        let h = test_add(&session, &out, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        let (id, hx) = (h.info_hash(), hex(h.info_hash()));
+        std::fs::create_dir_all(store.info_path(&hx).parent().unwrap()).unwrap();
+        std::fs::write(store.info_path(&hx), &info).unwrap();
+        let lens: Vec<u64> = files.iter().map(|f| f.1.len() as u64).collect();
+        let e = keep_entry(&lens);
+        store.index.lock().unwrap().torrents.insert(hx.clone(), e);
+        std::fs::write(resume_path(&d, &hx), [0x00]).unwrap();
+        // held at its first file until the test lets go
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        save_later(&session, &store, &h, move |_, _| {
+            let _ = wait.lock().unwrap().recv();
+            Ok(())
+        });
+        let batch = || keep_batch(&session, &store, &hx, &[0, 1], keep_first_on_disk);
+        assert!(batch().await.unwrap().is_none(), "left for later");
+        assert!(session.get(TorrentIdOrHash::Hash(id)).is_some());
+        // a copy that ended meanwhile waits as well
+        let c = to_copy(&d, 0, "x", &body(LEN, 0));
+        start_copy(&store, &hx, c, |_| {}).unwrap();
+        until(|| all_ended(&store)).await;
+        assert!(settle_all(&session, &store).await.is_empty());
+        assert!(store.copying(&hx, Some(0)), "not looked at");
+        drop(store.take_copies(|_| true));
+        drop(go);
+        until(|| !store.saves.busy(id)).await;
+        let (taken, to_copy) = batch().await.unwrap().expect("moved now");
+        assert!(to_copy.is_empty());
+        for (i, (name, bytes)) in files.iter().enumerate() {
+            let kept = store.dirs.keep.join("t").join(name);
+            assert_eq!(&std::fs::read(kept).unwrap(), bytes);
+            assert!(store.entry(&hx).unwrap().files[i].kept.is_some());
+        }
         taken.discard();
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);

@@ -712,8 +712,13 @@ async fn serve(
         store::prepare_load(&app, &hx).await;
         // Under `ops` to its end (`with_ops`): it may take the torrent out and load it again, which
         // must end even if this read's client leaves meanwhile; the wait for `ops` does not.
-        let h2 = hx.clone();
-        let opened = store::with_ops(&app, move |a| async move {
+        // One whose data is still being synced after its pause and must be loaded again first waits
+        // for that without `ops`.
+        let (h2, h3) = (hx.clone(), hx.clone());
+        let blocked = move |a: &App| {
+            a.store.kept_path_of(&h3, idx).is_none() && store::start_blocked(a, id, Some(idx))
+        };
+        let opened = store::with_ops_clear(&app, blocked, move |a| async move {
             // A keep move may have ended while this request waited for `ops`: the file is in the
             // keep directory now and its pieces are cleared in the torrent, which would fetch it
             // again. It is read from the keep copy instead.
@@ -3713,13 +3718,23 @@ mod tests {
         let to = from + code[from..].find("asyncfnstream_handle(").unwrap();
         let serve = &code[from..to];
         assert!(
-            !serve.replace("store::with_ops(", "").contains("ops"),
+            !serve
+                .replace("store::with_ops(", "")
+                .replace("store::with_ops_clear(", "")
+                .contains("ops"),
             "only the helper"
         );
         assert_eq!(
             serve.matches("store::with_ops(&app,").count(),
-            2,
-            "the load and the apply"
+            1,
+            "the apply"
+        );
+        assert!(
+            serve.contains(
+                "a.store.kept_path_of(&h3,idx).is_none()&&store::start_blocked(a,id,Some(idx))};\
+                 letopened=store::with_ops_clear(&app,blocked,"
+            ),
+            "the load, after a save it would wait for"
         );
         assert!(
             !code.contains("from_fn(detach)"),

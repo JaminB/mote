@@ -2124,7 +2124,12 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
   just before a pause lands after the bridge's. In each of those the file is only older. Before
   it writes, the bridge makes the data of the pieces it adds durable (`fsync`), so a power cut just
   after a pause or an exit leaves no piece claimed without its data; if that fails, nothing is
-  written.
+  written. After a pause this runs in the background (from 0.9.1), so on a busy disk no request
+  waits for it but one that must take that torrent out, load it again or delete it (a play that
+  needs its trackers changed first, whose write then goes before the others; a kept file moved back,
+  a drop, a delete): it waits up to 30 s, holding up nothing else. Evictions, keep moves and tracker changes of that torrent come after
+  it. A torrent started again before it ends is not written then, but at its next pause; one taken
+  out before it ends keeps only the pieces known to be on disk, the rest is fetched again.
   A hard kill or a crash mid-download can still lose up to 16 MiB of recent pieces per torrent,
   fetched again. librqbit's own 16 MiB writes do not make the data durable first, so a power cut
   or OS crash within the OS's write-back window after one of those can still leave a piece claimed

@@ -188,7 +188,9 @@ pub async fn pause_files(app: &Arc<App>, hx: &str, idx: Option<usize>) -> Result
 pub async fn resume_files(app: &Arc<App>, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
     prepare_load(app, hx).await;
     let hx = hx.to_string();
-    with_ops(app, move |a| async move {
+    let id = Id20::from_str(&hx).map_err(fail_internal)?;
+    let blocked = move |app: &App| start_blocked(app, id, None);
+    with_ops_clear(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         let (e, files) = scope(app, hx, idx)?;
         let id = Id20::from_str(hx).map_err(fail_internal)?;
@@ -301,7 +303,12 @@ pub async fn resume_all(app: &Arc<App>) -> Result<Value, Fail> {
         .map(|(h, _, _)| h)
         .collect();
     prepare_loads(app, &to_load).await;
-    with_ops(app, move |a| async move {
+    let blocked = |app: &App| {
+        held_files(app).iter().any(|(h, e, f)| {
+            load_needed(e, f) && Id20::from_str(h).is_ok_and(|id| start_blocked(app, id, None))
+        })
+    };
+    with_ops_clear(app, blocked, move |a| async move {
         let app = &*a;
         if !resume_still_wanted(stops, app.stops.load(Ordering::SeqCst)) {
             // A stop all came while this waited for the check: the newer press wins.

@@ -201,10 +201,14 @@ pub struct CacheItem<'a> {
     pub last_used: u64,
     /// Being read, being warmed, or holding an unfinished keep: never evicted.
     pub pinned: bool,
+    /// Its data is being synced after its pause: a delete would wait for the disk under `ops`.
+    pub saving: bool,
 }
 
 /// Least recently used first, skipping pinned items, until the total fits the limit.
-/// Ties break by hash so the choice is stable.
+/// Ties break by hash so the choice is stable. One that is `saving` keeps its turn, and its bytes
+/// count as freed, but it is not in the answer: it goes in a later tick, once its save ended, and no
+/// newer one goes in its place.
 pub fn pick_evictions<'a>(items: &[CacheItem<'a>], limit: u64) -> Vec<&'a str> {
     let mut total: u64 = items.iter().map(|i| i.bytes).sum();
     let mut c: Vec<&CacheItem> = items.iter().filter(|i| !i.pinned).collect();
@@ -215,7 +219,9 @@ pub fn pick_evictions<'a>(items: &[CacheItem<'a>], limit: u64) -> Vec<&'a str> {
             break;
         }
         total -= i.bytes;
-        out.push(i.hash);
+        if !i.saving {
+            out.push(i.hash);
+        }
     }
     out
 }
@@ -741,6 +747,7 @@ mod tests {
             bytes,
             last_used,
             pinned,
+            saving: false,
         };
         let items = [
             it("a", 10, 100, false),
@@ -759,6 +766,15 @@ mod tests {
         let tie = [it("z", 5, 1, false), it("y", 5, 1, false)];
         assert_eq!(pick_evictions(&tie, 5), vec!["y"]);
         assert!(pick_evictions(&[], 0).is_empty());
+        // the oldest is being synced: it waits, and no newer one goes for it
+        let mut items = [
+            it("a", 10, 100, false),
+            it("b", 10, 50, false),
+            it("c", 10, 70, false),
+        ];
+        items[1].saving = true;
+        assert!(pick_evictions(&items, 20).is_empty());
+        assert_eq!(pick_evictions(&items, 10), vec!["c"], "still too much");
     }
 
     #[test]
