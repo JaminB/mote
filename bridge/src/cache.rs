@@ -210,10 +210,14 @@ pub struct CacheItem<'a> {
     pub last_used: u64,
     /// Being read, being warmed, or holding an unfinished keep: never evicted.
     pub pinned: bool,
+    /// Its data is being synced after its pause: a delete would wait for the disk under `ops`.
+    pub saving: bool,
 }
 
 /// Least recently used first, skipping pinned items, until the total fits the limit.
-/// Ties break by hash so the choice is stable.
+/// Ties break by hash so the choice is stable. One that is `saving` keeps its turn, and its bytes
+/// count as freed, but it is not in the answer: it goes in a later tick, once its save ended, and no
+/// newer one goes in its place.
 pub fn pick_evictions<'a>(items: &[CacheItem<'a>], limit: u64) -> Vec<&'a str> {
     let mut total: u64 = items.iter().map(|i| i.bytes).sum();
     let mut c: Vec<&CacheItem> = items.iter().filter(|i| !i.pinned).collect();
@@ -224,7 +228,9 @@ pub fn pick_evictions<'a>(items: &[CacheItem<'a>], limit: u64) -> Vec<&'a str> {
             break;
         }
         total -= i.bytes;
-        out.push(i.hash);
+        if !i.saving {
+            out.push(i.hash);
+        }
     }
     out
 }
@@ -445,17 +451,15 @@ pub fn preroll_fits(used: u64, reserved: u64, window: u64, limit: u64) -> bool {
 
 /// A cached torrent eviction must not take: still checking, a file `pinned` says so of, an open
 /// read, a pre-roll held on it (the head it is fetching would go with it), or a keep copy under
-/// way or waiting for its commit (its source would go), or one whose data is being synced after its
-/// pause (the delete would wait for the disk under `ops`; it goes once that ended).
+/// way or waiting for its commit (its source would go).
 pub fn evict_pinned(
     checking: bool,
     files_pinned: bool,
     reading: bool,
     prerolling: bool,
     copying: bool,
-    saving: bool,
 ) -> bool {
-    checking || files_pinned || reading || prerolling || copying || saving
+    checking || files_pinned || reading || prerolling || copying
 }
 
 /// The whole download policy. Warm and keep run to completion with or without a page, except
@@ -752,6 +756,7 @@ mod tests {
             bytes,
             last_used,
             pinned,
+            saving: false,
         };
         let items = [
             it("a", 10, 100, false),
@@ -770,6 +775,15 @@ mod tests {
         let tie = [it("z", 5, 1, false), it("y", 5, 1, false)];
         assert_eq!(pick_evictions(&tie, 5), vec!["y"]);
         assert!(pick_evictions(&[], 0).is_empty());
+        // the oldest is being synced: it waits, and no newer one goes for it
+        let mut items = [
+            it("a", 10, 100, false),
+            it("b", 10, 50, false),
+            it("c", 10, 70, false),
+        ];
+        items[1].saving = true;
+        assert!(pick_evictions(&items, 20).is_empty());
+        assert_eq!(pick_evictions(&items, 10), vec!["c"], "still too much");
     }
 
     #[test]
@@ -1296,10 +1310,9 @@ mod tests {
 
     #[test]
     fn a_torrent_holding_a_pre_roll_is_never_evicted() {
-        assert!(!evict_pinned(false, false, false, false, false, false));
-        assert!(evict_pinned(false, false, false, false, false, true));
+        assert!(!evict_pinned(false, false, false, false, false));
         assert!(
-            evict_pinned(false, false, false, true, false, false),
+            evict_pinned(false, false, false, true, false),
             "its head would go"
         );
         for (c, f, r) in [
@@ -1307,8 +1320,8 @@ mod tests {
             (false, true, false),
             (false, false, true),
         ] {
-            assert!(evict_pinned(c, f, r, false, false, false));
-            assert!(evict_pinned(c, f, r, true, false, false));
+            assert!(evict_pinned(c, f, r, false, false));
+            assert!(evict_pinned(c, f, r, true, false));
         }
     }
 
@@ -1316,13 +1329,13 @@ mod tests {
     /// whatever else holds: its cache file is the copy's source.
     #[test]
     fn a_torrent_with_a_keep_copy_in_flight_is_never_evicted() {
-        assert!(evict_pinned(false, false, false, false, true, false));
+        assert!(evict_pinned(false, false, false, false, true));
         for (c, f, r, p) in [
             (true, false, false, false),
             (false, true, false, false),
             (false, false, true, true),
         ] {
-            assert!(evict_pinned(c, f, r, p, true, false));
+            assert!(evict_pinned(c, f, r, p, true));
         }
     }
 

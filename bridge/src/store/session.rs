@@ -158,10 +158,12 @@ pub(super) async fn take_out(
         Resume::Keep => {
             let dump = resume_data(session, id);
             let h = session.get(TorrentIdOrHash::Hash(id));
-            let file = || std::fs::read(resume_path(&store.dirs.cache, &hex(id))).ok();
+            let file = || read_resume(&resume_path(&store.dirs.cache, &hex(id)));
             match (dump, h) {
                 (Some(d), Some(h)) if run_of(&h) == Run::Paused => {
-                    store.saves.durable(&h, file(), d)
+                    // a file that cannot be read says nothing of the pieces it claims: what was
+                    // synced alone would drop them all, so the next load checks every piece
+                    file().ok().and_then(|f| store.saves.durable(&h, f, d))
                 }
                 // A running one's memory is newer than its file, and its last pieces may not be on
                 // disk yet: kept as librqbit's own writes keep them, or each reload while it
@@ -171,7 +173,7 @@ pub(super) async fn take_out(
                 // delete below removes.
                 (None, h) => h
                     .and_then(|h| h.with_metadata(|m| m.lengths().piece_bitfield_bytes()).ok())
-                    .and_then(|len| resume_source(None, file(), len)),
+                    .and_then(|len| resume_source(None, file().ok().flatten(), len)),
             }
         }
         Resume::Discard => None,
@@ -1162,7 +1164,7 @@ pub(super) async fn load_unloaded(app: &App) {
             .keys()
             .filter(|hx| retry.ready(&key(hx), now))
             // its files are still being synced: opening them would wait for that, under `ops`
-            .filter(|hx| Id20::from_str(hx).map_or(true, |id| !app.store.saves.busy(id)))
+            .filter(|hx| Id20::from_str(hx).map_or(true, |id| !app.store.saves.begun(id)))
             .cloned()
             .collect()
     };

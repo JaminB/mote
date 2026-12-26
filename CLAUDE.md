@@ -573,7 +573,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
-  never send multicast or broadcast. Do not try to construct the whole `App` in a test.
+  never send multicast or broadcast. Do not construct the whole `App` in a test, with one exception: `test_app` in
+  `store/test_support.rs` (Linux and macOS, never Windows), for what only the tick or a whole request can show. It binds
+  no listener, has no DHT and no discovery, starts no background task and keeps every directory in a temp dir; a test
+  with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume).
 * **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
   elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
   page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep
@@ -959,21 +962,28 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   shutdown lasts), beside the others. A failure is said only of a torrent still paused. A file being synced can be
   renamed, linked, deleted and opened for writing, and its directory removed, but on Windows (NTFS, measured) each of
   these waits for the sync to end, as does closing a handle that wrote, up to 28 s for a few hundred fresh MB; reads
-  and writes through a handle already open do not. So a torrent with a save queued or under way (`Saves::busy`) is
-  left alone by what can wait: tracker upkeep (`leave`, woken when a save ends), the counter reload, keep moves and
-  commits, evictions (also when nothing else can go: the cache is over its limit until then), loads again and a
-  lease's or a mode's start that needs a reload, all looked at again by the tick. A request that must take it out,
-  load it or delete it (a play that needs a reload, a kept file back to the cache, a drop, a forget, an add) waits for
-  that save without `ops`, 30 s at most (`ops_clear`, `SAVE_WAIT`), then takes `ops` and goes on, holding it for the
-  disk if the sync still runs; a play that only goes on from the pause never waits. A paused torrent taken out keeps
-  only the pieces known to be on disk (`Saves::durable`: its older resume file and what its save synced, also after a
-  save that failed), the rest is fetched again; with no resume file and nothing synced its data is checked in full. A
-  running one's take-out (the counter reload, a keep move) still keeps all of memory, pieces not synced yet included,
-  as before 0.9.1: otherwise each would fetch up to 16 MiB again. A sync over 60 s is said once in the log. (On a
-  volume without POSIX deletes, exFAT, an eviction during a sync can leave that file, and a load right after a
-  take-out during the bitfield's fsync can fail and be tried again by the tick). Costs: a crash within a slow sync
-  loses what 0.9.0 had saved by then (refetched); a torrent resumed while one of its files is synced may wait for the
-  disk on its own writes, as any program's would. Never run on a busy disk by hand.
+  and writes through a handle already open do not. So what only needs its files free leaves a torrent alone while its
+  save is under way (`Saves::begun`): a load of one out of the session, an eviction (the torrent keeps its turn and
+  its bytes count as freed, `CacheItem::saving`, so no newer one goes in its place and the cache is over its limit
+  until the tick after), a drop, a forget, an add, a kept file back to the cache. One whose save is only queued has no
+  file open and loses nothing by these: they go ahead at once. What takes a torrent out to load it again leaves it
+  alone while its save is queued too (`Saves::busy`): its pieces are not known to be on disk yet, and taking it out
+  would fetch up to 16 MiB again, or check every piece when it has no resume file. So tracker upkeep (`leave`, woken
+  when a save ends), the counter reload, keep moves and commits, and a lease's or a mode's start that needs a reload
+  come in a later tick. A request waits for the save without `ops`, 30 s at most (`ops_clear`, `SAVE_WAIT`), then
+  takes `ops` and goes on, holding it for the disk if the sync still runs; a play that only goes on from the pause
+  never waits. The save a start waits for goes before the queued ones, in a place of its own if both are taken
+  (`Saves::hurry`, `first`: one more sync at once), so neither a stop all nor two syncs that never end hold it up. A
+  paused torrent taken out keeps only the pieces known to be on disk (`Saves::durable`: its older resume file and what
+  its save synced, also after a save that failed), the rest is fetched again; with no resume file and nothing synced,
+  or a resume file that is there but cannot be read, its data is checked in full. A running one's take-out (the
+  counter reload, a keep move) still keeps all of memory, pieces not synced yet included, as before 0.9.1: otherwise
+  each would fetch up to 16 MiB again. A sync over 60 s is said once in the log. (On a volume without POSIX deletes,
+  exFAT, an eviction during a sync can leave that file, and a load right after a take-out during the bitfield's fsync
+  can fail and be tried again by the tick). Costs: a crash within a slow sync loses what 0.9.0 had saved by then
+  (refetched); a torrent resumed while one of its files is synced may wait for the disk on its own writes, as any
+  program's would. Against the whole `App` over a real session (`test_app`, Linux in CI only): an eviction whose
+  oldest torrent is being synced, a drop beside another request. Never run on a busy disk by hand.
 * Index saves (0.9.1, `store/index_file.rs`): before it every save of index.json (a clone, a write, an fsync) ran
   under `ops` on a runtime thread. Now `IndexFile::write` is the only writer, on blocking threads: it holds `writing`,
   takes the snapshot then (so the newest state always wins and saves asked for meanwhile become one), writes the temp
@@ -1370,7 +1380,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,
   streaming turned off, the info-hash or another pair's id in the path, the last counter, a refusal not opening as an
   answer, a replay not counted as a use); the guard's dispatch (`pair_path_ok`) and the router's wiring by a table and
-  source scans only, since the whole `App` is not built in a test. The share listener's deadline and per-address cap
+  source scans only, since no test builds the whole `App` for them. The share listener's deadline and per-address cap
   were run in process on 127.0.0.1 (a reader that stopped reading, an idle connection, the ninth connection). Against a
   real librqbit session (Linux in CI only) every piece librqbit wrote read back equal, and a loaded torrent is lent by
   librqbit's bitfield over a stale `.bitv`. Over plain HTTP an observer on the network sees the pair's id, piece numbers,

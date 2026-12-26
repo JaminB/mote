@@ -8,6 +8,9 @@ pub(super) const SAVES_AT_ONCE: usize = 2;
 pub(super) struct Saves {
     all: Mutex<HashMap<Id20, Save>>,
     slots: Arc<tokio::sync::Semaphore>,
+    /// One more, only for a torrent a request waits for (`hurry`): the others' slow syncs, or two
+    /// that never end, do not hold it up.
+    first: Arc<tokio::sync::Semaphore>,
     /// The exit writes from now on (`flush_all`): nothing here syncs or writes any more.
     closed: AtomicBool,
     /// A save ended (`ops_clear` waits for one).
@@ -28,6 +31,10 @@ const SLOW_SYNC: std::time::Duration = std::time::Duration::from_secs(60);
 struct Save {
     /// Paused again since the task's last snapshot was asked for: the handle to save next.
     again: Option<Handle>,
+    /// It has a slot: from here to its end its files may be held by a sync.
+    begun: bool,
+    /// Somebody waits for it (`hurry`).
+    hurried: tokio::sync::watch::Sender<bool>,
     /// Held while its data is synced, here or at exit: never two syncs for one torrent.
     sync: Arc<Mutex<()>>,
     /// The pieces whose data this task made durable, of this handle (`Snapshot::covered`): not all in
@@ -40,6 +47,7 @@ impl Default for Saves {
         Saves {
             all: Default::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(SAVES_AT_ONCE)),
+            first: Arc::new(tokio::sync::Semaphore::new(1)),
             closed: AtomicBool::new(false),
             ended: Default::default(),
             owed: AtomicBool::new(false),
@@ -63,19 +71,60 @@ impl Saves {
     /// finds the task or starts another).
     fn next(&self, id: Id20) -> Option<Handle> {
         let mut all = self.all.lock().unwrap();
-        let again = all.get_mut(&id).and_then(|s| s.again.take());
+        let again = all.get_mut(&id).and_then(|s| {
+            s.begun = false;
+            s.again.take()
+        });
         if again.is_none() {
             all.remove(&id);
         }
         again
     }
 
-    /// A save of this torrent is queued or under way. While a file is synced, Windows holds up
-    /// whoever opens it for writing, renames, links or deletes it until the sync ends, so what takes
-    /// the torrent out, loads it or deletes its data would hold `ops` for the disk: work that can wait
-    /// leaves it for a later pass, a request waits first (`ops_clear`). Certain only under `ops`.
+    /// A save of this torrent is queued or under way: what takes it out to load it again leaves it
+    /// for a later pass, a request waits first (`hurry`, `ops_clear`). Also while it is only queued:
+    /// its pieces are not known to be on disk yet, so a take-out would drop them (`durable`): up to
+    /// 16 MiB fetched again, or every piece checked when it has no resume file. Certain only under
+    /// `ops`.
     pub(super) fn busy(&self, id: Id20) -> bool {
         self.all.lock().unwrap().contains_key(&id)
+    }
+
+    /// A save of this torrent is under way, not only queued. While a file is synced, Windows holds up
+    /// whoever opens it for writing, renames, links or deletes it until the sync ends, so whatever
+    /// deletes its data or loads one that is out of the session would hold `ops` for the disk. One
+    /// only queued has no file open and nothing to lose by these: its task then finds its handle
+    /// gone and does nothing.
+    pub(super) fn begun(&self, id: Id20) -> bool {
+        self.all.lock().unwrap().get(&id).is_some_and(|s| s.begun)
+    }
+
+    /// `busy`, for somebody who waits for it: its save goes before the queued ones.
+    pub(super) fn hurry(&self, id: Id20) -> bool {
+        let all = self.all.lock().unwrap();
+        let save = all.get(&id);
+        if let Some(s) = save {
+            s.hurried.send_replace(true);
+        }
+        save.is_some()
+    }
+
+    /// A place for this torrent's save, the extra one too once somebody waits for it.
+    async fn slot(&self, id: Id20) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        let mut hurried = self.all.lock().unwrap().get(&id)?.hurried.subscribe();
+        let first = async {
+            if hurried.wait_for(|h| *h).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            self.first.acquire().await
+        };
+        let slot = tokio::select! {
+            biased;
+            s = self.slots.acquire() => s,
+            s = first => s,
+        };
+        self.all.lock().unwrap().get_mut(&id)?.begun = true;
+        slot.ok()
     }
 
     /// `busy`, for tracker upkeep, which is woken when a save ends if it left one alone.
@@ -293,7 +342,7 @@ async fn save(
     h: &Handle,
     sync: impl Fn(&Path, &Path) -> std::io::Result<()> + Send + 'static,
 ) -> Result<Flush, Option<i32>> {
-    let _slot = saves.slots.acquire().await;
+    let _slot = saves.slot(h.info_hash()).await;
     if !saves.wanted(session, h) {
         return Ok(Flush::Skip);
     }
@@ -406,6 +455,34 @@ mod tests {
         }
     }
 
+    /// A torrent in `d`, a session's folder, its files each of so many pieces, `n` their content:
+    /// all verified in memory, none in its resume file.
+    async fn made(
+        session: &Arc<librqbit::Session>,
+        d: &Path,
+        n: u8,
+        files: &[(&str, usize)],
+    ) -> Handle {
+        let files: Vec<(&str, Vec<u8>)> = files
+            .iter()
+            .zip(n..)
+            .map(|(&(name, len), n)| {
+                let data = (0..16384 * len).map(|i| (i / 16384) as u8 + n);
+                (name, data.collect())
+            })
+            .collect();
+        let tmp = d.join("make");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let info = test_torrent(&tmp, &files);
+        let out = d.join(hex(parse_info(&info).unwrap().hash));
+        std::fs::rename(&tmp, &out).unwrap();
+        let h = test_add(session, &out, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        assert_eq!(resume_data(session, h.info_hash()), Some(vec![0xf0]));
+        std::fs::write(resume_path(d, &hex(h.info_hash())), [0x00]).unwrap();
+        h
+    }
+
     struct Bed {
         d: PathBuf,
         session: Arc<librqbit::Session>,
@@ -431,24 +508,7 @@ mod tests {
 
         /// The same in several files, each of so many pieces.
         async fn add_files(&self, n: u8, files: &[(&str, usize)]) -> Handle {
-            let files: Vec<(&str, Vec<u8>)> = files
-                .iter()
-                .zip(n..)
-                .map(|(&(name, len), n)| {
-                    let data = (0..16384 * len).map(|i| (i / 16384) as u8 + n);
-                    (name, data.collect())
-                })
-                .collect();
-            let tmp = self.d.join("make");
-            std::fs::create_dir_all(&tmp).unwrap();
-            let info = test_torrent(&tmp, &files);
-            let out = self.d.join(hex(parse_info(&info).unwrap().hash));
-            std::fs::rename(&tmp, &out).unwrap();
-            let h = test_add(&self.session, &out, &info).await;
-            h.wait_until_initialized().await.unwrap();
-            assert_eq!(resume_data(&self.session, h.info_hash()), Some(vec![0xf0]));
-            std::fs::write(self.bitv(&h), [0x00]).unwrap();
-            h
+            made(&self.session, &self.d, n, files).await
         }
 
         fn bitv(&self, h: &Handle) -> PathBuf {
@@ -791,6 +851,143 @@ mod tests {
         assert_eq!(bed.on_disk(&h), [0x00]);
         assert!(!saves.syncing(id));
         bed.end().await;
+    }
+
+    /// Two syncs that never end: a torrent somebody waits for is saved all the same, before one
+    /// queued earlier; one only queued holds no file open (`begun`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_somebody_waits_for_goes_before_the_queue() {
+        let bed = Bed::new("hurry").await;
+        let saves = &bed.store.saves;
+        let (mut held, sync) = held();
+        let mut hs = Vec::new();
+        for n in [1, 20] {
+            let h = bed.add(n).await;
+            save_later(&bed.session, &bed.store, &h, sync.clone());
+            held.next().await;
+            assert!(saves.begun(h.info_hash()));
+            hs.push(h);
+        }
+        for n in [40, 60] {
+            let h = bed.add(n).await;
+            save_later(&bed.session, &bed.store, &h, no_sync);
+            hs.push(h);
+        }
+        let (queued, waited) = (hs[2].info_hash(), hs[3].info_hash());
+        for id in [queued, waited] {
+            assert!(saves.busy(id) && !saves.begun(id));
+        }
+        let g = ops_clear(&bed.store, LONG, || saves.hurry(waited)).await;
+        assert!(!saves.busy(waited), "saved, not given up on");
+        drop(g);
+        assert_eq!(bed.on_disk(&hs[3]), [0xf0]);
+        assert!(saves.busy(queued) && !saves.begun(queued), "still in line");
+        assert_eq!(bed.on_disk(&hs[2]), [0x00]);
+        assert!(!saves.hurry(waited), "nothing to wait for");
+        held.go.send(()).unwrap();
+        held.go.send(()).unwrap();
+        bed.saved().await;
+        assert_eq!(bed.on_disk(&hs[2]), [0xf0]);
+        bed.end().await;
+    }
+
+    /// A resume file that is there but cannot be read is not "no file": what was synced alone would
+    /// drop every piece it claims, so every piece is checked instead.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unreadable_resume_file_drops_no_pieces() {
+        let bed = Bed::new("unreadable").await;
+        let (mut held, sync) = held();
+        for (n, unreadable) in [(1, true), (40, false)] {
+            let h = bed.add_files(n, &[("a", 2), ("b", 2)]).await;
+            save_later(&bed.session, &bed.store, &h, sync.clone());
+            held.next().await;
+            held.go.send(()).unwrap();
+            held.next().await; // a is synced
+            std::fs::remove_file(bed.bitv(&h)).unwrap();
+            if unreadable {
+                std::fs::create_dir(bed.bitv(&h)).unwrap();
+            }
+            let taken = take_out(&bed.session, &bed.store, h.info_hash(), Resume::Keep).await;
+            let want = (!unreadable).then(|| vec![0xc0]);
+            assert_eq!(taken.resume, want);
+            taken.discard();
+            held.go.send(()).unwrap();
+            bed.saved().await;
+        }
+        bed.end().await;
+    }
+
+    /// The app with torrents of 64 KiB in one file, the first used longest ago.
+    async fn app_with(name: &str, limit: u64, n: u8) -> (PathBuf, Arc<App>, Vec<Handle>) {
+        let d = std::env::temp_dir().join(format!("mote-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let app = test_app(&d, limit).await;
+        let mut hs = Vec::new();
+        for i in 0..n {
+            let h = made(&app.session, &d, 1 + 20 * i, &[("a", 4)]).await;
+            let f = FileEntry {
+                length: 65536,
+                ..file(Mode::Stream, false, false)
+            };
+            let e = TorrentEntry {
+                last_used: 100 + u64::from(i),
+                cached: true,
+                ..entry(vec![f])
+            };
+            let hx = hex(h.info_hash());
+            app.store.index.lock().unwrap().torrents.insert(hx, e);
+            hs.push(h);
+        }
+        (d, app, hs)
+    }
+
+    /// The cache over its limit while its oldest torrent is being synced: that one goes once its
+    /// save ended, and no newer one is taken for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_eviction_waits_for_the_oldest_and_takes_no_newer_one() {
+        let (d, app, hs) = app_with("evict", 2 * 65536, 3).await;
+        let there =
+            || -> Vec<bool> { hs.iter().map(|h| in_session(&app, h.info_hash())).collect() };
+        let (mut held, sync) = held();
+        save_later(&app.session, &app.store, &hs[0], sync);
+        held.next().await;
+        tick(&app).await;
+        assert_eq!(there(), [true; 3], "nothing newer in its place");
+        held.go.send(()).unwrap();
+        until("its save ends", || !app.store.saves.busy(hs[0].info_hash())).await;
+        tick(&app).await;
+        assert_eq!(there(), [false, true, true]);
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A drop of a torrent being synced waits for that without `ops`: another torrent's request goes
+    /// through meanwhile. One only queued is dropped at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drop_waits_for_its_sync_and_holds_up_nobody() {
+        let (d, app, hs) = app_with("drop", u64::MAX, 4).await;
+        let (mut held, sync) = held();
+        for h in &hs[..2] {
+            save_later(&app.session, &app.store, h, sync.clone());
+            held.next().await;
+        }
+        save_later(&app.session, &app.store, &hs[2], sync);
+        let hx: Vec<String> = hs.iter().map(|h| hex(h.info_hash())).collect();
+        let mut drop_it = Box::pin(drop_cache(&app, &hx[0]));
+        let at_once = tokio::time::timeout(Duration::ZERO, &mut drop_it).await;
+        assert!(at_once.is_err() && in_session(&app, hs[0].info_hash()));
+        let other = tokio::time::timeout(LONG, pause_files(&app, &hx[3], None)).await;
+        assert!(other.expect("held up").is_ok());
+        let queued = tokio::time::timeout(LONG, drop_cache(&app, &hx[2])).await;
+        assert!(queued.expect("held up").is_ok() && !d.join(&hx[2]).exists());
+        assert!(app.store.saves.begun(hs[0].info_hash()), "still synced");
+        held.go.send(()).unwrap();
+        held.go.send(()).unwrap();
+        let done = tokio::time::timeout(LONG, drop_it).await;
+        assert!(done.expect("held up").is_ok() && !d.join(&hx[0]).exists());
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test(start_paused = true)]

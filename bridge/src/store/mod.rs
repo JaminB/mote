@@ -1079,7 +1079,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     // Up to here (the resolve, the tracker checks, the wait for `ops`) a client that leaves ends
     // this request, and nothing is registered.
     // One taken out whose files are still being synced is loaded again only after that.
-    let blocked = |id| app.store.saves.busy(id) && !in_session(app, id);
+    let blocked = |id| app.store.saves.begun(id) && !in_session(app, id);
     let id = meta.as_ref().map(|m| m.hash);
     let g = ops_clear(&app.store, SAVE_WAIT, || id.is_some_and(blocked)).await;
     // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
@@ -1234,14 +1234,18 @@ fn in_session(app: &App, id: Id20) -> bool {
 
 /// Would starting this torrent (a play of its file `own`, a resume, a lease) wait for the disk under
 /// `ops`: its save is under way, and it must be loaded (again) first? One that only goes on from its
-/// pause never does.
+/// pause never does. Its save then goes before the queued ones.
 pub fn start_blocked(app: &App, id: Id20, own: Option<usize>) -> bool {
-    app.store.saves.busy(id)
-        && app.session.get(TorrentIdOrHash::Hash(id)).is_none_or(|h| {
-            run_of(&h) == Run::Errored
-                || refused_reload_due(app, &h, own)
-                || motes_reload_due(app, &h, own)
-        })
+    match app.session.get(TorrentIdOrHash::Hash(id)) {
+        None => app.store.saves.begun(id),
+        Some(h) => {
+            app.store.saves.busy(id)
+                && (run_of(&h) == Run::Errored
+                    || refused_reload_due(app, &h, own)
+                    || motes_reload_due(app, &h, own))
+                && app.store.saves.hurry(id)
+        }
+    }
 }
 
 /// Bring one torrent in line with the plan: which files librqbit fetches, whether it runs,
@@ -1357,7 +1361,7 @@ pub async fn set_mode(
     let id = Id20::from_str(&hx).map_err(fail_internal)?;
     let h2 = hx.clone();
     let blocked = move |app: &App| {
-        app.store.saves.busy(id)
+        app.store.saves.begun(id)
             && match mode {
                 Mode::Keep => !in_session(app, id),
                 Mode::Warm if !in_session(app, id) => true,
@@ -1452,7 +1456,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
 pub async fn drop_cache(app: &Arc<App>, hx: &str) -> Result<(), Fail> {
     let hx = hx.to_string();
     let id = Id20::from_str(&hx).map_err(fail_internal)?;
-    let blocked = move |app: &App| app.store.saves.busy(id);
+    let blocked = move |app: &App| app.store.saves.begun(id);
     with_ops_saved(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         if app.store.entry(hx).is_none() {
@@ -1469,7 +1473,7 @@ pub async fn drop_cache(app: &Arc<App>, hx: &str) -> Result<(), Fail> {
 pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Result<(), Fail> {
     let hx = hx.to_string();
     let id = Id20::from_str(&hx).map_err(fail_internal)?;
-    let blocked = move |app: &App| app.store.saves.busy(id);
+    let blocked = move |app: &App| app.store.saves.begun(id);
     with_ops_saved(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         let Some(e) = app.store.entry(hx) else {
@@ -1784,7 +1788,7 @@ pub async fn tick(app: &App) {
         // --no-cache keeps the old dead-man switch: no page for 90 s, drop everything.
         for id in ids {
             // one whose data is still being synced goes at the tick after that
-            if app.store.saves.busy(id) {
+            if app.store.saves.begun(id) {
                 continue;
             }
             drop_from_session(app, id).await;
@@ -1807,7 +1811,7 @@ pub async fn tick(app: &App) {
     settle_copies(app).await;
     if app.store.persistent {
         let alive = page_alive(app);
-        let mut rows: Vec<(String, u64, u64, bool)> = Vec::new();
+        let mut rows: Vec<(String, u64, u64, bool, bool)> = Vec::new();
         for &id in &ids {
             let hx = hex(id);
             let (Some(h), Some(e)) = (
@@ -1823,17 +1827,18 @@ pub async fn tick(app: &App) {
                 app.store.any_readers(id),
                 app.store.holds_preroll(id),
                 app.store.copying(&hx, None),
-                app.store.saves.busy(id),
             );
-            rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin));
+            let saving = app.store.saves.begun(id);
+            rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin, saving));
         }
         let items: Vec<CacheItem> = rows
             .iter()
-            .map(|(h, b, l, p)| CacheItem {
+            .map(|(h, b, l, p, s)| CacheItem {
                 hash: h,
                 bytes: *b,
                 last_used: *l,
                 pinned: *p,
+                saving: *s,
             })
             .collect();
         let evict: Vec<String> = pick_evictions(&items, app.store.limit())
@@ -2928,16 +2933,13 @@ mod tests {
                 ("asyncfnsettle_all(", "store.saves.busy(id)){continue;}"),
                 (
                     "pub(super)asyncfnload_unloaded(",
-                    "!app.store.saves.busy(id)",
+                    "!app.store.saves.begun(id)",
                 ),
                 (
                     "pubasyncfntick(",
-                    "ifapp.store.saves.busy(id){continue;}drop_from_session(app,id).await;",
+                    "ifapp.store.saves.begun(id){continue;}drop_from_session(app,id).await;",
                 ),
-                (
-                    "pubasyncfntick(",
-                    "app.store.copying(&hx,None),app.store.saves.busy(id),);",
-                ),
+                ("pubasyncfntick(", "letsaving=app.store.saves.begun(id);"),
                 (
                     "asyncfnapply_as(",
                     "ifp.run&&!start_blocked(app,id,None){restart_errored(",
@@ -3119,7 +3121,7 @@ mod tests {
             in_order(
                 save,
                 &[
-                    "saves.slots.acquire().await;",
+                    "saves.slot(h.info_hash()).await;",
                     "if!saves.wanted(session,h){returnOk(Flush::Skip);}",
                     "Snapshot::take(session,h)",
                     "one.lock()",
