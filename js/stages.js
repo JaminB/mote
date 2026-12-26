@@ -78,6 +78,8 @@ export function peersOf (count, fromMotes, giving = false) {
 
 /** Seconds a Mote counts as giving a torrent pieces after its count last grew (moteWatch). */
 export const MOTE_GIVING_FOR = 10
+/** Seconds between two readings of a torrent's count above which moteWatch does not compare them: it grew at some time, not now. */
+export const MOTE_READ_OLD = 15
 /** Seconds between reads of `/state` while a torrent in view may get pieces from a Mote (motePollDue). */
 export const MOTE_POLL = 4
 
@@ -86,17 +88,26 @@ export const MOTE_POLL = 4
  * piece taken from your other Motes this run, so "gave some" is not "gives now" (a Mote that held the first
  * half of a file gives nothing once playback is past it). A Mote counts as giving while that count grew
  * between two reads, for MOTE_GIVING_FOR seconds after it last grew. It keeps the last count and when it
- * grew, per torrent. -> giving(hash, fromMotes, now in ms) -> bool
+ * grew, per torrent. A count is compared only with one read at most MOTE_READ_OLD seconds before (a title
+ * opened again finds a count that grew while nobody looked) and from the same source (`live`: the events
+ * stream, swarm.js motesNow; `/state` counts another span): else it is what the next read is compared with.
+ * at: when this count was read (ms; the same reading is looked at many times).
+ * -> giving(hash, fromMotes, now in ms, at) -> bool
  */
 export function moteWatch () {
   const seen = new Map()
-  return (hash, fromMotes, now) => {
+  return (hash, fromMotes, now, at = now) => {
     if (!attachedOf(fromMotes)) { seen.delete(hash); return false }
     const was = seen.get(hash)
-    // first seen, or a new run of the bridge: a count to compare the next read with, nothing grew yet
-    if (!was || fromMotes.pieces < was.pieces) { seen.set(hash, { pieces: fromMotes.pieces, grew: -Infinity }); return false }
-    if (fromMotes.pieces > was.pieces) seen.set(hash, { pieces: fromMotes.pieces, grew: now })
-    return now - seen.get(hash).grew < MOTE_GIVING_FOR * 1000
+    const { pieces, live = false } = fromMotes
+    let grew = was ? was.grew : -Infinity
+    if (was && was.live === live) {
+      // fewer: a new run of the bridge, a count to compare the next read with
+      if (pieces < was.pieces) grew = -Infinity
+      else if (pieces > was.pieces && at - was.at <= MOTE_READ_OLD * 1000) grew = at
+    }
+    seen.set(hash, { pieces, live, grew, at })
+    return now - grew < MOTE_GIVING_FOR * 1000
   }
 }
 
