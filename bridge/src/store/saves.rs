@@ -662,6 +662,22 @@ mod tests {
         bed.end().await;
     }
 
+    /// A quit whose tick started a torrent again after the pause: its pieces since librqbit's last
+    /// own write (every 16 MiB) were left out without a word, in most quits during a download.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_exit_saves_a_torrent_that_was_started_again() {
+        let bed = Bed::new("exitlive").await;
+        let h = bed.add(1).await;
+        bed.run(&h).await;
+        assert_eq!(
+            flush_all(&bed.session, &bed.store, no_sync, LONG).await,
+            None
+        );
+        assert_eq!(bed.on_disk(&h), [0xf0]);
+        assert!(run_of(&h) == Run::Paused);
+        bed.end().await;
+    }
+
     /// The exit gives up waiting after its limit and says so; the write still lands when the sync
     /// ends before the process does (the runtime's shutdown waits for blocking tasks).
     #[tokio::test(flavor = "multi_thread")]
@@ -986,6 +1002,44 @@ mod tests {
         held.go.send(()).unwrap();
         let done = tokio::time::timeout(LONG, drop_it).await;
         assert!(done.expect("held up").is_ok() && !d.join(&hx[0]).exists());
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Once the exit began, neither the tick nor a request's plan starts what it paused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_starts_once_the_exit_began() {
+        let (d, app, hs) = app_with("leaving", u64::MAX, 2).await;
+        let ids: Vec<Id20> = hs.iter().map(|h| h.info_hash()).collect();
+        // wanted: one file still to fetch, warm
+        for (h, id) in hs.iter().zip(&ids) {
+            let out = d.join(hex(*id));
+            let info = h.with_metadata(|m| m.info_bytes.to_vec()).unwrap();
+            take_out(&app.session, &app.store, *id, Resume::Keep)
+                .await
+                .discard();
+            let _ = std::fs::remove_file(resume_path(&d, &hex(*id)));
+            std::fs::write(out.join("a"), vec![0xff; 65536]).unwrap();
+            let h = test_add(&app.session, &out, &info).await;
+            h.wait_until_initialized().await.unwrap();
+            let mut ix = app.store.index.lock().unwrap();
+            ix.torrents.get_mut(&hex(*id)).unwrap().files[0].mode = Mode::Warm;
+        }
+        let run = |i: usize| {
+            let h = app.session.get(TorrentIdOrHash::Hash(ids[i])).unwrap();
+            run_of(&h)
+        };
+        tick(&app).await;
+        assert!(
+            run(0) == Run::Live || run(1) == Run::Live,
+            "the tick starts"
+        );
+        pause_all(&app).await;
+        tick(&app).await;
+        for id in &ids {
+            apply(&app, *id).await;
+        }
+        assert!(run(0) == Run::Paused && run(1) == Run::Paused);
         app.session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }

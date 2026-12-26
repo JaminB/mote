@@ -930,7 +930,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never at a pause, and its write when a handle is dropped at exit fails ("flusher task is dead", still logged, now
   harmless): so the bridge writes it after each pause it makes (`pause`, then `save_later` in `saves.rs`, "Saves after a pause" below) and at exit after
   `session.stop()` (`flush_at_exit`, `flush_all`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line; from 0.8.1 that line counts the torrents not
-  reached and the writes that failed, `exit_flush_line`, rather than calling the disk slow), from librqbit's memory
+  reached and the writes that failed, `exit_flush_line`, rather than calling the disk slow; from 0.9.1 `pause_all` sets `Store::exiting`, after which the
+  tick and `apply` do nothing, and `flush_all` pauses whatever still runs: before, the tick could start a torrent again in the second `session.stop()`
+  waits, and its pieces since the last 16 MiB write were lost without a line, in 7 of 11 quits by hand), from librqbit's memory
   (`resume_data`), only when the file says otherwise and memory holds a piece (`flush_plan`), only while the torrent
   is paused (librqbit's own flusher is then sent nothing; any mix of the two writes is a copy of memory, which only
   gains pieces), over the file librqbit holds open (`unpause` keeps that file; a rename over it would take its later
