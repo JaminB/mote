@@ -564,6 +564,19 @@ describe('mediaFacts', () => {
     expect(mediaFacts(el({ currentTime: 30 }, [[0, 4]]))).toMatchObject({ ahead: 0, blind: false, enough: true })
     expect(mediaFacts(el({ readyState: 2 }, [[0, 4]]))).toMatchObject({ ready: false, enough: false })
   })
+  // two films sat on "buffering video" for ever, one of them whole on disk
+  it('counts from the first range when the film starts a little after 0 and the element can play', () => {
+    const late = [[0.125, 2.625]]
+    expect(mediaFacts(el({}, late))).toMatchObject({ ready: true, enough: true, ahead: 2.5, blind: false })
+    const base = { kind: 'video', mode: 'bridge', peers: 30, waited: 9, metadata: true, received: 1e7, size: 2e9, speed: 1e6, idle: 0, audio: 'ok' }
+    expect(pipeline({ ...base, media: mediaFacts(el({}, late)) }).done).toBe(true)
+    expect(pipeline({ ...base, seek: { at: 0 }, media: mediaFacts(el({}, late)) }).done).toBe(true) // back to the start
+    // not while the element cannot play there, or is still on its way there
+    expect(mediaFacts(el({ readyState: 2 }, late)).ahead).toBe(0)
+    expect(mediaFacts(el({ seeking: true }, [[500, 600]])).ahead).toBe(0)
+    // a gap in the middle is still a gap
+    expect(mediaFacts(el({ currentTime: 30 }, [[0, 4], [31, 60]])).ahead).toBe(0)
+  })
   it('says so when no ranges are reported at all, and has no end for a stream of unknown length', () => {
     expect(mediaFacts(el({ currentTime: 5 }))).toEqual({ loaded: true, ready: true, enough: true, ahead: 0, left: 95, blind: true })
     expect(mediaFacts(el({ duration: Infinity })).left).toBe(Infinity)

@@ -170,12 +170,17 @@ function metaStep (s) {
   return { id: 'meta', label: LABEL.meta, done: false, warn: slow, detail: slow ? WARN.meta : 'file list and sizes' }
 }
 
-/** Seconds buffered past the playhead, and whether the element can play there. v: a media element. */
+/**
+ * Seconds buffered past the playhead, and whether the element can play there. v: a media element.
+ * A film whose first frame comes a little after 0 (0.125 s with B-frames and no edit list) has nothing buffered at 0,
+ * ever, yet plays from there: before the first range, a settled element that says it can play counts from that range.
+ */
 export function mediaFacts (v) {
   if (!v || v.readyState < 1) return null
   const t = v.currentTime
   const b = v.buffered
   let ahead = 0
+  if (b.length && t < b.start(0) && v.readyState >= 3 && !v.seeking) ahead = b.end(0) - b.start(0)
   for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.1 && b.end(i) >= t) ahead = b.end(i) - t
   return { loaded: true, ready: v.readyState >= 3, enough: v.readyState >= 4, ahead, left: isFinite(v.duration) ? v.duration - t : Infinity, blind: b.length === 0 }
 }
