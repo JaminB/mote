@@ -1248,6 +1248,7 @@ pub(super) async fn finish_unloaded(
 /// On exit: pause everything so librqbit's session records it paused (its pieces are written by
 /// `flush_at_exit`, after the session stopped).
 pub async fn pause_all(app: &App) {
+    app.store.exiting.store(true, Ordering::SeqCst);
     let handles: Vec<Handle> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
@@ -1297,6 +1298,12 @@ pub(super) async fn flush_all(
     };
     store.saves.close();
     let handles: Vec<Handle> = session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    // One a plan under way at `pause_all` started again: a running torrent's pieces are not written
+    // (`Snapshot::take`), and nothing starts one from here on.
+    let mut running = 0;
+    for h in handles.iter().filter(|h| run_of(h) == Run::Live) {
+        running += usize::from(session.pause(h).await.is_err());
+    }
     let total = handles.len();
     let flush = |h: Handle| {
         let one = store.saves.sync_lock(h.info_hash());
@@ -1310,7 +1317,7 @@ pub(super) async fn flush_all(
         .into_iter()
         .map(|h| tokio::spawn(flush(h)))
         .collect();
-    let (mut reached, mut failed, mut first) = (0, 0, None);
+    let (mut reached, mut failed, mut first) = (0, running, None);
     let mut count = |r: Result<Flush, Option<i32>>| {
         if let Err(os) = r {
             failed += 1;

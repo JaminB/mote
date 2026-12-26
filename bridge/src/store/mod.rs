@@ -144,6 +144,9 @@ pub struct Store {
     tick_pick: Mutex<Option<Vec<(String, usize)>>>,
     /// Torrents whose player waits on one piece (`stuck.rs`), and their recent kicks. Memory only.
     stuck: Mutex<HashMap<Id20, crate::stuck::Watch>>,
+    /// The bridge is on its way out (`pause_all`): no plan is applied any more, so the tick starts
+    /// nothing it paused before its pieces are written (`flush_all`).
+    exiting: AtomicBool,
     /// Keep copies across volumes under way or waiting for their commit (`keep.rs`, `start_copy`,
     /// `settle_copies`). Memory only: a part a quit left is swept at the next start.
     copies: Mutex<Vec<KeepCopy>>,
@@ -463,6 +466,11 @@ fn hex(id: Id20) -> String {
 }
 
 impl Store {
+    /// Has `pause_all` begun the exit?
+    fn exiting(&self) -> bool {
+        self.exiting.load(Ordering::SeqCst)
+    }
+
     pub fn limit(&self) -> u64 {
         self.limit.load(Ordering::Relaxed)
     }
@@ -499,6 +507,7 @@ impl Store {
             prerolls: Default::default(),
             tick_pick: Default::default(),
             stuck: Default::default(),
+            exiting: Default::default(),
             copies: Default::default(),
             copy_slots: Arc::new(tokio::sync::Semaphore::new(COPIES_AT_ONCE)),
             saves: Default::default(),
@@ -1258,6 +1267,9 @@ pub async fn apply(app: &App, id: Id20) {
 /// `apply`, for a press of the user's (`Asked::User`: a resume) or the bridge's own pass: who
 /// wants an errored torrent started again (`restart_errored`).
 async fn apply_as(app: &App, id: Id20, asked: Asked) {
+    if app.store.exiting() {
+        return;
+    }
     let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
         return;
     };
@@ -1771,6 +1783,9 @@ pub async fn housekeeping(app: Arc<App>) {
 
 pub async fn tick(app: &App) {
     let _g = app.store.ops.lock().await;
+    if app.store.exiting() {
+        return;
+    }
     app.viewers.lock().unwrap().sweep(now());
     {
         let f = all_facts(app);
@@ -2883,7 +2898,7 @@ mod tests {
     fn requests_take_ops_only_through_the_helper() {
         let allowed = [
             "pubasyncfntick(",
-            "asyncfnrefresh_trackers(",
+            "pub(super)asyncfnrefresh_trackers(",
             "pubasyncfnreconcile(",
             "pubasyncfnsweep_parts_at_start(",
             "pub(super)asyncfnflush_all(",
@@ -2923,7 +2938,7 @@ mod tests {
             // that would take it out, load it or delete it waits first
             for (sig, want) in [
                 (
-                    "asyncfnrefresh_trackers(",
+                    "pub(super)asyncfnrefresh_trackers(",
                     "due=act==Act::Reload&&!app.store.saves.leave(h.info_hash());",
                 ),
                 ("asyncfnrecount(", "||app.store.saves.busy(id)"),
@@ -3943,6 +3958,7 @@ mod tests {
             // per torrent, ended by its own task, which writes nothing for one that left
             saves: _,
             // not per torrent
+            exiting: _,
             dirs: _,
             persistent: _,
             limit: _,
