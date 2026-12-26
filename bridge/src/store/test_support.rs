@@ -176,6 +176,7 @@ pub(super) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         peek_slots: Arc::new(sem(1)),
         tracklist: None,
         incoming_reached: AtomicBool::new(false),
+        peer_ids: Default::default(),
         health: Arc::new(healthnet::Health::public(false)),
     })
 }
