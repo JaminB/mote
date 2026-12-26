@@ -1025,6 +1025,7 @@ async fn events(
     let ticks = IntervalStream::new(tokio::time::interval(Duration::from_secs(1))).map(move |_| {
         app.seen.store(now(), Ordering::Relaxed);
         let all = app.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
+        let watched = app.viewers.lock().unwrap().watched(now());
         let mut out = serde_json::Map::new();
         for h in all {
             let s = h.stats();
@@ -1036,10 +1037,19 @@ async fn events(
             let on_disk: u64 = files.iter().sum();
             let state = store::Run::from(&s.state).name();
             let id = h.info_hash();
-            out.insert(id.as_string(), json!({
+            let mut t = json!({
                 "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": files, "err": s.error,
                 "state": state, "onDisk": on_disk, "fromPeers": app.store.fetched(&h), "serving": app.store.serving(id),
-            }));
+            });
+            // the peers one by one only for a torrent a page plays now
+            if watched.contains(&id.as_string()) {
+                let (attached, bytes) = app.pull.lent(&id.0);
+                let lent = attached.then_some(bytes);
+                if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids) {
+                    t["swarm"] = v;
+                }
+            }
+            out.insert(id.as_string(), t);
         }
         // Not an info-hash, so pages that look every key up as a torrent ignore it.
         if let Some(l) = &app.library {
@@ -4011,6 +4021,25 @@ mod tests {
             .find("if!app.health.on.load(Ordering::Relaxed){returnvec![None;ids.len()];}")
             .expect("the setting is read again");
         assert!(on < spawn);
+    }
+
+    /// `/events` reads a torrent's peers one by one only when a page plays it, and nowhere else does
+    /// the bridge tell a page about single peers.
+    #[test]
+    fn only_a_watched_torrent_gets_a_swarm() {
+        let code = include_str!("api.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        for want in [
+            "letwatched=app.viewers.lock().unwrap().watched(now());",
+            "ifwatched.contains(&id.as_string()){let(attached,bytes)=app.pull.lent(&id.0);",
+            "letlent=attached.then_some(bytes);",
+            "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids){t[\"swarm\"]=v;}",
+        ] {
+            assert_eq!(code.matches(want).count(), 1, "{want}");
+        }
+        assert_eq!(code.matches("peers::swarm").count(), 1);
+        assert_eq!(code.matches("peer_ids").count(), 1);
     }
 
     /// `/bridge` says how stream health and streaming from other Motes stand, side by side.

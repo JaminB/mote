@@ -2795,6 +2795,22 @@ mod tests {
                 motes.counts(&t.id.0).is_some_and(|c| c.0 >= 2)
             })
             .await;
+            // what `/events` says of it: the seeder on loopback is no peer, by the address librqbit
+            // itself lists it under, and it is live here
+            let key = std::hash::RandomState::new();
+            let bytes = |v: &serde_json::Value| -> u64 {
+                let p = v["p"].as_array().unwrap();
+                p.iter().map(|x| x[1].as_u64().unwrap()).sum()
+            };
+            // (two readings: a peer may come or go between them)
+            until("the seeder told apart", Duration::from_secs(10), || {
+                let every = crate::peers::swarm(&th, None, None, &key).unwrap();
+                let but = crate::peers::swarm(&th, Some(shim.addr()), Some(7), &key).unwrap();
+                assert_eq!(but["mote"], 7);
+                but["n"].as_u64().unwrap() + 1 == every["n"].as_u64().unwrap()
+                    && bytes(&every) > bytes(&but)
+            })
+            .await;
             stop.abort();
             let gone = Clock::now();
             let (before, _) = motes.counts(&t.id.0).unwrap();

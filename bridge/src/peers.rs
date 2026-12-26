@@ -1,9 +1,15 @@
 //! The `Peers:` log line: how many peers the running torrents find and reach, so a slow start can be
 //! read from `bridge.log`. One aggregate line, never a torrent's hash, name or path, nor a peer's
 //! address. `peers_line` decides when (pure); `sample` reads librqbit's counters (atomic loads).
+//!
+//! And the `swarm` key of `/events`: what the page's picture of a watched torrent's peers is drawn
+//! from (`swarm_json`, pure). A peer is a number of this run and of that torrent, never an address.
 
 use crate::store::{run_of, Run};
 use librqbit::Session;
+use serde_json::{json, Value};
+use std::hash::{BuildHasher, RandomState};
+use std::net::SocketAddr;
 
 /// The first line this long after a torrent starts running (time to first peer).
 pub const FIRST_AFTER: u64 = 15;
@@ -241,9 +247,191 @@ pub fn sample(session: &Session, reached: bool) -> PeersSample {
     )
 }
 
+/// Live peers `swarm` names at most, and connecting ones.
+pub const SWARM_LIVE: usize = 256;
+pub const SWARM_CONNECTING: usize = 32;
+/// Addresses librqbit remembers of a torrent, above which only its live peers are read: it builds
+/// a table of all it reads, once a second, and never forgets one while the torrent runs.
+pub const SWARM_SEEN: u32 = 4096;
+
+/// A torrent's peers as `/events` tells them to the page (`API.md`): (address, librqbit's state
+/// name, bytes fetched) of each in; numbers out, no address. `n`: every live peer; `p`: at most
+/// `SWARM_LIVE` of them as [id, bytes], most bytes first, then by id; `q`: ids of at most
+/// `SWARM_CONNECTING` connecting ones. The loopback peer that serves other Motes' pieces (`shim`)
+/// is in none of them; its bytes are `lent`, `None` while no Mote holds a part.
+///
+/// An id is the low half of a hash of the info-hash and the address, keyed by `key`, which is made
+/// once a run and never leaves memory: the same peer keeps its id for the run in this torrent, has
+/// another in another torrent, and none of it says anything after a restart.
+pub fn swarm_json<'a>(
+    peers: impl IntoIterator<Item = (&'a str, &'a str, u64)>,
+    shim: Option<SocketAddr>,
+    lent: Option<u64>,
+    key: &RandomState,
+    hash: &[u8; 20],
+) -> Value {
+    let shim = shim.map(|a| a.to_string());
+    let (mut live, mut connecting) = (Vec::new(), Vec::new());
+    for (addr, state, bytes) in peers {
+        if shim.as_deref() == Some(addr) {
+            continue;
+        }
+        let id = key.hash_one((hash, addr)) as u32;
+        match state {
+            "live" => live.push((id, bytes)),
+            "connecting" => connecting.push(id),
+            _ => {}
+        }
+    }
+    let n = live.len();
+    live.sort_unstable_by_key(|&(id, bytes)| (std::cmp::Reverse(bytes), id));
+    live.truncate(SWARM_LIVE);
+    connecting.sort_unstable();
+    connecting.truncate(SWARM_CONNECTING);
+    json!({ "n": n, "p": live, "q": connecting, "mote": lent })
+}
+
+/// `swarm_json` of a loaded torrent; `None` unless it runs. One snapshot of its peers, addresses
+/// and client names dropped here.
+pub fn swarm(
+    h: &librqbit::ManagedTorrent,
+    shim: Option<SocketAddr>,
+    lent: Option<u64>,
+    key: &RandomState,
+) -> Option<Value> {
+    let l = h.live()?;
+    let s = l.stats_snapshot().peer_stats;
+    let all = if s.connecting > 0 && s.seen <= SWARM_SEEN {
+        l.per_peer_stats_snapshot(all_states())
+    } else {
+        l.per_peer_stats_snapshot(Default::default())
+    };
+    let peers = all
+        .peers
+        .iter()
+        .map(|(a, p)| (a.as_str(), p.state, p.counters.fetched_bytes));
+    Some(swarm_json(peers, shim, lent, key, &h.info_hash().0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HASH: [u8; 20] = [7; 20];
+
+    fn ids(v: &Value) -> Vec<u64> {
+        let p = v["p"].as_array().unwrap();
+        p.iter().map(|x| x[0].as_u64().unwrap()).collect()
+    }
+
+    #[test]
+    fn the_swarm_holds_numbers_only() {
+        let peers = [
+            ("203.0.113.77:51413", "live", 900),
+            ("[2001:db8::beef]:6881", "live", 0),
+            ("198.51.100.23:49001", "connecting", 0),
+            ("198.51.100.24:49002", "queued", 0),
+            ("198.51.100.25:49003", "dead", 5000),
+            ("198.51.100.26:49004", "not_needed", 0),
+        ];
+        let v = swarm_json(peers, None, None, &RandomState::new(), &HASH);
+        assert_eq!(v["n"], 2);
+        assert_eq!(v["p"].as_array().unwrap().len(), 2);
+        assert_eq!(v["q"].as_array().unwrap().len(), 1);
+        assert_eq!(v["mote"], Value::Null);
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 4, "{keys:?}");
+        let text = v.to_string();
+        let ok = |c: char| c.is_ascii_digit() || "[]{},:\"npqmoteul".contains(c);
+        assert!(text.chars().all(ok), "{text}");
+        for (addr, _, _) in peers {
+            for part in [addr, addr.rsplit_once(':').unwrap().0] {
+                assert!(!text.contains(part), "{part} in {text}");
+            }
+        }
+        for n in ids(&v) {
+            assert!(n <= u64::from(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn the_swarm_is_bounded_and_counts_them_all() {
+        let addrs: Vec<String> = (0..300)
+            .map(|i| format!("203.0.113.1:{}", 1000 + i))
+            .collect();
+        let live = addrs.iter().map(|a| (a.as_str(), "live", 0));
+        let trying: Vec<String> = (0..90)
+            .map(|i| format!("203.0.113.2:{}", 1000 + i))
+            .collect();
+        let all = live.chain(trying.iter().map(|a| (a.as_str(), "connecting", 0)));
+        let v = swarm_json(all, None, Some(0), &RandomState::new(), &HASH);
+        assert_eq!(v["n"], 300);
+        assert_eq!(v["p"].as_array().unwrap().len(), SWARM_LIVE);
+        assert_eq!(v["q"].as_array().unwrap().len(), SWARM_CONNECTING);
+        assert_eq!(v["mote"], 0);
+    }
+
+    #[test]
+    fn the_loopback_peer_is_no_peer() {
+        let shim: SocketAddr = "127.0.0.1:50123".parse().unwrap();
+        let key = RandomState::new();
+        for state in ["live", "connecting"] {
+            let peers = [
+                ("127.0.0.1:50123", state, 9_000_000),
+                // another bridge on this computer is one
+                ("127.0.0.1:50124", "live", 3),
+            ];
+            let v = swarm_json(peers, Some(shim), Some(524_288), &key, &HASH);
+            assert_eq!(v["n"], 1);
+            assert_eq!(v["p"].as_array().unwrap().len(), 1);
+            assert_eq!(v["p"][0][1], 3);
+            assert_eq!(v["q"], json!([]));
+            assert_eq!(v["mote"], 524_288);
+        }
+    }
+
+    #[test]
+    fn the_swarm_is_in_a_stable_order() {
+        let key = RandomState::new();
+        let peers = [
+            ("203.0.113.1:1", "live", 5),
+            ("203.0.113.2:1", "live", 0),
+            ("203.0.113.3:1", "live", 70),
+            ("203.0.113.4:1", "live", 0),
+            ("203.0.113.5:1", "live", 0),
+        ];
+        let v = swarm_json(peers, None, None, &key, &HASH);
+        let bytes: Vec<u64> = v["p"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x[1].as_u64().unwrap())
+            .collect();
+        assert_eq!(bytes, [70, 5, 0, 0, 0]);
+        let i = ids(&v);
+        assert!(i[2] < i[3] && i[3] < i[4], "{i:?}");
+        let mut back = peers;
+        back.reverse();
+        assert_eq!(swarm_json(back, None, None, &key, &HASH), v);
+    }
+
+    #[test]
+    fn an_id_lasts_for_a_run_and_one_torrent() {
+        let id = |key: &RandomState, hash: &[u8; 20]| {
+            ids(&swarm_json(
+                [("203.0.113.1:1", "live", 1)],
+                None,
+                None,
+                key,
+                hash,
+            ))[0]
+        };
+        // four of each: one pair alone is equal by chance once in 2^32
+        let (a, b) = (RandomState::new(), RandomState::new());
+        assert_eq!(id(&a, &HASH), id(&a, &HASH));
+        assert!((0..4u8).any(|n| id(&a, &[n; 20]) != id(&b, &[n; 20])));
+        assert!((0..4u8).any(|n| id(&a, &[n; 20]) != id(&a, &HASH)));
+    }
 
     fn running(n: u64, tried: u64) -> PeersSample {
         PeersSample {

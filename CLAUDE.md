@@ -509,7 +509,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 `reselect`; the log `line`) (tested)
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
-                peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
+                peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`);
+                the `swarm` key of `/events` (`swarm_json`, tested: numbers only, no address)
                 health.rs stream health's decisions: the request, BEP 15 packets and answers, which trackers
                 (`targets`, `Rank`), `Budget`, the answer cache, `Observed::fold` (the tick's own measurements,
                 `TorrentEntry.seen`, `Index.line`), the reply (`facts_json`) (tested)
@@ -1383,6 +1384,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
   a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
   Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
+* **The peers one by one** (0.10, `/events` `swarm`, `peers::swarm`): only for a torrent a viewing lease watches, so loaded
+  torrents cost nothing. A peer is told as a number: a hash of info-hash and address keyed by `App.peer_ids`, made once a
+  run and never written, sent or logged. Never add an address, port, client name or peer id to it. `n`, `p` and `q` leave
+  out the relay's loopback peer (`Pull::shim_addr`); its bytes are `mote`. One snapshot of the torrent's peers a second for
+  each open page; with over 4096 addresses seen, of the live ones only. Checked with librqbit against the loopback seeder
+  (`relay_proof_i`); never run against a real swarm.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
