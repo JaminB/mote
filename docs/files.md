@@ -39,7 +39,7 @@ With the bridge, a film, a season, an album or an audiobook can be fetched whole
 - **warm** fetches it into the cache now, so it plays later without waiting for peers.
 - **keep** fetches it and moves it into your keep folder, where it stays until you delete it.
 
-One press starts it, and it goes on with the page closed. The same line then says how far it is, how long it will take and from how many peers it comes, with **stop warming** or **stop keeping** beside it. Stopping deletes nothing: what is on disk stays in the cache, and pressing the word again carries on from there. Once it is whole the line says **cached** or **kept** and "plays without peers"; for something kept, **files** opens the torrent's page, where you can delete it.
+One press starts it, and it goes on with the page closed. The same line then says how far it is, how long it will take and from how many peers it comes, with **stop warming** or **stop keeping** under the bar. Stopping deletes nothing: what is on disk stays in the cache, and pressing the word again carries on from there. Once it is whole the line says **cached** or **kept** and "plays without peers"; for something kept, **files** opens the torrent's page, where you can delete it.
 
 What a press fetches:
 
@@ -49,7 +49,7 @@ What a press fetches:
 
 The line can also say:
 
-- **getting file details**: the bridge does not have the torrent's file list yet and asks peers for it first. If you close Mote before it arrives, nothing was started.
+- **getting file details**: the bridge does not have the torrent's file list yet and asks peers for it first, for two torrents at a time, so the first episodes of a season can be on their way while the others wait here. If you close Mote before it arrives, nothing was started for that torrent.
 - **waiting for the stream**: something is playing and needs the connection. It goes on by itself.
 - **paused**: you paused it under **fetching now** on the bridge's page. **resume** starts it again.
 - **waiting for peers**: nobody is sending it right now. The words turn amber after two minutes; the bridge keeps trying.

@@ -312,6 +312,17 @@ export function bridgeError (status, text = '', { resolving = false } = {}) {
   return t || `The bridge refused (${status}).`
 }
 
+/**
+ * The bridge's /state answer, for a page that changed something while the answer was under way: it was asked for before
+ * that, so the torrents changed meanwhile (hashes) stand as the page has them, there or not. Everything else is the
+ * answer's: one change must not make the page miss a torrent the bridge has just got to know.
+ */
+export function mergeState (answer, current, changed) {
+  if (!current || !changed.size) return answer
+  const own = t => changed.has(t.infoHash)
+  return { ...answer, torrents: [...(answer.torrents || []).filter(t => !own(t)), ...(current.torrents || []).filter(own)] }
+}
+
 /** The torrent page's footer: what happens to fetched data, for this mode. */
 export function storageNote ({ bridge = false, cache = null } = {}) {
   if (!bridge) return 'Streamed data is held by this tab only and discarded when it closes. Only downloads are saved.'

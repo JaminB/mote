@@ -54,13 +54,13 @@ export const ALL = -1
 /**
  * The user asked for a mode of these files of one torrent (indexes, or null for all of them). A later press takes
  * the place of an earlier one, file by file; "stream" while the file details are still coming only takes the ask
- * back, since nothing was started.
+ * back, since nothing was started. Where all of the torrent was asked for, it stands as this file's exception.
  */
 export function want (pending, hash, mode, idxs, at = 0) {
   const e = pending.get(hash) || { files: new Map(), at, resolving: false }
   if (idxs == null) e.files.clear()
   for (const i of idxs ?? [ALL]) {
-    if (mode === 'stream' && e.resolving) e.files.delete(i); else e.files.set(i, mode)
+    if (mode === 'stream' && e.resolving && (i === ALL || !e.files.has(ALL))) e.files.delete(i); else e.files.set(i, mode)
   }
   if (e.files.size) pending.set(hash, e); else pending.delete(hash)
 }
@@ -94,6 +94,30 @@ export function settle (pending, hash, put) {
   if (!e) return
   for (const i of put.files) if (e.files.get(i) === put.mode) e.files.delete(i)
   if (!e.files.size) pending.delete(hash)
+}
+
+/**
+ * The torrents whose file details are asked for, a few at a time in the order asked: each holds one of the browser's
+ * six connections to the bridge for as long as peers take, and playing, stopping and the page itself need the others.
+ * run(hash) -> Promise. drop(hash) -> 'running' (the caller ends it), 'waiting' (nothing was sent) or null.
+ */
+export const DETAILS_AT_ONCE = 2
+export function createAskQueue ({ run, max = DETAILS_AT_ONCE }) {
+  const waiting = new Set(); const running = new Set()
+  function pump () {
+    for (const hash of waiting) {
+      if (running.size >= max) return
+      if (running.has(hash)) continue // stopped and asked again: once the first is over
+      waiting.delete(hash); running.add(hash)
+      Promise.resolve().then(() => run(hash)).catch(() => {}).finally(() => { running.delete(hash); pump() })
+    }
+  }
+  return {
+    add (hash) { waiting.add(hash); pump() },
+    drop (hash) { const w = waiting.delete(hash); return running.has(hash) ? 'running' : w ? 'waiting' : null },
+    running: hash => running.has(hash),
+    get size () { return running.size + waiting.size }
+  }
 }
 
 const askOf = (pending, h, i) => { const e = pending?.get(h); return e ? e.files.get(i) ?? e.files.get(ALL) ?? null : null }

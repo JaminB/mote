@@ -464,20 +464,24 @@ body.dock-full { overflow: hidden; }
 .diskbar .dlabel { text-transform: lowercase; }
 .diskbar .dsum { color: var(--text); }
 /* the disk line on an item's own page: what is on disk, and warm / keep. Its height is there before its words are */
-.diskline { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s4); margin-top: var(--s4); min-height: 20px;
+.diskline { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: var(--s4); margin-top: var(--s4);
   font-size: var(--t-small); line-height: 20px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.diskline .link { font-size: var(--t-small); text-transform: lowercase; }
 .diskline .warnw, .cs.stuck { color: var(--warn); }
-/* the bar hangs below the words, out of the flow: the line stands still when it comes and goes */
-.diskline .meter { position: absolute; left: 0; top: calc(100% + 6px); width: min(520px, 100%); margin: 0; }
+/* the bar keeps its room while there is none, so the links under it stand still in every state */
+.diskline .meter { grid-column: 1 / -1; width: min(520px, 100%); margin: var(--s2) 0 var(--s1); }
+.diskline .meter.off { visibility: hidden; }
+.dacts { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s4); width: min(520px, 100%); min-height: 20px; }
+.dacts .link { font-size: var(--t-small); text-transform: lowercase; }
+/* under the bar's far end: away from what started it, and from what goes on with it */
+.dacts .stop { margin-left: auto; }
 .dsec .diskline { margin: 0 0 var(--s4); }
 .fetchword { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 760px) {
   /* one under the other: state, words, bar, and links a thumb can press */
-  .diskline { row-gap: 0; }
-  .diskline .cs, .diskline .dd { flex-basis: 100%; }
-  .diskline .meter { position: static; order: 1; flex-basis: 100%; margin: var(--s2) 0 var(--s1); }
-  .diskline .link { order: 2; min-height: 44px; display: inline-flex; align-items: center; }
+  .diskline { grid-template-columns: minmax(0, 1fr); }
+  .diskline .meter { margin: var(--s1) 0 0; }
+  .dacts { min-height: 44px; }
+  .dacts .link { min-height: 44px; display: inline-flex; align-items: center; }
 }
 .badge .disk.cached, .badge .disk.kept, .badge.disk.cached, .badge.disk.kept { color: var(--accent); }
 .tile .art .badge.disk { left: auto; right: var(--s2); top: auto; bottom: var(--s2); }

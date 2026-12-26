@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { fileState } from '../js/cache.js'
 import {
-  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, modePlan, createGrowth, setState, fits, choices, lineWords, rowWord,
+  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, modePlan, createGrowth, setState, fits, choices, lineWords, rowWord,
   pressWords, finishWords, fetchingWord, cornerWords, headWords
 } from '../js/disk.js'
 
@@ -120,6 +120,20 @@ describe('an ask across the bridge\'s answers', () => {
     want(p, A, 'stream', [1])
     expect(p.size).toBe(0)
   })
+  it('takes one file out of an ask for all of it, before the list is known', () => {
+    const p = new Map()
+    want(p, A, 'keep', null)
+    p.get(A).resolving = true
+    want(p, A, 'stream', [1])
+    expect(setOf({}, [{ h: A, i: 1, l: GB, u: 0 }], { pending: p }).state).toBe('unknown')
+    expect(setOf({}, [{ h: A, i: 0, l: GB, u: 0 }], { pending: p }).mode).toBe('keep')
+    const files = [none(), none(), none()].map(f => fileState(f)); const sent = []
+    for (let put = nextPut(p, A, files); put; put = nextPut(p, A, files)) { sent.push([put.idx, put.mode]); settle(p, A, put) }
+    expect(sent).toEqual([[0, 'keep'], [2, 'keep']])
+    want(p, A, 'keep', null); p.get(A).resolving = true
+    want(p, A, 'stream', null)
+    expect(p.size).toBe(0)
+  })
   it('is replaced by a second press, file by file', () => {
     const p = new Map()
     want(p, A, 'warm', [0, 1])
@@ -143,6 +157,38 @@ describe('an ask across the bridge\'s answers', () => {
     expect(nextPut(p, A, st(kept(), none(), none()))).toEqual({ idx: 1, mode: 'warm', files: [1] })
     expect(nextPut(p, A, st(kept(), cached(), none()))).toBe(null)
     expect(p.size).toBe(0)
+  })
+})
+
+describe('createAskQueue', () => {
+  const tick = () => new Promise(resolve => setTimeout(resolve))
+  function make () {
+    const began = []; const end = {}
+    const q = createAskQueue({ run: h => { began.push(h); return new Promise((resolve, reject) => { end[h] = { resolve, reject } }) } })
+    return { q, began, end }
+  }
+  it('asks for a few at a time, in the order asked, whether one works out or not', async () => {
+    const { q, began, end } = make()
+    for (const h of ['a', 'b', 'c', 'd', 'c']) q.add(h)
+    await tick()
+    expect(DETAILS_AT_ONCE).toBe(2)
+    expect(began).toEqual(['a', 'b'])
+    expect(q.size).toBe(4)
+    end.b.reject(new Error('no peers')); await tick()
+    expect(began).toEqual(['a', 'b', 'c'])
+    end.a.resolve(); await tick()
+    expect(began).toEqual(['a', 'b', 'c', 'd'])
+    expect([q.running('a'), q.running('d')]).toEqual([false, true])
+  })
+  it('forgets what waits when it is stopped, and says what is under way', async () => {
+    const { q, began, end } = make()
+    for (const h of ['a', 'b', 'c']) q.add(h)
+    await tick()
+    expect([q.drop('c'), q.drop('a'), q.drop('x')]).toEqual(['waiting', 'running', null])
+    q.add('a') // asked again before the first was over
+    expect(began).toEqual(['a', 'b'])
+    end.a.reject(new Error('stopped')); await tick()
+    expect(began).toEqual(['a', 'b', 'a'])
   })
 })
 

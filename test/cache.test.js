@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   trackersToRestore, RESTORE_MAX, restoreSupported, restoreCheckDue, RESTORE_ASK,
   pct, fileState, fileWords, keptPlace, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
-  cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
+  mergeState, cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
 } from '../js/cache.js'
 
 const MB = 1024 * 1024
@@ -271,6 +271,24 @@ describe('adoptEntry', () => {
       n: 'Sintel', size: 7, files: [{ p: 'Sintel/Sintel.mp4', l: 3 }, { p: 'Sintel/a.srt', l: 4 }], tr: ['udp://t']
     })
     expect(adoptEntry({})).toEqual({ n: '', size: 0, files: [], tr: [] })
+  })
+})
+
+describe('mergeState', () => {
+  const t = (infoHash, mode) => ({ infoHash, mode })
+  const now = { cache: { used: 1 }, torrents: [t('a', 'keep'), t('b', 'stream')] }
+  it('takes a whole answer when nothing changed meanwhile, or there was none before', () => {
+    const answer = { torrents: [t('a', 'stream')] }
+    expect(mergeState(answer, now, new Set())).toBe(answer)
+    expect(mergeState(answer, null, new Set(['a']))).toBe(answer)
+  })
+  it('keeps what the page changed since, and still learns of a torrent the bridge has just got to know', () => {
+    const m = mergeState({ cache: { used: 2 }, torrents: [t('a', 'stream'), t('b', 'warm'), t('c', 'stream')] }, now, new Set(['a']))
+    expect(m.cache.used).toBe(2)
+    expect(m.torrents).toEqual([t('b', 'warm'), t('c', 'stream'), t('a', 'keep')])
+  })
+  it('does not bring back what the bridge said it no longer knows', () => {
+    expect(mergeState({ torrents: [t('x', 'stream'), t('a', 'stream')] }, now, new Set(['x'])).torrents).toEqual([t('a', 'stream')])
   })
 })
 
