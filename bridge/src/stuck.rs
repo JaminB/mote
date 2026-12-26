@@ -66,20 +66,20 @@ fn piece_at(piece_len: u64, file_offset: u64, file_len: u64, at: u64) -> Option<
 }
 
 /// A torrent's `Held:` line at `now`, its last one written at `said` (ms, monotonic): of its `reads`
-/// that waited long enough, the longest whose piece is in flight. `span` says where a file lies,
+/// that waited long enough, the longest whose piece is in flight (`reads` is asked only when a line is due). `span` says where a file lies,
 /// `flying` how long a piece has been in flight (s) and how many help with it, None when it is not.
 /// None: nothing to say, or not yet.
 pub fn to_say(
     said: Option<u64>,
     now: u64,
-    reads: Vec<Read>,
+    reads: impl FnOnce() -> Vec<Read>,
     span: impl Fn(usize) -> Option<Span>,
     flying: impl Fn(u32) -> Option<(u64, usize)>,
 ) -> Option<Held> {
     if !say_due(said, now) {
         return None;
     }
-    waiting(reads).into_iter().find_map(|r| {
+    waiting(reads()).into_iter().find_map(|r| {
         let s = span(r.file)?;
         let piece = piece_at(s.piece_len, s.offset, s.len, r.at)?;
         let (held, helpers) = flying(piece)?;
@@ -244,8 +244,11 @@ mod tests {
             ),
         ];
         for (name, said, now, reads, want) in rows {
-            assert_eq!(to_say(said, now, reads, span, flying), want, "{name}");
+            assert_eq!(to_say(said, now, || reads, span, flying), want, "{name}");
         }
+        // within the minute the waits are not even collected
+        let never = || -> Vec<Read> { unreachable!("collected") };
+        assert_eq!(to_say(Some(5_000), 5_001, never, span, flying), None);
     }
 
     #[test]

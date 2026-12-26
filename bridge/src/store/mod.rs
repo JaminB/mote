@@ -878,7 +878,7 @@ impl Store {
         flying: impl Fn(u32) -> Option<(u64, usize)>,
     ) -> Option<crate::stuck::Held> {
         let said = self.record(id).held_said;
-        let x = crate::stuck::to_say(said, t, self.waits_of(id, secs), span, flying)?;
+        let x = crate::stuck::to_say(said, t, || self.waits_of(id, secs), span, flying)?;
         let mut runtime = self.runtime.lock().unwrap();
         runtime.entry(id).or_default().held_said = Some(t);
         Some(x)
@@ -3270,7 +3270,7 @@ mod tests {
                 waited: 12,
             };
             let (span, flying) = (|f| span_of(&h, f), |p| in_flight(&h, p));
-            crate::stuck::to_say(None, 0, vec![r], span, flying)
+            crate::stuck::to_say(None, 0, || vec![r], span, flying)
         };
         let deadline = Instant::now() + Duration::from_secs(20);
         while h.live().map_or(0, |l| l.stats_snapshot().fetched_bytes) == 0 {
