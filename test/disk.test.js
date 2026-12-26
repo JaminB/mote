@@ -1,0 +1,521 @@
+import { describe, it, expect } from 'vitest'
+import { fileState } from '../js/cache.js'
+import {
+  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, modePlan, createGrowth, setState, fits, choices, lineWords, rowWord,
+  pressWords, finishWords, fetchingWord, cornerWords, headWords
+} from '../js/disk.js'
+
+const GB = 1024 ** 3; const MB = 1024 ** 2
+const A = 'a'.repeat(40); const B = 'b'.repeat(40); const D = 'd'.repeat(40)
+const file = (mode, have, length = GB, more = {}) => ({ mode, have, length, ...more })
+const none = (l = GB) => file('stream', 0, l)
+const kept = (l = GB) => file('keep', l, l, { localPath: 'X:/kept/x.mkv' })
+const cached = (l = GB) => file('stream', l, l)
+const live = (o = {}) => ({ state: 'live', peers: 14, down: 3 * MB, files: [], ...o })
+
+/** A set over a table { hash: [file, …] }, as the page builds it. */
+function setOf (torrents, refs, more = {}) {
+  return setState(refs, {
+    fileOf: (h, i) => { const f = torrents[h]?.[i]; return f ? fileState(f) : null },
+    liveOf: h => torrents[h] ? live() : null,
+    ...more
+  })
+}
+const refsOf = (h, n, l = GB) => Array.from({ length: n }, (_, i) => ({ h, i, l, u: i }))
+const one = (f, more) => setOf({ [A]: [f] }, [{ h: A, i: 0, l: f?.length || 0, u: 0 }], more)
+const dlOf = (files, o = {}) => ({ items: [{ infoHash: A, state: 'live', files }], starved: false, ...o })
+const row = (index, status = 'fetching', o = {}) => ({ index, status, why: 'keep', down: 0, eta: null, ...o })
+
+describe('targetsOf', () => {
+  const length = (h, i) => (i + 1) * MB
+  const v = (...parts) => ({ parts })
+  const r = (h, i) => ({ h, i })
+  it('takes every part of the film play would play, never another version', () => {
+    const film = { versions: [v(r(A, 0), r(A, 2)), v(r(B, 0))] }
+    expect(targetsOf(film, 'movie', { length })).toEqual([{ h: A, i: 0, l: MB, u: 0 }, { h: A, i: 2, l: 3 * MB, u: 0 }])
+  })
+  const show = {
+    seasons: [
+      { n: 1, episodes: [{ versions: [v(r(A, 0)), v(r(B, 9))] }, { versions: [v(r(A, 1))] }] },
+      { n: 2, episodes: [{ versions: [v(r(B, 0))] }, { versions: [v(r(B, 0))] }, { versions: [v(r(D, 3), r(D, 4))] }] }
+    ]
+  }
+  it('takes a season, or the whole show, across torrents', () => {
+    expect(targetsOf(show, 'show', { season: 1 }).map(x => [x.h, x.i, x.u])).toEqual([[A, 0, 0], [A, 1, 1]])
+    expect(targetsOf(show, 'show').map(x => x.h)).toEqual([A, A, B, D, D])
+  })
+  it('lists a file two episodes share once, and counts a two-part episode as one', () => {
+    expect(targetsOf(show, 'show', { season: 2 }).map(x => [x.h, x.i, x.u])).toEqual([[B, 0, 0], [D, 3, 2], [D, 4, 2]])
+  })
+  it('takes the tracks of the album version shown, the files of the recording shown', () => {
+    expect(targetsOf({ tracks: [{ ref: r(A, 1) }, { ref: r(A, 0) }] }, 'album').map(x => [x.i, x.u, x.l])).toEqual([[1, 0, 0], [0, 1, 0]])
+    expect(targetsOf({ versions: [v(r(B, 0), r(B, 1))] }, 'book').map(x => x.i)).toEqual([0, 1])
+    expect(targetsOf({ versions: [] }, 'book')).toEqual([])
+  })
+  it('takes every file of a torrent, or null without a file list', () => {
+    expect(targetsOf({ h: A, files: [{ l: 5 }, null, { l: 7 }] }, 'torrent')).toEqual([{ h: A, i: 0, l: 5, u: 0 }, { h: A, i: 1, l: 0, u: 1 }, { h: A, i: 2, l: 7, u: 2 }])
+    expect(targetsOf({ h: A }, 'torrent')).toBe(null)
+    expect(targetsOf(null, 'torrent')).toBe(null)
+  })
+})
+
+describe('modePlan', () => {
+  const st = (...files) => files.map(f => fileState(f))
+  const plan = (t, refs, mode) => modePlan(refs, mode, h => t[h] || null)
+  it('asks for the whole torrent only when every file is wanted and none is kept or being kept', () => {
+    expect(plan({ [A]: st(none(), none()) }, refsOf(A, 2), 'keep').puts).toEqual([{ hash: A, idx: null }])
+    expect(plan({ [A]: st(none(), none(), none()) }, refsOf(A, 2), 'keep').puts).toEqual([{ hash: A, idx: 0 }, { hash: A, idx: 1 }])
+    expect(plan({ [A]: st(none(), kept()) }, refsOf(A, 2), 'warm').puts).toEqual([{ hash: A, idx: 0 }])
+    expect(plan({ [A]: st(none(), file('keep', 1)) }, refsOf(A, 2), 'warm').puts).toEqual([{ hash: A, idx: 0 }])
+  })
+  it('skips what is there already', () => {
+    expect(plan({ [A]: st(cached(), file('warm', 1), kept()) }, refsOf(A, 3), 'warm').puts).toEqual([])
+    expect(plan({ [A]: st(cached(), kept(), file('keep', 5), file('warm', 5)) }, refsOf(A, 4), 'keep').puts).toEqual([{ hash: A, idx: 0 }, { hash: A, idx: 3 }])
+  })
+  it('stops only what is being fetched: a kept file is never moved', () => {
+    expect(plan({ [A]: st(kept(), file('keep', 5), none()) }, refsOf(A, 3), 'stream').puts).toEqual([{ hash: A, idx: 1 }])
+    expect(plan({ [A]: st(file('keep', 5), none()) }, refsOf(A, 2), 'stream').puts).toEqual([{ hash: A, idx: null }])
+    expect(plan({ [A]: st(kept(), cached()) }, refsOf(A, 2), 'stream').puts).toEqual([])
+  })
+  it('names the torrents whose file details are missing', () => {
+    expect(plan({ [A]: st(none()), [B]: [] }, [{ h: D, i: 0 }, { h: A, i: 0 }, { h: B, i: 0 }], 'keep')).toEqual({ resolve: [D, B], puts: [{ hash: A, idx: null }] })
+  })
+  it('keeps the episodes\' order over twenty torrents', () => {
+    const hs = Array.from({ length: 20 }, (_, n) => n.toString(16).padStart(40, '0'))
+    const puts = modePlan(hs.map(h => ({ h, i: 0 })), 'keep', () => st(none())).puts
+    expect(puts.map(p => p.hash)).toEqual(hs)
+  })
+  it('leaves out a file the torrent does not have', () => {
+    expect(plan({ [A]: st(none()) }, refsOf(A, 2), 'keep').puts).toEqual([{ hash: A, idx: null }])
+  })
+})
+
+describe('an ask across the bridge\'s answers', () => {
+  const st = (...files) => files.map(f => fileState(f))
+  it('is sent once, then over', () => {
+    const p = new Map()
+    want(p, A, 'keep', [0, 1], 5)
+    const put = nextPut(p, A, st(none(), none()))
+    expect(put).toEqual({ idx: null, mode: 'keep', files: [0, 1] })
+    settle(p, A, put)
+    expect(p.size).toBe(0)
+    expect(nextPut(p, A, st(none(), none()))).toBe(null)
+    settle(p, A, put) // an answer after everything was dropped changes nothing
+    expect(p.size).toBe(0)
+  })
+  it('waits for the file list, then becomes every file of it', () => {
+    const p = new Map()
+    want(p, A, 'warm', null, 5)
+    p.get(A).resolving = true
+    expect(nextPut(p, A, null)).toBe(null)
+    expect(p.get(A).files.get(ALL)).toBe('warm')
+    expect(nextPut(p, A, st(none(), kept()))).toEqual({ idx: 0, mode: 'warm', files: [0] })
+  })
+  it('is dropped by a stop while the file details are coming', () => {
+    const p = new Map()
+    want(p, A, 'keep', [0, 1])
+    p.get(A).resolving = true
+    want(p, A, 'stream', [0])
+    expect([...p.get(A).files]).toEqual([[1, 'keep']])
+    want(p, A, 'stream', [1])
+    expect(p.size).toBe(0)
+  })
+  it('is replaced by a second press, file by file', () => {
+    const p = new Map()
+    want(p, A, 'warm', [0, 1])
+    want(p, A, 'keep', [1])
+    expect([...p.get(A).files]).toEqual([[0, 'warm'], [1, 'keep']])
+    want(p, A, 'keep', null)
+    expect([...p.get(A).files]).toEqual([[ALL, 'keep']])
+  })
+  it('keeps a stop pressed while the request was under way', () => {
+    const p = new Map()
+    want(p, A, 'keep', [0])
+    const put = nextPut(p, A, st(none(), none()))
+    want(p, A, 'stream', [0])
+    settle(p, A, put)
+    expect(nextPut(p, A, st(file('keep', 0), none()))).toEqual({ idx: 0, mode: 'stream', files: [0] })
+  })
+  it('drops what is as asked already, and goes on with the next mode', () => {
+    const p = new Map()
+    want(p, A, 'keep', [0])
+    want(p, A, 'warm', [1])
+    expect(nextPut(p, A, st(kept(), none(), none()))).toEqual({ idx: 1, mode: 'warm', files: [1] })
+    expect(nextPut(p, A, st(kept(), cached(), none()))).toBe(null)
+    expect(p.size).toBe(0)
+  })
+})
+
+describe('setState', () => {
+  it('says each state of one file', () => {
+    expect(one(none()).state).toBe('none')
+    expect(one(file('stream', 100 * MB))).toMatchObject({ state: 'partial', open: 1, need: GB - 100 * MB })
+    expect(one(file('warm', 1))).toMatchObject({ state: 'fetching', mode: 'warm' })
+    expect(one(file('keep', 1))).toMatchObject({ state: 'fetching', mode: 'keep' })
+    expect(one(cached())).toMatchObject({ state: 'cached', need: 0, fraction: 1 })
+    expect(one(kept())).toMatchObject({ state: 'kept', cacheable: 0, place: '' })
+    expect(one(file('keep', GB))).toMatchObject({ state: 'kept', place: 'moving into the keep folder' })
+  })
+  it('is unknown only when the bridge knows none of it', () => {
+    expect(setOf({}, refsOf(A, 2))).toMatchObject({ state: 'unknown', size: 2 * GB, have: 0, open: 2 })
+    expect(setOf({ [B]: [none()] }, [...refsOf(A, 1), ...refsOf(B, 1)]).state).toBe('none')
+    expect(setOf({}, []).state).toBe('unknown')
+  })
+  it('counts a mixed set by its episodes', () => {
+    const s = setOf({ [A]: [kept(), cached(), none(), file('stream', 5)] }, refsOf(A, 4))
+    expect(s).toMatchObject({ state: 'mixed', keptAny: true, units: 4, done: 2, keptUnits: 1, rest: 3 * GB, open: 2 })
+    const two = setOf({ [A]: [cached(), none()] }, [{ h: A, i: 0, l: GB, u: 0 }, { h: A, i: 1, l: GB, u: 0 }])
+    expect(two).toMatchObject({ units: 1, done: 0 })
+  })
+  it('lets keep win over warm for the label', () => {
+    expect(setOf({ [A]: [file('warm', 1), file('keep', 1)] }, refsOf(A, 2))).toMatchObject({ mode: 'keep', wanted: 2 })
+  })
+  it('never has more than there is', () => {
+    const s = setState(refsOf(A, 1), { fileOf: () => ({ state: 'partial', have: 3 * GB, length: GB, ready: false }) })
+    expect(s.have).toBe(GB)
+    expect(s.need).toBe(0)
+  })
+  it('says why a file being fetched stands still', () => {
+    const f = file('keep', 5)
+    const at = more => one(f, more).status
+    expect(at()).toBe('fetching')
+    expect(at({ liveOf: () => null })).toBe('starting')
+    expect(at({ liveOf: () => live({ state: 'paused' }) })).toBe('starting')
+    expect(at({ liveOf: () => live({ state: 'checking' }) })).toBe('checking')
+    expect(at({ liveOf: () => live({ state: 'error' }) })).toBe('error')
+    expect(at({ dl: dlOf([row(0, 'waiting')]) })).toBe('waiting')
+    expect(at({ dl: dlOf([row(0, 'paused')]) })).toBe('paused')
+    expect(at({ dl: dlOf([row(9)], { starved: true }) })).toBe('waiting') // past the 50 files the bridge lists
+    expect(one(file('keep', 5, GB, { held: true }))).toMatchObject({ status: 'paused', resume: [{ h: A, i: 0 }] })
+  })
+  it('is stalled only after two minutes without peers', () => {
+    const quiet = { liveOf: () => live({ peers: 0, down: 0 }) }
+    expect(one(file('keep', 5), { ...quiet, since: () => STALLED_AFTER - 1 }).status).toBe('peers')
+    expect(one(file('keep', 5), { ...quiet, since: () => STALLED_AFTER }).status).toBe('stalled')
+  })
+  it('says what still moves before what needs the user', () => {
+    const t = { [A]: [file('keep', 5)], [B]: [file('keep', 5)] }
+    const refs = [...refsOf(A, 1), ...refsOf(B, 1)]
+    const s = setOf(t, refs, { liveOf: h => h === A ? live({ state: 'error' }) : live() })
+    expect(s).toMatchObject({ status: 'fetching', resume: [] })
+    expect(setOf(t, refs, { liveOf: h => live(h === A ? { state: 'error' } : { peers: 0, down: 0 }) })).toMatchObject({ status: 'error', resume: [{ h: A, i: 0 }] })
+  })
+  it('takes the bridge\'s estimate for one file and works it out for several', () => {
+    expect(one(file('keep', 0), { dl: dlOf([row(0, 'fetching', { down: MB, eta: 700 })]) })).toMatchObject({ eta: 700, down: MB })
+    const two = { [A]: [file('keep', 0), file('keep', GB / 2)] }
+    const s = setOf(two, refsOf(A, 2), { dl: dlOf([row(0, 'fetching', { down: MB }), row(1, 'fetching', { down: MB })]) })
+    expect(s.eta).toBe(1.5 * GB / (2 * MB))
+    // no list, or more files than it holds: the torrent's own rate, once
+    expect(setOf(two, refsOf(A, 2)).eta).toBe(1.5 * GB / (3 * MB))
+    expect(setOf(two, refsOf(A, 2), { liveOf: () => live({ down: 0 }) }).eta).toBe(null)
+  })
+
+  describe('with an ask the bridge has not answered', () => {
+    const ask = (mode, resolving = false, at = 0) => { const p = new Map(); want(p, A, mode, [0], at); p.get(A).resolving = resolving; return p }
+    it('shows it at once', () => {
+      expect(one(none(), { pending: ask('keep') })).toMatchObject({ state: 'fetching', mode: 'keep', status: 'starting' })
+      expect(one(none(), { pending: ask('warm') })).toMatchObject({ state: 'fetching', mode: 'warm' })
+      expect(one(file('warm', 5), { pending: ask('keep') }).mode).toBe('keep')
+      expect(one(cached(), { pending: ask('keep') })).toMatchObject({ state: 'kept', place: 'moving into the keep folder' })
+      expect(one(cached(), { pending: ask('warm') }).state).toBe('cached')
+    })
+    it('shows a stop at once, and never takes back what is whole', () => {
+      expect(one(file('keep', 5), { pending: ask('stream') }).state).toBe('partial')
+      expect(one(file('keep', 0), { pending: ask('stream') }).state).toBe('none')
+      expect(one(kept(), { pending: ask('stream') }).state).toBe('kept')
+    })
+    it('counts the seconds of file details, the bridge\'s own when it says them', () => {
+      const refs = refsOf(A, 1)
+      const p = ask('keep', true, 1000)
+      expect(setOf({}, refs, { pending: p, now: 13900 })).toMatchObject({ state: 'fetching', status: 'resolving', waited: 12 })
+      expect(setOf({}, refs, { pending: p, now: 500 }).waited).toBe(0)
+      const dl = { items: [{ infoHash: A, state: 'resolving', since: 31, files: [] }] }
+      expect(setOf({}, refs, { pending: p, now: 13900, dl }).waited).toBe(31)
+    })
+    it('covers a torrent without a file list', () => {
+      const p = new Map(); want(p, A, 'keep', null)
+      expect(setState([{ h: A, i: 0, l: 0, u: 0 }], { fileOf: () => null, pending: p })).toMatchObject({ state: 'fetching', mode: 'keep' })
+    })
+  })
+})
+
+describe('createGrowth', () => {
+  it('counts from the last peer, byte or state that was not live', () => {
+    const g = createGrowth()
+    const dry = o => live({ peers: 0, files: [5], ...o })
+    expect(g.since(A, 9e6)).toBe(0)
+    g.see(A, dry(), 1000)
+    g.see(A, dry(), 61000)
+    expect(g.since(A, 61000)).toBe(60)
+    g.see(A, dry({ files: [6] }), 62000)
+    expect(g.since(A, 63000)).toBe(1)
+    g.see(A, dry({ files: [6], peers: 2 }), 70000)
+    g.see(A, dry({ files: [6] }), 80000)
+    expect(g.since(A, 80000)).toBe(10)
+    g.see(A, dry({ files: [6], state: 'paused' }), 90000)
+    g.see(A, null, 95000)
+    expect(g.since(A, 96000)).toBe(1)
+  })
+})
+
+describe('fits', () => {
+  const st = (need, cacheable = need) => ({ need, cacheable })
+  it('refuses warm over the cache limit, not at it', () => {
+    expect(fits(st(41 * GB), { limit: 20 * GB }).warm).toEqual({ ok: false, why: 'larger than the 20 GB cache', evicts: 0 })
+    expect(fits(st(20 * GB), { limit: 20 * GB }).warm.ok).toBe(true)
+    expect(fits(st(41 * GB), { limit: 20 * GB }).keep.ok).toBe(true)
+    // the part that is cached already counts: it is the whole set that has to lie there
+    expect(fits(st(1, 21 * GB), { limit: 20 * GB }).warm.ok).toBe(false)
+  })
+  it('says what warming would clear', () => {
+    expect(fits(st(4 * GB), { limit: 20 * GB, used: 18 * GB }).warm.evicts).toBe(2 * GB)
+    expect(fits(st(4 * GB), { limit: 20 * GB, used: 16 * GB }).warm.evicts).toBe(0)
+  })
+  it('never refuses for a number it does not know', () => {
+    for (const room of [undefined, { cacheFree: null, keepFree: null, sameVolume: null }, { cacheFree: NaN, keepFree: 'x' }]) {
+      expect(fits(st(900 * GB), room)).toMatchObject({ warm: { ok: true }, keep: { ok: true } })
+    }
+  })
+  it('needs what is missing on one disk, the whole file on another', () => {
+    const s = st(2 * GB, 10 * GB)
+    expect(fits(s, { cacheFree: 3 * GB, keepFree: 3 * GB, sameVolume: true }).keep.ok).toBe(true)
+    expect(fits(s, { cacheFree: 3 * GB, keepFree: 3 * GB, sameVolume: false }).keep).toEqual({ ok: false, why: 'needs 10.0 GB · 3.0 GB free', disk: '3.0 GB free on the keep disk' })
+    expect(fits(s, { cacheFree: GB, keepFree: 99 * GB, sameVolume: false }).keep).toEqual({ ok: false, why: 'needs 2.0 GB · 1.0 GB free', disk: '1.0 GB free on the cache disk' })
+  })
+  it('lets warming use the room it clears', () => {
+    expect(fits(st(4 * GB), { limit: 20 * GB, used: 18 * GB, cacheFree: 2 * GB }).warm.ok).toBe(true)
+    expect(fits(st(4 * GB), { limit: 20 * GB, used: 0, cacheFree: 2 * GB }).warm).toMatchObject({ ok: false, why: 'needs 4.0 GB · 2.0 GB free' })
+  })
+})
+
+const S42 = 4.2 * GB
+const ids = l => l.links.map(a => a.id)
+const over = { limit: 20 * GB }
+
+describe('lineWords', () => {
+  const line = (st, more = {}, fit, lv) => lineWords(st, fit, lv, more)
+  it('says the size before a press', () => {
+    const l = line(one(none(S42)))
+    expect(l).toMatchObject({ label: 'not cached', words: '4.2 GB', warn: false, fraction: null })
+    expect(l.links).toEqual([{ id: 'warm', mode: 'warm', label: 'warm' }, { id: 'keep', mode: 'keep', label: 'keep' }])
+    expect(line(one(none(S42)), { version: '1080p' }).words).toBe('1080p · 4.2 GB')
+    expect(line(setOf({}, [{ h: A, i: 0, l: 0, u: 0 }])).words).toBe('size not known yet')
+  })
+  it('says how much is there', () => {
+    expect(line(one(file('stream', 760 * MB, S42)))).toMatchObject({ label: 'partly cached', words: '17% · 760 MB of 4.2 GB' })
+    expect(line(one(file('stream', 2.1 * GB, S42))).words).toBe('50% · 2.1 of 4.2 GB')
+  })
+  it('acknowledges a press, then says how far, how long and from whom', () => {
+    const p = new Map(); want(p, A, 'keep', [0])
+    expect(line(one(none(S42), { pending: p }))).toMatchObject({ label: 'keeping', words: 'starting', fraction: 0, links: [{ id: 'stopKeep', mode: 'stream', label: 'stop keeping' }] })
+    const st = one(file('keep', 1.8 * GB, S42), { dl: dlOf([row(0, 'fetching', { down: MB, eta: 780 })]) })
+    expect(line(st, {}, undefined, { peers: 14, mote: null }).words).toBe('42% of 4.2 GB · 13 min left · from 14 peers')
+    expect(line(st, {}, undefined, { peers: 3, mote: 'Den' }).words).toBe('42% of 4.2 GB · 13 min left · from Den and 3 peers')
+    const noEta = one(file('warm', 1.8 * GB, S42), { dl: dlOf([row(0, 'fetching', { down: 3 * MB })]) })
+    const l = line(noEta, {}, undefined, { peers: 1, mote: null })
+    expect(l.words).toBe('42% of 4.2 GB · 3.0 MB/s · from 1 peer')
+    expect(l.label).toBe('warming')
+    expect(ids(l)).toEqual(['keep', 'stopWarm'])
+    expect(line(one(file('keep', 1.8 * GB, S42), { liveOf: () => live({ down: 0 }) }), {}, undefined, { peers: 2 }).words).toBe('42% of 4.2 GB · from 2 peers')
+  })
+  it('says why nothing arrives', () => {
+    const f = file('keep', 2.6 * GB, S42)
+    const at = more => line(one(f, more))
+    expect(at({ dl: dlOf([row(0, 'waiting')]) })).toMatchObject({ words: '61% of 4.2 GB · waiting for the stream', warn: false })
+    const paused = at({ dl: dlOf([row(0, 'paused')]) })
+    expect(paused.words).toBe('61% of 4.2 GB · paused')
+    expect(paused.links.map(a => a.label)).toEqual(['resume', 'stop keeping'])
+    expect(at({ liveOf: () => live({ state: 'checking' }) }).words).toBe('61% of 4.2 GB · checking data on disk')
+    expect(at({ liveOf: () => null }).words).toBe('61% of 4.2 GB · starting')
+    const dry = { liveOf: () => live({ peers: 0, down: 0 }) }
+    expect(line(one(file('keep', 0, S42), dry))).toMatchObject({ words: '0% of 4.2 GB · waiting for peers', warn: false })
+    expect(line(one(file('keep', 0, S42), { ...dry, since: () => 121 }))).toMatchObject({ words: '0% of 4.2 GB · waiting for peers', warn: true })
+    const bad = at({ liveOf: () => live({ state: 'error' }) })
+    expect(bad).toMatchObject({ words: 'stopped by an error · 61% is on disk', warn: true })
+    expect(bad.links.map(a => a.label)).toEqual(['try again', 'stop keeping'])
+    const p = new Map(); want(p, A, 'keep', [0], 0); p.get(A).resolving = true
+    expect(line(setOf({}, refsOf(A, 1), { pending: p, now: 12000 }))).toMatchObject({ label: 'keeping', words: 'getting file details · 12 s', fraction: null })
+  })
+  it('says what is whole', () => {
+    const c = line(one(cached(S42)))
+    expect(c).toMatchObject({ label: 'cached', words: 'plays without peers · cleared when room is needed' })
+    expect(ids(c)).toEqual(['keep'])
+    const k = line(one(kept(S42)))
+    expect(k).toMatchObject({ label: 'kept', words: '4.2 GB · plays without peers', links: [{ id: 'files' }] })
+    expect(line(one(file('keep', S42, S42, { localPath: 'x', copying: true }))).words).toBe('4.2 GB · copying to the keep folder · plays from the cache')
+  })
+  it('leaves out a link that cannot work and says why', () => {
+    const st = one(none(41 * GB))
+    const big = line(st, {}, fits(st, over))
+    expect(big.words).toBe('41.0 GB · larger than the 20 GB cache')
+    expect(ids(big)).toEqual(['keep'])
+    const nowhere = line(st, {}, fits(st, { ...over, keepFree: 12 * GB }))
+    expect(nowhere).toMatchObject({ words: '41.0 GB · 12.0 GB free on the keep disk', links: [] })
+    const c = one(cached(41 * GB))
+    expect(line(c, {}, fits(c, { keepFree: GB, sameVolume: false }))).toMatchObject({ words: 'plays without peers · 1.0 GB free on the keep disk', links: [] })
+  })
+  it('names the Mote that has what this library does not', () => {
+    const st = setOf({}, refsOf(A, 1, 2.3 * GB))
+    expect(line(st, { origin: 'Den' })).toMatchObject({ label: 'on Den', words: '2.3 GB · not in this library' })
+    expect(line(st, { origin: 'Den' }, fits(st, { limit: GB }))).toMatchObject({ words: '2.3 GB · larger than the 1 GB cache' })
+  })
+  describe('for a season', () => {
+    const s = (...fs) => setOf({ [A]: fs }, refsOf(A, fs.length))
+    const ep = { noun: 'episode' }
+    it('counts before, during and after', () => {
+      expect(line(s(none(), none()), ep)).toMatchObject({ label: 'not cached', words: '2 episodes · 2.0 GB' })
+      const l = line(s(kept(), file('keep', 0), file('keep', GB / 2)), ep, undefined, { peers: 9, mote: null })
+      expect(l.words).toBe('1 of 3 episodes · 50% of 3.0 GB · 9 min left') // whose peers they are says nothing
+      expect(ids(l)).toEqual(['stopKeep'])
+      expect(line(s(file('keep', 0)), ep, undefined, { peers: 9, mote: 'Den' }).words).toMatch(/from Den and 9 peers$/)
+      expect(line(s(kept(), kept()), ep)).toMatchObject({ label: 'kept', words: '2 episodes · 2.0 GB · plays without peers' })
+      expect(line(s(cached(), kept()), ep)).toMatchObject({ label: 'cached', words: '2 episodes · plays without peers · cleared when room is needed' })
+    })
+    it('says what is there of it, and acts on the rest', () => {
+      const l = line(s(kept(), none(), none()), ep)
+      expect(l).toMatchObject({ label: 'partly kept', words: '1 of 3 episodes · 1.0 of 3.0 GB' })
+      expect(ids(l)).toEqual(['warm', 'keep'])
+      expect(line(s(cached(), none()), ep).label).toBe('partly cached')
+      expect(line(s(file('stream', GB / 2), none()), ep).words).toBe('25% · 512 MB of 2.0 GB')
+    })
+    it('says when some of it would be added from another Mote', () => {
+      expect(line(s(none(), none()), { ...ep, elsewhere: 1 }).words).toBe('2 episodes · 2.0 GB · 1 not in this library')
+      expect(line(s(kept(), none()), { ...ep, elsewhere: 1 }).words).toBe('1 of 2 episodes · 1.0 of 2.0 GB · 1 not in this library')
+      expect(line(one(none(S42)), { elsewhere: 1 }).words).toBe('4.2 GB')
+    })
+    it('offers the rest when only some was asked for', () => {
+      const l = line(s(file('keep', GB / 2), none(), none()), ep, undefined, null)
+      expect(l.words).toBe('1 of 3 episodes · 3 min left')
+      expect(ids(l)).toEqual(['keep', 'stopKeep'])
+    })
+  })
+})
+
+describe('rowWord', () => {
+  it('says only what the line above does not', () => {
+    expect(rowWord(one(kept())).text).toBe('kept')
+    expect(rowWord(one(cached())).text).toBe('cached')
+    expect(rowWord(one(file('keep', 0.71 * GB)))).toEqual({ text: '71%', cls: 'keeping' })
+    expect(rowWord(one(file('keep', 0.71 * GB), { liveOf: () => live({ state: 'error' }) })).cls).toBe('stuck')
+    expect(rowWord(one(file('keep', 0))).text).toBe('')
+    expect(rowWord(one(file('stream', 5))).text).toBe('')
+  })
+})
+
+describe('what a screen reader is told', () => {
+  it('says the press and the finish', () => {
+    expect(pressWords('keep', 'The Salt Road', S42)).toBe('Keeping The Salt Road, 4.2 GB')
+    expect(pressWords('warm', 'The Salt Road', 0)).toBe('Warming The Salt Road')
+    expect(pressWords('stream', 'The Salt Road', S42)).toBe('Stopped fetching The Salt Road. What is on disk stays cached.')
+    expect(finishWords('fetching', one(kept()), 'The Salt Road')).toBe('The Salt Road is kept')
+    expect(finishWords('fetching', one(cached()), 'The Salt Road')).toBe('The Salt Road is cached')
+    expect(finishWords('fetching', one(none()), 'x')).toBe('')
+    expect(finishWords('cached', one(kept()), 'x')).toBe('')
+  })
+})
+
+describe('fetchingWord', () => {
+  const it1 = (...files) => ({ infoHash: A, files: files.map(([why, status]) => ({ why, status })) })
+  const w = (...items) => fetchingWord({ items })
+  it('counts the torrents with something the user asked for', () => {
+    expect(fetchingWord(null)).toBe('')
+    expect(w()).toBe('')
+    expect(w(it1(['keep', 'fetching'], ['warm', 'fetching']), it1(['warm', 'fetching']))).toBe('fetching 2')
+    expect(w(it1(['watching', 'fetching']), it1(['peek', 'fetching']), it1())).toBe('')
+    expect(w(it1(['watching', 'fetching'], ['keep', 'waiting']))).toBe('1 waiting')
+  })
+  it('lets what arrives win, then what waits', () => {
+    expect(w(it1(['keep', 'paused']), it1(['keep', 'fetching']), it1(['keep', 'waiting']))).toBe('fetching 1')
+    expect(w(it1(['keep', 'paused'], ['keep', 'waiting']))).toBe('1 waiting')
+    expect(fetchingWord({ quiet: true, items: [it1(['keep', 'paused']), it1(['warm', 'paused'])] })).toBe('2 paused')
+  })
+})
+
+describe('cornerWords', () => {
+  const c = (st, more) => cornerWords(st, more)
+  const f = file('keep', 0.42 * GB)
+  it('is a button for everything but what is kept', () => {
+    expect(c(one(kept()))).toEqual({ cls: 'kept', text: 'kept', percent: null, said: 'kept', button: false })
+    for (const x of [none(), cached(), f, file('stream', 5)]) {
+      expect(c(one(x)).button).toBe(true)
+      expect(c(one(x)).said).not.toBe('')
+    }
+    expect(c(one(none()))).toMatchObject({ cls: 'idle', text: '' })
+    expect(c(one(cached()))).toMatchObject({ cls: 'cached', text: 'cached' })
+    expect(c(one(file('stream', 5)))).toMatchObject({ text: 'part cached' })
+    expect(c(setOf({}, refsOf(A, 1))).cls).toBe('idle')
+  })
+  it('says how far in a number, and why it stands still in the name', () => {
+    expect(c(one(f))).toEqual({ cls: 'going', text: '42%', percent: 42, said: 'keeping, 42%', button: true })
+    expect(c(one(file('warm', 5), { dl: dlOf([row(0, 'waiting')]) }))).toMatchObject({ cls: 'wait', said: 'warming, <1%, waiting for the stream' })
+    expect(c(one(f, { dl: dlOf([row(0, 'paused')]) }))).toMatchObject({ cls: 'wait', said: 'keeping, 42%, paused' })
+    expect(c(one(f, { liveOf: () => live({ state: 'error' }) }))).toMatchObject({ cls: 'stuck', said: 'keeping, 42%, stopped by an error' })
+    expect(c(one(f, { liveOf: () => live({ peers: 0, down: 0 }), since: () => 200 }))).toMatchObject({ cls: 'stuck', said: 'keeping, 42%, waiting for peers' })
+    expect(c(one(f, { liveOf: () => live({ peers: 0, down: 0 }) })).cls).toBe('going')
+    const p = new Map(); want(p, A, 'keep', [0]); p.get(A).resolving = true
+    expect(c(setOf({}, refsOf(A, 1), { pending: p }))).toMatchObject({ cls: 'wait', text: '', said: 'keeping, getting file details' })
+  })
+  it('counts a set in episodes', () => {
+    const ep = { noun: 'episode' }
+    expect(c(setOf({ [A]: [kept(), file('keep', 0)] }, refsOf(A, 2)), ep)).toMatchObject({ text: '1 of 2', said: 'keeping, 1 of 2 episodes' })
+    expect(c(setOf({ [A]: [cached(), none()] }, refsOf(A, 2)), ep).text).toBe('part cached')
+    expect(c(setOf({ [A]: [file('stream', 5), none()] }, refsOf(A, 2)), ep).cls).toBe('idle') // a few read bytes of one episode
+  })
+})
+
+describe('headWords', () => {
+  it('states exactly what a press fetches', () => {
+    expect(headWords(one(none(S42)), { version: '1080p' })).toBe('1080p · 4.2 GB')
+    expect(headWords(setOf({}, [{ h: A, i: 0, l: 0, u: 0 }]))).toBe('size not known yet')
+    const s = setOf({ [A]: [kept(), none(), none()] }, refsOf(A, 3))
+    expect(headWords(s, { noun: 'episode', scope: 'season 2' })).toBe('season 2 · 3 episodes · 3.0 GB · 1 kept')
+    expect(headWords(setOf({}, refsOf(A, 1, 2.3 * GB)), { version: '720p', origin: 'Den' })).toBe('720p · 2.3 GB · on Den, not in this library')
+    expect(headWords(one(cached(3.4 * GB)))).toBe('cached · 3.4 GB · plays without peers')
+    expect(headWords(one(file('keep', 1.8 * GB, S42), { liveOf: () => live({ down: 0 }) }))).toBe('keeping · 42% of 4.2 GB')
+    expect(headWords(one(file('warm', 1.8 * GB, S42), { liveOf: () => null }))).toBe('warming · 42% of 4.2 GB · starting')
+  })
+  it('says when nobody shares it, never for a private torrent', () => {
+    expect(headWords(one(none(S42)), { band: 'nobody' })).toBe('4.2 GB · nobody is sharing it')
+    expect(headWords(one(none(S42)), { band: 'private' })).toBe('4.2 GB')
+  })
+})
+
+describe('choices', () => {
+  const list = (st, fit, more) => choices(st, fit, more).map(a => [a.label, a.detail, a.disabled])
+  it('offers warm and keep with what each means', () => {
+    expect(list(one(none(S42)))).toEqual([['warm', 'into the cache · plays without waiting', false], ['keep', 'on disk until you delete it', false]])
+    expect(choices(one(none())).map(a => a.mode)).toEqual(['warm', 'keep'])
+  })
+  it('disables what cannot work and says why', () => {
+    const st = one(none(41 * GB))
+    expect(list(st, fits(st, { ...over, keepFree: 12 * GB }))).toEqual([['warm', 'larger than the 20 GB cache', true], ['keep', 'needs 41.0 GB · 12.0 GB free', true]])
+    const s = one(none(4 * GB))
+    expect(list(s, fits(s, { limit: 20 * GB, used: 18 * GB }))[0]).toEqual(['warm', 'clears 2.0 GB of older cached files', false])
+  })
+  it('offers the way back while it is fetched', () => {
+    expect(list(one(file('keep', 5)))).toEqual([['stop keeping', 'what is on disk stays cached', false]])
+    expect(list(one(file('warm', 5))).map(x => x[0])).toEqual(['keep', 'stop warming'])
+    expect(list(one(file('warm', 5, GB, { held: true }))).map(x => x[0])).toEqual(['resume', 'stop warming'])
+    expect(list(one(file('keep', 5), { liveOf: () => live({ state: 'error' }) })).map(x => x[0])).toEqual(['try again', 'stop keeping'])
+  })
+  it('keeps what is cached without a download, and has nothing for what is kept', () => {
+    expect(list(one(cached()))).toEqual([['keep', 'on disk until you delete it · no download', false]])
+    expect(choices(one(kept()))).toEqual([])
+  })
+  it('names the rest of a set, an add and missing file details', () => {
+    const s = setOf({ [A]: [kept(), none(), none()] }, refsOf(A, 3))
+    expect(list(s, undefined, { noun: 'episode' })).toEqual([['warm', 'the other 2 · 2.0 GB · into the cache', false], ['keep', 'the other 2 · 2.0 GB · on disk', false]])
+    expect(list(setOf({}, refsOf(A, 1)), undefined, { remote: true })).toEqual([['warm', 'adds it here · into the cache', false], ['keep', 'adds it here · on disk until you delete it', false]])
+    expect(list(setOf({}, [{ h: A, i: 0, l: 0, u: 0 }]))[0][1]).toBe('gets its file details first · into the cache')
+  })
+  it('is never more than two, and never moves or deletes a file', () => {
+    const files = [none(), cached(), kept(), file('stream', 5), file('warm', 5), file('keep', 5), file('keep', 5, GB, { held: true })]
+    for (const a of files) {
+      for (const b of files) {
+        const got = choices(setOf({ [A]: [a, b] }, refsOf(A, 2)), undefined, { noun: 'episode' })
+        expect(got.length).toBeLessThanOrEqual(2)
+        for (const x of got) expect(['warm', 'keep', 'stopWarm', 'stopKeep', 'resume', 'retry']).toContain(x.id)
+      }
+    }
+  })
+})

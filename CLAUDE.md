@@ -400,6 +400,9 @@ js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (test
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
 js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
+js/disk.js      keep and warm without playing: which files an item's press covers, how a set stands, whether it fits,
+                what was asked and not answered yet, the words of the disk line, a row, the header, a tile's corner
+                and its choice (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
@@ -537,7 +540,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -1159,6 +1162,22 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   with its 12 s / three-times-the-mean trigger (with 32 it fired after 18-28 s). Peers stayed connected through every
   kick. Not measured: a torrent of 2 MiB pieces (the window cannot shorten one piece's own time at one peer), more than
   one reader, seeks, the page. Never run: a real bridge with the page showing the words.
+* Keep and warm without playing (`disk.js`, `diskLine` / `pressDisk` / `sendModes` / `fileDetails` in `app.js`): the
+  line on a film's, season's, album's and book's page, the torrent page's bar for a torrent whose files the bridge does
+  not know, and the header's "fetching N". An ask is shown at once from `DISK.pending` (memory only) laid over what the
+  bridge says, and sent one request at a time, read again before each, so the last press wins; a torrent the bridge does
+  not know is asked for its file details first (`POST /t`, never `bg`), and `gc` leaves that object alone. A page closed
+  before they arrive has started nothing. `setState` goes by `/state`, the events stream and `_dl`; a bridge without
+  `_dl` (before 0.6) gives no ETA of its own and no header word. `fits` takes free space (`cacheFree`, `keepFree`,
+  `sameVolume`), which no bridge sends yet: only the cache limit is checked, and a full disk shows as "stopped by an
+  error". "waiting for peers" turns amber after 120 s this page saw without peers or growth (`createGrowth`), so a
+  reload starts it again. Nothing orders a season's episodes. `cornerWords`, `headWords` and `choices` (a tile's corner
+  and its choice) are not drawn anywhere yet. Run in headless Chrome against a stand-in bridge in Node with invented
+  items at 1280 and 390 px: keyboard, mouse, a tap, a double press, a stop while the request was under way, a refusal,
+  pause and resume, an error and try again, file details arriving late, never and stopped, leaving the page meanwhile,
+  another Mote's item, a season of which one episode is only another Mote's, a season partly kept, a season of 20 torrents, an album, a book, a bare magnet, a remote's keys
+  through the page's own message handler, `--no-cache`, a bridge without `_dl`, no bridge. Never run: the real bridge, a
+  real phone or TV, a screen reader, two pages asking at once.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean

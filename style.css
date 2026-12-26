@@ -463,6 +463,22 @@ body.dock-full { overflow: hidden; }
 .diskbar .quietline { margin: 0; }
 .diskbar .dlabel { text-transform: lowercase; }
 .diskbar .dsum { color: var(--text); }
+/* the disk line on an item's own page: what is on disk, and warm / keep. Its height is there before its words are */
+.diskline { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s4); margin-top: var(--s4); min-height: 20px;
+  font-size: var(--t-small); line-height: 20px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.diskline .link { font-size: var(--t-small); text-transform: lowercase; }
+.diskline .warnw, .cs.stuck { color: var(--warn); }
+/* the bar hangs below the words, out of the flow: the line stands still when it comes and goes */
+.diskline .meter { position: absolute; left: 0; top: calc(100% + 6px); width: min(520px, 100%); margin: 0; }
+.dsec .diskline { margin: 0 0 var(--s4); }
+.fetchword { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 760px) {
+  /* one under the other: state, words, bar, and links a thumb can press */
+  .diskline { row-gap: 0; }
+  .diskline .cs, .diskline .dd { flex-basis: 100%; }
+  .diskline .meter { position: static; order: 1; flex-basis: 100%; margin: var(--s2) 0 var(--s1); }
+  .diskline .link { order: 2; min-height: 44px; display: inline-flex; align-items: center; }
+}
 .badge .disk.cached, .badge .disk.kept, .badge.disk.cached, .badge.disk.kept { color: var(--accent); }
 .tile .art .badge.disk { left: auto; right: var(--s2); top: auto; bottom: var(--s2); }
 ul.kept { list-style: none; margin: var(--s1) 0 0; padding: 0; font-size: var(--t-small); color: var(--dim); position: relative; z-index: 1; }
@@ -908,6 +924,9 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
   /* "mote · everywhere ▾   ● open settings" on one line, the search field on its own below it */
   .bar1 { position: relative; flex-wrap: wrap; row-gap: var(--s2); }
   .bar1 .qbox { order: 10; flex: 1 0 100%; }
+  /* "fetching 3" stands beside the search field: on the first line it would push settings onto a line of its own */
+  .bar1 .fetchword { order: 11; min-height: 44px; display: inline-flex; align-items: center; }
+  .bar1:has(.fetchword:not([hidden])) .qbox { flex: 1 0 calc(100% - 120px); }
   .bar1 .mode { font-size: 0; } .bar1 .mode .dot { margin: 0; }
   .scope-wrap { position: static; }
   .scope { min-height: 44px; }
@@ -989,6 +1008,10 @@ body.pad :is(#tabs, .stabs, .apptabs, .ptabs) :focus { color: var(--text); }
 body.pad .tile:has(> :focus) { z-index: 2; }
 body.pad .tile > :focus .art { transform: scale(1.06); transition: transform var(--dur-1) var(--ease-out); }
 body.pad .tile > :focus .t { color: var(--text); }
+body.pad .diskline { font-size: var(--t-body); line-height: 1.5; gap: var(--s2) var(--s5); }
+body.pad .dmain .diskline { margin-top: var(--s5); }
+body.pad .diskline .link { font-size: var(--t-body); color: var(--text); padding: var(--s1) var(--s2); margin: calc(-1 * var(--s1)) calc(-1 * var(--s2)); }
+body.pad .diskline .cs { font-size: var(--t-small); }
 body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 @media (prefers-reduced-motion: reduce) { #padring { transition: none; } body.pad .tile > :focus .art { transform: none; } }
 /* "fill": a remote cannot ask for real full screen (that needs a press on this device), so the player

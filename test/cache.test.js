@@ -284,6 +284,14 @@ describe('bridgeError', () => {
     expect(bridgeError(500, 'disk full')).toBe('disk full')
     expect(bridgeError(500)).toBe('The bridge refused (500).')
   })
+  it('says when the file details never came, only for an ask that needed them', () => {
+    const words = 'The bridge could not get this torrent\'s file details. Try again when it has peers.'
+    expect(bridgeError(404, 'unknown torrent', { resolving: true })).toBe(words)
+    expect(bridgeError(504, 'no metadata from peers within 60 s', { resolving: true })).toBe(words)
+    expect(bridgeError(409, 'stopped', { resolving: true })).toMatch(/Resume there/)
+    expect(bridgeError(409, 'larger than the cache limit', { resolving: true })).toMatch(/Keep it instead/)
+    expect(bridgeError(504, 'late')).toBe('late')
+  })
 })
 
 describe('storageNote', () => {
