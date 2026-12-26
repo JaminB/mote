@@ -29,6 +29,7 @@ export const PAD_TARGETS = [
   '.cand', // "pick a match": a candidate
   '.dlg .btn', // a dialog's buttons (danger and data-pad="no" ones are refused by pad-tv.js)
   '.loader .lact > .btn', // the player's loader: play without sound, cancel
+  '.loader .lact > .lpeers', // and hide / show peers
   '#theater footer > .btn', // fix audio
   '#dock.full .ctl > .go', // the full-screen dock: play, the skips, chapters
   '#dock.full .ctl > .tp',
