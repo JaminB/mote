@@ -1980,6 +1980,7 @@ Takes access away at the next request (a bridge allowed a moment ago and not tol
 | `--cache-limit <size>` | `20GB` | `500MB`, `1.5GiB`, bytes… (decimal units, `KiB/MiB/GiB/TiB` binary) |
 | `--no-cache` | | Old behaviour: temp dir, wiped on exit, `stream` only, everything dropped 90 s after the page goes away |
 | `--version` | | |
+| `--licenses` | | Print Mote's licence, librqbit's notice and the Apache License 2.0, and exit |
 
 Defaults:
 

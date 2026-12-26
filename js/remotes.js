@@ -1,5 +1,5 @@
 // Other bridges: what this page knows about the bridges its own bridge connects to, and every
-// sentence of the "bridges" view. Pure: app.js gathers the answers and renders these.
+// sentence of the "devices" view. Pure: app.js gathers the answers and renders these.
 //
 // The page never reaches another bridge itself: its own bridge asks for the other's list (bridge/API.md,
 // "Other bridges"). The list is metadata only: an item opened from it is fetched from the swarm by
