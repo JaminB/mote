@@ -456,7 +456,13 @@ async fn downloads_resume(State(app): S, body: Bytes) -> Response {
 }
 
 async fn state(State(app): S) -> Response {
-    Json(store::state_json(&app)).into_response()
+    let now = std::time::Instant::now();
+    if let Some(s) = &app.space {
+        s.refresh(now);
+    }
+    let mut v = store::state_json(&app);
+    crate::space::put(&mut v, app.space.as_ref(), now);
+    Json(v).into_response()
 }
 
 fn parse_mode(body: &[u8]) -> Result<Mode, Response> {
@@ -712,8 +718,13 @@ async fn serve(
         store::prepare_load(&app, &hx).await;
         // Under `ops` to its end (`with_ops`): it may take the torrent out and load it again, which
         // must end even if this read's client leaves meanwhile; the wait for `ops` does not.
-        let h2 = hx.clone();
-        let opened = store::with_ops(&app, move |a| async move {
+        // One whose data is still being synced after its pause and must be loaded again first waits
+        // for that without `ops`.
+        let (h2, h3) = (hx.clone(), hx.clone());
+        let blocked = move |a: &App| {
+            a.store.kept_path_of(&h3, idx).is_none() && store::start_blocked(a, id, Some(idx))
+        };
+        let opened = store::with_ops_clear(&app, blocked, move |a| async move {
             // A keep move may have ended while this request waited for `ops`: the file is in the
             // keep directory now and its pieces are cleared in the torrent, which would fetch it
             // again. It is read from the keep copy instead.
@@ -1022,9 +1033,17 @@ fn parse_range(r: &str, len: u64) -> Option<(u64, u64)> {
 async fn events(
     State(app): S,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    // what this stream's last message told of each watched torrent's peers
+    let mut told = HashMap::<[u8; 20], crate::peers::Told>::new();
     let ticks = IntervalStream::new(tokio::time::interval(Duration::from_secs(1))).map(move |_| {
         app.seen.store(now(), Ordering::Relaxed);
+        // so that the next `/state` has it
+        if let Some(s) = &app.space {
+            s.refresh(std::time::Instant::now());
+        }
         let all = app.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
+        let watched = app.viewers.lock().unwrap().watched(now());
+        let mut before = std::mem::take(&mut told);
         let mut out = serde_json::Map::new();
         for h in all {
             let s = h.stats();
@@ -1036,10 +1055,20 @@ async fn events(
             let on_disk: u64 = files.iter().sum();
             let state = store::Run::from(&s.state).name();
             let id = h.info_hash();
-            out.insert(id.as_string(), json!({
+            let mut t = json!({
                 "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": files, "err": s.error,
                 "state": state, "onDisk": on_disk, "fromPeers": app.store.fetched(&h), "serving": app.store.serving(id),
-            }));
+            });
+            // the peers one by one only for a torrent a page plays now
+            if watched.contains(&id.as_string()) {
+                let lent = app.pull.given_by(&id.0);
+                let mut last = before.remove(&id.0).unwrap_or_default();
+                if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids, &mut last) {
+                    t["swarm"] = v;
+                    told.insert(id.0, last);
+                }
+            }
+            out.insert(id.as_string(), t);
         }
         // Not an info-hash, so pages that look every key up as a torrent ignore it.
         if let Some(l) = &app.library {
@@ -3713,13 +3742,23 @@ mod tests {
         let to = from + code[from..].find("asyncfnstream_handle(").unwrap();
         let serve = &code[from..to];
         assert!(
-            !serve.replace("store::with_ops(", "").contains("ops"),
+            !serve
+                .replace("store::with_ops(", "")
+                .replace("store::with_ops_clear(", "")
+                .contains("ops"),
             "only the helper"
         );
         assert_eq!(
             serve.matches("store::with_ops(&app,").count(),
-            2,
-            "the load and the apply"
+            1,
+            "the apply"
+        );
+        assert!(
+            serve.contains(
+                "a.store.kept_path_of(&h3,idx).is_none()&&store::start_blocked(a,id,Some(idx))};\
+                 letopened=store::with_ops_clear(&app,blocked,"
+            ),
+            "the load, after a save it would wait for"
         );
         assert!(
             !code.contains("from_fn(detach)"),
@@ -4011,6 +4050,25 @@ mod tests {
             .find("if!app.health.on.load(Ordering::Relaxed){returnvec![None;ids.len()];}")
             .expect("the setting is read again");
         assert!(on < spawn);
+    }
+
+    /// `/events` reads a torrent's peers one by one only when a page plays it, and nowhere else does
+    /// the bridge tell a page about single peers.
+    #[test]
+    fn only_a_watched_torrent_gets_a_swarm() {
+        let code = include_str!("api.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        for want in [
+            "letwatched=app.viewers.lock().unwrap().watched(now());",
+            "ifwatched.contains(&id.as_string()){letlent=app.pull.given_by(&id.0);",
+            "letmutlast=before.remove(&id.0).unwrap_or_default();",
+            "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
+        ] {
+            assert_eq!(code.matches(want).count(), 1, "{want}");
+        }
+        assert_eq!(code.matches("peers::swarm").count(), 1);
+        assert_eq!(code.matches("peer_ids").count(), 1);
     }
 
     /// `/bridge` says how stream health and streaming from other Motes stand, side by side.

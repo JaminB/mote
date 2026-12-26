@@ -106,3 +106,78 @@ pub(super) fn test_store(d: &Path) -> Store {
         1000,
     )
 }
+
+/// The whole `App` over `test_session`, for what only it can show (the tick, a request beside
+/// another). It must stay off the network: no listener is bound, no DHT, no discovery, no upkeep or
+/// housekeeping task started, every directory in `d`; a test with it runs no torrent that has a
+/// tracker.
+#[cfg(not(windows))]
+pub(super) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
+    use crate::*;
+    let dirs = Dirs {
+        data: d.join("index"),
+        cache: d.to_path_buf(),
+        keep: d.join("keep"),
+    };
+    let sem = tokio::sync::Semaphore::new;
+    Arc::new(App {
+        session: test_session(d, None).await,
+        token: String::new(),
+        port: 0,
+        origin: String::new(),
+        lan: false,
+        site_port: None,
+        store: Store::new(dirs, true, limit),
+        space: None,
+        peers: 1,
+        library: None,
+        seen: Default::default(),
+        plugins: None,
+        fetch_slots: sem(1),
+        ssdp_slot: sem(1),
+        renderers: Default::default(),
+        tickets: Default::default(),
+        site: String::new(),
+        started: 0,
+        settings: None,
+        held_by: None,
+        running: Default::default(),
+        locks: Default::default(),
+        fetch_on: AtomicBool::new(false),
+        discover_on: AtomicBool::new(false),
+        restart: Default::default(),
+        shares: None,
+        share_usage: Default::default(),
+        share_listener: Default::default(),
+        share_op: Default::default(),
+        guest_slots: Arc::new(sem(1)),
+        remotes: None,
+        remote_op: Default::default(),
+        reached: Default::default(),
+        nearby: None,
+        lender: Default::default(),
+        pull: Arc::new(relay_pull::Pull::new(false)),
+        nearby_task: Default::default(),
+        search_slot: sem(1),
+        clock: std::time::Instant::now(),
+        viewers: Default::default(),
+        quit: Default::default(),
+        install: install::State::Dev,
+        install_target: None,
+        exe: PathBuf::new(),
+        update: Default::default(),
+        next_token: Default::default(),
+        level: tokio::sync::watch::Sender::new(downloads::Level::default()),
+        pressure: Default::default(),
+        quiet: AtomicBool::new(false),
+        stops: Default::default(),
+        stop_resolves: Default::default(),
+        downloads: Mutex::new(Arc::from(downloads::EMPTY)),
+        stream_slots: Arc::new(sem(1)),
+        peek_slots: Arc::new(sem(1)),
+        tracklist: None,
+        incoming_reached: AtomicBool::new(false),
+        peer_ids: Default::default(),
+        health: Arc::new(healthnet::Health::public(false)),
+    })
+}

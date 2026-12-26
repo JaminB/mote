@@ -3,7 +3,7 @@ import { fileState, bridgeError } from '../js/cache.js'
 import {
   ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, roomOf, choices, lineWords, rowWord,
   pressWords, finishWords, fetchingWord, cornerWords, headWords,
-  HOLD, longPress, SHEET_MAX, menuPlace
+  HOLD, longPress, SHEET_MAX, isSheet, menuPlace, openLines, covers
 } from '../js/disk.js'
 
 const GB = 1024 ** 3; const MB = 1024 ** 2
@@ -381,7 +381,7 @@ describe('fits', () => {
 })
 
 describe('roomOf', () => {
-  // `/state` as bridge/API.md has it from 0.10.0 on
+  // `/state` as bridge/API.md has it from 0.9.1 on
   const state = (cache, rest) => ({ cache: { dir: 'X:/cache', used: 129302391, limit: 20e9, persistent: true, ...cache }, keepDir: 'X:/kept', ...rest })
   const unknown = { limit: 20e9, used: 129302391, cacheFree: null, keepFree: null, sameVolume: null }
   it('takes the free space out of /state', () => {
@@ -680,6 +680,12 @@ describe('choices', () => {
     expect(list(setOf({}, refsOf(A, 1)), undefined, { remote: true })).toEqual([['warm', 'adds it here · into the cache', false], ['keep', 'adds it here · on disk until you delete it', false]])
     expect(list(setOf({}, [{ h: A, i: 0, l: 0, u: 0 }]))[0][1]).toBe('gets its file details first · into the cache')
   })
+  it('says both what is left of a set and what warming it clears', () => {
+    const clears = { ...fits(one(none()), {}), warm: { ok: true, evicts: 2 * GB } }
+    const s = setOf({ [A]: [kept(), none(), none()] }, refsOf(A, 3))
+    expect(list(s, clears, { noun: 'episode' })[0][1]).toBe('the other 2 · 2.0 GB · clears 2.0 GB of older cached files')
+    expect(list(setOf({}, refsOf(A, 1)), clears, { remote: true })[0][1]).toBe('adds it here · clears 2.0 GB of older cached files')
+  })
   it('is never more than two, and never moves or deletes a file', () => {
     const files = [none(), cached(), kept(), file('stream', 5), file('warm', 5), file('keep', 5), file('keep', 5, GB, { held: true })]
     for (const a of files) {
@@ -737,5 +743,31 @@ describe('menuPlace', () => {
     expect(menuPlace(at(170, 200), size, low).top).toBe(400 - 80 - 8 - 180)
     expect(menuPlace(at(170, 200), { w: 288, h: 400 }, low).top).toBe(108)
     expect(menuPlace(at(-50, 200), size, view).left).toBe(8)
+  })
+})
+
+describe('an open choice', () => {
+  it('says kept once there is nothing left to choose, and that line does nothing', () => {
+    const list = [{ id: 'keep', label: 'keep', detail: '', disabled: false }]
+    expect(openLines(list)).toBe(list)
+    expect(openLines([])).toEqual([{ id: 'kept', label: 'kept', detail: 'on disk until you delete it', disabled: true }])
+  })
+  it('is a sheet by the width alone', () => {
+    expect([isSheet(390), isSheet(SHEET_MAX), isSheet(SHEET_MAX + 1)]).toEqual([true, true, false])
+  })
+})
+
+describe('covers', () => {
+  const box = { left: 100, right: 124, top: 200, bottom: 224 }
+  const line = (left, right, top, bottom) => ({ left, right, top, bottom })
+  it('a line that reaches under the glyph', () => {
+    expect(covers(box, [line(10, 90, 180, 200), line(10, 110, 200, 220)])).toBe(true)
+  })
+  it('not one that ends before it or stands above it', () => {
+    expect(covers(box, [line(10, 110, 170, 200), line(10, 100, 200, 220)])).toBe(false)
+  })
+  it('not one that is cut off, nor under a glyph that is not drawn', () => {
+    expect(covers(box, [line(10, 110, 220, 240)], 218)).toBe(false)
+    expect(covers({ left: 0, right: 0, top: 0, bottom: 0 }, [line(-5, 5, -5, 5)])).toBe(false)
   })
 })

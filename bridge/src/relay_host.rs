@@ -333,6 +333,8 @@ pub struct Lender {
     /// Each pair's ids behind a lock of its own: only that pair's requests, past their MAC, wait
     /// on it while its ids are worked out.
     tids: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Tids>>>>,
+    /// How long an answer's read may take: `READ_TIMEOUT` (a test may pass another).
+    read_for: Duration,
 }
 
 impl Default for Lender {
@@ -349,7 +351,13 @@ impl Lender {
             all: Arc::new(Semaphore::new(IN_FLIGHT)),
             layouts: Mutex::default(),
             tids: Mutex::default(),
+            read_for: READ_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    pub fn reading_within(self, read_for: Duration) -> Lender {
+        Lender { read_for, ..self }
     }
 
     /// The torrent a pair names by `id` (its `tid`), if this bridge's index holds it. Asked only
@@ -603,6 +611,7 @@ pub async fn answer(
     let Some(held) = holder.held(hash) else {
         return empty(StatusCode::NOT_FOUND);
     };
+    let read_for = lender.read_for;
     let (held_places, l) = (places.clone(), lender.clone());
     // the place stays taken until the read ends, even when the answer stopped waiting for it
     let job = tokio::task::spawn_blocking(move || {
@@ -617,7 +626,7 @@ pub async fn answer(
             Ask::Piece(i) => read_piece(&held, &lay, i),
         }
     });
-    let plain = match tokio::time::timeout(READ_TIMEOUT, job).await {
+    let plain = match tokio::time::timeout(read_for, job).await {
         Ok(Ok(Some(b))) => b,
         Ok(_) => return empty(StatusCode::NOT_FOUND),
         Err(_) => return empty(StatusCode::SERVICE_UNAVAILABLE),

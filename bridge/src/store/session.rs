@@ -65,14 +65,12 @@ pub fn run_of(h: &ManagedTorrent) -> Run {
     h.with_state(|s| Run::from_parts(s, paused))
 }
 
-/// Pauses a running torrent (under `ops`, from `apply`), then writes the pieces librqbit has not
-/// written yet to its resume file (`flush_resume`): nothing else unpauses it while `ops` is held.
-/// A failed write is logged and changes nothing else.
+/// Pauses a running torrent (under `ops`, from `apply`); the pieces librqbit has not written yet go
+/// to its resume file from a task of its own (`save_later`): making their data durable can take a
+/// busy disk many seconds, and nothing holds `ops` for that.
 pub(super) async fn pause(app: &App, h: &Handle) {
     if pause_only(app, h).await {
-        if let Err(os) = flush_resume(&app.session, &app.store.dirs.cache, h).await {
-            elogln!("{}", flush_failed_line(1, os));
-        }
+        save_later(&app.session, &app.store, h, sync_file);
     }
 }
 
@@ -125,8 +123,9 @@ pub(super) async fn drop_from_session(app: &App, id: Id20) {
 /// What a torrent taken out of the session (`take_out`) keeps of its verified pieces.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Resume {
-    /// What librqbit holds of them (`resume_data`), else its resume file on disk, read before the
-    /// delete takes it (`resume_source`): while it still checks, or after an error.
+    /// What librqbit holds of them (`resume_data`), of a paused one only those whose data is known to
+    /// be on disk (`Saves::durable`: all of them once its save ended); else its resume file on disk,
+    /// read before the delete takes it (`resume_source`): while it still checks, or after an error.
     Keep,
     /// None: its next load checks every piece (its data moved, or it is not loaded again).
     Discard,
@@ -158,19 +157,23 @@ pub(super) async fn take_out(
     let resume = match resume {
         Resume::Keep => {
             let dump = resume_data(session, id);
-            // Only when librqbit has none in memory (checking, or in error): the file it last
-            // wrote, which the delete below removes. A paused or live one's memory is newer.
-            let on_disk = || {
-                let len = session
-                    .get(TorrentIdOrHash::Hash(id))?
-                    .with_metadata(|m| m.lengths().piece_bitfield_bytes())
-                    .ok()?;
-                let file = std::fs::read(resume_path(&store.dirs.cache, &hex(id))).ok();
-                Some((file, len))
-            };
-            match dump {
-                Some(d) => Some(d),
-                None => on_disk().and_then(|(file, len)| resume_source(None, file, len)),
+            let h = session.get(TorrentIdOrHash::Hash(id));
+            let file = || read_resume(&resume_path(&store.dirs.cache, &hex(id)));
+            match (dump, h) {
+                (Some(d), Some(h)) if run_of(&h) == Run::Paused => {
+                    // a file that cannot be read says nothing of the pieces it claims: what was
+                    // synced alone would drop them all, so the next load checks every piece
+                    file().ok().and_then(|f| store.saves.durable(&h, f, d))
+                }
+                // A running one's memory is newer than its file, and its last pieces may not be on
+                // disk yet: kept as librqbit's own writes keep them, or each reload while it
+                // fetches would fetch up to 16 MiB again.
+                (Some(d), _) => Some(d),
+                // None in memory (checking, or in error): the file librqbit last wrote, which the
+                // delete below removes.
+                (None, h) => h
+                    .and_then(|h| h.with_metadata(|m| m.lengths().piece_bitfield_bytes()).ok())
+                    .and_then(|len| resume_source(None, file().ok().flatten(), len)),
             }
         }
         Resume::Discard => None,
@@ -267,8 +270,8 @@ pub(super) enum Unloaded<E> {
 /// resume file as read from disk, if it is as long as this torrent's bitfield (`expected_len`
 /// bytes; another length is librqbit's own "full check" anyway). A file on disk is never newer than
 /// memory: librqbit sets a piece only after hashing it, writes the file every 16 MiB of pieces and
-/// when a selection finishes (the bridge after a pause and at exit, `flush_resume`), and never
-/// clears a piece while it runs, so a stale file only lacks pieces. One
+/// when a selection finishes (the bridge after a pause, `save_later`, and at exit, `flush_all`), and
+/// never clears a piece while it runs, so a stale file only lacks pieces. One
 /// that claims a piece of a file now missing or short (moved away) fails librqbit's sample check (a
 /// claimed piece in every file, up to 64 more, read at the torrent's own lengths) and is checked in
 /// full. librqbit 9.1 counts only a piece it cannot read as broken there: one whose bytes changed in
@@ -423,26 +426,6 @@ pub(super) fn flush_plan(disk: Option<&[u8]>, mem: &[u8]) -> Flush {
         Some(_) => Flush::InPlace,
         None => Flush::Create,
     }
-}
-
-/// `flush_plan`, then, when there is something to write, the data made durable first (`sync`:
-/// `sync_files`) and only then the write given (`write_resume`; a test makes either fail). A
-/// bitfield that reached the disk before its pieces' data would, after a power cut, claim pieces
-/// whose bytes are zeros, and librqbit's sample check passes a piece whose hash does not match
-/// (it counts only one it cannot read): a failed sync writes nothing, and the stale file is safe.
-/// Answers what was written, or the first error.
-fn flush_by(
-    disk: Option<&[u8]>,
-    mem: &[u8],
-    sync: impl FnOnce() -> std::io::Result<()>,
-    write: impl FnOnce(Flush, &[u8]) -> std::io::Result<()>,
-) -> std::io::Result<Flush> {
-    let how = flush_plan(disk, mem);
-    if how != Flush::Skip {
-        sync()?;
-        write(how, mem)?;
-    }
-    Ok(how)
 }
 
 /// Is piece `i` set in `b` (a resume file's bitfield, the first piece in the high bit)?
@@ -601,95 +584,176 @@ pub(super) fn files_to_sync(
         .collect()
 }
 
-/// `files_to_sync`'s files made durable (`sync_data`): each opened as it is, inside the torrent's
-/// own cache directory only, never created (write access, which Windows' flush needs; librqbit
-/// opens its files sharing read, write and delete). A missing file is an error, so the bitfield
-/// is not written.
-fn sync_files(dir: &Path, rels: &[&Path]) -> std::io::Result<()> {
-    for rel in rels {
-        let p = crate::paths::join_inside(dir, rel)
-            .ok_or_else(|| std::io::Error::other("a file outside the cache"))?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(p)?
-            .sync_data()?;
-    }
-    Ok(())
+/// One of `files_to_sync`'s files made durable (`sync_data`): opened as it is, inside the torrent's
+/// own cache directory only, never created (write access, which Windows' flush needs; shared for
+/// reading, writing and deleting, as librqbit opens its own, so it can be renamed or deleted
+/// meanwhile). A missing file is an error, so the bitfield is not written.
+pub(super) fn sync_file(dir: &Path, rel: &Path) -> std::io::Result<()> {
+    let p = crate::paths::join_inside(dir, rel)
+        .ok_or_else(|| std::io::Error::other("a file outside the cache"))?;
+    std::fs::OpenOptions::new().write(true).open(p)?.sync_data()
 }
 
 /// A resume file written as `flush_plan` said: over the one there, or made whole (`put_resume`),
-/// each tried as often as `put_resume` is.
-fn write_resume(cache: &Path, hx: &str, how: Flush, data: &[u8]) -> std::io::Result<()> {
+/// each tried as often as `put_resume` is. One written over is given back open and not yet
+/// durable: the caller syncs it, without `ops`.
+fn write_resume(
+    cache: &Path,
+    hx: &str,
+    how: Flush,
+    data: &[u8],
+) -> std::io::Result<Option<std::fs::File>> {
+    let mut written = None;
     match how {
-        Flush::Skip => Ok(()),
-        Flush::Create => put_resume(cache, hx, data),
+        Flush::Skip => {}
+        Flush::Create => put_resume(cache, hx, data)?,
         Flush::InPlace => put_resume_by(
             cache,
             hx,
             data,
             cfg!(windows),
             std::thread::sleep,
-            |_, to, data| write_in_place(to, data),
-        ),
+            |_, to, data| write_in_place(to, data).map(|f| written = Some(f)),
+        )?,
     }
+    Ok(written)
 }
 
 /// Over the file that is there, never making one, at the length given.
-fn write_in_place(to: &Path, data: &[u8]) -> std::io::Result<()> {
+fn write_in_place(to: &Path, data: &[u8]) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().write(true).open(to)?;
     f.write_all(data)?;
     f.set_len(data.len() as u64)?;
-    f.sync_all()
+    Ok(f)
 }
 
-/// A paused torrent's verified pieces to its resume file, when the file says otherwise
-/// (`flush_plan`), off the async threads. Only while it is paused: librqbit's own writer
-/// (`DiskBackedBitV`'s flusher) is sent a write only as a running torrent verifies a piece, and
-/// when the handle is dropped (the same pieces: a paused torrent gains none). Whichever lands
-/// last, every write is a copy of librqbit's memory, which only gains pieces, so the file never
-/// claims a piece that was not verified. Answers what was done, or the OS's error number if any.
-pub(super) async fn flush_resume(
-    session: &Arc<librqbit::Session>,
-    cache: &Path,
-    h: &Handle,
-) -> Result<Flush, Option<i32>> {
-    if run_of(h) != Run::Paused {
-        return Ok(Flush::Skip);
-    }
-    let Some(mem) = resume_data(session, h.info_hash()) else {
-        return Ok(Flush::Skip);
-    };
-    let Ok((piece, files, rels)) = h.with_metadata(|m| {
-        let files: Vec<(u64, u64, bool)> = m
-            .file_infos
-            .iter()
-            .map(|fi| (fi.offset_in_torrent, fi.len, fi.attrs.padding))
-            .collect();
-        let rels: Vec<PathBuf> = m
-            .file_infos
-            .iter()
-            .map(|fi| fi.relative_filename.clone())
-            .collect();
-        (m.lengths().default_piece_length() as u64, files, rels)
-    }) else {
-        return Ok(Flush::Skip);
-    };
-    let (c, hx) = (cache.to_path_buf(), hex(h.info_hash()));
-    tokio::task::spawn_blocking(move || {
-        let disk = read_resume(&resume_path(&c, &hx))?;
-        let sync = || {
-            let want = files_to_sync(disk.as_deref(), &mem, piece, &files);
-            let rels: Vec<&Path> = want.iter().map(|&i| rels[i].as_path()).collect();
-            sync_files(&c.join(&hx), &rels)
-        };
-        flush_by(disk.as_deref(), &mem, sync, |how, d| {
-            write_resume(&c, &hx, how, d)
+/// A paused torrent's verified pieces as librqbit held them at one moment, to be written to its
+/// resume file: first `sync`, then `write`, of these pieces only. A bitfield that reached the disk
+/// before its pieces' data would, after a power cut, claim pieces whose bytes are zeros, and
+/// librqbit's sample check passes a piece whose hash does not match (it counts only one it cannot
+/// read): a failed sync writes nothing, and the stale file is safe.
+pub(super) struct Snapshot {
+    pub(super) hx: String,
+    pub(super) mem: Vec<u8>,
+    pub(super) piece: u64,
+    /// Offset in the torrent, length, padding (`files_to_sync`).
+    pub(super) files: Vec<(u64, u64, bool)>,
+    pub(super) rels: Vec<PathBuf>,
+}
+
+impl Snapshot {
+    /// Only while it is paused: librqbit's own writer (`DiskBackedBitV`'s flusher) is sent a write
+    /// only as a running torrent verifies a piece, and when the handle is dropped (the same pieces:
+    /// a paused torrent gains none). Whichever lands last, every write is a copy of librqbit's
+    /// memory, which only gains pieces, so the file never claims a piece that was not verified.
+    pub(super) fn take(session: &Arc<librqbit::Session>, h: &Handle) -> Option<Snapshot> {
+        if run_of(h) != Run::Paused {
+            return None;
+        }
+        let mem = resume_data(session, h.info_hash())?;
+        h.with_metadata(|m| Snapshot {
+            hx: hex(h.info_hash()),
+            mem: mem.clone(),
+            piece: m.lengths().default_piece_length() as u64,
+            files: m
+                .file_infos
+                .iter()
+                .map(|fi| (fi.offset_in_torrent, fi.len, fi.attrs.padding))
+                .collect(),
+            rels: m
+                .file_infos
+                .iter()
+                .map(|fi| fi.relative_filename.clone())
+                .collect(),
         })
+        .ok()
+    }
+
+    /// Its pieces that lie only in files of `synced`: durable once those are.
+    pub(super) fn covered(&self, synced: &HashSet<PathBuf>) -> Vec<u8> {
+        let mut b = self.mem.clone();
+        for (&(off, len, pad), rel) in self.files.iter().zip(&self.rels) {
+            if pad || len == 0 || self.piece == 0 || synced.contains(rel) {
+                continue;
+            }
+            for p in off / self.piece..=(off + len - 1) / self.piece {
+                if let Some(x) = b.get_mut((p / 8) as usize) {
+                    *x &= !(0x80 >> (p % 8));
+                }
+            }
+        }
+        b
+    }
+
+    /// The data of the pieces it adds to the resume file on disk made durable, file by file
+    /// (`sync`: `sync_file`), as long as `wanted`: the files synced, for `write`. `None`: nothing
+    /// to write, or given up.
+    pub(super) fn sync(
+        &self,
+        cache: &Path,
+        sync: impl Fn(&Path, &Path) -> std::io::Result<()>,
+        wanted: impl Fn() -> bool,
+    ) -> std::io::Result<Option<Vec<usize>>> {
+        let disk = read_resume(&resume_path(cache, &self.hx))?;
+        if flush_plan(disk.as_deref(), &self.mem) == Flush::Skip {
+            return Ok(None);
+        }
+        let want = files_to_sync(disk.as_deref(), &self.mem, self.piece, &self.files);
+        for &i in &want {
+            if !wanted() {
+                return Ok(None);
+            }
+            sync(&cache.join(&self.hx), &self.rels[i])?;
+        }
+        Ok(Some(want))
+    }
+
+    /// Its pieces to the resume file as it is on disk now, `synced` (`sync`) done before. Nothing
+    /// when the file lost pieces since (librqbit removes one it cannot write), so that this would
+    /// claim some whose data was not synced. A file written over is given back to be synced.
+    pub(super) fn write(
+        &self,
+        cache: &Path,
+        synced: &[usize],
+    ) -> std::io::Result<(Flush, Option<std::fs::File>)> {
+        let disk = read_resume(&resume_path(cache, &self.hx))?;
+        let need = files_to_sync(disk.as_deref(), &self.mem, self.piece, &self.files);
+        if !need.iter().all(|i| synced.contains(i)) {
+            return Ok((Flush::Skip, None));
+        }
+        let how = flush_plan(disk.as_deref(), &self.mem);
+        Ok((how, write_resume(cache, &self.hx, how, &self.mem)?))
+    }
+}
+
+/// A paused torrent's verified pieces to its resume file in one go, when the file says otherwise
+/// (`flush_plan`), off the async threads: at exit, `ops` held (`flush_all`). `one`: the lock a
+/// background sync of this torrent holds (`Saves::sync_lock`), waited for in the blocking task, so
+/// that also an exit that stops waiting leaves it to go on until the runtime's shutdown ends.
+/// Answers what was done, or the OS's error number if any.
+async fn flush_resume(
+    session: Arc<librqbit::Session>,
+    cache: PathBuf,
+    h: Handle,
+    one: Arc<Mutex<()>>,
+    sync: impl Fn(&Path, &Path) -> std::io::Result<()> + Send + 'static,
+) -> Result<Flush, Option<i32>> {
+    let Some(snap) = Snapshot::take(&session, &h) else {
+        return Ok(Flush::Skip);
+    };
+    tokio::task::spawn_blocking(move || {
+        let _one = one.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(synced) = snap.sync(&cache, sync, || true)? else {
+            return Ok(Flush::Skip);
+        };
+        let (how, file) = snap.write(&cache, &synced)?;
+        file.map_or(Ok(()), |f| f.sync_all())?;
+        Ok(how)
     })
     .await
     .map_err(|_| None)?
-    .map_err(|e| e.raw_os_error())
+    .map_err(|e: std::io::Error| e.raw_os_error())
 }
 
 /// A resume file as it is on disk; `None` only when there is none. Any other failure to read it
@@ -709,12 +773,6 @@ pub(super) fn flush_failed_line(failed: usize, os: Option<i32>) -> String {
     format!("cache: the pieces of {failed} paused torrent(s) were not saved{os}; they are fetched or checked again")
 }
 
-/// `ops` for a request: waiting for it ends with the request (a client that left piles nothing up
-/// behind the lock), and the guard is owned, for `to_end`.
-pub(super) async fn ops_owned(app: &App) -> tokio::sync::OwnedMutexGuard<()> {
-    app.store.ops.clone().lock_owned().await
-}
-
 /// Runs `section` under `guard` to its end, in a task of its own: axum drops a request's future
 /// when its client leaves, and a section dropped between a `take_out` and its load would leave
 /// the torrent out of the session and of `Store::unloaded`, its pieces lost. Only what runs under
@@ -724,10 +782,26 @@ pub async fn to_end<T: Ended + Send + 'static>(
     guard: tokio::sync::OwnedMutexGuard<()>,
     section: impl std::future::Future<Output = T> + Send + 'static,
 ) -> T {
+    to_end_then(guard, section, |_| async {}).await
+}
+
+/// `to_end`, then what `after` makes of the section's answer (still under `guard`), run in the same
+/// task with `guard` let go, before that answer is given.
+async fn to_end_then<T: Ended + Send + 'static, A>(
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    section: impl std::future::Future<Output = T> + Send + 'static,
+    after: impl FnOnce(&T) -> A + Send + 'static,
+) -> T
+where
+    A: std::future::Future<Output = ()> + Send + 'static,
+{
     joined(
         tokio::spawn(async move {
-            let _g = guard;
-            section.await
+            let r = section.await;
+            let after = after(&r);
+            drop(guard);
+            after.await;
+            r
         })
         .await,
     )
@@ -746,6 +820,11 @@ fn joined<T: Ended>(r: Result<T, tokio::task::JoinError>) -> T {
 /// What a section under `ops` answers when its task was cancelled before it ended.
 pub trait Ended {
     fn ended() -> Self;
+
+    /// Is it a failure (its request is answered without waiting for the index)?
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
 impl Ended for () {
@@ -762,9 +841,28 @@ impl<T> Ended for Result<T, Fail> {
     fn ended() -> Self {
         Err(Fail::Busy("the bridge is stopping".into()))
     }
+
+    fn failed(&self) -> bool {
+        self.is_err()
+    }
 }
 
-/// `ops_owned`, then `section` (given the app) `to_end` (`under`).
+/// `with_ops` for a section that may take out, load or delete a torrent: it waits first, without
+/// `ops`, for the save of one `blocked` names (`ops_clear`, `SAVE_WAIT` at most).
+pub async fn with_ops_clear<T: Ended + Send + 'static, F>(
+    app: &Arc<App>,
+    blocked: impl Fn(&App) -> bool,
+    section: impl FnOnce(Arc<App>) -> F,
+) -> T
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let g = ops_clear(&app.store, SAVE_WAIT, || blocked(app)).await;
+    to_end(g, section(app.clone())).await
+}
+
+/// `ops` for a request, then `section` (given the app) `to_end` (`under`): waiting for it ends with
+/// the request (a client that left piles nothing up behind the lock).
 pub async fn with_ops<T: Ended + Send + 'static, F>(
     app: &Arc<App>,
     section: impl FnOnce(Arc<App>) -> F,
@@ -772,17 +870,48 @@ pub async fn with_ops<T: Ended + Send + 'static, F>(
 where
     F: std::future::Future<Output = T> + Send + 'static,
 {
-    under(&app.store.ops, section(app.clone())).await
+    under(&app.store.ops, section(app.clone()), |_| async {}).await
+}
+
+/// `with_ops_clear` for a section that changes the index: the answer waits until the change is on
+/// disk (`Store::saved`), with `ops` let go already. One that failed or changed nothing is answered
+/// at once, whatever an earlier save still waits for.
+pub async fn with_ops_saved<T: Ended + Send + 'static, F>(
+    app: &Arc<App>,
+    blocked: impl Fn(&App) -> bool,
+    section: impl FnOnce(Arc<App>) -> F,
+) -> T
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let g = ops_clear(&app.store, SAVE_WAIT, || blocked(app)).await;
+    let (a, before) = (app.clone(), app.store.file.marked());
+    let save = move |r: &T| {
+        let changed = a.store.file.marked() != before;
+        let wait = changed && !r.failed();
+        async move {
+            if wait {
+                a.store.saved().await;
+            } else if changed {
+                a.store.save_soon();
+            }
+        }
+    };
+    to_end_then(g, section(app.clone()), save).await
 }
 
 /// `lock` taken in the caller's own future (dropped while it waits: nothing runs), then `section`
-/// `to_end`.
-async fn under<T: Ended + Send + 'static>(
+/// and `after` as `to_end_then` runs them.
+pub(super) async fn under<T: Ended + Send + 'static, A>(
     lock: &Arc<tokio::sync::Mutex<()>>,
     section: impl std::future::Future<Output = T> + Send + 'static,
-) -> T {
+    after: impl FnOnce(&T) -> A + Send + 'static,
+) -> T
+where
+    A: std::future::Future<Output = ()> + Send + 'static,
+{
     let g = lock.clone().lock_owned().await;
-    to_end(g, section).await
+    to_end_then(g, section, after).await
 }
 
 /// The torrent's handle, adding it back from the stored info dict if it is not loaded.
@@ -1062,6 +1191,8 @@ pub(super) async fn load_unloaded(app: &App) {
             .unwrap()
             .keys()
             .filter(|hx| retry.ready(&key(hx), now))
+            // its files are still being synced: opening them would wait for that, under `ops`
+            .filter(|hx| Id20::from_str(hx).map_or(true, |id| !app.store.saves.begun(id)))
             .cloned()
             .collect()
     };
@@ -1126,47 +1257,77 @@ pub async fn pause_all(app: &App) {
         }
     }
     app.store.mark_dirty();
-    app.store.save();
+    // waited for at the end of the exit (`save_at_exit`)
+    app.store.save_soon();
 }
 
-/// How long the exit waits for `ops` before it writes the resume files (`flush_at_exit`), and then
+/// How long the exit waits for `ops` before it writes the resume files (`flush_all`), and then
 /// at most for the writes (the runtime's own shutdown waits 10 s more).
-const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(super) const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// At exit, once the session stopped (every torrent paused; librqbit's flushers get no more
 /// writes but the one when a handle is dropped, which fails by then and would write the same
-/// pieces): each torrent's pieces to its resume file (`flush_resume`), under `ops`, so no take-out,
-/// load or start of the tick or a request writes the same file or runs the torrent meanwhile. A
-/// section that holds `ops` longer than `EXIT_FLUSH_WAIT` (a tracker upkeep pass; a keep copy across
-/// volumes runs outside it from 0.8.1, and the exit stops it first, `stop_copies`) leaves the
-/// files as librqbit last wrote them: said once.
+/// pieces): each torrent's pieces to its resume file (`flush_all`).
 pub async fn flush_at_exit(app: &App) {
     if !app.store.persistent {
         // a temporary run: its cache directory is deleted a moment later
         return;
     }
-    let Ok(_g) = tokio::time::timeout(EXIT_FLUSH_WAIT, app.store.ops.lock()).await else {
-        elogln!("cache: the pieces of paused torrents were not saved at exit: busy");
-        return;
-    };
-    let handles: Vec<Handle> = app
-        .session
-        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
-    let total = handles.len();
-    let (mut reached, mut failed, mut first) = (0, 0, None);
-    let pass = async {
-        for h in handles {
-            if let Err(os) = flush_resume(&app.session, &app.store.dirs.cache, &h).await {
-                failed += 1;
-                first = first.or(os);
-            }
-            reached += 1;
-        }
-    };
-    let _ = tokio::time::timeout(EXIT_FLUSH_WAIT, pass).await;
-    if let Some(l) = exit_flush_line(total, reached, failed, first) {
+    if let Some(l) = flush_all(&app.session, &app.store, sync_file, EXIT_FLUSH_WAIT).await {
         elogln!("{l}");
     }
+}
+
+/// `flush_at_exit`'s work, under `ops`, so no take-out, load or start of the tick or a request
+/// writes the same file or runs the torrent meanwhile. A section that holds `ops` longer than
+/// `EXIT_FLUSH_WAIT` (a tracker upkeep pass; the sync after a pause and a keep copy across volumes
+/// run outside it) leaves the files as they are. The syncs after a pause write nothing from here on
+/// (`Saves::close`): a torrent whose sync is under way is written by this one as soon as that sync
+/// ends, beside the others (`SAVES_AT_ONCE` at most), so a slow one holds up no other. Answers the
+/// line to log, if anything was left. `limit`: `EXIT_FLUSH_WAIT` (a test that a slow disk must not
+/// fail gives more).
+pub(super) async fn flush_all(
+    session: &Arc<librqbit::Session>,
+    store: &Store,
+    sync: impl Fn(&Path, &Path) -> std::io::Result<()> + Send + Clone + 'static,
+    limit: std::time::Duration,
+) -> Option<String> {
+    let Ok(_g) = tokio::time::timeout(limit, store.ops.lock()).await else {
+        return Some("cache: the pieces of paused torrents were not saved at exit: busy".into());
+    };
+    store.saves.close();
+    let handles: Vec<Handle> = session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    let total = handles.len();
+    let flush = |h: Handle| {
+        let one = store.saves.sync_lock(h.info_hash());
+        let cache = store.dirs.cache.clone();
+        flush_resume(session.clone(), cache, h, one, sync.clone())
+    };
+    let (syncing, rest): (Vec<Handle>, Vec<Handle>) = handles
+        .into_iter()
+        .partition(|h| store.saves.syncing(h.info_hash()));
+    let syncing: Vec<_> = syncing
+        .into_iter()
+        .map(|h| tokio::spawn(flush(h)))
+        .collect();
+    let (mut reached, mut failed, mut first) = (0, 0, None);
+    let mut count = |r: Result<Flush, Option<i32>>| {
+        if let Err(os) = r {
+            failed += 1;
+            first = first.or(os);
+        }
+        reached += 1;
+    };
+    let pass = async {
+        for h in rest {
+            count(flush(h).await);
+        }
+        for t in syncing {
+            count(t.await.unwrap_or(Err(None)));
+        }
+    };
+    let _ = tokio::time::timeout(limit, pass).await;
+    exit_flush_line(total, reached, failed, first)
 }
 
 /// The exit flush's line, if it left anything unsaved: of `total` torrents, those it did not reach
@@ -1372,7 +1533,11 @@ mod tests {
         let ran = Arc::new(AtomicBool::new(false));
         let held = lock.clone().lock_owned().await;
         let r = ran.clone();
-        let req = under(&lock, async move { r.store(true, Ordering::SeqCst) });
+        let req = under(
+            &lock,
+            async move { r.store(true, Ordering::SeqCst) },
+            |_| async {},
+        );
         let ms = std::time::Duration::from_millis;
         assert!(tokio::time::timeout(ms(20), req).await.is_err());
         drop(held);
@@ -1388,10 +1553,14 @@ mod tests {
         let ran = Arc::new(AtomicBool::new(false));
         let (go, rx) = tokio::sync::oneshot::channel::<()>();
         let r = ran.clone();
-        let req = under(&lock, async move {
-            let _ = rx.await;
-            r.store(true, Ordering::SeqCst)
-        });
+        let req = under(
+            &lock,
+            async move {
+                let _ = rx.await;
+                r.store(true, Ordering::SeqCst)
+            },
+            |_| async {},
+        );
         let ms = std::time::Duration::from_millis;
         assert!(tokio::time::timeout(ms(20), req).await.is_err());
         assert!(lock.try_lock().is_err(), "the section still holds ops");
@@ -1625,46 +1794,97 @@ mod tests {
         }
     }
 
+    /// A torrent of two files of 2 pieces each (10 bytes a piece), `mem` its verified pieces.
+    fn snap(mem: u8) -> Snapshot {
+        Snapshot {
+            hx: H.into(),
+            mem: vec![mem],
+            piece: 10,
+            files: vec![(0, 20, false), (20, 20, false)],
+            rels: vec!["a".into(), "b".into()],
+        }
+    }
+
     #[test]
-    fn a_flush_writes_memory_as_planned_and_a_failure_is_answered() {
-        let mem = [0xf0, 0x80];
-        let order = std::cell::RefCell::new(vec![]);
-        let sync = || {
-            order.borrow_mut().push("sync");
+    fn a_flush_syncs_first_and_writes_only_what_was_synced() {
+        let d = std::env::temp_dir().join(format!("mote-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        let to = resume_path(&d, H);
+        let put = |b: u8| std::fs::write(&to, [b]).unwrap();
+        let on_disk = || std::fs::read(&to).unwrap();
+        let synced = std::cell::RefCell::new(vec![]);
+        let sync = |dir: &Path, rel: &Path| {
+            assert_eq!(dir, d.join(H));
+            assert_eq!(on_disk(), [0x80], "nothing written before the data");
+            synced.borrow_mut().push(rel.to_path_buf());
             Ok(())
         };
-        let r = flush_by(Some(&[0xc0, 0x00]), &mem, sync, |how, d| {
-            order.borrow_mut().push("write");
-            assert_eq!((how, d), (Flush::InPlace, &mem[..]));
-            Ok(())
-        });
-        assert_eq!(r.unwrap(), Flush::InPlace);
-        assert_eq!(*order.borrow(), ["sync", "write"], "the data first");
-        let r = flush_by(
-            Some(&mem),
-            &mem,
-            || panic!("nothing to sync"),
-            |_, _| panic!("nothing to write"),
-        );
-        assert_eq!(r.unwrap(), Flush::Skip);
-        let r = flush_by(
-            None,
-            &mem,
-            || Ok(()),
-            |how, _| {
-                assert_eq!(how, Flush::Create);
-                Err(std::io::Error::from_raw_os_error(28))
-            },
-        );
+        put(0x80);
+        let done = snap(0xe0).sync(&d, sync, || true).unwrap().unwrap();
+        assert_eq!(done, [0, 1]);
+        assert_eq!(*synced.borrow(), [Path::new("a"), Path::new("b")]);
+        let (how, file) = snap(0xe0).write(&d, &done).unwrap();
+        assert_eq!((how, file.is_some()), (Flush::InPlace, true));
+        assert_eq!(on_disk(), [0xe0]);
+
+        // nothing to add: nothing synced, nothing written
+        let never = |_: &Path, _: &Path| panic!("nothing to sync");
+        assert_eq!(snap(0xe0).sync(&d, never, || true).unwrap(), None);
+        assert_eq!(snap(0xe0).write(&d, &[]).unwrap().0, Flush::Skip);
+
+        // the data could not be made durable: the error, no files to write for
+        put(0x80);
+        let full = |_: &Path, _: &Path| Err(std::io::Error::from_raw_os_error(28));
+        let r = snap(0xe0).sync(&d, full, || true);
         assert_eq!(r.unwrap_err().raw_os_error(), Some(28));
-        // the data could not be made durable: no bitfield is written
-        let r = flush_by(
-            None,
-            &mem,
-            || Err(std::io::Error::from_raw_os_error(5)),
-            |_, _| panic!("written before its data"),
-        );
-        assert_eq!(r.unwrap_err().raw_os_error(), Some(5));
+
+        // no longer wanted after the first file: the second is not synced
+        let n = std::cell::Cell::new(0);
+        let one = |_: &Path, _: &Path| {
+            n.set(n.get() + 1);
+            Ok(())
+        };
+        assert_eq!(snap(0xe0).sync(&d, one, || n.get() == 0).unwrap(), None);
+        assert_eq!(n.get(), 1);
+
+        // the file claims fewer pieces than when the data was synced: a's was not, so nothing
+        put(0x00);
+        assert_eq!(snap(0xe0).write(&d, &[1]).unwrap().0, Flush::Skip);
+        assert_eq!(on_disk(), [0x00]);
+        std::fs::remove_file(&to).unwrap();
+        assert_eq!(snap(0xe0).write(&d, &[1]).unwrap().0, Flush::Skip);
+        assert!(!to.exists());
+        assert_eq!(snap(0xe0).write(&d, &[0, 1]).unwrap().0, Flush::Create);
+        assert_eq!(on_disk(), [0xe0]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A sync under way blocks no rename, no hard link and no removal of its file or of the
+    /// torrent's directory (a keep move, an eviction): it opens the file as `sync_file` does.
+    #[test]
+    fn a_file_being_synced_can_be_moved_and_deleted() {
+        let d = std::env::temp_dir().join(format!("mote-syncopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let t = d.join("t");
+        std::fs::create_dir_all(&t).unwrap();
+        for n in ["a", "b", "c"] {
+            std::fs::write(t.join(n), b"x").unwrap();
+        }
+        let open = |n: &str| {
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).open(t.join(n)).unwrap()
+        };
+        let held = [open("a"), open("b"), open("c")];
+        std::fs::rename(t.join("a"), d.join("kept")).unwrap();
+        std::fs::hard_link(t.join("b"), d.join("linked")).unwrap();
+        std::fs::remove_file(t.join("b")).unwrap();
+        std::fs::remove_dir_all(&t).unwrap();
+        assert!(!t.exists());
+        for f in &held {
+            f.sync_data().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Which files' data must reach the disk first: 8 pieces of 10 bytes; files a (0..25, pieces
@@ -2072,22 +2292,46 @@ mod tests {
     }
 
     #[test]
+    fn only_pieces_whose_every_file_is_synced_are_covered() {
+        let (a, b, pad, c) = ("a", "b", "p", "c");
+        // pieces of 10: a 0-1 and part of 2, b the rest of 2, padding in 3 with c, piece 4 not had
+        let s = Snapshot {
+            hx: String::new(),
+            mem: vec![0xf0],
+            piece: 10,
+            files: vec![
+                (0, 25, false),
+                (25, 5, false),
+                (30, 5, true),
+                (35, 15, false),
+            ],
+            rels: [a, b, pad, c].map(PathBuf::from).to_vec(),
+        };
+        let of = |n: &[&str]| s.covered(&n.iter().map(PathBuf::from).collect());
+        assert_eq!(of(&[]), [0x00]);
+        assert_eq!(of(&[a]), [0xc0], "piece 2 is b's too");
+        assert_eq!(of(&[b]), [0x00]);
+        assert_eq!(of(&[a, b]), [0xe0]);
+        assert_eq!(of(&[c]), [0x10], "padding is on no disk; no piece it lacks");
+        assert_eq!(of(&[a, b, c]), [0xf0]);
+    }
+
+    #[test]
     fn a_file_to_sync_is_opened_as_it_is_inside_its_directory() {
         let d = std::env::temp_dir().join(format!("mote-flushsync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("sub")).unwrap();
         std::fs::write(d.join("sub").join("a"), [1, 2, 3]).unwrap();
-        sync_files(&d, &[Path::new("sub/a")]).unwrap();
+        sync_file(&d, Path::new("sub/a")).unwrap();
         assert_eq!(
             std::fs::read(d.join("sub").join("a")).unwrap(),
             [1, 2, 3],
             "unchanged"
         );
-        let missing = sync_files(&d, &[Path::new("sub/a"), Path::new("b")]);
+        let missing = sync_file(&d, Path::new("b"));
         assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
         assert!(!d.join("b").exists(), "never created");
-        assert!(sync_files(&d, &[Path::new("../x")]).is_err(), "outside");
-        sync_files(&d, &[]).unwrap();
+        assert!(sync_file(&d, Path::new("../x")).is_err(), "outside");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2693,8 +2937,14 @@ mod tests {
         #[cfg(unix)]
         let before = ino();
 
+        let flush = || {
+            let (s, c, h) = (get.clone(), get_dir.clone(), h.clone());
+            flush_resume(s, c, h, Default::default(), sync_file)
+        };
         get.unpause(&h).await.unwrap();
-        let stream = h.clone().stream(0).await.unwrap();
+        let stream = crate::store::preroll::open_stream(h.clone(), 0)
+            .await
+            .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while resume_data(&get, id) != Some(vec![0xff; pieces]) {
             assert!(
@@ -2705,11 +2955,7 @@ mod tests {
         }
         drop(stream);
         assert_eq!(run_of(&h), Run::Live);
-        assert_eq!(
-            flush_resume(&get, &get_dir, &h).await,
-            Ok(Flush::Skip),
-            "running"
-        );
+        assert_eq!(flush().await, Ok(Flush::Skip), "running");
         assert_eq!(
             std::fs::read(&bitv).unwrap(),
             vec![0; pieces],
@@ -2721,26 +2967,18 @@ mod tests {
         let file = out.join("a.mkv");
         let aside = out.join("a.aside");
         std::fs::rename(&file, &aside).unwrap();
-        assert_eq!(
-            flush_resume(&get, &get_dir, &h).await,
-            Err(Some(2)),
-            "missing"
-        );
+        assert_eq!(flush().await, Err(Some(2)), "missing");
         assert_eq!(
             std::fs::read(&bitv).unwrap(),
             vec![0; pieces],
             "not written"
         );
         std::fs::rename(&aside, &file).unwrap();
-        assert_eq!(flush_resume(&get, &get_dir, &h).await, Ok(Flush::InPlace));
+        assert_eq!(flush().await, Ok(Flush::InPlace));
         assert_eq!(std::fs::read(&bitv).unwrap(), vec![0xff; pieces], "written");
         #[cfg(unix)]
         assert_eq!(ino(), before, "the same file");
-        assert_eq!(
-            flush_resume(&get, &get_dir, &h).await,
-            Ok(Flush::Skip),
-            "once"
-        );
+        assert_eq!(flush().await, Ok(Flush::Skip), "once");
         get.stop().await;
         seed.stop().await;
         let _ = std::fs::remove_dir_all(&d);

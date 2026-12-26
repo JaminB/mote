@@ -60,7 +60,7 @@ const PAGE = `
 <div id="dock" class="dock"><div class="ctl"><button class="ib go" data-want="skip">play</button><button class="ib tp" data-want="skip">next</button></div></div>
 <div id="dock2" class="dock full"><div class="ctl"><button class="ib go" data-want="skip">mini dock: not full</button></div></div>
 <div id="theater"><header><button class="ib" data-want="skip">close</button></header>
-  <div class="stage"><div class="loader"><div class="lbox"><div class="lact"><button class="btn sec sm" data-want="target">cancel</button><button class="link" data-want="skip">get the bridge</button></div></div></div>
+  <div class="stage"><div class="loader"><div class="lbox"><div class="lact"><button class="btn sec sm" data-want="target">cancel</button><button class="link" data-want="skip">get the bridge</button><button class="link lpeers" data-want="target">hide peers</button></div></div></div>
     <div class="upnext"><div class="actions"><button class="btn sm" data-want="target">play now</button><button class="btn sec sm" data-want="target">cancel</button></div><button class="link un-auto" data-want="skip">auto</button></div></div>
   <footer><button class="btn sec sm" data-want="target">fix audio</button><span class="pbtns"><button class="btn sec sm" data-want="skip">plugin</button></span></footer></div>
 <div id="modal"><div class="dlg"><input class="url" data-want="skip"><button class="btn sm sec" data-want="target">cancel</button>

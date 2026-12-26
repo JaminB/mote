@@ -1889,6 +1889,7 @@ mod tests {
     mod proofs {
         use super::*;
         use crate::cache::torrent_bytes;
+        use crate::store::preroll::open_stream;
         use librqbit::api::TorrentIdOrHash;
         use librqbit::limits::LimitsConfig;
         use librqbit::{
@@ -2401,63 +2402,151 @@ mod tests {
             let _ = std::fs::remove_dir_all(&d);
         }
 
-        /// (f) A stream opened while a slow real seed and the shim both have everything: who
-        /// brings the head, and how soon the reader's first bytes come.
+        /// A seed far away, reached at `at`: every message passes both ways but its pieces, which
+        /// never arrive. Its connections end when this is dropped.
+        struct Far {
+            at: SocketAddr,
+            /// When it last sent piece 0, which it was asked for then.
+            sent_head: watch::Receiver<Option<Clock>>,
+            _task: JoinSet<()>,
+        }
+
+        /// The next message whole, its length in front; `None` when the connection ends.
+        async fn frame(rd: &mut OwnedReadHalf) -> Option<Vec<u8>> {
+            let mut m = vec![0u8; 4];
+            rd.read_exact(&mut m).await.ok()?;
+            let n = u32_at(&m, 0) as usize;
+            m.resize(4 + n, 0);
+            rd.read_exact(&mut m[4..]).await.ok()?;
+            Some(m)
+        }
+
+        /// The handshake, then each message `pass` lets through.
+        async fn relay_frames(
+            mut rd: OwnedReadHalf,
+            mut wr: OwnedWriteHalf,
+            pass: impl Fn(&[u8]) -> bool,
+        ) -> Option<()> {
+            let mut hs = [0u8; HANDSHAKE_LEN];
+            rd.read_exact(&mut hs).await.ok()?;
+            wr.write_all(&hs).await.ok()?;
+            loop {
+                let m = frame(&mut rd).await?;
+                if pass(&m) {
+                    wr.write_all(&m).await.ok()?;
+                }
+            }
+        }
+
+        async fn far(seed: SocketAddr) -> Far {
+            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let at = l.local_addr().unwrap();
+            let (tx, sent_head) = watch::channel(None);
+            let mut task = JoinSet::new();
+            task.spawn(async move {
+                while let Ok((near, _)) = l.accept().await {
+                    let Ok(s) = TcpStream::connect(seed).await else {
+                        continue;
+                    };
+                    let ((nr, nw), (sr, sw)) = (near.into_split(), s.into_split());
+                    let is_piece = |m: &[u8]| m.len() >= 13 && m[4] == PIECE;
+                    tokio::select! {
+                        _ = relay_frames(nr, sw, |_| true) => {}
+                        _ = relay_frames(sr, nw, |m| {
+                            if is_piece(m) && u32_at(m, 5) == 0 {
+                                tx.send_replace(Some(Clock::now()));
+                            }
+                            !is_piece(m)
+                        }) => {}
+                    }
+                }
+            });
+            Far {
+                at,
+                sent_head,
+                _task: task,
+            }
+        }
+
+        /// An address that reaches `to` only from the time `open` gives; before, a connection waits.
+        async fn door(
+            to: SocketAddr,
+            mut open: watch::Receiver<Option<Clock>>,
+        ) -> (SocketAddr, JoinSet<()>) {
+            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let at = l.local_addr().unwrap();
+            let mut task = JoinSet::new();
+            task.spawn(async move {
+                while let Ok((mut near, _)) = l.accept().await {
+                    if open.wait_for(Option::is_some).await.is_err() {
+                        return;
+                    }
+                    if let Ok(mut s) = TcpStream::connect(to).await {
+                        let _ = tokio::io::copy_bidirectional(&mut near, &mut s).await;
+                    }
+                }
+            });
+            (at, task)
+        }
+
+        /// (f) A stream opened while a slow real seed and the shim both have everything: the shim
+        /// brings the head, also when the seed was asked for it first, and soon. That order is
+        /// made here (the shim is reached only once the seed was asked for piece 0 and sent it),
+        /// and the seed's pieces never arrive: a rate limit is no slow seed for a head this small,
+        /// as librqbit's lets a second's worth through at once (at 64 KiB/s, four pieces here).
         #[tokio::test(flavor = "multi_thread")]
         async fn relay_proof_f_a_stream_with_a_slow_seed_and_the_shim() {
+            const HEAD: u32 = 16;
             let d = dir("f");
             let (sd, gd) = (d.join("seed"), d.join("get"));
             std::fs::create_dir_all(&sd).unwrap();
             std::fs::create_dir_all(&gd).unwrap();
             let t = torrent(&[("a.bin", 256 * 16384)]);
-            let (seed, seed_at) = seeder(&sd, &t, Some(64 * 1024)).await;
+            let (seed, seed_at) = seeder(&sd, &t, None).await;
+            let slow = far(seed_at).await;
             let fake = Fake::new(t.hash, t.data.clone(), t.g.clone(), true);
             let shim = shim_for(&t, &fake).await;
+            let (shim_at, _door) = door(shim.addr(), slow.sent_head.clone()).await;
             let get = getter(&gd, false).await;
-            // as the bridge plays: added paused with nothing selected, started, then the stream
-            let h = add(
-                &get,
-                &gd,
-                &t,
-                vec![seed_at, shim.addr()],
-                true,
-                Some(vec![]),
-            )
-            .await;
+            // as the bridge pre-rolls: added paused with nothing selected, started, then the stream
+            let peers = vec![slow.at, shim_at];
+            let h = add(&get, &gd, &t, peers, true, Some(vec![])).await;
             get.unpause(&h).await.unwrap();
-            let t0 = Clock::now();
-            let mut stream = h.clone().stream(0).await.unwrap();
+            let mut stream = open_stream(h.clone(), 0).await.unwrap();
+            // the open stream alone asks for its pieces: of the seed, the one peer reached yet
+            let mut sent = slow.sent_head.clone();
+            let t0 = timeout(Duration::from_secs(30), sent.wait_for(Option::is_some))
+                .await
+                .expect("the seed is asked for piece 0 and sends it")
+                .unwrap()
+                .unwrap();
             let mut first = vec![0u8; 16384];
-            stream.read_exact(&mut first).await.unwrap();
+            timeout(Duration::from_secs(30), stream.read_exact(&mut first))
+                .await
+                .expect("the shim is reached")
+                .unwrap();
             let first_at = t0.elapsed();
             assert_eq!(first, t.data[..16384]);
-            let mut head = vec![0u8; 15 * 16384];
+            let mut head = vec![0u8; (HEAD as usize - 1) * 16384];
             stream.read_exact(&mut head).await.unwrap();
             let head_at = t0.elapsed();
-            assert_eq!(head, t.data[16384..16 * 16384]);
+            assert_eq!(head, t.data[16384..HEAD as usize * 16384]);
             let fetched = fake.fetched();
-            let shim_first = fake.log.lock().unwrap().first().map(|e| e.1 - t0);
-            let by = (peer(&h, shim.addr()), peer(&h, seed_at));
+            let by = (peer(&h, shim_at), peer(&h, slow.at));
             eprintln!(
-                "relay_proof f: first 16 KiB read in {first_at:?}, first 256 KiB in {head_at:?}; \
-                 piece 0 {} by the shim (its first fetch {:?} after the stream opened; fetches \
-                 {}: {:?}); by peer (state, pieces): shim {:?}, seed {:?}",
-                if fetched.contains(&0) {
-                    "fetched"
-                } else {
-                    "NOT fetched"
-                },
-                shim_first,
+                "relay_proof f: after a slow seed was asked for piece 0, the shim reached: first \
+                 16 KiB read in {first_at:?}, first 256 KiB in {head_at:?}; piece 0 was the \
+                 shim's fetch {:?} of {}; by peer (state, pieces): shim {:?}, seed {:?}",
+                fetched.iter().position(|&i| i == 0),
                 fetched.len(),
-                &fetched[..fetched.len().min(20)],
                 by.0,
                 by.1,
             );
             // within librqbit's 5 s requester sleep (what this guards); the rest is structural
             assert!(first_at < Duration::from_secs(5), "{first_at:?}");
             assert!(
-                fetched.contains(&0),
-                "the head piece from the shim: {fetched:?}"
+                (0..HEAD).all(|i| fetched.contains(&i)),
+                "the head from the shim: {fetched:?}"
             );
             let (shim_n, seed_n) = (by.0.map_or(0, |p| p.1), by.1.map_or(0, |p| p.1));
             assert!(shim_n > seed_n, "shim {shim_n}, seed {seed_n}");
@@ -2483,7 +2572,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(45)).await;
             let idle = (n(&st.accepted), peer(&h, shim.addr()));
             let t0 = Clock::now();
-            let mut stream = h.clone().stream(0).await.unwrap();
+            let mut stream = open_stream(h.clone(), 0).await.unwrap();
             let mut b = vec![0u8; 4 * 16384];
             stream.read_exact(&mut b).await.unwrap();
             let by_stream = t0.elapsed();

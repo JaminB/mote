@@ -28,6 +28,7 @@ mod relay_shim;
 mod remotes;
 mod settings;
 mod share;
+mod space;
 mod ssdp;
 mod store;
 mod streams;
@@ -73,6 +74,9 @@ pub struct App {
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
     pub site_port: Option<u16>,
     pub store: store::Store,
+    /// Room on the cache's and the keep directory's disks, for `/state`; `None` without a persistent
+    /// data directory.
+    pub space: Option<space::Space>,
     /// Peers per torrent librqbit was given (`peer_limit`): the setting within the open files.
     pub peers: usize,
     /// The page's library mirror (`<data>/library.json`); `None` without a persistent data
@@ -170,6 +174,8 @@ pub struct App {
     pub tracklist: Option<tracklist::List>,
     /// A peer has connected in while this run listened (`/bridge` `incoming.reached`).
     pub incoming_reached: AtomicBool,
+    /// Keys the peers' ids in `/events` (`peers::swarm_json`): of this run, never written or sent.
+    pub peer_ids: std::hash::RandomState,
     /// Stream health (`POST /health`): the scrape client, holding the setting `health` (`on`).
     pub health: Arc<healthnet::Health>,
 }
@@ -226,6 +232,7 @@ struct Restart {
     /// A new token (`POST /pairing/rotate`): the new process opens its pairing link.
     open: bool,
     lock: Option<std::fs::File>,
+    index: Arc<store::IndexFile>,
 }
 
 /// Set only by a restart after `POST /pairing/rotate`: open the new pairing link.
@@ -390,6 +397,8 @@ fn main() -> anyhow_free::Result {
     }
     log::flush(Duration::from_secs(1));
     if let Some(r) = restart? {
+        // a save the shutdown did not wait for must not land on the new process's index
+        r.index.stop();
         drop(r.lock);
         if let Err(e) = relaunch(&r.exe, r.port, &r.token, r.open) {
             // nothing else will say why the bridge did not come back
@@ -611,6 +620,11 @@ async fn run(
         site_port: origin.rsplit(':').next().and_then(|p| p.parse().ok()),
         seen: AtomicU64::new(api::now()),
         store,
+        space: persistent.then(|| {
+            let s = space::Space::new(&dirs.cache, &dirs.keep);
+            s.refresh(std::time::Instant::now());
+            s
+        }),
         peers,
         library: persistent
             .then(|| library::Library::open(&dirs.data, api::now()))
@@ -677,6 +691,7 @@ async fn run(
             .then(|| tracklist::open(&dirs.data, s.tracker_list, api::now()))
             .flatten(),
         incoming_reached: AtomicBool::new(false),
+        peer_ids: std::hash::RandomState::new(),
         health: Arc::new(healthnet::Health::public(s.health)),
     });
     if persistent {
@@ -780,6 +795,7 @@ async fn run(
     // librqbit writes its resume files only every 16 MiB and at the end, and its last write at
     // drop fails by now: the pieces since then are written here
     store::flush_at_exit(&app).await;
+    store::save_at_exit(&app.store).await;
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }
@@ -795,6 +811,7 @@ async fn run(
         open: next.is_some(),
         token: next.unwrap_or(token),
         lock,
+        index: app.store.file.clone(),
     }))
 }
 

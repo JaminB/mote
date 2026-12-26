@@ -157,6 +157,7 @@ fn hold_files(app: &App, id: Id20, e: &TorrentEntry, files: &[usize]) {
     }
 }
 
+/// Brings these torrents in line; the caller's section saves the index after it (`with_ops_saved`).
 async fn settle(app: &App, ids: &[Id20]) -> Value {
     settle_as(app, ids, Asked::Auto).await
 }
@@ -167,20 +168,23 @@ async fn settle_as(app: &App, ids: &[Id20], asked: Asked) -> Value {
     for &id in ids {
         apply_as(app, id, asked).await;
     }
-    app.store.save();
     refresh_downloads(app)
 }
 
 /// POST …/pause: hold a torrent's (or one file's) fetching files.
 pub async fn pause_files(app: &Arc<App>, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
     let hx = hx.to_string();
-    with_ops(app, move |a| async move {
-        let (app, hx) = (&*a, hx.as_str());
-        let (e, files) = scope(app, hx, idx)?;
-        let id = Id20::from_str(hx).map_err(fail_internal)?;
-        hold_files(app, id, &e, &files);
-        Ok(settle(app, &[id]).await)
-    })
+    with_ops_saved(
+        app,
+        |_| false,
+        move |a| async move {
+            let (app, hx) = (&*a, hx.as_str());
+            let (e, files) = scope(app, hx, idx)?;
+            let id = Id20::from_str(hx).map_err(fail_internal)?;
+            hold_files(app, id, &e, &files);
+            Ok(settle(app, &[id]).await)
+        },
+    )
     .await
 }
 
@@ -188,7 +192,9 @@ pub async fn pause_files(app: &Arc<App>, hx: &str, idx: Option<usize>) -> Result
 pub async fn resume_files(app: &Arc<App>, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
     prepare_load(app, hx).await;
     let hx = hx.to_string();
-    with_ops(app, move |a| async move {
+    let id = Id20::from_str(&hx).map_err(fail_internal)?;
+    let blocked = move |app: &App| start_blocked(app, id, None);
+    with_ops_saved(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         let (e, files) = scope(app, hx, idx)?;
         let id = Id20::from_str(hx).map_err(fail_internal)?;
@@ -252,18 +258,22 @@ pub async fn stop_all(app: &Arc<App>) -> Value {
     app.stops.fetch_add(1, Ordering::SeqCst);
     app.quiet.store(true, Ordering::SeqCst);
     app.stop_resolves.notify_waiters();
-    with_ops(app, move |a| async move {
-        let app = &*a;
-        let ids: Vec<Id20> = app
-            .session
-            .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
-        for &id in &ids {
-            if let Some(e) = app.store.entry(&hex(id)) {
-                hold_files(app, id, &e, &(0..e.files.len()).collect::<Vec<_>>());
+    with_ops_saved(
+        app,
+        |_| false,
+        move |a| async move {
+            let app = &*a;
+            let ids: Vec<Id20> = app
+                .session
+                .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+            for &id in &ids {
+                if let Some(e) = app.store.entry(&hex(id)) {
+                    hold_files(app, id, &e, &(0..e.files.len()).collect::<Vec<_>>());
+                }
             }
-        }
-        settle(app, &ids).await
-    })
+            settle(app, &ids).await
+        },
+    )
     .await
 }
 
@@ -301,7 +311,12 @@ pub async fn resume_all(app: &Arc<App>) -> Result<Value, Fail> {
         .map(|(h, _, _)| h)
         .collect();
     prepare_loads(app, &to_load).await;
-    with_ops(app, move |a| async move {
+    let blocked = |app: &App| {
+        held_files(app).iter().any(|(h, e, f)| {
+            load_needed(e, f) && Id20::from_str(h).is_ok_and(|id| start_blocked(app, id, None))
+        })
+    };
+    with_ops_saved(app, blocked, move |a| async move {
         let app = &*a;
         if !resume_still_wanted(stops, app.stops.load(Ordering::SeqCst)) {
             // A stop all came while this waited for the check: the newer press wins.
