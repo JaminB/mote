@@ -3104,6 +3104,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The patched librqbit (`Cargo.toml`, `[patch.crates-io]`) against real sessions on 127.0.0.1
+    /// (Linux in CI only: the seeds listen): a slow seed holds the one piece a player's read waits
+    /// on, a fast one joins, and the read has its bytes soon after. Stock librqbit 9.1 leaves the
+    /// piece with the slow seed (about 30 s here; with one piece the fast one has no mean piece time
+    /// to take it over by), so this fails when the patch is lost. And what the `Held:` line reads:
+    /// the piece's numbers while it is held, nothing once it is here.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fast_peer_helps_with_the_piece_a_read_waits_on() {
+        use librqbit::limits::LimitsConfig;
+        use librqbit::{ListenerMode, ListenerOptions, Session, SessionOptions};
+        use std::net::{Ipv4Addr, SocketAddr};
+        use std::time::{Duration, Instant};
+        use tokio::io::AsyncReadExt;
+        const PIECE: usize = 1024 * 1024; // 64 chunks
+        const SLOW: u32 = 32 * 1024; // two chunks a second
+        let d = std::env::temp_dir().join(format!("mote-helped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (seed_dir, get_dir) = (d.join("seed"), d.join("get"));
+        std::fs::create_dir_all(&seed_dir).unwrap();
+        std::fs::create_dir_all(&get_dir).unwrap();
+        let data: Vec<u8> = (0..PIECE).map(|i| (i % 251) as u8).collect();
+        let info = test_torrent_of(&seed_dir, &[("a.mkv", data.clone())], PIECE);
+        let session = |dir: &Path, upload: Option<u32>| {
+            let o = SessionOptions {
+                dht: None,
+                disable_local_service_discovery: true,
+                listen: Some(ListenerOptions {
+                    mode: ListenerMode::TcpOnly,
+                    listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+                    ipv4_only: true,
+                    ..Default::default()
+                }),
+                connect: Some(librqbit::ConnectionOptions {
+                    peer_opts: Some(librqbit::PeerConnectionOptions {
+                        max_request_window: Some(crate::REQUEST_WINDOW),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ratelimits: LimitsConfig {
+                    upload_bps: upload.and_then(std::num::NonZeroU32::new),
+                    download_bps: None,
+                },
+                ..Default::default()
+            };
+            Session::new_with_opts(dir.to_path_buf(), o)
+        };
+        let add = |s: Arc<Session>, dir: &Path, peers: Vec<SocketAddr>| {
+            let opts = AddTorrentOptions {
+                overwrite: true,
+                output_folder: Some(dir.to_str().unwrap().into()),
+                initial_peers: Some(peers),
+                ..Default::default()
+            };
+            let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
+            async move {
+                let h = s.add_torrent(add, Some(opts)).await.unwrap();
+                let h = h.into_handle().unwrap();
+                h.wait_until_initialized().await.unwrap();
+                h
+            }
+        };
+        let slow = session(&seed_dir, Some(SLOW)).await.unwrap();
+        add(slow.clone(), &seed_dir, vec![]).await;
+        let get = session(&get_dir, None).await.unwrap();
+        let h = add(get.clone(), &get_dir, vec![slow.listen_addr().unwrap()]).await;
+        let mut stream = h.clone().stream(0).await.unwrap();
+        let read = tokio::spawn(async move {
+            let mut b = vec![0u8; PIECE];
+            stream.read_exact(&mut b).await.map(|_| b)
+        });
+        // the slow seed has the piece and sends it
+        let r = crate::stuck::Read {
+            file: 0,
+            at: 0,
+            waited: 12,
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while h.live().map_or(0, |l| l.stats_snapshot().fetched_bytes) == 0 {
+            assert!(Instant::now() < deadline, "the slow seed never sent");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let held = held_by(&h, &r).expect("in flight");
+        assert_eq!((held.piece, held.waited, held.helpers), (0, 12, 0));
+        assert!(!read.is_finished());
+
+        // the fast one joins: it dials the bridge's side
+        let fast = session(&seed_dir, None).await.unwrap();
+        let t0 = Instant::now();
+        add(fast.clone(), &seed_dir, vec![get.listen_addr().unwrap()]).await;
+        let got = tokio::time::timeout(Duration::from_secs(10), read).await;
+        let got = got.expect("the piece stayed with the slow seed");
+        assert!(got.unwrap().unwrap() == data, "its bytes");
+        println!("the read had its piece {:?} after the join", t0.elapsed());
+        assert_eq!(held_by(&h, &r), None, "here");
+        for s in [get, slow, fast] {
+            s.stop().await;
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A3, by the sources: the use sites of the bug 4 and 5 fixes go through the decisions the
     /// tests above pin by behaviour (`info_usable`, `reload_when`, `start_after_reload`).
     #[test]
