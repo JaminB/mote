@@ -20,6 +20,22 @@ Nothing it sends is trusted: every piece is checked against the torrent before i
 
 While a Mote gives pieces of what you play, the player says so where it names peers: **from Desk**, or **from Desk and 3 peers** (Desk being that bridge's name), and the same on the torrent's page, in the audio dock and in **fetching now**; the line under the player says how much was read **from Desk and peers**. It says so while that Mote's pieces keep arriving, and for 10 seconds after the last one: a Mote that holds only the first half of a file gives nothing once you play past it, and then the player looks for peers and warns as it would without it. When the page cannot tell which of your Motes it is (it knows only from the lists it has read, and more than one may lend that torrent), it says **from your other Mote**; when it cannot read a Mote's list, it does not name that Mote. Your other Mote is never counted among the peers there, nor in the bridge's own peer count. For a moment after a Mote joins a torrent and before it gives its first piece, the torrent's page may count it as one peer more than the bridge's page does.
 
+### The mark in the player
+
+While one of your other Motes holds pieces of the video, picture or text you open, the player shows a small diamond with that Mote's name:
+
+| The diamond | What it means |
+| --- | --- |
+| filled | that Mote is sending pieces now. |
+| hollow | that Mote holds part of this and is not sending now. |
+| not there | none of your other Motes holds any of it, or **play from your other Motes** is off. |
+
+It is in the loader's first line while the video loads, and after the title's details once it plays. When the player fills the window its top line is hidden, so the mark lies over the top left corner of the picture instead: for 4 seconds when playback starts with a Mote sending, while the video is paused, and when a Mote starts to send again after 5 minutes of nothing. It cannot be shown in the browser's own full screen.
+
+A name longer than 16 characters is cut; point at the mark to read all of it. When the page cannot tell which Mote it is, or two of them lend the same torrent, the mark says **your other Mote**. While a video plays the diamond stays filled for 60 seconds after the last piece, because a video that is well ahead fetches in bursts, and the mark goes away 30 seconds after the last Mote lets go of the torrent. A library you opened from a share link never gets a mark: it is only a list, and its titles are fetched from the swarm.
+
+### Stream health and your Motes
+
 **Stream health** (the bars on a tile, see [Playing](playing.md#stream-health)) is about strangers only: what your other Motes lend never counts toward it, so a torrent only your Mote has may read **nobody is sharing it** and still play from there. Its why-sheet then says so in one more sentence, naming the Mote when only one lends it, from the lists the page already read.
 
 It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once, asks them nothing more and closes the connection it passed their pieces through. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).

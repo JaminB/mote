@@ -18,6 +18,8 @@ Nothing plays until each step is done. The loader lists them in order, with what
 
 After a seek the same list shows "buffering at" the new place. A close button stops it at any step.
 
+When one of your other Motes holds part of what you play, a small diamond and that Mote's name stand at the right of the loader's first line, and beside the title while it plays: filled while that Mote sends, hollow while it only stands by. See [Streaming between your Motes](motes.md#the-mark-in-the-player).
+
 ## Stream health
 
 With the bridge, Mote tells you before you press play how well a torrent is likely to stream: whether enough people share it to send the file as fast as it plays.
