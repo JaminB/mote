@@ -368,9 +368,12 @@ a restart (of the page or of the bridge).
     "dir": "C:\\Users\\a\\AppData\\Local\\Mote\\Cache",
     "used": 129302391,
     "limit": 20000000000,
-    "persistent": true
+    "persistent": true,
+    "free": 61200000000
   },
   "keepDir": "C:\\Users\\a\\Downloads\\Mote",
+  "keepFree": 61200000000,
+  "keepSameVolume": true,
   "torrents": [
     {
       "infoHash": "08ada5a7a6183aae1e09d831df6748d566095a10",
@@ -418,6 +421,17 @@ a restart (of the page or of the bridge).
   save). With `available: false` every number is 0.
 - `used`: verified bytes in the cache directory (kept files not included). `limit` is `null`
   and `keepDir` is `null` with `--no-cache`.
+- `cache.free`, `keepFree` (0.10.0): bytes free to the user the bridge runs as, on the disk of the
+  cache directory and on the keep directory's (while that is not made yet, on the disk it would be
+  made on). `keepSameVolume`: both directories are on one volume, so a kept file is the cached one
+  moved and needs no room of its own. (On Linux, two bind mounts of one volume read as `true`, though a
+  file cannot be moved between them and is copied.) A directory that is there but leads nowhere (a
+  junction or link whose disk is gone) is unknown. `null`, or missing on older bridges, means unknown:
+  do not check.
+  They are read in the background, at most every 15 s while a page asks for `/state` or listens to
+  `/events`, and an answer never waits for a disk: it has what the last read found, and `null` before
+  the first read, when the disk could not be read, when that read began 90 s ago or more, and with
+  `--no-cache`.
 - `state`: `unloaded` (no data loaded, e.g. after eviction), `checking` (librqbit is verifying
   data on disk), `paused`, `live` (connected to peers), `error` (librqbit stopped it: a write that
   failed, a disk that was full). From 0.7.4 a torrent in `error` is started again while something
@@ -706,7 +720,8 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
     "onDisk": 1835008,
     "fromPeers": 1900544,
     "serving": { "5": { "readers": 1, "fromDisk": 760556, "fromPeers": 239444,
-                        "waiting": false, "source": "disk", "waited": 0 } }
+                        "waiting": false, "source": "disk", "waited": 0 } },
+    "swarm": { "n": 41, "p": [[2779096485, 1900544], [91822, 0]], "q": [3318208471], "mote": 524288 }
 } }
 ```
 
@@ -723,6 +738,21 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `onDisk` | Verified bytes of the torrent on disk (cache): the sum of `files`. |
 | `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart, and from 0.8.0 when the torrent is forgotten). |
 | `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_MS` in `stuck.rs`). While it waits on one piece that does not come though others do (12 s and more, at least 4 others and three times their mean time, 2 live peers or more; from 0.8.1 the 12 s keep counting while no read waits for up to 8 s since one last waited there, as between a player's two requests), and that piece has at most one missing piece ahead of it in librqbit's order once the file is selected again, the bridge deselects and at once reselects the file: every missing piece of it is queued again, the other in-flight ones too, their received chunks dropped. At most twice a piece, a minute apart, and 4 times a torrent in 10 minutes. Nothing about it is in this answer; the log says each one, numbers only. |
+| `swarm` | From 0.10.0, and only for a torrent of which a viewing lease watches a file (`PUT /viewing`) while it runs: its peers one by one, for the picture in the page's loader. Missing otherwise and on older bridges: use `peers`. See below. |
+
+`swarm`, once a second (about 5 KB with 256 peers):
+
+| Field | Meaning |
+| --- | --- |
+| `n` | Live peers, all of them. The peer on loopback through which other Motes' pieces come is not counted (it is in `peers`), so `n` is the strangers. |
+| `p` | At most 256 of them, `[id, bytes]`: `bytes` is what this bridge fetched from that peer since it last started the torrent. Those whose bytes grew since this stream's last message come first, so above 256 no peer that sends now is left out for one that sent before; then most bytes first, then by id. |
+| `q` | Ids of at most 32 peers it is connecting to. Empty when the bridge has seen more than 4096 addresses for the torrent. |
+| `mote` | `null` while no other Mote holds a part of the torrent, else the bytes other Motes gave it in this bridge run. |
+
+An id is a number from 0 to 2^32 - 1: a hash of the info-hash and the peer's address, keyed with a
+random key made when the bridge starts and held in memory only. One peer keeps its id in one torrent
+for one run; it has another in another torrent and after a restart. Two peers may share an id by
+chance. The bridge never sends a page a peer's address, port, client name or peer id.
 
 "Cache versus peers" for the player: `fromDisk / (fromDisk + fromPeers)` of the file being
 played, plus `waiting` for "buffering from peers", and `/have` ranges on the seek bar.
@@ -2124,7 +2154,12 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
   just before a pause lands after the bridge's. In each of those the file is only older. Before
   it writes, the bridge makes the data of the pieces it adds durable (`fsync`), so a power cut just
   after a pause or an exit leaves no piece claimed without its data; if that fails, nothing is
-  written.
+  written. After a pause this runs in the background (from 0.9.1), so on a busy disk no request
+  waits for it but one that must take that torrent out, load it again or delete it (a play that
+  needs its trackers changed first, whose write then goes before the others; a kept file moved back,
+  a drop, a delete): it waits up to 30 s, holding up nothing else. Evictions, keep moves and tracker changes of that torrent come after
+  it. A torrent started again before it ends is not written then, but at its next pause; one taken
+  out before it ends keeps only the pieces known to be on disk, the rest is fetched again.
   A hard kill or a crash mid-download can still lose up to 16 MiB of recent pieces per torrent,
   fetched again. librqbit's own 16 MiB writes do not make the data durable first, so a power cut
   or OS crash within the OS's write-back window after one of those can still leave a piece claimed
