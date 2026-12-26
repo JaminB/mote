@@ -28,7 +28,9 @@ While one of your other Motes holds pieces of the video, picture or text you ope
 | --- | --- |
 | filled | that Mote is sending pieces now. |
 | hollow | that Mote holds part of this and is not sending now. |
-| not there | none of your other Motes holds any of it, or **play from your other Motes** is off. |
+| not there | none of your other Motes holds any of it, the file is whole on this device, or **play from your other Motes** is off. |
+
+The mark is about the whole torrent, since that is what the bridge counts: when the file you play is only partly on this device and another file of the same torrent is fetched too, **filled** may mean that other file. A file that is whole on this device needs nobody and gets no mark.
 
 It is in the loader's first line while the video loads, and after the title's details once it plays. When the player fills the window its top line is hidden, so the mark lies over the top left corner of the picture instead: for 4 seconds when playback starts with a Mote sending, while the video is paused, and when a Mote starts to send again after 5 minutes of nothing. It cannot be shown in the browser's own full screen.
 

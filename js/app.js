@@ -20,7 +20,7 @@ import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
-import { moteMark, markHold, overDue } from './motemark.js'
+import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -236,13 +236,13 @@ const moteGiving = moteWatch()
 // what a torrent's Motes are, for the downloads panel (downloads.js panelModel)
 function motesOf (hash) {
   const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
-  return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now()), name: lenderName(R.list, R.listings, hash) }
+  return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now(), C.at), name: lenderName(R.list, R.listings, hash) }
 }
 // A torrent's peers as the loader words them: strangers only, and the name of your other Mote giving it
 // pieces now ('' when it cannot be told which), else mote null (stages.js peersOf and moteWatch, remotes.js lenderName)
 function peersFor (hash, count) {
   const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
-  const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now()))
+  const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now(), C.at))
   return { peers: p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
 }
 // `/state` again every few seconds while a torrent in view may get pieces from a Mote, so moteWatch sees its count grow
@@ -2824,11 +2824,12 @@ function openTheater (hash, idx) {
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
     // replaceChildren writes a null out as the text "null"
-    ...[tv.stage, tv.strip].filter(Boolean), h('footer', {},
+    ...[tv.stage, tv.strip].filter(Boolean),
+    loader.live, tv.moteLive, // not in the footer: a player that fills the window hides it, and what is hidden is not read out
+    h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
       tv.pluginBtns,
       tv.srcLine || null,
-      loader.live, tv.moteLive,
       h('span', { style: { marginLeft: 'auto' } }, tv.diskCtl || null, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
   if (theater.hidden) {
     theaterOpener = document.activeElement
@@ -2888,18 +2889,16 @@ let moteSaid = null // the play (hash and file) a Mote was already announced in
 function renderMark (mine, loading) {
   const now = Date.now()
   const fromMotes = engine.mode === 'bridge' ? cacheTorrent(mine.hash)?.fromMotes : null
-  const giving = moteGiving(mine.hash, fromMotes, now)
   const playing = mine.phase === 'playing'
-  // `/state` is read every few seconds while a Mote holds this (motePollDue): an old answer is a bridge that went away
-  const attached = fromMotes?.attached === true && now - C.at < 15000
-  mine.mark = markHold(mine.mark, { attached, giving, off: HL.on !== null && !HL.fromMotes }, now, playing)
+  const facts = markFacts({ fromMotes, at: C.at, giving: moteGiving(mine.hash, fromMotes, now, C.at), whole: !!fileCache(mine.hash, mine.idx)?.ready, on: HL.on, fromMotesOn: HL.fromMotes }, now)
+  mine.mark = markHold(mine.mark, facts, now, playing)
   const m = mine.mark && moteMark({ attached: true, giving: mine.mark.giving, name: lenderName(R.list, R.listings, mine.hash) })
   const fill = theater.classList.contains('fill')
   mine.loader.mark.set(!playing || fill ? m : null)
   mine.headMark.set(playing ? m : null)
   if (playing) {
     const v = mine.video
-    mine.over = overDue(mine.over, { fill, giving, paused: !!v && v.paused && !v.ended }, now)
+    mine.over = overDue(mine.over, { fill, giving: facts.giving, paused: !!v && v.paused && !v.ended }, now)
   }
   const over = !!m && !loading && !!mine.over?.on
   if (over) mine.overMark.set(m) // its words stay while it fades out
