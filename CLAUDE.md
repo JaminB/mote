@@ -1100,7 +1100,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   times the asking peer's own mean piece time, with no deadline, and a choke mid-piece leaves it where it is; seen on a
   live bridge, a read at the play head waited 70 s and more on one piece while dozens of later ones arrived. What the
   patch does (read at the pinned commit; its `MOTE-CHANGES.md` lists the files): while a stream's read waits on a piece (a
-  peek, a kept file and a pre-roll are never read, so never wait), up to 6 more peers that have it fetch its chunks: the
+  player's, and a peek's too: the page's reads of a file's head get helpers, which is not measured beside a playing file;
+  a kept file is read from disk and a pre-roll's stream is never read, so neither waits), up to 6 more peers that have it fetch its chunks: the
   first peer walks them from the front, helpers from the back, each chunk asked of one peer; then a second pass asks again
   for every chunk still missing, whoever was asked for it, so some data arrives twice. A helper that sent nothing of the
   piece for 3 s (`HELPER_IDLE`) loses its place to a peer that asks for one, and a chunk taken over from a peer silent on
@@ -1116,7 +1117,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   chunks of the file's other in-flight pieces to hand the slow one to another single peer. A file's selection now changes
   only in `apply_as` (scan). What stays: the page's loader says "waiting for one piece" once a read waited 12 s
   (`HOLD_SECS`, `PIECE_WAIT` in `stages.js`) while data still arrives (`serving` `waited`, `bufferStep`), from `Activity`'s
-  open waits (one entry per read, not one mark per file: librqbit wakes a waiting stream only when its own piece
+  open waits (players' reads only, no peeks; one entry per read, not one mark per file: librqbit wakes a waiting stream only when its own piece
   completes, so a waiting read is not polled again and could not mark its place again after another read's bytes). And the
   tick writes one `Held:` line a torrent a minute at most while such a read's piece is in flight: the piece's number, the
   read's wait, how long the first peer has had it and how many help now; never an address (scan). No line when no peer has

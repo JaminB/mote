@@ -262,7 +262,7 @@ pub struct Activity {
     /// `now()`). One entry a read at most, taken out by its bytes or its end; the oldest counts
     /// (`stuck::oldest`). Several, because librqbit wakes a waiting stream only when its own piece completes:
     /// a read is not polled again while it waits, so another read's bytes must not take its place.
-    /// Never a peek's, a kept file's or a pre-roll's (those streams are never read).
+    /// Never a peek's (not a player), a kept file's (read from disk) or a pre-roll's (never read).
     waits: Mutex<HashMap<u64, (u64, u64)>>,
 }
 
