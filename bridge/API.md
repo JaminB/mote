@@ -731,7 +731,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | Field | Meaning |
 | --- | --- |
 | `n` | Live peers, all of them. The peer on loopback through which other Motes' pieces come is not counted (it is in `peers`), so `n` is the strangers. |
-| `p` | At most 256 of them, `[id, bytes]`: `bytes` is what this bridge fetched from that peer since it last started the torrent. Most bytes first, then by id. |
+| `p` | At most 256 of them, `[id, bytes]`: `bytes` is what this bridge fetched from that peer since it last started the torrent. Those whose bytes grew since this stream's last message come first, so above 256 no peer that sends now is left out for one that sent before; then most bytes first, then by id. |
 | `q` | Ids of at most 32 peers it is connecting to. Empty when the bridge has seen more than 4096 addresses for the torrent. |
 | `mote` | `null` while no other Mote holds a part of the torrent, else the bytes other Motes gave it in this bridge run. |
 

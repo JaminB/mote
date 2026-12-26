@@ -2810,8 +2810,16 @@ mod tests {
             };
             // (two readings: a peer may come or go between them)
             until("the seeder told apart", Duration::from_secs(10), || {
-                let every = crate::peers::swarm(&th, None, None, &key).unwrap();
-                let but = crate::peers::swarm(&th, Some(shim.addr()), Some(7), &key).unwrap();
+                let every =
+                    crate::peers::swarm(&th, None, None, &key, &mut Default::default()).unwrap();
+                let but = crate::peers::swarm(
+                    &th,
+                    Some(shim.addr()),
+                    Some(7),
+                    &key,
+                    &mut Default::default(),
+                )
+                .unwrap();
                 assert_eq!(but["mote"], 7);
                 but["n"].as_u64().unwrap() + 1 == every["n"].as_u64().unwrap()
                     && bytes(&every) > bytes(&but)

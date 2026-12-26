@@ -1486,9 +1486,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * **The peers one by one** (0.10, `/events` `swarm`, `peers::swarm`): only for a torrent a viewing lease watches, so loaded
   torrents cost nothing. A peer is told as a number: a hash of info-hash and address keyed by `App.peer_ids`, made once a
   run and never written, sent or logged. Never add an address, port, client name or peer id to it. `n`, `p` and `q` leave
-  out the relay's loopback peer (`Pull::shim_addr`); its bytes are `mote`. One snapshot of the torrent's peers a second for
-  each open page; with over 4096 addresses seen, of the live ones only. Checked with librqbit against the loopback seeder
-  (`relay_proof_i`); never run against a real swarm.
+  out the relay's loopback peer (`Pull::shim_addr`); its bytes are `mote`. Above 256 live
+  peers those whose bytes grew since that stream's last message (`Told`) go first, else the senders could be cut. One
+  snapshot of the torrent's peers a second for each open page; with over 4096 addresses seen, of the live ones only. Checked with librqbit against the loopback seeder
+  (`relay_proof_i`, not compiled on Windows: only the Linux runs prove it); never run against a real swarm.
 * **The swarm in the loader** (0.10, `js/swarm.js`; `makeSwarm` in `app.js` owns the canvas and its frames): every dot, line
   and grain stands for data (the tests count them on a fake context). Sources, told apart by the `swarm` key being there,
   never by a version: the bridge's `/events` `swarm`; a count only from an older bridge (`fromCount`); in-page

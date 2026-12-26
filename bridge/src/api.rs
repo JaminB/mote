@@ -1027,10 +1027,13 @@ fn parse_range(r: &str, len: u64) -> Option<(u64, u64)> {
 async fn events(
     State(app): S,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    // what this stream's last message told of each watched torrent's peers
+    let mut told = HashMap::<[u8; 20], crate::peers::Told>::new();
     let ticks = IntervalStream::new(tokio::time::interval(Duration::from_secs(1))).map(move |_| {
         app.seen.store(now(), Ordering::Relaxed);
         let all = app.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
         let watched = app.viewers.lock().unwrap().watched(now());
+        let mut before = std::mem::take(&mut told);
         let mut out = serde_json::Map::new();
         for h in all {
             let s = h.stats();
@@ -1049,8 +1052,10 @@ async fn events(
             // the peers one by one only for a torrent a page plays now
             if watched.contains(&id.as_string()) {
                 let lent = app.pull.given_by(&id.0);
-                if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids) {
+                let mut last = before.remove(&id.0).unwrap_or_default();
+                if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids, &mut last) {
                     t["swarm"] = v;
+                    told.insert(id.0, last);
                 }
             }
             out.insert(id.as_string(), t);
@@ -4047,7 +4052,8 @@ mod tests {
         for want in [
             "letwatched=app.viewers.lock().unwrap().watched(now());",
             "ifwatched.contains(&id.as_string()){letlent=app.pull.given_by(&id.0);",
-            "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids){t[\"swarm\"]=v;}",
+            "letmutlast=before.remove(&id.0).unwrap_or_default();",
+            "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }

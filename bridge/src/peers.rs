@@ -8,6 +8,7 @@
 use crate::store::{run_of, Run};
 use librqbit::Session;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 
@@ -254,9 +255,14 @@ pub const SWARM_CONNECTING: usize = 32;
 /// a table of all it reads, once a second, and never forgets one while the torrent runs.
 pub const SWARM_SEEN: u32 = 4096;
 
+/// What one `/events` stream told of a torrent's peers in its last message: bytes by id.
+pub type Told = HashMap<u32, u64>;
+
 /// A torrent's peers as `/events` tells them to the page (`API.md`): (address, librqbit's state
 /// name, bytes fetched) of each in; numbers out, no address. `n`: every live peer; `p`: at most
-/// `SWARM_LIVE` of them as [id, bytes], most bytes first, then by id; `q`: ids of at most
+/// `SWARM_LIVE` of them as [id, bytes], those whose bytes grew since `told` first (above the limit a
+/// peer that sends now must not be cut for one that sent more before), then most bytes, then by id;
+/// `told` then holds this message's; `q`: ids of at most
 /// `SWARM_CONNECTING` connecting ones. The loopback peer that serves other Motes' pieces (`shim`)
 /// is in none of them; its bytes are `lent`, `None` while no Mote holds a part.
 ///
@@ -269,6 +275,7 @@ pub fn swarm_json<'a>(
     lent: Option<u64>,
     key: &RandomState,
     hash: &[u8; 20],
+    told: &mut Told,
 ) -> Value {
     let shim = shim.map(|a| a.to_string());
     let (mut live, mut connecting) = (Vec::new(), Vec::new());
@@ -284,7 +291,9 @@ pub fn swarm_json<'a>(
         }
     }
     let n = live.len();
-    live.sort_unstable_by_key(|&(id, bytes)| (std::cmp::Reverse(bytes), id));
+    let grew = |id, bytes| bytes > told.get(&id).copied().unwrap_or(0);
+    live.sort_by_cached_key(|&(id, bytes)| (!grew(id, bytes), std::cmp::Reverse(bytes), id));
+    *told = live.iter().copied().collect();
     live.truncate(SWARM_LIVE);
     connecting.sort_unstable();
     connecting.truncate(SWARM_CONNECTING);
@@ -298,6 +307,7 @@ pub fn swarm(
     shim: Option<SocketAddr>,
     lent: Option<u64>,
     key: &RandomState,
+    told: &mut Told,
 ) -> Option<Value> {
     let l = h.live()?;
     let s = l.stats_snapshot().peer_stats;
@@ -310,7 +320,7 @@ pub fn swarm(
         .peers
         .iter()
         .map(|(a, p)| (a.as_str(), p.state, p.counters.fetched_bytes));
-    Some(swarm_json(peers, shim, lent, key, &h.info_hash().0))
+    Some(swarm_json(peers, shim, lent, key, &h.info_hash().0, told))
 }
 
 #[cfg(test)]
@@ -334,7 +344,14 @@ mod tests {
             ("198.51.100.25:49003", "dead", 5000),
             ("198.51.100.26:49004", "not_needed", 0),
         ];
-        let v = swarm_json(peers, None, None, &RandomState::new(), &HASH);
+        let v = swarm_json(
+            peers,
+            None,
+            None,
+            &RandomState::new(),
+            &HASH,
+            &mut Told::new(),
+        );
         assert_eq!(v["n"], 2);
         assert_eq!(v["p"].as_array().unwrap().len(), 2);
         assert_eq!(v["q"].as_array().unwrap().len(), 1);
@@ -364,7 +381,14 @@ mod tests {
             .map(|i| format!("203.0.113.2:{}", 1000 + i))
             .collect();
         let all = live.chain(trying.iter().map(|a| (a.as_str(), "connecting", 0)));
-        let v = swarm_json(all, None, Some(0), &RandomState::new(), &HASH);
+        let v = swarm_json(
+            all,
+            None,
+            Some(0),
+            &RandomState::new(),
+            &HASH,
+            &mut Told::new(),
+        );
         assert_eq!(v["n"], 300);
         assert_eq!(v["p"].as_array().unwrap().len(), SWARM_LIVE);
         assert_eq!(v["q"].as_array().unwrap().len(), SWARM_CONNECTING);
@@ -381,7 +405,14 @@ mod tests {
                 // another bridge on this computer is one
                 ("127.0.0.1:50124", "live", 3),
             ];
-            let v = swarm_json(peers, Some(shim), Some(524_288), &key, &HASH);
+            let v = swarm_json(
+                peers,
+                Some(shim),
+                Some(524_288),
+                &key,
+                &HASH,
+                &mut Told::new(),
+            );
             assert_eq!(v["n"], 1);
             assert_eq!(v["p"].as_array().unwrap().len(), 1);
             assert_eq!(v["p"][0][1], 3);
@@ -400,7 +431,7 @@ mod tests {
             ("203.0.113.4:1", "live", 0),
             ("203.0.113.5:1", "live", 0),
         ];
-        let v = swarm_json(peers, None, None, &key, &HASH);
+        let v = swarm_json(peers, None, None, &key, &HASH, &mut Told::new());
         let bytes: Vec<u64> = v["p"]
             .as_array()
             .unwrap()
@@ -412,7 +443,44 @@ mod tests {
         assert!(i[2] < i[3] && i[3] < i[4], "{i:?}");
         let mut back = peers;
         back.reverse();
-        assert_eq!(swarm_json(back, None, None, &key, &HASH), v);
+        assert_eq!(
+            swarm_json(back, None, None, &key, &HASH, &mut Told::new()),
+            v
+        );
+    }
+
+    /// 300 peers that sent much before and 5 that send now: the five are told, whatever they sent.
+    #[test]
+    fn who_sends_now_is_never_cut() {
+        let addrs: Vec<String> = (0..305)
+            .map(|i| format!("203.0.113.1:{}", 1000 + i))
+            .collect();
+        let at = |now: u64| {
+            addrs.iter().enumerate().map(move |(i, a)| {
+                let bytes = if i < 300 { 9_000_000 } else { 16_384 * now };
+                (a.as_str(), "live", bytes)
+            })
+        };
+        let (key, mut told) = (RandomState::new(), Told::new());
+        let senders: Vec<u64> = addrs[300..]
+            .iter()
+            .map(|a| u64::from(key.hash_one((&HASH, a.as_str())) as u32))
+            .collect();
+        let sent = |v: &Value| ids(v).iter().filter(|i| senders.contains(i)).count();
+        let first = swarm_json(at(1), None, None, &key, &HASH, &mut told);
+        assert_eq!(sent(&first), 0, "nothing to compare with yet");
+        assert_eq!(told.len(), 305, "those cut are compared too");
+        for now in 2..5 {
+            let v = swarm_json(at(now), None, None, &key, &HASH, &mut told);
+            assert_eq!(v["n"], 305);
+            assert_eq!(v["p"].as_array().unwrap().len(), SWARM_LIVE);
+            assert!(ids(&v)[..5].iter().all(|i| senders.contains(i)), "{now}");
+        }
+        // they stop: by bytes again; and one that left is forgotten
+        let v = swarm_json(at(4), None, None, &key, &HASH, &mut told);
+        assert_eq!(sent(&v), 0);
+        swarm_json(at(4).take(3), None, None, &key, &HASH, &mut told);
+        assert_eq!(told.len(), 3);
     }
 
     #[test]
@@ -424,6 +492,7 @@ mod tests {
                 None,
                 key,
                 hash,
+                &mut Told::new(),
             ))[0]
         };
         // four of each: one pair alone is equal by chance once in 2^32
