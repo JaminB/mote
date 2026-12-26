@@ -1255,8 +1255,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 /// Suggestive, not settled: one swarm, one piece size, few runs. It caps one peer at 32 x 16 KiB a
 /// round trip, about 2.6 MB/s at 200 ms, for every torrent, so a torrent with few fast distant
 /// seeds may fetch slower than with 128; fast seeds and 2-16 MiB pieces were never measured. Those
-/// numbers are from stock librqbit; kept with the patched one (`Cargo.toml`), where several peers
-/// fetch the piece a read waits on, but each still sends it after what was already asked of it.
+/// numbers are from stock librqbit. Kept with the patched one (`Cargo.toml`), whose real-swarm runs
+/// all used it; what it costs there is in CLAUDE.md, "One piece holding a player".
 pub const REQUEST_WINDOW: usize = 32;
 /// Peers per torrent without a `peerLimit` setting.
 pub const PEERS_DEFAULT: u64 = 250;

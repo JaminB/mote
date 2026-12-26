@@ -1099,12 +1099,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Why: stock librqbit 9.1 gives a piece to the first peer that asks and to nobody else until it has been in flight ten
   times the asking peer's own mean piece time, with no deadline, and a choke mid-piece leaves it where it is; seen on a
   live bridge, a read at the play head waited 70 s and more on one piece while dozens of later ones arrived. What the
-  patch does (read its commits): while a stream's read waits on a piece (a peek, a kept file and a pre-roll are never
-  read, so never wait), up to 6 more peers fetch its missing chunks, the first peer from the front and helpers from the
-  back, then whatever is still missing whoever was asked for it (some data arrives twice); a helper idle for 3 s gives its
-  place up; a peer busy with a piece of its own switches between chunks; requests a choke dropped are asked again; a piece
-  being hashed is never handed out or written again and goes back in the queue if its check never ends; a piece several
-  peers wrote that fails its hash drops nobody and is fetched from one peer next time.
+  patch does (read at the pinned commit; its `MOTE-CHANGES.md` lists the files): while a stream's read waits on a piece (a
+  peek, a kept file and a pre-roll are never read, so never wait), up to 6 more peers that have it fetch its chunks: the
+  first peer walks them from the front, helpers from the back, each chunk asked of one peer; then a second pass asks again
+  for every chunk still missing, whoever was asked for it, so some data arrives twice. A helper that sent nothing of the
+  piece for 3 s (`HELPER_IDLE`) loses its place to a peer that asks for one, and a chunk taken over from a peer silent on
+  the piece that long is cancelled there (a peer still sending keeps its request). A peer busy with a piece of its own
+  switches between chunks to the piece a read waits on: its open requests for its own pieces nobody waits on are cancelled
+  and asked again later. When a piece completes, everybody's open requests for it are cancelled. A piece that was helped
+  and that nobody waits on any more is walked again, by one of its own peers at a time, after 3 s without a chunk. Requests
+  a choke dropped are asked again. A piece being hashed is never handed out or written again, and goes back in the queue
+  when its check gives no verdict. A piece several peers wrote that fails its hash drops nobody and is fetched from one
+  peer until it completes: a peer that sends bad data for such a piece is not identified. With no read waiting, no helper
+  joins a piece.
   So 0.8.0's kick (`unstick`, `requeue`: deselect and reselect the file after 12 s) is gone: it threw away the received
   chunks of the file's other in-flight pieces to hand the slow one to another single peer. A file's selection now changes
   only in `apply_as` (scan). What stays: the page's loader says "waiting for one piece" once a read waited 12 s
@@ -1114,8 +1121,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tick writes one `Held:` line a torrent a minute at most while such a read's piece is in flight: the piece's number, the
   read's wait, how long the first peer has had it and how many help now; never an address (scan). No line when no peer has
   the piece in flight (a dead swarm).
-  `REQUEST_WINDOW` stays 32: the patch's tests give no reason for another number, and helpers do not make a long queue at
-  one peer shorter (a peer's chunks of a waited piece still come after what was already asked of it).
+  `REQUEST_WINDOW` stays 32 (every run below used it): what a peer is already sending still comes before a waited piece's
+  chunks. It has a cost with the patch, in the last figures below; no other number was measured with it.
   librqbit's per-file counter (`file_progress`) can count a piece twice: in a real swarm (stock librqbit, 0.8.0 before its
   fix, the default request window) it ran one piece ahead of the bitfield, reached the file's length with the piece a
   player waited on still missing, and the bridge took the file for complete, deselected it and paused the torrent: the
@@ -1135,10 +1142,32 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   read at 1 MB/s, 40-60 peers):** the longest wait on one piece was 18, 25, 43 and 72 s and once for ever with librqbit's
   window of 128, 7-37 s with 32 (9 runs), 4-16 s with 16 (3 runs); the kick fired 6 times and neither clearly helped nor
   was seen to harm.
-  **PLACEHOLDER, fill in from the final measurement of the patch at the commit in `Cargo.toml`, then delete this line:**
-  date and system `<...>`; torrents, piece sizes and peers `<...>`; runs per arm `<...>`; first byte, stock / patched
-  `<...>`; longest wait on one piece, stock / patched `<...>`; data received twice `<...>`; hash failures `<...>`.
-  Never run: the page showing the words with the patched bridge, more than one reader, a real `Held:` line.
+  **Measured with the patch (2026-12-25, Windows, real swarms, a debug bridge with fresh folders, the kick on in the stock
+  arm and off in the patched one):** four torrents at once on one line, one read each from byte 0, 5 minutes at most, 2
+  rounds (round 1 / round 2), seconds. "Hold" is the longest time without a byte while the torrent fetched at more than
+  twice the rate the video needs; "stall" the same at any rate; "twice" an upper bound of what arrived twice, % of fetched.
+
+  | torrent | build | first byte | hold | stall | first 64 MiB | twice |
+  |---|---|---|---|---|---|---|
+  | film, 2 MiB pieces | stock | 75.6 / 40.5 | 136.9 / 98.4 | 223 / 109 | never / never | 37 / 27 |
+  | | patched | 6.7 / 22.1 | 28.1 / 18.1 | 28 / 21 | 239 / 202 | 57 / 52 |
+  | film, 4 MiB, 8-10 peers | stock | 29.2 / 148.9 | 10.3 / 6.4 | 271 / 148 | never / never | 52 / 43 |
+  | | patched | 18.6 / 31.9 | 4.0 / 10.0 | 82 / 88 | 261 / 227 | 40 / 23 |
+  | film, 4 MiB, about 120 peers | stock | 57.2 / 252.2 | 68.3 / 222.0 | 100 / 252 | never / never | 61 / 42 |
+  | | patched | 17.6 / 4.4 | 28.1 / 20.1 | 34 / 20 | 243 / 203 | 76 / 70 |
+  | Sintel, 128 KiB | stock | 2.8 / 1.3 | 28.1 / 40.2 | 30 / 48 | 103 / 136 | 10 / 11 |
+  | | patched | 0.8 / 2.8 | 8.1 / 8.0 | 18 / 8 | 149 / 125 | 27 / 31 |
+
+  (On the thin swarm stock was too slow for its stalls to count as holds.) The kick never fired in the stock
+  runs. Patched: no failed hash, and every completed piece's SHA-1 was right when checked again afterwards; stock: one
+  failed hash in each Sintel run, not checked again.
+  Limits: the aim of no hold over 15 s is still missed on the films with 2 and 4 MiB pieces (18-28 s); three of the four
+  torrents fetched more data twice than with stock, Sintel about three times as much, and Sintel's first 64 MiB came later
+  in one round of two; the thin swarm still stalled for 82-88 s, and two slow runs on it were never explained. Reading a
+  whole file from peers of equal speed took about 6 % longer in a local test, 15-20 % with the window of 32 (one test
+  setup). Few runs: earlier rounds, one torrent after another with earlier versions of the patch, went the same way but
+  varied with the network (Wi-Fi drops). Never run with the patch: macOS, Linux or Android in a real swarm, the page (its
+  words, a player's own reads and seeks), more than one reader of a torrent, a real `Held:` line.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
