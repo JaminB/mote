@@ -97,7 +97,7 @@ export const tracks = t => mode === 'bridge' ? bridge.tracks(t) : !!t && !t.dest
 export { info as bridgeInfo, saveSettings as saveBridgeSettings, restart as restartBridge, quit as quitBridge, update as updateBridge, rotatePairing, viewing, release as releaseViewing } from './bridge.js'
 export { health } from './bridge.js'
 export { addTrackers, details as fetchDetails, state as cacheState, have as cacheHave, setMode, dropCache, forget as forgetTorrent, deleteKept, live as liveStats } from './bridge.js'
-export { remotes, share, nearby, onAsk } from './bridge.js'
+export { remotes, share, nearby, onAsk, onNew } from './bridge.js'
 export { onDownloads, downloads, pauseDownload, resumeDownload, stopAll as stopAllDownloads, resumeAll as resumeAllDownloads } from './bridge.js'
 
 // Lets go of a torrent in this page. Through the bridge this deletes nothing.

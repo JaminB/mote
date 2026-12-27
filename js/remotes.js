@@ -3,7 +3,7 @@
 //
 // The page never reaches another bridge itself: its own bridge asks for the other's list (bridge/API.md,
 // "Other bridges"). The list is metadata only: an item opened from it is fetched from the swarm by
-// this bridge, like any magnet, never from the other bridge. A join link is attacker-controllable text and another bridge's list is a stranger's
+// this bridge, like any magnet, and from the other bridge only where its owner allowed that (docs/motes.md). A join link is attacker-controllable text and another bridge's list is a stranger's
 // data: both are parsed strictly here and walked with caps before anything reads them.
 import { parseMagnet } from './codec.js'
 import { SHARED_MAX } from './routes.js'
@@ -17,11 +17,12 @@ const octet = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
 const IP = `${octet}\\.${octet}\\.${octet}\\.${octet}`
 // <a>.<b>.<c>.<d>.<port>.<key>[-<a>.<b>.<c>.<d>]: dots only, like #b=<port>.<token>; never mistaken for a share link (it has '=' and '.')
 // The second address (the other computer's Tailscale address) came with 0.7: a page before it reads the first and stops.
-const CODE = new RegExp(`(?:^|[^0-9A-Za-z.])(${IP})\\.(\\d{4,5})\\.([0-9a-f]{32})(?![0-9A-Za-z])(?:-(${IP})(?![0-9A-Za-z]|\\.\\d))?`)
+const CODE = new RegExp(`(?:^|[^0-9A-Za-z.])(${IP})\\.(\\d{4,5})\\.(p?[0-9a-f]{32})(?![0-9A-Za-z])(?:-(${IP})(?![0-9A-Za-z]|\\.\\d))?`)
 
 /**
  * A join link (full link, bare #j=… or the bare code), also inside surrounding text -> { ip, port, key } with
- * `alt` when it names a second address, or null.
+ * `alt` when it names a second address, or null. A key that starts with p is a play link's (playlink.js isPlayKey), which
+ * has a route of its own on the bridge.
  */
 export function parseJoin (text) {
   text = String(text ?? '').slice(0, SHARED_MAX)

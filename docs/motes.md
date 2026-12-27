@@ -6,6 +6,8 @@ When two of your computers run the bridge on the same home network (or over Tail
 
 To let another of your bridges play from this one, allow it first (see [Nearby](devices.md#nearby)), then open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**, or tick "also let … play what this computer has downloaded" on the card when you allow it. It is off for every bridge until you tick it.
 
+With bridge 0.10 on both, a code does this in one step, also over Tailscale: see [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
+
 While it is ticked and sharing is on, that bridge can ask which pieces of a torrent this computer holds and fetch those pieces, each one whole and checked against the torrent before it is sent. It never gets a private torrent, a link's guest never gets anything this way, and this bridge never starts, fetches or announces anything for it. Untick the box to stop it at its next request.
 
 ## On the computer that plays

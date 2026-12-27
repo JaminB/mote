@@ -2,6 +2,7 @@
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
 import { sharedResolve } from './peek.js'
+import { isPlayKey } from './playlink.js'
 import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
@@ -18,6 +19,7 @@ const latest = new Map() // info-hash -> its last events-stream entry, also for 
 const libListeners = new Set()
 const dlListeners = new Set()
 const askListeners = new Set()
+const newListeners = new Set()
 let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
 export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
@@ -25,6 +27,8 @@ export const onLibrary = fn => { libListeners.add(fn); return () => libListeners
 export const onDownloads = fn => { dlListeners.add(fn); return () => dlListeners.delete(fn) }
 // How many bridges nearby ask for access (`_ask`, bridge 0.7); 0 when the bridge stops answering.
 export const onAsk = fn => { askListeners.add(fn); return () => askListeners.delete(fn) }
+// How many devices came in with a play link and were not acknowledged (`_new`, bridge 0.10); an older bridge never says.
+export const onNew = fn => { newListeners.add(fn); return () => newListeners.delete(fn) }
 export const downloads = () => (cfg?.alive && dl) || null
 
 export const active = () => !!cfg
@@ -86,6 +90,7 @@ export function probe () {
           if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
+          if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
           t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
@@ -294,7 +299,12 @@ export const library = {
 async function pcall (path, init, bytes = false) {
   if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
   const r = await fetch(cfg.base + path, init)
-  if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
+  if (!r.ok) {
+    const text = await r.text().catch(() => '')
+    let why = ''
+    try { const w = JSON.parse(text)?.why; if (typeof w === 'string') why = w.slice(0, 32) } catch { /* not JSON: no reason word */ }
+    throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why })
+  }
   return bytes ? new Uint8Array(await r.arrayBuffer()) : r.json()
 }
 export const plugins = {
@@ -319,7 +329,12 @@ export const plugins = {
 const jbody = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 export const remotes = {
   list: () => pcall('/remotes').then(r => Array.isArray(r?.remotes) ? r.remotes : []),
-  add: ({ ip, port, key, name, alt }) => pcall('/remotes', jbody('POST', { ip, port, key, name, ...(alt && { alt }) })),
+  add: async ({ ip, port, key, name, alt }) => {
+    if (isPlayKey(key)) throw Object.assign(new Error('a play link is opened with play'), { status: 400 }) // it would cross the network in the clear
+    return pcall('/remotes', jbody('POST', { ip, port, key, name, ...(alt && { alt }) }))
+  },
+  // a play link (0.10): one request, up to about 25 s, never sent twice (playlink.js)
+  play: ({ ip, port, key, name, alt }) => pcall('/remotes/play', jbody('POST', { ip, port, key, name, ...(alt && { alt }) })),
   rename: (id, name) => pcall('/remotes/' + encodeURIComponent(id), jbody('PUT', { name })),
   remove: id => call('/remotes/' + encodeURIComponent(id), { method: 'DELETE' }),
   // the other bridge's list, as JSON: js/remotes.js checkListing() reads it as a stranger's data
@@ -329,7 +344,7 @@ export const share = {
   get: () => pcall('/share'),
   // wait (0.10): keep the wish when sharing cannot start now. Only for a page that shows it and can take it back (js/remotes.js shareChange).
   set: change => pcall('/share', jbody('PUT', change)),
-  newLink: () => pcall('/share/links', { method: 'POST' }),
+  newLink: ({ play = false } = {}) => pcall('/share/links', play ? jbody('POST', { play: true }) : { method: 'POST' }),
   revoke: id => call('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
 }
 // Bridges on the same network (bridge/API.md, "Bridges nearby"): js/nearby.js reads and words the answers.
@@ -342,6 +357,7 @@ export const nearby = {
   // body: answerBody in js/nearby.js
   answer: body => pcall('/nearby/answer', jbody('POST', body)),
   stream: (pid, on) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { stream: !!on })),
+  seen: pid => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { seen: true })),
   unpair: pid => call('/nearby/pairs/' + encodeURIComponent(pid), { method: 'DELETE' }),
   unblock: bid => call('/nearby/blocked/' + encodeURIComponent(bid), { method: 'DELETE' })
 }

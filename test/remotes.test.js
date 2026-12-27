@@ -12,6 +12,11 @@ const CODE = '192.168.1.20.6683.' + KEY
 const J = { ip: '192.168.1.20', port: 6683, key: KEY }
 
 describe('parseJoin', () => {
+  it('reads a play link: its key keeps the p, with either address', () => {
+    expect(parseJoin('#j=192.168.1.20.6683.p' + KEY)).toEqual({ ...J, key: 'p' + KEY })
+    expect(parseJoin(joinLink('https://example.org/mote/', { ...J, key: 'p' + KEY, alt: '100.101.102.103' }))).toEqual({ ...J, key: 'p' + KEY, alt: '100.101.102.103' })
+    for (const bad of ['q' + KEY, 'pp' + KEY, 'p' + KEY + '0', 'P' + KEY]) expect(parseJoin('#j=192.168.1.20.6683.' + bad)).toBe(null)
+  })
   it.each([
     'https://example.org/mote/#j=' + CODE,
     '#j=' + CODE,
