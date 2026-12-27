@@ -1,0 +1,64 @@
+// The header's marks and words: which are shown, what each says and where each stands. Pure, so it is
+// unit-tested; app.js gives it the facts and draws the answer.
+//
+// Two groups. "status" is what this Mote is doing and connected to: each mark leads to the place that
+// explains it. "words" is what you can do. On a narrow screen the search field has a line of its own, and
+// what comes and goes ("late") stands beside it: on the first line it would push the words onto another.
+
+import { LOOK_TEXT } from './bridge-wait.js'
+import { pillTitle } from './bridgeinfo.js'
+import { INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
+import { href } from './routes.js'
+
+// Up to this width the header is two lines. style.css says the same number (there is a test).
+export const NARROW = 760
+
+const FETCH_TITLE = 'What the bridge is fetching to warm or keep'
+const NO_BRIDGE = 'WebRTC peers only. Select for bridge setup.'
+
+/** The bridge mark: a dot. guide: a press opens how to get the bridge, else it goes to href. looking: a paired page has not found it yet. */
+export function bridgeMark ({ bridge = false, looking = false, info = null } = {}) {
+  return bridge
+    ? { id: 'mode', shown: true, live: true, text: 'bridge', title: pillTitle(info), href: href.bridge(), guide: false }
+    : { id: 'mode', shown: true, live: false, text: looking ? LOOK_TEXT.pill : 'webrtc', title: looking ? LOOK_TEXT.title : NO_BRIDGE, href: null, guide: true }
+}
+
+/** The remote mark: a ring with a dot. remotes: the names of the phones connected to this Mote now. */
+export function remoteMark ({ remotes = [] } = {}) {
+  const n = remotes.length
+  return {
+    id: 'remote-mark',
+    shown: n > 0,
+    live: n > 0,
+    text: n > 1 ? n + ' remotes' : 'remote',
+    title: n ? remotes.join(', ') + (n > 1 ? ' are connected' : ' is connected') : '',
+    href: href.devices('remotes')
+  }
+}
+
+/**
+ * facts: {
+ *   bridge, info:  a bridge is connected (not given: not known yet), and what it last said about itself (or null)
+ *   looking:       a paired page without its bridge is looking for it
+ *   fetching:      fetchingWord() of disk.js, '' when nothing is fetched
+ *   remotes:       names of the phones connected to this Mote
+ *   update:        a new version waits for a reload and may say so
+ *   install:       the browser offers to install the page
+ *   narrow:        the window is at most NARROW wide
+ * }
+ * -> { order, groups: { status, words, late } }: the boxes in the order they are seen, which is the order
+ *    the keyboard takes, and in each box its items ({ id: the element's id, shown, text, title, ... };
+ *    text and title only where they are not fixed in index.html).
+ */
+export function headerModel (facts = {}) {
+  const { fetching = '', update = false, install = false, narrow = false } = facts
+  const updated = { id: 'update', shown: !!update, text: UPDATE_TEXT.button, title: UPDATE_TEXT.title }
+  const fetch = { id: 'fetching', shown: !!fetching, text: fetching, title: FETCH_TITLE, href: href.bridge() }
+  const installs = { id: 'install', shown: !!install, text: INSTALL_TEXT.button, title: INSTALL_TEXT.title }
+  // until the page has asked for the bridge nothing is said about it: another fact may come first
+  const marks = [{ ...bridgeMark(facts), shown: facts.bridge !== undefined }, remoteMark(facts)]
+  const words = ['btn-open', 'settings-link', 'help-link'].map(id => ({ id, shown: true }))
+  return narrow
+    ? { order: ['status', 'words', 'search', 'late'], groups: { status: marks, words, late: [fetch, updated, installs] } }
+    : { order: ['search', 'status', 'words', 'late'], groups: { status: [updated, fetch, ...marks], words: [...words, installs], late: [] } }
+}

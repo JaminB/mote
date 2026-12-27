@@ -428,6 +428,7 @@ js/sync.js      library sync with the bridge: when to push, pull, adopt (tested 
 js/format.js    sizes, times, counts, tile colour, the cover of a tile without a picture, sideways scroll edges, where a tab scrolls into sight, where a redrawn tab strip stands (tested)
 js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
 js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
+js/topbar.js    the header's marks and words: which are shown, what each says, their order, wide or narrow (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds; the switch
@@ -1396,6 +1397,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   from another bridge is stored, peeked, looked up or given to plugins until the user opens it or presses add to library.
   A list that stops answering stays merged; a revoked or removed one leaves at once. The merge, the filter, search, opening,
   adding, 502 and 403 answers, a reload and 390 px were run in headless Chrome against a stand-in bridge in Node only.
+* The header (`js/topbar.js`, drawn by `header()` in `app.js`): the wordmark, the scope switch, search, then the status
+  marks (updated, fetching, the bridge's dot, the remote's ring), a hairline and the words (open, settings, help, install).
+  Whoever learns a fact calls `header({ fact })`; nothing else writes to these elements. Up to `NARROW` (760 px, the
+  same number in `style.css`) it is two lines: the marks are glyphs in 44 px targets on the first, and search, fetching,
+  updated and install are on the second. The elements themselves are moved, so the keyboard's order is the order seen; never place
+  one with CSS `order` alone. To 1080 px a long library name is cut (never to nothing), and the marks lose their words while updated or install shows.
 * Navigation (`js/nav.js`): plugin tabs live under one **apps** pivot and linked libraries under one **devices**
   pivot, so the row never holds more than eight; settings (plugins, bridge) is the link in the corner. Old routes
   (`#/plugins`, `#/bridge`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside
