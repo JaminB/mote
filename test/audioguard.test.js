@@ -54,7 +54,8 @@ describe('createChunkPlan', () => {
     const p = createChunkPlan({ chunk: 10, until: 45 })
     expect(p.converted(2, 0)).toEqual({ pad: true, last: Infinity })
     expect(p.converted(3, 4)).toEqual({ pad: true, last: Infinity })
-    expect(p.converted(4, 0)).toEqual({ pad: false, last: 3 })
+    expect(p.converted(4, 0)).toEqual({ pad: true, last: Infinity }) // the last index entry, at 45 s, is in it
+    expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
   })
   it('a crash is retried in a fresh converter, then costs one chunk of silence', () => {
     const p = createChunkPlan({ chunk: 10, duration: 300 })

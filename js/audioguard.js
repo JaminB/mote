@@ -29,7 +29,7 @@ export function createChunkPlan ({ chunk, duration = null, until = 0, used: befo
       used++; tries.delete(idx); waits.delete(idx); lost = 0
       if (seconds > 0) good++
       if (last !== Infinity) return { pad: idx < last, last }
-      if (gap || (idx + 1) * chunk <= until) return { pad: true, last }
+      if (gap || idx * chunk < until) return { pad: true, last }
       if (seconds <= 0) return { pad: false, last: idx - 1 }
       return { pad: false, last: seconds < chunk * 0.98 ? idx : Infinity }
     },
