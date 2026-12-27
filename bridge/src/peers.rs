@@ -482,8 +482,7 @@ mod tests {
         let id = |key: &RandomState, hash: &[u8; 20]| {
             ids(&swarm_json(
                 [("203.0.113.1:1", "live", 1)],
-                None,
-                None,
+                false,
                 key,
                 hash,
                 &mut Told::new(),

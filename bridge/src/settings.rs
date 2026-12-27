@@ -742,7 +742,6 @@ mod tests {
             lan: true,
             cache_limit: true,
             autostart: true,
-            from_motes: true,
         };
         assert!(!all.names().contains(&"incoming"));
         assert!(d.patch(br#"{"incoming":true}"#, all).is_ok());

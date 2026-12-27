@@ -2185,6 +2185,13 @@ pub mod testkit {
 
     pub type St = axum::extract::State<Arc<Host>>;
 
+    /// A clock that runs, as the bridge's own (a `have` a second).
+    fn clock() -> u64 {
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let t0 = T0.get_or_init(std::time::Instant::now);
+        5000 + t0.elapsed().as_millis() as u64
+    }
+
     /// The two routes as `api.rs` serves them, `share_guard`'s lending checks included.
     pub async fn serve(h: Arc<Host>) -> u16 {
         serve_stoppable(h).await.0
@@ -2226,7 +2233,7 @@ pub mod testkit {
                 &h.nearby,
                 h.torrents.clone(),
                 || true,
-                (5000, 7, peer.ip()),
+                (clock(), 7, peer.ip()),
                 a,
             )
             .await

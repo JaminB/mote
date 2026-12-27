@@ -58,6 +58,9 @@ pub const FULL_MS: u64 = 2_000;
 /// A lender answers one `have` a second per pair and torrent (`relay_host::HAVE_EVERY_MS`).
 pub const HAVE_EVERY_MS: u64 = crate::relay_host::HAVE_EVERY_MS + 100;
 
+/// Times a refused first `have` of a torrent is asked again by itself.
+pub const HAVE_TRIES: u32 = 4;
+
 // ---- the decisions ----
 
 /// A 409's opened body, strictly: exactly `{"epoch": 16 lowercase hex, "next": a counter}`, and
@@ -416,6 +419,8 @@ struct Lent {
     asked: Option<u64>,
     /// `bits` is its own word (also that it lends nothing of it), not the start's nothing.
     answered: bool,
+    /// `have` refused in a row (429, 503) before the first answer.
+    refused: u32,
 }
 
 /// How the lenders of a torrent stand, all together.
@@ -720,6 +725,7 @@ impl Motes {
                             bits: vec![0; g.bitfield_bytes()],
                             asked: None,
                             answered: false,
+                            refused: 0,
                         },
                     }
                 })
@@ -789,6 +795,9 @@ impl Motes {
                 if matches!(got, Err(Outcome::Missing)) {
                     logln!("Motes: a bridge refused a torrent its list lends");
                 }
+                if matches!(got, Err(Outcome::Slow | Outcome::Full)) {
+                    me.ask_again(hash, &peer);
+                }
                 let bits = match got {
                     Ok(b) => Some(b),
                     // not lent there (any more): nothing of it
@@ -809,6 +818,42 @@ impl Motes {
             });
         }
         while jobs.join_next().await.is_some() {}
+    }
+
+    /// A bridge too busy to say what it holds is asked again soon, or a film under way would do
+    /// without it until its next load: `HAVE_TRIES` times, each wait twice the last. One that said it
+    /// once keeps its word until then.
+    fn ask_again(&self, hash: Hash, peer: &Arc<Peer>) {
+        let n = {
+            let mut t = self.torrents.lock().unwrap();
+            let Some(l) = t
+                .get_mut(&hash)
+                .and_then(|t| t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, peer)))
+            else {
+                return;
+            };
+            if l.answered || l.refused >= HAVE_TRIES {
+                return;
+            }
+            l.refused += 1;
+            l.refused
+        };
+        let (me, pid) = (self.me.clone(), peer.pid().to_string());
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(HAVE_EVERY_MS << n)).await;
+            if let Some(me) = me.upgrade() {
+                me.refresh_one(hash, pid).await;
+            }
+        });
+    }
+
+    /// `refresh` of one lender (boxed: it may ask again by itself).
+    fn refresh_one(
+        self: Arc<Self>,
+        hash: Hash,
+        pid: String,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move { self.refresh(hash, &[pid], true).await })
     }
 
     /// The pieces one lender holds now.
@@ -1562,6 +1607,10 @@ impl Pull {
     /// peer. In any state of the torrent, on a running one too, so no play waits for a lender and none
     /// is loaded again for one. Never for a private torrent, with the setting off, or while no lender
     /// that answers holds a piece of it.
+    ///
+    /// librqbit calls the lender back (`connect`, `pace`) from its own places, maybe with a lock of
+    /// its own held: those take only the locks of `Motes`, for a moment each, and none of these is ever
+    /// held while librqbit is called. `given` is, and no callback takes it.
     pub fn give(&self, h: &Arc<ManagedTorrent>, private: impl FnOnce() -> bool) {
         let hash = h.info_hash().0;
         let mut all = self.given.lock().unwrap();
@@ -2955,6 +3004,91 @@ mod tests {
         assert_eq!(asks_of(&f, 0), MAX_FAILS as usize);
     }
 
+    /// A lender that holds a piece by its word and says nothing when asked for it: librqbit's pipe
+    /// closes within the piece's bound, so what it asked there goes to others, that is one failure
+    /// however many pieces waited, and there is no pipe again while the lender is hidden.
+    #[tokio::test]
+    async fn silence_on_a_claimed_piece_closes_the_pipe_and_counts_once() {
+        use crate::relay_peer::{handshake, HANDSHAKE_LEN};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let t = three();
+        let (m, f, h) =
+            scripted(good(&t, |_, _| Some(Reply::Late(60_000))), Waits::default()).await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        let shared = Shared::default();
+        let l = crate::relay_peer::Lender::new(t.id.0, geometry(&t), m.clone(), shared).unwrap();
+        let mut s = l.connect().expect("it claims pieces");
+        s.write_all(&handshake(&t.id.0, &[9; 20])).await.unwrap();
+        let mut hs = [0u8; HANDSHAKE_LEN];
+        s.read_exact(&mut hs).await.unwrap();
+        // its whole window: requests (6) for three pieces
+        for i in 0..3u32 {
+            let mut b = 13u32.to_be_bytes().to_vec();
+            b.push(6);
+            for x in [i, 0, 16384] {
+                b.extend(x.to_be_bytes());
+            }
+            s.write_all(&b).await.unwrap();
+        }
+        let at = Instant::now();
+        let mut said = Vec::new();
+        timeout(piece_bound(16384) + ms(2_000), s.read_to_end(&mut said))
+            .await
+            .expect("closed within the bound")
+            .unwrap();
+        assert!(at.elapsed() > ms(5_000), "{:?}", at.elapsed());
+        assert!(
+            said.len() < 100,
+            "no piece, only what it claims and keepalives"
+        );
+        assert!(asks_of(&f, 0) + asks_of(&f, 1) >= 2);
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 1);
+        assert!(!l.is_open());
+        assert!(l.connect().is_none(), "hidden");
+    }
+
+    /// A lender too busy for its first `have` of a torrent is asked again by itself, `HAVE_TRIES`
+    /// times; one that answers is asked no more.
+    #[tokio::test]
+    async fn a_have_refused_is_asked_again_without_a_load() {
+        let t = three();
+        for busy in [1, u64::MAX] {
+            let n = Arc::new(AtomicU64::new(0));
+            let (n2, all) = (n.clone(), have_json(&t, &[0, 1, 2, 3, 4], E));
+            let script: Script = Box::new(move |r, _| {
+                if r.epoch != E {
+                    return conflict(r.c + 1);
+                }
+                match n2.fetch_add(1, Ordering::Relaxed) < busy {
+                    true => Reply::Plain(429, vec![]),
+                    false => Reply::Sealed(200, 200, all.clone()),
+                }
+            });
+            let (m, _f, h) = scripted(script, Waits::default()).await;
+            assert!(!m.attach(t.id.0, geometry(&t), &[h]).await);
+            assert_eq!(m.stand(&t.id.0), Some(Stand::Asking));
+            if busy == 1 {
+                let at = Instant::now();
+                while !m.has_any(&t.id.0) {
+                    assert!(at.elapsed() < ms(5_000));
+                    sleep(ms(20)).await;
+                }
+                sleep(ms(HAVE_EVERY_MS * 3)).await;
+                assert_eq!(n.load(Ordering::Relaxed), 2);
+            } else {
+                let p = m.peers.lock().unwrap().values().next().unwrap().clone();
+                m.torrents.lock().unwrap().get_mut(&t.id.0).unwrap().lent[0].refused = HAVE_TRIES;
+                m.ask_again(t.id.0, &p);
+                sleep(ms(HAVE_EVERY_MS * 3)).await;
+                assert_eq!(
+                    n.load(Ordering::Relaxed),
+                    2,
+                    "the one already under way, no more"
+                );
+            }
+        }
+    }
+
     /// One that was away, left after its `have` went unanswered four times, is asked again as soon
     /// as its list is had.
     #[tokio::test]
@@ -3227,27 +3361,50 @@ mod tests {
                 (s, at)
             }
 
-            /// (i) End to end: bridge A (a real session, its lenders through `Pull`) gets one file's
-            /// pieces over HTTP from lender B while a real seed holds only the other file: A completes,
-            /// its files are the torrent's. Then B goes away mid-way and A completes from a seed alone.
+            /// How the lender ends in proof i.
+            #[derive(Clone, Copy, Debug, PartialEq)]
+            enum Ends {
+                Never,
+                /// Its computer goes away.
+                Gone,
+                /// `fromMotes` turned off here.
+                Off,
+                /// The bridge that lends taken away here.
+                TakenAway,
+                /// Its owner no longer lets this bridge play from it.
+                Revoked,
+            }
+
+            /// (i) End to end: bridge A (a real session, its lenders through `Pull`) plays a file, read
+            /// from its start as a player does, beside a real seed. The lender holds only that file and
+            /// the seed only another: A gets both. Then both hold all, the seed at 1 MiB/s, and the
+            /// lender goes mid-film in each way it can: the film is read to its end from the seed.
             #[tokio::test(flavor = "multi_thread")]
-            async fn relay_proof_i_a_mote_lends_what_it_holds_and_the_swarm_the_rest() {
+            async fn relay_proof_i_a_film_plays_on_when_the_lender_ends() {
+                use tokio::io::AsyncReadExt;
                 const N: usize = 32 * 16384;
-                for goes in [false, true] {
-                    let root = testkit::dir(if goes { "proof-i-gone" } else { "proof-i" });
-                    let len = if goes { 16 * N } else { N };
+                for ends in [
+                    Ends::Never,
+                    Ends::Gone,
+                    Ends::Off,
+                    Ends::TakenAway,
+                    Ends::Revoked,
+                ] {
+                    let all = ends != Ends::Never;
+                    let root = testkit::dir(&format!("proof-i-{ends:?}"));
+                    let len = if all { 16 * N } else { N };
                     let t = torrent(vec![f("a.bin", len), f("b.bin", N)], 16384, false);
                     let pieces = geometry(&t).pieces();
                     let (bd, sd, ad) = (root.0.join("b"), root.0.join("seed"), root.0.join("a"));
                     for x in [&bd, &sd, &ad] {
                         std::fs::create_dir_all(x).unwrap();
                     }
-                    let held: Vec<u32> = (0..if goes { pieces } else { 32 }).collect();
+                    let held: Vec<u32> = (0..if all { pieces } else { 32 }).collect();
                     let (h, b) = lender(&bd, &t, &held, true).await;
                     // the same lender behind a listener that can be stopped
                     let (port, stop) = testkit::serve_stoppable(b.clone()).await;
                     let h = Host { port, ..h };
-                    let (on_disk, bps) = if goes {
+                    let (on_disk, bps) = if all {
                         (&[0, 1][..], Some(1 << 20))
                     } else {
                         (&[1][..], None)
@@ -3258,29 +3415,75 @@ mod tests {
                     let get = getter(&ad).await;
                     let th = add(&get, &ad, &t, vec![seed_at]).await;
                     let task = follow(&pull, &th);
+                    // the player: the whole file in order, and its longest wait
+                    let film = t.data[..len].to_vec();
+                    let mut r = crate::store::preroll::open_stream(th.clone(), 0)
+                        .await
+                        .unwrap();
+                    let player = tokio::spawn(async move {
+                        let (mut at, mut longest) = (0, Duration::ZERO);
+                        let mut buf = vec![0u8; 65_536];
+                        while at < film.len() {
+                            let t0 = Clock::now();
+                            let n = r.read(&mut buf).await.unwrap();
+                            longest = longest.max(t0.elapsed());
+                            assert!(n > 0 && buf[..n] == film[at..at + n], "at {at}");
+                            at += n;
+                        }
+                        longest
+                    });
                     let g = (*geometry(&t)).clone();
-                    pull.prepare(t.id.0, false, move || Some(g), vec![h]).await;
-                    if goes {
+                    let _ = pull.prepare_since(
+                        t.id.0,
+                        false,
+                        move || Some(g),
+                        vec![h.clone()],
+                        pull.generation(),
+                    );
+                    let mut at_end = 0;
+                    if all {
                         until("a few pieces from B", Duration::from_secs(30), || {
                             pull.motes().counts(&t.id.0).is_some_and(|c| c.0 >= 2)
                         })
                         .await;
-                        stop.abort();
+                        assert!(!player.is_finished(), "mid-film");
+                        match ends {
+                            Ends::Never => {}
+                            Ends::Gone => stop.abort(),
+                            Ends::Off => pull.set_on(false),
+                            Ends::TakenAway => pull.forget_host(&h.id),
+                            Ends::Revoked => {
+                                let ok = b
+                                    .nearby
+                                    .lock()
+                                    .unwrap()
+                                    .set_stream(&h.pid, false, |_| Ok::<_, ()>(()));
+                                assert_eq!(ok, Ok(true));
+                                b.lender.forget(&h.pid);
+                            }
+                        }
+                        until("no lender", Duration::from_secs(10), || joined(&pull) == 0).await;
+                        at_end = have(&get, &th);
+                        assert!(at_end < pieces as usize, "mid-film");
                     }
+                    let longest = timeout(Duration::from_secs(120), player)
+                        .await
+                        .expect("played to its end")
+                        .unwrap();
                     let whole = || have(&get, &th) == pieces as usize;
-                    let took = until("whole", Duration::from_secs(120), whole).await;
+                    until("whole", Duration::from_secs(60), whole).await;
                     assert!(files_equal(&ad, &t), "the files are the torrent's");
                     let (_, used) = crate::peers::lender_bytes(&th).unwrap();
-                    let from_b = pull.motes().counts(&t.id.0).unwrap();
                     eprintln!(
-                    "relay_proof i: B goes away {goes}: whole in {took:?}; {used} of {} bytes from \
-                     B, which was asked for {} pieces; failures {}",
-                    t.data.len(),
-                    from_b.0,
-                    pull.motes().stats().failed.load(Ordering::Relaxed)
-                );
+                        "relay_proof i: {ends:?}: {used} of {} bytes from the lender; {at_end} of \
+                         {pieces} pieces when it was gone; the player's longest wait {longest:?}; \
+                         failed {}",
+                        t.data.len(),
+                        pull.motes().stats().failed.load(Ordering::Relaxed)
+                    );
                     assert!(used > 0 && used < t.data.len() as u64, "both gave: {used}");
-                    if !goes {
+                    assert!(longest < Duration::from_secs(10), "{longest:?}");
+                    if !all {
                         assert_eq!(used, N as u64, "what only B holds");
                         assert_eq!(pull.motes().stats().failed.load(Ordering::Relaxed), 0);
                     }
@@ -3604,6 +3807,8 @@ mod tests {
     #[tokio::test]
     async fn every_bound_on_a_body_holds_alone() {
         let (h, b) = (ms(2_000), ms(5_000));
+        let (path, begun) = (AtomicU64::new(0), AtomicBool::new(false));
+        let get = |url, cap, h, b| get(url, cap, h, b, &path, &begun);
         let ok = body_server(vec![vec![1; 50], vec![2; 50]], false, None).await;
         assert_eq!(
             get(ok, 100, h, b).await.map(|(s, v, _)| (s, v.len())),
@@ -3964,7 +4169,9 @@ mod tests {
         pull.forget_host(&h.id);
         let g = (*geometry(&t)).clone();
         pull.prepare_since(t.id.0, false, move || Some(g), vec![h], since)
-            .await;
+            .unwrap()
+            .await
+            .unwrap();
         settled(&pull, &t.id.0).await;
         assert_eq!(n.load(Ordering::Relaxed), 0);
     }
