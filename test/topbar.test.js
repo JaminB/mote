@@ -11,11 +11,15 @@ const ALL_ON = { bridge: true, fetching: 'fetching 2', remotes: ['Phone'], updat
 
 describe('headerModel', () => {
   it('with nothing connected: search, the webrtc mark, the words', () => {
-    const m = headerModel()
+    const m = headerModel({ bridge: false })
     expect(m.order).toEqual(['search', 'status', 'words', 'late'])
     expect(shown(m.groups.status)).toEqual(['mode'])
     expect(shown(m.groups.words)).toEqual(['btn-open', 'settings-link', 'help-link'])
     expect(m.groups.late).toEqual([])
+  })
+  it('says nothing about the bridge until the page has asked for it', () => {
+    expect(item(headerModel({ fetching: 'fetching 1' }), 'mode').shown).toBe(false)
+    expect(item(headerModel({ fetching: 'fetching 1', bridge: true }), 'mode')).toMatchObject({ shown: true, live: true, text: 'bridge' })
   })
   it('keeps the marks together, before every word', () => {
     const m = headerModel(ALL_ON)
@@ -53,6 +57,8 @@ describe('the marks', () => {
   it('bridge: live and leads to its page, or leads to how to get one', () => {
     expect(bridgeMark({ bridge: true })).toEqual({ id: 'mode', shown: true, live: true, text: 'bridge', title: 'Bridge: TCP peers, trackers and the DHT', href: '#/settings/bridge', guide: false })
     expect(bridgeMark()).toEqual({ id: 'mode', shown: true, live: false, text: 'webrtc', title: 'WebRTC peers only. Select for bridge setup.', href: null, guide: true })
+    expect(bridgeMark({ looking: true })).toEqual({ id: 'mode', shown: true, live: false, text: 'looking…', title: 'Looking for the bridge. Select for bridge setup.', href: null, guide: true })
+    expect(bridgeMark({ bridge: true, looking: true }).text).toBe('bridge')
   })
   it('remote: only while a phone is connected, naming each', () => {
     expect(remoteMark()).toMatchObject({ shown: false, live: false, title: '' })
