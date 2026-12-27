@@ -37,7 +37,7 @@ pub const PER_PAIR: usize = 2;
 /// One `have` a second per pair and torrent.
 pub const HAVE_EVERY_MS: u64 = 1000;
 /// The least time an answer is given to be read off disk, and to be sent (a piece is given as long
-/// as the asking side waits for it, `relay_shim::piece_timeout`).
+/// as the asking side waits for it, `relay::piece_timeout`).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// What an answer is sent in: a stalled reader holds one of these, never the piece.
@@ -686,7 +686,7 @@ pub async fn answer(
 /// How long an answer of `len` bytes may take to go out: as long as the asking side waits for a
 /// piece that size (at its slowest rate), at least `SEND_TIMEOUT`.
 pub fn send_bound(len: usize) -> Duration {
-    SEND_TIMEOUT.max(crate::relay_shim::piece_timeout(len as u64))
+    SEND_TIMEOUT.max(crate::relay::piece_timeout(len as u64))
 }
 
 /// Every connection of the share listener is closed this long after it was accepted, whatever it
@@ -1051,10 +1051,7 @@ mod tests {
         assert_eq!(send_bound(0), SEND_TIMEOUT);
         assert_eq!(send_bound(16 << 10), SEND_TIMEOUT);
         let big = 16 << 20;
-        assert_eq!(
-            send_bound(big),
-            crate::relay_shim::piece_timeout(big as u64)
-        );
+        assert_eq!(send_bound(big), crate::relay::piece_timeout(big as u64));
         assert!(send_bound(big) > SEND_TIMEOUT, "not flat");
         assert!(
             CONN_DEADLINE >= READ_TIMEOUT + send_bound(big),
@@ -2188,6 +2185,13 @@ pub mod testkit {
 
     pub type St = axum::extract::State<Arc<Host>>;
 
+    /// A clock that runs, as the bridge's own (a `have` a second).
+    fn clock() -> u64 {
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let t0 = T0.get_or_init(std::time::Instant::now);
+        5000 + t0.elapsed().as_millis() as u64
+    }
+
     /// The two routes as `api.rs` serves them, `share_guard`'s lending checks included.
     pub async fn serve(h: Arc<Host>) -> u16 {
         serve_stoppable(h).await.0
@@ -2229,7 +2233,7 @@ pub mod testkit {
                 &h.nearby,
                 h.torrents.clone(),
                 || true,
-                (5000, 7, peer.ip()),
+                (clock(), 7, peer.ip()),
                 a,
             )
             .await

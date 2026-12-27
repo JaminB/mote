@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { atempoChain, chunkArgs, chunkSpan, aheadOf, placeChunk, keepChunk, chunkRate, probeAgain, RAMP } from '../js/pcm.js'
+import { atempoChain, chunkArgs, chunkSpan, aheadOf, placeChunk, keepChunk, chunkRate, probeAgain, RAMP, soundless } from '../js/pcm.js'
 
 const base = { idx: 3, chunk: 10, sr: 48000, path: '/in/input', out: '/c3.pcm' }
 const af = args => args[args.indexOf('-af') + 1]
@@ -36,7 +36,8 @@ describe('chunkArgs: ffmpeg\'s arguments for one chunk', () => {
   it('cuts a slice that keeps its timestamps at the absolute time', () => {
     const a = chunkArgs({ ...base, abs: true, start: 2 })
     expect(a.slice(0, 8)).toEqual(['-hide_banner', '-copyts', '-i', '/in/input', '-ss', '32', '-t', '10'])
-    expect(af(a)).toBe(`aresample=48000:async=1:first_pts=${32 * 48000}`)
+    // to 48 kHz first: first_pts and the gap filling go wrong when they also change the rate (44.1 kHz)
+    expect(af(a)).toBe(`aresample=48000,aresample=48000:async=1:first_pts=${32 * 48000}`)
   })
 
   it('has no first_pts for a slice of a file that is only sound', () => {
@@ -55,7 +56,7 @@ describe('chunkArgs: ffmpeg\'s arguments for one chunk', () => {
     expect(a).not.toContain('-t')
     expect(a.slice(0, 4)).toEqual(['-hide_banner', '-copyts', '-i', '/in/input'])
     expect(af(a)).toBe('aresample=48000:async=1,atrim=start=30:end=40,asetpts=PTS-STARTPTS,atempo=1.5')
-    expect(af(chunkArgs({ ...base, abs: true, start: 1, rate: 3 }))).toBe(`aresample=48000:async=1:first_pts=${31 * 48000},atrim=start=31:end=41,asetpts=PTS-STARTPTS,atempo=2,atempo=1.5`)
+    expect(af(chunkArgs({ ...base, abs: true, start: 1, rate: 3 }))).toBe(`aresample=48000,aresample=48000:async=1:first_pts=${31 * 48000},atrim=start=31:end=41,asetpts=PTS-STARTPTS,atempo=2,atempo=1.5`)
   })
 
   it('writes interleaved 16-bit stereo to the output named', () => {
@@ -150,5 +151,18 @@ describe('probeAgain: asking a file\'s length again', () => {
     expect(probeAgain(stopped, 3)).toBe(false)
     expect(probeAgain(new Error('the converter stopped responding'), 1)).toBe(false)
     expect(probeAgain(null, 1)).toBe(false)
+  })
+})
+
+describe('soundless: a run that failed only because its slice holds no sound', () => {
+  // the vendored converter's words for a slice inside a gap of a DTS track
+  const map = codec => `  Stream #0:1 -> #0:0 (${codec} -> pcm_s16le (native))`
+  const gap = [map('dts (dca)'), 'Cannot determine format of input stream 0:1 after EOF', 'Error marking filters as finished', 'Conversion failed!', 'Aborted()']
+  it('knows it by ffmpeg\'s words', () => expect(soundless(['Stream mapping:', ...gap])).toBe(true))
+  it('not for TrueHD, which says the same when every packet is broken', () => expect(soundless([map('truehd (native)'), ...gap.slice(1)])).toBe(false))
+  it('not when packets were there and could not be read, nor any other failure', () => {
+    expect(soundless(['[dca @ 0x1] Error submitting packet to decoder: Invalid data found', ...gap])).toBe(false)
+    expect(soundless(['Conversion failed!', 'Aborted()'])).toBe(false)
+    expect(soundless([])).toBe(false)
   })
 })

@@ -18,7 +18,7 @@ A link works for one phone only: the first one to use it. Up to 4 phones can be 
 
 On the phone, you can also open the remote without a link and paste one into the field **link from the TV**.
 
-The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrower window only the ring), beside the bridge's dot. Select it to come back to this list. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
+The list under **phones that control this Mote** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrower window only the ring), beside the bridge's dot. Select it to come back to this list (if this device controls a Mote itself, the ring shows and opens that remote instead, and names the phones when you point at it). **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
 
 On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not remove it on the TV: remove it there too.
 
@@ -35,9 +35,34 @@ A browser often does not know, or does not say, which address another device can
 
 This was run only in headless Chrome on one computer, with a stand-in for the bridge, never between two devices.
 
+## In the Mote app
+
+A device with Mote open can itself be the remote of another Mote, without leaving Mote. To pair, open **devices**, then **remotes** on the other Mote, press **pair a remote** and copy the link. On this device, paste it in the same place under **Motes this device controls**, and press **pair**. A pairing link pasted into **open** does the same. It is the same remote as the one below, with the same list of Motes: one paired in either place is in both.
+
+Once a Mote is paired, the remote is one press away:
+
+- The ring in the header is always there. Select it to open the remote on the Mote used last. While it is connected, the ring is filled with color and shows that Mote's name.
+- **Motes this device controls** lists each Mote with **open remote** and **forget**. Forgetting works on this device only: remove the device on the other Mote too.
+- The installed Mote has **Remote** in the menu of its icon, where the system shows one (a long press or a right click). The address is `#/remote`.
+
+While it is open:
+
+- In a narrow or low window the remote fills it. Otherwise it is a panel on the right, and the page beside it stays usable.
+- Music or an audiobook on this device goes on playing, and the bar at the bottom still controls it. A film or episode that is open is closed; it keeps its place. Only a very low window, such as a phone held sideways, covers the bar.
+- With a keyboard, the arrow keys move on the other Mote and Enter is ok, while the remote has the focus.
+- **×**, Esc, the browser's back button, or going to another page of Mote closes it. **Closing it ends the connection.** Open it again and it connects to the Mote used last.
+- **⋯** has **open as its own app**, which leads to the remote's own page, where it can be installed.
+- **⋯** also has **remotes of this Mote**: the phones that control this one. The header's ring leads there only while this device controls no Mote.
+- A Mote is never its own remote: in the list it is called "this Mote".
+- While the remote is open here, a phone that controls this Mote still has the player: play, pause, seek, previous and next, chapters, speed, subtitles and volume. Anything that moves, opens or types here is refused, and so is full screen.
+
+One window at a time controls a Mote. When you open the remote in a second window of the same browser, or in the installed remote, that one takes over once it is connected, and the first says "The remote for Living room is used in another window." Press **use it here** to take it back.
+
+This was run only in headless Chrome, between tabs of one browser.
+
 ## Install the remote on the phone
 
-The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so pair again from the TV after installing.
+The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so pair again from the TV after installing. The installed Mote on iOS is apart in the same way: a scanned code opens Safari, so paste the link in Mote instead.
 
 ## The remote screen
 
@@ -109,4 +134,4 @@ The TV says its half under **devices**, then **remotes**, and in the pairing dia
 - "This Mote cannot reach the service that introduces a phone to it." None of the trackers answers the TV. Check its internet connection.
 - "A phone asked to connect 2 min ago, but no connection came about." The TV answered the phone, and no direct way worked, or the phone stopped trying. This goes away when a phone connects, or after 10 minutes.
 
-"Remotes need Mote opened over https." usually means the page was opened on a plain http address. The hosted site is https. A copy of your own needs an https address the phone can reach: `localhost` counts as secure on the TV, but on the phone it would mean the phone itself (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). The same message shows when the browser lacks something remotes need (WebRTC, its built-in cryptography or locks between tabs): then update the browser, or try another one. The TV waits for its remotes in one tab only, and only while at least one remote is paired.
+"Remotes need Mote opened over https." usually means the page was opened on a plain http address. The hosted site is https. A copy of your own needs an https address the phone can reach: `localhost` counts as secure on the TV, but on the phone it would mean the phone itself (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). The same message shows when the browser lacks something remotes need (WebRTC or its built-in cryptography): then update the browser, or try another one. "A phone cannot control Mote in this browser." means only the locks between tabs are missing: that browser can still be the remote of another Mote. The TV waits for its remotes in one tab only, and only while at least one remote is paired.

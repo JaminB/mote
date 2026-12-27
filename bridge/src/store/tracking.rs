@@ -135,32 +135,27 @@ pub async fn prepare_load(app: &App, hx: &str) {
     let Ok(id) = Id20::from_str(hx) else {
         return;
     };
-    // the lenders and the trackers at once: a load waits for the longer of the two (3 s at most),
-    // never their sum
-    let trackers = async {
-        if app.session.get(TorrentIdOrHash::Hash(id)).is_some() {
-            return;
-        }
-        let Some(e) = app.store.entry(hx) else {
-            return;
-        };
-        let private = app.store.private_of(&app.session, id);
-        crate::trackers::learn_for_load(
-            &app.store.seen,
-            &e.trackers,
-            private,
-            std::time::Instant::now(),
-            |l| async move { crate::trackers::filter_many(&l).await.0 },
-        )
-        .await;
+    prepare_motes(app, hx, id);
+    if app.session.get(TorrentIdOrHash::Hash(id)).is_some() {
+        return;
+    }
+    let Some(e) = app.store.entry(hx) else {
+        return;
     };
-    tokio::join!(prepare_motes(app, hx, id), trackers);
+    let private = app.store.private_of(&app.session, id);
+    crate::trackers::learn_for_load(
+        &app.store.seen,
+        &e.trackers,
+        private,
+        std::time::Instant::now(),
+        |l| async move { crate::trackers::filter_many(&l).await.0 },
+    )
+    .await;
 }
 
-/// What paired bridges that lend hold of this torrent, asked before a load a request waits for
-/// (also of a torrent already loaded: a restored handle is loaded again before it starts, so its
-/// librqbit dials the seeder). Within `relay_pull::PREPARE`; never under `ops`.
-async fn prepare_motes(app: &App, hx: &str, id: Id20) {
+/// Asks the paired bridges that lend what they hold of this torrent, loaded or not. No request waits
+/// for it: `follow_lenders` sets them on the torrent, running or not, once one holds a piece.
+fn prepare_motes(app: &App, hx: &str, id: Id20) {
     if !app.pull.on() {
         return;
     }
@@ -178,7 +173,31 @@ async fn prepare_motes(app: &App, hx: &str, id: Id20) {
     let private = app.store.private_of(&app.session, id);
     let info = app.store.info_path(hx);
     let g = move || crate::relay_pull::geometry_of(&std::fs::read(info).ok()?, id);
-    app.pull.prepare_since(id.0, private, g, hosts, since).await;
+    let _ = app.pull.prepare_since(id.0, private, g, hosts, since);
+}
+
+/// Follows what the lenders say, for as long as the bridge runs: a torrent one of them holds pieces
+/// of has them as one more peer, beside the ordinary ones, and loses them when the setting goes off
+/// or none is left (`Pull::give`; a handle loaded later gets them in `add_stored`).
+pub async fn follow_lenders(app: Arc<App>) {
+    let mut changed = app.pull.changed();
+    let again = app.pull.again();
+    loop {
+        tokio::select! {
+            r = changed.changed() => if r.is_err() { return },
+            () = again.notified() => {}
+        }
+        // several changes at once (a lender's answers, a connection that ends) are one look
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        changed.borrow_and_update();
+        let all = app
+            .session
+            .with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
+        for h in all {
+            app.pull.give(&app.session, &h, || handle_private(&h));
+        }
+        app.pull.relist();
+    }
 }
 
 /// `prepare_load` for several torrents a request will load (resume all), before `ops`: one check
@@ -466,39 +485,6 @@ pub(super) fn refused_reload_due(app: &App, h: &Handle, own: Option<usize>) -> b
             .is_some_and(|e| reloads(reload_of(app, h, &e.trackers)))
 }
 
-/// Is a reload due before this handle starts so it gets the loopback seeder as a peer
-/// (`relay_pull::reload_for_shim`)? As for a refused tracker, only paused and unread
-/// (`trackers::action`, `At::BeforeStart`).
-pub(super) fn motes_reload_due(app: &App, h: &Handle, own: Option<usize>) -> bool {
-    let id = h.info_hash();
-    motes_reload_wanted(run_of(h), app.store.readers_besides(id, own), || {
-        app.pull
-            .reload_due(id.0, app.store.private_of(&app.session, id))
-    })
-}
-
-/// `motes_reload_due` as a table: only where a refused tracker would be (paused, unread, before a
-/// start), and only when the seeder is due to that handle (`Pull::reload_due`).
-pub(super) fn motes_reload_wanted(
-    run: crate::store::Run,
-    readers: bool,
-    pull_due: impl FnOnce() -> bool,
-) -> bool {
-    crate::trackers::action(
-        crate::trackers::Reload::Refused,
-        run,
-        readers,
-        At::BeforeStart,
-    ) == Act::Reload
-        && pull_due()
-}
-
-/// Whether `reload_refused` loads the handle again: for a refused tracker (`need`), or so that
-/// librqbit dials the seeder (`for_motes`).
-pub(super) fn reload_wanted(need: bool, for_motes: bool) -> bool {
-    need || for_motes
-}
-
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
 /// refused is loaded again first, so it never announces there. Only when nobody reads it (an open
 /// stream holds the old handle); `own`: the file of a stream request asking, whose own `Opening`
@@ -517,16 +503,8 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<
         Made::Leave => false,
         Made::Refuse => return Err(refused_without_info(&app.store, id)),
     };
-    // or so that librqbit dials the loopback seeder (a handle not loaded with it in this run);
-    // never without its info dict, whose load would fail: it then starts as it is
-    let for_motes = !need && motes_reload_due(app, &h, own) && app.store.has_info(&hx);
-    let need = reload_wanted(need, for_motes);
     reload_when(h, need, async {
-        if for_motes {
-            logln!("Motes: a torrent loaded again before it starts, to play from another Mote too");
-        } else {
-            logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
-        }
+        logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
         // librqbit 9.1 deletes the piece bitfield with the handle; it is taken before and put
         // back before the load, so only a torrent still checking is hashed in full.
         let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
@@ -646,62 +624,30 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
 mod tests {
     use super::*;
 
-    /// Rule 9, `motes_reload_wanted` / `reload_wanted`: the seeder's reload only where a refused
-    /// tracker's would be (paused, unread, before a start) and only when it is due; and it is a
-    /// reload of its own, whatever the trackers say.
+    /// Nothing waits for a lender: `prepare_load` only starts the asking, and a lender is set on the
+    /// handles in one place each for those loaded before and after it is known.
     #[test]
-    fn a_handle_is_loaded_again_for_the_seeder_only_paused_unread_and_due() {
-        use crate::store::Run;
-        assert!(motes_reload_wanted(Run::Paused, false, || true));
-        assert!(
-            !motes_reload_wanted(Run::Paused, false, || false),
-            "not due"
-        );
-        assert!(
-            !motes_reload_wanted(Run::Paused, true, || true),
-            "another reader"
-        );
-        assert!(
-            !motes_reload_wanted(Run::Live, false, || true),
-            "running: never mid-stream"
-        );
-        for run in [
-            Run::Paused,
-            Run::Live,
-            Run::Errored,
-            Run::Checking { will_run: false },
-            Run::Checking { will_run: true },
-        ] {
-            for readers in [false, true] {
-                let tracker = crate::trackers::action(
-                    crate::trackers::Reload::Refused,
-                    run,
-                    readers,
-                    At::BeforeStart,
-                ) == Act::Reload;
-                assert_eq!(
-                    motes_reload_wanted(run, readers, || true),
-                    tracker,
-                    "{run:?}"
-                );
-                assert!(!motes_reload_wanted(run, readers, || false));
-            }
-        }
-        assert!(reload_wanted(false, true), "for the seeder alone");
-        assert!(reload_wanted(true, false) && reload_wanted(true, true));
-        assert!(!reload_wanted(false, false));
-        // the glue asks them, and the seeder's reload is never without its info dict
+    fn no_load_waits_for_a_lender() {
         let code = include_str!("tracking.rs");
         let code = &code[..code.find("#[cfg(test)]").unwrap()];
         let sq: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
-            "letfor_motes=!need&&motes_reload_due(app,&h,own)&&app.store.has_info(&hx);letneed=reload_wanted(need,for_motes);reload_when(h,need,async{",
+            "prepare_motes(app,hx,id);ifapp.session.get(",
             "letsince=app.pull.generation();lethosts=app",
-            "letg=move||crate::relay_pull::geometry_of(&std::fs::read(info).ok()?,id);app.pull.prepare_since(id.0,private,g,hosts,since).await;",
-            "tokio::join!(prepare_motes(app,hx,id),trackers);",
+            "letg=move||crate::relay_pull::geometry_of(&std::fs::read(info).ok()?,id);let_=app.pull.prepare_since(id.0,private,g,hosts,since);}",
+            "forhinall{app.pull.give(&app.session,&h,||handle_private(&h));}",
         ] {
             assert_eq!(sq.matches(want).count(), 1, "{want}");
         }
+        let load: String = include_str!("session.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert_eq!(
+            load.matches("app.pull.give(&app.session,&h,||private);Ok(h)}")
+                .count(),
+            1
+        );
     }
 
     /// A round of more than `MAX_NAMES` asks gives the rest back to upkeep, ahead of what was asked

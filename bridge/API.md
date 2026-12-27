@@ -464,9 +464,25 @@ a restart (of the page or of the bridge).
 - `publicTrackers` (0.8.0): the loaded torrent holds at least one public-list tracker that is not its
   own (beside its own, or only those). `false` when it is not loaded, and for a private torrent
   unless an older bridge rebuilt its stored list from a handle holding public trackers.
-- `fromMotes` (0.9): `{"attached": bool, "pieces": N, "bytes": N}`: whether a paired bridge that lends holds a piece of
-  it (so the loopback peer offers it to librqbit), and the pieces and bytes this run took from such bridges. Numbers
-  only, never which bridge (see "Playing from a pair").
+- `fromMotes` (0.9): `{"attached": bool, "pieces": N, "bytes": N, "used": N, "of": N, "why": word or null}`. `attached`:
+  whether a paired bridge that lends holds a piece of it now. `pieces`, `bytes`: what this run took from such bridges.
+  `used` and `of` (0.10): of the bytes the torrent took from everybody since it last started (`of`), those that came
+  from such bridges (`used`); both 0 while not `attached` or not running. `why` (0.10): why it is not played from another
+  bridge, or `null` when it is, when that is still being asked, and when no bridge's list names the torrent:
+
+  | `why` | Meaning |
+  | --- | --- |
+  | `private` | the torrent is private: never |
+  | `not-allowed` | one has it, and none that has it allowed this one to play from it (also a library linked with a share link); or the one that did refuses now, and refuses its list too or no longer says there that this bridge may play |
+  | `old-bridge` | the same, and every one that has it is from before 0.10 |
+  | `off-here` | one allows it, and `fromMotes` is off here |
+  | `unreachable` | one allows it, and does not answer (or failed too often) |
+  | `not-held` | one allows it and answered, and holds no piece of it; or it refuses it after it held some, and its list, read again since, still allows it |
+
+  The first that fits, in that order, over all bridges whose list names it. A page may know `not-here` too; this bridge
+  never sends it (there is no system any more where it cannot). A page must take a word it does not know as `null`.
+  Numbers and words only, never which bridge (see "Playing from a pair"). A bridge that sends `used` counts its lenders
+  in no number of peers (`peers` here, in `/events` and in `/bridge`); one before 0.10 counts them as one peer.
 
 ### `GET /{token}/t/{hash}/{i}`
 
@@ -746,10 +762,10 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 
 | Field | Meaning |
 | --- | --- |
-| `n` | Live peers, all of them. The peer on loopback through which other Motes' pieces come is not counted (it is in `peers`), so `n` is the strangers. |
+| `n` | Live peers, all of them: the strangers. Other Motes are not counted (bridges before 0.10 count them as one in `peers`, never here). |
 | `p` | At most 256 of them, `[id, bytes]`: `bytes` is what this bridge fetched from that peer since it last started the torrent. Those whose bytes grew since this stream's last message come first, so above 256 no peer that sends now is left out for one that sent before; then most bytes first, then by id. |
 | `q` | Ids of at most 32 peers it is connecting to. Empty when the bridge has seen more than 4096 addresses for the torrent. |
-| `mote` | `null` while no other Mote holds a part of the torrent, else the bytes other Motes gave it in this bridge run. |
+| `mote` | `null` while no other Mote holds a part of the torrent, else the bytes other Motes gave it that were used, since this bridge last started the torrent. |
 
 An id is a number from 0 to 2^32 - 1: a hash of the info-hash and the peer's address, keyed with a
 random key made when the bridge starts and held in memory only. One peer keeps its id in one torrent
@@ -1146,7 +1162,8 @@ The one route without the token. Serves the ticket's file exactly as
 `GET /{token}/t/{hash}/{i}` does (same code: `Range`, `206`, `416`, kept files from the keep
 directory, fetching from peers when needed), plus `transferMode.dlna.org: Streaming` and a
 `contentFeatures.dlna.org` header for DLNA renderers. Reads through a ticket count as "the page is
-in touch", so playback on the TV keeps fetching after the page is closed. `{name}` is decoration
+in touch" when they get bytes and for as long as they wait for some, so playback on the TV keeps
+fetching after the page is closed, also after a long pause. `{name}` is decoration
 for renderers that look at the extension and is never used to find anything.
 
 - Without `--lan`: always `404`. (Without `--lan` the bridge listens on `127.0.0.1` only, so the
@@ -1274,7 +1291,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "incoming": { "on": false, "port": null, "listening": false, "peers": 0, "reached": false },
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
-                 "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
+                 "joined": 0, "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
   "meet": { "on": false, "port": null, "waiting": null, "heard": null }
 }
 ```
@@ -1293,10 +1310,12 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   given, the `peerLimit` in effect held to the open-file budget (below); not a setting, never in `settings`. `locked`: fields a start flag decides (`--lan` → `lan`,
   `--cache-limit` → `cacheLimit`); the page shows them but cannot change them. `autostart` is locked
   unless this is the installed copy.
-- `fromMotes` (0.9): playing from paired bridges in numbers only: `on` (the setting in effect), `available` (`false`
-  on macOS and Android) and `why` (`"owner-unknown"` there, else `null`), `listening` (the
-  loopback peer started), `connections` (librqbit's connections to it now), `attached` (torrents a lender holds pieces
-  of), `pieces`/`bytes` taken from lenders and `failed` requests, since start. Never a pair's name or address.
+- `fromMotes` (0.9): playing from paired bridges in numbers only: `on` (the setting in effect), `joined` (0.10: torrents
+  that have lenders beside their peers now), `attached` (torrents a lender holds pieces of), `pieces`/`bytes` taken from
+  lenders and `failed` requests, since start. Never a pair's name or address. `available` (`true`), `why` (`null`),
+  `listening` (`false`) and `connections` (0) are always so from 0.10 on: before, playing from pairs went through a
+  loopback connection that was one of the peers counted and not available on macOS and Android (`available` `false`,
+  `why` `"owner-unknown"`).
 - `trackerList` (0.8.0): the maintained tracker list in numbers only: `on` (the setting in effect),
   `entries` (on the list as last fetched), `onList` (of them, on the bridge's public list now: 20
   hours listed, 32 in all with the built-in ones; not how many torrents use them, since a torrent
@@ -1357,7 +1376,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `incoming` | bool (default `false`, 0.8.0) | at start | accept BitTorrent connections from peers on `peerPort`, TCP only, on every interface (see [Incoming connections](#incoming-connections)) |
 | `peerPort` | 1024 to 65535, or `null` (6684), 0.8.0 | at start | the TCP port for incoming connections; a save that turns `incoming` on, or moves its port while on, is refused with `400` `peerPort is the bridge's own port` or `peerPort is the share port` (the share listener's port, or 6683) |
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
-| `fromMotes` | bool (default `false`, 0.9) | now | play from other Motes that let this one stream (see "Playing from a pair"): off lets go of every lender at once and asks none; never for a private torrent. Windows and Linux only: elsewhere `400` `fromMotes is not available on this system` and named in `locked` |
+| `fromMotes` | bool (default `false`, 0.9) | now | play from other Motes that let this one stream (see "Playing from a pair"): off lets go of every lender at once and asks none; never for a private torrent. On every system from 0.10 on (before: Windows and Linux only) |
 | `health` | bool (default `true`) | now | stream health (see [Stream health](#stream-health)): off answers `POST /health` with `403` `turned off in the bridge settings` and asks no tracker. It names nothing: the trackers are the bridge's own |
 | `meet` | bool (default `false`, 0.10) | now | the [meeting point](#meeting-point-udp-6683): answer "which address do you see me at?" on UDP 6683 to devices on this computer's own networks. Off closes the port at once unless sharing needs it. It names nothing: no address, port or device |
 | `sharePlugins` | bool (default `false`, 0.10.1) | now | the list for a bridge the owner allowed also names the installed plugins by id, version and sha256 (see [`plugins`](#get-pairpidlistn24-hexetagetagm64-hex)). Never in a link's list. Off: that list is as before, from its next answer. It names nothing: no plugin and no bridge |
@@ -1455,9 +1474,9 @@ most 200 (`null` otherwise, with the setting `dht` off, for a private torrent, o
 minute). `piece`: the piece length of a torrent librqbit holds (`null` otherwise). `own`: what the
 bridge measured while it last fetched the torrent (its highest 10 s average rate, the most live
 peers, the seconds it fetched, and how long ago), `null` when it never fetched it. Bytes other Motes
-lent (`fromMotes`, through the loopback seeder) and that seeder itself never count: `own` and `peak`
-are the swarm's alone, so a torrent only a Mote lends never reads as well shared. Neither is the
-seeder ever asked about or reported: the trackers' counts are theirs, and the DHT sample is public
+lent (`fromMotes`) never count: `own` and `peak`
+are the swarm's alone, so a torrent only a Mote lends never reads as well shared. Nor is a lender
+ever asked about or reported: the trackers' counts are theirs, and the DHT sample is public
 nodes only.
 
 What is asked, and of whom (`health.rs` decides, `healthnet.rs` sends):
@@ -2040,56 +2059,62 @@ Sealed: exactly one whole piece (the last one may be short).
 
 ### Playing from a pair (0.9)
 
-`relay_pull.rs`, the loopback peer `relay_shim.rs`, the setting `fromMotes` (off by default, applied at once; on
-Windows and Linux only). The other side of the two routes above: before a load a request waits for (`/stream`, a mode,
-a resume), the bridge looks at the paired bridges whose sealed list said `"relay": 1` (the list the page asks for
-through `/remotes`, or one the bridge asks itself: at most once a minute a bridge, not while the last is younger than
-15 minutes, and after a list that could not be had not for 1, 5, then 15 minutes) and named the torrent, asks them
-`have` and, when one holds a piece of it, gives librqbit a peer on `127.0.0.1` (a port the OS picks, started the first
-time; a bind that failed is tried again after a minute) as an initial peer of that load. A paused handle not loaded with
-it in this run is loaded again first, its pieces kept. That peer answers only this process's own librqbit (the owner of
-the client's end of the socket: Windows' TCP table, Linux's `/proc`; a table that cannot be read refuses) and only for a
-torrent attached, not private, while `fromMotes` is on. It runs beside the tracker check, so the load waits at most
-that check's 3 s, never both; the lenders' part is bounded at 2 s. A torrent already attached to the same lenders, and a
-second request while one prepares, wait for nothing. A bridge removed here (`DELETE /remotes/{id}`, or a yes taken back
-with `DELETE /nearby/ask/{id}`) is sent nothing more at once: not by a load or a list under way that read it before,
-nor by a request that already held it (each send checks), though one already sent may still be answered. Re-paired,
-the old pair sends nothing more and shares its 2 places with the new. With `fromMotes` turned off, a prepare under way
-attaches nothing, nothing more is sent, and the loopback peer closes its connections (`connections` goes to 0).
+`relay_pull.rs`, `relay_peer.rs`, the setting `fromMotes` (off by default, applied at once). The other side of the two
+routes above, reworked in 0.10; the two routes and what goes over the network are the same as in 0.9, so either side may
+be a 0.9 bridge.
 
-Where the OS cannot say which process holds a loopback socket (macOS, Android) it is not available: `fromMotes` reads
-`false`, `PUT /settings` with `"fromMotes": true` is `400` `fromMotes is not available on this system`, `locked` names
-it, and `/bridge`'s `fromMotes` says `"available": false, "why": "owner-unknown"`.
+When a request loads or starts a torrent (`/stream`, a mode, a resume), the bridge looks at the paired bridges whose
+sealed list said `"relay": 1` (the list the page asks for through `/remotes`, or one the bridge asks itself: at most once
+a minute a bridge, not while the last is younger than 15 minutes, and after a list that could not be had not for 1, 5,
+then 15 minutes; for the list of a lender left for its silence, see below) and named the torrent, and asks them `have` (again at most every 20 s). **No request waits for any of
+this.** Once one holds a piece, the lenders of that torrent join its peers as one more, running or not, with no reload:
+librqbit's local peer (`ManagedTorrent::set_local_peer`), a pipe inside the process with no address or port. The ordinary
+peers, the trackers and the DHT go on as without it. librqbit asks each peer, this one too, for what it brings soonest:
+the bridge tells it the lenders' pace, measured on their last pieces (none before the first; of several lenders that of
+the slowest one needed, which holds a piece still missing here that no faster one holds). A torrent deleted here, or out of the session for a
+minute with no play, is let go, and no bridge is asked about it again.
 
-librqbit passes the loopback peer to the swarm in PEX like any connected peer (it cannot be turned off): a stranger in the
-swarm of a torrent attached may learn `127.0.0.1` and that port (constant for the run), a sign of a Mote, not this
-machine's address.
+The lenders leave the torrent, which plays on from its peers, when none holds a piece any more, one stalls or fails, or
+the setting goes off; they join again when a `have` says one holds pieces. A bridge removed here (`DELETE /remotes/{id}`,
+or a yes taken back with `DELETE /nearby/ask/{id}`) is sent nothing more at once: not by a list or a `have` under way,
+nor by a request that already held it (each send checks), though one already sent may still be answered. Re-paired, the
+old pair sends nothing more and shares its 2 places with the new. With `fromMotes` turned off nothing more is sent.
 
-- Never a private torrent, never with `fromMotes` off, never stored with a torrent, shared or put in a magnet. A
-  torrent nobody lends loads as before; the swarm still gets every piece the lenders lack.
+- Never a private torrent, never with `fromMotes` off, never stored with a torrent, shared or put in a magnet, and never
+  told to the swarm (librqbit leaves its local peer out of PEX). A torrent nobody lends loads as before.
 - Requests: `GET` only, plain HTTP, to a stored pair address that passes the rules for another bridge (a stored
   private or CGNAT IPv4 literal, not this machine), no proxy, redirects or cookies, `Connection: close` (a fresh
-  connection each), at most 2 at once to one bridge. The `tid` is made from the pair's secret, the MAC covers the
-  request as sent, each request takes the next counter (never back, never `2^64-1`); a `409` is opened and taken only
-  as exactly `{"epoch","next"}`, and an epoch moved asks `have` again.
-- Time limits: 3 s to connect, 12 s for the answer's headers, and for one piece from one lender, everything included,
-  3/4 of the loopback peer's own bound (8 s, or the piece at 256 KiB/s, whichever is longer: so 6 s up to 2 MiB). A
-  lender that was sent the request and says nothing more within it, with no `429`/`503` for that piece, counts as failed
-  before librqbit's connection to the loopback peer gives up. A lender whose bodies come slower than 256 KiB/s (plus
-  0.5 s, first byte to last) for 3 pieces in a row counts as one failure. Bodies over what was asked (the piece's length,
-  or 128 bytes for a refusal, plus the seal) are refused, by their `Content-Length` before a byte is read and as they
-  come.
+  connection each), at most 2 at once to one bridge and 4 pieces at once in all. The `tid` is made from the pair's
+  secret, the MAC covers the request as sent, each request takes the next counter (never back, never `2^64-1`); a `409`
+  is opened and taken only as exactly `{"epoch","next"}`, and an epoch moved asks `have` again.
+- Of several lenders that hold a piece the fastest one measured is asked (one not measured yet counts as 256 KiB/s), one
+  that waits out a refusal last; each piece of one lender at a time.
+- Time limits: 3 s to connect, 12 s for the answer's headers, and for one piece, from the first of a lender's 2 places it
+  gets, everything included: 6 s, or 3/4 of the piece at 256 KiB/s when that is longer (48 s at 16 MiB). No
+  request starts with less than half of it left. A lender sent the request that brings no piece within it counts as
+  failed, except one asked again (after a `429`/`503`, or after another lender) that sent at least half the piece by then. Bodies over what was
+  asked (the piece's length, or 128 bytes for a refusal, plus the seal) are refused, by their `Content-Length` before a
+  byte is read and as they come.
+- What librqbit cancels, because another peer brought it, is not sent on; a piece none of which is wanted any more is
+  dropped before its bytes come, and after that as soon as another is asked.
 - Nothing from another bridge is trusted: an answer opens only under the pair's key for its own request and status,
   and a piece goes to librqbit only once its SHA-1 is the info dict's (librqbit checks it again).
-- A lender that answers `404` for a piece no longer holds that piece for this bridge (only that piece's bit is cleared,
-  until its next `have`); `429` and `503` wait 1 s and 2 s (another lender that holds the piece and is not waiting is
-  asked first) and, when no other lender holds the piece, the same lender is asked again while a request has room
-  before the piece's bound (12 s, at most a quarter of it); never counted as a failure, nor is the bound running out
-  after one or while waiting for that lender's 2 places; anything else (no answer in time, a bad seal, a
-  wrong piece) hides that lender until a `have` answers, after 2 s, doubling to 2 minutes, and after 4 in a row that
-  lender is left for this run. A failed piece also ends librqbit's connection to
-  the loopback peer, which librqbit then retries on its own backoff.
-- Log lines say numbers only (`Motes: …`), never a pair's name or address.
+- A lender that refuses (`404`) a torrent it held pieces of does not say why, on purpose. Its list is read once more, not
+  within a minute of the last time, and `why` in `/state` follows from it.
+- A lender that answers `404` for a piece it said it holds is asked for nothing more of that torrent until it said again
+  what it holds: asked at once (one `have` a second), then 2, 4 … 70 s later while it gives no piece between.
+  `429` and `503` wait 1 s and 2 s (another lender that holds the piece and is not waiting is
+  asked first) and, when no other lender holds the piece, the same lender is asked again while half of the
+  piece's bound is left; neither is counted as a failure. What comes of that last request when the bound ends counts as
+  one if it is less than half of the piece, or not all of it for the second time in a row. Anything else (no answer in time,
+  a bad seal, a wrong piece) hides that lender until a `have` answers, after 2 s, doubling to 2 minutes; after 4 pieces
+  in a row that failed, whatever its `have` answered between them, it is left for this run. One that leaves 4 `have` in a
+  row unanswered is left until its list is had again; one absence counts once each try, however many torrents it lends.
+  A play asks for that list again however new the last one is: a minute after it was last asked for, 5 minutes in the
+  second absence, 15 from the third, counted from one again an hour after the last; 5 lists in a row that could not be
+  had are waited out as any other.
+- Log lines (`Motes: …`) say when lenders join a torrent, refuse, leave and why, in numbers and words only, never a
+  title, a hash, a key, or a pair's name or address.
 
 ### The page's routes
 

@@ -7,8 +7,11 @@
 # First numbers: main at 2f29153 plus 1 %. Nothing prints the exact size of an unreleased file, so each is the
 # released 0.9.2 file x (its CI artifact in run 52051824038 / its CI artifact in the 0.9.2 run 52047674707).
 # The same sum from 0.9.1 to 0.9.2 was off by at most 0.11 %.
-mote-bridge-windows-x64.exe 7073503
-mote-bridge-macos.tar.gz 6618881
-mote-bridge-linux-x64.tar.gz 3917788
-mote-bridge-linux-arm64.tar.gz 3545496
-mote-bridge-android-arm64.tar.gz 4249218
+# Lowered with debug logs left out and short source paths: the table of that pull request's own run.
+# Windows raised by 45,568 bytes, what playing from another Mote through the engine adds: 6,800,896 against
+# 6,755,328 for main at b8082fa, both built on one PC with the release settings.
+mote-bridge-windows-x64.exe 6826563
+mote-bridge-macos.tar.gz 6502364
+mote-bridge-linux-x64.tar.gz 3838645
+mote-bridge-linux-arm64.tar.gz 3491055
+mote-bridge-android-arm64.tar.gz 4175017

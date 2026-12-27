@@ -7,6 +7,11 @@
 // The audio dock uses the same player for files its <audio> cannot load at all (WMA, APE): there the element
 // plays a silent stand-in of the same length and is the clock (dockaudio.js).
 
+import { AUDIO_AHEAD } from './stages.js'
+import { createChunkPlan } from './audioguard.js'
+import { logDuration } from './dockaudio.js'
+import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, soundless } from './pcm.js'
+
 export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
 const AHEAD = 90 // keep converting until this far past the playhead
@@ -14,11 +19,6 @@ const BACK = 30 // keep this much behind the playhead (for small rewinds)
 const START = AUDIO_AHEAD // buffered seconds needed before (re)starting playback (the loader shows the same rule)
 const CONVERT_TIMEOUT = 120000 // a converter silent for this long on one chunk is hung
 const MIN = 3 // below this while playing -> pause both and rebuffer
-
-import { AUDIO_AHEAD } from './stages.js'
-import { createChunkPlan } from './audioguard.js'
-import { logDuration } from './dockaudio.js'
-import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain } from './pcm.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -73,6 +73,8 @@ function exec (f, args) {
   return run
 }
 
+const GAP = new Uint8Array(0) // what a slice in a gap of the track gives: no sound, and not the end either
+
 /**
  * Convert one chunk to interleaved 16-bit stereo PCM (empty = no audio in that time). Throws when ffmpeg fails.
  * The arguments (pcm.js chunkArgs): abs for a slice of the file that keeps its timestamps, gapless for a
@@ -85,6 +87,7 @@ export async function convertChunk (idx, { path = '/in/input', abs = false, star
   const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
   const work = (async () => {
     const { code, log } = await exec(f, chunkArgs({ idx, chunk: CH, sr: SR, path, out, abs, start, gapless, rate }))
+    if (code !== 0 && soundless(log)) { if (ff === f) cancel(); return GAP } // damaged by it (soundless)
     const tail = log.slice(-4).join(' | ')
     if (code !== 0) throw fault(/matches no streams|no audio/i.test(tail) ? 'fatal' : 'convert', 'ffmpeg could not read the audio: ' + tail)
     const data = await f.readFile(out)
@@ -285,7 +288,7 @@ export class PcmPlayer {
   async run () {
     const used = kept && kept.f === ff ? kept.runs : 0 // a converter the last player left loaded
     kept = null
-    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.duration ?? this.duration ?? this.v.duration, used })
+    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.duration ?? this.duration ?? this.v.duration, until: this.src?.until, used })
     this.lastIdx = this.plan.last
     while (!this.closed) {
       const pi = Math.floor(this.v.currentTime / CH)
@@ -301,7 +304,7 @@ export class PcmPlayer {
         const f = await this.boot()
         const data = this.src ? await this.sliceChunk(f, idx, rate) : await this.converting(convertChunk(idx, { rate }))
         if (this.closed) return
-        const r = this.plan.converted(idx, data.byteLength / 4 / SR * rate) // seconds of the file it covers
+        const r = this.plan.converted(idx, data.byteLength / 4 / SR * rate, data === GAP) // seconds of the file it covers
         this.lastIdx = Math.min(this.lastIdx, r.last)
         if (idx > this.lastIdx) continue
         if (chunkRate(this.v.playbackRate) !== rate) continue // the speed changed meanwhile: made again

@@ -114,21 +114,17 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    machine has a Tailscale address (told by address and adapter, `tailscale_ip`, not by whether it runs); never a public address or a source port below 1024; at most 4 answers a second per address and 40 in
    all; anything else gets silence. The socket is open while sharing (with a `nearby.json`) or `meet` needs it, never otherwise.
    `/bridge` tells the page only `on`, `port` and seconds since another device was answered, never an address.
-   **Torrent data leaves this bridge for another only so, and comes from another only through this bridge's own
-   loopback peer** (`relay_shim.rs`, started by `relay_pull.rs` the first time a torrent has a lender: 127.0.0.1 on a
-   port the OS picks, admitting only a socket whose other end this process holds (`own_socket`: the owner's process id of
-   the client's own row in Windows' TCP table, the client socket's inode among this process's descriptors on Linux; a
-   table that cannot be read refuses; never on the peer id alone), answering only a torrent attached that is not private,
-   while the setting `fromMotes` is on (off by default, applied at once). Where the OS cannot say who holds a socket
-   (macOS, Android) it is not available: `fromMotes` reads off and cannot be turned on (`relay_pull::AVAILABLE`).
-   librqbit 9.1 passes its live outgoing peers to the swarm in PEX (`ut_pex`, unfiltered, no option to stop it), so a
-   stranger in the swarm of a torrent attached can learn `127.0.0.1:<the loopback peer's port>` (a port constant for the
-   run: a fingerprint of a Mote, not this machine's address; it reaches only that stranger's own loopback).
-   It is given to librqbit as an initial peer of a load only (never stored with a torrent, shared or put in a magnet) when a
+   **Torrent data leaves this bridge for another only so, and comes from another only through librqbit's local peer**
+   (`relay_peer.rs`, set by `relay_pull.rs` `Pull::give` with `ManagedTorrent::set_local_peer`): a pipe inside the process,
+   one more peer beside the ordinary ones, never instead of them. It has no address: never bind a socket or give librqbit
+   an initial peer for it (a source test in `relay_peer.rs` checks), and it is in no peer count and not in PEX. It is set only
+   while the setting `fromMotes` is on (off by default, applied at once), on a torrent that is not private, once a
    bridge that allowed this one said in its sealed list that it lets this one stream (`"relay": 1`) and named the torrent,
-   and its `have` said it holds a piece; a paused handle not loaded with it in this run is loaded again before it starts
-   (pieces kept, as for a refused tracker). It hands librqbit only a piece whose SHA-1 matched the torrent's own info dict,
-   checked by `relay_pull.rs` before the seeder gets it and again by the seeder; librqbit checks it again and writes it.
+   and its `have` said it holds a piece; never stored with a torrent, shared or put in a magnet. No request ever waits
+   for a lender (`prepare_load` starts the asking, `follow_lenders` and `add_stored` set the peer).
+   It hands librqbit only a piece whose SHA-1 matched the torrent's own info dict,
+   checked in `relay_pull.rs` (`Motes::piece`, where a wrong one is known to be its lender's); librqbit checks it again and writes it.
+   The log says a lender's join, refusal and leaving with `logln!`, never a title, hash, key, name or address.
    Nothing from another bridge is trusted: every answer opens only for its own request and status under the pair's key. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
    the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
    listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route. Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
@@ -220,8 +216,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    read; counts are held to 10,000,000 and seeders to 4 x the next seeders-reporting tracker's + 4, leechers the same
    against leechers-reporting ones (`held`; a zero is no report; a count above it counts as none in `shares`, so an
    inflating tracker never ranks above an honest one); `ns` (trackers reporting seeders) decides the page's
-   single-tracker cap. The tick's own measurement (`observe_health`) takes out what other Motes lent
-   (`Pull::lent`, `MoteBytes`) and their loopback peer, so `own` and `line` are the swarm's alone. One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
+   single-tracker cap. The tick's own measurement (`observe_health`) takes out what other Motes brought
+   (`peers::lender_bytes`, `MoteBytes`), so `own` and `line` are the swarm's alone. One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
    (burst 4), 3 misses leave it out 10 minutes, 600 new hashes per 10 minutes (spent only on hashes a round asks), 30
    requests a minute (429); one tracker is asked once a round however spelled or named (`tracker_key`, then by address),
    at most 8 torrents' own trackers a round (`plan`); with the setting off nothing more is sent. Answers live in memory
@@ -247,7 +243,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    recorded (a knock), to an address of a play link the page was given (its claim: `playlink::ways`, a home address only on-link, a Tailscale one only from this machine's own) or to a stored private (RFC 1918) or CGNAT/Tailscale
    (`100.64.0.0/10`) IPv4 literal that is not this machine (no names, no DNS, no IPv6 or public address),
    without proxy, redirects, cookies or `Referer`, and only a JSON object of at most 16 MiB is passed back to the page; a
-   piece goes only to librqbit, through the loopback peer.
+   piece goes only to librqbit, through its local peer.
    A search broadcasts only on this machine's own home subnets: when the page asks, or by itself when a paired bridge
    answers nowhere (with `discover` on, once in 5 minutes; its new address is kept only once its sealed list opened there). A link's key is never sent to an address a search
    found, whatever install id answered. Never log or send to the page a pair's secret.
@@ -294,12 +290,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `playlink.rs`, `Shares::add_play` / `spend` / `burn` / `same_machine` / `knock_way` in `share.rs`, `Nearby::play_knock` / `seen` / `unpair_link` in `nearby.rs`, `parse_play` in `remotes.rs`,
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `only` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
-   `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
-   `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `too_slow` / `Motes::attach` and `Motes::piece` (`piece_ok` before the seeder gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
-   `peer_given` / `reload_for_shim` / `list_due` / `list_backoff` / `geometry_of` / `Pull::initial_peer` / `Pull::reload_due` /
-   `Pull::forget_host` / `Motes::forgotten_since` / `Motes::lookup` / `usable` in `relay_pull.rs`, `motes_reload_wanted` / `reload_wanted` in `store/tracking.rs`, the settings'
-   `fromMotes` lock (`Locks::from_motes`), the loopback peer's admission `own_socket` / `owner_of` / `row_in` /
-   `owner_of_row` / `client_row` / `rows_of` / `inode_in` / `client_inode` / `admit_owner` in `relay_shim.rs`, `held_in` / `session_bits` (`Lending::held`) in
+   `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` / `late_counts` /
+   `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `pick` / `Motes::attach` and `Motes::piece` (`piece_ok` before librqbit gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
+   `peer_given` / `step` / `why` / `list_due` / `list_backoff` / `Motes::silenced` / `slowest_needed` / `geometry_of` /
+   `Pull::forget_host` / `Motes::forgotten_since` / `Motes::back` in `relay_pull.rs`, the local peer's
+   `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
    `remotes.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
@@ -386,6 +381,13 @@ the run's summary. A pull request with a file over budget, missing or not listed
 table's `Size + 1 %`) only in the pull request that needs it, with the reason in its text; lower it when a pull
 request shrinks the build. On a tag, over budget is a warning, and publishing never waits for this job.
 
+Build machine paths: `scripts/bridge-paths.mjs env <target>` gives the release builds their `RUSTFLAGS` (after `cargo fetch`):
+`--remap-path-prefix` writes `r` for the registry's directory and `g` for the git checkouts, so the program names no directory of the
+machine that built it and is smaller. `RUSTFLAGS` replaces, never adds: Windows' `+crt-static` is made there too, and no build step may set its own.
+aws-lc's C files need the compiler's own flag on Windows (`/d1trimfile`, undocumented, once per spelling of the directory). `check <program>`
+then fails a pull request whose program still names cargo's directory (a warning on a tag). The standard library's `/rustc/<hash>/…` stays: it is prebuilt.
+A build by hand has the whole paths; `log::src_tail` makes both read the same in `bridge.log`.
+
 Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then
 `cargo run -- --site http://127.0.0.1:8137` in `bridge/`.
 
@@ -411,7 +413,7 @@ js/infosource.js where an item's lookup stands, "no details", look up again, its
 js/matchpick.js "pick a match": the pick's formats, the sheet's fields, order, words and states (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
-js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, and the peek (length, size, attached cover) (tested)
+js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, its audio tracks' codecs, and the peek (length, size, attached cover) (tested)
 js/asf.js       Windows Media (ASF/WMA): header, packet send times, the packets that cover a stretch of time (tested)
 js/dockaudio.js the dock's undecodable audio: which files convert at once, where they are read, the silent stand-in,
                 temporary copies' names and locks (tested)
@@ -452,6 +454,9 @@ js/viewing.js   the viewing lease: what this page's players watch, the open titl
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
+js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one with a key is never a search and leaves
+                the address before the bridge is asked (tested)
+js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
@@ -470,7 +475,9 @@ js/pad-tv.js    remotes: what a press does in each state of the page, what a rem
 js/pad-remote.js remotes: the remote app's decisions: connection states and words, the bar between messages, its screens and pivots, the touchpad's steps, pictures joined (tested)
 js/spatial.js   remotes: which target lies up/down/left/right, groups entered by memory, the start, the edge, the ring's box (tested)
 js/pad-focus.js remotes: what a TV remote's arrows may land on (default deny, the target table, data-pad*), memory per route (tested)
-remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
+js/pad-mount.js remotes: one remote in two shells: what a mount started and takes back, its menu and head per shell, never itself (tested)
+remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js;
+                `mountRemote(root, { shell, own, onClose })` draws it, at remote/ or as a layer inside Mote
 docs/           the user documentation: Markdown files that read on GitHub and are what the site shows at docs/
                 (index.html, site.js: a thin shell over js/markdown.js and js/docsite.js; docs.css: the app's
                 tokens only; nav.json: sections and page order; images/: pictures, openly licensed media only).
@@ -479,7 +486,7 @@ js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
-js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
+js/audioguard.js  whether a film's sound plays (header or probe), and keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS in the theater and WMA/APE in the dock (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
 js/plugin-zip.js       zip reader/writer with the package limits      (tested)
@@ -497,6 +504,7 @@ js/plugin-host.js      install, update, remove, enable, start, crash, restart (t
 js/plugin-registry.js  contributions, media-type claims, what to classify (tested)
 js/plugin-repo.js      repositories: addresses, mote-plugins.json, assembling a package (tested)
 js/plugin-disksync.js  copies on the bridge's disk: reconcile, offers, removals (tested against a fake)
+js/plugin-hints.js     hints of where a plugin could come from: what your other Motes say they run, the repository a library file names (tested)
 js/plugin-page.js      the plugins section's decisions: consent, rows, results, classify pass (tested)
 js/plugin-sources.js   a plugin's source definitions as providers, shelves tabs, resolve (tested in the host)
 js/source-def.js       source definitions: the format, validation with plain-language errors (tested)
@@ -574,19 +582,20 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 the request's checks, the torrent's layout from its info dict, which pieces may be lent (`servable`,
                 `have_bits`), the reads (verified with `piece_ok` before sending), the places and the replay window
                 (`Lender`), the bounded send (`timed_body`) (tested, and over HTTP on 127.0.0.1)
-                relay.rs, relay_shim.rs, relay_pull.rs Mote-to-Mote streaming, the side that plays (`relay_pull.rs`:
-                `Motes`, the seeder's `PieceSource` over HTTP to the bridges that lend, and `Pull`, the runtime: the
-                setting `fromMotes`, what lists say is lent, the seeder started lazily with its admission `own_socket`,
-                the handles loaded with it; hooked in `prepare_load`, `add_stored` and `reload_refused`; tested against
-                `relay_host`'s own routes on 127.0.0.1 through `relay_host::testkit` and a scripted lender): the pure decisions and wire (`piece_ok`, `have_ok`, `Window64`, `wanted`, `Request::parse` and
-                its MAC) and the loopback seeder over a `PieceSource` (`handshake_ok`, `claim`, `parse_message`,
-                `announce`, `piece_timeout`; 16 served, 32 handshaking, 4 fetches at once), tested
-                with a raw client and, on Linux in CI, against real librqbit sessions (`relay_proof_*`)
+                relay.rs, relay_peer.rs, relay_pull.rs Mote-to-Mote streaming, the side that plays (`relay_pull.rs`:
+                `Motes`, the `PieceSource` over HTTP to the bridges that lend, and `Pull`, the runtime: the
+                setting `fromMotes`, what lists say is lent, the lender set on each handle (`give`) and why there is
+                none (`why`); hooked in `prepare_load`, `add_stored` and `follow_lenders`; tested against
+                `relay_host`'s own routes on 127.0.0.1 through `relay_host::testkit` and a scripted lender): the pure decisions and wire (`piece_ok`, `have_ok`, `Window64`, `wanted`, `piece_timeout`, `Request::parse` and
+                its MAC) and librqbit's local peer over a `PieceSource` (`relay_peer.rs`: `Lender`, `Asks`,
+                `parse_message`, `announce`; 4 fetches at once), tested over its pipe and against real librqbit
+                sessions (`relay_proof_*`; those with a second session, which listens, not on Windows)
 test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
+scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
@@ -632,7 +641,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   never send multicast or broadcast. Do not construct the whole `App` in a test, with one exception: `test_app` in
   `store/test_support.rs` (Linux and macOS, never Windows), for what only the tick or a whole request can show. It binds
   no listener, has no DHT and no discovery, starts no background task and keeps every directory in a temp dir; a test
-  with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume).
+  with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume),
+  except a play of a torrent with no tracker that `test_register` has loaded and that stays loaded: its
+  `prepare_load` checks nothing, and the test ends with `assert_no_tracker_asked`.
 * **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
   elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
   page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep
@@ -954,6 +965,30 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   decodes it. ASF without a fixed packet size, or a live broadcast, is copied whole. A part of a book starts only once
   20 s are converted (a second or two), so the gap between files is longer than for MP3.
   `.ac3`/`.dts` files are not counted as audio (beside a film they are its other soundtracks), so they never reach the dock.
+* A Matroska film's slices for the converter (`mkvSlicer`): a cue gives a keyframe's time, and its cluster may begin up to a
+  few seconds earlier, so a slice cut at the cue lost the last sound of its 10 s (up to 1.6 s, 0 to 6% of the chunks of a
+  film). The cluster after the slice is now asked when it begins and the slice goes on while that is too early. That look is a
+  read of its own of 64 bytes and at most 1 s: its bytes can lie in a torrent piece that is not there yet, and the slice
+  must not wait for them. Without an answer the slice ends at the cue, so its last sound can be missing, as before. A slice's
+  sound goes to 48 kHz before ffmpeg places it: 44.1 and 32 kHz tracks lost more sound with every chunk. Checked in the
+  vendored converter in headless Chrome: made AC3 and DTS files (length, gaps, the tone's place) and nine real films
+  against native ffmpeg; 48 kHz output is unchanged byte for byte. Not checked by ear.
+  A slice in a gap of a DTS track makes ffmpeg fail; `soundless` (`pcm.js`) knows it by its words and it counts as silence,
+  in a film of unknown length too. There an empty or short chunk is otherwise the end, unless the index has a cue after
+  it (`until`), as for a gap in AC3, which gives nothing without an error. Only for DTS: a TrueHD track whose every
+  packet is broken gives the same words, and that is a failure.
+  The failed run damages the converter (later runs crash with "memory access out of bounds" or hang), so the next run gets a
+  fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
+* Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read first, and the hidden player
+  probes only once that gave no answer or the video knows its metadata: a header read that hangs must not hold up a film
+  that is there. The header settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
+  them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
+  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Never both
+  while nothing of the film comes: each holds one of the browser's six connections to the bridge, and with both a window
+  whose film does not arrive kept the film of a second window waiting. Checked
+  in headless Chrome: on 19 real and 14 made files, no "silent" the probe did not also give, in about 10 ms instead of
+  1.6 s; on five of them at 200 KB/s with nothing cached, no later than the probe alone; and in the page with a stand-in bridge. Not run: other
+  browsers, a real swarm. A Matroska film with no audio track still goes through the probe, which calls it silent.
 * A film that plays with no buffered ranges (`mediaFacts` `blind`, `bufferStep` in `stages.js`): Chrome 159 on Windows
   played one Matroska file (HEVC, two AAC tracks, 40 text tracks, a negative start time) with `video.buffered` empty the
   whole time, so the loader's "seconds ahead" never came and it sat on "buffering video" for ever, at any download
@@ -1183,7 +1218,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the kept pieces, a park then a later load resuming, a failed load leaving its `.bitv` for the next load and a discard
   leaving none). Never run: a real bridge with a torn session list, a power cut,
   24 players at once, a real stuck read, starved piece writes before or after the change (the
-  starvation itself was read from librqbit's code, never reproduced). A read with no lease (an older page, a renderer)
+  starvation itself was read from librqbit's code, never reproduced). A TV's read counts as a page in touch
+  while it waits for bytes (`streams::Waits`, `App.tv_waits`; up to 0.9.2 one that asked again 90 s after the
+  last sign of life waited for a file nothing fetched; tested in process, never with a real TV).
+  A read with no lease (an older page, a renderer)
   ends after 10 minutes without data, even when its player is still waiting for peers; an abandoned read of a file a
   live lease names keeps its slot until that lease ends.
 * Peer connections (0.8.0): `session_options` gives librqbit a 4 s connect timeout (`peer_opts`, its default 10 s; the
@@ -1225,7 +1263,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers`: upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-4`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
   `crates/librqbit/src`. Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
@@ -1234,7 +1272,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   checksum, so the branch must never be rewritten or deleted: a new patch is new commits and a new `rev`. Every build
   that has not got that commit in cargo's own cache fetches it from the fork (CI and the release builds too), and there
   is no fallback: with the fork gone, private or unreachable, the bridge does not build. The fork and the crates from it
-  are Apache-2.0 (`README.md` says so). Stock librqbit has no `inflight_holder`, so a bridge without the patch does not
+  are Apache-2.0 (`README.md` says so). Stock librqbit has no `inflight_holder`, `set_local_peer` or `local_peer_bytes`, so a bridge without the patch does not
   compile. Drop the patch when a published librqbit has it.
   Why: stock librqbit 9.1 gives a piece to the first peer that asks and to nobody else until it has been in flight ten
   times the asking peer's own mean piece time (three times, once that peer can reserve no other piece), with no
@@ -1498,6 +1536,22 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tab and a row's last tile, a mouse move ending it, the edge, a search, settings, the up-next card (raised by hand) and the
   full-screen dock (drawn as if a file played: none loads headless); and with a phone tab through the public tracker, an edge
   ticking without a toast and a refusal still showing one. Never run with a real phone, a real TV browser or a playing file.
+  **Mounting.** `remote/remote.js` does nothing on import but mount itself where the page marks its root
+  (`data-shell="page"`, remote/index.html). All state is made in `mountRemote`; every timer, every listener on the window or
+  the document and a connection still being made belong to its `lifetime` (`pad-mount.js`), so `close()` leaves nothing. Only
+  the page shell reads the address, registers the worker and takes the install and launch events. `remote.css` keeps every
+  rule under `.rmt` (the root and its dialogs) or `.rmt-page` (the page itself); there are tests for both.
+  **Inside Mote** (`#/remote`, `openRemote` in app.js): a layer over the page, imported on first use. The page under it is not
+  drawn again: `overPage` (`pad-mount.js`) keeps its address, and app.js asks `pageRoute()`, never `parseRoute(location.hash)`,
+  which page this is (the search field alone reads the real address). Closing the layer, or going anywhere, ends the
+  connection. One mount per page; between windows the later claim wins once it is connected (`turns`, a BroadcastChannel) and the other shows
+  `elsewhere` and never retries by itself, or the two would evict each other at the Mote for ever. What the
+  controlled Mote sends is a stranger's: a message budget (`pad-client.js` MESSAGES, PICTURES), one refusal on screen at a time, its
+  hint stored at most once a second (`hintKeeper`). A phone that controls this page is told nothing of a focus inside
+  `[data-pad="no"]` (`mayTell`). Its keys are its own (`keyAction`'s
+  `remote`), and a phone's presses are refused while it is open, but for the player's (`padPastLayer`). The layout asks its
+  box by container queries, never the window. The ways in (the header's ring, devices › remotes, a pasted link) all go
+  through `remoteWith`; the page reads `mote:pad` itself (`controlled`) and a mounted remote tells it of changes (`onChange`); a class that style.css has too is written `r-…` in remote.css (a test compares them).
   **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
   back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
   transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's
@@ -1568,7 +1622,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   between two bridges or across a real address change. A link without a Tailscale address stays dead after one. The proof sends a
   link's key in clear to the named address, so on a foreign network with the same subnet a stranger's machine there can receive it.
   **Play links** (0.10, `playlink.rs`): the bridge's half only, both sides in process without a socket; the wiring in `api.rs` is
-  checked as source text. The page neither makes nor opens one yet. Never run: a claim between two bridges, over a home network or
+  checked as source text. **The page's half** (`js/playlink.js`): only with a bridge whose `GET /share`
+  has `plays` does **new link** open a dialog with the box **can play from here** (off; not offered to a page that is not on this computer), and an
+  opened play link goes to `POST /remotes/play` once, never to `POST /remotes` (`bridge.js` refuses it) and never again by itself. The press also turns `fromMotes` on, as the
+  dialog says. A pair that is `new` keeps its notice (`#askbar`, after a question, not over the theater) until **it is mine** or **remove**.
+  `whyNot` draws one line on an item's page from `/state` `fromMotes.why`, which no bridge sends yet. Run in headless Chrome with a stand-in bridge only. Never run: a claim between two bridges, over a home network or
   Tailscale, and the local address each system reports for a Tailscale connection. What it leaves open: whoever sees the code first within its 10 minutes gets the pair,
   and the owner learns it from the new pair only. Someone on the network can end nothing without the key, but can keep the two from
   reaching each other. The asking bridge keeps an older entry of the same bridge beside the new one. A 0.9 bridge drops play links and
@@ -1601,38 +1659,37 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   hash-checked before it is sent). A paired bridge with the switch on learns which torrents of the list this one has
   downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
   piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
-  **Playing from a pair** (0.9, `relay_pull.rs`, the loopback peer `relay_shim.rs`, setting `fromMotes`, **off by
-  default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings, drawn only when `/bridge` says `fromMotes.available`, one line instead where it is `false`; not available
-  on macOS and Android, where the OS cannot say which process holds a loopback socket): before a load a request waits for
+  **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, **off by
+  default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
-  again for 1, then 5, then 15 minutes) said `"relay": 1` and named the torrent what it holds (`have`), at the same time
-  as the tracker check, so a load waits at most the tracker check's 3 s, never the sum (the lenders' part is bounded at
-  2 s; the asking goes on for the next load). A torrent already attached to the same lenders waits for nothing (what they
-  hold is asked again in the background, at most every 20 s), and neither does a second request (a seek) while one
-  prepares. The bridge gives librqbit its loopback peer as an initial peer when a lender holds a piece; a handle restored
-  from librqbit's session list is loaded again before it starts (pieces kept). Pieces that lender lacks come from the
+  again for 1, then 5, then 15 minutes; that of a lender left for its silence only for the minute, `silenced`) said `"relay": 1` and named the torrent what it holds (`have`, at most every
+  20 s; one too busy to say, 429 or 503, again by itself 4 times, `ask_again`; one that answers 404 for
+  a piece it said it holds gives none more before it said again what it holds, `gone_stale`; one that refuses the
+  `have` after it held pieces has its list read once more, `relist`, since only that tells a leave taken back
+  from data gone, `why`). Nothing waits for it. Once one holds a piece its lenders are librqbit's local peer of that torrent, running or not,
+  no reload; librqbit picks who brings each piece by the pace the bridge declares (`Motes::pace`, measured on the last
+  pieces; of several lenders the slowest needed, `slowest_needed`: librqbit does not say for which piece it asks). A torrent
+  deleted or no longer loaded is let go (`Pull::let_go`, `let_go_unloaded` in the tick). Pieces that lender lacks come from the
   swarm as before: librqbit still announces to trackers and the DHT. A bridge taken away here (removed, a yes taken
   back) is sent nothing more at once (`Pull::forget_host`: `Motes::forget` bumps a generation that an attach, a list
   under way and every send of a request already holding that bridge check after each wait); one at another address or
   re-paired is asked there from the next load, the old pair sending nothing more and its 2 places shared with the new.
-  Turned off, a prepare under way attaches nothing, nothing more is sent, and the loopback peer closes its connections. **Worst case added to a play**: the load's wait above (at most 3 s, as before 0.9), then a piece the player
-  waits on that librqbit asked of the loopback peer: a lender that was sent the request and stalls holds it at most
-  `piece_bound` (3/4 of the loopback peer's own bound: 6 s for pieces up to 2 MiB, up to 48 s for a 16 MiB piece) before
-  it is counted as failed and
-  librqbit gets the piece elsewhere; a lender that answers its `have` but stalls on pieces can do that at most 4 times in a
-  run (2, 4, 8 s apart, each costing librqbit's backoff for the loopback peer, 10 s, then longer) before it is left; one
-  slower than 256 KiB/s (plus 0.5 s, timed on the body, first byte to last) for 3 pieces in a row is hidden the same
-  way; a busy one (429, 503) is waited for (1 s, 2 s) within the same bound while a request still has room (12 s, at most
-  a quarter of the bound), another lender not waiting asked first, and never counted as a failure, also when the bound
-  runs out after a refusal or while waiting for one of that lender's 2 places. Unit-tested, against `relay_host`'s own routes and a scripted lender on
-  127.0.0.1, and against real librqbit sessions (Linux in CI only, `relay_proof_i`: a file's pieces from the lender over
-  HTTP while a seed held the other file, then a lender that went away mid-way with the torrent completed from the seed).
-  Never run between two real bridges, on a real network or over Tailscale, or on Linux outside CI. Not done: the swarm
-  peer counts (`/state`, the `Peers:` line) still count the loopback peer as one
-  (the page leaves it out: `stages.js` `peersOf` drops one peer of a torrent whose `/state` `fromMotes` is attached and
-  has given pieces, `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections`; between a Mote's attaching
-  and its first piece the torrent's page counts one peer more than the bridge page. A Mote is a source only while
+  Turned off, a prepare under way attaches nothing and nothing more is sent. **Worst case added to a play**: a piece only
+  the lender was asked for and that it stalls on: `piece_bound` (6 s for pieces up to 2 MiB, up to 48 s for 16 MiB)
+  before it is counted as failed, unless librqbit asked another peer for it meanwhile; at most 4 times in a run (2, 4, 8 s apart), and answering its
+  `have` between them does not start that count again (it did in 0.9); one busy (429, 503) is waited for (1 s, 2 s)
+  within the same bound while a request still has room (12 s, at most
+  a quarter of the bound), another lender not waiting asked first, and counted as a failure only when the request after
+  the refusal brings less than half of the piece in time, or for the second time in a row not all of it (`late_counts`,
+  `Standing::nearly`). Unit-tested, against `relay_host`'s own routes and a scripted lender on
+  127.0.0.1, and against real librqbit sessions (`relay_proof_*`; the ones with a real seed not on Windows).
+  Never run between two real bridges, on a real network or over Tailscale. A wrong piece from one lender ends the
+  torrent's connection to all its lenders for a moment (they are one peer). **A bridge before 0.10**
+  counts its loopback peer among the peers: `stages.js` `peersOf` drops one peer of a torrent whose `/state` `fromMotes`
+  is attached and has given pieces, unless `used` is there (`swarm.js` `motesNow` `apart`, 0.10), and
+  `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections` (0 from 0.10 on); such a bridge may also say
+  `available: false` (macOS, Android), and the page then draws one line instead of the switch. A Mote is a source only while
   `stages.js` `moteWatch` sees its `pieces` grow, for `MOTE_GIVING_FOR` (10 s) after, `/state` read again every
   `MOTE_POLL` (4 s) while a Mote holds a torrent in view (`attached`), or one being fetched is in its first
   `MOTE_JOIN_FOR` (20 s) in view (`motePollDue`), never else (`/state` is the whole library). The page's own read
@@ -1641,19 +1698,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   next `/state` read (the page visible again, a reload, opening it again); then the loader, torrent line, dock,
   file lines and fetching now say "from <name>" for the one bridge whose list says `"relay": 1` and names the torrent
   (`remotes.js` `lenderName`; `mergeListing` drops `relay` when a list cannot be read), else "from your other
-  Mote"; the name is words only); pieces a lender gets after the last `have` are not announced until the
+  Mote"; the name is words only. Pieces a lender gets after the last `have` are not announced until the
   next load asks; `downLimit` also limits pieces from a pair; a lender's list knowledge is in memory only, so after a
-  restart the first play of a torrent waits for its lists (within the 2 s); PEX passes the loopback peer's address and
-  port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
+  restart a play's first pieces come from the swarm while its lists are had. The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
   a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
   Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
 * **The peers one by one** (0.9.1, `/events` `swarm`, `peers::swarm`): only for a torrent a viewing lease watches, so loaded
   torrents cost nothing. A peer is told as a number: a hash of info-hash and address keyed by `App.peer_ids`, made once a
   run and never written, sent or logged. Never add an address, port, client name or peer id to it. `n`, `p` and `q` leave
-  out the relay's loopback peer (`Pull::shim_addr`); its bytes are `mote`. Above 256 live
+  out librqbit's local peer (`LOCAL_PEER`, the lenders); its bytes used are `mote`. Above 256 live
   peers those whose bytes grew since that stream's last message (`Told`) go first, else the senders could be cut. One
-  snapshot of the torrent's peers a second for each open page; with over 4096 addresses seen, of the live ones only. Checked with librqbit against the loopback seeder
-  (`relay_proof_i`, not compiled on Windows: only the Linux runs prove it); never run against a real swarm.
+  snapshot of the torrent's peers a second for each open page; with over 4096 addresses seen, of the live ones only. `lender_bytes` is checked against librqbit
+  (`relay_proof_*`); never run against a real swarm.
 * **The swarm in the loader** (`js/swarm.js`; `makeSwarm` in `app.js` owns the canvas and its frames): every dot, line
   and grain stands for data (the tests count them on a fake context). Sources, told apart by the `swarm` key being there,
   never by a version: the bridge's `/events` `swarm`; a count only from an older bridge (`fromCount`); in-page
@@ -1892,6 +1948,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   as four dotted numbers, an unbracketed IPv4-mapped IPv6 address with a port (`::ffff:a.b.c.d:port`), an address in a
   field librqbit adds in a later version.
   Unit-tested only; never run with a real swarm or a real incoming connection.
+  **No DEBUG or TRACE in a release build** (0.10.1): `release_max_level_info` on `tracing` in `bridge/Cargo.toml` compiles those calls and
+  spans of every crate out, for the size; `log::wanted` never took one, so the log keeps every line it had (tested). A debug build still has them.
+  Wanting such a line in `bridge.log` takes both: that feature gone and `wanted` changed. Not looked at by hand yet: a release build's log.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not
   installable and does not work offline.
@@ -1942,11 +2001,40 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Undo lives in memory and does not survive a reload. Up to 128 MiB of JSON is parsed in one piece: a very large
   file can exhaust a small phone's memory. Plugin `repos` are not written to the file (optional in the design).
   A plugin's settings are written only when **their settings** is ticked (off by default; the backup before a replace
-  always holds them and says so). An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
+  always holds them and says so). A setting marked `secret` in the manifest (text only, API level 4, `splitSettings`)
+  is a password field, and is in a file only with **with keys** ticked, which goes off after each save and is never on for
+  the backup; a file never fills or overwrites a key typed in here (`importSettings`, `updatePlan`), but replacing the plugin with a copy from
+  another source deletes that key, and the dialog says so before; the file names the marked keys it left out
+  (`left`, names only, a stranger's list when read: `keysMissing`), and the row, the dialog and then the plugin's line say
+  "needs its key again" for those until one is typed in or its field is saved empty (`retype` in the record, names only).
+  An update hands a key on only to the same repository, never from zip to zip, file to file or bridge copy to bridge copy (any
+  paired browser may have replaced that one), and only
+  while it stays marked (`carrySettings`; from another source also text that reads like a key, `unmarkedKeys`, whole words),
+  in the same stored write as the new package. Every write of a plugin's record goes through `change` in `plugin-host.js`,
+  one at a time. A plugin's own data (`pdata`) and the host's notes on it stay with the same
+  repository; for any other source the dialog asks (**hand over what the old one stored**, off), and otherwise `store.replace`
+  deletes it in the one IndexedDB transaction (`tx` in `idb.js`) that stores the new record with its settings. The old copy's
+  writes are refused meanwhile. Its notes on library items stay. Tabs share the store: a record names its data by a random id (`data`; new
+  on an install and a replacement without hand-over), and every read, write and delete of a plugin's data, and every write of its
+  record (which also compares sha256 and source), checks the stored record in the same transaction. A mismatch is `changed`:
+  that tab's copy stops until a reload. An update that keeps the data id does not stop the old copy in other tabs: it goes on with that data until reloaded
+  or until its record is changed there. `onChanged` is ignored while the tab's own change of that plugin runs. Never reach `pdata` or `plugins` around `plugin-store.js`. Records from before have no id: `adopt`
+  gives one at load, first tab wins, data kept. A page from before this checks nothing: it can still write into `pdata`, and write its own record
+  back without the id; the new tabs then stop, and the next load goes by the mark kept with the data (the same package or
+  repository keeps it, any other finds none). That lasts until the old tab is reloaded. A plugin that marks none, or
+  leaves out a field that reads like a key, gets the warning on **their settings**.
+  An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
   settings that would change something are offered (`changedSettings`), and two library files are never one source (`sameSource`): the
   file's word for where a plugin came from proves nothing. The envelope is unchanged (`v: 2`, `f: 1`, no new part). A plugin named or labelled
   `network` or `backup` (`LATER_NAMES`) installs only from a library file or the bridge's copy (`restores`): neither proves
   it was installed before, so a stranger's file can bring one too, and the consent dialog is what stands before it.
+* Plugins on your other Motes (`plugins` in a paired bridge's list, bridge 0.10.1): a stranger's claim (`checkPlugins`: the first 64
+  entries, id pattern, `parseVersion`, 64 hex, each id once), kept in memory with the listing, never stored. It is a hint only:
+  drawing it asks nobody; **review** reads the user's own repositories and goes through the consent dialog, which compares
+  the checksum (`hintWords`) and never calls the plugin safe. `hintNow` looks again after the fetch: an id installed meanwhile stops there. A changed list redraws `#pmotes` only, never the page's forms. Never fetch a package, an address or an update from the other Mote.
+  The repository a library file names (`claimedRepo`) is offered on the plugin's row, by a press with its own dialog, and never
+  one on this computer or the home network, nor a ref, or a web address into a forge (a stranger's pull request is served under the owner's
+  name; `borrowed` in `plugin-repo.js` warns when the user types one). Run in headless Chrome against a stand-in bridge only.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).
@@ -2042,7 +2130,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
-  something plays, downloads, is typed or a dialog is open. An unpaired page never looks. Checked headless against a
+  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`). An unpaired page never looks. Checked headless against a
   stand-in bridge, not a real one; the wait while something plays in the page only through its unit test. The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
   in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any

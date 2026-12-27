@@ -1280,9 +1280,7 @@ pub fn start_blocked(app: &App, id: Id20, own: Option<usize>) -> bool {
         None => app.store.saves.begun(id),
         Some(h) => {
             app.store.saves.busy(id)
-                && (run_of(&h) == Run::Errored
-                    || refused_reload_due(app, &h, own)
-                    || motes_reload_due(app, &h, own))
+                && (run_of(&h) == Run::Errored || refused_reload_due(app, &h, own))
                 && app.store.saves.hurry(id)
         }
     }
@@ -1622,7 +1620,18 @@ fn torrent_json_of(
         "original": e.original_magnet(hx),
         "fallback": fallback,
         "publicTrackers": public_trackers,
-        "fromMotes": Id20::from_str(hx).map_or(Value::Null, |id| app.pull.torrent_json(&id.0)),
+        "fromMotes": Id20::from_str(hx).map_or(Value::Null, |id| {
+            // unknown before its info dict is here
+            let private = || {
+                app.store.has_info(hx)
+                    && app.store.private_from(h.map(|h| handle_private(h)), id)
+            };
+            let used = || {
+                let all = h?.live()?.stats_snapshot().accepted_bytes;
+                Some((crate::peers::lender_bytes(h?).map(|b| b.1), all))
+            };
+            app.pull.torrent_json(&id.0, private, used)
+        }),
         "lastUsed": e.last_used,
         "added": e.added,
         "cached": e.cached,
@@ -1844,6 +1853,8 @@ pub async fn tick(app: &App) {
         app.store.activity.lock().unwrap().clear();
         return;
     }
+    app.pull
+        .let_go_unloaded(|h| ids.iter().any(|id| id.0 == *h));
     *app.store.tick_pick.lock().unwrap() = Some(preroll::pick_now(app));
     for &id in &ids {
         apply(app, id).await;
@@ -1916,16 +1927,16 @@ fn observe_health(app: &App, ids: &[Id20]) {
         if run_of(&h) != Run::Live {
             continue;
         }
-        // what other Motes lend (through the loopback shim, one peer) is never the swarm's
-        let lent = app.pull.lent(&id.0);
+        // what other Motes brought is never the swarm's (librqbit counts them in no number of peers)
+        let lent = (app.pull.had_lender(&id.0))
+            .then(|| crate::peers::lender_bytes(&h))
+            .flatten()
+            .map(|b| b.0);
         let fetched = app.store.fetched(&h);
-        let peers = h
-            .live()
-            .map_or(0, |l| l.stats_snapshot().peer_stats.live)
-            .saturating_sub(u32::from(lent.0));
+        let peers = h.live().map_or(0, |l| l.stats_snapshot().peer_stats.live);
         let mut rt = app.store.runtime.lock().unwrap();
         let r = rt.entry(id).or_default();
-        let bytes = r.motes.swarm(fetched, Some(lent.1));
+        let bytes = r.motes.swarm(fetched, lent);
         if let Some(r) = r.obs.fold(t, bytes, peers, unix) {
             line = Some(line.unwrap_or(0) + r);
         }
@@ -3843,11 +3854,13 @@ mod tests {
         assert!(only.contains("app.store.keep_seen(h.info_hash());"));
         let tick = body_of(&code, "pubasyncfntick(");
         assert!(tick.contains("observe_health(app,&ids);"));
-        // what other Motes lend is never the swarm's: their bytes and their loopback peer are taken out
+        // what other Motes brought is never the swarm's
         let obs = body_of(&code, "fnobserve_health(");
-        assert!(obs.contains("letlent=app.pull.lent(&id.0);"), "{obs}");
-        assert!(obs.contains(".motes.swarm(fetched,Some(lent.1))"), "{obs}");
-        assert!(obs.contains(".saturating_sub(u32::from(lent.0))"), "{obs}");
+        assert!(
+            obs.contains(".then(||crate::peers::lender_bytes(&h)).flatten().map(|b|b.0);"),
+            "{obs}"
+        );
+        assert!(obs.contains(".motes.swarm(fetched,lent)"), "{obs}");
     }
 
     /// Option B (3.5): a handle ran in this run once `pause` saw it stop; memory only, so no handle

@@ -8,8 +8,8 @@
 import { wins, canon } from './docs.js'
 import { select, countParts } from './libfile.js'
 import { plural, fmtBytes } from './format.js'
-import { compareVersions, changedSettings } from './plugin-manifest.js'
-import { plainName, sourceText } from './plugin-page.js'
+import { compareVersions, splitSettings, settingsToTake, keysMissing, updatePlan, retypeOf } from './plugin-manifest.js'
+import { plainName, sourceText, againWords } from './plugin-page.js'
 
 export const TRACKER_CAP = 50
 export const LIST_MAX = 50
@@ -211,6 +211,8 @@ export const IO_TEXT = {
   noDetail: 'File lists and thumbnails are not kept between visits here, so only part of this file will stay.',
   newer: 'Made by a newer version of Mote: anything this version does not know is left out.',
   backup: 'save a backup of this library first',
+  keysHint: 'Writes the keys you typed in as they are: whoever has the file can use them. Moving to another browser: tick it, or type them again there. Asked again for each file.',
+  backupKeys: 'Keys your plugins mark as secret are left out.',
   backupSettings: 'It includes your plugins’ settings, which can hold keys you typed in: keep that file to yourself.',
   backupFailed: 'The backup could not be made, so nothing was replaced.',
   full: 'Not imported: this browser’s storage is full. Nothing was changed. Leave out thumbnails, or remove torrents first.',
@@ -224,11 +226,11 @@ export const IO_TEXT = {
   importing: (n, total) => `Importing ${num(n)} of ${num(total)}…`,
   saved: name => `Saved ${name} to your downloads.`,
   buildFailed: msg => `The file could not be made: ${msg}.`,
-  settingsBody: name => `Replaces ${name}’s current settings with the ones in the file.`
+  settingsBody: (name, keys = false) => `Replaces ${name}’s current settings with the ones in the file.` + (keys ? ' A key you typed in here stays.' : '')
 }
 
 /** What an export takes until the user says otherwise. */
-export const EXPORT_DEFAULTS = { progress: true, edits: true, art: true, plugins: true, settings: false }
+export const EXPORT_DEFAULTS = { progress: true, edits: true, art: true, plugins: true, settings: false, keys: false }
 /** The export rows: label, count and size of each part, and whether it can be chosen. m: measure(). needs: the part it goes with. */
 export function exportRows (m) {
   const row = (id, label, part, fixed = false) => ({ id, label, n: part.n, count: part.n ? num(part.n) : '0', size: part.n ? fmtBytes(part.bytes) : '—', off: !part.n, fixed })
@@ -238,7 +240,8 @@ export function exportRows (m) {
     row('edits', 'edits', m.edits),
     row('art', 'thumbnails', m.art),
     row('plugins', 'plugins', m.plugins),
-    { ...row('settings', 'their settings', m.settings), hint: IO_TEXT.settingsHint, needs: 'plugins' }
+    { ...row('settings', 'their settings', m.settings), hint: m.settings.unmarked ? IO_TEXT.settingsHint : null, needs: 'plugins' },
+    ...(m.keys?.n ? [{ ...row('keys', 'with keys', m.keys), hint: IO_TEXT.keysHint, needs: 'plugins' }] : [])
   ]
 }
 /**
@@ -248,6 +251,14 @@ export function exportRows (m) {
 export function exportTick (r, parts) {
   const off = r.off || (!!r.needs && !parts[r.needs])
   return { off, on: r.fixed || (!off && !!parts[r.id]) }
+}
+/** What the backup before a replace says about the plugins in it. installed: host.list() rows. */
+export function backupNotes (installed) {
+  const all = installed.map(p => splitSettings(p.rec))
+  return [
+    all.some(s => Object.keys(s.open).length) && IO_TEXT.backupSettings,
+    all.some(s => Object.keys(s.keys).length) && IO_TEXT.backupKeys
+  ].filter(Boolean)
 }
 /** The save button's label. bytes: the packed file's length, or null while it is being made. */
 export const saveLabel = bytes => bytes == null ? 'preparing…' : 'save file · ' + fmtBytes(bytes)
@@ -371,7 +382,7 @@ export function askWords (manifest) {
 
 /**
  * The rows of "plugins in this file". installed: host.list() rows; checks: Map(id -> entryCheck()).
- * asks: what it may do; from: where the file says it came from (its word only, so it is worded so).
+ * keys: said when a key has to be typed in again after this; asks: what it may do; from: where the file says it came from (its word only, so it is worded so).
  * action: 'review' (the consent dialog), 'settings' (use the file's settings) or null.
  */
 export function pluginRows (filePlugins, installed, checks) {
@@ -385,9 +396,13 @@ export function pluginRows (filePlugins, installed, checks) {
     const from = sourceText(e.source)
     if (from !== 'unknown source') base.from = 'the file says it came from: ' + from
     const cur = installed.find(p => p.id === e.id)?.rec
+    // another package of an installed plugin does not get the keys typed in here (carrySettings)
+    const plan = m && cur && cur.sha256 !== e.sha256 ? updatePlan(cur, m, { kind: 'library' }, e) : null
+    const again = plan ? [...plan.lost, ...plan.absent] : cur ? retypeOf(cur, [], cur.settings || {}, m) : keysMissing(m, e.settings, e.left)
+    if (again.length) base.keys = againWords(again.length)
     if (!cur) return { ...base, text: 'not installed here', action: 'review' }
     if (cur.sha256 === e.sha256) {
-      const differ = !!m && Object.keys(changedSettings(e.settings, m, cur.settings)).length > 0
+      const differ = !!m && Object.keys(settingsToTake(m, e.settings, cur)).length > 0
       return { ...base, text: 'installed, same package', action: differ ? 'settings' : null }
     }
     const cmp = compareVersions(base.version, cur.version)

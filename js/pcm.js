@@ -13,6 +13,15 @@ export const chunkRate = r => (r > 0 && Number.isFinite(r)) ? Math.round(r * 100
 /** Ask a file's length again after this failure? Only when the converter was stopped under it (the theater). */
 export const probeAgain = (err, attempt, tries = 3) => attempt < tries && /terminate/i.test(err?.message || '')
 
+/**
+ * Did a run fail only because its slice holds no sound? A gap in a DTS track, or one that starts later, gives ffmpeg
+ * no packet to know the format from, and it ends with an error where AC3 gives nothing. Not when packets were there
+ * and could not be read; and only for DTS, as a TrueHD track whose every packet is broken gives the same words. log: the run's last lines. The converter is damaged by it: later runs
+ * crash or hang, so the next one needs a fresh converter (fixaudio.js convertChunk).
+ */
+export const soundless = log => log.some(l => /Stream #.* -> #.*\bdts\b/i.test(l)) && log.some(l => /cannot determine format of input stream .* after EOF/i.test(l)) &&
+  !log.some(l => /error while decoding|error submitting|invalid data/i.test(l))
+
 /** atempo filters for a rate (each takes 0.5-2, so they are chained beyond that). [] at 1. */
 export function atempoChain (rate) {
   if (!(rate > 0) || rate === 1) return []
@@ -29,12 +38,14 @@ export function atempoChain (rate) {
  * abs: the input is a slice whose packets keep the file's timestamps (from `start` on): keep them (-copyts)
  * and cut at the absolute time. Otherwise the input is the whole file and ffmpeg seeks in it.
  * gapless: no first_pts (a slice of a file that is only sound; first_pts there dropped far more than the lead).
+ * A slice's sound goes to `sr` before that: first_pts and the gap filling misplace it when they also change the
+ * rate (44.1 kHz).
  * rate: playback rate; away from 1 the cut is made before atempo (a cut after it would count sped-up time).
  */
 export function chunkArgs ({ idx, chunk, sr, path, out, abs = false, start = 0, gapless = false, rate = 1 }) {
   const from = idx * chunk + (abs ? start : 0)
   // time without audio packets (a gap, a track that starts late) becomes silence, so what follows stays in sync
-  const fill = gapless ? `aresample=${sr}:async=1` : `aresample=${sr}:async=1:first_pts=${Math.round((abs ? from : 0) * sr)}`
+  const fill = gapless ? `aresample=${sr}:async=1` : `${abs ? `aresample=${sr},` : ''}aresample=${sr}:async=1:first_pts=${Math.round((abs ? from : 0) * sr)}`
   const tempo = atempoChain(rate)
   const tail = ['-ac', '2', '-ar', String(sr), '-f', 's16le', '-y', out]
   const pick = ['-map', '0:a:0', '-vn', '-sn', '-dn']

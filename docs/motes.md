@@ -6,19 +6,23 @@ When two of your computers run the bridge on the same home network (or over Tail
 
 To let another of your bridges play from this one, allow it first (see [Nearby](devices.md#nearby)), then open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**, or tick "also let … play what this computer has downloaded" on the card when you allow it. It is off for every bridge until you tick it.
 
+With bridge 0.10 on both, a code does this in one step, also over Tailscale: see [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
+
 While it is ticked and sharing is on, that bridge can ask which pieces of a torrent this computer holds and fetch those pieces, each one whole and checked against the torrent before it is sent. It never gets a private torrent, a link's guest never gets anything this way, and this bridge never starts, fetches or announces anything for it. Untick the box to stop it at its next request.
 
 ## On the computer that plays
 
-Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, open **settings**, then **network**, and tick **play from your other Motes** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It works with a bridge on Windows or Linux only: on macOS and Android the bridge cannot tell which program on the computer connects to it, so there is no switch, only a line saying so. A bridge older than 0.9 has neither.
+Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, open **settings**, then **network**, and tick **play from your other Motes** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It needs bridge 0.9 or newer. A 0.9 bridge can do it on Windows and Linux only and says so on macOS and Android; from 0.10 on it works on every system.
 
-When you play a torrent, change how it is kept, or resume it, the bridge first asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. It does this while it checks the torrent's trackers, so you wait no longer than that check already takes (at most 3 seconds); the asking itself is given at most 2 seconds. A torrent your other Mote was already asked about, and a seek, wait for nothing. If one holds pieces, those come from it; every other piece comes from the swarm as usual, and the torrent is still announced to its trackers and the DHT.
+When you play a torrent, change how it is kept, or resume it, the bridge asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. Nothing waits for the answer: the torrent starts from its peers as usual, and your other Mote joins them, as one more, as soon as it says it holds pieces, also in the middle of a film. (A 0.9 bridge asks first, and a start may wait up to 3 seconds for it.) From then on each piece is asked of whoever is likely to bring it soonest, so a Mote on your home network usually gives most of them, and one on a slow line only what it can bring in time. The torrent is still announced to its trackers and the DHT.
 
-If your other Mote stops answering, playing goes on from the swarm. A piece it was asked for and does not send in time (6 seconds for most torrents, longer for torrents with very large pieces) is fetched from the swarm instead, and that Mote is not asked for pieces again until it answers; after four such failures it is not asked again until the bridge restarts. One that sends pieces slower than about 256 KB a second is set aside the same way. A Mote that says it is busy is asked again after a second or two (or the piece comes from the swarm) and is never set aside for it. A Mote that cannot be reached is asked again only after 1, then 5, then 15 minutes, so it does not slow every play.
+If your other Mote is switched off, goes out of reach or is no longer allowed in the middle of a film, the film plays on from its peers. A piece it was asked for and does not send in time (6 seconds for most torrents, longer for torrents with very large pieces) is fetched from the peers instead, and that Mote is not asked for pieces again until it answers; after four such failures in a row it is not asked again until the bridge restarts. A Mote that says it is busy is asked again after a second or two and is not set aside for it. A Mote that cannot be reached is asked for its list again only after 1, then 5, then 15 minutes; one that gave pieces and then went quiet (asleep, or its Wi-Fi gone for a moment) is asked again at your next play, at most once a minute, and is then back for everything it holds.
+
+If it refuses a film it gave parts of before, the film's page says why: it "has not downloaded this one" when what it had downloaded of it is gone, or it "shares its list with this device but does not let it play from it" when it stopped letting this device play from it. The bridge looks at that Mote's list to tell the two apart, so this can take up to a minute.
 
 Nothing it sends is trusted: every piece is checked against the torrent before it is used, and checked again before it is written. Pieces from your other Mote count against the **download** limit like any other.
 
-While a Mote gives pieces of what you play, the player says so where it names peers: **from Desk**, or **from Desk and 3 peers** (Desk being that bridge's name), and the same on the torrent's page, in the audio dock and in **fetching now**; the line under the player says how much was read **from Desk and peers**. It says so while that Mote's pieces keep arriving, and for 10 seconds after the last one: a Mote that holds only the first half of a file gives nothing once you play past it, and then the player looks for peers and warns as it would without it. When the page cannot tell which of your Motes it is (it knows only from the lists it has read, and more than one may lend that torrent), it says **from your other Mote**; when it cannot read a Mote's list, it does not name that Mote. Your other Mote is never counted among the peers there, nor in the bridge's own peer count. For a moment after a Mote joins a torrent and before it gives its first piece, the torrent's page may count it as one peer more than the bridge's page does.
+While a Mote gives pieces of what you play, the player says so where it names peers: **from Desk**, or **from Desk and 3 peers** (Desk being that bridge's name), and the same on the torrent's page, in the audio dock and in **fetching now**; the line under the player says how much was read **from Desk and peers**. It says so while that Mote's pieces keep arriving, and for 10 seconds after the last one: a Mote that holds only the first half of a file gives nothing once you play past it, and then the player looks for peers and warns as it would without it. When the page cannot tell which of your Motes it is (it knows only from the lists it has read, and more than one may lend that torrent), it says **from your other Mote**; when it cannot read a Mote's list, it does not name that Mote. Your other Mote is never counted among the peers.
 
 ### The mark in the player
 
@@ -40,7 +44,7 @@ A name longer than 16 characters is cut; point at the mark to read all of it. Wh
 
 **Stream health** (the bars on a tile, see [Playing](playing.md#stream-health)) is about strangers only: what your other Motes lend never counts toward it, so a torrent only your Mote has may read **nobody is sharing it** and still play from there. Its why-sheet then says so in one more sentence, naming the Mote when only one lends it, from the lists the page already read.
 
-It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once, asks them nothing more and closes the connection it passed their pieces through. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).
+It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once and asks them nothing more. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).
 
 ## What the other Mote learns
 
@@ -48,7 +52,9 @@ The bridge that lends learns which of its torrents you play, change or resume, w
 
 ## What the swarm can see
 
-While your other Mote holds pieces of a torrent, this bridge passes them on to its own BitTorrent program through a connection on the computer itself (`127.0.0.1`). That program tells the other peers of the swarm about the peers it is connected to, as BitTorrent programs do, and this cannot be turned off: so a stranger in that torrent's swarm may learn `127.0.0.1` and a port number that stays the same until the bridge restarts. That is not your computer's address and reaches nothing of yours, but it can tell someone watching the swarm that a Mote is there.
+Nothing of your other Mote. This bridge hands its pieces to its own BitTorrent program inside itself, without a connection or an address, and that program tells no other peer about them. This computer itself is a peer in the torrent's swarm as always.
+
+A 0.9 bridge used a connection on the computer itself, so there a stranger in that torrent's swarm may learn `127.0.0.1` and a port number that stays the same until the bridge restarts: not your computer's address, but a sign that a Mote is there.
 
 ## On the network
 
@@ -56,4 +62,4 @@ The requests go over plain HTTP on your home network or Tailscale, to the addres
 
 ## Not supported yet
 
-This has been tested only inside the bridge's own tests, on one computer. It has never been run between two real bridges, on a real network or over Tailscale. It is not available on macOS or Android. The page leaves your other Mote out of the peer counts it shows, but the bridge's own numbers (`/state`, `/events`) still count it as one peer. Going back to a 0.8 bridge: see [Going back to an older bridge](troubleshooting.md#going-back-to-an-older-bridge).
+This has been tested only inside the bridge's own tests, on one computer. It has never been run between two real bridges, on a real network or over Tailscale. Going back to a 0.8 bridge: see [Going back to an older bridge](troubleshooting.md#going-back-to-an-older-bridge).

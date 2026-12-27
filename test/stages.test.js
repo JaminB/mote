@@ -597,6 +597,7 @@ describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => 
       [3, { attached: false, pieces: 0, bytes: 0 }, true, { peers: 3, mote: false }, 'none attached'],
       [3, { attached: true, pieces: 0, bytes: 0 }, true, { peers: 3, mote: false }, 'attached, nothing given yet: the link may not be up'],
       [3, { attached: true, pieces: 4, bytes: 65536 }, true, { peers: 2, mote: true }, 'giving now: one of the peers is the link'],
+      [3, { attached: true, pieces: 4, bytes: 65536, apart: true }, true, { peers: 3, mote: true }, 'bridge 0.10 counts no link'],
       [3, { attached: true, pieces: 4, bytes: 65536 }, false, { peers: 2, mote: false }, 'gave, gives nothing now: still the link, not a source'],
       [3, { attached: true, pieces: 4 }, undefined, { peers: 2, mote: false }, 'giving not said'],
       [3, { attached: true, pieces: 4 }, 'yes', { peers: 2, mote: false }, 'giving must be true'],

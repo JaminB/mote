@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST, exactReader } from '../js/audioguard.js'
+import { describe, it, expect, vi } from 'vitest'
+import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST, exactReader, hasMetadata, headerVerdict, soundVerdict } from '../js/audioguard.js'
 
 describe('createChunkPlan', () => {
   it('counts the runs of a converter an earlier player left loaded, and restarts in time', () => {
@@ -43,6 +43,20 @@ describe('createChunkPlan', () => {
       expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
     }
   })
+  it('without a duration a gap is silence, and the sound after it still comes', () => {
+    const p = createChunkPlan({ chunk: 10 })
+    p.converted(2, 10)
+    expect(p.converted(3, 0, true)).toEqual({ pad: true, last: Infinity })
+    expect(p.converted(4, 10)).toEqual({ pad: false, last: Infinity })
+    expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
+  })
+  it('without a duration, a chunk before what the film surely has is not the end, empty or short', () => {
+    const p = createChunkPlan({ chunk: 10, until: 45 })
+    expect(p.converted(2, 0)).toEqual({ pad: true, last: Infinity })
+    expect(p.converted(3, 4)).toEqual({ pad: true, last: Infinity })
+    expect(p.converted(4, 0)).toEqual({ pad: true, last: Infinity }) // the last index entry, at 45 s, is in it
+    expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
+  })
   it('a crash is retried in a fresh converter, then costs one chunk of silence', () => {
     const p = createChunkPlan({ chunk: 10, duration: 300 })
     p.converted(0, 10)
@@ -75,7 +89,107 @@ describe('createChunkPlan', () => {
   })
 })
 
+describe('headerVerdict: what the header says about the sound', () => {
+  const none = () => false
+  it.each([[['A_EAC3']], [['A_AC3']], [['A_AC3/BSID9']], [['A_DTS']], [['A_DTS/LOSSLESS']], [['A_TRUEHD']], [['A_MLP']], [['A_AC3', 'A_EAC3', 'A_DTS']]])('%j: silent where the browser plays none of them', codecs => {
+    expect(headerVerdict(codecs, none)).toBe('silent')
+  })
+  it('one track that may play is enough to ask by playing: the browser skips to it', () => {
+    for (const c of [['A_AC3', 'A_AAC'], ['A_AAC', 'A_AC3'], ['A_OPUS'], ['A_EAC3', 'A_NEW'], ['A_AC3', ''], ['A_AC3X']]) expect(headerVerdict(c, none), c.join()).toBeNull()
+  })
+  it('no audio track, or a header that does not say, is not "silent"', () => {
+    expect(headerVerdict([], none)).toBeNull()
+    expect(headerVerdict(null, none)).toBeNull()
+  })
+  it('believes a browser that says it plays the codec, in any container', () => {
+    const asked = []
+    const can = mime => { asked.push(mime); return mime === 'video/mp4; codecs="ec-3"' }
+    expect(headerVerdict(['A_EAC3'], can)).toBeNull()
+    expect(headerVerdict(['A_AC3'], can)).toBe('silent')
+    expect(headerVerdict(['A_AC3', 'A_EAC3'], can)).toBeNull()
+    expect(asked).toContain('audio/mp4; codecs="ac-3"')
+    expect(headerVerdict(['A_DTS'], m => m.includes('dtse'))).toBeNull()
+  })
+})
+
+describe('soundVerdict: the header first, the probe when that gives no answer or the film is there', () => {
+  const stuck = () => new Promise(() => {})
+  const later = (v, ms) => new Promise(resolve => setTimeout(() => resolve(v), ms))
+  it('takes the header\'s "silent" and never probes', async () => {
+    const probe = vi.fn()
+    expect(await soundVerdict({ header: async () => 'silent', probe, ready: stuck() })).toBe('silent')
+    await later(null, 5)
+    expect(probe).not.toHaveBeenCalled()
+  })
+  it('does not probe while nothing of the film comes: only the header is read', async () => {
+    const player = new AbortController(); const probe = vi.fn()
+    const verdict = soundVerdict({ header: stuck, probe, ready: stuck(), signal: player.signal })
+    await later(null, 20)
+    expect(probe).not.toHaveBeenCalled()
+    player.abort()
+    expect(await verdict).toBe('unknown')
+  })
+  it('a header read that hangs costs nothing once the film is there, and is stopped', async () => {
+    let head
+    expect(await soundVerdict({ header: s => { head = s; return stuck() }, probe: async () => 'ok', ready: Promise.resolve(true) })).toBe('ok')
+    expect(head.aborted).toBe(true)
+  })
+  it('a header that comes while the probe runs is taken, and stops the probe', async () => {
+    let probe
+    expect(await soundVerdict({ header: () => later('silent', 10), probe: s => { probe = s; return stuck() }, ready: Promise.resolve(true) })).toBe('silent')
+    expect(probe.aborted).toBe(true)
+  })
+  it('leaves it to one probe when the header does not know, or cannot be read', async () => {
+    const probe = vi.fn(async () => 'silent')
+    expect(await soundVerdict({ header: async () => null, probe: async () => 'unknown', ready: stuck() })).toBe('unknown')
+    expect(await soundVerdict({ header: async () => { throw new Error('peers gone') }, probe, ready: later(true, 1) })).toBe('silent')
+    expect(probe).toHaveBeenCalledTimes(1)
+  })
+  it('a probe that cannot tell gives the header a little longer, not for ever', async () => {
+    const probe = async () => 'unknown'; const ready = Promise.resolve(true)
+    expect(await soundVerdict({ header: () => later('silent', 20), probe, ready })).toBe('silent')
+    expect(await soundVerdict({ header: () => later(null, 5), probe, ready })).toBe('unknown')
+    expect(await soundVerdict({ header: stuck, probe, ready, wait: 10 })).toBe('unknown')
+  })
+  it('ends, and stops both, when the player closes', async () => {
+    const player = new AbortController(); const seen = []
+    const stalled = s => { seen.push(s); return stuck() }
+    const verdict = soundVerdict({ header: stalled, probe: stalled, ready: Promise.resolve(true), signal: player.signal })
+    await later(null, 5)
+    player.abort()
+    expect(await verdict).toBe('unknown')
+    expect(seen.map(s => s.aborted)).toEqual([true, true])
+    expect(await soundVerdict({ header: stalled, probe: stalled, ready: stuck(), signal: player.signal })).toBe('unknown')
+    expect(seen.length).toBe(2) // closed already: nothing is asked
+  })
+})
+
+describe('hasMetadata: waiting for a film that may never load', () => {
+  const media = (o = {}) => Object.assign(new EventTarget(), { readyState: 0, error: null }, o)
+  it('is there, or comes', async () => {
+    expect(await hasMetadata(media({ readyState: 1 }))).toBe(true)
+    const v = media(); const wait = hasMetadata(v, new AbortController().signal)
+    v.dispatchEvent(new Event('loadedmetadata'))
+    expect(await wait).toBe(true)
+  })
+  it('ends when the element fails, before or during the wait, or when nobody waits any more', async () => {
+    expect(await hasMetadata(media({ error: { code: 4 } }))).toBe(false)
+    const v = media(); const wait = hasMetadata(v)
+    v.dispatchEvent(new Event('error'))
+    expect(await wait).toBe(false)
+    const stop = new AbortController(); const left = hasMetadata(media(), stop.signal)
+    stop.abort()
+    expect(await left).toBe(false)
+    expect(await hasMetadata(media({ readyState: 1 }), stop.signal)).toBe(false)
+  })
+})
+
 describe('exactReader', () => {
+  it('with a time limit it asks once, and hands the limit on', async () => {
+    const read = vi.fn(async () => new Uint8Array(1))
+    await expect(exactReader(read)(0, 3, { ms: 50 })).rejects.toMatchObject({ kind: 'read' })
+    expect(read.mock.calls).toEqual([[0, 3, { ms: 50 }]])
+  })
   it('passes a whole read through', async () => {
     const read = exactReader(async (s, n) => new Uint8Array(n).fill(s))
     expect(await read(7, 3)).toEqual(Uint8Array.from([7, 7, 7]))

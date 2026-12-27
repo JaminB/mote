@@ -1,9 +1,18 @@
 import { describe, it, expect } from 'vitest'
-import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, trapMove, rowToRefocus } from '../js/keys.js'
+import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, afterAskFocus, trapMove, rowToRefocus } from '../js/keys.js'
 import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut, SHORTCUT_KEYS } from '../js/keys.js'
 import { backdropCloses, BACKDROP, onBackdrop, pressHeld, pressStarts } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
+
+describe('afterAskFocus: the card of another bridge is answered', () => {
+  it('the dialog above, the film, the open remote, else the page', () => {
+    expect(afterAskFocus({ dialog: true, remote: true })).toBe('dialog')
+    expect(afterAskFocus({ theater: true })).toBe('theater')
+    expect(afterAskFocus({ remote: true })).toBe('remote')
+    expect(afterAskFocus({})).toBe('view')
+  })
+})
 
 describe('keyAction', () => {
   it('ignores empty events', () => {
@@ -275,5 +284,34 @@ describe('SHORTCUT_KEYS: every key keyAction answers, by where (docs/playing.md 
   it('is frozen', () => {
     expect(Object.isFrozen(SHORTCUT_KEYS)).toBe(true)
     expect(Object.isFrozen(SHORTCUT_KEYS.theater)).toBe(true)
+  })
+})
+
+describe('the remote open over the page', () => {
+  const esc = ctx => keyAction({ key: 'Escape' }, ctx)
+  it('Escape closes it, after what lies above it', () => {
+    expect(esc({ remote: 'in' })).toBe('close-remote')
+    expect(esc({ remote: 'out' })).toBe('close-remote')
+    expect(esc({ remote: 'in', modal: true })).toBe('close-modal')
+    expect(esc({ remote: 'in', full: true })).toBe('dock-full')
+  })
+  it('in a field Escape only leaves the field; the page\'s own field sees to itself', () => {
+    expect(esc({ remote: 'in', typing: true })).toBe('leave-field')
+    expect(esc({ remote: 'out', typing: true })).toBeNull()
+  })
+  it('none of the page\'s keys work from inside it', () => {
+    for (const key of ['/', ' ', 'k', 'f', 'ArrowLeft', 'ArrowRight']) {
+      expect(keyAction({ key }, { remote: 'in', book: true })).toBeNull()
+      expect(keyAction({ key, shiftKey: true }, { remote: 'in', book: true })).toBeNull()
+    }
+  })
+  it('with the focus nowhere the player here does not answer, the search does', () => {
+    for (const key of [' ', 'k', 'f', 'ArrowLeft', 'ArrowRight']) for (const shiftKey of [false, true]) expect(keyAction({ key, shiftKey }, { remote: 'none', book: true })).toBeNull()
+    expect(keyAction({ key: '/' }, { remote: 'none', book: true })).toBe('focus-search')
+    expect(esc({ remote: 'none' })).toBe('close-remote')
+  })
+  it('beside it the page keeps its keys', () => {
+    expect(keyAction({ key: ' ' }, { remote: 'out', book: true })).toBe('book-toggle')
+    expect(keyAction({ key: '/' }, { remote: 'out' })).toBe('focus-search')
   })
 })

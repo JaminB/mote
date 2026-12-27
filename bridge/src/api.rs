@@ -647,7 +647,7 @@ async fn have(State(app): S, Path((_t, hash, idx)): Path<(String, String, usize)
     }
 }
 
-async fn file(
+pub(crate) async fn file(
     State(app): S,
     Path((_t, hash, idx)): Path<(String, String, usize)>,
     Query(q): Query<HashMap<String, String>>,
@@ -796,6 +796,9 @@ async fn serve(
     } else {
         Tracked::new(reader.take(n), act, kept, start)
     };
+    // before the plan is made below: with no page in touch it selects nothing for this read otherwise
+    let tv = (renderer && !kept).then(|| app.tv_waits.clone());
+    let tracked = crate::streams::Waits::new(tracked, tv);
     drop(opening);
     if !kept {
         // to its end like the load above: `apply` may restart or reload the torrent
@@ -1071,9 +1074,9 @@ async fn events(
             });
             // the peers one by one only for a torrent a page plays now
             if watched.contains(&id.as_string()) {
-                let lent = app.pull.given_by(&id.0);
+                let lent = app.pull.lent(&id.0);
                 let mut last = before.remove(&id.0).unwrap_or_default();
-                if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids, &mut last) {
+                if let Some(v) = crate::peers::swarm(&h, lent, &app.peer_ids, &mut last) {
                     t["swarm"] = v;
                     told.insert(id.0, last);
                 }
@@ -1487,7 +1490,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.health = s.health;
     r.meet = s.meet;
     r.share_plugins = s.share_plugins;
-    r.from_motes = crate::relay_pull::usable(s.from_motes, crate::relay_pull::AVAILABLE);
+    r.from_motes = s.from_motes;
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
@@ -1813,7 +1816,7 @@ async fn ticket_revoke(State(app): S, Path((_t, ticket)): Path<(String, String)>
 }
 
 /// The tokenless route. Every refusal is a bare status with an empty body.
-async fn ticket_stream(
+pub(crate) async fn ticket_stream(
     State(app): S,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((ticket, _name)): Path<(String, String)>,
@@ -3581,6 +3584,8 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
     } else {
         Ok(())
     };
+    // what it listed is no reason any more why a torrent is not played from it
+    app.pull.forget_host(&id);
     forget_reached_if_gone(done, &app.reached, &id)
         .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
@@ -3731,6 +3736,8 @@ async fn remotes_relay_list(
         };
         let got = fetch_any(Scope::Lan, &r, ts, etag, LIST_TIMEOUT).await;
         if let Ok((b, from)) = &got {
+            // what it lists: a link never lends, and the page says why
+            app.pull.note_link(&r.id, b, since);
             // its install id and its home address, in its own words (0.10)
             if let Some(bid) = said_bid(b).filter(|x| r.bid.as_ref() != Some(x)) {
                 change_link(&app, |x| x.learn_bid(&r.id, &r.key, &bid));
@@ -3977,7 +3984,8 @@ mod tests {
             "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
             "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
-            "r.from_motes=crate::relay_pull::usable(s.from_motes,crate::relay_pull::AVAILABLE);",
+            "app.pull.note_link(&r.id,b,since);",
+            "app.pull.set_on(s.from_motes);",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
             "{app.pull.forget_host(gone);}drop(n);",
             // a play key in any path ends its link before anything else is looked at
@@ -4710,9 +4718,9 @@ mod tests {
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
             "letwatched=app.viewers.lock().unwrap().watched(now());",
-            "ifwatched.contains(&id.as_string()){letlent=app.pull.given_by(&id.0);",
+            "ifwatched.contains(&id.as_string()){letlent=app.pull.lent(&id.0);",
             "letmutlast=before.remove(&id.0).unwrap_or_default();",
-            "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
+            "crate::peers::swarm(&h,lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }

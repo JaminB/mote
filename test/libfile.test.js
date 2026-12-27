@@ -233,6 +233,14 @@ describe('clean', () => {
     expect(select(p, { edits: false }).items[0].ov).toBeUndefined()
   })
 
+  it('reads the names of left out keys as a stranger’s list', () => {
+    const p = { id: 'io.example.a', name: 'A', version: '1.0.0', sha256: 'b'.repeat(64), bytes: 22, zip: b64uEncode(ZIP), source: {}, enabled: true }
+    const left = v => run([{ h: H(1) }], { plugins: [{ ...p, left: v }] }).plugins[0].left
+    expect(left(['k', 5, null, { a: 1 }, 'x'.repeat(65), 'j'])).toEqual(['k', 'j'])
+    expect(left(Array.from({ length: 90 }, (_, i) => 'k' + i))).toHaveLength(16)
+    expect(left('k')).toBe(undefined)
+    expect(run([{ h: H(1) }], { plugins: [p] }).plugins[0]).not.toHaveProperty('left')
+  })
   it('keeps plugin entries that are well formed, without extra keys', () => {
     const good = { id: 'io.example.a', name: 'A', version: '1.0.0', sha256: 'b'.repeat(64), bytes: 22, zip: b64uEncode(ZIP), source: { kind: 'zip', name: 'a.zip', evil: 1 }, enabled: true, settings: { k: 'v', n: 2, t: true, o: { x: 1 } }, granted: { permissions: ['net'] } }
     const huge = { ...good, id: 'io.example.huge', zip: 'A'.repeat(Math.ceil(ZIP_LIMITS.bytes * 4 / 3) + 8) }
@@ -265,19 +273,20 @@ describe('measure and pluginSection', () => {
   it('counts each part and sizes it close to the packed file', async () => {
     const plug = await pluginSection([hostRow], { settings: true })
     const p = fixture()
-    const m = await measure(p, plug)
+    const m = await measure(p, [hostRow])
     expect(m.settings.n).toBe(1)
     expect(m.torrents.n).toBe(2)
     expect(m.progress.n).toBe(2)
     expect(m.edits.n).toBe(1)
     expect(m.art.n).toBe(2)
     expect(m.plugins.n).toBe(1)
-    for (const k of Object.keys(m)) expect(m[k].bytes).toBeGreaterThan(0)
+    for (const k of Object.keys(m)) if (k !== 'keys') expect(m[k].bytes).toBeGreaterThan(0)
     const sum = Object.values(m).reduce((n, x) => n + x.bytes, 0)
     const packed = (await pack(p, plug)).length
     expect(Math.abs(sum - packed) / packed).toBeLessThan(0.6) // tiny fixture: gzip headers dominate
     const empty = await measure({ items: [{ h: H(1) }], cols: [] }, null)
-    expect(empty.settings).toEqual({ n: 0, bytes: 0 })
+    expect(empty.settings).toEqual({ n: 0, bytes: 0, unmarked: 0 })
+    expect(empty.keys).toEqual({ n: 0, bytes: 0 })
     expect([empty.progress.n, empty.edits.n, empty.art.n, empty.plugins.n]).toEqual([0, 0, 0, 0])
     expect([empty.progress.bytes, empty.edits.bytes, empty.art.bytes, empty.plugins.bytes]).toEqual([0, 0, 0, 0])
     expect(countParts(null)).toEqual({ torrents: 0, progress: 0, edits: 0, art: 0 })
@@ -307,15 +316,13 @@ describe('measure and pluginSection', () => {
 
   it('writes settings only when their tick and the plugins’ are on, and sizes them apart', async () => {
     const bare = { ...hostRow, rec: { ...hostRow.rec, id: 'io.example.q', settings: {} } }
-    const plug = await pluginSection([hostRow, bare], { settings: true })
-    expect(choosePlugins(plug, { plugins: true, settings: true })).toEqual(plug)
-    expect(choosePlugins(plug, { plugins: true, settings: false })).toEqual(await pluginSection([hostRow, bare]))
-    expect(choosePlugins(plug, { plugins: false, settings: true })).toBe(null)
-    expect(choosePlugins(null, { plugins: true, settings: true })).toBe(null)
-    expect(plug[0].settings).toEqual({ key: 'x' }) // the section itself is left alone
-    const m = await measure(fixture(), plug)
-    expect([m.plugins.n, m.settings.n]).toEqual([2, 1])
-    expect(m.plugins.bytes).toBe((await measure(fixture(), await pluginSection([hostRow, bare]))).plugins.bytes)
+    const list = [hostRow, bare]
+    expect(await choosePlugins(list, { plugins: true, settings: true })).toEqual(await pluginSection(list, { settings: true }))
+    expect(await choosePlugins(list, { plugins: true, settings: false })).toEqual(await pluginSection(list))
+    expect(await choosePlugins(list, { plugins: false, settings: true, keys: true })).toBe(null)
+    expect(await choosePlugins(null, { plugins: true, settings: true })).toBe(null)
+    const m = await measure(fixture(), list)
+    expect([m.plugins.n, m.settings.n, m.settings.unmarked, m.keys.n]).toEqual([2, 1, 1, 0])
   })
 })
 
@@ -342,20 +349,33 @@ describe('what a file may hold', () => {
     await lib.load()
     await lib.applyImport({ put: [{ h: H(1), n: 'Sintel', u: 5 }] })
     const store = createPluginStore(null)
-    await store.put({ ...hostRow.rec, granted: { permissions: ['MARK-grant'], hosts: ['MARK-host'] }, settings: { key: 'MARK-settings' } })
+    await store.put({ ...hostRow.rec, granted: { permissions: ['MARK-grant'], hosts: ['MARK-host'] }, settings: { tone: 'MARK-settings', k: 'MARK-key' }, manifest: { contributes: { settings: [{ key: 'tone', label: 'tone', type: 'text' }, { key: 'k', type: 'text', secret: true }] } } })
     await store.kv('io.example.p').set('k', 'MARK-pdata')
     const list = (await store.list()).map(rec => ({ id: rec.id, rec }))
     const snap = await lib.snapshot()
     expect(snap.items).toHaveLength(1)
-    const plug = await pluginSection(list, { settings: true })
-    const marks = async parts => (await gunzip(await pack(snap, choosePlugins(plug, parts)))).match(/MARK-[\w:]+/g)
+    const marks = async parts => (await gunzip(await pack(snap, await choosePlugins(list, parts)))).match(/MARK-[\w:]+/g)
     expect(await marks({ plugins: true, settings: false })).toBe(null)
     expect(await marks({ plugins: true, settings: true })).toEqual(['MARK-settings'])
+    expect(await marks({ plugins: true, settings: true, keys: true })).toEqual(['MARK-settings', 'MARK-key'])
+    expect(await marks({ plugins: true, settings: false, keys: true })).toEqual(['MARK-key'])
+    expect(await marks({ plugins: false, settings: true, keys: true })).toBe(null)
+    const m = await measure(snap, list)
+    expect([m.settings.n, m.settings.unmarked, m.keys.n]).toEqual([1, 0, 1])
+    // one marked field does not vouch for another that reads like a key
+    const rec = list[0].rec
+    const both = { contributes: { settings: [...rec.manifest.contributes.settings, { key: 'token', label: 'token', type: 'text' }] } }
+    expect((await measure(snap, [{ rec: { ...rec, manifest: both } }])).settings.unmarked).toBe(1)
+    // the file names the keys it left out, and only those that were typed in here
+    const left = async (parts, settings = rec.settings) => (await choosePlugins([{ rec: { ...rec, settings } }], { plugins: true, ...parts }))[0].left
+    expect(await left({})).toEqual(['k'])
+    expect(await left({ settings: true })).toEqual(['k'])
+    expect(await left({ keys: true })).toBe(undefined)
+    expect(await left({}, { tone: 'x', k: '' })).toBe(undefined)
   })
 
   it('keeps the envelope earlier versions read, and opens a file they wrote', async () => {
-    const plug = await pluginSection([hostRow], { settings: true })
-    const out = await pack(fixture(), choosePlugins(plug, { plugins: true, settings: false }))
+    const out = await pack(fixture(), await choosePlugins([hostRow], { plugins: true, settings: false }))
     const j = JSON.parse(await gunzip(out))
     expect([j.v, j.mote.f]).toEqual([2, 1])
     expect(j.mote.parts).toEqual(PARTS)

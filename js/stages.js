@@ -67,13 +67,14 @@ const attachedOf = m => m !== null && typeof m === 'object' && m.attached === tr
  * "Playing from a pair"): once a Mote holds pieces of it (`/state` `fromMotes.attached`) and has given some
  * (`pieces` > 0), that link is connected, and it is not a stranger in the swarm. Before it gave any, the link
  * may be open already and counted: then this count is one more than the strangers, for a moment. An older
- * bridge sends no `fromMotes`: the count is as it was. giving: moteWatch() said it gives pieces now.
+ * bridge sends no `fromMotes`: the count is as it was. A bridge from 0.10 on counts no such link (motesNow's
+ * `apart`): nothing is taken off. giving: moteWatch() said it gives pieces now.
  * -> { peers: strangers, mote: a Mote gives pieces now }
  */
 export function peersOf (count, fromMotes, giving = false) {
   const n = Number.isSafeInteger(count) && count > 0 ? count : 0
   const linked = attachedOf(fromMotes) && fromMotes.pieces > 0
-  return { peers: linked ? Math.max(0, n - 1) : n, mote: linked && giving === true }
+  return { peers: linked && fromMotes.apart !== true ? Math.max(0, n - 1) : n, mote: linked && giving === true }
 }
 
 /** Seconds a Mote counts as giving a torrent pieces after its count last grew (moteWatch). */

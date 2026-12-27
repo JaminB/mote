@@ -2,13 +2,14 @@
 // connections that join their data channels when the answer is taken.
 import { describe, it, expect, vi } from 'vitest'
 import { createPadHost, MAX_PENDING, CHANNEL_MS } from '../js/pad-host.js'
-import { connectPad, OPEN_MS, HEAL_MS } from '../js/pad-client.js'
+import { connectPad, OPEN_MS, HEAL_MS, MESSAGES, PICTURES } from '../js/pad-client.js'
 import { newHost, newPad, addPad, newInst, seenPad } from '../js/pad-pair.js'
 import { roomHash } from '../js/pad-pair.js'
 import { QUIET_MS, PING_MS } from '../js/pad-link.js'
 import { bin } from '../js/pad-signal.js'
 import { artParts } from '../js/pad-wire.js'
 import { encodeHint } from '../js/pad-meet.js'
+import { lifetime } from '../js/pad-mount.js'
 
 const tick = () => new Promise(r => setImmediate(r)) // not a faked timer
 const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick() }
@@ -445,6 +446,99 @@ describe('a remote and the page', () => {
     host.stop()
   })
 
+  it('drop a page over its message rate; a picture on top of a press each 100 ms is not', async () => {
+    const { host, ev, connect } = await setup()
+    let now = Date.now(); const got = []
+    await connect({ onMessage: m => got.push(m), now: () => now })
+    await settle()
+    const tv = ev.live[0]
+    for (let i = 0; i < 1000; i++) tv.send(i % 2 ? { t: 'nope', k: 'up' } : { t: 'at', h: '' })
+    await settle(40)
+    expect(got.length).toBeGreaterThan(MESSAGES.burst - 5); expect(got.length).toBeLessThanOrEqual(MESSAGES.burst)
+    now += 60e3; got.length = 0
+    const parts = artParts('p1', 'data:image/png;base64,iVBORw0KGgoAAAAN' + 'A'.repeat(64996)); expect(parts).toHaveLength(19)
+    for (let i = 0; i < 40; i++) { // four seconds of a held key, two states each, a new picture every second
+      now += 100; tv.send({ t: 'state', ack: i }); tv.send({ t: 'state', ack: i })
+      if (i % 10 === 0) for (const x of parts) tv.send(x)
+      await settle(2)
+    }
+    await settle(40)
+    expect(got.length).toBe(80 + 4 * 19)
+    host.stop()
+  })
+
+  it('a picture arrives whole after a flood of answers; one of pictures is bounded too', async () => {
+    const { host, ev, connect } = await setup()
+    const now = Date.now(); const got = []
+    await connect({ onMessage: m => got.push(m), now: () => now })
+    await settle()
+    const tv = ev.live[0]; const parts = artParts('p1', 'data:image/png;base64,iVBORw0KGgoAAAAN' + 'A'.repeat(64996))
+    for (let i = 0; i < 500; i++) tv.send({ t: 'nope', k: 'up' })
+    for (const x of parts) tv.send(x)
+    await settle(60)
+    expect(got.filter(m => m.t === 'art')).toHaveLength(parts.length)
+    for (let i = 0; i < 500; i++) tv.send(parts[i % 19])
+    await settle(60)
+    expect(got.filter(m => m.t === 'art')).toHaveLength(PICTURES.burst)
+    expect(got.length).toBeLessThanOrEqual(MESSAGES.burst + PICTURES.burst)
+    host.stop()
+  })
+
+  it('a try given up in one window does not push out the window that connected', async () => {
+    const net = fakeNet(); const { host, connect } = await setup(net)
+    const one = lifetime().attempt(); const closed = vi.fn()
+    const lost = connect({ signal: one.signal }).catch(e => e.code)
+    one.stop()
+    await connect({ onClose: closed })
+    await settle(40)
+    expect([await lost, closed.mock.calls.length, host.sessions().length]).toEqual(['closed', 0, 1])
+    host.stop()
+  })
+
+  // the remote was closed while it connected: at each stage, all it opened goes, and no timer stays
+  describe('stopped while connecting', () => {
+    const stages = {
+      'before it began': {},
+      'the offer still being made': { gathering: true, at: p => p.pcs.length === 1 },
+      'waiting for the answer': { net: { dropAnswers: true }, at: p => p.net.offered === 1 },
+      'answered, no channel yet': { net: { noChannel: true }, at: p => p.net.taken === 1 }
+    }
+    for (const [name, { net: how, gathering, at }] of Object.entries(stages)) {
+      it(name, async () => {
+        const net = fakeNet(how)
+        const { host, ev, connect } = await setup(net)
+        const life = lifetime(); const p = { net, pcs: [], socks: [] }
+        const RTC = class extends net.RTC { constructor (cfg) { super(cfg); p.pcs.push(this); if (gathering) this.iceGatheringState = 'gathering' } }
+        const WebSocket = class extends net.WS { constructor (url) { super(url); p.socks.push(this) } close () { this.shut = true; super.close() } }
+        let out = null
+        if (!at) life.end()
+        connect({ RTC, WebSocket, timers: life, signal: life.signal }).then(() => { out = 'connected' }, e => { out = e.code })
+        if (at) { await until(() => at(p)); await settle(); expect(life.count().timers).toBeGreaterThan(0); life.end() }
+        await settle()
+        expect(out).not.toBe('connected')
+        expect(p.pcs.length).toBe(at ? 1 : 0)
+        expect(p.pcs.every(pc => pc.closed)).toBe(true)
+        expect(p.socks.every(ws => ws.shut)).toBe(true)
+        expect(life.count()).toEqual({ timers: 0, listeners: 0 })
+        expect(ev.live).toHaveLength(0)
+        host.stop()
+      })
+    }
+    it('once connected the signal is done with: closing is the session\'s own', async () => {
+      const { host, ev, connect } = await setup()
+      const life = lifetime(); const closed = vi.fn()
+      const s = await connect({ timers: life, signal: life.signal, onClose: closed })
+      await settle()
+      expect(life.count().timers).toBe(1) // the ping
+      s.close(); await settle()
+      expect(life.count().timers).toBe(0)
+      life.end()
+      expect(closed).not.toHaveBeenCalled()
+      expect(ev.end).toHaveLength(1)
+      host.stop()
+    })
+  })
+
   it('give up when no answer comes back', async () => {
     const net = fakeNet({ dropAnswers: true })
     const { host, connect } = await setup(net)
@@ -592,7 +686,8 @@ describe('a remote and the page', () => {
       const { host, connect } = await setup(net)
       const tries = Array.from({ length: MAX_PENDING + 3 }, () => connect({ timeoutMs: 1000 }).catch(e => e.code))
       await until(() => net.offered === MAX_PENDING + 3) // every phone's offer is out and its timeout set
-      await settle() // the page answers the ones it takes
+      await until(() => net.taken === MAX_PENDING) // the page answered the ones it takes
+      await settle() // and their wait for a channel has begun
       await vi.advanceTimersByTimeAsync(OPEN_MS + 1000)
       const codes = await Promise.all(tries)
       // the answered ones got their answer and then no channel; the ones over the limit no answer at all

@@ -1,0 +1,197 @@
+// Play links (bridge 0.10, bridge/API.md "Play links"): a code that lets one device of the owner's also fetch
+// what this computer has downloaded, once, within 10 minutes. Every sentence of both sides, and why a torrent does
+// not come from another Mote (`/state` `fromMotes.why`, a later bridge). Pure: app.js asks the bridge and draws.
+//
+// The key ("p" and 32 hex) goes to this page's own bridge only (POST /remotes/play), never to POST /remotes: that
+// would put it in a request's path in the clear, and the bridge that made it voids it for that.
+import { cleanName } from './remotes.js'
+
+export const TEXT = {
+  newLink: 'new link',
+  make: 'make the link',
+  box: 'can play from here',
+  boxNote: 'One device of yours that opens this code within 10 minutes may also fetch what this computer has already downloaded, on your home network and over Tailscale. It can do so until you remove it, under sharing. It can see which parts of which films this computer has.',
+  listOnly: 'A link shows this bridge’s list to whoever has it, until you revoke it.',
+  notHere: 'Only Mote opened on this computer itself can make a code that may also play from here.',
+  codes: 'codes that play from here',
+  full: '8 codes are open or belong to a device that can still play from here. Revoke one to make room.',
+  qr: 'Open it on the other device: it needs the bridge, 0.10 or newer. The first device that opens it gets in, so show it only to yours.',
+  gone: 'That code is over.',
+  mine: 'it is mine',
+  remove: 'remove',
+  isNew: 'new',
+  region: 'A device used your code',
+  revokeOpen: 'Nobody can use it after this.',
+  revoked: 'Code revoked',
+  connectAsk: 'connect and play from it?',
+  consent: 'This device will be able to see that computer’s list and play from what it has downloaded, until it is removed there. That computer can see which parts of which films this device fetches from it; this device can see which parts of which films it has.',
+  once: 'The code works for one device, once.',
+  turnsOn: 'This also turns on “play from your other Motes” on this device.',
+  cannotHere: 'This device can see the list, but cannot play from other Motes yet.',
+  busy: 'Connecting… This can take up to half a minute.',
+  tooOld: 'This code needs bridge 0.10 or newer on this device too.',
+  notOwn: 'Only Mote opened on the device that runs the bridge can use this code.',
+  unsaved: 'Connected, but “play from your other Motes” could not be turned on. Turn it on under settings, network.',
+  staysOn: '“play from your other Motes” is on now on this device. You can turn it off under settings, network.',
+  sameAsk: 'remove the old entry?',
+  howAsk: 'how to allow it'
+}
+
+const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+const KEY = /^p[0-9a-f]{32}$/
+const ID = /^k[0-9a-f]{7}$/
+const STATES = new Set(['open', 'used', 'expired', 'void'])
+
+/** Is this a play link's key? */
+export const isPlayKey = key => typeof key === 'string' && KEY.test(key)
+
+/** GET /share `plays` -> [{ id, key ('' when not told), made, state, left }], or null: this bridge has none (before 0.10). */
+export function playsOf (share) {
+  if (!Array.isArray(share?.plays)) return null
+  return share.plays.slice(0, 64).filter(p => plain(p) && ID.test(p.id) && STATES.has(p.state)).map(p => ({
+    id: p.id,
+    key: p.state === 'open' && isPlayKey(p.key) ? p.key : '',
+    made: Number.isSafeInteger(p.made) ? p.made : 0,
+    state: p.state,
+    left: Number.isSafeInteger(p.left) && p.left > 0 ? p.left : 0
+  }))
+}
+
+/** The play link a request just made: the open one that was not there before. */
+export const madeNow = (before, after) => (playsOf(after) || []).find(p => p.state === 'open' && !(playsOf(before) || []).some(b => b.id === p.id)) || null
+
+/** How long an open code still works. secs: `left` less the time since it was read. */
+export const leftWords = secs => secs >= 60 ? `${Math.ceil(secs / 60)} min left` : secs > 0 ? 'less than a minute left' : 'over'
+
+/**
+ * Must GET /nearby be read again for the notice of a new device? fresh: the events stream's count of them; pairs:
+ * checkNearby's, or none yet. A read that failed must not lose the notice.
+ */
+export const pairsDue = (fresh, pairs) => fresh > 0 && !(pairs || []).some(p => p.isNew)
+
+/**
+ * When each code was first seen as used, and whether the devices were read since: only then does a used code without
+ * its device mean that the device was removed. seen(plays, now): after each read of the share; read(at): a read of the
+ * devices that began at `at` arrived; knows(id).
+ */
+export function usedCodes () {
+  const used = new Map(); let readAt = 0
+  return {
+    seen (plays, now) { for (const p of plays || []) if (p.state === 'used' && !used.has(p.id)) used.set(p.id, now) },
+    read (at) { if (at > readAt) readAt = at },
+    knows: id => used.has(id) && readAt > used.get(id)
+  }
+}
+
+/** Seconds since the answer that is shown was asked for; a failed read since then changes nothing. */
+export const sinceRead = (readAt, now) => readAt > 0 ? Math.max(0, Math.floor((now - readAt) / 1000)) : 0
+
+/**
+ * A code's row. pairs: checkNearby's (a pair's `via` names the code that made it); since: seconds since the share
+ * was read; known: the devices were read after the code was used (usedCodes). -> { state, text, act: 'revoke' (it takes something away) | 'remove' (only the line), pair: the device or null,
+ * unsure: used, by a device not known yet }
+ */
+export function playRow (p, pairs = [], since = 0, known = true) {
+  const pair = pairs.find(x => x.via === p.id) || null
+  if (pair) return { state: 'used', text: `used by ${pair.name}`, act: 'revoke', pair }
+  const left = p.left - since
+  if (p.state === 'open' && left > 0) return { state: 'open', text: `for one device, once · ${leftWords(left)}`, act: 'revoke', pair }
+  if (p.state === 'used' && !known) return { state: 'used', text: 'used', act: 'revoke', pair, unsure: true }
+  if (p.state === 'used') return { state: 'used', text: 'used · that device was removed', act: 'remove', pair }
+  if (p.state === 'void') return { state: 'void', text: 'ended: the bridge was started again, or its key was sent over the network unprotected', act: 'remove', pair }
+  return { state: 'expired', text: 'ran out before a device used it', act: 'remove', pair }
+}
+
+/** What the revoke dialog says. links: this bridge has ordinary links too, and nobody knows which device holds one. */
+export function revokeWords (row, links = false) {
+  if (!row.pair && !row.unsure) return TEXT.revokeOpen
+  const who = row.pair ? row.pair.name : 'The device that used it'
+  return `${who} can no longer play from here, and the access this code gave it ends at once.${links ? ` If it also has an ordinary link, it still sees the list until you revoke that link.` : ''}`
+}
+
+/** Why a code or link could not be revoked. status: null when nothing answered. */
+export function revokeError (status) {
+  if (status === 404) return 'It is gone already.'
+  return `${status == null ? 'The bridge did not answer' : 'The bridge could not do it'}, so it may still work. Look at the list, and try again.`
+}
+
+/** The lasting notice of a device that came in with a code, or null. The oldest first; the asking card (promptOf) goes before it. */
+export function newPairNotice (n) {
+  const list = (n?.pairs || []).filter(p => p.isNew)
+  if (!list.length) return null
+  const p = list.reduce((a, b) => b.made < a.made ? b : a)
+  return {
+    pid: p.pid,
+    name: p.name,
+    ip: p.ip,
+    title: `${p.name} used your code`,
+    text: `It can see this bridge’s list${p.stream ? ' and play what this computer has downloaded' : ''}, until you remove it. If it is not yours, remove it.`,
+    count: list.length > 1 ? `1 of ${list.length}` : ''
+  }
+}
+
+/** Why a play link did not connect, in words. why: the bridge's word for it (POST /remotes/play). */
+export function codeError (status, why = '', error = '', addr = '') {
+  switch (why) {
+    case 'used': return 'That code was used already. If you just used it here, this device may be connected: look under devices, then libraries. It works for one device, once: make a new one on the other computer. If no device of yours used it, remove the one that did there, under sharing.'
+    case 'expired': return 'That code ran out: it works for 10 minutes. Make a new one on the other computer.'
+    case 'void': return 'That code was ended: the bridge there was started again, or its key was sent over the network unprotected. Make a new one on the other computer.'
+    case 'full': return 'The other computer allows 16 devices already. Remove one there, then open this code again.'
+    case 'no': return 'The other computer does not let this device in: it is blocked there, or this code is from this very device.'
+    case 'refused': return 'The other computer does not know that code. It may have been revoked, or the bridge there is older than 0.10.'
+    case 'busy': return 'Too many wrong codes came from here. Try again in a few minutes.'
+    case 'unreachable': return `No answer${addr ? ` at ${addr}` : ''}. Check that sharing is on there and that both devices are on the same network, or both on Tailscale.`
+    case 'bad': return 'What answered is not the bridge that made this code. Make a new one on the other computer.'
+    case 'lost': return 'The last step did not finish, and the other computer may have let this device in. Look there, under sharing: remove this device if it is listed, then make a new code.'
+  }
+  const e = String(error || '')
+  if (status === 0) return 'This needs the bridge on this device.'
+  if (status == null) return 'The bridge on this device stopped answering. Look under devices, then libraries, before you open the code again: it may have connected.'
+  if (status === 403 && /address/.test(e)) return 'That computer is on no network this device is on. Join its home network, or turn on Tailscale on both.'
+  if (status === 403) return TEXT.notOwn
+  if (status === 404 || status === 405) return TEXT.tooOld
+  if (status === 409) return 'This bridge already remembers 8 others. Remove one first, then open this code again.'
+  if (status === 400) return 'That is not a code from a bridge.'
+  return 'This bridge could not begin to connect. The code was not used: open it again.'
+}
+
+/** The dialog for a play link: what the press agrees to. available, on: play from your other Motes on this device (null: not known). */
+export function consentLines ({ available, on }) {
+  return [TEXT.consent, available === false ? TEXT.cannotHere : on === false ? TEXT.turnsOn : '', TEXT.once].filter(Boolean)
+}
+
+/** After connecting: entries this device had for the same computer already. names: theirs. */
+export const sameWords = names => `That computer says it is the one this device already knows as ${names.map(n => `“${n}”`).join(' and ')}. ${names.length > 1 ? 'Those entries still show' : 'That entry still shows'} its list, but only the new one can play from it. Remove nothing you are not sure about.`
+
+/**
+ * Whose list names this torrent, from the listings the page already holds: null when nobody's does, its name when
+ * exactly one does, '' when more than one (or its name is unusable). Lending or not: see remotes.js lenderOf.
+ */
+export function listerOf (remotes, listings, hash) {
+  const h = typeof hash === 'string' ? hash.toLowerCase() : ''
+  const who = (remotes || []).filter(r => listings?.get(r.id)?.torrents?.some(t => t.infoHash === h))
+  return who.length ? who.length === 1 ? cleanName(who[0].name) : '' : null
+}
+
+/**
+ * Why a torrent another Mote lists is not played from it: one sentence and at most one press, or null. why: `/state`'s
+ * `fromMotes.why`, a word this page knows (bridges before it say none); name: listerOf.
+ * -> { text, act: null | { id: 'how' | 'on' | 'again', label } }
+ */
+export function whyNot (fromMotes, name) {
+  if (name == null || !plain(fromMotes) || fromMotes.attached === true) return null
+  const who = name || 'your other Mote'; const Who = name || 'Your other Mote'
+  switch (fromMotes.why) {
+    case 'not-allowed': return { text: `${Who} shares its list with this device but does not let it play from it.`, act: { id: 'how', label: 'how to allow it' } }
+    case 'off-here': return { text: 'Playing from your other Motes is switched off on this device.', act: { id: 'on', label: 'turn on' } }
+    case 'not-held': return { text: `${Who} has not downloaded this one. Playing from peers.`, act: null }
+    case 'unreachable': return { text: `${Who} is not answering. Playing from peers.`, act: { id: 'again', label: 'try again' } }
+    case 'private': return { text: 'Private torrents are never fetched from another Mote.', act: null }
+    case 'old-bridge': return { text: `The bridge on ${who} is too old to play from.`, act: null }
+    case 'not-here': return { text: 'This device cannot play from other Motes yet.', act: null }
+    default: return null
+  }
+}
+
+/** What to do on the other computer so that this one may play from it. */
+export const howLines = name => [`On ${name || 'the other computer'}, open devices, then sharing, and press “new link”.`, `Tick “${TEXT.box}”, make the link, and open its code on this device within 10 minutes.`]

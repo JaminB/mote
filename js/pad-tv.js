@@ -139,6 +139,15 @@ export function artId (url) {
 export const padMayPress = ({ view = '', danger = false, padNo = false, link = false, frame = false } = {}) =>
   !danger && !padNo && (REFUSED_VIEWS.has(view) ? link && frame : link || view !== 'bridges')
 
+const PLAYS = new Set(['toggle', 'rew', 'ffw', 'prev', 'next', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
+/**
+ * While this page itself is open as another Mote's remote: is a phone's message still carried out? Only what works
+ * the player (it goes on beside the layer). Nothing that moves, opens or types, nor changes what is on screen ('fill'
+ * lays the dock's full screen over the layer): a phone must not steer a third Mote
+ * through this one, nor a page its user cannot see.
+ */
+export const padPastLayer = m => m?.t === 'key' ? PLAYS.has(m.k) : ['seek', 'vol', 'sub', 'rate'].includes(m?.t)
+
 export const NOPE_EDGE = 'edge'
 
 /**
@@ -202,6 +211,14 @@ export function fieldKind ({ tag = '', type = '', padNo = false, editable = fals
   if (SECRET_TYPES.has(type) || padNo) return 'secret'
   return type === 'search' ? 'search' : 'text'
 }
+
+/**
+ * What a remote is told of the focused element: its name and, when it is a text field, its label. Nothing inside
+ * [data-pad="no"]: that is not the phone's to use, and may name other devices (the open remote does).
+ */
+export const mayTell = el => !!el && !el.closest?.('[data-pad="no"]')
+/** Did this press move the focus here, or find an edge? A refused one tells the phone nothing about where it stands. */
+export const movedFocus = (m, ok) => m.t === 'key' && /^(up|down|left|right)$/.test(m.k) && (ok === true || ok === NOPE_EDGE)
 
 /** The player's volume after a volume press. */
 export function nextVolume (vol, k) {
@@ -270,10 +287,21 @@ export const PAD_TEXT = {
   pair: 'pair a remote',
   off: 'No phone can control this Mote.',
   intro: 'A phone can be its remote: arrows, play and pause, typing. It works while Mote is open here.',
-  paired: 'paired',
+  paired: 'phones that control this Mote',
   qr: 'Scan with the phone’s camera. The link works once, for 10 minutes.',
   full: n => `${n} remotes at most. Remove one first.`,
   insecure: 'Remotes need Mote opened over https.',
+  noHost: 'A phone cannot control Mote in this browser.',
+  controls: 'Motes this device controls',
+  control: 'This device can be the remote of another Mote. On that Mote, open devices, then remotes, press “pair a remote” and copy the link. Paste it here.',
+  linkField: 'link from that Mote',
+  linkPair: 'pair',
+  linkBad: 'That is not a remote link from Mote.',
+  openRemote: 'open remote',
+  forget: 'forget',
+  forgetAsk: name => `Forget ${name}?`,
+  forgetBody: 'This device stops being its remote. Remove it there too, under devices, remotes.',
+  noRemote: 'The remote could not be loaded. Check the connection and try again.',
   removeAsk: name => `Remove ${name}?`,
   removeBody: 'It loses control at once. It can be paired again.',
   refused: 'Do that on this device.',
@@ -332,6 +360,9 @@ export function padLine (pad, live, now) {
   if (!pad.seen) return { dot: '', text: 'paired' }
   return { dot: '', text: 'last here ' + ago(now - pad.seen) }
 }
+
+/** The line of a Mote this device controls (pad-mount.js controlled). */
+export const controlLine = (t, now) => t.live ? { dot: 'live', text: 'connected' } : { dot: '', text: t.name ? 'last used ' + ago(now - t.used) : 'not connected yet' }
 
 export function ago (ms) {
   const m = Math.floor(Math.max(0, ms) / 60e3)
