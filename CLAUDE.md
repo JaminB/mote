@@ -90,6 +90,15 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
    more bytes than it was asked with; nothing is announced unasked. Asking never works over Tailscale or carrier NAT.
+   The same port answers one other message, the **meeting point** (`meet.rs`, setting `meet`, off by default, applied at
+   once; sharing never turns it on, and it never makes a search answered): a STUN Binding request of exactly 20 bytes (no
+   attributes) gets 32 bytes that hold only the sender's own address and port, so a phone's and this computer's browser
+   learn their addresses on a network they share. It is the one keyless answer (browsers send a bare request) and the one
+   longer than its question, so: only to this machine, an on-link private address (`home_nets` takes a VPN's shared
+   /16 to /30 subnet for a home network too: adapter names do not tell them apart on Windows), or `100.64.0.0/10` while this
+   machine has a Tailscale address (told by address and adapter, `tailscale_ip`, not by whether it runs); never a public address or a source port below 1024; at most 4 answers a second per address and 40 in
+   all; anything else gets silence. The socket is open while sharing (with a `nearby.json`) or `meet` needs it, never otherwise.
+   `/bridge` tells the page only `on`, `port` and seconds since another device was answered, never an address.
    **Torrent data leaves this bridge for another only so, and comes from another only through this bridge's own
    loopback peer** (`relay_shim.rs`, started by `relay_pull.rs` the first time a torrent has a lender: 127.0.0.1 on a
    port the OS picks, admitting only a socket whose other end this process holds (`own_socket`: the owner's process id of
@@ -107,7 +116,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    checked by `relay_pull.rs` before the seeder gets it and again by the seeder; librqbit checks it again and writes it.
    Nothing from another bridge is trusted: every answer opens only for its own request and status under the pair's key. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
    the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
-   listener or another UDP message. Never add another tokenless route. Never lend to a link, lend a private torrent,
+   listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route. Never lend to a link, lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
@@ -259,6 +268,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
+   the meeting point's `stun_request_ok` / `sender_of` / `Meet::answer` / `socket_wanted` in `meet.rs` with the settings patch for `meet`,
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
@@ -500,6 +510,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 process against 127.0.0.1 through a cfg(test)-only scope)
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
+                meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)
                 trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
                 every tracker as given for later checks, merge lists, check asks in lists of 32, 512 a round
                 (`batches`, `learn`; the one recorder of what a check decided); the tracker policy: what a load gives
@@ -569,7 +580,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
-  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `servable` / `spans` / `have_bits` / `layout` / `query` / `relay_request_ok` / `Lender::admit` in `relay_host.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
+  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `servable` / `spans` / `have_bits` / `layout` / `query` / `relay_request_ok` / `Lender::admit` in `relay_host.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in), all of `meet.rs`,
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
@@ -1485,6 +1496,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
+  **The meeting point** (0.10, `meet.rs`, setting `meet`, off by default): the bridge's half only, unit-tested and over one
+  socket pair on 127.0.0.1; the page neither turns it on nor asks it yet. That browsers send a STUN server exactly 20 bytes was
+  read in libwebrtc's and nICEr's sources and seen from desktop Chrome only. Never run: a phone asking, Safari or Firefox asking,
+  the firewall letting a question in, and which address an answer leaves from with a VPN on the default route (the socket is
+  bound to every address and the system picks by its route to the sender, as for a search's answer; a browser drops an answer from another
+  address than it asked, as happens with two adapters on one subnet when it asked the other one), to an on-link and to
+  a Tailscale sender. Any device on the home network can use up the 40 answers a second, and phones then ask in vain.
   **Lending to a pair** (0.9, `relay_host.rs`, `stream` per pair in `nearby.json`, off by default; the allow prompt's
   box and the pair row's **can play from here**): unit-tested, and over HTTP in process on 127.0.0.1 (ask, allow with
   stream on, the epoch learnt from a sealed 409, `have` and every held piece opened and hash-checked, and the refusals:

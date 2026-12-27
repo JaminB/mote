@@ -260,7 +260,8 @@ torrent gets them at its next load. A temporary run (`--no-cache`) has no backgr
 torrent gets public trackers only when a request waits for them (above).
 
 Going back to a 0.8 bridge after 0.9: it sets aside a `settings.json` that holds `fromMotes` (written only when it
-is on) and starts with the default settings, as below; turn `fromMotes` off before going back.
+is on) and starts with the default settings, as below; turn `fromMotes` off before going back. The same goes for
+`meet` and a bridge before 0.10.
 
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
@@ -1258,11 +1259,11 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
                 "autostart": true, "trackerList": true, "fromMotes": false, "incoming": false,
-                "peerPort": null, "health": true },
+                "peerPort": null, "health": true, "meet": false },
   "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
   "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart", "trackerList", "fromMotes",
-           "health"],
+           "health", "meet"],
   "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit", "incoming", "peerPort"],
   "install": { "state": "installed", "path": "C:\\Users\\a\\AppData\\Local\\Programs\\mote\\mote-bridge.exe",
                "autostart": { "supported": true, "on": true } },
@@ -1272,7 +1273,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "incoming": { "on": false, "port": null, "listening": false, "peers": 0, "reached": false },
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
-                 "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 }
+                 "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
+  "meet": { "on": false, "port": null, "heard": null }
 }
 ```
 
@@ -1315,6 +1317,12 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `on`: the setting in effect. `trackers.usable`: the public UDP trackers this run found usable;
   `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
   rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
+- `meet` (0.10): the [meeting point](#meeting-point-udp-6683); its presence says the bridge has it. `on`: the
+  setting in effect. `port`: the UDP port that answers (6683), or `null` while it is off or when another program
+  has the port (`on` with `port: null`; saving any setting tries it again). `heard`: whole seconds since the
+  last answer to a device other than this computer, `null` when there was none since it was turned on in this
+  run. Never an address: the addresses to ask at are `addr` and `tailscale` of [`GET /share`](#get-tokenshare),
+  there also while sharing is off.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
   (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
@@ -1348,10 +1356,11 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
 | `fromMotes` | bool (default `false`, 0.9) | now | play from other Motes that let this one stream (see "Playing from a pair"): off lets go of every lender at once and asks none; never for a private torrent. Windows and Linux only: elsewhere `400` `fromMotes is not available on this system` and named in `locked` |
 | `health` | bool (default `true`) | now | stream health (see [Stream health](#stream-health)): off answers `POST /health` with `403` `turned off in the bridge settings` and asks no tracker. It names nothing: the trackers are the bridge's own |
+| `meet` | bool (default `false`, 0.10) | now | the [meeting point](#meeting-point-udp-6683): answer "which address do you see me at?" on UDP 6683 to devices on this computer's own networks. Off closes the port at once unless sharing needs it. It names nothing: no address, port or device |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
-(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `fromMotes` only when `true`,
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `fromMotes` and `meet` only when `true`,
 `incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
@@ -1763,6 +1772,9 @@ interface that is neither internal nor Tailscale's. "On-link" means: another mac
 
 So any device on a network the owner chose can learn the computer's name, `bid`, share port and `pk`.
 
+The same port also answers one other question, only while the setting `meet` is on: see
+[Meeting point](#meeting-point-udp-6683). When only `meet` opened the port, searches get no answer.
+
 ### Asking
 
 1. The guest makes an X25519 key and 16 random bytes `gn` for this ask, and posts a **knock** with
@@ -1991,6 +2003,57 @@ Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
 Takes access away at the next request (a bridge allowed a moment ago and not told yet is not told any more), or unblocks. `204`, also for an unknown id.
+
+## Meeting point (UDP 6683)
+
+Added in 0.10 (`meet.rs`). Off until the setting `meet` is turned on ([`PUT /settings`](#put-tokensettings)); sharing does
+not turn it on. A browser hides its own home address from a page, and with a VPN that carries the default route it
+offers only the VPN's. So this computer's page and a phone's page each name the bridge as a STUN server,
+`stun:<addr>:6683` with the `addr` and `tailscale` of `GET /share`: the bridge tells each the address it sees it at,
+which is the one the other can reach. A phone that reaches neither address gets no extra candidate and loses nothing.
+
+A subset of STUN (RFC 8489) over IPv4 UDP, on the port searches use (6683, never another: when a program has it,
+`meet.port` is `null`):
+
+| Request (exactly 20 bytes) | |
+| --- | --- |
+| 0..2 | `00 01` Binding request |
+| 2..4 | `00 00` length: no attributes |
+| 4..8 | `21 12 a4 42` magic cookie |
+| 8..20 | transaction id, any |
+
+| Answer (exactly 32 bytes) | |
+| --- | --- |
+| 0..2 | `01 01` Binding success |
+| 2..4 | `00 0c` length 12 |
+| 4..8 | `21 12 a4 42` |
+| 8..20 | the request's transaction id |
+| 20..24 | `00 20 00 08` XOR-MAPPED-ADDRESS, 8 bytes |
+| 24..26 | `00 01` IPv4 |
+| 26..28 | the sender's port XOR `2112`, big-endian |
+| 28..32 | the sender's address XOR `2112a442`, big-endian |
+
+- Anything else gets silence, never a STUN error: another length, type or cookie, or any attribute. Browsers
+  send a STUN server the bare 20 bytes: libwebrtc (`StunBindingRequest` in `stun_port.cc`: Chrome, Edge, Safari)
+  adds no attribute, and Firefox (nICEr's `nr_stun_build_req_no_auth`) none either. Read in their sources on 2026-12-26; seen
+  on the wire from desktop Chrome only.
+- Answered: this computer (loopback, or one of its own private or `100.64.0.0/10` addresses), another device on-link on a home network
+  (as [above](#bridges-nearby): any adapter with a private address and a /16 to /30 mask, so also a VPN's shared subnet, whose
+  hosts then learn their own address), and any `100.64.0.0/10` address while this computer has a Tailscale address. Never a public
+  address, IPv6, or a source port below 1024.
+- At most 4 answers a second to one address and 40 in all. Both browsers ask again when an answer does not
+  come (after 100 to 250 ms, then ever later).
+- The answer leaves from the address the system picks by its route to the sender (the socket is bound to every
+  address), as a search's answer does. Browsers take it only from the address they asked. That is the same one
+  for a device on the home network and one on the tailnet, but not when this computer has two adapters
+  on one subnet and was asked at the other one; that request then goes unanswered for the browser.
+- It says only what the sender's own packet carried: no name, id, key or version. It shows that something
+  answers STUN here.
+
+It cannot carry a key (a browser sends a bare request), so a sender's address can be forged by a device that can already send
+to this port. Such a device makes the bridge send at most 128 bytes a second of STUN to one private address, 1280
+in all, 1.6 times what it sent itself, less than it could send there directly. An answer is never a question, so
+two bridges cannot be set to answer each other.
 
 ## Flags
 

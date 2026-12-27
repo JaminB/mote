@@ -1201,6 +1201,7 @@ fn info_json(app: &App) -> Value {
         "incoming": incoming,
         "health": health_json(app),
         "fromMotes": app.pull.bridge_json(),
+        "meet": app.meet.lock().unwrap().json(mono(app), udp_open(app)),
     })
 }
 
@@ -1403,6 +1404,10 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
         *cur = next;
         apply_live(&app, &cur);
     }
+    {
+        let _g = app.share_op.lock().await;
+        answer_udp(&app).await;
+    }
     Json(info_json(&app)).into_response()
 }
 
@@ -1444,6 +1449,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.health.on.store(s.health, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
     app.pull.set_on(s.from_motes);
+    app.meet.lock().unwrap().set_on(s.meet); // its socket: `answer_udp`
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
         r.cache_limit = s.cache_limit;
@@ -1455,6 +1461,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.autostart = s.autostart;
     r.tracker_list = s.tracker_list;
     r.health = s.health;
+    r.meet = s.meet;
     r.from_motes = crate::relay_pull::usable(s.from_motes, crate::relay_pull::AVAILABLE);
 }
 
@@ -2037,7 +2044,7 @@ async fn share_put(State(app): S, body: Bytes) -> Response {
         if let Err(r) = saved {
             return r;
         }
-        stop_sharing(&app);
+        stop_sharing(&app).await;
     }
     Json(share_json(&app)).into_response()
 }
@@ -2102,53 +2109,98 @@ pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> 
         .await;
     });
     *app.share_listener.lock().unwrap() = Some((port, task));
-    start_answering(app);
+    answer_udp(app).await;
     Ok(port)
 }
 
-/// Answer searches from the home network (`Nearby::discovery` decides, silent unless the owner made
-/// this bridge visible there). When the port is taken this bridge cannot be found; links still work.
-fn start_answering(app: &Arc<App>) {
+/// The UDP port for searches and the meeting point is open.
+fn udp_open(app: &App) -> bool {
+    app.nearby_task.lock().unwrap().is_some()
+}
+
+/// Open the UDP port, or close it, as sharing and the setting `meet` ask (`meet::socket_wanted`).
+/// `answer_to` decides what is answered. When the port is taken this bridge cannot be found and
+/// `/bridge`'s `meet.port` is null; links still work, and the next call tries again. One call at a
+/// time (`share_op`, or the start).
+pub async fn answer_udp(app: &Arc<App>) {
+    let sharing = share_port(app).is_some() && app.nearby.is_some();
+    let meet = app.meet.lock().unwrap().on();
+    if !crate::meet::socket_wanted(sharing, meet) {
+        let old = app.nearby_task.lock().unwrap().take();
+        if let Some(task) = old {
+            // until the task is gone its socket holds the port
+            task.abort();
+            let _ = task.await;
+        }
+        return;
+    }
+    if udp_open(app) {
+        return;
+    }
     let bind = || {
         let s = std::net::UdpSocket::bind(("0.0.0.0", crate::nearby::UDP_PORT)).ok()?;
         s.set_nonblocking(true).ok()?;
         tokio::net::UdpSocket::from_std(s).ok()
     };
-    let Some(sock) = app.nearby.as_ref().and_then(|_| bind()) else {
+    let Some(sock) = bind() else {
         return;
     };
     let a = app.clone();
     // the interfaces are listed at most every 5 s, however many questions arrive
-    let mut nets: Option<(std::time::Instant, Vec<crate::nearby::Net>)> = None;
+    let mut seen: Option<(std::time::Instant, crate::meet::Here)> = None;
     let name = crate::share::host_name();
     let task = tokio::spawn(crate::nearby::respond(sock, move |b, src| {
-        let port = share_port(&a)?;
-        if nets
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5))
-        {
-            nets = Some((std::time::Instant::now(), home_nets()));
-        }
-        let mut n = a.nearby.as_ref()?.lock().unwrap();
-        n.discovery(mono(&a), b, src, &nets.as_ref()?.1, &name, port)
+        answer_to(&a, b, src, &mut seen, &name)
     }));
-    if let Some(old) = app.nearby_task.lock().unwrap().replace(task) {
-        old.abort();
+    *app.nearby_task.lock().unwrap() = Some(task);
+}
+
+/// One datagram: the meeting point's question (`Meet::answer` decides, only while `meet` is on), else
+/// a search (`Nearby::discovery` decides, only while sharing is on, silent unless the owner made this
+/// bridge visible on that network).
+fn answer_to(
+    app: &App,
+    b: &[u8],
+    src: std::net::SocketAddrV4,
+    seen: &mut Option<(std::time::Instant, crate::meet::Here)>,
+    name: &str,
+) -> Option<Vec<u8>> {
+    let stun = crate::meet::stun_request_ok(b).is_some();
+    let port = share_port(app);
+    let on = if stun {
+        app.meet.lock().unwrap().on()
+    } else {
+        port.is_some()
+    };
+    if !on {
+        return None;
     }
+    if seen
+        .as_ref()
+        .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5))
+    {
+        let ifs = crate::nearby::ifaces().unwrap_or_default();
+        *seen = Some((std::time::Instant::now(), crate::meet::Here::of(&ifs)));
+    }
+    let here = &seen.as_ref()?.1;
+    if stun {
+        let mut m = app.meet.lock().unwrap();
+        return m.answer(mono(app), b, src, here).map(Vec::from);
+    }
+    let mut n = app.nearby.as_ref()?.lock().unwrap();
+    n.discovery(mono(app), b, *src.ip(), &here.nets, name, port?)
 }
 
 /// Close the share listener. A connection kept open is refused at its next request (`share_guard`).
 /// Searches get no answer any more, and requests that wait are dropped.
-fn stop_sharing(app: &App) {
-    if let Some(task) = app.nearby_task.lock().unwrap().take() {
+async fn stop_sharing(app: &Arc<App>) {
+    if let Some((_, task)) = app.share_listener.lock().unwrap().take() {
         task.abort();
     }
     if let Some(n) = &app.nearby {
         n.lock().unwrap().drop_requests();
     }
-    if let Some((_, task)) = app.share_listener.lock().unwrap().take() {
-        task.abort();
-    }
+    answer_udp(app).await;
 }
 
 async fn share_link_new(State(app): S) -> Response {
@@ -2489,7 +2541,7 @@ fn nearby_json(app: &App) -> Response {
     let facts = crate::nearby::Facts {
         name: &crate::share::host_name(),
         here: here_net(),
-        port: app.nearby_task.lock().unwrap().is_some(),
+        port: share_port(app).is_some() && udp_open(app),
     };
     Json(cell.lock().unwrap().view(mono(app), &facts)).into_response()
 }
@@ -4082,5 +4134,31 @@ mod tests {
             info.contains("\"fromMotes\": app.pull.bridge_json(),"),
             "{info}"
         );
+    }
+
+    /// The UDP port: each question has its own switch (a search sharing, a STUN request `meet`), so
+    /// neither opens the way for the other, and every change of either looks at the socket again.
+    #[test]
+    fn a_search_needs_sharing_and_a_stun_request_the_setting() {
+        let code = include_str!("api.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        for want in [
+            "leton=ifstun{app.meet.lock().unwrap().on()}else{port.is_some()};if!on{returnNone;}",
+            "ifstun{letmutm=app.meet.lock().unwrap();returnm.answer(mono(app),b,src,here).map(Vec::from);}",
+            "n.discovery(mono(app),b,*src.ip(),&here.nets,name,port?)",
+            "letsharing=share_port(app).is_some()&&app.nearby.is_some();",
+            "app.meet.lock().unwrap().set_on(s.meet);",
+            "r.meet=s.meet;",
+            "let_g=app.share_op.lock().await;answer_udp(&app).await;}Json(info_json(&app))",
+            "port:share_port(app).is_some()&&udp_open(app),",
+            "\"meet\":app.meet.lock().unwrap().json(mono(app),udp_open(app)),",
+        ] {
+            assert_eq!(code.matches(want).count(), 1, "{want}");
+        }
+        // sharing turned on, turned off, and a setting saved; the start is in main.rs
+        assert_eq!(code.matches("answer_udp(app).await;").count(), 2);
+        assert_eq!(code.matches("answer_udp(&app).await;").count(), 1);
+        assert!(include_str!("main.rs").contains("api::answer_udp(&app).await;"));
     }
 }

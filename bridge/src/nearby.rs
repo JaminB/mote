@@ -545,13 +545,18 @@ async fn search_on(
     out
 }
 
-/// Answer searches: `answer` decides, from the datagram and its sender.
-pub async fn respond(sock: UdpSocket, mut answer: impl FnMut(&[u8], Ipv4Addr) -> Option<Vec<u8>>) {
+/// Answer searches and the meeting point's question (`meet.rs`): `answer` decides, from the datagram
+/// and its sender. The socket is bound to every address, so the system picks the one an answer leaves
+/// from by its route to the sender.
+pub async fn respond(
+    sock: UdpSocket,
+    mut answer: impl FnMut(&[u8], SocketAddrV4) -> Option<Vec<u8>>,
+) {
     let mut buf = [0u8; QUERY_LEN + 1];
     loop {
         match sock.recv_from(&mut buf).await {
             Ok((n, SocketAddr::V4(src))) => {
-                if let Some(r) = answer(&buf[..n], *src.ip()) {
+                if let Some(r) = answer(&buf[..n], src) {
                     let _ = sock.send_to(&r, src).await;
                 }
             }
@@ -2545,7 +2550,7 @@ mod tests {
         let pk = n.key.pk;
         let seen = nets.clone();
         let task = tokio::spawn(respond(sock, move |b, src| {
-            n.discovery(5, b, src, &seen, "DESK-PC", 6683)
+            n.discovery(5, b, *src.ip(), &seen, "DESK-PC", 6683)
         }));
         let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let w = Duration::from_millis(500);
