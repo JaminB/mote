@@ -196,6 +196,7 @@ pub async fn follow_lenders(app: Arc<App>) {
         for h in all {
             app.pull.give(&app.session, &h, || handle_private(&h));
         }
+        app.pull.relist();
     }
 }
 

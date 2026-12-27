@@ -182,10 +182,10 @@ pub(super) fn with_preroll(app: &App, h: &Handle, run: Run, mut p: Plan) -> Plan
 }
 
 /// A stream of file `i` on a torrent that may have nothing selected, with every peer librqbit let go
-/// called back. librqbit 9.1 calls them back before it notes the new stream (`streaming.rs`
-/// `stream`), and its dialler (`task_peer_adder`), finding nothing wanted yet, may let go of them
-/// again, for as long as no other stream opens and nothing is selected. A second stream, let go at
-/// once, calls them back with the first one noted.
+/// called back. librqbit notes the stream before it calls them back (our patch, `mote-helpers-4`), but
+/// lets a peer go in two steps: a look whether a stream needs it, then the letting go. A stream opened
+/// just in between misses that peer until another stream opens, and nothing is selected that would call
+/// it back. A second stream, let go at once, does.
 pub async fn open_stream(
     h: Handle,
     i: usize,

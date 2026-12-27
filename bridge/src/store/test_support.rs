@@ -146,6 +146,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         peers: 1,
         library: None,
         seen: Default::default(),
+        tv_waits: Default::default(),
         plugins: None,
         fetch_slots: sem(1),
         ssdp_slot: sem(1),

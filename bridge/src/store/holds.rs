@@ -119,8 +119,10 @@ pub fn observe(app: &App) {
         .send_if_modified(|cur| std::mem::replace(cur, l) != l);
 }
 
+/// A page was in touch lately, or a TV waits for bytes now (its page may be long closed).
 pub fn page_alive(app: &App) -> bool {
-    now().saturating_sub(app.seen.load(Ordering::Relaxed)) < PAGE_TIMEOUT_SECS
+    app.tv_waits.load(Ordering::Relaxed) > 0
+        || now().saturating_sub(app.seen.load(Ordering::Relaxed)) < PAGE_TIMEOUT_SECS
 }
 
 // ---- "fetching now": the user's pauses, stop all, and the list. ----

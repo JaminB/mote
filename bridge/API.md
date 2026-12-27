@@ -473,11 +473,11 @@ a restart (of the page or of the bridge).
   | `why` | Meaning |
   | --- | --- |
   | `private` | the torrent is private: never |
-  | `not-allowed` | one has it, and none that has it allowed this one to play from it (also a library linked with a share link); or the one that did refuses now: it said it holds pieces of it before, or refuses its list too |
+  | `not-allowed` | one has it, and none that has it allowed this one to play from it (also a library linked with a share link); or the one that did refuses now, and refuses its list too or no longer says there that this bridge may play |
   | `old-bridge` | the same, and every one that has it is from before 0.10 |
   | `off-here` | one allows it, and `fromMotes` is off here |
   | `unreachable` | one allows it, and does not answer (or failed too often) |
-  | `not-held` | one allows it and answered, and holds no piece of it |
+  | `not-held` | one allows it and answered, and holds no piece of it; or it refuses it after it held some, and its list, read again since, still allows it |
 
   The first that fits, in that order, over all bridges whose list names it. A page may know `not-here` too; this bridge
   never sends it (there is no system any more where it cannot). A page must take a word it does not know as `null`.
@@ -1162,7 +1162,8 @@ The one route without the token. Serves the ticket's file exactly as
 `GET /{token}/t/{hash}/{i}` does (same code: `Range`, `206`, `416`, kept files from the keep
 directory, fetching from peers when needed), plus `transferMode.dlna.org: Streaming` and a
 `contentFeatures.dlna.org` header for DLNA renderers. Reads through a ticket count as "the page is
-in touch", so playback on the TV keeps fetching after the page is closed. `{name}` is decoration
+in touch" when they get bytes and for as long as they wait for some, so playback on the TV keeps
+fetching after the page is closed, also after a long pause. `{name}` is decoration
 for renderers that look at the extension and is never used to find anything.
 
 - Without `--lan`: always `404`. (Without `--lan` the bridge listens on `127.0.0.1` only, so the
@@ -2079,11 +2080,14 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   dropped before its bytes come, and after that as soon as another is asked.
 - Nothing from another bridge is trusted: an answer opens only under the pair's key for its own request and status,
   and a piece goes to librqbit only once its SHA-1 is the info dict's (librqbit checks it again).
+- A lender that refuses (`404`) a torrent it held pieces of does not say why, on purpose. Its list is read once more, not
+  within a minute of the last time, and `why` in `/state` follows from it.
 - A lender that answers `404` for a piece it said it holds is asked for nothing more of that torrent until it said again
   what it holds: asked at once (one `have` a second), then 2, 4 … 70 s later while it gives no piece between.
   `429` and `503` wait 1 s and 2 s (another lender that holds the piece and is not waiting is
   asked first) and, when no other lender holds the piece, the same lender is asked again while half of the
-  piece's bound is left; neither is counted as a failure. Anything else (no answer in time,
+  piece's bound is left; neither is counted as a failure. What comes of that last request when the bound ends counts as
+  one if it is less than half of the piece, or not all of it for the second time in a row. Anything else (no answer in time,
   a bad seal, a wrong piece) hides that lender until a `have` answers, after 2 s, doubling to 2 minutes; after 4 pieces
   in a row that failed, whatever its `have` answered between them, it is left for this run. One that leaves 4 `have` in a
   row unanswered is left until its list is had again; one absence counts once each try, however many torrents it lends.

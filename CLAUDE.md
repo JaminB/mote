@@ -1214,7 +1214,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the kept pieces, a park then a later load resuming, a failed load leaving its `.bitv` for the next load and a discard
   leaving none). Never run: a real bridge with a torn session list, a power cut,
   24 players at once, a real stuck read, starved piece writes before or after the change (the
-  starvation itself was read from librqbit's code, never reproduced). A read with no lease (an older page, a renderer)
+  starvation itself was read from librqbit's code, never reproduced). A TV's read counts as a page in touch
+  while it waits for bytes (`streams::Waits`, `App.tv_waits`; up to 0.9.2 one that asked again 90 s after the
+  last sign of life waited for a file nothing fetched; tested in process, never with a real TV).
+  A read with no lease (an older page, a renderer)
   ends after 10 minutes without data, even when its player is still waiting for peers; an abandoned read of a file a
   live lease names keeps its slot until that lease ends.
 * Peer connections (0.8.0): `session_options` gives librqbit a 4 s connect timeout (`peer_opts`, its default 10 s; the
@@ -1256,7 +1259,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-3`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-4`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
   `crates/librqbit/src`. Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
@@ -1655,7 +1658,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
   again for 1, then 5, then 15 minutes; that of a lender left for its silence only for the minute, `silenced`) said `"relay": 1` and named the torrent what it holds (`have`, at most every
   20 s; one too busy to say, 429 or 503, again by itself 4 times, `ask_again`; one that answers 404 for
-  a piece it said it holds gives none more before it said again what it holds, `gone_stale`). Nothing waits for it. Once one holds a piece its lenders are librqbit's local peer of that torrent, running or not,
+  a piece it said it holds gives none more before it said again what it holds, `gone_stale`; one that refuses the
+  `have` after it held pieces has its list read once more, `relist`, since only that tells a leave taken back
+  from data gone, `why`). Nothing waits for it. Once one holds a piece its lenders are librqbit's local peer of that torrent, running or not,
   no reload; librqbit picks who brings each piece by the pace the bridge declares (`Motes::pace`, measured on the last
   pieces; of several lenders the slowest needed, `slowest_needed`: librqbit does not say for which piece it asks). A torrent
   deleted or no longer loaded is let go (`Pull::let_go`, `let_go_unloaded` in the tick). Pieces that lender lacks come from the
@@ -1668,8 +1673,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   before it is counted as failed, unless librqbit asked another peer for it meanwhile; at most 4 times in a run (2, 4, 8 s apart), and answering its
   `have` between them does not start that count again (it did in 0.9); one busy (429, 503) is waited for (1 s, 2 s)
   within the same bound while a request still has room (12 s, at most
-  a quarter of the bound), another lender not waiting asked first, and not counted as a failure unless the
-  request after the refusal gets no answer at all. Unit-tested, against `relay_host`'s own routes and a scripted lender on
+  a quarter of the bound), another lender not waiting asked first, and counted as a failure only when the request after
+  the refusal brings less than half of the piece in time, or for the second time in a row not all of it (`late_counts`,
+  `Standing::nearly`). Unit-tested, against `relay_host`'s own routes and a scripted lender on
   127.0.0.1, and against real librqbit sessions (`relay_proof_*`; the ones with a real seed not on Windows).
   Never run between two real bridges, on a real network or over Tailscale. A wrong piece from one lender ends the
   torrent's connection to all its lenders for a moment (they are one peer). **A bridge before 0.10**
