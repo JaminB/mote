@@ -203,6 +203,8 @@ describe('padSignal', () => {
     const p = go(WS)
     all[0].drop()
     await expect(p).rejects.toMatchObject({ code: 'offline' })
+    const gone = new AbortController(); gone.abort()
+    await expect(padSignal({ trackers: ['wss://a'], hash: HASH, peer: PEER, offerIds: [OID], offer: OFFER, WebSocket: WS, signal: gone.signal })).rejects.toMatchObject({ code: 'closed' })
     await expect(padSignal({ trackers: [], hash: HASH, peer: PEER, offerIds: [OID], offer: OFFER, WebSocket: WS })).rejects.toMatchObject({ code: 'offline' })
   })
   it('does not say the page is silent when no tracker ever connected', async () => {

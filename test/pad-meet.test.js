@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { encodeHint, decodeHint, meetServers, hintFrom, homeCandidate, withoutHome, sealSdp, openSeal, unsealed, MAX_HOME } from '../js/pad-meet.js'
+import { describe, it, expect, vi } from 'vitest'
+import { encodeHint, decodeHint, meetServers, hintFrom, homeCandidate, withoutHome, sealSdp, openSeal, unsealed, MAX_HOME, meetWord } from '../js/pad-meet.js'
 import { b64uEncode } from '../js/codec.js'
 import { newPad, newRoom, roomHash } from '../js/pad-pair.js'
 
@@ -93,4 +93,54 @@ describe('the seal', () => {
     expect(sdp).not.toContain('10.0.0.')
     expect((await openSeal({ sdp, role: 'answer', ...k })).c).toHaveLength(MAX_HOME)
   })
+})
+
+describe('what phones are told while the bridge is slow', () => {
+  const rig = () => {
+    const asked = []; const infos = []; const hints = []
+    const word = meetWord({ read: () => new Promise((resolve, reject) => { asked.push({ say: (hint, info = { hint }) => resolve({ hint, info }), fail: reject }) }), onInfo: i => infos.push(i), onHint: h => hints.push(h) })
+    return { word, asked, infos, hints }
+  }
+  const fake = async f => { vi.useFakeTimers(); try { await f(ms => vi.advanceTimersByTimeAsync(ms)) } finally { vi.useRealTimers() } }
+
+  it('says after 0.8 s what it knew, and hears an answer that comes later', () => fake(async pass => {
+    const { word, asked, infos, hints } = rig()
+    let got; word.now().then(v => { got = v })
+    await pass(799); expect(got).toBe(undefined)
+    await pass(1); expect(got).toBe(null)
+    await pass(2200); asked[0].say('H1'); await pass(0)
+    expect(infos).toEqual([{ hint: 'H1' }]) // the switch can be drawn
+    expect(hints).toEqual(['H1'])
+    word.now().then(v => { got = v }); await pass(0); asked[1].say('H1'); await pass(0)
+    expect(got).toBe('H1'); expect(hints).toEqual(['H1'])
+  }))
+  it('never gives the old hint once the switch went off, also from an answer still on its way', () => fake(async pass => {
+    const { word, asked, hints } = rig()
+    word.now(); await pass(0); asked[0].say('H1'); await pass(0)
+    word.now(); await pass(0) // asked while it was on
+    word.saved(false)
+    expect(hints).toEqual(['H1', ''])
+    let got; word.now().then(v => { got = v }); await pass(800)
+    expect(got).toBe('')
+    asked[1].say('H1'); await pass(0)
+    word.now().then(v => { got = v }); await pass(800)
+    expect(got).toBe(''); expect(hints).toEqual(['H1', ''])
+  }))
+  it('switched on, says nothing of what was before; switched off elsewhere, phones hear it late', () => fake(async pass => {
+    const { word, asked, hints } = rig()
+    word.now(); await pass(0); asked[0].say('H1'); await pass(0)
+    word.saved(true)
+    let got; word.now().then(v => { got = v }); await pass(800); expect(got).toBe(null)
+    asked[1].say('H2'); await pass(0)
+    word.now().then(v => { got = v }); await pass(800); expect(got).toBe('H2')
+    asked[2].say(''); await pass(0)
+    expect(hints).toEqual(['H1', null, 'H2', ''])
+  }))
+  it('an older answer that comes last changes nothing, and a failed one leaves what was known', () => fake(async pass => {
+    const { word, asked, hints } = rig()
+    word.now(); word.now(); await pass(0)
+    asked[1].say('H2'); await pass(0); asked[0].say('H1'); await pass(0)
+    let got; word.now().then(v => { got = v }); await pass(0); asked[2].fail(new Error('gone')); await pass(0)
+    expect(got).toBe('H2'); expect(hints).toEqual(['H2'])
+  }))
 })

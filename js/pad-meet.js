@@ -55,6 +55,34 @@ export function hintFrom (info, share) {
   return encodeHint({ port: m.port, ips: [share?.addr, share?.tailscale] })
 }
 
+/**
+ * What to tell a phone, asked anew each time, since the address and the setting can change; a slow bridge does not hold
+ * up an answer: after `wait` ms it is what was said last. read() -> Promise<{ hint, info }>. A later answer still counts:
+ * onInfo(info) for every answer that is news, onHint(hint) when the hint is another one than before. An answer to a
+ * question asked before saved(), or older than one already heard, says nothing any more.
+ * -> { now() -> Promise<hint>, saved(on) (the owner just switched it: what was known before is not true now) }
+ */
+export function meetWord ({ read, onInfo = () => {}, onHint = () => {}, wait = 800, timers = globalThis }) {
+  let last = null; let asked = 0; let heard = 0
+  return {
+    now () {
+      const n = ++asked
+      const r = Promise.resolve().then(read).then(({ hint, info }) => {
+        if (n <= heard) return last
+        heard = n
+        onInfo(info)
+        if (hint != null && hint !== last) { last = hint; onHint(hint) }
+        return hint
+      }).catch(() => last)
+      return new Promise(resolve => {
+        const t = timers.setTimeout(() => resolve(last), wait)
+        r.then(v => { timers.clearTimeout(t); resolve(v) })
+      })
+    },
+    saved (on) { heard = asked; last = on ? null : ''; onHint(last) }
+  }
+}
+
 const CAND = /^(?:a=)?candidate:([A-Za-z0-9+/]{1,32}) 1 udp (\d{1,10}) (\d{1,3}(?:\.\d{1,3}){3}) (\d{1,5}) typ (host|srflx|prflx)(?: [^\r\n]*)?$/i
 
 /** A candidate line, written anew from the parts that matter: UDP, a private IPv4 address, a port of 1024 or more. Else null. */

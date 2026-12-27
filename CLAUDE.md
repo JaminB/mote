@@ -1525,7 +1525,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a
   bridge that reports `meet`. While it is on, the pairing link carries `&h=<hint>` (an older remote reads the link without it), both ends
   add `stun:<addr>:<port>` and Tailscale's to their ICE servers, and the page says the hint again after the handshake (`{ t: 'at' }`,
-  `FEATURES` 3, never to a lower level; '' when the switch is off). `GET /bridge` and `GET /share` are read at every offer. Private IPv4
+  `FEATURES` 3, never to a lower level; '' when the switch is off). `GET /bridge` and `GET /share` are read at every offer (`meetWord`: after 0.8 s
+  what was said last, never a hint from before the owner switched it; a later answer still redraws the switch and tells the phones). Private IPv4
   addresses never go to a tracker in what the bridge told: `sealSdp` takes them out of the SDP (also the `c=` line and `raddr`) and adds `a=x-mote:`,
   AES-256-GCM under HKDF of the pairing key and the room's hash; the page finds the phone by trying each paired key. A browser's own
   unhidden `host` address is sealed too, but stays as it was when the other end may not read the seal (an offer without one; a pairing without a

@@ -31,6 +31,7 @@ export function createPadHost (deps) {
   const claims = new Map()
   const offers = bucket(OFFERS)
   let pending = 0; let stopped = false
+  let told = null; let tells = 0 // the last hint tell() was given: newer than one asked for before it
   let lives = 0 // connections made so far: a try taken before the last of them no longer tells anything
   const peer = bin((fill || (a => crypto.getRandomValues(a)))(new Uint8Array(20)))
 
@@ -46,6 +47,7 @@ export function createPadHost (deps) {
         seal = await openSeal({ sdp: offer.sdp, role: 'offer', key: p.key, hash })
         if (seal) { from = p; break }
       }
+      const asked = tells
       const hint = await meet().catch(() => null)
       if (stopped) throw new Error('stopped')
       const a = await makeAnswer({ RTC, offer: { ...offer, sdp: unsealed(offer.sdp) }, hint, home: seal?.c, timers })
@@ -60,7 +62,8 @@ export function createPadHost (deps) {
       if (stopped) throw new Error('stopped')
       pending--
       const s = start(who, ch, pc, dc)
-      if (s.f >= 3 && hint != null) s.send({ t: 'at', h: hint })
+      const h = tells === asked ? hint : told
+      if (s.f >= 3 && h != null) s.send({ t: 'at', h })
     } catch (e) {
       timers.clearTimeout(giveUp)
       pending--
@@ -110,6 +113,6 @@ export function createPadHost (deps) {
     sessions: () => [...live.values()],
     kick (id) { live.get(id)?.close() },
     live: () => sig.live(),
-    tell (h) { if (h != null) for (const s of live.values()) if (s.f >= 3) s.send({ t: 'at', h }) }
+    tell (h) { if (h == null) return; told = h; tells++; for (const s of live.values()) if (s.f >= 3) s.send({ t: 'at', h }) }
   }
 }

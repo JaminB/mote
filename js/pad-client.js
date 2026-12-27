@@ -42,6 +42,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
   const hash = await roomHash(tv.room)
   const tries = [] // every peer connection made: all but the one that opened are closed
   let over = false; let closing = false
+  const enough = new AbortController() // one try opened, or all failed: an offer still on its way to a tracker is not sent
   // One offer through the trackers and its answer. h: the bridge to ask for this phone's address too, or ''.
   async function attempt (h) {
     const { pc, dc, offer } = await makeOffer({ RTC, hint: h, timers }).catch(e => { throw err('failed', e.message) })
@@ -50,12 +51,14 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     tries.push(t)
     // a page that gave a hint reads the seal; one that did not may be older, and still gets what it always got
     const sdp = await sealSdp({ sdp: offer.sdp, role: 'offer', key: tv.key, hash, hint: h, hosts: !!h, fill })
+    if (over) return null
     const { answer } = await padSignal({
-      trackers, hash: bin(hash), peer: bin(rand(new Uint8Array(20))), offerIds: Array.from({ length: OFFER_COPIES }, () => bin(rand(new Uint8Array(20)))), offer: { ...offer, sdp }, WebSocket, timers, timeoutMs
+      trackers, hash: bin(hash), peer: bin(rand(new Uint8Array(20))), offerIds: Array.from({ length: OFFER_COPIES }, () => bin(rand(new Uint8Array(20)))), offer: { ...offer, sdp }, WebSocket, timers, timeoutMs, signal: enough.signal
     })
     const seal = await openSeal({ sdp: answer.sdp, role: 'answer', key: tv.key, hash })
     t.h = seal?.h || ''
     await takeAnswer(pc, { ...answer, sdp: unsealed(answer.sdp) }, seal?.c)
+    t.answered = true
     return t
   }
   // The page's bridge may answer somewhere else than this phone was told (a new address, or none known yet): then
@@ -69,7 +72,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     if (!got) throw err('unreachable')
     return got
   }
-  const closeAll = keep => { over = true; for (const t of tries) if (t !== keep) try { t.pc.close() } catch { /* already gone */ } }
+  const closeAll = keep => { over = true; enough.abort(); for (const t of tries) if (t !== keep) try { t.pc.close() } catch { /* already gone */ } }
   try {
     const won = await reach()
     const { pc, dc } = won
@@ -95,7 +98,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     })
     return { name: hello.name, f: hello.f, send: m => ch.send(m), close () { closing = true; end() } }
   } catch (e) {
-    if (e.code === 'unreachable') e.saw = await iceSaw(tries.at(-1).pc, timers)
+    if (e.code === 'unreachable') e.saw = await iceSaw(tries.filter(t => t.answered).at(-1).pc, timers) // a try nobody answered knows nothing of the other end
     closeAll()
     throw typeof e.code === 'string' ? e : err('failed', e.message) // a browser's own error has a number for a code
   }
