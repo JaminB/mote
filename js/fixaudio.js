@@ -181,7 +181,8 @@ export class PcmPlayer {
     this.network = network; this.supply = createSupply()
     this.step = { phase: this.src ? 'read' : 'convert', at: Date.now() }
     this.reading = null // the slice being read: { idx, n, got, total, at, stop (an AbortController), dropped, done }
-    this.speed = null; this.fell = false; this.changedAt = 0
+    this.speed = null; this.fell = false
+    this.played = false // sound at the current speed was heard since the last seek or change of speed
     this.v = video; this.report = report
     this.chunks = new Map(); this.lastIdx = Infinity
     this.closed = false; this.holding = false; this.expectPause = false; this.want = false
@@ -217,7 +218,7 @@ export class PcmPlayer {
     on('playing', () => { if (!this.holding) this.schedule() })
     on('pause', () => { if (this.expectPause) this.expectPause = false; else this.want = false; this.stopAll() })
     on('waiting', () => this.stopAll())
-    on('seeking', () => { this.stopAll(); this.fell = false; this.moved() })
+    on('seeking', () => { this.stopAll(); this.fell = this.played = false; this.moved() })
     on('seeked', () => { if (!this.holding && !v.paused) { if (this.ahead() >= this.min) this.schedule(); else this.hold() } })
     on('ratechange', () => this.rateChanged())
     on('volumechange', () => { this.gain.gain.value = v.muted ? 0 : v.volume })
@@ -265,10 +266,17 @@ export class PcmPlayer {
 
   /** Seconds that must be ahead before it plays, as measured so far: null until something was measured. */
   needed () {
-    if (!this.cells || this.fell) return AUDIO_AHEAD // it fell behind: what was measured was too hopeful
-    const supply = this.supply.rate(this.network())
+    if (!this.cells) return AUDIO_AHEAD
+    const r = this.reading && !this.reading.done ? this.reading : null; const now = Date.now()
+    const hand = r?.since ? { bytes: r.got || 0, ms: now - r.since, quiet: now - r.at } : null
+    const net = this.network()
+    const supply = this.supply.rate(net, hand)
     if (supply === null) return null
-    return holdNeeded({ t: this.v.currentTime, reach: t => this.src.reach(t + this.src.start, CELL_TAIL), supply, last: this.lastIdx, rate: chunkRate(this.v.playbackRate), work: this.speed ? 1 / this.speed : 0, most: AUDIO_AHEAD })
+    const least = this.supply.least(net, hand)
+    return Math.max(this.fell ? AUDIO_AHEAD : 0, holdNeeded({ // it fell behind: what was measured was too hopeful
+      least,
+      t: this.v.currentTime, reach: t => this.src.reach(t + this.src.start, CELL_TAIL), supply, last: this.lastIdx, rate: chunkRate(this.v.playbackRate), work: this.speed ? 1 / this.speed : 0
+    }))
   }
 
   /**
@@ -305,8 +313,9 @@ export class PcmPlayer {
   // The playhead jumped, or the speed changed: look again now, and let go of a read nobody waits for any more.
   moved () {
     const where = { t: this.v.currentTime, has: i => this.chunks.has(i), last: this.lastIdx, cell: this.cell }
-    if (this.cells && !this.chunks.has(Math.floor(where.t / this.cell))) this.supply.reset() // another place, other peers
-    if (this.cells && this.reading && !this.reading.done && !stillWanted(this.reading, where)) { this.reading.dropped = true; this.reading.stop.abort() }
+    const same = this.reading && stillWanted(this.reading, where) // the run in hand is of use there too, and so is what it measured
+    if (this.cells && !same && !this.chunks.has(Math.floor(where.t / this.cell))) this.supply.reset() // another place, other peers
+    if (this.cells && this.reading && !this.reading.done && !same) { this.reading.dropped = true; this.reading.stop.abort() }
     this.wake?.()
   }
 
@@ -316,7 +325,7 @@ export class PcmPlayer {
   // enough is, the player holds (check), as after a far seek.
   rateChanged () {
     const r = chunkRate(this.v.playbackRate)
-    this.changedAt = Date.now()
+    this.played = false
     for (const [k, c] of this.chunks) if (c.rate !== r) this.chunks.delete(k)
     this.moved()
     this.schedule()
@@ -343,10 +352,11 @@ export class PcmPlayer {
     const a = this.ahead()
     if (this.holding) {
       const now = this.progress()
-      return a >= (now.need ?? Infinity) ? this.release() : this.report(now)
+      // nothing measured: enough all the same, as there may be nothing left to read that could be measured
+      return a >= (now.need ?? AUDIO_AHEAD) ? this.release() : this.report(now)
     }
     if (this.v.paused || this.v.seeking) { this.clock.at = Date.now(); return }
-    if (a < this.min) { this.fell = Date.now() - this.changedAt > 1000; return this.hold() } // a new speed's sound is still to be made
+    if (a < this.min) { this.fell = this.played; return this.hold() } // not when no sound played yet: a new speed's is still to be made
     if (this.outputStuck()) {
       this.stopAll()
       this.ctx.close().catch(() => {})
@@ -472,7 +482,8 @@ export class PcmPlayer {
     const { signal } = me.stop
     if (!this.head) this.head = new Blob([await s.header({ signal })])
     const from = performance.now(); const t0 = idx * this.cell + s.start
-    const body = await s.body(t0, t0 + n * this.cell, { signal, tail: this.cells ? CELL_TAIL : undefined, onBytes: (got, total) => { me.got = got; me.total = total; me.at = Date.now() } })
+    me.since = me.at = Date.now()
+    const body = await s.body(t0, t0 + n * this.cell, { signal, tail: this.cells ? CELL_TAIL : undefined, onBytes: (got, total) => { me.got = got; me.total = total; this.supply.quiet(Date.now() - me.at); me.at = Date.now() } })
     me.done = true
     this.supply.add(body.length, performance.now() - from)
     return body
@@ -516,6 +527,7 @@ export class PcmPlayer {
     src.connect(out)
     src.onended = () => { this.sources.delete(src); if (out !== this.gain) out.disconnect() }
     src.start(p.when, p.offset)
+    this.played = true
     this.sources.add(src); this.sched.add(i)
   }
 }

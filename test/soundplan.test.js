@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { statSync } from 'node:fs'
-import { AHEAD, CELL, CORE_BYTES, LEAST, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from '../js/soundplan.js'
+import { AHEAD, CELL, CORE_BYTES, LEAST, MOST, UNSURE, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from '../js/soundplan.js'
 
 const SR = 48000
 const set = (...cells) => { const s = new Set(cells); return i => s.has(i) }
@@ -91,14 +91,42 @@ describe('createSupply: how fast the film arrives', () => {
     s.add(3e5, 1000)
     expect(s.rate(0)).toBe(3e5)
   })
-  it('a dip of the network between two pieces is not its rate, a lasting one is; a whole file has none', () => {
+  it('the network counts with its mean over some seconds: neither a dip, a jump nor a lasting stop is hidden', () => {
     let at = 0; const s = createSupply(() => at)
     s.add(5e6, 20)
-    s.rate(8e5); at = 3000
-    expect(s.rate(0)).toBe(8e5)
-    at = 6000
+    expect(s.rate(8e5)).toBe(8e5)
+    at = 4000; expect(s.rate(0)).toBe(8e5) // it stood at 8e5 until now
+    at = 5000; expect(s.rate(4e6)).toBe(6.4e5) // the last second at 0
+    at = 12000; s.rate(0); at = 18000
     expect(s.rate(0)).toBe(0)
-    expect(s.rate(null)).toBe(2.5e8)
+    expect(s.rate(null)).toBe(2.5e8) // a whole file has no network
+  })
+  it('a read that stands still makes the supply slower while it stands', () => {
+    const s = createSupply(() => 0)
+    s.add(1e6, 1000)
+    expect(s.rate(null, { bytes: 0, ms: 3000 })).toBe(2.5e5)
+  })
+})
+
+describe('createSupply least: how far a quick start is believed', () => {
+  it('a whole file at once; a network only after 10 s of reading, the read in hand counted', () => {
+    const s = createSupply()
+    expect(s.least(null)).toBe(LEAST)
+    s.add(5e6, 4000)
+    expect(s.least(5e6)).toBe(UNSURE)
+    expect(s.least(5e6, { bytes: 1, ms: 6000, quiet: 100 })).toBe(LEAST)
+    s.add(5e6, 6000)
+    expect(s.least(5e6)).toBe(LEAST)
+  })
+  it('a pause seen, or going on, must be outlasted; the wait for a piece is none; another place forgets it', () => {
+    const s = createSupply()
+    s.add(5e6, 20000); s.quiet(900)
+    expect(s.least(5e6)).toBe(LEAST)
+    s.quiet(15000); s.quiet(200)
+    expect(s.least(5e6)).toBe(23)
+    expect(s.least(5e6, { bytes: 0, ms: 17000, quiet: 17000 })).toBe(25)
+    s.reset(); s.add(5e6, 20000)
+    expect(s.least(5e6)).toBe(LEAST)
   })
 })
 
@@ -109,7 +137,10 @@ describe('holdNeeded: seconds ready before the film plays', () => {
     for (const x of [3, 4, 100]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(LEAST)
   })
   it('is the most when it is barely as fast, slower, or silent', () => {
-    for (const x of [1.2, 1, 0.5, 0]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(20)
+    for (const x of [1, 0.5, 0]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(MOST)
+    expect(holdNeeded({ ...film, supply: 1.2 * flat })).toBeGreaterThan(20)
+    expect(holdNeeded({ ...film, supply: 100 * flat, least: UNSURE })).toBe(UNSURE)
+    expect(holdNeeded({ ...film, supply: 100 * flat, least: 99 })).toBe(MOST)
   })
   it('never falls when the source gets slower', () => {
     const h = [4, 3, 2.5, 2, 1.8, 1.6, 1.4, 1.3, 1.2].map(x => holdNeeded({ ...film, supply: x * flat }))
@@ -124,7 +155,7 @@ describe('holdNeeded: seconds ready before the film plays', () => {
     expect(holdNeeded({ ...film, supply: 2.5 * flat, rate: 2 })).toBe(20)
     expect(holdNeeded({ ...film, supply: 1e9, rate: 1.5 })).toBe(8) // 5 s of listening
     expect(holdNeeded({ ...film, supply: 1e9, work: 0.01 })).toBe(LEAST)
-    expect(holdNeeded({ ...film, supply: 1e9, work: 1.1 })).toBe(20)
+    expect(holdNeeded({ ...film, supply: 1e9, work: 1.1 })).toBeGreaterThan(20)
   })
   it('asks for less where the film ends soon, and copes with an unknown end', () => {
     expect(holdNeeded({ ...film, t: 3592, supply: 1.2 * flat })).toBeLessThan(20)
