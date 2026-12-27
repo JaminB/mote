@@ -312,6 +312,7 @@ export const TEXT = {
   phoneRemote: 'A remote moves around and plays things on that computer. It does not show its library here.',
   phoneAndroid: 'This phone can run the bridge too, in Termux. With it running, open this link again.',
   tooOld: 'Sharing and connecting need bridge 0.6.0 or newer.',
+  shareUnread: 'The bridge did not say how sharing stands. Asking again…',
   noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
   unknown: 'That bridge is not connected here.',
   footer: name => `Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from ${name}.`,
@@ -386,9 +387,15 @@ export const keepsWish = share => typeof share?.wanted === 'boolean'
 /** The PUT /share body. A wish that waits is asked only of a bridge whose page side can show it and take it back. */
 export const shareChange = (on, share) => ({ on: !!on, ...(on && keepsWish(share) && { wait: true }) })
 
-/** Is another read of GET /share due while the sharing pane is open? Never for a bridge before 0.10. */
+/**
+ * What stands after GET /share failed: what a bridge from 0.10 said last (it is read again), else that nothing is known
+ * yet. `available: false` alone is the bridge's own word for having no data directory; 404: one without sharing.
+ */
+export const shareUnread = (share, status) => keepsWish(share) ? share : { available: false, ...(status !== 404 && { unread: true }) }
+
+/** Is another read of GET /share due while the sharing pane is open? For a bridge before 0.10 only after a read that failed. */
 export const shareDue = (share, { now, at, visible = true }) =>
-  visible && keepsWish(share) && now - at >= (shareState(share) === 'waiting' ? 2000 : 5000)
+  visible && (keepsWish(share) || share?.unread === true) && now - at >= (share.unread || shareState(share) === 'waiting' ? 2000 : 5000)
 
 /** Why sharing is on but not reachable, and what ends it. */
 function waitLine (share) {
@@ -408,6 +415,7 @@ export const shareDone = share => shareState(share) === 'waiting' ? (share.waiti
  * lends: it may lend pieces to a bridge allowed here (0.9, only to one its owner lets play from here). */
 export function shareLine (share, nearby = false, lends = false) {
   if (!share) return 'reading…'
+  if (share.unread) return TEXT.shareUnread
   if (!share.available) return TEXT.noData
   const st = shareState(share)
   if (st === 'off') return TEXT.shareOff
