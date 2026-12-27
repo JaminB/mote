@@ -6172,8 +6172,8 @@ async function showPluginTab (r, { warmed = false } = {}) {
   node.dataset.pv = ''
   const put = () => view.replaceChildren(attribution(), node)
   // the same screen again keeps what the user is typing; another screen of the tab starts afresh
-  const kept = showPluginTab.shown === here ? redraw(view, put) : put()
-  showPluginTab.shown = here
+  const kept = showPluginTab.shown === from ? redraw(view, put) : put()
+  showPluginTab.shown = from
   fillPluginImages(node, r.pid)
   markNowPlaying()
   if (fk && !kept) byFocusKey(fk)?.focus({ preventScroll: true })
