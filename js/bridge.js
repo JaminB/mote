@@ -196,6 +196,8 @@ export async function add (source, { bg = false } = {}) {
   t.fill(info)
   return t
 }
+// The bridge gets a magnet's file details (again) while the page goes on with the object it has.
+export const details = (source, signal) => post(source, false, undefined, signal)
 export const find = hash => torrents.get(hash) || null
 // Does the events stream still update this object? (Not once it was let go of or replaced.)
 export const tracks = t => !!t && torrents.get(t.infoHash) === t
@@ -213,7 +215,8 @@ async function call (path, init) {
 }
 const json = body => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
-export const state = () => call('/state')
+// signal: how long the caller waits (AbortSignal.timeout); without one, as long as it takes
+export const state = signal => call('/state', signal && { signal })
 // A known torrent's trackers added from a magnet: nothing loaded or started (bridge 0.7.3: an older
 // one would add the magnet like any other, so the page asks only a bridge that has it)
 export const addTrackers = magnet => post(magnet, false, '?trackers=1').then(() => true, () => false)
@@ -273,7 +276,7 @@ export const health = (hashes, deep = false) => call('/health', {
 })
 export const have = (hash, idx) => call(`/t/${hash}/${idx}/have`)
 // idx null: every file of the torrent. Resolves to the torrent as in /state.
-export const setMode = (hash, idx, mode) => call(idx == null ? `/t/${hash}/mode` : `/t/${hash}/${idx}/mode`, json({ mode }))
+export const setMode = (hash, idx, mode, signal) => call(idx == null ? `/t/${hash}/mode` : `/t/${hash}/${idx}/mode`, { ...json({ mode }), signal })
 export const dropCache = hash => call(`/t/${hash}?scope=cache`, { method: 'DELETE' })
 // kept: null (refused with 409 if the torrent has kept files), 'leave' or 'delete'
 export const forget = (hash, kept = null) => call(`/t/${hash}?scope=all${kept ? '&kept=' + kept : ''}`, { method: 'DELETE' })

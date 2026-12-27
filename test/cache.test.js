@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   trackersToRestore, RESTORE_MAX, restoreSupported, restoreCheckDue, RESTORE_ASK,
   pct, fileState, fileWords, keptPlace, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
-  cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
+  mergeState, cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
 } from '../js/cache.js'
 
 const MB = 1024 * 1024
@@ -274,6 +274,24 @@ describe('adoptEntry', () => {
   })
 })
 
+describe('mergeState', () => {
+  const t = (infoHash, mode) => ({ infoHash, mode })
+  const now = { cache: { used: 1 }, torrents: [t('a', 'keep'), t('b', 'stream')] }
+  it('takes a whole answer when nothing changed meanwhile, or there was none before', () => {
+    const answer = { torrents: [t('a', 'stream')] }
+    expect(mergeState(answer, now, new Set())).toBe(answer)
+    expect(mergeState(answer, null, new Set(['a']))).toBe(answer)
+  })
+  it('keeps what the page changed since, and still learns of a torrent the bridge has just got to know', () => {
+    const m = mergeState({ cache: { used: 2 }, torrents: [t('a', 'stream'), t('b', 'warm'), t('c', 'stream')] }, now, new Set(['a']))
+    expect(m.cache.used).toBe(2)
+    expect(m.torrents).toEqual([t('b', 'warm'), t('c', 'stream'), t('a', 'keep')])
+  })
+  it('does not bring back what the bridge said it no longer knows', () => {
+    expect(mergeState({ torrents: [t('x', 'stream'), t('a', 'stream')] }, now, new Set(['x'])).torrents).toEqual([t('a', 'stream')])
+  })
+})
+
 describe('bridgeError', () => {
   it('turns refusals into what to do', () => {
     expect(bridgeError(409, 'the torrent is being read')).toMatch(/being played/)
@@ -283,6 +301,14 @@ describe('bridgeError', () => {
     expect(bridgeError(404, 'unknown torrent')).toMatch(/does not know/)
     expect(bridgeError(500, 'disk full')).toBe('disk full')
     expect(bridgeError(500)).toBe('The bridge refused (500).')
+  })
+  it('says when the file details never came, only for an ask that needed them', () => {
+    const words = 'The bridge could not get this torrent\'s file details. Try again when it has peers.'
+    expect(bridgeError(404, 'unknown torrent', { resolving: true })).toBe(words)
+    expect(bridgeError(504, 'no metadata from peers within 60 s', { resolving: true })).toBe(words)
+    expect(bridgeError(409, 'stopped', { resolving: true })).toMatch(/Resume there/)
+    expect(bridgeError(409, 'larger than the cache limit', { resolving: true })).toMatch(/Keep it instead/)
+    expect(bridgeError(504, 'late')).toBe('late')
   })
 })
 

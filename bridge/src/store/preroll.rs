@@ -181,6 +181,20 @@ pub(super) fn with_preroll(app: &App, h: &Handle, run: Run, mut p: Plan) -> Plan
     p
 }
 
+/// A stream of file `i` on a torrent that may have nothing selected, with every peer librqbit let go
+/// called back. librqbit 9.1 calls them back before it notes the new stream (`streaming.rs`
+/// `stream`), and its dialler (`task_peer_adder`), finding nothing wanted yet, may let go of them
+/// again, for as long as no other stream opens and nothing is selected. A second stream, let go at
+/// once, calls them back with the first one noted.
+pub async fn open_stream(
+    h: Handle,
+    i: usize,
+) -> Result<impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Send + Unpin + 'static, String> {
+    let s = h.clone().stream(i).await.map_err(|e| format!("{e:#}"))?;
+    drop(h.stream(i).await.map_err(|e| format!("{e:#}"))?);
+    Ok(s)
+}
+
 /// Hold a stream on each of `files` of `h` at its `preroll_at` place, and let go of every other this
 /// torrent holds (or one opened on a handle that has since been replaced). Caller holds `ops`.
 pub(super) async fn hold_prerolls(app: &App, h: &Handle, files: &[usize]) {
@@ -230,7 +244,7 @@ pub(super) async fn hold_prerolls(app: &App, h: &Handle, files: &[usize]) {
         let had = app.store.prerolls.lock().unwrap().remove(&(id, i));
         let mut k = match had {
             Some(k) => k,
-            None => match h.clone().stream(i).await {
+            None => match open_stream(h.clone(), i).await {
                 Ok(stream) => Held {
                     handle: h.clone(),
                     stream: Box::new(stream),
@@ -239,7 +253,7 @@ pub(super) async fn hold_prerolls(app: &App, h: &Handle, files: &[usize]) {
                 Err(e) => {
                     elogln!(
                         "cache: pre-roll of {hx} file {i}: {}",
-                        crate::log::no_paths(&format!("{e:#}"))
+                        crate::log::no_paths(&e)
                     );
                     continue;
                 }
@@ -388,7 +402,7 @@ mod tests {
         h.wait_until_initialized().await.unwrap();
         // as `apply_as` does: started, then the stream opened
         get.unpause(&h).await.unwrap();
-        let mut stream = h.clone().stream(0).await.unwrap();
+        let mut stream = open_stream(h.clone(), 0).await.unwrap();
         let api = librqbit::Api::new(get.clone(), None);
         let id = TorrentIdOrHash::Hash(h.info_hash());
         let have = || api.api_dump_haves(id).unwrap().0.as_raw_slice().to_vec();
@@ -421,6 +435,76 @@ mod tests {
         drop(stream);
         get.stop().await;
         seed.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Opening a pre-roll's stream on a running torrent with nothing selected calls back every
+    /// peer librqbit had let go: with one `stream()` alone its dialler lets some go again, before
+    /// it sees the stream, and they stay so. 300 peers, so that it is at work meanwhile.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_stream_calls_back_every_peer_let_go() {
+        use super::*;
+        use crate::store::test_support::*;
+        use librqbit::{Session, SessionOptions};
+        use std::time::{Duration, Instant};
+        const PEERS: u16 = 300;
+        let d = std::env::temp_dir().join(format!("mote-preroll-peers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (made, got) = (d.join("made"), d.join("got"));
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::create_dir_all(&got).unwrap();
+        let info = test_torrent(&made, &[("a.mkv", vec![7; 100_000])]);
+        let o = SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            disable_upload: true,
+            ..Default::default()
+        };
+        let get = Session::new_with_opts(got.clone(), o).await.unwrap();
+        // nobody listens there: each is refused at once
+        let peers = (0..PEERS).map(|i| ([127, 0, 0, 2], 1000 + i).into());
+        let opts = AddTorrentOptions {
+            paused: true,
+            only_files: Some(vec![]),
+            overwrite: true,
+            output_folder: Some(got.to_str().unwrap().into()),
+            initial_peers: Some(peers.collect()),
+            ..Default::default()
+        };
+        let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
+        let h = get.add_torrent(add, Some(opts)).await.unwrap();
+        let h = h.into_handle().unwrap();
+        h.wait_until_initialized().await.unwrap();
+        get.unpause(&h).await.unwrap();
+        let count = |what: fn(&str) -> bool| {
+            let all =
+                serde_json::from_value(serde_json::json!({ "state": "all" })).unwrap_or_default();
+            let peers = h.live().unwrap().per_peer_stats_snapshot(all).peers;
+            peers.values().filter(|p| what(p.state)).count()
+        };
+        let until = |what: fn(&str) -> bool, n: usize| {
+            let count = &count;
+            async move {
+                let at = Instant::now();
+                while count(what) != n && at.elapsed() < Duration::from_secs(30) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                count(what)
+            }
+        };
+        let all = usize::from(PEERS);
+        assert_eq!(
+            until(|s| s == "not needed", all).await,
+            all,
+            "nothing wanted"
+        );
+        let stream = open_stream(h.clone(), 0).await.unwrap();
+        // the dialler has been through its whole queue
+        assert_eq!(until(|s| s == "queued", 0).await, 0);
+        assert_eq!(count(|s| s == "not needed"), 0, "let go again");
+        drop(stream);
+        get.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
 }

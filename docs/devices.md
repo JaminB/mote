@@ -43,7 +43,7 @@ Under **devices**, then **libraries**, each linked library has a tile beside thi
 
 Its items also appear in your own sections, marked with that library's name. The switch beside the views chooses **everywhere**, **this device**, or one library.
 
-Opening or playing an item adds it to your library, and **this computer fetches it from peers itself**: nothing is copied from the other Mote, unless you turn on playing from your other Motes (below). Items that only a linked library has are not looked up online, get no [stream health](playing.md#stream-health) and are not shown to plugins until you open or add them.
+Opening or playing an item adds it to your library, and **this computer fetches it from peers itself**: nothing is copied from the other Mote, unless you turn on playing from your other Motes (below). **warm** and **keep** on such an item's page (marked **on** and that library's name) add it to your library too, and fetch it whole to this computer ([Keep files on disk](files.md#keep-files-on-disk)). Items that only a linked library has are not looked up online, get no [stream health](playing.md#stream-health) and are not shown to plugins until you open or add them.
 
 When the other Mote cannot be reached, its page says it is not answering, with **try again**. It may be off, on another network, or have a new address.
 

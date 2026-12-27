@@ -398,8 +398,14 @@ js/bridgeinfo.js the bridge page: what the running bridge reports, its settings 
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
+js/swarm.js     the picture of the peers in the loader: the bridge's `swarm` read as a stranger's data, where each peer stands,
+                what a sample changes, one frame on a 2d context, whether it is there (tested)
+js/motemark.js  the Mote mark in the player: its words, held still against flicker, when it lies over the film (tested)
 js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
+js/disk.js      keep and warm without playing: which files an item's press covers, how a set stands, whether it fits,
+                what was asked and not answered yet, the words of the disk line, a row, the header, a tile's corner
+                and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
@@ -468,13 +474,15 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
-                resume files, restarts, `ops` through `with_ops` / `to_end`), retry.rs (`ErrorRetry`), keep.rs (keep
+                resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
+                space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
+                never waited for, the last known value or null (tested)
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
                 settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
@@ -503,12 +511,13 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 through a cfg(test)-only scope)
                 streams.rs reads through librqbit: the cap on open reads (players, peeks), the stalled-read end (tested
                 with paused tokio time)
-                stuck.rs a player's read waiting on one piece: only what is said about it (0.8.1; helping
+                stuck.rs a player's read waiting on one piece: only what is said about it (0.9.2; helping
                 with the piece is the patched librqbit's work): `oldest`, the `Held:` log line (`to_say`: whether and
                 of which piece, `line`), and `selected`, which `recount` asks (tested)
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
-                peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
+                peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`);
+                the `swarm` key of `/events` (`swarm_json`, tested: numbers only, no address)
                 health.rs stream health's decisions: the request, BEP 15 packets and answers, which trackers
                 (`targets`, `Rank`), `Budget`, the answer cache, `Observed::fold` (the tick's own measurements,
                 `TorrentEntry.seen`, `Index.line`), the reply (`facts_json`) (tested)
@@ -536,7 +545,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -572,7 +581,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
-  never send multicast or broadcast. Do not try to construct the whole `App` in a test.
+  never send multicast or broadcast. Do not construct the whole `App` in a test, with one exception: `test_app` in
+  `store/test_support.rs` (Linux and macOS, never Windows), for what only the tick or a whole request can show. It binds
+  no listener, has no DHT and no discovery, starts no background task and keeps every directory in a temp dir; a test
+  with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume).
 * **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
   elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
   page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep
@@ -900,6 +912,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   percentage. With no ranges at all the loader now takes `readyState` 4 as enough, at the start and after a seek. Why
   Chrome reports none for that file is not known. Checked in headless Chrome with that file from a plain local server
   through `mediaFacts` and `pipeline` only; never in the page with the bridge.
+* No buffered range at the playhead (`mediaFacts`): two large H.264 MP4s whose picture starts at 0.125 s (sound at 0) had
+  no range at 0, so the loader sat on "buffering video", even with one whole on disk, while Chrome and Edge said
+  `readyState` 4. The same happened at a seek, a resume or a `t=` link just before the next picture. The seconds now count
+  from the next range once the element can play and is not seeking; in a real hole Chrome says `readyState` 1. (Chrome
+  reports a range from 0 once about 1% of a file is read, so small samples do not show it.) Checked in headless Chrome and
+  Edge, with both films from a plain server and with made films in the page with a stand-in bridge. Still open: a film with
+  a box after its media data needs its last KB before it plays, and the loader does not say so.
 * Fix audio, the bridge pairing flow and playback have only been verified by hand in Chrome.
   There is no automated browser (e2e) test yet; adding Playwright is the next quality step.
 * Bridge builds: file names in `.github/workflows/bridge-release.yml` and `js/platform.js` must match
@@ -917,17 +936,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   volumes (a copy that fails part way, or whose source cannot be deleted, removes its copy: unit-tested with a failing copy).
   librqbit 9.1 writes a torrent's `<hash>.bitv` only every 16 MiB of verified pieces and when its selection finishes,
   never at a pause, and its write when a handle is dropped at exit fails ("flusher task is dead", still logged, now
-  harmless): so the bridge writes it after each pause it makes (`pause`, under the tick's `ops`) and at exit after
-  `session.stop()` (`flush_at_exit`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line; from 0.8.1 that line counts the torrents not
-  reached and the writes that failed, `exit_flush_line`, rather than calling the disk slow), from librqbit's memory
+  harmless): so the bridge writes it after each pause it makes (`pause`, then `save_later` in `saves.rs`, "Saves after a pause" below) and at exit after
+  `session.stop()` (`flush_at_exit`, `flush_all`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line; from 0.8.1 that line counts the torrents not
+  reached and the writes that failed, `exit_flush_line`, rather than calling the disk slow; from 0.9.1 `pause_all` sets `Store::exiting`, after which the
+  tick, `apply` and the tracker reloads (`refresh_trackers`, `reload_refused`) do nothing, and `flush_all` pauses whatever still runs: before, the tick could start a torrent again in the second `session.stop()`
+  waits, and its pieces since the last 16 MiB write were lost without a line, in 7 of 11 quits by hand), from librqbit's memory
   (`resume_data`), only when the file says otherwise and memory holds a piece (`flush_plan`), only while the torrent
   is paused (librqbit's own flusher is then sent nothing; any mix of the two writes is a copy of memory, which only
   gains pieces), over the file librqbit holds open (`unpause` keeps that file; a rename over it would take its later
   writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone); both tried again (0.8.1,
   `RESUME_RETRY_MS`) only while the error may pass (`may_pass`: on Windows access denied, a sharing or lock violation;
-  never a missing path, a full disk or a read-only volume, and nothing elsewhere), so a failing disk holds `ops` once. Before it,
-  in the same blocking task, the data of every cache file overlapping a piece the write adds (`files_to_sync`, padding
-  and empty files skipped; a missing or wrong-length file counts as none had) is made durable (`sync_files`: opened as
+  never a missing path, a full disk or a read-only volume, and nothing elsewhere), so a failing disk holds `ops` once. Before it
+  the data of every cache file overlapping a piece the write adds (`files_to_sync`, padding
+  and empty files skipped; a missing or wrong-length file counts as none had) is made durable (`Snapshot::sync`, `sync_file`: opened as
   it is, inside `<cache>/<hash>` only, write access for Windows' flush, `sync_data`); a sync that fails or a file that is
   missing writes no bitfield (stale is safe). Without it a power cut just after the write could leave a claimed piece
   of zeros, which librqbit 9.1's sample check passes (it counts only a piece it cannot read). A failed sync or write is
@@ -942,9 +963,70 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   16 of ~32; a quit mid-download kept all where 0.8.0 lost ~14 MB; a pause then a hard kill kept all. Against a real
   session (Linux in CI only): 4 MiB fetched and unwritten while running, written once paused, over the same file.
   With the sync, a pause still wrote the file within 0.1 s of `/state` saying paused (0.0-1.2 s without it, 100 ms
-  polling), and a quit then a restart still lost nothing. Never run: a real power cut, the exit giving up on `ops` or on
+  polling), and a quit then a restart still lost nothing (0.8.1, before the saves left `ops`). Never run: a real power cut, the exit giving up on `ops` or on
   the disk, a failed sync or write, a missing file at a pause, closing the console window mid-exit. A stored info dict that
   is torn or another torrent's is refused before librqbit sees it (`info_usable`) and written again by the next add (0.8.0).
+* Saves after a pause (0.9.1, `store/saves.rs`): 0.9.0 synced the data under the tick's `ops`, so on a busy disk every
+  play, mode change and add waited for it (one fsync took up to 16 s). Now `pause` only starts a task (`save_later`),
+  and `save` takes a snapshot of the bitfield (`Snapshot`), syncs the data without `ops`, then takes `ops`, looks
+  again (`Saves::wanted`: the same handle in the session, still paused, not paused again since, no exit under way) and
+  writes that snapshot, never newer pieces; otherwise nothing (the file is only older). The write stays under `ops`:
+  outside it a take-out could put back a file with fewer pieces (a keep move) between the look and the write, which
+  would claim them again. The bitfield file's own fsync runs after `ops` is let go, through the open file: it only
+  makes durable what is there. `write` reads the file again and writes nothing if it lost pieces whose data was not
+  synced. At most `SAVES_AT_ONCE` (2) torrents at a time, one task per torrent: a pause during its save makes it go
+  round again, and a resume, a take-out or an eviction ends its sync between two files. The exit (`flush_all`) closes
+  the saves once it has `ops` and writes every torrent itself; one whose sync is under way is written as soon as that
+  sync ends (its lock, `sync_lock`, waited for in a blocking task, so also after the 3 s while the runtime's 10 s
+  shutdown lasts), beside the others. A failure is said only of a torrent still paused. A file being synced can be
+  renamed, linked, deleted and opened for writing, and its directory removed, but on Windows (NTFS, measured) each of
+  these waits for the sync to end, as does closing a handle that wrote, up to 28 s for a few hundred fresh MB; reads
+  and writes through a handle already open do not. So what only needs its files free leaves a torrent alone while its
+  save is under way (`Saves::begun`): a load of one out of the session, an eviction (the torrent keeps its turn and
+  its bytes count as freed, `CacheItem::saving`, so no newer one goes in its place and the cache is over its limit
+  until the tick after), a drop, a forget, an add, a kept file back to the cache. One whose save is only queued has no
+  file open and loses nothing by these: they go ahead at once. What takes a torrent out to load it again leaves it
+  alone while its save is queued too (`Saves::busy`): its pieces are not known to be on disk yet, and taking it out
+  would fetch up to 16 MiB again, or check every piece when it has no resume file. So tracker upkeep (`leave`, woken
+  when a save ends), the counter reload, keep moves and commits, and a lease's or a mode's start that needs a reload
+  come in a later tick. A request waits for the save without `ops`, 30 s at most (`ops_clear`, `SAVE_WAIT`), then
+  takes `ops` and goes on, holding it for the disk if the sync still runs; a play that only goes on from the pause
+  never waits. The save a start waits for goes before the queued ones, in a place of its own if both are taken
+  (`Saves::hurry`, `first`: one more sync at once), so neither a stop all nor two syncs that never end hold it up. A
+  paused torrent taken out keeps only the pieces known to be on disk (`Saves::durable`: its older resume file and what
+  its save synced, also after a save that failed), the rest is fetched again; with no resume file and nothing synced,
+  or a resume file that is there but cannot be read, its data is checked in full. A running one's take-out (the
+  counter reload, a keep move) still keeps all of memory, pieces not synced yet included, as before 0.9.1: otherwise
+  each would fetch up to 16 MiB again. A sync over 60 s is said once in the log. (On a volume without POSIX deletes,
+  exFAT, an eviction during a sync can leave that file, and a load right after a take-out during the bitfield's fsync
+  can fail and be tried again by the tick). Costs: a crash within a slow sync loses what 0.9.0 had saved by then
+  (refetched); a torrent resumed while one of its files is synced may wait for the disk on its own writes, as any
+  program's would. Against the whole `App` over a real session (`test_app`, Linux in CI only): an eviction whose
+  oldest torrent is being synced, a drop beside another request. Never run on a busy disk by hand.
+* Index saves (0.9.1, `store/index_file.rs`): before it every save of index.json (a clone, a write, an fsync) ran
+  under `ops` on a runtime thread. Now `IndexFile::write` is the only writer, on a blocking thread: it holds
+  `writing`, takes the snapshot then (so the newest state always wins and saves asked for meanwhile become one),
+  writes the temp file, syncs, renames; a failure leaves the index dirty (`marked` counts the changes, `saved` what is
+  on disk) for the next save, at the latest the next tick's. Nothing waits for one under `ops`. `save_soon` waits for
+  nothing (the tick, `reconcile`, `pause_all`, a file landed in the keep directory, someone else's file taken out of
+  the part record). `saved().await` returns once every change marked before it is on disk, or after 30 s
+  (`ANSWER_WAIT`, one log line); those who wait hold no thread (`IndexFile::on_disk`, a watch channel; at most two
+  threads in all, the write under way and the next). A request that changes the index runs through `with_ops_saved`:
+  its section under `ops` saves nothing, and the answer waits for the save with `ops` let go, unless the section
+  failed or changed nothing. A failed save, or one not done after 30 s, is answered as a good one: the change holds in
+  memory and is saved once the disk answers; a crash before that loses it. A copy across volumes waits, in its own
+  task and as long as it takes unless it is stopped, for the index that records its part before it makes the part; a
+  save that fails there is a failed move. `land` does not wait: the file has moved by then, so a crash before the
+  index names it costs the same either way (its data fetched again, the copy in the keep directory left under a name
+  no one knows); but on a slow disk that can now be every file of a batch whose save has not ended, where it was one.
+  A file never lands under a name the index in memory or on disk has for another file (`Store::kept_names`, kept over a
+  save under way or failed; nothing waits): after a crash an old entry whose file is gone finds nothing there rather
+  than another torrent's file to play or delete. `kept_path` takes only a file of the entry's length: one the owner
+  replaced by another of a different length counts as gone at the next start, and stays in the keep directory.
+  The exit starts its save at `pause_all` and waits for it last (`save_at_exit`, 3 s; then the runtime's 10 s
+  shutdown); a restart stops a write left over from that before the new process runs (`IndexFile::stop`, never between
+  a write's look and its rename). An add and `POST /t?trackers=1` only mark the index, as before: the tick saves it.
+  Pinned by a scan (`the_index_is_saved_without_ops`).
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no
   name given twice in a batch, also not two differing only in case), then the files moved one per blocking task under
@@ -970,8 +1052,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   another volume; `keep_batch`; the info dict's piece hashes are read only then), the torrent is loaded again and the
   batch's copies start (`start_copies_by`: each prepared, `prepare_copy`: refused while another copy, running or of this
   batch, writes to that place or part, any case, so a part another copy owns is never taken for a leftover; its part
-  recorded; then the index saved once for the batch, and only once that returned Ok each copy started, `spawn_copy`; a
-  save that fails starts none and takes their records out again). Each waits in a task for one of 2 copy slots
+  recorded; then each given its task, `spawn_copy`, which first waits for the index with the batch's parts to be on disk,
+  one save for all of them; a save that fails ends them with nothing made, a failed move, and settling them takes their
+  records out again). Each then waits for one of 2 copy slots
   (`COPIES_AT_ONCE`; stopped meanwhile it ends at once, within 100 ms, and makes nothing), then runs `copy_part` in a
   blocking task nothing waits for: the part is made (`create_new`) before the source is opened, so a failure removes only
   a part this copy made (`Copied::created`); `copy_checked` looks at a stop flag between 1 MiB blocks, hashes every whole
@@ -1092,7 +1175,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   reads from librqbit (needs a session). Never run: a real swarm with 4 s and 250 (time to first peer before and after),
   a real open-file limit on macOS, Linux or Termux (their defaults, 256 and 1024, are from memory), EMFILE, a real
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
-* One piece holding a player (0.8.1: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
+* One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
   https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers`: upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
@@ -1111,27 +1194,32 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   more on one piece while dozens of later ones arrived. What the patch does (read at the pinned commit; its
   `MOTE-CHANGES.md` lists the files): while a stream's read waits on a piece (a player's, and a peek's too: the page's
   reads of a file's head get helpers, which is not measured beside a playing file; a kept file is read from disk and a
-  pre-roll's stream is never read, so neither waits), up to 6 more peers that have it fetch its chunks: the first peer
-  walks them from the front, helpers from the back, each chunk asked of one peer; then a second pass asks again for
-  every chunk still missing, whoever was asked for it, so some data arrives twice. A helper that sent nothing of the
-  piece for 3 s (`HELPER_IDLE`) loses its place to a peer that asks for one, and a chunk taken over from a peer silent
-  on the piece that long is cancelled there (a peer still sending keeps its request). A peer busy with a piece of its
-  own switches between chunks to the piece a read waits on: its open requests for its own pieces nobody waits on are
-  cancelled and asked again later. When a piece completes, everybody's open requests for it are cancelled. A piece that
-  was helped and that nobody waits on any more is walked again, by one of its own peers at a time, after 3 s without a
-  chunk. Requests a choke dropped are asked again. A piece being hashed is never handed out or written again, and goes
-  back in the queue when its check gives no verdict. A piece several peers wrote that fails its hash drops nobody and is
-  fetched from one peer until it completes: a peer that sends bad data for such a piece is not identified. With no read
-  waiting, no helper joins a piece.
-  So 0.8.0's kick (`unstick`, `requeue`: deselect and reselect the file after 12 s) is gone: it threw away the received
+  pre-roll's stream is never read, so neither waits), other peers that have it help fetch its chunks, at most 6 at a
+  time (`MAX_HELPERS`). The first peer walks them from the front, helpers backward, each from another part of the piece,
+  each chunk asked of one peer; then a second pass asks again for every chunk still missing, whoever was asked for it,
+  so some data arrives twice. The 6 are the places, not the requests: a helper that delivered nothing of the piece for 3
+  s (`HELPER_IDLE`), or one three times slower than the peer that asks, gives its place up, and what it was asked may
+  still come, so more than 6 can have requests out. A peer that joins when it looks for work keeps its other requests;
+  one busy with a piece of its own switches to the waited piece between chunks, and its open requests for its own pieces
+  nobody waits on are cancelled and asked again later. When a piece completes, everybody's open requests for it are
+  cancelled. A piece that was helped and that nobody waits on any more is walked again, by one of its own peers at a
+  time, after 3 s without a chunk. Requests a choke dropped are asked again. A peer that takes over a piece nobody
+  helped with fetches all of it itself, so a failed hash blames the right peer. A piece being hashed is never handed out
+  or written again, and goes back in the queue when its check gives no verdict. A piece several peers wrote that fails
+  its hash drops nobody and is fetched from one peer until it completes: a peer that sends bad data for such a piece is
+  not identified. With no read waiting, no helper joins a piece.
+  **What it costs:** chunks fetched twice. With only two peers a whole file takes longer while someone watches: 16 % in
+  one local run, 13 to 41 % simulated; with 7 peers the local run was no slower and the simulated ones stayed within 4 %
+  for pieces of 1 MiB and more.
+  So the bridge's own kick of 0.8.0 to 0.9.1 (`unstick`, `requeue`: deselect and reselect the file after 12 s) is gone: it threw away the received
   chunks of the file's other in-flight pieces to hand the slow one to another single peer. A file's selection now changes
   only in `apply_as` (scan). What stays: the page's loader says "waiting for one piece" once a read waited 12 s
   (`HOLD_SECS`, `PIECE_WAIT` in `stages.js`) while data still arrives (`serving` `waited`, `bufferStep`), from `Activity`'s
   open waits (players' reads only, no peeks; one entry per read, not one mark per file: librqbit wakes a waiting stream only when its own piece
   completes, so a waiting read is not polled again and could not mark its place again after another read's bytes). And the
   tick writes one `Held:` line a torrent a minute at most while such a read's piece is in flight: the piece's number, the
-  read's wait, how long the piece has been in flight (it may have changed hands since) and how many help now; never an
-  address (`in_flight` alone reads librqbit's answer and returns two numbers, scan). No line when no peer has
+  read's wait, how long the piece has been in flight (whoever had it since) and how many other peers are asked for chunks
+  it still misses (librqbit's `helping`, which may pass 6, not `walkers`, mostly empty); never an address (`in_flight` alone reads librqbit's answer and returns two numbers, scan). No line when no peer has
   the piece in flight (a dead swarm).
   `REQUEST_WINDOW` stays 32 (every run below used it): what a peer is already sending still comes before a waited piece's
   chunks. It has a cost with the patch, in the last figures below; no other number was measured with it.
@@ -1155,32 +1243,78 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   read at 1 MB/s, 40-60 peers):** the longest wait on one piece was 18, 25, 43 and 72 s and once for ever with librqbit's
   window of 128, 7-37 s with 32 (9 runs), 4-16 s with 16 (3 runs); the kick fired 6 times and neither clearly helped nor
   was seen to harm.
-  **Measured with the patch (2026-12-25, Windows, real swarms, a debug bridge with fresh folders, the kick on in the stock
-  arm and off in the patched one):** four torrents at once on one line, one read each from byte 0, 5 minutes at most, 2
-  rounds (round 1 / round 2), seconds. "Hold" is the longest time without a byte while the torrent fetched at more than
-  twice the rate the video needs; "stall" the same at any rate; "twice" an upper bound of what arrived twice, % of fetched.
+  **Measured with the patch (2026-12-26, Windows, real swarms, a debug bridge with fresh folders), on the fork's earlier
+  commit f9326a9, not on the pinned one:** no real swarm was run on the pinned commit, which adds the last review's
+  fixes (a stolen piece fetched whole, who is blamed for a chunk). Four torrents at once on one line, one read each from
+  byte 0, up to 64 MiB or 300 s; medians of 3 runs of stock librqbit with the kick on and of 4 runs of the patch without
+  it, seconds. "Hold" is the longest time without a byte while the torrent fetched at more than twice the rate the video
+  needs; "stall" the same at any rate, the wait for the first byte included; "twice" what arrived twice, % (medians of
+  the runs' own figures).
 
-  | torrent | build | first byte | hold | stall | first 64 MiB | twice |
-  |---|---|---|---|---|---|---|
-  | film, 2 MiB pieces | stock | 75.6 / 40.5 | 136.9 / 98.4 | 223 / 109 | never / never | 37 / 27 |
-  | | patched | 6.7 / 22.1 | 28.1 / 18.1 | 28 / 21 | 239 / 202 | 57 / 52 |
-  | film, 4 MiB, 8-10 peers | stock | 29.2 / 148.9 | 10.3 / 6.4 | 271 / 148 | never / never | 52 / 43 |
-  | | patched | 18.6 / 31.9 | 4.0 / 10.0 | 82 / 88 | 261 / 227 | 40 / 23 |
-  | film, 4 MiB, about 120 peers | stock | 57.2 / 252.2 | 68.3 / 222.0 | 100 / 252 | never / never | 61 / 42 |
-  | | patched | 17.6 / 4.4 | 28.1 / 20.1 | 34 / 20 | 243 / 203 | 76 / 70 |
-  | Sintel, 128 KiB | stock | 2.8 / 1.3 | 28.1 / 40.2 | 30 / 48 | 103 / 136 | 10 / 11 |
-  | | patched | 0.8 / 2.8 | 8.1 / 8.0 | 18 / 8 | 149 / 125 | 27 / 31 |
+  | torrent | build | first byte | hold | stall | first 64 MiB | reached it | twice |
+  |---|---|---|---|---|---|---|---|
+  | film, 2 MiB pieces | stock | 101.7 | 54.2 | 140.6 | 295.2 | 2 of 3 | 32 |
+  | | patched | 9.2 | 14.0 | 15.2 | 146.2 | 4 of 4 | 45 |
+  | film, 4 MiB, 5-15 peers | stock | 227.0 | 40.2 | 225.9 | never | 1 of 3 | 53 |
+  | | patched | 29.7 | 7.0 | 87.4 | never | 2 of 4 | 37 |
+  | film, 4 MiB, 53-133 peers | stock | 196.5 | 144.3 | 249.6 | never | 0 of 3 | 59 |
+  | | patched | 14.2 | 16.1 | 26.1 | 185.8 | 4 of 4 | 63 |
+  | Sintel, 128 KiB | stock | 3.9 | 22.8 | 45.3 | 184.7 | 3 of 3 | 14 |
+  | | patched | 1.3 | 3.0 | 7.2 | 77.5 | 4 of 4 | 3 |
 
-  (On the thin swarm stock was too slow for its stalls to count as holds.) The kick never fired in the stock
-  runs. Patched: no failed hash, and every completed piece's SHA-1 was right when checked again afterwards; stock: one
-  failed hash in each Sintel run, not checked again.
-  Limits: the aim of no hold over 15 s is still missed on the films with 2 and 4 MiB pieces (18-28 s); three of the four
-  torrents fetched more data twice than with stock, Sintel about three times as much, and Sintel's first 64 MiB came later
-  in one round of two; the thin swarm still stalled for 82-88 s, and two slow runs on it were never explained. Reading a
-  whole file from peers of equal speed took about 6 % longer in a local test, 15-20 % with the window of 32 (one test
-  setup). Few runs: earlier rounds, one torrent after another with earlier versions of the patch, went the same way but
-  varied with the network (Wi-Fi drops). Never run with the patch: macOS, Linux or Android in a real swarm, the page (its
-  words, a player's own reads and seeks), more than one reader of a torrent, a real `Held:` line.
+  No failed hash in either. Do not trust the absolute seconds: only 1 of the 12 stock runs and 4 of the 16 patched ones
+  were free of other builds, disk stalls and Wi-Fi drops. For the three films the gap in stalls is large in every round; on
+  Sintel, a healthy swarm, stock was fastest in round 1. Limits: single holds still reached 22 s on the films, and the
+  thin swarm still stalled for 50 to 121 s. Never run with the patch: macOS, Linux or Android in a real swarm, the page
+  (its words, a player's own reads and seeks), more than one reader of a torrent, a real `Held:` line.
+  Known gap, which a second Mote as a source will build on: the patch treats another Mote like any other peer, one more
+  helper for a waited piece, and knows nothing of what it holds or how fast it is.
+* Keep and warm without playing (`disk.js`, `diskLine` / `pressDisk` / `sendModes` / `fileDetails` in `app.js`): the
+  line on a film's, season's, album's and book's page, the torrent page's bar for a torrent whose files the bridge does
+  not know, and the header's "fetching N". An ask is shown at once from `DISK.pending` (memory only) laid over what the
+  bridge says, and sent one request at a time, read again before each, so the last press wins; a torrent the bridge
+  does not know is asked for its file details first (`POST /t`, never `bg`), and `gc` leaves that object alone. These
+  go through `createAskQueue`, two at a time, and one more for a press that has none under way: each holds one of the
+  browser's six connections to the bridge for up to a minute. Presses take turns, the newest first, and an item not
+  asked for yet says "waiting its turn". A stop drops what waits and ends what runs, unless the page uses that torrent
+  otherwise (`endAsk`). A page closed before they arrive has started nothing. A `/state` answer asked for before a mode
+  was set is merged (`mergeState`), never thrown away: thrown away, a torrent the bridge had just got to know looked
+  unknown and its ask was dropped with an error. An ask ends as sent, taken back or reported, or when its torrent
+  leaves the library; what fails of one press is one message for each reason, once the press is over (`sayEnds`), and a
+  stop is announced when it is done. `/state` and a mode wait 20 s and file details 70 s, so a request that hangs does
+  not hold up the rest for good; whether the bridge did a mode that timed out is read from `/state` before it is asked
+  again, once, or called failed (`afterTimeout`). The same mode can so be sent twice, which does no harm: it is set,
+  not added to. A torrent something reads through keeps its object (`inHand`): the bridge is then asked for the details
+  beside it. `setState` goes by `/state`, the events stream and `_dl`; a bridge without `_dl` (before 0.6) gives no ETA
+  of its own and no header word. `fits` takes the free space `/state` has from 0.9.1 on, always through `roomOf`: missing or
+  null is "not known" and never a refusal, so with an older bridge only the cache limit is checked and a full disk shows
+  as "stopped by an error". What the cache clears counts as room, for a keep as for a warm, but only what the bridge can
+  evict (`evictableOf` follows `evict_pinned`: change both) and for a keep only what its longest file is sure to push out. "waiting for peers" turns amber
+  after 120 s this page saw without peers or growth (`createGrowth`), so a reload starts it again. Nothing orders a
+  season's episodes. The corner of tiles and rows and its choice (`withCorner`, `drawCorner`, `openChoice`, the `DK`
+  block): a tile at rest has a corner only when it has something to say, one set of listeners on `#view` serves all,
+  and a tick redraws only the tiles of what is being fetched, so the corners cost little: 3008 film tiles with 5400
+  torrents in `/state` drew in 448-914 ms (median 553) against 447-818 (602) without them, 15 draws each, the two in
+  turn, and a tick under 1 ms. A corner and an open choice are found again after a redraw by `DK.ids`. What closes the
+  choice does nothing else: the click outside it opens no tile, and a choice whose item becomes kept stays open and
+  says so (`openLines`). A sheet has a history entry of its own (`moteSheet`, same address and depth), so a phone's
+  Back closes it; the entry goes with it, and one left behind by a page change is stepped over, which leaves one dead
+  step for Forward. "part cached" is said from a tenth on, and never on a show or album. A remote does not reach the
+  corner; it can move in a choice somebody opened. Run in headless Chrome against a stand-in bridge in Node with
+  invented items at 1280 and 390 px: keyboard, mouse, a tap, a double press, a stop while the request was under way, a
+  refusal, pause and resume, an error and try again, file details arriving late, never and stopped, leaving the page
+  meanwhile, another Mote's item, a season of which one episode is only another Mote's, a season partly kept, a season
+  of 20 torrents (known to the bridge and unknown to it, each at seven pairs of `/state` and mode delays up to 900 and
+  400 ms; four of the twenty failing; none ever answering while another film is kept and played; stopped, and asked
+  again at once), a removal while the details come, a mode request that hangs once and for good, one answered too late,
+  `/state` hanging too (the 20 s cut to 2 for these), a dead season with another film asked for after it, a download
+  pressed on a file being resolved and the keep then stopped, an album, a book, a bare magnet, a remote's keys through
+  the page's own message handler, `--no-cache`, a bridge without `_dl`, no bridge. The tiles, the same way: mouse,
+  keyboard, right-click, a held finger, a scroll that is no hold, a double press, a redraw with the choice open and
+  with the focus on a corner, the tile removed, kept while open, Back and a remote's back with the sheet open, a reload
+  with it open, the screen turned, a refusal, a whole show, one episode, another version, `--no-cache`, a bridge
+  without `_dl`, no bridge. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
+  Firefox or Safari, a screen reader, two pages asking at once.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
@@ -1347,7 +1481,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,
   streaming turned off, the info-hash or another pair's id in the path, the last counter, a refusal not opening as an
   answer, a replay not counted as a use); the guard's dispatch (`pair_path_ok`) and the router's wiring by a table and
-  source scans only, since the whole `App` is not built in a test. The share listener's deadline and per-address cap
+  source scans only, since no test builds the whole `App` for them. The share listener's deadline and per-address cap
   were run in process on 127.0.0.1 (a reader that stopped reading, an idle connection, the ninth connection). Against a
   real librqbit session (Linux in CI only) every piece librqbit wrote read back equal, and a loaded torrent is lent by
   librqbit's bitfield over a stale `.bitv`. Over plain HTTP an observer on the network sees the pair's id, piece numbers,
@@ -1405,6 +1539,48 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
   a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
   Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
+* **The peers one by one** (0.9.1, `/events` `swarm`, `peers::swarm`): only for a torrent a viewing lease watches, so loaded
+  torrents cost nothing. A peer is told as a number: a hash of info-hash and address keyed by `App.peer_ids`, made once a
+  run and never written, sent or logged. Never add an address, port, client name or peer id to it. `n`, `p` and `q` leave
+  out the relay's loopback peer (`Pull::shim_addr`); its bytes are `mote`. Above 256 live
+  peers those whose bytes grew since that stream's last message (`Told`) go first, else the senders could be cut. One
+  snapshot of the torrent's peers a second for each open page; with over 4096 addresses seen, of the live ones only. Checked with librqbit against the loopback seeder
+  (`relay_proof_i`, not compiled on Windows: only the Linux runs prove it); never run against a real swarm.
+* **The swarm in the loader** (`js/swarm.js`; `makeSwarm` in `app.js` owns the canvas and its frames): every dot, line
+  and grain stands for data (the tests count them on a fake context). Sources, told apart by the `swarm` key being there,
+  never by a version: the bridge's `/events` `swarm`; a count only from an older bridge (`fromCount`); in-page
+  WebTorrent's `wires`, numbered through a `WeakMap`, never by address or peer id. The picture and the words must never
+  disagree about your other Motes: the mark, "from Den and 4 peers" and the diamond all read `motesNow` (`swarm` when it
+  is there, else `/state`), and the diamond is drawn as the mark says (`markNow`, `follow`), never by its own count.
+  Both hold on together: a `swarm` missing for up to 3 s (`swarmHold`: the lease of a title opened again is on its way)
+  and a lost events stream (`countHold`, `facts`) keep the last numbers in the words and in the picture. The picture fades
+  in only once it has a sample.
+  It must never cost playback: `requestAnimationFrame` is pending only while the picture is shown, the page visible, motion
+  welcome and the film not started (`run`); `end()` stops it in the tick that starts the film, before `play()`; an error in it turns
+  the picture off and nothing else. 30 frames a second at most. Off is the pref `swarm` = 0 (`lib.setPref`, as `autonext`), on is
+  no pref. The loader dissolves when playback starts (`.loader.out`, 240 ms), once per play; reduced motion cuts it.
+  Run in headless Chrome against a stand-in bridge in Node: 0 to 250 peers, stalled, from disk, a Mote sending / standing
+  by / alone, a bridge without `swarm`, malformed data, hide and show, a reload, a hidden tab, cancel, the start of playback, a seek,
+  reduced motion, forced colours, 390, 844, 1280 and 1920 px, and in-page WebTorrent with made-up connections. Never run:
+  a real swarm, a bridge that sends `swarm` (only the stand-in does), a phone, a TV, another browser.
+* **The Mote mark** in the player (`js/motemark.js`, drawn by `renderMark` in `app.js`): a diamond and the lender's
+  name, hollow while a Mote only holds part (`/state` `fromMotes.attached`), filled while it sends (`moteWatch`). One place at
+  a time: the loader's head while loading (after a seek only when the player fills the window), the header while playing, and
+  over the film only in `.theater.fill` (4 s at a start with a Mote sending, while paused, after 5 quiet minutes). While
+  playing, "sending" holds 60 s (`MARK_HOLD`); the mark leaves 30 s after `attached` went false (`MARK_KEEP`), and a `/state`
+  older than 15 s counts as not attached (`MARK_STALE`). `fromMotes` is the torrent's: a file whole on disk gets no mark
+  (`markFacts`), a partial one beside another being fetched cannot be told apart. `moteWatch` compares only counts read at
+  most 15 s apart. A share link's library never gets one. On a phone it takes the header chips'
+  place, so the picture does not move. Not possible: over the browser's own full screen (that is the `<video>` alone).
+  Run in headless Chrome against a stand-in bridge in Node (1280, 1920, 390 and 844 px, forced colours, a seek, two
+  lenders, a bridge without `fromMotes`). Never run: two real Motes, a phone, a TV, a screen reader.
+* **Room on the disks** (0.9.1, `space.rs`, `/state` `cache.free` / `keepFree` / `keepSameVolume`): a dead or sleeping disk must
+  delay nothing, so the disk is asked only in a thread of its own (not `spawn_blocking`: a runtime waits for those when it
+  ends), one a directory, never with a lock held; the routes copy what the last read found, `null` when unknown or 90 s old.
+  `keepSameVolume` compares the volume only: a keep is a move there, on FAT too. Only what does not exist is looked for
+  one directory up (`existing`): a junction or link whose disk is gone is unknown, not on its parent's disk.
+  Run: the real disk of a Windows computer (one volume), a junction that leads nowhere, a hanging disk as a fake. Never run: two volumes, a FAT disk, a
+  network share, a quota, macOS and Linux outside CI.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
@@ -1686,7 +1862,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   pre-roll, and that every way out lets go of the streams (`take_out`, `drop_from_session`, `forget_runtime`, the
   errored arm, the tick's sweep) and a lease change brings every holder in line. Against two real librqbit sessions on 127.0.0.1
   (Linux in CI only): a held stream on an unselected file brings exactly the head, then the tail, and the file
-  stays unselected. Never run: a real swarm, a real bridge with the page (the page's side ran in no browser),
+  stays unselected. The stream is opened twice, the second let go at once (`open_stream`): librqbit 9.1 calls back the
+  peers it had let go before it notes the new stream, and its dialler could let go of them again meanwhile, for good on a
+  torrent with nothing selected (a pre-roll then got nothing from them, a lending Mote included, until the play).
+  Never run: a real swarm, a real bridge with the page (the page's side ran in no browser),
   a torrent not yet loaded in this run (after a restart a stream-mode torrent loads at its first play, so its
   first play is still cold), a file whose pieces never arrive (the stream then stays at the start until the
   lease ends), and how much sooner a play really starts. Not covered by tests: `hold_prerolls` and

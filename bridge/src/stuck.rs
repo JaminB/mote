@@ -1,7 +1,7 @@
 //! A player's read waiting on one piece that is slow to come while the rest of the swarm delivers.
 //! Stock librqbit 9.1 gives a piece to one peer, so such a read waited as long as that peer took;
-//! the bridge asked for the file again then (the "kick", 0.8.0). The patched librqbit it builds
-//! against from 0.8.1 (`Cargo.toml`, `[patch.crates-io]`) lets other peers help with the piece a
+//! the bridge asked for the file again then (the "kick", 0.8.0 to 0.9.1). The patched librqbit it builds
+//! against from 0.9.2 (`Cargo.toml`, `[patch.crates-io]`) lets other peers help with the piece a
 //! read waits on, so nothing is decided here any more but what is said: the page's "waiting for one
 //! piece" (`oldest`) and one `Held:` log line (`to_say`, `line`). Pure: time, the waits, the torrent's
 //! layout and the pieces in flight are passed in.
@@ -35,8 +35,8 @@ pub struct Span {
 }
 
 /// One `Held:` line's numbers: the piece, how long the read has waited there, how long the piece has
-/// been in flight (with one peer or, when it changed hands, several in turn), and how many others
-/// help with it now. Never an address.
+/// been in flight (with one peer or, when it changed hands, several in turn), and how many
+/// other peers are asked for chunks it still misses. Never an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     pub piece: u32,

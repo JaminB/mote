@@ -11,12 +11,30 @@ Nothing plays until each step is done. The loader lists them in order, with what
 | finding peers | looking for peers that have the file. With the bridge it names what it uses: tcp and dht, and public trackers when the torrent has some. "still looking" after 25 s; a warning at 60 s (25 s without the bridge). When [stream health](#stream-health) scored the torrent 49 or less and the trackers counted fewer than 10 who have the whole file, after 8 s it says how few share it: "few people share this: 3". |
 | from the cache, from the kept file | the whole file is already on the bridge's disk: no peers needed. |
 | getting file details | the file list and sizes are arriving from a peer. |
-| buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. The bridge fetches the piece playback waits on from several peers at once. |
+| buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. From version 0.9.2 the bridge fetches the piece playback waits on from several peers at once. |
 | loading file | an image or a text file is being fetched. |
 | checking audio | whether this browser can decode the sound. |
 | preparing audio, converting audio | the sound is being converted (see [Audio the browser cannot play](#audio-the-browser-cannot-play)). |
 
 After a seek the same list shows "buffering at" the new place. A close button stops it at any step.
+
+When one of your other Motes holds part of what you play, a small diamond and that Mote's name stand at the right of the loader's first line, and beside the title while it plays: filled while that Mote sends, hollow while it only stands by. See [Streaming between your Motes](motes.md#the-mark-in-the-player).
+
+### The picture of the peers
+
+While a video loads from the network, a small picture above the steps shows who sends it. The square in the middle is this device: filled while data arrives, hollow while none does.
+
+| In the picture | What it is |
+| --- | --- |
+| a hollow ring on the outer circle | a peer the bridge is connecting to |
+| a small grey dot on the inner circle | a peer that is connected and sends nothing now |
+| a larger dot inside, with a line | a peer that is sending; a bigger dot and a stronger line mean a bigger share |
+| grains moving along a line | data from that peer, more often the faster it sends |
+| a teal diamond at the top | your other Motes: filled while they send, hollow while they only hold part (see [Streaming between your Motes](motes.md#the-mark-in-the-player)) |
+
+It is drawn from what the bridge measures once a second, and only that: no dot without a peer, no line without data. It cannot show who or where a peer is, since the page is only given a number for each one. At most 24 lines and 256 connected peers are drawn; the count in the words is the whole one. With a bridge that sends the page only a count of peers (0.9 and older), there are as many dots as peers, all waiting, and only the square and the diamond say that data arrives. Without the bridge it shows the WebRTC peers.
+
+**hide peers**, at the right of **cancel**, turns the picture off for this browser from then on, and **show peers** brings it back. There is no picture when the whole file is already on disk, after a seek, or when the window is too low for it (a phone held sideways). It stops when the video starts, and while the tab is hidden. When your system asks for reduced motion, it is a still picture that changes once a second.
 
 ## Stream health
 

@@ -61,6 +61,7 @@ The row of large words under the header is the sections:
 In the header's corner:
 
 - The dot shows how the page fetches: `webrtc` (the browser alone) or `bridge`. Select it to get the bridge, or to open the bridge's page.
+- With the bridge, **fetching** and a number appear while it fetches something you chose to warm or keep. Select it to see what. See [Files on disk](files.md#keep-files-on-disk).
 - **open** adds a torrent.
 - **settings** holds **plugins** and **bridge** (the running bridge's page and settings, see [The bridge](bridge.md)).
 - **help** opens these pages.

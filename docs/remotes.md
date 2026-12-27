@@ -28,7 +28,7 @@ The remote can be installed as an app of its own. Android browsers offer it from
 
 The phone has two screens: **remote** and **playing**. Swipe sideways or tap a name to switch; a screen you choose by hand stays until the phone disconnects. It moves to **playing** by itself when something starts, and back to **remote** when nothing is open for 5 seconds or the TV wants you to type. On a tablet, or a phone held sideways, both are side by side.
 
-**The touchpad** is what a new remote starts with. Swipe to move the highlight on the TV, one step for a short swipe, several for a longer one; tap for ok. Keep your finger near the edge you moved toward to keep moving.
+**The touchpad** is what a new remote starts with. Swipe to move the highlight on the TV, one step for a short swipe, several for a longer one; tap for ok. Keep your finger near the edge you moved toward to keep moving. On an item's page, down from **play** reaches **warm** and **keep**, but not for an item that only a linked library has: adding something to the library is done at the TV.
 
 **The ring** is five buttons instead: up, left, ok, right and down. A short flick anywhere inside the ring moves one step that way, and holding an arrow repeats. Choose between them with **move with:** in the menu.
 

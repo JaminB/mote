@@ -564,6 +564,24 @@ describe('mediaFacts', () => {
     expect(mediaFacts(el({ currentTime: 30 }, [[0, 4]]))).toMatchObject({ ahead: 0, blind: false, enough: true })
     expect(mediaFacts(el({ readyState: 2 }, [[0, 4]]))).toMatchObject({ ready: false, enough: false })
   })
+  // two films sat on "buffering video" for ever, one of them whole on disk
+  it('counts from the first range when the film starts a little after 0 and the element can play', () => {
+    const late = [[0.125, 2.625]]
+    expect(mediaFacts(el({}, late))).toMatchObject({ ready: true, enough: true, ahead: 2.5, blind: false })
+    const base = { kind: 'video', mode: 'bridge', peers: 30, waited: 9, metadata: true, received: 1e7, size: 2e9, speed: 1e6, idle: 0, audio: 'ok' }
+    expect(pipeline({ ...base, media: mediaFacts(el({}, late)) }).done).toBe(true)
+    expect(pipeline({ ...base, seek: { at: 0 }, media: mediaFacts(el({}, late)) }).done).toBe(true) // back to the start
+    // not while the element cannot play there, or is still on its way there
+    expect(mediaFacts(el({ readyState: 2 }, late)).ahead).toBe(0)
+    expect(mediaFacts(el({ seeking: true }, [[500, 600]])).ahead).toBe(0)
+    // a seek or a resume just before the next picture: the same, with the start still buffered
+    const mid = [[0, 3.1], [30.125, 32.5]]
+    expect(mediaFacts(el({ currentTime: 30 }, mid)).ahead).toBeCloseTo(2.375)
+    expect(pipeline({ ...base, seek: { at: 30 }, media: mediaFacts(el({ currentTime: 30 }, mid)) }).done).toBe(true)
+    // a real hole is still one: the element cannot play there
+    expect(mediaFacts(el({ currentTime: 30, readyState: 1 }, mid)).ahead).toBe(0)
+    expect(mediaFacts(el({ currentTime: 30, seeking: true }, mid)).ahead).toBe(0)
+  })
   it('says so when no ranges are reported at all, and has no end for a stream of unknown length', () => {
     expect(mediaFacts(el({ currentTime: 5 }))).toEqual({ loaded: true, ready: true, enough: true, ahead: 0, left: 95, blind: true })
     expect(mediaFacts(el({ duration: Infinity })).left).toBe(Infinity)
@@ -571,7 +589,7 @@ describe('mediaFacts', () => {
 })
 
 describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => {
-  const { peersOf, peersText, fromText, moteWatch, motePollDue, MOTE_GIVING_FOR, MOTE_POLL, MOTE_JOIN_FOR } = await import('../js/stages.js')
+  const { peersOf, peersText, fromText, moteWatch, motePollDue, MOTE_GIVING_FOR, MOTE_READ_OLD, MOTE_POLL, MOTE_JOIN_FOR } = await import('../js/stages.js')
   it('peersOf: the bridge\'s link to a Mote is not a stranger, once that Mote gave pieces; it gives now only when watched to', () => {
     for (const [count, fromMotes, giving, want, why] of [
       [3, undefined, true, { peers: 3, mote: false }, 'an older bridge: as it was'],
@@ -617,6 +635,36 @@ describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => 
     const g2 = moteWatch()
     expect(g2('a', at(48), 0)).toBe(false)
     expect(g2('a', at(52), 4 * s)).toBe(true)
+  })
+  it('moteWatch: compares only with a count read lately, and from the same source', () => {
+    const at = pieces => ({ attached: true, pieces, bytes: pieces * 65536 })
+    const s = 1000
+    expect(MOTE_READ_OLD).toBe(15)
+    // the page reads `/state` rarely while nothing plays: a title opened again finds a count that grew since, not now
+    const giving = moteWatch()
+    giving('a', at(4), 0)
+    expect(giving('a', at(90), 600 * s), 'last read 10 minutes ago').toBe(false)
+    expect(giving('a', at(91), 604 * s), 'grew since the read before').toBe(true)
+    expect(giving('a', at(99), 619 * s + 1), 'more than 15 s apart').toBe(false)
+    expect(giving('a', at(100), 634 * s + 1), 'exactly 15 s apart').toBe(true)
+    // the same answer looked at again and again stays as old as it is: a page that opens the title asks several times
+    // before the next read arrives
+    const g2 = moteWatch()
+    expect(g2('a', at(4), 600 * s, 0)).toBe(false)
+    expect(g2('a', at(4), 603 * s, 0)).toBe(false)
+    expect(g2('a', at(90), 604 * s, 604 * s), 'grew at some time in 10 minutes').toBe(false)
+    expect(g2('a', at(91), 608 * s, 608 * s)).toBe(true)
+    // it lasts from when the growth was read
+    expect(g2('a', at(91), 617 * s, 608 * s)).toBe(true)
+    expect(g2('a', at(91), 618 * s, 608 * s)).toBe(false)
+    // `swarm` counts what a Mote gave in the whole run, `/state` since it joined: going from one to the other is no growth
+    const g3 = moteWatch()
+    const live = pieces => ({ ...at(pieces), live: true })
+    g3('a', at(4), 0)
+    expect(g3('a', live(50), 1 * s), 'the other source').toBe(false)
+    expect(g3('a', live(51), 2 * s)).toBe(true)
+    expect(g3('a', at(60), 3 * s), 'back: what it knew still holds').toBe(true)
+    expect(g3('a', at(60), 12 * s), 'for 10 s after it grew').toBe(false)
   })
   it('motePollDue: /state again every MOTE_POLL s only while a Mote holds a torrent in view, or one may join it soon after it came into view', () => {
     const s = 1000
