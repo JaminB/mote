@@ -1,0 +1,14 @@
+# The most bytes each released bridge file may have, in the form people download it (the .exe, the .tar.gz).
+# One line per file: <file name> <bytes>. Checked by scripts/bridge-size.mjs in the "Size budget" job of
+# .github/workflows/bridge-release.yml; its table shows the number to write here ("Size + 1 %").
+# Raise a number only in the pull request that needs it, with the reason in that pull request's text.
+# Lower it whenever a pull request shrinks the build.
+#
+# First numbers: main at 2f29153 plus 1 %. Nothing prints the exact size of an unreleased file, so each is the
+# released 0.9.2 file x (its CI artifact in run 52051824038 / its CI artifact in the 0.9.2 run 52047674707).
+# The same sum from 0.9.1 to 0.9.2 was off by at most 0.11 %.
+mote-bridge-windows-x64.exe 7073503
+mote-bridge-macos.tar.gz 6618881
+mote-bridge-linux-x64.tar.gz 3917788
+mote-bridge-linux-arm64.tar.gz 3545496
+mote-bridge-android-arm64.tar.gz 4249218

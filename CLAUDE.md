@@ -102,7 +102,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    from the four-digit knocks'), the reveal's MAC covers both public keys, both ids and both nonces, and nothing is kept before it is right. The
    first right reveal uses the link up for good within its 10 minutes; it never replaces a pair, whatever `bid` it claims, and the owner is shown the new pair
    until they acknowledge it. Write order: used, then the pair, then the answer; to revoke, the pair, then the link: a crash between two writes leaves less access, never
-   more. Turning `stream` off, removing a pair or stopping sharing also cuts answers under way (`Lender::forget` / `only`).
+   more. Turning `stream` off, removing a pair or stopping sharing also cuts answers under way (`Lender::forget` / `only`), once it is saved: a change that failed or took nothing away cuts nothing (`pair_changed`).
    The same port answers one other message, the **meeting point** (`meet.rs`, setting `meet`, off by default, applied at
    once; sharing never turns it on, and it never makes a search answered): a STUN Binding request of exactly 20 bytes (no
    attributes) gets 32 bytes that hold only the sender's own address and port, so a phone's and this computer's browser
@@ -378,13 +378,19 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
+builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in
+the run's summary. A pull request with a file over budget, missing or not listed fails. Raise a number (the
+table's `Size + 1 %`) only in the pull request that needs it, with the reason in its text; lower it when a pull
+request shrinks the build. On a tag, over budget is a warning, and publishing never waits for this job.
+
 Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then
 `cargo run -- --site http://127.0.0.1:8137` in `bridge/`.
 
 ## Layout
 
 ```
-index.html, style.css   the page; manifest.webmanifest + icons/ make it an installable app
+index.html, style.css   the page (an inline script, the same in remote/, watches whether the app started); manifest.webmanifest + icons/ make it an installable app
 sw.js           the one service worker: importScripts WebTorrent's sw.min.js (streams, vendored, never
                 edited) + js/swpolicy.js, and keeps the app shell for offline use (thin glue)
 js/swpolicy.js  the worker's decisions: which requests it handles, cache or network, what to store (tested;
@@ -469,6 +475,8 @@ docs/           the user documentation: Markdown files that read on GitHub and a
                 The app's help links (header, bridge panel, empty home, bridge page) go here
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
+js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
+                looking for a paired bridge that has not answered (tested)
 js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS in the theater and WMA/APE in the dock (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
@@ -576,6 +584,7 @@ test/           vitest unit tests, one file per module; test/docs-content.test.j
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
+scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
@@ -1556,7 +1565,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and the owner learns it from the new pair only. Someone on the network can end nothing without the key, but can keep the two from
   reaching each other. The asking bridge keeps an older entry of the same bridge beside the new one. A 0.9 bridge drops play links and
   a pair's `via` and `new` on its next save, but keeps the pair. A bridge claimed at its Tailscale address only keeps that one: its
-  home address is not followed (`learn_home` fills no empty place).
+  home address is not followed (`learn_home` fills no empty place). An unclaimed code ends when the bridge stops, and ten minutes are counted by
+  this run's clock as well as the computer's (`Play::stands`, `settle`).
   **Sharing that waits** (0.10, `steady.rs`; the page: `shareState`, `shareChange`, `shareDue` in `js/remotes.js`): only the decisions are tested,
   and the page in headless Chrome against a stand-in. The page sends `wait: true` only to a bridge that says `wanted`, always shows a way to
   take a waiting wish back, and reads `GET /share` again every 5 s (2 s while it waits) while the sharing pane is open; a 0.9 bridge gets none of it. Never run: a start before Wi-Fi is up, a port that
@@ -2005,7 +2015,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   torrent's `POST /t` is aborted. The theater checks four times a second, before its file is shown, that its torrent is
   not closed, deferred, replaced or dropped, and that the bridge, which lists the torrent, sent its file details within
   20 s; otherwise it opens it again (`reopenWhy`, 3 times a file). An events stream that the browser closed for good is
-  opened again (1 s doubling to 30 s). The theater's reopen and the events reopen are browser-bound and were never run.
+  opened again (1 s doubling to 30 s). A browser gives all pages of Mote together six connections to one bridge
+  (HTTP/1.1), pages kept to go back to (bfcache) included, so only a page in sight, one that plays or saves, or one a phone controls
+  holds the events stream (`holdsStream`); a page put aside ends its stream and long requests (`putAway`), and starts over
+  when it comes back if it was reading or playing. Every request ends: after 20 s of
+  silence for a read, 60 s for a write (a large answer that keeps coming is not cut off), 100 s for file details; the first
+  view waits 3 s at most. A page without a stream still tells the bridge that it is there (`touch`: `GET /downloads` every 30 s,
+  about once for all tabs; hidden timers run once a minute at worst): the bridge forgets a page after 90 s (`page_alive`), then
+  fetches nothing for a read without a viewing lease (a save by the browser's download manager, a player outside Mote), lets
+  that file be evicted and, with `--no-cache`, drops everything. A frozen tab says nothing, so a tab that handed a file to the
+  download manager keeps its stream until the bridge has the whole file, or got nothing new of it for 10 minutes (`handOvers`). A tab
+  the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
+  answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
+  waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
+  something plays, downloads, is typed or a dialog is open. An unpaired page never looks. Checked headless against a
+  stand-in bridge, not a real one; the wait while something plays in the page only through its unit test. The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
   in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any
   (`fallback` or `publicTrackers`); librqbit opens no uTP socket (with incoming connections on it listens on TCP only). A video that fails

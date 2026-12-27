@@ -16,7 +16,7 @@
 //! functions below; the routes in `api.rs` carry them out.
 
 use crate::netguard::v4_private;
-use crate::playlink::{Mark, Play, MAX_PLAYS};
+use crate::playlink::{Mark, Now, Play, MAX_PLAYS};
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::{
@@ -55,6 +55,8 @@ pub struct Shares {
     /// Links that may also play (`playlink.rs`): a list of their own, which a bridge before 0.10 does not
     /// read and drops on its next save.
     pub plays: Vec<Play>,
+    /// A play link ended by its key in the clear, and the file does not say so yet (`burn`). Never saved.
+    pub unsaved: bool,
 }
 
 /// Last guest request per link in this run (memory only).
@@ -111,29 +113,38 @@ impl Shares {
         self.plays.retain(|p| p.id != id);
     }
 
-    /// A new play link. One that is over makes room for it, the oldest first; `Err` with `MAX_PLAYS`
-    /// open ones.
-    pub fn add_play(&mut self, id: String, key: String, now: u64) -> Result<(), ()> {
+    /// A new play link. One that is over makes room for it, the oldest first, but never one whose pair
+    /// is still there (`paired`, by the link's id): revoking it is how the owner takes that pair away.
+    /// `Err` with `MAX_PLAYS` that are open or paired.
+    pub fn add_play(
+        &mut self,
+        id: String,
+        key: String,
+        now: Now,
+        paired: impl Fn(&str) -> bool,
+    ) -> Result<(), ()> {
+        self.settle(now);
         if self.plays.len() >= MAX_PLAYS {
-            let over = |p: &Play| p.stands(now) != "open";
+            let over = |p: &Play| p.stands(now) != "open" && !paired(&p.id);
             let i = self.plays.iter().position(over).ok_or(())?;
             self.plays.remove(i);
         }
-        self.plays.push(Play {
-            id,
-            key,
-            made: now,
-            mark: Mark::Fresh,
-        });
+        self.plays.push(Play::new(id, key, now));
         Ok(())
     }
 
+    /// Play links whose time is over stay over, whatever the clock says later. Before each look at them.
+    pub fn settle(&mut self, now: Now) {
+        self.plays.iter_mut().for_each(|p| p.settle(now));
+    }
+
     /// One device claims the play link `id`: once, while it is open. -> false: it cannot be claimed
-    pub fn spend(&mut self, id: &str, now: u64) -> bool {
+    pub fn spend(&mut self, id: &str, now: Now) -> bool {
+        self.settle(now);
         let open = |p: &&mut Play| p.id == id && p.stands(now) == "open";
         match self.plays.iter_mut().find(open) {
             Some(p) => {
-                p.mark = Mark::Used;
+                (p.mark, p.until) = (Mark::Used, 0);
                 true
             }
             None => false,
@@ -141,14 +152,15 @@ impl Shares {
     }
 
     /// A request named this play key in the clear: nobody can claim it any more. A used one stays used.
-    /// -> whether that changed anything
+    /// -> whether the file is to be written: it changed, or an earlier such change is not on the disk yet
     pub fn burn(&mut self, key: &str) -> bool {
-        let fresh = |p: &&mut Play| p.key == key && p.mark == Mark::Fresh;
-        match self.plays.iter_mut().find(fresh) {
-            Some(p) => {
-                p.mark = Mark::Void;
+        match self.plays.iter_mut().find(|p| p.key == key) {
+            Some(p) if p.mark == Mark::Fresh => {
+                (p.mark, p.until) = (Mark::Void, 0);
+                self.unsaved = true;
                 true
             }
+            Some(p) => p.mark == Mark::Void && self.unsaved,
             None => false,
         }
     }
@@ -190,6 +202,7 @@ impl Shares {
             port,
             links: vec![],
             plays: vec![],
+            unsaved: false,
         };
         for l in v
             .get("links")
@@ -267,8 +280,8 @@ pub struct ShareFacts {
     /// The name other bridges see.
     pub name: String,
     pub torrents: usize,
-    /// Unix seconds, for the play links' age.
-    pub now: u64,
+    /// For the play links' age.
+    pub now: Now,
     /// The page that asks runs on this computer: only it is given a play link's key.
     pub own: bool,
 }
@@ -1408,41 +1421,85 @@ pub(crate) mod tests {
         assert_eq!(way(phone, "192.168.1.20", odd), None);
     }
 
+    /// Both clocks as they go when nobody touches them; this run began at 1000.
+    fn at(secs: u64) -> Now {
+        ((secs - 1000) * 1000, secs)
+    }
+
+    #[test]
+    fn a_used_play_link_makes_no_room_while_its_pair_is_there() {
+        let play = |n: u8| format!("p{}", key(n));
+        let mut s = shares_with(0);
+        for i in 0..MAX_PLAYS as u8 {
+            let id = format!("k000000{i}");
+            s.add_play(id.clone(), play(i), at(1000), |_| true).unwrap();
+            assert!(s.spend(&id, at(1000)));
+        }
+        let before = s.clone();
+        let new = |s: &mut Shares, paired: &dyn Fn(&str) -> bool| {
+            s.add_play("k0000020".into(), play(20), at(9000), paired)
+        };
+        assert_eq!(new(&mut s, &|_| true), Err(()));
+        assert_eq!(s, before, "refused: nothing dropped");
+        // the pair of the fourth was taken away: that one goes, not the oldest
+        assert_eq!(new(&mut s, &|id| id != "k0000003"), Ok(()));
+        assert_eq!(s.plays.len(), MAX_PLAYS);
+        assert!(s.plays.iter().all(|p| p.id != "k0000003"));
+        assert_eq!(s.plays[0].id, "k0000000");
+    }
+
     #[test]
     fn a_play_link_is_spent_once_and_ended_by_a_request_that_names_it() {
         let play = |n: u8| format!("p{}", key(n));
         let mut s = shares_with(1);
-        s.add_play("k0000011".into(), play(1), 1000).unwrap();
+        s.add_play("k0000011".into(), play(1), at(1000), |_| false)
+            .unwrap();
         assert_eq!(s.check(&play(1)), None, "never a guest's key");
         assert_eq!(s.check(&key(1)), Some("k0000000"), "beside the same hex");
-        assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
+        // a start ends an unclaimed one, and keeps the rest
+        let mut read = Shares::parse_file(&s.file_bytes()).unwrap();
+        assert_eq!((read.plays[0].mark, &read.links), (Mark::Void, &s.links));
+        assert!(!read.spend("k0000011", at(1001)));
         // spent once, and a request in the clear does not make it anything else
-        assert!(!s.spend("k0000000", 1000), "an ordinary link");
-        assert!(s.spend("k0000011", 1000));
-        assert!(!s.spend("k0000011", 1000));
+        assert!(!s.spend("k0000000", at(1000)), "an ordinary link");
+        assert!(s.spend("k0000011", at(1000)));
+        assert!(!s.spend("k0000011", at(1000)));
         assert!(!s.burn(&play(1)));
         assert_eq!(s.plays[0].mark, Mark::Used);
         assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
         // ended by its key in the clear
-        s.add_play("k0000012".into(), play(2), 1000).unwrap();
+        s.add_play("k0000012".into(), play(2), at(1000), |_| false)
+            .unwrap();
         assert!(!s.burn(&play(9)) && !s.burn(&key(2)));
         assert!(s.burn(&play(2)));
-        assert!(!s.spend("k0000012", 1000));
+        // not written yet: every request that names it asks for that again, until it is
+        assert!(s.burn(&play(2)) && !s.burn(&play(1)));
+        s.unsaved = false;
+        assert!(!s.burn(&play(2)));
+        assert!(!s.spend("k0000012", at(1000)));
         // too old
-        s.add_play("k0000013".into(), play(3), 1000).unwrap();
-        assert!(!s.spend("k0000013", 1600));
-        assert!(s.spend("k0000013", 1599));
+        s.add_play("k0000013".into(), play(3), at(1000), |_| false)
+            .unwrap();
+        let mut late = s.clone();
+        assert!(s.spend("k0000013", at(1599)));
+        assert!(!late.spend("k0000013", at(1600)));
+        assert!(!late.spend("k0000013", at(1599)), "seen as over once");
         s.revoke("k0000011");
         assert_eq!((s.plays.len(), s.links.len()), (2, 1));
         // only what is over makes room
         for i in 0..MAX_PLAYS as u8 - 2 {
-            s.add_play(format!("k000002{i}"), play(20 + i), 2000)
+            s.add_play(format!("k000002{i}"), play(20 + i), at(2000), |_| false)
                 .unwrap();
         }
         assert_eq!(s.plays.len(), MAX_PLAYS);
-        s.add_play("k0000030".into(), play(30), 2000).unwrap();
-        s.add_play("k0000031".into(), play(31), 2000).unwrap();
-        assert_eq!(s.add_play("k0000032".into(), play(32), 2000), Err(()));
+        s.add_play("k0000030".into(), play(30), at(2000), |_| false)
+            .unwrap();
+        s.add_play("k0000031".into(), play(31), at(2000), |_| false)
+            .unwrap();
+        assert_eq!(
+            s.add_play("k0000032".into(), play(32), at(2000), |_| false),
+            Err(())
+        );
         assert!(s.plays.iter().all(|p| p.mark == Mark::Fresh));
         // the file: one bad entry, an id twice, a key twice
         let ok = String::from_utf8(s.file_bytes()).unwrap();
@@ -1471,11 +1528,12 @@ pub(crate) mod tests {
         }
         let mut s = shares_with(0);
         let k = format!("p{}", key(1));
-        s.add_play("k0000011".into(), k.clone(), 1000).unwrap();
+        s.add_play("k0000011".into(), k.clone(), at(1000), |_| false)
+            .unwrap();
         for own in [true, false] {
             let f = ShareFacts {
                 available: true,
-                now: 1010,
+                now: at(1010),
                 own,
                 ..Default::default()
             };
@@ -1575,7 +1633,7 @@ pub(crate) mod tests {
                 site: "https://jaminb.github.io/mote".into(),
                 name: "DESK-PC".into(),
                 torrents: 4,
-                now: 1010,
+                now: at(1010),
                 own: true,
             },
             &u,
