@@ -8192,7 +8192,7 @@ function padHostSync () {
         trackers: PAD_TRACKERS, hash: await roomHash(PAD.rec.room), host: () => PAD.rec, tvName: padTvName,
         RTC: RTCPeerConnection, WebSocket, onLive: padLive, onEnd: padEnd, onMessage: padDo,
         meet: meetHint,
-        onReach: ok => { PAD.reach = ok; padSays() }, onTrouble: saw => { PAD.trouble = { at: Date.now(), saw }; padSays() }
+        onReach: ok => { PAD.reach = ok; padSays() }, onTrouble: saw => { PAD.trouble = saw && { at: Date.now(), saw }; padSays() }
       })
       await new Promise(resolve => { PAD.release = resolve })
       PAD.host.stop(); PAD.host = null; PAD.release = null; PAD.reach = PAD.trouble = null; padSays()
@@ -8207,7 +8207,6 @@ async function padLive (s) {
   const saved = await padUpdate(r => seenPad(r, s.id, s.inst, s.name, Date.now()))
   // a claim this page could not keep is no claim: the phone may try again
   if (!saved && s.claim) { s.send({ t: 'no', why: 'busy' }); PAD.host?.kick(s.id); return }
-  PAD.trouble = null; padSays()
   const name = padName(s)
   toast(s.claim ? PAD_TEXT.pairedToast(name) : PAD_TEXT.connected(name))
   if (s.claim) PAD.waitClose?.()
