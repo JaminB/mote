@@ -7995,7 +7995,7 @@ function exportColumn () {
         IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
         // the keys were asked for in that file only
         // (the button is off while the next file is made: the focus comes back to it then)
-        if (parts.keys) { parts.keys = false; IO.ex.refocus = true; showBackup({ quiet: true }); repack() }
+        if (parts.keys) { parts.keys = false; showBackup({ quiet: true }); repack(); IO.ex.refocus = true }
         updateSave()
       } }, saveLabel(null)),
       h('span', { class: 'mono' }, name)),
@@ -8228,6 +8228,7 @@ function showBackup ({ quiet = false } = {}) {
   const r = parseRoute(location.hash)
   if (r.view !== 'backup') return
   if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
+  if (!quiet) IO.ex.refocus = false
   if (!quiet && IO.ex.parts?.keys) { IO.ex.parts.keys = false; IO.ex.bytes = null }
   renderTabs(r); renderSubnav(null)
   if (document.activeElement !== qInput) qInput.value = ''
