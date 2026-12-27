@@ -15,7 +15,7 @@ import { parsePair, checkPhone, addTv, usedTv, hintTv, forgetTv, cleanName, surf
 import { connectPad } from '../js/pad-client.js'
 import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo } from '../js/pad-mount.js'
 import {
-  HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
+  HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, askTwice, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
   spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
@@ -128,7 +128,8 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     drawStatus()
   }
 
-  async function connect () {
+  // again: the second offer to a Mote used just now (pad-remote.js askTwice)
+  async function connect (again = false) {
     if (!S.tv) return
     clearTimeout(S.retryT)
     const g = ++S.gen
@@ -136,10 +137,11 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     if (!navigator.onLine) return setState('offline')
     setState(S.wasLive ? 'lost' : 'connecting')
     clearTimeout(S.slowT)
-    if (!S.wasLive) S.slowT = setTimeout(() => { if (g === S.gen && S.state === 'connecting') setState('slow') }, SLOW_MS)
+    const soon = S.wasLive || again ? null : askTwice(S.tv.used, Date.now())
+    if (!S.wasLive && !soon) S.slowT = setTimeout(() => { if (g === S.gen && S.state === 'connecting') setState('slow') }, SLOW_MS)
     try {
       const sess = await connectPad({
-        tv: S.tv, inst: S.rec.inst, name: myName(), trackers: TRACKERS, RTC: RTCPeerConnection, WebSocket, timers: life, signal: life.signal,
+        tv: S.tv, inst: S.rec.inst, name: myName(), trackers: TRACKERS, RTC: RTCPeerConnection, WebSocket, timers: life, signal: life.signal, ...(soon && { timeoutMs: soon }),
         onMessage: m => { if (g === S.gen) heard(m) },
         onClose: () => { if (g === S.gen) lost() }
       })
@@ -157,6 +159,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     } catch (e) {
       if (g !== S.gen) return
       const st = failState(e.code)
+      if (soon && st === 'asleep') return connect(true)
       S.saw = e.saw || null
       if (RETRIED.has(st) && S.wasLive) return lost(st)
       S.wasLive = false

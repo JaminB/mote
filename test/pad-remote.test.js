@@ -1,13 +1,14 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
+  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, askTwice, AGAIN_MS, JUST_USED_MS, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
   screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
   STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, pace, hintKeeper, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT
 } from '../js/pad-remote.js'
 import { artParts, checkArt, GO_TO } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
+import { OFFERS } from '../js/pad-host.js'
 
 describe('nopeSays', () => {
   it('ticks at an edge and says nothing', () => {
@@ -35,6 +36,17 @@ describe('retryDelay', () => {
     expect(RETRY_S.map((_, i) => retryDelay(i))).toEqual([1000, 2000, 4000, 8000])
     expect(retryDelay(RETRY_S.length)).toBeNull()
     expect(retryDelay(-1)).toBeNull()
+  })
+})
+
+describe('askTwice', () => {
+  it('asks a Mote used just now a second time, once it has room for one more offer', () => {
+    expect(askTwice(1000, 1000)).toBe(AGAIN_MS)
+    expect(askTwice(1000, 999 + JUST_USED_MS)).toBe(AGAIN_MS)
+    expect(AGAIN_MS / 1000 * OFFERS.rate).toBeGreaterThan(1)
+  })
+  it('asks once when it was longer ago, never, or by a clock that was set back', () => {
+    for (const [used, now] of [[1000, 1000 + JUST_USED_MS], [0, 5], [undefined, 5], [2000, 1000]]) expect(askTwice(used, now)).toBeNull()
   })
 })
 

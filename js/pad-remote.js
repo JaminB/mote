@@ -74,6 +74,13 @@ export function swipeDir (dx, dy, min = SWIPE_PX) {
 /** The delay before reconnect attempt n (0-based), in ms; past the list, null: stop and offer "try again". */
 export const retryDelay = n => Number.isInteger(n) && n >= 0 && n < RETRY_S.length ? RETRY_S[n] * 1000 : null
 
+// A Mote answers a handful of offers, then one each 5 s (pad-host.js OFFERS), and says nothing to the ones between. So the
+// first offer to a Mote used in the last minute may just have come too soon: it gets this long, then one more is sent.
+export const AGAIN_MS = 5500
+export const JUST_USED_MS = 60000
+/** used: when it last connected. -> how long the first offer waits before the second, null when there is only one. */
+export const askTwice = (used, now) => used > 0 && now >= used && now - used < JUST_USED_MS ? AGAIN_MS : null
+
 /** Where the item is now, moved on from the page's last word by the phone's own clock. */
 export function livePos (play, now, skew = 0) {
   if (!play) return 0
