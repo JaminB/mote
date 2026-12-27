@@ -10,7 +10,7 @@ export const TEXT = {
   newLink: 'new link',
   make: 'make the link',
   box: 'can play from here',
-  boxNote: 'One device of yours that opens this code within 10 minutes may also fetch what this computer has already downloaded, on your home network and over Tailscale. It can see which parts of which films this computer has.',
+  boxNote: 'One device of yours that opens this code within 10 minutes may also fetch what this computer has already downloaded, on your home network and over Tailscale. It can do so until you remove it, under sharing. It can see which parts of which films this computer has.',
   listOnly: 'A link shows this bridge’s list to whoever has it, until you revoke it.',
   notHere: 'Only Mote opened on this computer itself can make a code that may also play from here.',
   codes: 'codes that play from here',
@@ -24,14 +24,14 @@ export const TEXT = {
   revokeOpen: 'Nobody can use it after this.',
   revoked: 'Code revoked',
   connectAsk: 'connect and play from it?',
-  consent: 'This device will be able to see that computer’s list and play from what it has downloaded. That computer can see which parts of which films this device fetches from it; this device can see which parts of which films it has.',
+  consent: 'This device will be able to see that computer’s list and play from what it has downloaded, until it is removed there. That computer can see which parts of which films this device fetches from it; this device can see which parts of which films it has.',
   once: 'The code works for one device, once.',
   turnsOn: 'This also turns on “play from your other Motes” on this device.',
   cannotHere: 'This device can see the list, but cannot play from other Motes yet.',
   busy: 'Connecting… This can take up to half a minute.',
   tooOld: 'This code needs bridge 0.10 or newer on this device too.',
   notOwn: 'Only Mote opened on the device that runs the bridge can use this code.',
-  unsaved: 'Connected, but “play from your other Motes” could not be turned on. Turn it on in the bridge’s settings.',
+  unsaved: 'Connected, but “play from your other Motes” could not be turned on. Turn it on under settings, network.',
   sameAsk: 'remove the old entry?',
   howAsk: 'how to allow it'
 }
@@ -124,7 +124,7 @@ export function newPairNotice (n) {
     name: p.name,
     ip: p.ip,
     title: `${p.name} used your code`,
-    text: `It can see this bridge’s list${p.stream ? ' and play what this computer has downloaded' : ''}. If it is not yours, remove it.`,
+    text: `It can see this bridge’s list${p.stream ? ' and play what this computer has downloaded' : ''}, until you remove it. If it is not yours, remove it.`,
     count: list.length > 1 ? `1 of ${list.length}` : ''
   }
 }
@@ -132,7 +132,7 @@ export function newPairNotice (n) {
 /** Why a play link did not connect, in words. why: the bridge's word for it (POST /remotes/play). */
 export function codeError (status, why = '', error = '', addr = '') {
   switch (why) {
-    case 'used': return 'That code was used already. It works for one device, once: make a new one on the other computer. If it was not you, remove the device that used it there, under sharing.'
+    case 'used': return 'That code was used already. If you just used it here, this device may be connected: look under devices, then libraries. It works for one device, once: make a new one on the other computer. If no device of yours used it, remove the one that did there, under sharing.'
     case 'expired': return 'That code ran out: it works for 10 minutes. Make a new one on the other computer.'
     case 'void': return 'That code was ended: the bridge there was started again, or its key was sent over the network unprotected. Make a new one on the other computer.'
     case 'full': return 'The other computer allows 16 devices already. Remove one there, then open this code again.'
@@ -153,6 +153,12 @@ export function codeError (status, why = '', error = '', addr = '') {
   if (status === 400) return 'That is not a code from a bridge.'
   return 'This bridge could not begin to connect. The code was not used: open it again.'
 }
+
+/**
+ * Did a claim that failed surely not connect? Then what was turned on for it is turned off again. No answer, or one
+ * after the last step ("lost"), may have connected.
+ */
+export const surelyNot = (status, why = '') => status != null && why !== 'lost' && why !== 'used'
 
 /** The dialog for a play link: what the press agrees to. available, on: play from your other Motes on this device (null: not known). */
 export function consentLines ({ available, on }) {

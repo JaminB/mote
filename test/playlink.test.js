@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT } from '../js/playlink.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, surelyNot, consentLines, sameWords, listerOf, whyNot, howLines, TEXT } from '../js/playlink.js'
 
 const KEY = 'p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40'
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -201,5 +201,24 @@ describe('revoking through the bridge', () => {
     vi.stubGlobal('fetch', async () => new Response('{"error":"in words"}', { status: 500 }))
     await expect(bridge.share.revoke('k0123456')).rejects.toMatchObject({ message: 'in words', status: 500 })
     vi.unstubAllGlobals()
+  })
+})
+
+describe('what the owner and the joining device are told', () => {
+  it('says on both sides that access lasts until it is taken away', () => {
+    expect(TEXT.boxNote).toContain('until you remove it')
+    expect(TEXT.consent).toContain('until it is removed there')
+    expect(newPairNotice({ pairs: [{ pid: 'a', name: 'Phone', ip: '192.0.2.7', isNew: true, stream: true, made: 1 }] }).text).toContain('until you remove it')
+  })
+  it('a used code may have been used by this very device', () => {
+    expect(codeError(410, 'used')).toContain('this device may be connected')
+  })
+  it('takes the setting back only when the claim surely did not connect', () => {
+    expect(surelyNot(410, 'expired')).toBe(true)
+    expect(surelyNot(502, 'unreachable')).toBe(true)
+    expect(surelyNot(502, 'lost')).toBe(false)
+    expect(surelyNot(410, 'used')).toBe(false)
+    expect(surelyNot(undefined)).toBe(false)
+    expect(surelyNot(null, 'expired')).toBe(false)
   })
 })
