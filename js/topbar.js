@@ -38,7 +38,7 @@ export function remoteMark ({ remotes = [] } = {}) {
 
 /**
  * facts: {
- *   bridge, info:  a bridge is connected, and what it last said about itself (or null)
+ *   bridge, info:  a bridge is connected (not given: not known yet), and what it last said about itself (or null)
  *   looking:       a paired page without its bridge is looking for it
  *   fetching:      fetchingWord() of disk.js, '' when nothing is fetched
  *   remotes:       names of the phones connected to this Mote
@@ -55,7 +55,8 @@ export function headerModel (facts = {}) {
   const updated = { id: 'update', shown: !!update, text: UPDATE_TEXT.button, title: UPDATE_TEXT.title }
   const fetch = { id: 'fetching', shown: !!fetching, text: fetching, title: FETCH_TITLE, href: href.bridge() }
   const installs = { id: 'install', shown: !!install, text: INSTALL_TEXT.button, title: INSTALL_TEXT.title }
-  const marks = [bridgeMark(facts), remoteMark(facts)]
+  // until the page has asked for the bridge nothing is said about it: another fact may come first
+  const marks = [{ ...bridgeMark(facts), shown: facts.bridge !== undefined }, remoteMark(facts)]
   const words = ['btn-open', 'settings-link', 'help-link'].map(id => ({ id, shown: true }))
   return narrow
     ? { order: ['status', 'words', 'search', 'late'], groups: { status: marks, words, late: [fetch, updated, installs] } }

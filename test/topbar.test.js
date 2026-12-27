@@ -11,11 +11,15 @@ const ALL_ON = { bridge: true, fetching: 'fetching 2', remotes: ['Phone'], updat
 
 describe('headerModel', () => {
   it('with nothing connected: search, the webrtc mark, the words', () => {
-    const m = headerModel()
+    const m = headerModel({ bridge: false })
     expect(m.order).toEqual(['search', 'status', 'words', 'late'])
     expect(shown(m.groups.status)).toEqual(['mode'])
     expect(shown(m.groups.words)).toEqual(['btn-open', 'settings-link', 'help-link'])
     expect(m.groups.late).toEqual([])
+  })
+  it('says nothing about the bridge until the page has asked for it', () => {
+    expect(item(headerModel({ fetching: 'fetching 1' }), 'mode').shown).toBe(false)
+    expect(item(headerModel({ fetching: 'fetching 1', bridge: true }), 'mode')).toMatchObject({ shown: true, live: true, text: 'bridge' })
   })
   it('keeps the marks together, before every word', () => {
     const m = headerModel(ALL_ON)
