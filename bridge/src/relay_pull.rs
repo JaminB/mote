@@ -138,8 +138,10 @@ pub enum Outcome {
 
 /// Time ran out on a request for a piece: whether that counts as failed. It had the piece's `whole`
 /// bound or, after another request for the piece, at least half of it (`Motes::piece` starts none with
-/// less), and `came` of its `len` bytes were here. A lender at the slowest pace taken (`SLOWEST_BPS`)
-/// brings half in that time, so one merely busy before is not counted, and a crumb is no excuse.
+/// less), and `came` of its `len` bytes were here. Up to pieces of 1.5 MiB a lender at the slowest pace
+/// taken (`SLOWEST_BPS`) brings half in that time, so one merely busy before is not counted, and a crumb
+/// is no excuse. Of a larger piece it brings less (37.5 % of 16 MiB) and is counted. The second in a row
+/// that is excused counts too (`Standing::nearly`).
 pub fn late_counts(whole: bool, came: u64, len: u64) -> bool {
     whole || came < len.div_ceil(2)
 }
@@ -165,6 +167,8 @@ pub struct Standing {
     pub silent: u32,
     /// Failed since its last good answer: its pieces are not announced and none is asked of it.
     pub hidden: bool,
+    /// Its last piece ran out of time and was excused (`late_counts`); until a piece comes.
+    pub nearly: bool,
 }
 
 impl Standing {
@@ -175,6 +179,7 @@ impl Standing {
             Outcome::Ok => Standing::default(),
             Outcome::Answered => Standing {
                 fails: self.fails,
+                nearly: self.nearly,
                 ..Standing::default()
             },
             Outcome::Slow => Standing {
@@ -472,6 +477,9 @@ struct Lent {
     missing: u32,
     /// Its last `have` was refused (404).
     barred: bool,
+    /// The generation it first was at, after it had said it holds pieces (a list asked for at it or later
+    /// was asked for after the refusal); `None` once it says again what it holds.
+    refused_at: Option<u64>,
 }
 
 /// How the lenders of a torrent stand, all together.
@@ -546,7 +554,7 @@ pub struct Motes {
     stats: Stats,
     /// The owner's `fromMotes` (as `Pull` sets it): off, nothing is attached or asked.
     on: AtomicBool,
-    /// Bumped by every `forget`; `forgets`: the bridges taken away (`nearby::Host::id`) and the
+    /// Bumped by every `forget` and every `Lent::refused_at`; `forgets`: the bridges taken away (`nearby::Host::id`) and the
     /// generation each was taken away at, one entry per bridge taken away in this run.
     generation: AtomicU64,
     forgets: Mutex<HashMap<String, u64>>,
@@ -607,7 +615,7 @@ impl Motes {
             (false, _) => Stand::Away,
             (true, false) => Stand::Asking,
             (true, true) if l.bits.iter().any(|&b| b != 0) => Stand::Holds,
-            (true, true) if l.barred && l.missing > 0 => Stand::Barred,
+            (true, true) if l.refused_at.is_some() => Stand::Barred,
             (true, true) if l.barred => Stand::Refused,
             (true, true) => Stand::Nothing,
         };
@@ -622,6 +630,16 @@ impl Motes {
         ]
         .into_iter()
         .find(|s| all.contains(s))
+    }
+
+    /// The bridges that refuse a torrent they had pieces of (`hash`, or any), and the generation each did at.
+    fn refusers(&self, hash: Option<&Hash>) -> Vec<(Host, u64)> {
+        let t = self.torrents.lock().unwrap();
+        t.iter()
+            .filter(|(h, _)| hash.is_none_or(|x| x == *h))
+            .flat_map(|(_, t)| &t.lent)
+            .filter_map(|l| Some((l.peer.host.clone(), l.refused_at?)))
+            .collect()
     }
 
     /// The pieces of a torrent attached (from memory, at once).
@@ -720,7 +738,8 @@ impl Motes {
             .collect()
     }
 
-    /// Now, as `forget` counts: what a caller read its bridges under (`attach_since`).
+    /// Now, as `forget` and a refusal count: what a caller read its bridges, or asks for a list,
+    /// under.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
@@ -837,6 +856,7 @@ impl Motes {
                             refused: 0,
                             missing: 0,
                             barred: false,
+                            refused_at: None,
                         },
                     }
                 })
@@ -906,7 +926,8 @@ impl Motes {
                 let stood = peer.standing().silent;
                 let got = me.have_of(&peer, id, &g).await;
                 let o = match &got {
-                    Ok(_) => Outcome::Answered,
+                    // a refusal is an answer too: a lender hidden for a failed piece is not away
+                    Ok(_) | Err(Outcome::Missing) => Outcome::Answered,
                     Err(Outcome::Failed) => Outcome::Silent,
                     Err(o) => *o,
                 };
@@ -933,6 +954,12 @@ impl Motes {
                         .get_mut(&hash)
                         .and_then(|t| t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, &peer)))
                     {
+                        let had = l.missing > 0 || l.bits.iter().any(|&b| b != 0);
+                        l.refused_at = match l.refused_at {
+                            _ if !barred => None,
+                            None if had => Some(me.generation.fetch_add(1, Ordering::SeqCst) + 1),
+                            at => at,
+                        };
                         l.bits = b;
                         (l.answered, l.barred) = (true, barred);
                     }
@@ -1252,7 +1279,16 @@ impl Motes {
                 Err(_) if late_counts(whole, come.bytes.load(Ordering::Relaxed), len) => {
                     Err(Outcome::Failed)
                 }
-                Err(_) => return Err("no Mote could give it in time".into()),
+                Err(_) => {
+                    // the second in a row: excused before this was asked, and no piece came since. One
+                    // excused only meanwhile is the same stall
+                    let mut now = peer.standing.lock().unwrap();
+                    if !(stood.nearly && now.nearly) {
+                        now.nearly = true;
+                        return Err("no Mote could give it in time".into());
+                    }
+                    Err(Outcome::Failed)
+                }
                 Ok(Ok((b, _, pace))) if piece_ok(&b, index, &g) => {
                     let mut p = peer.pace.lock().unwrap();
                     *p = Some(blend(*p, pace));
@@ -1432,15 +1468,25 @@ pub struct Known {
     pub at: u64,
 }
 
+/// One paired bridge's list, asked for now; `None`: not had.
+async fn list_of(scope: Scope, h: Host) -> (String, Option<Vec<u8>>) {
+    let t = crate::remotes::LIST_TIMEOUT;
+    let got = crate::remotes::fetch_sealed(scope, &h, None, None, t).await;
+    (h.id, got.ok().map(|(b, _)| b))
+}
+
 /// Why a torrent another Mote's list names is not played from it: the word `/state` says and the
 /// page words (`fromMotes.why`). `None`: it is, no list names it, or its lenders are still asked.
 /// What the other side must change first is said first, since nothing done here helps before.
+/// `list_failed`: one of their lists could not be had; `list_since`: that of one that refuses it was
+/// read after the refusal.
 pub fn why<'a>(
     names_it: impl Iterator<Item = &'a Known>,
     private: impl FnOnce() -> bool,
     on: bool,
     stand: Option<Stand>,
     list_failed: bool,
+    list_since: bool,
 ) -> Option<&'static str> {
     let all: Vec<&Known> = names_it.collect();
     if all.is_empty() {
@@ -1460,9 +1506,12 @@ pub fn why<'a>(
         Some(Stand::Holds) => None,
         Some(Stand::Away) => Some("unreachable"),
         None | Some(Stand::Asking) => list_failed.then_some("unreachable"),
-        // a 404 does not say which: it had pieces of it before, or refuses its list as well
-        Some(Stand::Barred) => Some("not-allowed"),
-        Some(Stand::Refused) if list_failed => Some("not-allowed"),
+        // a 404 does not say whether the leave to play was taken back or only this torrent's data went:
+        // its list, read again since (`Pull::relist`), does. One it refuses as well: this bridge is out
+        Some(Stand::Barred | Stand::Refused) if list_failed => Some("not-allowed"),
+        // not read again yet
+        Some(Stand::Barred) if !list_since => None,
+        Some(Stand::Barred) => Some("not-held"),
         Some(Stand::Refused | Stand::Nothing) => Some("not-held"),
     }
 }
@@ -1551,6 +1600,10 @@ pub struct Pull {
     list_fails: Mutex<HashMap<String, (u32, u64)>>,
     /// Torrents a prepare is under way for: a second request uses what is known, at once.
     preparing: Mutex<HashSet<Hash>>,
+    /// The generation the newest list had, or not had, was asked for at.
+    tried: Mutex<HashMap<String, u64>>,
+    /// Bridges whose list is to be read again (`relist`).
+    relisting: Mutex<HashSet<String>>,
 }
 
 impl Pull {
@@ -1575,6 +1628,8 @@ impl Pull {
             asked: Mutex::default(),
             list_fails: Mutex::default(),
             preparing: Mutex::default(),
+            tried: Mutex::default(),
+            relisting: Mutex::default(),
         }
     }
 
@@ -1604,16 +1659,18 @@ impl Pull {
     }
 
     /// A list asked for at `since` (for the page or for a load): kept only while its bridge was
-    /// not taken away since; any list had ends that bridge's backoff (`list_backoff`).
+    /// not taken away since, and none asked for later is in; any list had ends that bridge's backoff
+    /// (`list_backoff`).
     pub fn note_list_since(&self, host: &str, plain: &[u8], since: u64) {
         let Some((lends, hashes)) = list_relay(plain) else {
             return;
         };
         let now = self.now();
         let mut k = self.known.lock().unwrap();
-        if self.motes.forgotten_since(host, since) {
+        if self.motes.forgotten_since(host, since) || self.tried_since(host, since + 1) {
             return;
         }
+        self.tried.lock().unwrap().insert(host.to_string(), since);
         let e = k.entry(host.to_string()).or_default();
         e.lends = lends;
         e.old = crate::remotes::said_bid(plain).is_none();
@@ -1643,6 +1700,7 @@ impl Pull {
         self.known.lock().unwrap().remove(host);
         self.asked.lock().unwrap().remove(host);
         self.list_fails.lock().unwrap().remove(host);
+        self.tried.lock().unwrap().remove(host);
     }
 
     /// Before a load a request waits for: the paired bridges' lists when not known lately (a list
@@ -1727,31 +1785,11 @@ impl Pull {
         };
         let mut lists = tokio::task::JoinSet::new();
         for h in due {
-            let scope = self.motes.scope;
-            lists.spawn(async move {
-                let got = crate::remotes::fetch_sealed(
-                    scope,
-                    &h,
-                    None,
-                    None,
-                    crate::remotes::LIST_TIMEOUT,
-                )
-                .await;
-                (h.id, got.ok().map(|(b, _)| b))
-            });
+            lists.spawn(list_of(self.motes.scope, h));
         }
         while let Some(r) = lists.join_next().await {
             let Ok((id, got)) = r else { continue };
-            match got {
-                Some(b) => self.note_list_since(&id, &b, since),
-                None if self.motes.forgotten_since(&id, since) => {}
-                None => {
-                    let mut f = self.list_fails.lock().unwrap();
-                    let e = f.entry(id).or_insert((0, 0));
-                    e.0 = e.0.saturating_add(1);
-                    e.1 = self.now() + list_backoff(e.0);
-                }
-            }
+            self.listed(id, got, since);
         }
         let lenders = lenders_of(&self.known.lock().unwrap(), &hash, &hosts);
         if !attach_wanted(self.on(), false, lenders.len()) {
@@ -1790,6 +1828,84 @@ impl Pull {
             "Motes: {n} of {pieces} pieces of a torrent held by the {} bridges that lend it",
             lenders.len()
         );
+    }
+
+    /// A list asked for at `since`, had or not.
+    fn listed(&self, id: String, got: Option<Vec<u8>>, since: u64) {
+        match got {
+            Some(b) => self.note_list_since(&id, &b, since),
+            None if self.motes.forgotten_since(&id, since) => {}
+            // one asked for later is in
+            None if self.tried_since(&id, since + 1) => {}
+            None => {
+                let mut f = self.list_fails.lock().unwrap();
+                let e = f.entry(id.clone()).or_insert((0, 0));
+                e.0 = e.0.saturating_add(1);
+                e.1 = self.now() + list_backoff(e.0);
+                drop(f);
+                self.tried.lock().unwrap().insert(id, since);
+            }
+        }
+    }
+
+    /// Reads the list of each bridge that refuses a torrent it had pieces of, once a refusal, and not
+    /// within `LIST_EVERY_MS` of the last time this bridge asked by itself: only the list says why (`why`).
+    pub fn relist(self: &Arc<Self>) {
+        // before the bridges are read: one taken away from here on is not asked
+        let since = self.generation();
+        self.relist_of(self.motes.refusers(None), since);
+    }
+
+    fn relist_of(self: &Arc<Self>, refusers: Vec<(Host, u64)>, since: u64) {
+        for (h, at) in refusers {
+            if self.tried_since(&h.id, at) || !self.relisting.lock().unwrap().insert(h.id.clone()) {
+                continue;
+            }
+            let me = self.clone();
+            tokio::spawn(async move {
+                let now = loop {
+                    let wait = {
+                        // looked at and taken in one step, as by a load (`prepare_now`): never two at once
+                        let mut asked = me.asked.lock().unwrap();
+                        let gen = me.generation();
+                        // a play or the page read it meanwhile, or nothing is to be asked of it any more
+                        if me.tried_since(&h.id, at)
+                            || !me.on()
+                            || me.motes.forgotten_since(&h.id, since)
+                        {
+                            None
+                        } else {
+                            let now = me.now();
+                            let due = asked.get(&h.id).map_or(0, |a| a + LIST_EVERY_MS);
+                            if now >= due {
+                                asked.insert(h.id.clone(), now);
+                                break gen;
+                            }
+                            Some(due - now)
+                        }
+                    };
+                    let Some(wait) = wait else {
+                        me.relisting.lock().unwrap().remove(&h.id);
+                        return me.relist();
+                    };
+                    sleep(Duration::from_millis(wait)).await;
+                };
+                let (id, got) = list_of(me.motes.scope, h).await;
+                me.listed(id.clone(), got, now);
+                me.relisting.lock().unwrap().remove(&id);
+                // one it refused meanwhile; had or not, this answers every refusal before it, so it ends
+                me.relist();
+            });
+        }
+    }
+
+    /// Whether a list of this bridge asked for at generation `at` or later was had, or could not be.
+    fn tried_since(&self, host: &str, at: u64) -> bool {
+        self.tried
+            .lock()
+            .unwrap()
+            .get(host)
+            .is_some_and(|&t| t >= at)
     }
 
     /// Rung whenever a torrent's lenders may have changed (`store::follow_lenders`).
@@ -1918,7 +2034,19 @@ impl Pull {
                 .iter()
                 .any(|(id, k)| k.lends && k.hashes.contains(hash) && fails.contains_key(id));
             let names = known.values().filter(|k| k.hashes.contains(hash));
-            why(names, private, self.on(), stand, failed)
+            // of one that refuses now, only what its list said (or did not) since
+            let (failed, since) = if stand == Some(Stand::Barred) {
+                let mut of = self.motes.refusers(Some(hash));
+                of.retain(|(h, at)| self.tried_since(&h.id, *at));
+                let had = |h: &Host| !fails.contains_key(&h.id);
+                (
+                    of.iter().any(|(h, _)| !had(h)),
+                    of.iter().any(|(h, _)| had(h)),
+                )
+            } else {
+                (failed, false)
+            };
+            why(names, private, self.on(), stand, failed, since)
         };
         let attached = stand == Some(Stand::Holds);
         let (used, of) = attached
@@ -2478,6 +2606,8 @@ mod tests {
         /// what its list says, and how often it was asked
         list: Mutex<String>,
         lists: AtomicU64,
+        /// how long each list takes, in ms
+        slow: AtomicU64,
     }
 
     async fn fake(f: Arc<Fake>) -> u16 {
@@ -2492,12 +2622,16 @@ mod tests {
                 let seg: Vec<&str> = uri.path().split('/').collect();
                 if seg.last() == Some(&"list") {
                     f.lists.fetch_add(1, Ordering::Relaxed);
+                    sleep(ms(f.slow.load(Ordering::Relaxed))).await;
                     if f.away.load(Ordering::Relaxed) {
                         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                     }
                     let n = uri.query().unwrap_or("").split('&');
                     let n = n.filter_map(|kv| kv.strip_prefix("n=")).next().unwrap();
                     let b = f.list.lock().unwrap().clone().into_bytes();
+                    if b.is_empty() {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
                     return crate::nearby::seal(&f.secret, seg[2], n, b)
                         .unwrap()
                         .into_response();
@@ -2617,6 +2751,7 @@ mod tests {
             away: Default::default(),
             list: Mutex::default(),
             lists: Default::default(),
+            slow: Default::default(),
         });
         let port = fake(f.clone()).await;
         let h = host("127.0.0.1", None, port, "p1234567", secret);
@@ -3154,7 +3289,7 @@ mod tests {
                 false,
                 true,
                 Some(Stand::Barred),
-                false,
+                true,
                 Some("not-allowed"),
             ),
             (
@@ -3174,8 +3309,24 @@ mod tests {
                 Some("not-held"),
             ),
         ] {
-            let got = why(names.iter().copied(), || private, on, stand, failed);
+            let got = why(names.iter().copied(), || private, on, stand, failed, false);
             assert_eq!(got, want, "{names:?} {private} {on} {stand:?} {failed}");
+        }
+        // refused after it held some: (its list since: had, not had) -> the word
+        for (had, not, want) in [
+            (false, false, None),
+            (true, false, Some("not-held")),
+            (false, true, Some("not-allowed")),
+        ] {
+            let got = why(
+                [&yes].into_iter(),
+                || false,
+                true,
+                Some(Stand::Barred),
+                not,
+                had,
+            );
+            assert_eq!(got, want, "{had} {not}");
         }
         // what the page knows (`js/playlink.js` whyNot): never a word it cannot say
         let page = include_str!("../../js/playlink.js");
@@ -3237,6 +3388,194 @@ mod tests {
         pull.prepare(t.id.0, false, move || Some(g), vec![gone])
             .await;
         assert_eq!(word(&pull), "unreachable");
+    }
+
+    /// A lender that had pieces refuses (404) while one is on its way: the cut piece counts as failed
+    /// first, and only then is the `have` refused. That refusal is an answer, so the word is never "it does
+    /// not answer" for good; which one it is comes from its list, asked once more: the leave to play taken
+    /// back, only this torrent's data gone, the torrent gone, or the pair itself.
+    #[tokio::test]
+    async fn a_lender_that_failed_and_then_refuses_is_not_said_to_be_away() {
+        let t = three();
+        let other = torrent(vec![f("o.bin", 20_000)], 16384, false);
+        let mut runs = tokio::task::JoinSet::new();
+        for (list, want) in [
+            (
+                lends(&t).replace(r#""relay":1"#, r#""bid":"bbbbbbbbbbbbbbbb""#),
+                Some("not-allowed"),
+            ),
+            (lends(&t), Some("not-held")),
+            (lends(&other), None),
+            // refused like the pieces
+            (String::new(), Some("not-allowed")),
+        ] {
+            let revoked = Arc::new(AtomicBool::new(false));
+            let r = revoked.clone();
+            let ok = good(&t, |_, i| (i == 1).then_some(Reply::Plain(500, vec![])));
+            let script: Script = Box::new(move |q, n| match q.ask {
+                Ask::Have if r.load(Ordering::Relaxed) => Reply::Plain(404, vec![]),
+                _ => ok(q, n),
+            });
+            let (g, id, now) = (geometry(&t), t.id.0, lends(&t));
+            runs.spawn(async move {
+                let (m, f, h) = scripted(script, Waits::default()).await;
+                *f.list.lock().unwrap() = list.clone();
+                let pull = Arc::new(Pull {
+                    motes: m.clone(),
+                    ..Pull::with(true, Scope::TestLoopback)
+                });
+                pull.note_list(&h.id, now.as_bytes());
+                let word = || pull.torrent_json(&id, || false, || None)["why"].clone();
+                assert!(m.attach(id, g, std::slice::from_ref(&h)).await);
+                assert!(word().is_null());
+                // a list asked for now and in only after the refusal says nothing of it
+                let early = pull.generation();
+                revoked.store(true, Ordering::Relaxed);
+                assert!(m.want(id, 1).await.is_err());
+                assert_eq!(word(), "unreachable", "until it answered again");
+                let mut changed = pull.changed();
+                while m.stand(&id) != Some(Stand::Barred) {
+                    timeout(ms(BACKOFF_MS + 5_000), changed.changed())
+                        .await
+                        .expect("asked again after its failure")
+                        .unwrap();
+                }
+                assert!(word().is_null(), "its list was not read since");
+                pull.note_list_since(&h.id, now.as_bytes(), early);
+                assert!(word().is_null(), "that list was asked for before");
+                // as `follow_lenders`, at each change
+                pull.relist();
+                pull.relist();
+                let at = Instant::now();
+                while word() != serde_json::json!(want) || f.lists.load(Ordering::Relaxed) == 0 {
+                    assert!(at.elapsed() < ms(10_000), "{list}: {}", word());
+                    sleep(ms(10)).await;
+                }
+                pull.note_list_since(&h.id, now.as_bytes(), early);
+                sleep(ms(300)).await;
+                assert_eq!(word(), serde_json::json!(want), "and stays so");
+                pull.relist();
+                sleep(ms(100)).await;
+                assert_eq!(f.lists.load(Ordering::Relaxed), 1, "asked once");
+                assert!(m.want(id, 0).await.is_err(), "nothing asked of it");
+                let p = m.peers.lock().unwrap().values().next().unwrap().clone();
+                assert_eq!(p.standing().fails, 1, "its failed piece still counts");
+            });
+        }
+        while let Some(r) = runs.join_next().await {
+            r.unwrap();
+        }
+    }
+
+    /// A second film refused while the list is read for the first: the list is read once more, since that
+    /// one was asked for before. Had or not, it ends there. A failure that comes in after a newer list
+    /// changes nothing.
+    #[tokio::test]
+    async fn a_second_film_refused_while_the_list_is_read_has_it_read_again() {
+        let (a, b) = (three(), torrent(vec![f("o.bin", 20_000)], 16384, false));
+        for (list, want) in [(true, "not-held"), (false, "not-allowed")] {
+            let revoked = Arc::new(AtomicBool::new(false));
+            let r = revoked.clone();
+            let (goods, tid_b) = (
+                [good(&a, |_, _| None), good(&b, |_, _| None)],
+                Mutex::new(None),
+            );
+            let tid_b = Arc::new(tid_b);
+            let of_b = tid_b.clone();
+            let script: Script = Box::new(move |q, n| match q.ask {
+                Ask::Have if r.load(Ordering::Relaxed) => Reply::Plain(404, vec![]),
+                _ => goods[usize::from(*of_b.lock().unwrap() == Some(q.tid))](q, n),
+            });
+            let (m, f, h) = scripted(script, Waits::default()).await;
+            *tid_b.lock().unwrap() = Some(tid(&h.secret, &b.id));
+            let both = format!(
+                r#"{{"v":1,"relay":1,"torrents":[{{"infoHash":"{}"}},{{"infoHash":"{}"}}]}}"#,
+                hex(&a.id.0),
+                hex(&b.id.0)
+            );
+            let pull = Arc::new(Pull {
+                motes: m.clone(),
+                ..Pull::with(true, Scope::TestLoopback)
+            });
+            pull.note_list(&h.id, both.as_bytes());
+            if list {
+                *f.list.lock().unwrap() = both.clone();
+            }
+            for t in [&a, &b] {
+                let from = std::slice::from_ref(&h);
+                assert!(m.attach(t.id.0, geometry(t), from).await);
+            }
+            revoked.store(true, Ordering::Relaxed);
+            f.slow.store(400, Ordering::Relaxed);
+            let refuse = |t: &T| {
+                let mut all = m.torrents.lock().unwrap();
+                all.get_mut(&t.id.0).unwrap().lent[0].asked = None;
+                let (m, id) = (m.clone(), t.id.0);
+                async move { m.refresh(id, &[], false).await }
+            };
+            refuse(&a).await;
+            pull.relist();
+            let at = Instant::now();
+            while f.lists.load(Ordering::Relaxed) == 0 {
+                assert!(at.elapsed() < ms(10_000), "never asked");
+                sleep(ms(5)).await;
+            }
+            refuse(&b).await;
+            let word = |t: &T| pull.torrent_json(&t.id.0, || false, || None)["why"].clone();
+            assert!(word(&b).is_null(), "{list}");
+            // nobody else asks for it; no minute between them here, or a loop would not show
+            let at = Instant::now();
+            while at.elapsed() < ms(2_500) {
+                pull.asked.lock().unwrap().clear();
+                sleep(ms(5)).await;
+            }
+            assert_eq!(f.lists.load(Ordering::Relaxed), 2, "{list}: once more");
+            assert_eq!((word(&a), word(&b)), (want.into(), want.into()), "{list}");
+            let had = pull.list_fails.lock().unwrap().get(&h.id).copied();
+            pull.listed(h.id.clone(), None, 0);
+            let now = pull.list_fails.lock().unwrap().get(&h.id).copied();
+            assert_eq!(now, had, "{list}: a late failure");
+            assert_eq!(word(&a), want, "{list}: a late failure");
+        }
+    }
+
+    /// The list of one that refuses is not asked for within a minute of the last time, nor of one taken
+    /// away (also between its being read and asked), nor with the setting off.
+    #[tokio::test]
+    async fn a_list_is_not_read_again_too_soon_or_of_one_let_go() {
+        let t = three();
+        for case in [
+            "due",
+            "asked just now",
+            "taken away",
+            "taken away before",
+            "off",
+        ] {
+            let (m, f, h) = scripted(good(&t, |_, _| None), Waits::default()).await;
+            *f.list.lock().unwrap() = lends(&t);
+            let pull = Arc::new(Pull {
+                motes: m.clone(),
+                ..Pull::with(true, Scope::TestLoopback)
+            });
+            let since = pull.generation();
+            let refuses = vec![(h.clone(), since + 1)];
+            if case == "asked just now" {
+                pull.asked.lock().unwrap().insert(h.id.clone(), pull.now());
+            }
+            if case == "taken away before" {
+                pull.forget_host(&h.id);
+            }
+            // its task runs only at the next await
+            pull.relist_of(refuses, since);
+            match case {
+                "taken away" => pull.forget_host(&h.id),
+                "off" => pull.set_on(false),
+                _ => {}
+            }
+            sleep(ms(500)).await;
+            let asked = f.lists.load(Ordering::Relaxed);
+            assert_eq!(asked, u64::from(case == "due"), "{case}");
+        }
     }
 
     /// `blend` / `rate_of`: a body's bytes over its own time with what shared the path, a short
@@ -3441,6 +3780,7 @@ mod tests {
             silent: MAX_FAILS,
             hidden: true,
             fails: 1,
+            nearly: false,
         };
         sleep(ms(HAVE_EVERY_MS)).await;
         m.refresh(t.id.0, &[], true).await;
@@ -3825,12 +4165,24 @@ mod tests {
                 let (mut changed, again) = (pull.changed(), pull.again());
                 loop {
                     pull.give(&session, &h, || false);
+                    pull.relist();
                     tokio::select! {
                         _ = changed.changed() => {}
                         () = again.notified() => {}
                     }
                 }
             })
+        }
+
+        /// This bridge's side of its pairs: the bridges that allowed it.
+        #[cfg(not(windows))]
+        fn paired_with(hosts: Vec<Host>) -> crate::nearby::Nearby {
+            let d = crate::nearby::Data {
+                bid: "aaaaaaaaaaaaaaaa".into(),
+                hosts,
+                ..Default::default()
+            };
+            crate::nearby::Nearby::new(d).unwrap().0
         }
 
         fn joined(p: &Pull) -> u64 {
@@ -3950,6 +4302,120 @@ mod tests {
             assert!(film(th).await == t.data);
             eprintln!("relay_proof l: set by the load, let go by the delete, followed after");
             follows.abort();
+            app.session.stop().await;
+        }
+
+        /// A TV that asks for more after a long pause, with every page closed for longer than
+        /// `PAGE_TIMEOUT_SECS`: what is missing is fetched for it all the same, and it counts as contact
+        /// only while it waits.
+        #[cfg(not(windows))]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_renderer_gets_missing_data_with_no_page_in_touch() {
+            use crate::store::{self, test_support as ts};
+            use axum::extract::{ConnectInfo, Path as UrlPath, State};
+            let root = testkit::dir("tv-alone");
+            let t = torrent(vec![f("a.bin", 24 * 16384)], 16384, false);
+            let (bd, ad) = (root.0.join("b"), root.0.join("a"));
+            std::fs::create_dir_all(&bd).unwrap();
+            std::fs::create_dir_all(ad.join("index")).unwrap();
+            let (h, _b) = lender(&bd, &t, &(0..24).collect::<Vec<_>>(), true).await;
+            let pull = patient();
+            pull.note_list(&h.id, lends(&t).as_bytes());
+            let mut app = ts::test_app(&ad, u64::MAX).await;
+            {
+                let a = Arc::get_mut(&mut app).unwrap();
+                (a.pull, a.lan, a.port) = (pull.clone(), true, 8787);
+            }
+            // the bridge's own hosts: a load asks them (`prepare_load`)
+            let hosts = vec![h.clone()];
+            Arc::get_mut(&mut app).unwrap().nearby = Some(Mutex::new(paired_with(hosts)));
+            let g = (*geometry(&t)).clone();
+            pull.prepare(t.id.0, false, move || Some(g), vec![h]).await;
+            let th = ts::test_register(&app, &t.info).await;
+            let id = crate::tickets::new_id().unwrap();
+            let now = crate::library::now_ms();
+            let hx = hex(&t.id.0);
+            app.tickets.lock().unwrap().issue(id.clone(), &hx, 0, now);
+            assert_eq!(app.seen.load(Ordering::Relaxed), 0, "no page");
+            let ticks = {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    loop {
+                        store::tick(&app).await;
+                        sleep(ms(300)).await;
+                    }
+                })
+            };
+            let headers = [(
+                axum::http::header::HOST,
+                axum::http::HeaderValue::from_static("192.168.0.2:8787"),
+            )];
+            let res = crate::api::ticket_stream(
+                State(app.clone()),
+                ConnectInfo(SocketAddr::from(([192, 168, 0, 9], 40000))),
+                UrlPath((id, "a.bin".into())),
+                headers.into_iter().collect(),
+            )
+            .await;
+            assert_eq!(res.status(), 200);
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX);
+            let got = timeout(Duration::from_secs(30), body).await;
+            let run = (th.is_paused(), th.only_files());
+            let got = got.unwrap_or_else(|_| panic!("nothing came: paused, selected {run:?}"));
+            assert!(got.unwrap() == t.data);
+            ts::assert_no_tracker_asked(&app);
+            ticks.abort();
+            app.session.stop().await;
+        }
+
+        /// A file is whole, so librqbit let the lender go. A play of another file then, and a look into
+        /// a third that nothing selects (`?peek=1`), still reach the lender.
+        #[cfg(not(windows))]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_read_beside_a_finished_file_reaches_the_lender() {
+            use crate::store::test_support as ts;
+            use axum::extract::{Path as UrlPath, Query, State};
+            let root = testkit::dir("beside-finished");
+            const N: usize = 8 * 16384;
+            let files = vec![f("a.bin", N), f("b.bin", N), f("c.bin", N)];
+            let t = torrent(files, 16384, false);
+            let (bd, ad) = (root.0.join("b"), root.0.join("a"));
+            std::fs::create_dir_all(&bd).unwrap();
+            std::fs::create_dir_all(ad.join("index")).unwrap();
+            let (h, _b) = lender(&bd, &t, &(0..24).collect::<Vec<_>>(), true).await;
+            let pull = patient();
+            pull.note_list(&h.id, lends(&t).as_bytes());
+            let mut app = ts::test_app(&ad, u64::MAX).await;
+            Arc::get_mut(&mut app).unwrap().pull = pull.clone();
+            // the bridge's own hosts: a load asks them (`prepare_load`)
+            let hosts = vec![h.clone()];
+            Arc::get_mut(&mut app).unwrap().nearby = Some(Mutex::new(paired_with(hosts)));
+            let g = (*geometry(&t)).clone();
+            pull.prepare(t.id.0, false, move || Some(g), vec![h]).await;
+            let th = ts::test_register(&app, &t.info).await;
+            for (i, peek) in [(0, false), (1, false), (2, true)] {
+                app.seen.store(crate::api::now(), Ordering::Relaxed);
+                // as if the last play were long over: a look into a file waits for that
+                *app.pressure.lock().unwrap() = Default::default();
+                app.level.send_replace(Default::default());
+                let q = peek.then(|| ("peek".to_string(), "1".to_string()));
+                let res = crate::api::file(
+                    State(app.clone()),
+                    UrlPath((String::new(), hex(&t.id.0), i)),
+                    Query(q.into_iter().collect()),
+                    Default::default(),
+                )
+                .await;
+                assert_eq!(res.status(), 200, "file {i}");
+                let body = axum::body::to_bytes(res.into_body(), usize::MAX);
+                let got = timeout(Duration::from_secs(30), body).await;
+                let got = got.unwrap_or_else(|_| panic!("file {i}: nothing came"));
+                assert!(got.unwrap() == t.data[i * N..(i + 1) * N], "file {i}");
+                until("let go", Duration::from_secs(30), || joined(&pull) == 0).await;
+            }
+            let selected = th.only_files().expect("never every file");
+            assert!(!selected.contains(&2), "the look selected nothing");
+            ts::assert_no_tracker_asked(&app);
             app.session.stop().await;
         }
 
@@ -4671,6 +5137,74 @@ mod tests {
         while let Some(r) = runs.join_next().await {
             r.unwrap();
         }
+    }
+
+    /// One that says busy and then always brings just over half of a piece gives none, yet none of
+    /// those counted: the second in a row does, and each after it, until a piece comes.
+    #[tokio::test]
+    async fn bringing_half_again_and_again_counts_as_failed() {
+        let t = three();
+        let data = testkit::piece_of(&t, 1).to_vec();
+        let n = AtomicU64::new(0);
+        let script = good(&t, move |_, i| {
+            (i == 1).then(|| match n.fetch_add(1, Ordering::Relaxed) % 2 {
+                0 => Reply::Plain(503, vec![]),
+                _ => Reply::Crumb(8300, data.clone()),
+            })
+        });
+        let (m, _f, h) = scripted(script, Waits::default()).await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        let failed = || m.stats().failed.load(Ordering::Relaxed);
+        assert!(m.want(t.id.0, 1).await.is_err());
+        assert_eq!(failed(), 0, "once is excused");
+        assert!(m.want(t.id.0, 0).await.is_ok(), "a piece between");
+        assert!(m.want(t.id.0, 1).await.is_err());
+        assert_eq!(failed(), 0, "the first again");
+        assert!(m.want(t.id.0, 1).await.is_err());
+        assert_eq!(failed(), 1, "the second in a row");
+        assert_ne!(m.have(&t.id.0), Some(bits(5, &[0, 1, 2, 3, 4])), "hidden");
+    }
+
+    /// In a row is what it says: a piece that comes while one is late ends the row, and two late in one
+    /// stall are one, excused or counted.
+    #[tokio::test]
+    async fn late_in_a_row_goes_by_what_came_meanwhile() {
+        let t = three();
+        let id = t.id.0;
+        let data = [1, 2].map(|i| testkit::piece_of(&t, i).to_vec());
+        let n = [1, 2].map(|_| AtomicU64::new(0));
+        let script = good(&t, move |_, i| {
+            let k = (i as usize).checked_sub(1).filter(|k| *k < 2)?;
+            Some(match n[k].fetch_add(1, Ordering::Relaxed) % 2 {
+                0 => Reply::Plain(503, vec![]),
+                _ => Reply::Crumb(8300, data[k].clone()),
+            })
+        });
+        let (m, _f, h) = scripted(script, Waits::default()).await;
+        assert!(m.attach(id, geometry(&t), &[h]).await);
+        let failed = || m.stats().failed.load(Ordering::Relaxed);
+        let nearly = || {
+            let p = m.peers.lock().unwrap().values().next().unwrap().clone();
+            p.standing().nearly
+        };
+        assert!(m.want(id, 1).await.is_err());
+        assert_eq!((failed(), nearly()), (0, true));
+        // a good piece while the second is late
+        let good = async {
+            sleep(ms(3_500)).await;
+            assert!(m.want(id, 0).await.is_ok());
+            assert!(!nearly(), "the row ended");
+        };
+        let (late, ()) = tokio::join!(m.want(id, 1), good);
+        assert!(late.is_err());
+        assert_eq!((failed(), nearly()), (0, true), "the first after a piece");
+        assert!(m.want(id, 0).await.is_ok());
+        let (a, b) = tokio::join!(m.want(id, 1), m.want(id, 2));
+        assert!(a.is_err() && b.is_err());
+        assert_eq!((failed(), nearly()), (0, true), "one stall, excused");
+        let (a, b) = tokio::join!(m.want(id, 1), m.want(id, 2));
+        assert!(a.is_err() && b.is_err());
+        assert_eq!(failed(), 1, "one stall, one failure");
     }
 
     /// A lender busy until late has no second request started with little time left, which it could

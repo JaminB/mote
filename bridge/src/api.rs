@@ -647,7 +647,7 @@ async fn have(State(app): S, Path((_t, hash, idx)): Path<(String, String, usize)
     }
 }
 
-async fn file(
+pub(crate) async fn file(
     State(app): S,
     Path((_t, hash, idx)): Path<(String, String, usize)>,
     Query(q): Query<HashMap<String, String>>,
@@ -796,6 +796,9 @@ async fn serve(
     } else {
         Tracked::new(reader.take(n), act, kept, start)
     };
+    // before the plan is made below: with no page in touch it selects nothing for this read otherwise
+    let tv = (renderer && !kept).then(|| app.tv_waits.clone());
+    let tracked = crate::streams::Waits::new(tracked, tv);
     drop(opening);
     if !kept {
         // to its end like the load above: `apply` may restart or reload the torrent
@@ -1812,7 +1815,7 @@ async fn ticket_revoke(State(app): S, Path((_t, ticket)): Path<(String, String)>
 }
 
 /// The tokenless route. Every refusal is a bare status with an empty body.
-async fn ticket_stream(
+pub(crate) async fn ticket_stream(
     State(app): S,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((ticket, _name)): Path<(String, String)>,

@@ -87,6 +87,8 @@ pub struct App {
     pub library: Option<library::Library>,
     /// Unix seconds of the last sign of life from a page (or a renderer reading a ticket).
     pub seen: AtomicU64,
+    /// TVs' reads waiting for bytes right now (`streams::Waits`): each is a sign of life too.
+    pub tv_waits: Arc<std::sync::atomic::AtomicUsize>,
     /// Plugin packages (`<data>/plugins`); `None` in the same cases as `library`.
     pub plugins: Option<plugins::Plugins>,
     /// `POST /fetch` in flight (at most `netguard::MAX_IN_FLIGHT`).
@@ -626,6 +628,7 @@ async fn run(
         lan,
         site_port: origin.rsplit(':').next().and_then(|p| p.parse().ok()),
         seen: AtomicU64::new(api::now()),
+        tv_waits: Default::default(),
         store,
         space: persistent.then(|| {
             let s = space::Space::new(&dirs.cache, &dirs.keep);
