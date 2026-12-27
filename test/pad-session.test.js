@@ -9,6 +9,7 @@ import { QUIET_MS, PING_MS } from '../js/pad-link.js'
 import { bin } from '../js/pad-signal.js'
 import { artParts } from '../js/pad-wire.js'
 import { encodeHint } from '../js/pad-meet.js'
+import { lifetime } from '../js/pad-mount.js'
 
 const tick = () => new Promise(r => setImmediate(r)) // not a faked timer
 const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick() }
@@ -443,6 +444,50 @@ describe('a remote and the page', () => {
     expect(ev.msg.length).toBeGreaterThanOrEqual(40)
     expect(ev.msg.length).toBeLessThan(100)
     host.stop()
+  })
+
+  // the remote was closed while it connected: at each stage, all it opened goes, and no timer stays
+  describe('stopped while connecting', () => {
+    const stages = {
+      'before it began': {},
+      'the offer still being made': { gathering: true, at: p => p.pcs.length === 1 },
+      'waiting for the answer': { net: { dropAnswers: true }, at: p => p.net.offered === 1 },
+      'answered, no channel yet': { net: { noChannel: true }, at: p => p.net.taken === 1 }
+    }
+    for (const [name, { net: how, gathering, at }] of Object.entries(stages)) {
+      it(name, async () => {
+        const net = fakeNet(how)
+        const { host, ev, connect } = await setup(net)
+        const life = lifetime(); const p = { net, pcs: [], socks: [] }
+        const RTC = class extends net.RTC { constructor (cfg) { super(cfg); p.pcs.push(this); if (gathering) this.iceGatheringState = 'gathering' } }
+        const WebSocket = class extends net.WS { constructor (url) { super(url); p.socks.push(this) } close () { this.shut = true; super.close() } }
+        let out = null
+        if (!at) life.end()
+        connect({ RTC, WebSocket, timers: life, signal: life.signal }).then(() => { out = 'connected' }, e => { out = e.code })
+        if (at) { await until(() => at(p)); await settle(); expect(life.count().timers).toBeGreaterThan(0); life.end() }
+        await settle()
+        expect(out).not.toBe('connected')
+        expect(p.pcs.length).toBe(at ? 1 : 0)
+        expect(p.pcs.every(pc => pc.closed)).toBe(true)
+        expect(p.socks.every(ws => ws.shut)).toBe(true)
+        expect(life.count()).toEqual({ timers: 0, listeners: 0 })
+        expect(ev.live).toHaveLength(0)
+        host.stop()
+      })
+    }
+    it('once connected the signal is done with: closing is the session\'s own', async () => {
+      const { host, ev, connect } = await setup()
+      const life = lifetime(); const closed = vi.fn()
+      const s = await connect({ timers: life, signal: life.signal, onClose: closed })
+      await settle()
+      expect(life.count().timers).toBe(1) // the ping
+      s.close(); await settle()
+      expect(life.count().timers).toBe(0)
+      life.end()
+      expect(closed).not.toHaveBeenCalled()
+      expect(ev.end).toHaveLength(1)
+      host.stop()
+    })
   })
 
   it('give up when no answer comes back', async () => {

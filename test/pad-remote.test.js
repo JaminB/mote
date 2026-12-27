@@ -407,7 +407,7 @@ describe('the ring keys in remote.css', () => {
   // pushed the down arrow off its place.
   const css = readFileSync(new URL('../remote/remote.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap(m => m[1].split(','))
-    .map(s => s.trim()).filter(s => s && !s.startsWith('@'))
+    .map(s => s.trim().replace(/^\.rmt(?:-page)?\s+/, '')).filter(s => s && !s.startsWith('@')) // every rule is under .rmt
   for (const key of ['up', 'down', 'left', 'right', 'ok']) {
     it(`styles .${key} only inside the ring or another named part`, () => {
       const loose = selectors.filter(s => new RegExp(`^\\.${key}(?![\\w-])`).test(s.split(/[\s>+~]+/)[0]))

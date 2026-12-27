@@ -384,6 +384,13 @@ the run's summary. A pull request with a file over budget, missing or not listed
 table's `Size + 1 %`) only in the pull request that needs it, with the reason in its text; lower it when a pull
 request shrinks the build. On a tag, over budget is a warning, and publishing never waits for this job.
 
+Build machine paths: `scripts/bridge-paths.mjs env <target>` gives the release builds their `RUSTFLAGS` (after `cargo fetch`):
+`--remap-path-prefix` writes `r` for the registry's directory and `g` for the git checkouts, so the program names no directory of the
+machine that built it and is smaller. `RUSTFLAGS` replaces, never adds: Windows' `+crt-static` is made there too, and no build step may set its own.
+aws-lc's C files need the compiler's own flag on Windows (`/d1trimfile`, undocumented, once per spelling of the directory). `check <program>`
+then fails a pull request whose program still names cargo's directory (a warning on a tag). The standard library's `/rustc/<hash>/…` stays: it is prebuilt.
+A build by hand has the whole paths; `log::src_tail` makes both read the same in `bridge.log`.
+
 Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then
 `cargo run -- --site http://127.0.0.1:8137` in `bridge/`.
 
@@ -471,7 +478,9 @@ js/pad-tv.js    remotes: what a press does in each state of the page, what a rem
 js/pad-remote.js remotes: the remote app's decisions: connection states and words, the bar between messages, its screens and pivots, the touchpad's steps, pictures joined (tested)
 js/spatial.js   remotes: which target lies up/down/left/right, groups entered by memory, the start, the edge, the ring's box (tested)
 js/pad-focus.js remotes: what a TV remote's arrows may land on (default deny, the target table, data-pad*), memory per route (tested)
-remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
+js/pad-mount.js remotes: one remote in two shells: what a mount started and takes back, its menu and head per shell, never itself (tested)
+remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js;
+                `mountRemote(root, { shell, own, onClose })` draws it, at remote/ or as a layer inside Mote
 docs/           the user documentation: Markdown files that read on GitHub and are what the site shows at docs/
                 (index.html, site.js: a thin shell over js/markdown.js and js/docsite.js; docs.css: the app's
                 tokens only; nav.json: sections and page order; images/: pictures, openly licensed media only).
@@ -588,6 +597,7 @@ scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
+scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
@@ -1499,6 +1509,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tab and a row's last tile, a mouse move ending it, the edge, a search, settings, the up-next card (raised by hand) and the
   full-screen dock (drawn as if a file played: none loads headless); and with a phone tab through the public tracker, an edge
   ticking without a toast and a refusal still showing one. Never run with a real phone, a real TV browser or a playing file.
+  **Mounting.** `remote/remote.js` does nothing on import but mount itself where the page marks its root
+  (`data-shell="page"`, remote/index.html). All state is made in `mountRemote`; every timer, every listener on the window or
+  the document and a connection still being made belong to its `lifetime` (`pad-mount.js`), so `close()` leaves nothing. Only
+  the page shell reads the address, registers the worker and takes the install and launch events. `remote.css` keeps every
+  rule under `.rmt` (the root and its dialogs) or `.rmt-page` (the page itself); there are tests for both.
   **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
   back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
   transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's
@@ -1894,6 +1909,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   as four dotted numbers, an unbracketed IPv4-mapped IPv6 address with a port (`::ffff:a.b.c.d:port`), an address in a
   field librqbit adds in a later version.
   Unit-tested only; never run with a real swarm or a real incoming connection.
+  **No DEBUG or TRACE in a release build** (0.10.1): `release_max_level_info` on `tracing` in `bridge/Cargo.toml` compiles those calls and
+  spans of every crate out, for the size; `log::wanted` never took one, so the log keeps every line it had (tested). A debug build still has them.
+  Wanting such a line in `bridge.log` takes both: that feature gone and `wanted` changed. Not looked at by hand yet: a release build's log.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not
   installable and does not work offline.
