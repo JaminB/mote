@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 3; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 4; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -126,7 +126,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 3: level 2 added `player.subtitles` and actions on the player, level 3 `health`). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 4: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -168,9 +168,27 @@ installed one. Nothing is ever installed or updated automatically.
 | `search` | ≤ 4 `{ id, label }` | `search` | a section of results on Mote's search page, after the library's own, named after the plugin |
 | `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab under the apps pivot (a sub-pivot there, and a line on `#/apps`), attributed, at `#/x/<plugin id>/<tab id>/...` |
 | `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
-| `settings` | ≤ 16 `{ key, label, type, default, options?, hint? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select` |
+| `settings` | ≤ 16 `{ key, label, type, default, options?, hint?, secret? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select`; `secret` for a key (below) |
 | `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below) |
 | `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
+
+**A setting that holds a key.** Mark an API key, a token or a password `"secret": true`, with `"api": 4` in the
+manifest (an older page then says it needs a newer Mote). Only a `text` setting can be secret, and it has no
+`default`: a package is not a place for a key. Mote then hides it while it is typed, and leaves it out of library files
+unless the user ticks **with keys** for that one file. The file then names the
+setting, never its value, so that an import can ask for it. A file never fills or overwrites a key typed in
+here, but replacing the plugin with a copy from another source deletes that key, and the dialog says so before. An
+update gets the key only from the same repository and
+only while the setting stays marked; otherwise it is blank and the user is asked to type it in again. Keep the setting's
+`key` and its mark between versions. A `text` setting holds at most 200 characters, a secret one 1,000; a longer value
+is refused, never cut. It is never in the bridge's copy, which holds packages only.
+`settings.get()` gives your code the value as before: do not put it in a view, a notice, an item's notes or an error's
+text. `npm run plugins` notes a text setting that reads like a key and is not marked.
+
+```json
+"api": 4,
+"contributes": { "settings": [{ "key": "apiKey", "label": "API key", "type": "text", "secret": true }] }
+```
 
 ## Code
 
