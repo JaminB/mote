@@ -2,7 +2,7 @@
 // connections that join their data channels when the answer is taken.
 import { describe, it, expect, vi } from 'vitest'
 import { createPadHost, MAX_PENDING, CHANNEL_MS } from '../js/pad-host.js'
-import { connectPad, OPEN_MS, HEAL_MS } from '../js/pad-client.js'
+import { connectPad, OPEN_MS, HEAL_MS, MESSAGES } from '../js/pad-client.js'
 import { newHost, newPad, addPad, newInst, seenPad } from '../js/pad-pair.js'
 import { roomHash } from '../js/pad-pair.js'
 import { QUIET_MS, PING_MS } from '../js/pad-link.js'
@@ -443,6 +443,27 @@ describe('a remote and the page', () => {
     await settle(40)
     expect(ev.msg.length).toBeGreaterThanOrEqual(40)
     expect(ev.msg.length).toBeLessThan(100)
+    host.stop()
+  })
+
+  it('drop a page over its message rate; a picture on top of a press each 100 ms is not', async () => {
+    const { host, ev, connect } = await setup()
+    let now = Date.now(); const got = []
+    await connect({ onMessage: m => got.push(m), now: () => now })
+    await settle()
+    const tv = ev.live[0]
+    for (let i = 0; i < 1000; i++) tv.send(i % 2 ? { t: 'nope', k: 'up' } : { t: 'at', h: '' })
+    await settle(40)
+    expect(got.length).toBeGreaterThan(MESSAGES.burst - 5); expect(got.length).toBeLessThanOrEqual(MESSAGES.burst)
+    now += 60e3; got.length = 0
+    const parts = artParts('p1', 'data:image/png;base64,iVBORw0KGgoAAAAN' + 'A'.repeat(64996)); expect(parts).toHaveLength(19)
+    for (let i = 0; i < 40; i++) { // four seconds of a held key, two states each, a new picture every second
+      now += 100; tv.send({ t: 'state', ack: i }); tv.send({ t: 'state', ack: i })
+      if (i % 10 === 0) for (const x of parts) tv.send(x)
+      await settle(2)
+    }
+    await settle(40)
+    expect(got.length).toBe(80 + 4 * 19)
     host.stop()
   })
 

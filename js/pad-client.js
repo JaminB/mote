@@ -3,7 +3,7 @@
 // (tested against fakes); remote/remote.js decides when to connect and what to show.
 import { padSignal, bin } from './pad-signal.js'
 import { makeOffer, takeAnswer, iceSaw, wrap, fingerprints, padHandshake, keepAlive } from './pad-link.js'
-import { decode, fromTv } from './pad-wire.js'
+import { decode, fromTv, bucket } from './pad-wire.js'
 import { roomHash, MAX_PADS } from './pad-pair.js'
 import { sealSdp, openSeal, unsealed } from './pad-meet.js'
 
@@ -13,6 +13,10 @@ export const HEAL_MS = 2500 // the page's bridge has moved: this long for the wa
 // holds the page and at most MAX_PADS - 1 other remotes (connecting at the same moment), plus one to spare
 // for a removed phone still trying. Only the page answers; another remote drops what it is offered.
 export const OFFER_COPIES = MAX_PADS + 1
+
+// Messages of the page read per second, as the page does with a phone's (pad-host.js MESSAGES): a state for each press
+// and change, and a picture in up to 19 parts at once. What is over it is dropped unread; the next state says it all.
+export const MESSAGES = { rate: 40, burst: 80 }
 
 const err = (code, msg = code) => Object.assign(new Error(msg), { code })
 
@@ -87,6 +91,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     if (!fps) throw err('fake')
     const hello = await padHandshake({ ch, fps, tv, inst, name, fill, level })
     const alive = keepAlive({ ch, lost: () => end(), timers, now })
+    const msgs = bucket(MESSAGES)
     let ended = false
     function end () {
       if (ended) return
@@ -98,6 +103,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     dc.addEventListener('close', end)
     ch.onMessage(text => {
       alive.heard()
+      if (!msgs.take(now())) return
       const m = fromTv(decode(text))
       if (m && m.t !== 'ping') onMessage(m)
     })

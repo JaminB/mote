@@ -110,6 +110,25 @@ export function nopeSays (m) {
   return { buzz: REFUSED_BUZZ, toast: m?.k === 'go' ? REMOTE_TEXT.goRefused : REMOTE_TEXT.refused }
 }
 
+/** pace(ms) -> due(now): true at most once in ms. */
+export function pace (ms) {
+  let last = -Infinity
+  return now => { if (now - last < ms) return false; last = now; return true }
+}
+
+/**
+ * The page's words on where its bridge answers, kept: put(h) at once, then at most once in ms, with the last word given.
+ * -> { give(h), stop() }: stop drops one still waiting (it was for the Mote the remote just left).
+ */
+export function hintKeeper (put, ms, timers = globalThis) {
+  let t = 0; let next = null
+  const run = () => { t = 0; if (next === null) return; const h = next; next = null; t = timers.setTimeout(run, ms); put(h) }
+  return {
+    give (h) { next = h; if (!t) run() },
+    stop () { timers.clearTimeout(t); t = 0; next = null }
+  }
+}
+
 /** Which buttons do something in the page's state. play: checkPlay's or null; f: the level both ends speak. */
 export function liveKeys (play, f = 1) {
   const on = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home'])

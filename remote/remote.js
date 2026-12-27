@@ -16,7 +16,7 @@ import { connectPad } from '../js/pad-client.js'
 import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
+  spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
@@ -101,6 +101,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const close = openModal(...content)
     const dlg = document.getElementById('modal').firstElementChild
     dlg.classList.add('rmt')
+    if (shell === 'app') dlg.dataset.pad = 'no' // names other Motes: nothing for a phone that controls this one
     shut = () => { if (dlg.isConnected) close() } // another dialog in its place is not the remote's to close
     return close
   }
@@ -188,6 +189,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
 
   function switchTo (t) {
+    hints.stop()
     S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
     // the skew is this page's clock against the phone's: another page starts from its own first state
     S.tv = t; S.wasLive = false; S.play = null; S.tvPlay = null; S.skew = null; S.typing = null; S.others = []; S.gesture = false
@@ -198,11 +200,18 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
 
   /* ---- what the TV says ---- */
+  // However often that Mote speaks, it costs one refusal on screen at a time and one write a second.
+  const buzzDue = pace(150); const toastDue = pace(7000) // as long as the toast stands (ui.js)
+  const hints = hintKeeper(h => {
+    if (!S.tv || (S.tv.h || '') === h) return
+    S.rec = hintTv(S.rec, S.tv.room, h); save()
+    S.tv = S.rec.tvs.find(t => t.room === S.tv.room) || S.tv
+  }, 1000, life)
   function heard (m) {
     // removed on the TV while connected: it says so before it closes the channel
     if (m.t === 'no') { S.gen++; S.sess?.close(); S.sess = null; S.wasLive = false; clearTimeout(S.retryT); setState(failState(m.why)); return }
     // an arrow at the edge only ticks; a refusal buzzes and says so
-    if (m.t === 'nope') { const say = nopeSays(m); buzz(say.buzz); if (say.toast) toast(w(say.toast), 'bad'); return }
+    if (m.t === 'nope') { const say = nopeSays(m); const t = Date.now(); if (buzzDue(t)) buzz(say.buzz); if (say.toast && toastDue(t)) toast(w(say.toast), 'bad'); return }
     // a part of the playing item's picture: joined, checked whole, kept in memory only (pad-remote artJoin)
     if (m.t === 'art') {
       const r = artJoin(S.held, m, S.tvPlay?.art)
@@ -211,7 +220,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       return
     }
     // where that Mote's bridge answers now (pad-meet.js): asked at the next connection
-    if (m.t === 'at') { S.rec = hintTv(S.rec, S.tv.room, m.h); save(); S.tv = S.rec.tvs.find(t => t.room === S.tv.room) || S.tv; return }
+    if (m.t === 'at') { hints.give(m.h); return }
     if (m.t !== 'state') return
     const now = Date.now()
     if (m.play) S.skew = nextSkew(S.skew, m.play.at, now)

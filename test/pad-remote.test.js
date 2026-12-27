@@ -1,10 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
   swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
   screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
-  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT
+  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, pace, hintKeeper, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT
 } from '../js/pad-remote.js'
 import { artParts, checkArt, GO_TO } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
@@ -447,5 +447,30 @@ describe('the remote\'s words inside Mote', () => {
   it('a computer is not called a phone', () => {
     expect(phoneName({ ua: 'Windows', other: 'computer' })).toBe('computer')
     expect(phoneName({ ua: 'Windows' })).toBe('phone')
+  })
+})
+
+describe('a Mote that will not stop talking', () => {
+  it('pace: once in a while, however often it is asked', () => {
+    const due = pace(7000); let n = 0
+    for (let t = 0; t < 14000; t += 5) if (due(t)) n++
+    expect(n).toBe(2)
+  })
+  it('hintKeeper: the first at once, then once a second, and the last word counts', () => {
+    vi.useFakeTimers()
+    const put = []; const k = hintKeeper(h => put.push(h), 1000)
+    for (let i = 0; i < 500; i++) { k.give('h' + i); vi.advanceTimersByTime(5) } // 2.5 s
+    expect(put.length).toBe(3)
+    vi.advanceTimersByTime(1000); expect(put.at(-1)).toBe('h499'); expect(put.length).toBe(4)
+    vi.advanceTimersByTime(5000); expect(put.length).toBe(4)
+    vi.useRealTimers()
+  })
+  it('hintKeeper: what waited for one Mote is not written on the next', () => {
+    vi.useFakeTimers()
+    const put = []; const k = hintKeeper(h => put.push(h), 1000)
+    k.give('a'); k.give('b'); k.stop(); vi.advanceTimersByTime(3000)
+    expect(put).toEqual(['a'])
+    k.give(''); expect(put).toEqual(['a', '']) // '' forgets the hint
+    vi.useRealTimers()
   })
 })

@@ -211,6 +211,14 @@ export function fieldKind ({ tag = '', type = '', padNo = false, editable = fals
   return type === 'search' ? 'search' : 'text'
 }
 
+/**
+ * What a remote is told of the focused element: its name and, when it is a text field, its label. Nothing inside
+ * [data-pad="no"]: that is not the phone's to use, and may name other devices (the open remote does).
+ */
+export const mayTell = el => !!el && !el.closest?.('[data-pad="no"]')
+/** Did this press move the focus here, or find an edge? A refused one tells the phone nothing about where it stands. */
+export const movedFocus = (m, ok) => m.t === 'key' && /^(up|down|left|right)$/.test(m.k) && (ok === true || ok === NOPE_EDGE)
+
 /** The player's volume after a volume press. */
 export function nextVolume (vol, k) {
   const v = Number.isFinite(vol) ? vol : 1

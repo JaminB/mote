@@ -53,7 +53,7 @@ import { linkIn, addressLink, BAD_LINK } from './motelink.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { overPage, layerExit } from './pad-mount.js'
 import { createPadHost } from './pad-host.js'
-import { padAction, padMayPress, padPastLayer, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
+import { padAction, padMayPress, padPastLayer, padMayType, padMaySubmit, padBack, padNope, movedFocus, mayTell, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
 import { stateMessage, artOk, artParts } from './pad-wire.js'
 import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
@@ -115,13 +115,13 @@ const padAge = ageing({
 const NAV = { depth: 0, seen: false, fresh: false } // this history entry's depth among Mote's own (navStamp, at boot); fresh: it is a new one
 
 // This device as another Mote's remote: remote/remote.js, drawn in a layer over the page at #/remote (openRemote,
-// near the end). Its address is not the page's: whatever asks which page this is asks here().
+// near the end). Its address is not the page's: whatever asks which page this is asks pageRoute().
 const RM = { at: overPage(hash => parseRoute(hash).view === 'remote'), mounted: null, opener: null, fresh: false, turn: 0, css: null, watch: null }
 const rlayer = $('#remote-layer')
 const REMOTE_FULL = matchMedia('(max-width: 640px), (max-height: 560px)') // it covers the page (style.css .rlayer)
 const REMOTE_LOW = matchMedia('(max-height: 560px)') // and the dock
 const pageHash = () => RM.at.under(location.hash)
-const here = () => parseRoute(pageHash())
+const pageRoute = () => parseRoute(pageHash())
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
 // the query string. Move it into the fragment before anything else runs, so it never lingers in the
@@ -369,7 +369,7 @@ function dropTorrent (hash) {
 function afterCacheChange () {
   if (S.cur && V.hash === S.cur) { renderDiskBar(); updateLive() }
   if (tv) renderPlayerDisk(tv, true)
-  if (here().view === 'disk') refreshSection(true)
+  if (pageRoute().view === 'disk') refreshSection(true)
   drawDisk()
 }
 
@@ -377,7 +377,7 @@ function afterCacheChange () {
 const DL = { snap: null, busy: new Set() }
 engine.onDownloads(raw => {
   DL.snap = checkSnapshot(raw)
-  if (here().view === 'bridge') drawNow()
+  if (pageRoute().view === 'bridge') drawNow()
   if (tv) renderPlayerDisk(tv)
   drawDisk()
 })
@@ -1358,12 +1358,12 @@ function healthReset () { HL.on = null; HL.me = null; HL.incoming = null; HL.fro
 // a search by health (`health:`, `sort:health`) is drawn again as scores arrive, at most once a second
 function healthRerun () {
   if (HL.rerun) return
-  const r = here()
+  const r = pageRoute()
   if (r.view !== 'search' || !usesHealth(parseQuery(r.query.q || ''))) return
   HL.rerun = setTimeout(() => {
     HL.rerun = null; HL.ranAt = Date.now()
     // the guarded redraw: focus and scroll kept, nothing drawn under a dialog or the player
-    if (here().view === 'search') refreshSection()
+    if (pageRoute().view === 'search') refreshSection()
   }, waitBefore(HL.ranAt, Date.now()))
 }
 function healthProbe () {
@@ -1596,7 +1596,7 @@ async function drawRoute () {
   if (layer === 'open') openRemote(); else if (layer === 'close') shutRemote()
   if (!draw) return
   const at = pageHash()
-  const r = here()
+  const r = pageRoute()
   SRC.seen = lib.revision() // a new screen shows what quiet saves changed (cat)
   // the entry animation plays once per navigation, not on every re-render of the same view
   if (at !== lastRoute) {
@@ -1767,7 +1767,7 @@ function bridgePanel (kind, pick = platform) {
 }
 function declineBlock () {
   return h('section', { class: 'decline' },
-    h('button', { class: 'link', type: 'button', onclick: () => { lib.setPref(PREF, 1); showSection(here(), { quiet: true }); $('#open-q')?.focus() } }, 'continue without the bridge'),
+    h('button', { class: 'link', type: 'button', onclick: () => { lib.setPref(PREF, 1); showSection(pageRoute(), { quiet: true }); $('#open-q')?.focus() } }, 'continue without the bridge'),
     h('span', {}, ' · ' + NOTICE_TEXT.decline))
 }
 function codeBlock (code) {
@@ -2070,7 +2070,7 @@ for (const nav of [$('#tabs'), $('#subnav')]) {
 // (apps, devices, settings: nav.js subnavFor) or none.
 function renderSubnav (links, sort) {
   const nav = $('#subnav')
-  const own = !links && !sort ? subnavFor(here(), { tabs: PL.contrib.tabs, bridge: engine.mode === 'bridge', nearbyKnown: nearbyKnown() }) : null
+  const own = !links && !sort ? subnavFor(pageRoute(), { tabs: PL.contrib.tabs, bridge: engine.mode === 'bridge', nearbyKnown: nearbyKnown() }) : null
   if (own) links = own.links
   nav.classList.toggle('ctx', !!own)
   nav.setAttribute('aria-label', own?.label || 'In this section')
@@ -2125,7 +2125,7 @@ const scopeOpen = () => !scopeMenu.hidden
 function renderScope () {
   const m = scopeModel(librarySources())
   // files, the disk, apps and settings show no collection: the switch is not drawn there (nav.js scopeApplies)
-  scopeBtn.hidden = m.hidden || !scopeApplies(here().view)
+  scopeBtn.hidden = m.hidden || !scopeApplies(pageRoute().view)
   if (scopeBtn.hidden) { closeScope(false); return }
   scopeBtn.classList.toggle('on', m.filtered)
   scopeBtn.setAttribute('aria-label', 'Showing: ' + m.label)
@@ -2170,16 +2170,16 @@ function closeScope (refocus = true) {
 // home: from a device's tile or page, the collection is where the choice shows. Going home with pushState
 // (no hashchange) leaves setLibraryFilter's draw as the only one.
 function chooseScope (id, { home = false } = {}) {
-  const said = scopeNotice(librarySources(), id, home ? 'home' : here().view)
+  const said = scopeNotice(librarySources(), id, home ? 'home' : pageRoute().view)
   closeScope(!home)
-  if (home && here().view !== 'home') {
+  if (home && pageRoute().view !== 'home') {
     history.pushState(stampNav(null, ++NAV.depth), '', location.pathname + location.search + href.home())
     PL.host?.emit('route', { view: 'home' })
     if (RM.at.visit(location.hash).layer) shutRemote()
   }
   setLibraryFilter(id)
   // the devices views mark the library shown: redrawn in place
-  const v = here().view
+  const v = pageRoute().view
   if (v === 'bridges') showBridges({ quiet: true }); else if (v === 'on') showRemote({ quiet: true })
   // arrived home from a device: start at the top, with the keyboard on the collection (refreshSection kept the
   // device page's scroll and its focus, which the redraw removed)
@@ -2251,7 +2251,7 @@ let refreshTimer = null
 lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshSection, 300) })
 function refreshSection (force = false) {
   if (force) clearTimeout(refreshTimer)
-  const r = here()
+  const r = pageRoute()
   if (!REFRESH_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
   const fk = focusKeyOf(document.activeElement)
   const y = scrollY
@@ -2298,7 +2298,7 @@ function playRef (ref, { fromStart = false } = {}) {
   location.hash = href.torrent(ref.h, ref.i)
 }
 function rememberOrigin () {
-  if (!REFRESH_VIEWS.has(here().view)) return
+  if (!REFRESH_VIEWS.has(pageRoute().view)) return
   S.from = pageHash()
   S.fromKey = focusKeyOf(document.activeElement)
 }
@@ -2634,7 +2634,7 @@ function diskView () {
   // GET /state says only whether sharing runs; a wish that waits (0.10) is in GET /share. Asked of a 0.9 bridge once.
   if (C.state.share?.available && (!R.share || R.share.unread || keepsWish(R.share)) && Date.now() - R.shareAt > 10e3) {
     const was = shareSig()
-    loadShare().then(() => { if (shareSig() !== was && here().view !== 'bridges') refreshSection(true) })
+    loadShare().then(() => { if (shareSig() !== was && pageRoute().view !== 'bridges') refreshSection(true) })
   }
   const meter = u.fraction != null && h('div', { class: 'meter', role: 'img', 'aria-label': u.text }, h('i', { style: { width: (u.fraction * 100).toFixed(1) + '%' } }))
   const head = h('section', { class: 'diskhead' },
@@ -5243,7 +5243,7 @@ function stepAudio (d) {
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
-function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (here().view === 'book') refreshSection() }
+function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
@@ -5261,7 +5261,7 @@ audio.addEventListener('pause', () => {
   lib.flush().then(() => sync.flush()).catch(() => {})
 })
 // the page of the book in the dock shows whether it plays
-for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const r = here(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
+for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const r = pageRoute(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
 for (const ev of ['play', 'ratechange', 'loadedmetadata']) audio.addEventListener(ev, mediaPosition)
 addEventListener('visibilitychange', () => { if (document.hidden && dk?.book) { savePlace(); lib.flush() } })
 addEventListener('pagehide', () => { if (dk?.book) { savePlace(); lib.flush() } })
@@ -5285,7 +5285,7 @@ function viewingPlayers () {
 }
 // The open title's page, while this page is in sight: never a torrent this library does not hold (acts)
 function viewingNext () {
-  const v = here().view
+  const v = pageRoute().view
   return !document.hidden && (v === 'movie' || v === 'show') ? S.next : []
 }
 function updateViewing () {
@@ -5590,11 +5590,11 @@ function pluginDeps () {
     },
     activation: PL.activation,
     ui: {
-      route: () => here(),
+      route: () => pageRoute(),
       toast: (pid, text) => toast(pluginName(pid) + ': ' + text),
-      refresh: pid => { const r = here(); if (r.view === 'plugin' && r.pid === pid) route(); if (PL.panel?.pid === pid) drawPanel(PL.panel) },
+      refresh: pid => { const r = pageRoute(); if (r.view === 'plugin' && r.pid === pid) route(); if (PL.panel?.pid === pid) drawPanel(PL.panel) },
       navigate: (pid, path) => {
-        const r = here()
+        const r = pageRoute()
         const tab = r.view === 'plugin' && r.pid === pid ? r.tab : PL.contrib.tabs.find(t => t.pid === pid)?.id
         if (!tab) throw new Error('the plugin has no tab to show')
         location.hash = href.plugin(pid, tab, path)
@@ -5710,7 +5710,7 @@ async function startBookInfo (backend) {
 // Something was found: the book's own page shows it at once, a grid of tiles every few seconds.
 function infoArrived (id) {
   BI.rev++
-  const r = here()
+  const r = pageRoute()
   if (r.view === 'book' ? r.id !== id : !['home', 'audiobooks'].includes(r.view)) return
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => { BI.drawn = Date.now(); refreshSection() }, r.view === 'book' ? 100 : Math.max(300, BI.drawn + 5000 - Date.now()))
@@ -5722,7 +5722,7 @@ function wantInfo () {
     const { books } = localCat()
     BI.info.prune(new Set(books.map(b => b.id)))
     BI.info.want(books, { unknownAuthor: UNKNOWN_AUTHOR })
-    const r = here()
+    const r = pageRoute()
     if (r.view === 'book') BI.info.first(r.id)
   }, 3000)
 }
@@ -5752,7 +5752,7 @@ async function startMediaInfo (backend) {
 // Something was found: the item's own page shows it at once, a grid of tiles every few seconds.
 function mediaArrived (kind, id) {
   MI.rev++
-  const r = here()
+  const r = pageRoute()
   if (r.view === kind ? r.id !== id : !['home', 'movies', 'collection', 'shows', 'music', 'artist'].includes(r.view)) return
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => { MI.drawn = Date.now(); refreshSection() }, r.view === kind ? 100 : Math.max(300, MI.drawn + 5000 - Date.now()))
@@ -5760,7 +5760,7 @@ function mediaArrived (kind, id) {
 // An item asked about settled (found, nobody knew it, or it failed): its page and the no details list say so now.
 // A list view of that kind counts its items without details: redrawn too, every few seconds at most, as for a record found.
 function lookupSettled (kind, id) {
-  const r = here()
+  const r = pageRoute()
   const page = r.view === kind && r.id === id
   const list = VIEW_KIND[r.view] === kind
   if (!page && !list) return
@@ -5777,7 +5777,7 @@ function wantMedia () {
     const lists = lookupLists(localCat(), hh => lib.has(hh))
     MI.info.prune(new Set(Object.entries(lists).flatMap(([k, xs]) => xs.map(x => k + ':' + x.id))))
     for (const [k, xs] of Object.entries(lists)) MI.info.want(k, xs)
-    const r = here()
+    const r = pageRoute()
     if (lists[r.view]) MI.info.first(r.view, r.id)
   }, 3000)
 }
@@ -6016,7 +6016,7 @@ async function startPlugins (backend) {
   PL.host = createPluginHost({
     // opened straight into the plugins section: start nothing until the user acts (a plugin that
     // breaks the page must never keep the user from removing it)
-    held: here().view === 'plugins',
+    held: pageRoute().view === 'plugins',
     store: PL.store,
     sandbox: (source, hooks) => createSandbox(source, hooks, { document, window, MessageChannel, crypto, parent: document.body }),
     workerSource,
@@ -6040,7 +6040,7 @@ function pluginsChanged () {
   if (PL.panel && !next.actions.some(a => a.pid === PL.panel.pid && a.id === PL.panel.id)) closePanel()
   clearTimeout(pluginsTimer)
   pluginsTimer = setTimeout(() => {
-    const r = here()
+    const r = pageRoute()
     if (r.view === 'plugins') { if ($('#modal').hidden) showPlugins({ quiet: true }) } else if (SECTION_VIEWS.has(r.view) || r.view === 'search') refreshSection(true)
     else if (r.view === 'apps' && $('#modal').hidden) showApps()
     else renderTabs(r)
@@ -6096,7 +6096,7 @@ lib.onChange(() => {
   clearTimeout(libEventTimer)
   libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
 })
-addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = here(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 audio.addEventListener('play', playerEvent)
 audio.addEventListener('pause', () => { if (!heldPause()) playerEvent() }) // the converter waiting for sound is no pause
@@ -6104,7 +6104,7 @@ audio.addEventListener('ended', playerEvent)
 
 /* ---- apps: every plugin tab, by plugin (nav.js appsModel); with exactly one, that tab itself ---- */
 function showApps () {
-  const r = here()
+  const r = pageRoute()
   if (r.view !== 'apps') return
   const one = appsLanding(PL.contrib.tabs)
   if (one && !RM.at.open()) {
@@ -6196,7 +6196,7 @@ async function pluginAction (r, a, values) {
     if (a.play) { if (lib.get(a.play.h)?.files?.[a.play.i]) pluginDeps().player.play({ ...a.play, at: a.at ?? null }); return }
     PL.activation.grant(r.pid) // the press goes to the plugin: it may start one visible thing
     await PL.host.call(r.pid, 'event', [{ tab: r.tab, path: r.path, event: a.event, value: a.value ?? null, values: values ?? null }])
-    const now = here()
+    const now = pageRoute()
     if (now.view === 'plugin' && now.pid === r.pid) showPluginTab(now)
   } catch (err) { toast(`${pluginName(r.pid)}: ${err.message}`, 'bad') }
 }
@@ -6221,7 +6221,7 @@ function providerSections (text) {
   return out
 }
 function runProviders (text, list) {
-  if ((here().query.q || '') !== text) return
+  if ((pageRoute().query.q || '') !== text) return
   for (const s of list) {
     const k = `${s.pid}|${s.id}|${text}`
     if (PL.results.has(k)) continue
@@ -6248,7 +6248,7 @@ async function loadProviderPage (s, text, rec, page) {
   rerenderProvider(s, text)
 }
 function rerenderProvider (s, text) {
-  if ((here().query.q || '') !== text) return
+  if ((pageRoute().query.q || '') !== text) return
   const sec = view.querySelector(`[data-prov="${CSS.escape(s.pid + '|' + s.id)}"]`)
   if (sec) fillProvider(sec, s, text, PL.results.get(`${s.pid}|${s.id}|${text}`))
 }
@@ -6410,7 +6410,7 @@ async function addZip (file) {
 }
 function refused (title, errors) {
   PL.failed = { title, errors }
-  if (here().view !== 'plugins') location.hash = href.plugins()
+  if (pageRoute().view !== 'plugins') location.hash = href.plugins()
   else showPlugins({ quiet: true })
   toast(`${title} was not installed: it failed the checks.`, 'bad')
 }
@@ -6448,7 +6448,7 @@ function offerPackage (pkg, source, { settings = null } = {}) {
       clearResults()
       if (saved) toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`) // else the failure is what to read
       showPlugins({ quiet: true })
-      if (here().view === 'backup') showBackup({ quiet: true })
+      if (pageRoute().view === 'backup') showBackup({ quiet: true })
     } catch (err) { toast(err.message, 'bad') }
   }
   confirmBox(model.title, [
@@ -6572,7 +6572,7 @@ const diskSeen = { last: 0, key: '', view: '' }
 // called on every state poll and route change; diskSyncDue (plugin-disksync.js) decides
 function maybeSyncPluginsDisk () {
   const key = diskTransport() ? 'on' : 'off'
-  const view = here().view
+  const view = pageRoute().view
   const now = Date.now()
   const due = diskSyncDue({ now, last: diskSeen.last, key, lastKey: diskSeen.key, view, lastView: diskSeen.view })
   diskSeen.view = view
@@ -6595,7 +6595,7 @@ async function syncPluginsDisk () {
     })
     PL.offers = r.offer; PL.gone = r.gone
     const sig = JSON.stringify([r.offer, r.gone])
-    if (sig !== diskSig && here().view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
+    if (sig !== diskSig && pageRoute().view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
     diskSig = sig
   } catch (err) { console.warn('plugin disk sync', err) } finally { diskSyncing = false }
 }
@@ -6719,7 +6719,7 @@ async function loadBridgeInfo () {
 // wait for a restart, and both follow the bridge while they are shown.
 const BRIDGE_VIEWS = new Set(['bridge', 'network'])
 function showBridge ({ quiet = false } = {}) {
-  const r = here()
+  const r = pageRoute()
   if (!BRIDGE_VIEWS.has(r.view)) {
     clearInterval(BR.timer); BR.timer = null
     if (r.view === 'plugins') drawThrough() // the one bridge setting that stands with the plugins
@@ -6736,7 +6736,7 @@ function showBridge ({ quiet = false } = {}) {
   }
   // figures change every few seconds: refresh them while the page is shown, never the form under a cursor
   BR.timer ||= setInterval(() => {
-    if (!BRIDGE_VIEWS.has(here().view)) { clearInterval(BR.timer); BR.timer = null; return }
+    if (!BRIDGE_VIEWS.has(pageRoute().view)) { clearInterval(BR.timer); BR.timer = null; return }
     if (BR.restarting || BR.busy || view.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]), select')) return
     loadBridgeInfo().then(() => refreshCache()).then(() => showBridge({ quiet: true })).catch(() => {})
   }, 3000)
@@ -7032,7 +7032,7 @@ async function loadRemotes () {
 // A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
 function sourcesMoved (was) {
   if (sourcesSig() === was) return
-  const r = here()
+  const r = pageRoute()
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (calm && REFRESH_VIEWS.has(r.view)) refreshSection()
 }
@@ -7059,7 +7059,7 @@ async function askListing (id) {
   R.asking.delete(id)
   // a library's state shows in the scope switch and on its tile, never in the pivot row
   renderScope()
-  const r = here()
+  const r = pageRoute()
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (r.view === 'on' && r.id === id && calm) showRemote({ quiet: true })
   if (r.view === 'bridges' && calm) showBridges({ quiet: true })
@@ -7069,7 +7069,7 @@ async function askListing (id) {
 // Lists: at start, every 30 s while a bridge's view (or the bridges view) is open, every 2 min otherwise.
 setInterval(() => {
   if (!remotesOn()) return
-  const r = here()
+  const r = pageRoute()
   for (const x of R.list) {
     const watching = r.view === 'bridges' || (r.view === 'on' && r.id === x.id) || SRC.filter === x.id
     if (pollDue({ now: Date.now(), last: R.last.get(x.id) || 0, visible: !document.hidden, watching, busy: !!backgroundHold() })) askListing(x.id)
@@ -7084,7 +7084,7 @@ async function loadShare ({ changed = false } = {}) {
   const asked = R.shareAt = Date.now()
   try { R.share = await R.shares.load(); R.readAt = asked; R.used.seen(playsOf(R.share), Date.now()) } catch (e) { R.share = shareUnread(R.share, e.status) }
   R.shareAt = Date.now()
-  if (here().view === 'bridges' && $('#modal').hidden && !(changed && R.shareDrawn === shareSig())) showBridges({ quiet: true })
+  if (pageRoute().view === 'bridges' && $('#modal').hidden && !(changed && R.shareDrawn === shareSig())) showBridges({ quiet: true })
 }
 
 function noBridgeHere (head) {
@@ -7094,7 +7094,7 @@ function noBridgeHere (head) {
 // /state gave nothing (the bridge stopped, or one too old to answer it): say so once, with a
 // retry, rather than asking again from the view that asked, which would loop as fast as it fails.
 function bridgeSilent (viewName, top) {
-  if (here().view !== viewName) return
+  if (pageRoute().view !== viewName) return
   view.replaceChildren(top, h('p', { class: 'quietline' }, 'The bridge did not answer. ',
     h('button', { class: 'link', type: 'button', onclick: () => route() }, 'try again')))
 }
@@ -7107,7 +7107,7 @@ function leaveForPage (r) {
 
 // #/devices[/nearby|/sharing]: this device and the libraries linked to it, bridges nearby, sharing this one.
 function showBridges ({ quiet = false } = {}) {
-  const r = here()
+  const r = pageRoute()
   if (r.view !== 'bridges') return
   if (!quiet) leaveForPage(r)
   // the sub-pivots learn late what the bridge can do (nearby); never pulled from under the keyboard
@@ -7455,7 +7455,7 @@ function askRemove (x) {
       try { await engine.remotes.remove(x.id) } catch (e) { toast(e.message, 'bad') }
       R.listings.delete(x.id); R.status.delete(x.id); R.last.delete(x.id)
       await refreshCache(); await loadRemotes()
-      if (here().view === 'on') location.hash = href.bridges(); else showBridges({ quiet: true })
+      if (pageRoute().view === 'on') location.hash = href.bridges(); else showBridges({ quiet: true })
     }
   }])
 }
@@ -7482,7 +7482,7 @@ const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length,
 function drawNearby () {
   drawAsk()
   const typing = view.contains(document.activeElement) && document.activeElement.matches('input')
-  if (here().view === 'bridges' && $('#modal').hidden && !typing && C.state && N.sig !== nearbySig()) showBridges({ quiet: true })
+  if (pageRoute().view === 'bridges' && $('#modal').hidden && !typing && C.state && N.sig !== nearbySig()) showBridges({ quiet: true })
 }
 
 function loadNearby () {
@@ -7513,7 +7513,7 @@ document.addEventListener('fullscreenchange', () => drawAsk())
 
 setInterval(() => {
   if (engine.mode !== 'bridge') return
-  const r = here()
+  const r = pageRoute()
   // searching only while the nearby pane is open; the sharing pane still reads who was let in (allowParts)
   const here = r.view === 'bridges' && r.tab === 'nearby'
   const reading = here || (r.view === 'bridges' && r.tab === 'sharing')
@@ -7562,7 +7562,7 @@ async function askAllowed (o) {
   await refreshCache(); await loadRemotes()
   if (o.remote) askListing(o.remote)
   // only for someone still waiting there: never pulled away from what they went on to
-  if (o.remote && here().view === 'bridges' && $('#modal').hidden) location.hash = href.on(o.remote)
+  if (o.remote && pageRoute().view === 'bridges' && $('#modal').hidden) location.hash = href.on(o.remote)
 }
 // from a bridge's own page, after it took the access away
 async function askAgain (x) {
@@ -7718,7 +7718,7 @@ const SHELF_LABEL = { movies: 'movies', shows: 'shows', music: 'music', audioboo
 
 // #/on/<id>: what another bridge has on its disk, grouped like the catalog.
 function showRemote ({ quiet = false } = {}) {
-  const r = here()
+  const r = pageRoute()
   if (r.view !== 'on') return
   if (!quiet) leaveForPage(r)
   const back = h('a', { class: 'back', href: href.devices() }, icon('back'), ' devices')
@@ -7813,7 +7813,7 @@ function openFromRemote (e) {
 }
 
 function showPlugins ({ quiet = false } = {}) {
-  const r = here()
+  const r = pageRoute()
   if (r.view !== 'plugins') return
   if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
   renderTabs(r); renderSubnav(null)
@@ -7870,7 +7870,7 @@ function showPlugins ({ quiet = false } = {}) {
     PL.store.kv(p.id).usage().then(u => {
       const was = PL.usage.get(p.id)?.bytes
       PL.usage.set(p.id, u)
-      if (was !== u.bytes && here().view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
+      if (was !== u.bytes && pageRoute().view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
     }).catch(() => {})
   }
 }
@@ -7911,7 +7911,7 @@ function downloadBytes (bytes, name) {
 function openLibraryFiles (files) {
   const file = files[0]
   if (files.length > 1) toast(IO_TEXT.oneAtATime(file.name))
-  if (here().view === 'backup') { readLibFile(file); return }
+  if (pageRoute().view === 'backup') { readLibFile(file); return }
   IO.pending = file
   location.hash = href.backup()
 }
@@ -7930,11 +7930,11 @@ async function ensureExport () {
   } catch (err) {
     IO.ex.status = IO_TEXT.buildFailed(err.message || String(err)); IO.ex.alert = true
   } finally { IO.ex.building = false }
-  if (here().view === 'backup') {
+  if (pageRoute().view === 'backup') {
     if (IO.stage === 'running') updateSave(); else showBackup({ quiet: true })
   }
   // the library changed while the snapshot was taken: take it again
-  if (IO.ex.key && IO.ex.key !== lib.revision() + ':' + pluginSig() && here().view === 'backup') ensureExport()
+  if (IO.ex.key && IO.ex.key !== lib.revision() + ':' + pluginSig() && pageRoute().view === 'backup') ensureExport()
 }
 function repack (wait = 200) {
   clearTimeout(IO.ex.timer)
@@ -8233,7 +8233,7 @@ function importColumn () {
 }
 
 function showBackup ({ quiet = false } = {}) {
-  const r = here()
+  const r = pageRoute()
   if (r.view !== 'backup') return
   if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
   renderTabs(r); renderSubnav(null)
@@ -8261,7 +8261,7 @@ function showBackup ({ quiet = false } = {}) {
 // The library changed under the page (sync, another tab, playback): the export is made again; an
 // open preview is checked again when its button is pressed.
 lib.onChange(() => {
-  if (here().view !== 'backup' || IO.stage === 'running' || IO.stage === 'reading' || !$('#modal').hidden) return
+  if (pageRoute().view !== 'backup' || IO.stage === 'running' || IO.stage === 'reading' || !$('#modal').hidden) return
   clearTimeout(IO.ex.redraw)
   IO.ex.redraw = setTimeout(() => { if (IO.stage !== 'running') { showBackup({ quiet: true }) } }, 500)
 })
@@ -8397,7 +8397,7 @@ setInterval(async () => {
   maybeSyncPluginsDisk()
   const sig = (C.state?.torrents || []).map(t => t.infoHash + torrentSummary(t).mark + t.files.map(f => fileState(f).state).join('/')).join()
   const changed = sig !== C.sig
-  const v = here().view
+  const v = pageRoute().view
   const busy = !$('#modal').hidden // a dialog is open: keep the change for the next tick rather than redraw under it
   if (!busy) C.sig = sig
   if (v === 'disk') { if (!busy) refreshSection(true) } else if (changed && !busy && SECTION_VIEWS.has(v)) refreshSection(true)
@@ -8528,7 +8528,7 @@ function meetHeard (info) {
   if (!info) return
   const had = meetShown()
   BR.meet = info
-  if (meetShown() !== had && here().tab === 'remotes') showBridges({ quiet: true })
+  if (meetShown() !== had && pageRoute().tab === 'remotes') showBridges({ quiet: true })
 }
 // The owner switched it: phones hear '' (forget what you had) at once, or where to ask as soon as the bridge says it.
 function meetSaved (info) {
@@ -8598,7 +8598,7 @@ function padEnd (s) {
 
 function padDrawLive () {
   header({ remotes: (PAD.host?.sessions() || []).map(padName) })
-  if (here().view === 'bridges' && here().tab === 'remotes') showBridges({ quiet: true })
+  if (pageRoute().view === 'bridges' && pageRoute().tab === 'remotes') showBridges({ quiet: true })
 }
 
 /* what a press does here */
@@ -8632,7 +8632,7 @@ const padField = el => el ? { tag: el.tagName, type: el.getAttribute?.('type') |
 // what a TV's own menus offer, never a field or a pointer's small buttons. Mouse and keyboard are untouched.
 // listed: el came from the query of the target table itself (padItems), so it need not be matched again;
 // shown: padItems measured it and it has a size
-function padTarget (el, view = here().view, listed = false, shown = false) {
+function padTarget (el, view = pageRoute().view, listed = false, shown = false) {
   if (!el || el.nodeType !== 1 || el === document.body) return false
   const link = el.matches('a[href]')
   return padClassify({
@@ -8674,7 +8674,7 @@ function padBoxes (layer) {
 }
 // Every target of the layer, measured, as spatial.js takes them.
 function padItems (layer = padLayer()) {
-  const v = here().view
+  const v = pageRoute().view
   // measured once: a box of no size is not drawn (hidden), so it needs no other question
   const els = []
   for (const el of layer.querySelectorAll(PAD_SELECT.target + ', [data-pad="target"]')) {
@@ -8769,7 +8769,7 @@ function padAfterDraw () {
   const layer = padLayer()
   if (layer === theater) { padRing(); return } // the player's arrows seek: nothing is focused for them
   const a = document.activeElement
-  const v = here().view
+  const v = pageRoute().view
   const lost = !a || a === document.body || a === view || !a.isConnected || !layer.contains(a)
   // most redraws (the dock's clock, a list refreshed) leave focus alone: decided before measuring anything
   if (!lost && PAD.land !== v) { padRing(); return }
@@ -8839,7 +8839,7 @@ function padMedia () { return !theater.hidden ? tv?.video : S.play ? audio : nul
 const PAD_ACTIONS = {
   click: () => padPress(),
   back: () => {
-    const to = padBack({ depth: NAV.depth, view: here().view })
+    const to = padBack({ depth: NAV.depth, view: pageRoute().view })
     if (to === 'back') history.back()
     return to === 'home' ? PAD_ACTIONS.home() : to === 'back'
   },
@@ -8857,7 +8857,7 @@ const PAD_ACTIONS = {
   submit: () => {
     const el = document.activeElement
     const f = padField(el); const search = el === qInput
-    if (!padMaySubmit({ view: here().view, padNo: f.padNo, kind: fieldKind(f), value: el?.value ?? el?.textContent ?? '', search })) return false
+    if (!padMaySubmit({ view: pageRoute().view, padNo: f.padNo, kind: fieldKind(f), value: el?.value ?? el?.textContent ?? '', search })) return false
     // the search box only searches: its own Enter opens a magnet or an info-hash, which a remote may not;
     // focus goes to the first result once they are drawn (padAfterDraw)
     if (search) { PAD.land = 'search'; document.body.classList.add('pad'); searchNow(el.value.trim()); padDrawn(); return true }
@@ -8899,7 +8899,7 @@ function padKey (k) {
 
 // The whole value of the field, as the phone has it now: into the focused field, or the search box.
 function padText (v) {
-  const view = here().view
+  const view = pageRoute().view
   let el = document.activeElement
   if (!fieldKind(padField(el))) { if (REFUSED_VIEWS.has(view)) return false; el = $('#q'); el.focus() }
   const f = padField(el)
@@ -8917,7 +8917,7 @@ function padDo (s, m) {
   if (RM.at.open() && !padPastLayer(m)) ok = false
   else if (m.t === 'key') ok = padKey(m.k)
   else if (m.t === 'text') ok = padText(m.v)
-  else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(here().view)) KEY_ACTIONS['focus-search']() }
+  else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(pageRoute().view)) KEY_ACTIONS['focus-search']() }
   else if (m.t === 'submit') ok = PAD_ACTIONS.submit()
   else if (m.t === 'seek') {
     const v = padMedia()
@@ -8928,7 +8928,7 @@ function padDo (s, m) {
   } else if (m.t === 'vol') { const v = padMedia(); if (v) { v.muted = false; v.volume = m.v } else ok = false } else if (m.t === 'go') ok = padGoTo(m.to)
   else if (m.t === 'sub') ok = padSub(m.i)
   else if (m.t === 'rate') ok = padRate(m.v)
-  if (m.t === 'key' && /^(up|down|left|right)$/.test(m.k)) PAD.focusAt = Date.now()
+  if (movedFocus(m, ok)) PAD.focusAt = Date.now()
   const no = padNope(m, ok)
   if (no) { s.send(no.msg); if (no.toast) toast(PAD_TEXT.refused) }
   padSend(true)
@@ -9011,7 +9011,7 @@ function padPlay () {
   }, now)
 }
 function padFocusName (el) {
-  if (!el || el === document.body || el === view) return ''
+  if (!mayTell(el) || el === document.body || el === view) return ''
   return (el.getAttribute('aria-label') || el.title || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 function padState (s) {
@@ -9019,13 +9019,13 @@ function padState (s) {
   const f = padField(a); const kind = fieldKind(f)
   return {
     ack: PAD.acks.get(s.id) || 0,
-    view: here().view,
+    view: pageRoute().view,
     focus: PAD.focusAt && Date.now() - PAD.focusAt < FOCUS_IDLE_MS ? padFocusName(a) : '',
-    typing: kind && { kind, label: a.getAttribute('aria-label') || a.placeholder || '', value: kind === 'secret' ? '' : a.value ?? a.textContent ?? '' },
+    typing: kind && { kind, label: mayTell(a) ? a.getAttribute('aria-label') || a.placeholder || '' : '', value: kind === 'secret' ? '' : a.value ?? a.textContent ?? '' },
     play: padPlay(),
     gesture: navigator.userActivation ? !navigator.userActivation.hasBeenActive && !!(padMedia()?.paused) : false,
     others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(padName),
-    pivot: stripOf(pivotOf(here())),
+    pivot: stripOf(pivotOf(pageRoute())),
     layer: layerOf(padCtx()),
     offer: !theater.hidden && !!tv?.upCard
   }
@@ -9222,7 +9222,7 @@ function askRenamePad (p) {
 padLoad()
 padHostSync()
 // another tab paired or removed a remote: this one follows (and may be the one holding the lock)
-if (here().tab === 'remotes') showBridges({ quiet: true }) // drawn at boot before the badge existed
+if (pageRoute().tab === 'remotes') showBridges({ quiet: true }) // drawn at boot before the badge existed
 addEventListener('storage', e => { if (e.key === PAD_STORE) { padLoad(); for (const s of PAD.host?.sessions() || []) if (!PAD.rec?.pads.some(p => p.id === s.id)) PAD.host.kick(s.id); padHostSync() } })
 
 // expose for debugging
