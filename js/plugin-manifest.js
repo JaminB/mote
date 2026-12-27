@@ -438,7 +438,7 @@ const wordsOf = v => String(v).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/(
 export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(v => wordsOf(v).some(w => KEY_WORDS.has(w)))).map(s => s.key)
 // Who may be handed a key typed in for the installed copy: only the same repository, or the bridge's own copy of it.
 // Two zips or two library files are anyone's, whatever they are called.
-const sameKeeper = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === 'disk' || (a.kind === 'repo' && !!a.address && a.address === b.address))
+export const sameKeeper = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === 'disk' || (a.kind === 'repo' && !!a.address && a.address === b.address))
 /**
  * The settings an installed plugin (rec) takes along when the package m from `source` replaces it. A key goes along
  * only to the same source, and one marked secret only while it stays marked: another package under the same id may

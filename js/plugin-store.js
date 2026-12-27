@@ -23,7 +23,13 @@ export function pluginMemory () {
     get: async (s, k) => at(s).get(k),
     put: async (s, k, v) => { at(s).set(k, v) },
     del: async (s, k) => { at(s).delete(k) },
-    keys: async s => [...at(s).keys()]
+    keys: async s => [...at(s).keys()],
+    all: async ops => {
+      for (const [op, s, k, v] of ops) {
+        if (op === 'put') at(s).set(k, v)
+        else for (const key of [...at(s).keys()]) if (typeof key === 'string' && key.startsWith(k)) at(s).delete(key)
+      }
+    }
   }
 }
 
@@ -70,7 +76,11 @@ export function createPluginStore (backend) {
   // ids being removed: their writes asked for from now on are refused; ones already queued run first,
   // since the removal's sweep waits behind them in the same queue
   const removing = new Set()
-  const notRemoving = id => { if (removing.has(id)) throw new PluginError('not-found', 'this plugin is being removed') }
+  const replacing = new Set() // the same while another source's package takes its place without its data
+  const notRemoving = id => {
+    if (removing.has(id)) throw new PluginError('not-found', 'this plugin is being removed')
+    if (replacing.has(id)) throw new PluginError('stopped', 'this plugin is being replaced')
+  }
   const checkKey = k => {
     if (typeof k !== 'string' || !k || k.length > STORAGE_LIMITS.key || !KEY.test(k)) throw new PluginError('bad-args', `storage keys are printable text of 1 to ${STORAGE_LIMITS.key} characters`)
   }
@@ -87,6 +97,17 @@ export function createPluginStore (backend) {
     },
     get: id => be.get('plugins', id).then(r => r ?? null),
     put: rec => be.put('plugins', rec.id, rec),
+    /** Store the record of a package from another source and delete all that is kept under its id, in one step. */
+    async replace (rec) {
+      const { id } = rec
+      replacing.add(id)
+      try {
+        await inOrder(id, async () => {
+          await be.all([['sweep', 'pdata', prefix(id)], ['put', 'plugins', id, rec]])
+          sizes.delete(id)
+        })
+      } finally { replacing.delete(id) }
+    },
     async remove (id) {
       removing.add(id)
       try {

@@ -76,7 +76,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, carrySettings, secretKeys } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, carrySettings, sameKeeper, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
@@ -6399,7 +6399,7 @@ function refused (title, errors) {
 
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
 // that came with it (a library file; left: the names of keys that file left out): applied to a new install, and to an installed plugin only when chosen.
-function offerPackage (pkg, source, { settings = null, left = null } = {}) {
+async function offerPackage (pkg, source, { settings = null, left = null } = {}) {
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
@@ -6411,20 +6411,28 @@ function offerPackage (pkg, source, { settings = null, left = null } = {}) {
   const absent = cur ? [] : keysMissing(m, settings, left)
   const brings = settingsToTake(m, settings, after)
   const withSettings = Object.keys(brings).length > 0
+  const kept = async () => cur && !sameKeeper(source, cur.rec.source)
+    ? PL.store.kv(m.id).usage().then(u => u.keys ? { bytes: u.bytes } : null, () => ({ bytes: null }))
+    : null
+  const data = await kept()
+  if (PL.host.get(m.id)?.rec !== cur?.rec) return offerPackage(pkg, source, { settings, left }) // changed while that was read
   const model = consentModel(m, source, {
+    data,
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings,
     keys: { lost: carry?.lost.length || 0, kept: carry?.kept.length || 0, absent: absent.length }
   })
   const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
+  const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data' })
   const go = async () => {
-    const take = withSettings && (!choice || choice.checked)
+    const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
+      // it stored something since the dialog opened, which did not ask about it: ask now
+      if (!hand && await kept()) return offerPackage(pkg, source, { settings, left })
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
-      if (cur) await PL.host.update(pkg, { source, granted })
-      else await PL.host.install(pkg, { source, granted, retype: absent })
-      const saved = !take || await savePluginSettings(m.id, brings, { quiet: true })
+      if (cur) await PL.host.update(pkg, { source, granted, settings: take, keepData: !!hand?.checked })
+      else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
@@ -6432,7 +6440,7 @@ function offerPackage (pkg, source, { settings = null, left = null } = {}) {
       })
       PL.offers = PL.offers.filter(o => o.id !== m.id)
       clearResults()
-      if (saved) toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`) // else the failure is what to read
+      toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
       showPlugins({ quiet: true })
       if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true })
     } catch (err) { toast(err.message, 'bad') }
@@ -6447,7 +6455,8 @@ function offerPackage (pkg, source, { settings = null, left = null } = {}) {
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     h('p', { class: 'small' }, model.note),
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
-    model.settingsNote && h('p', { class: 'small' }, model.settingsNote)
+    model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
+    hand && h('label', { class: 'opt', for: 'pin-data' }, hand, h('span', {}, model.dataChoice, h('small', { class: 'small' }, model.dataNote)))
   ].filter(Boolean), [{ label: model.confirm, run: go }])
 }
 
@@ -6610,9 +6619,9 @@ async function keepGone (id) {
 }
 
 // -> whether they are saved. A store that is full keeps the old ones, and the user hears it.
-async function savePluginSettings (id, values, { quiet = false } = {}) {
+async function savePluginSettings (id, values) {
   try { await PL.host.setSettings(id, values) } catch (err) { toast(`Settings not saved: ${err.message}`, 'bad'); return false }
-  if (!quiet) toast('Settings saved')
+  toast('Settings saved')
   return true
 }
 function settingsForm (row) {

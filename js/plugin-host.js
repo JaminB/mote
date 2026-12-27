@@ -11,7 +11,7 @@
 // opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
-import { grantDiff, retired, newNameProblems, defaults, pick, settingsProblem, carrySettings, retypeOf } from './plugin-manifest.js'
+import { grantDiff, retired, newNameProblems, defaults, pick, settingsProblem, carrySettings, sameKeeper, retypeOf } from './plugin-manifest.js'
 import { providerInput } from './plugin-sources.js'
 
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
@@ -217,14 +217,18 @@ export function createPluginHost (opts) {
   // One change of a plugin's record at a time, stored before it shows: a save under way cannot put back the package or
   // the keys an update has just replaced. fn makes the next record from the one that stands; it is asked again when
   // that one changed meanwhile (turned off, crashed), and may throw to give up. done runs at once with the change.
-  function change (p, fn = rec => rec, done) {
+  // write(next, was) stores it, in one step.
+  function change (p, fn = rec => rec, done, write = store.put) {
     const turn = (p.turn || Promise.resolve()).then(async () => {
       let was, next
+      let stored = false
       do {
         notRemoving(p)
         was = p.rec
         next = fn(was)
-        await store.put(next)
+        // once stored it counts, also when writing it again on top of a newer change fails: that change has its own
+        // write waiting, which reports the failure
+        try { await write(next, was); stored = true } catch (err) { if (!stored) throw err; break }
       } while (p.rec !== was)
       notRemoving(p)
       p.rec = next
@@ -238,8 +242,11 @@ export function createPluginHost (opts) {
   // nothing but a repeated removal touches a plugin being removed (a write would bring its record back)
   const notRemoving = p => { if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`) }
 
-  /** pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }); retype: keysMissing() of a file. */
-  async function install (pkg, { source, granted, retype = [] }) {
+  /**
+   * pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }); settings: values that came with it
+   * and are taken; retype: keysMissing() of a file.
+   */
+  async function install (pkg, { source, granted, settings = null, retype = [] }) {
     const m = pkg.manifest
     if (plugins.has(m.id)) throw new PluginError('exists', `${m.name} is already installed`)
     const taken = newNameProblems(m, source)
@@ -259,7 +266,7 @@ export function createPluginHost (opts) {
       enabled: true,
       installed: t,
       updated: t,
-      settings: defaults(m),
+      settings: { ...defaults(m), ...pick(settings, m) },
       retype
     }
     const p = { rec, state: 'idle', reason: null, errors: [], pkg, run: null, local: null }
@@ -278,7 +285,8 @@ export function createPluginHost (opts) {
     // stored first: memory changes only once the new record is durable. The keys that may not go along are gone in
     // that same write, before any of the new code runs (carrySettings)
     return change(p, was => {
-      const { settings, lost } = carrySettings(was, m, source)
+      const { settings: own, lost } = carrySettings(was, m, source)
+      const settings = { ...own, ...pick(taken, m) }
       return {
         ...fresh(was),
         name: m.name,
@@ -298,7 +306,7 @@ export function createPluginHost (opts) {
       p.pkg = pkg
       p.errors = []
       rest(p)
-    })
+    }, (next, was) => keepData || sameKeeper(source, was.source) ? store.put(next) : store.replace(next))
   }
 
   async function remove (id) {

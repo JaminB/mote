@@ -75,6 +75,23 @@ function wrap (first, reconnect) {
     put: (s, k, v) => run(s, 'readwrite', o => o.put(v, k)),
     putMany: (s, list) => run(s, 'readwrite', o => { for (const [k, v] of list) o.put(v, k) }),
     del: (s, k) => run(s, 'readwrite', o => o.delete(k)),
+    // several changes in one transaction: ['put', store, key, value] and ['sweep', store, prefix] (every text key
+    // that starts with it). All of them happen or none does, also when the tab closes half way.
+    all: ops => current().then(d => new Promise((resolve, reject) => {
+      if (!d) return reject(new Error('IndexedDB is closed'))
+      let tx
+      try {
+        tx = d.transaction([...new Set(ops.map(o => o[1]))], 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB request failed'))
+        for (const [op, s, k, v] of ops) {
+          const o = tx.objectStore(s)
+          if (op === 'put') { o.put(v, k); continue }
+          const r = o.getAllKeys()
+          r.onsuccess = () => { for (const key of r.result) if (typeof key === 'string' && key.startsWith(k)) o.delete(key) }
+        }
+      } catch (err) { try { tx?.abort() } catch { /* over already */ } reject(err) }
+    })),
     keys: s => run(s, 'readonly', o => o.getAllKeys())
   }
 }

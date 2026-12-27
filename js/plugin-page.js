@@ -213,9 +213,10 @@ export const againWords = n => n === 1 ? 'needs its key again' : 'needs its keys
  * The consent dialog: what is being installed and everything it may do, in plain words.
  * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
  * keys: { lost, kept } of carrySettings() and `absent`, the keysMissing() of a file, each a count.
+ * data: { bytes } the installed one stored, when this copy is from another source (bytes null: size unknown).
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {} } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {}, data = null } = {}) {
   const { lost = 0, kept = 0, absent = 0 } = keys
   const newHosts = replaces && update ? update.hosts.length : 0
   const { permissions, hosts } = consentLines(manifest)
@@ -250,6 +251,9 @@ export function consentModel (manifest, source, { update = null, replaces = null
     // a plugin from a library file can bring the settings it had there: applied after a new install, while the
     // user's own stay unless they choose otherwise
     settingsChoice: settings && replaces ? 'replace my settings with the ones in the file' : null,
+    // what the old one kept is handed to a stranger's copy only when the user says so
+    dataChoice: data ? 'hand over what the old one stored' + (data.bytes == null ? '' : ` (${sizeWords(data.bytes)})`) : null,
+    dataNote: data ? 'Without it that data is deleted and cannot be brought back.' : null,
     settingsNote: [
       settings && !replaces && 'Its settings from the file are applied after it is installed.',
       absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is installed.`
