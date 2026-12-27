@@ -75,6 +75,11 @@ impl Here {
             tailscale: tailscale_ip(ifaces).is_some(),
         }
     }
+
+    /// Is there a network another device could ask on?
+    pub fn reachable(&self) -> bool {
+        self.tailscale || !self.nets.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,12 +167,13 @@ impl Meet {
         Some(stun_answer(&id, src))
     }
 
-    /// `/bridge`'s `meet`: `port` only while it is on and the socket is `open`; `heard` in seconds.
-    /// Never an address.
-    pub fn json(&self, now: u64, open: bool) -> Value {
+    /// `/bridge`'s `meet`: `port` only while it is on and the socket is `open`; `waiting` a fixed
+    /// word of `steady::Steady::waiting`, only while it is on; `heard` in seconds. Never an address.
+    pub fn json(&self, now: u64, open: bool, waiting: Option<&str>) -> Value {
         json!({
             "on": self.on,
             "port": (self.on && open).then_some(crate::nearby::UDP_PORT),
+            "waiting": waiting.filter(|_| self.on),
             "heard": self.heard.map(|at| now.saturating_sub(at) / 1000),
         })
     }
@@ -317,6 +323,24 @@ mod tests {
         assert_eq!(sender_of(phone, &none), None);
     }
 
+    /// The interfaces are listed again while it runs (`api::answer_to`): an address that came or
+    /// changed after the start counts, the old one no longer.
+    #[test]
+    fn a_network_that_came_later_counts_and_one_that_went_does_not() {
+        let vpn = iface("vpn", "10.8.0.2", "255.255.255.255");
+        let before = Here::of(std::slice::from_ref(&vpn));
+        assert!(!before.reachable(), "a VPN's own address reaches nobody");
+        assert!(Here::of(&home()).reachable());
+        let wifi = |ip| Here::of(&[vpn.clone(), iface("Wi-Fi", ip, "255.255.255.0")]);
+        let phone = at("192.168.1.33:50000");
+        assert_eq!(sender_of(phone, &before), None);
+        assert_eq!(sender_of(phone, &wifi("192.168.1.20")), Some(Sender::Other));
+        assert_eq!(sender_of(phone, &wifi("192.168.7.20")), None);
+        let ts = iface("Tailscale", "100.101.102.103", "255.255.255.255");
+        assert!(Here::of(&[ts]).reachable());
+        assert!(!Here::default().reachable());
+    }
+
     #[test]
     fn it_answers_only_while_the_setting_is_on() {
         let (q, here) = (request(), Here::of(&home()));
@@ -355,7 +379,7 @@ mod tests {
     fn heard_counts_answers_to_other_devices_only() {
         let (q, here) = (request(), Here::of(&with_tailscale()));
         let mut m = Meet::new(true);
-        let heard = |m: &Meet, now: u64| m.json(now, true)["heard"].clone();
+        let heard = |m: &Meet, now: u64| m.json(now, true, None)["heard"].clone();
         for own in [
             "127.0.0.1:50000",
             "192.168.1.20:50000",
@@ -377,11 +401,20 @@ mod tests {
     #[test]
     fn what_the_page_is_told() {
         let (on, off) = (Meet::new(true), Meet::new(false));
-        let want = |on: bool, port: Value| json!({ "on": on, "port": port, "heard": null });
-        assert_eq!(on.json(0, true), want(true, json!(6683)));
-        assert_eq!(on.json(0, false), want(true, Value::Null), "port taken");
-        assert_eq!(off.json(0, false), want(false, Value::Null));
-        assert_eq!(off.json(0, true), want(false, Value::Null), "sharing only");
+        let want = |on: bool, port: Value, waiting: Value| json!({ "on": on, "port": port, "waiting": waiting, "heard": null });
+        let none = || Value::Null;
+        assert_eq!(on.json(0, true, None), want(true, json!(6683), none()));
+        assert_eq!(
+            on.json(0, true, Some("network")),
+            want(true, json!(6683), json!("network"))
+        );
+        assert_eq!(
+            on.json(0, false, Some("port")),
+            want(true, none(), json!("port"))
+        );
+        assert_eq!(off.json(0, false, None), want(false, none(), none()));
+        // the port is sharing's then, and so is what it waits for
+        assert_eq!(off.json(0, true, Some("network")), want(false, none(), none()));
     }
 
     #[test]

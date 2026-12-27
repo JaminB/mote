@@ -160,8 +160,8 @@ impl Shares {
     /// The `GET /share` answer.
     pub fn to_json(&self, f: ShareFacts, usage: &Usage) -> Value {
         if !f.available {
-            return json!({ "available": false, "on": false, "port": null, "addr": null,
-                           "tailscale": null, "site": f.site, "name": f.name,
+            return json!({ "available": false, "on": false, "wanted": false, "waiting": null,
+                           "port": null, "addr": null, "tailscale": null, "site": f.site, "name": f.name,
                            "torrents": 0, "links": [] });
         }
         let links: Vec<Value> = self
@@ -173,7 +173,8 @@ impl Shares {
                         "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()) })
             })
             .collect();
-        json!({ "available": true, "on": f.listening.is_some(), "port": f.listening.or(self.port),
+        json!({ "available": true, "on": f.listening.is_some(), "wanted": f.wanted,
+                "waiting": f.waiting, "port": f.listening.or(self.port),
                 "addr": f.addr, "tailscale": f.tailscale, "site": f.site, "name": f.name,
                 "torrents": f.torrents, "links": links })
     }
@@ -189,6 +190,10 @@ impl Shares {
 pub struct ShareFacts {
     pub available: bool,
     pub listening: Option<u16>,
+    /// The owner turned it on, open or not.
+    pub wanted: bool,
+    /// Why it cannot be used now (`steady::Steady::waiting`).
+    pub waiting: Option<&'static str>,
     pub addr: Option<String>,
     /// This machine's Tailscale address (`nearby::tailscale_ip`).
     pub tailscale: Option<String>,
@@ -1319,6 +1324,8 @@ pub(crate) mod tests {
             ShareFacts {
                 available: true,
                 listening: Some(6683),
+                wanted: true,
+                waiting: None,
                 addr: Some("192.168.1.20".into()),
                 tailscale: Some("100.101.102.103".into()),
                 site: "https://jaminb.github.io/mote".into(),
@@ -1328,7 +1335,25 @@ pub(crate) mod tests {
             &u,
         );
         assert_eq!(v["on"], true);
+        assert_eq!(
+            (&v["wanted"], &v["waiting"]),
+            (&json!(true), &Value::Null)
+        );
         assert_eq!(v["tailscale"], "100.101.102.103");
+        let waits = s.to_json(
+            ShareFacts {
+                available: true,
+                wanted: true,
+                waiting: Some("port"),
+                ..Default::default()
+            },
+            &u,
+        );
+        assert_eq!(waits["on"], false, "`on` stays: its listener is open");
+        assert_eq!(
+            (&waits["wanted"], &waits["waiting"]),
+            (&json!(true), &json!("port"))
+        );
         assert_eq!(v["site"], "https://jaminb.github.io/mote");
         assert_eq!(v["name"], "DESK-PC");
         assert_eq!(v["links"][0]["used"], 99);
@@ -1341,6 +1366,7 @@ pub(crate) mod tests {
             &Usage::default(),
         );
         assert_eq!(off["on"], false);
+        assert_eq!(off["wanted"], false);
         assert_eq!(off["port"], 6683, "the saved port");
         assert_eq!(off["links"][0]["used"], Value::Null);
         let na = s.to_json(ShareFacts::default(), &u);

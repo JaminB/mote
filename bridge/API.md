@@ -1274,7 +1274,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
                  "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
-  "meet": { "on": false, "port": null, "heard": null }
+  "meet": { "on": false, "port": null, "waiting": null, "heard": null }
 }
 ```
 
@@ -1319,7 +1319,9 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
 - `meet` (0.10): the [meeting point](#meeting-point-udp-6683); its presence says the bridge has it. `on`: the
   setting in effect. `port`: the UDP port that answers (6683), or `null` while it is off or when another program
-  has the port (`on` with `port: null`; saving any setting tries it again). `heard`: whole seconds since the
+  has the port. `waiting`: why no other device can use it although it is on: `"port"` (another program has UDP
+  6683; the bridge keeps trying), `"network"` (this computer is on no home network and not on Tailscale now), or `null`
+  (nothing is wrong, or it is off). `heard`: whole seconds since the
   last answer to a device other than this computer, `null` when there was none since it was turned on in this
   run. Never an address: the addresses to ask at are `addr` and `tailscale` of [`GET /share`](#get-tokenshare),
   there also while sharing is off.
@@ -1599,12 +1601,20 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 #### `GET /{token}/share`
 
 ```json
-{ "available": true, "on": true, "port": 6683, "addr": "192.168.1.20",
+{ "available": true, "on": true, "wanted": true, "waiting": null, "port": 6683, "addr": "192.168.1.20",
   "tailscale": "100.101.102.103", "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
   "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
                "used": 1797616425, "from": "192.168.1.33" } ] }
 ```
 
+- `on`: the share listener is open. `wanted` (0.10): the owner turned sharing on, open or not. `waiting` (0.10): why other
+  computers cannot use it although it is wanted, one of four values: `"network"` (this computer has no address on a home
+  network or Tailscale now; also beside `on: true`, when the network went away while it runs), `"port"` (another program has the
+  share port), `"save"` (`share.json` could not be written), or `null`. So `wanted` and `on` with `waiting: null` is
+  "on"; `wanted` with a word is "on, waiting for" that; `wanted: false` is off.
+- `addr` and `tailscale` are read from the interfaces at each request, never remembered from the start, and so are the
+  `addrs` in a list. An address can change while the bridge runs (DHCP, Wi-Fi later than login, Tailscale coming
+  online): read this again before showing a link.
 - `addr`: this machine's private IPv4 address on its home network (`null` when it has none). From 0.7.2 it is
   not a VPN's own address when that address has a /31 or /32 mask or a wide one (`/8` to `/15`) on a tunnel
   interface (while a VPN carries the default route the OS reaches the internet from an address no other
@@ -1630,7 +1640,13 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 #### `PUT /{token}/share`
 
 Body `{"on": true}` or `{"on": false}` (else `400`). Answers like `GET /share`. `on: true` while
-already on changes nothing.
+already on changes nothing. From 0.10 `on: true` is saved as the owner's wish even when it cannot start yet: the
+answer is then `200` with `"on": false, "wanted": true` and a `waiting` word (before, `409` and nothing
+saved). `500` when `share.json` cannot be written; nothing changed then.
+
+The bridge keeps trying by itself (0.10, `steady.rs`), also after a start with no network yet: after 2, 4, 8 and 16 s,
+then every 30 s, for sharing and for the UDP port 6683. It logs the first failure and the success after it. It never
+turns the setting off, and never moves sharing to another port than the saved one, which links carry.
 
 #### `POST /{token}/share/links`
 
