@@ -145,8 +145,8 @@ describe('handshake', () => {
   it('claims a fresh pairing, then admits only that phone', async () => {
     const host = fresh()
     const [p, t] = await run(host)
-    expect(p.value).toEqual({ name: 'Living room', f: 2 })
-    expect(t.value).toEqual({ id: pad.id, inst, name: 'Pixel', claim: true, f: 2 })
+    expect(p.value).toEqual({ name: 'Living room', f: 3 })
+    expect(t.value).toEqual({ id: pad.id, inst, name: 'Pixel', claim: true, f: 3 })
     const claimed = seenPad(host, pad.id, inst, 'Pixel', now)
     const [p2, t2] = await run(claimed, { at: now + 99 * CLAIM_MS })
     expect(p2.status).toBe('fulfilled'); expect(t2.value.claim).toBe(false)
@@ -260,6 +260,8 @@ describe('what a connection that never opened saw', () => {
   it('reads the kinds offered, never an address', () => {
     expect(offered('v=0\r\n' + HOST + FAR)).toEqual({ near: true, far: true })
     expect(offered('v=0\r\n' + HOST)).toEqual({ near: true, far: false })
+    const own = 'a=candidate:3 1 udp 1 192.168.1.20 5 typ srflx raddr 0.0.0.0 rport 0\r\n' // what the bridge told it: its own, not the internet's
+    expect(offered('v=0\r\n' + own)).toEqual({ near: true, far: false })
     expect(offered(undefined)).toEqual({ near: false, far: false })
   })
   const pc = getStats => ({ localDescription: { sdp: HOST + FAR }, remoteDescription: { sdp: FAR }, getStats })

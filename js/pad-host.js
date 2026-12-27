@@ -4,7 +4,8 @@
 // RTCPeerConnection, WebSocket and timers are passed in (tested against fakes).
 import { hostSignal, bin } from './pad-signal.js'
 import { makeAnswer, iceSaw, fingerprints, tvHandshake, keepAlive } from './pad-link.js'
-import { decode, fromPad, bucket } from './pad-wire.js'
+import { decode, fromPad, bucket, FEATURES } from './pad-wire.js'
+import { sealSdp, openSeal, unsealed, withoutHome } from './pad-meet.js'
 
 export const MAX_PENDING = 3 // handshakes under way at once
 export const OFFERS = { rate: 12 / 60, burst: 6 } // offers answered: a reconnecting phone sends one every few seconds at most
@@ -16,11 +17,13 @@ export const CHANNEL_MS = 15000 // an answered offer whose channel never opens i
  * WebSocket, timers, now, fill, onLive(session), onEnd(session), onMessage(session, msg), level (the feature
  * level this page speaks, default FEATURES), onReach(ok) (hostSignal's: can a phone find this page), onTrouble(saw)
  * (an offer was answered, its channel never opened, and no phone connected since; saw: iceSaw's) }
+ * meet(), also in deps, -> a Promise of what hintFrom (pad-meet.js) says now, asked at every offer: the bridge's address can change.
  * session: { id, inst, name, claim, f (the level the remote and the page both speak), send(msg), close() }
- * -> { stop(), sessions() -> session[], kick(id) (a removed remote: closed at once), live() trackers up }
+ * -> { stop(), sessions() -> session[], kick(id) (a removed remote: closed at once), live() trackers up,
+ * tell(hint) (the meeting point was turned on or off: the remotes connected now are told) }
  */
 export function createPadHost (deps) {
-  const { trackers, hash, host, tvName, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onLive = () => {}, onEnd = () => {}, onMessage = () => {}, onReach, onTrouble = () => {}, level } = deps
+  const { trackers, hash, host, tvName, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onLive = () => {}, onEnd = () => {}, onMessage = () => {}, onReach, onTrouble = () => {}, meet = async () => null, level = FEATURES } = deps
   const live = new Map() // pad id -> session
   // pad id -> install id: claims admitted (tvHandshake), kept while this host runs. A claim is made by the
   // handshake's last step, so a failed handshake never made one; the one thing that can still fail after
@@ -37,9 +40,18 @@ export function createPadHost (deps) {
     const before = lives
     let pc = null; let giveUp = null
     try {
-      const a = await makeAnswer({ RTC, offer, timers })
+      // whose offer it is says only its seal; an older remote has none, and gets the answer it always got
+      let from = null; let seal = null
+      for (const p of host()?.pads || []) {
+        seal = await openSeal({ sdp: offer.sdp, role: 'offer', key: p.key, hash })
+        if (seal) { from = p; break }
+      }
+      const hint = await meet().catch(() => null)
+      if (stopped) throw new Error('stopped')
+      const a = await makeAnswer({ RTC, offer: { ...offer, sdp: unsealed(offer.sdp) }, hint, home: seal?.c, timers })
       pc = a.pc
-      reply(a.answer)
+      const sdp = from ? await sealSdp({ sdp: a.answer.sdp, role: 'answer', key: from.key, hash, hint, fill }) : withoutHome(a.answer.sdp, false).sdp
+      reply({ ...a.answer, sdp })
       const { dc, ch } = await Promise.race([a.channel, new Promise((resolve, reject) => { giveUp = timers.setTimeout(() => reject(Object.assign(new Error('no channel'), { code: 'unreachable' })), CHANNEL_MS) })])
       timers.clearTimeout(giveUp)
       const fps = fingerprints(pc)
@@ -47,7 +59,8 @@ export function createPadHost (deps) {
       const who = await tvHandshake({ ch, fps, host, tvName: tvName(), now, fill, claims, level })
       if (stopped) throw new Error('stopped')
       pending--
-      start(who, ch, pc, dc)
+      const s = start(who, ch, pc, dc)
+      if (s.f >= 3 && hint != null) s.send({ t: 'at', h: hint })
     } catch (e) {
       timers.clearTimeout(giveUp)
       pending--
@@ -88,6 +101,7 @@ export function createPadHost (deps) {
       onMessage(s, m)
     })
     onLive(s)
+    return s
   }
 
   const sig = hostSignal({ trackers, hash: bin(hash), peer, WebSocket, onOffer: o => { accept(o) }, onReach, timers, now })
@@ -95,6 +109,7 @@ export function createPadHost (deps) {
     stop () { stopped = true; sig.stop(); for (const s of [...live.values()]) s.close() },
     sessions: () => [...live.values()],
     kick (id) { live.get(id)?.close() },
-    live: () => sig.live()
+    live: () => sig.live(),
+    tell (h) { if (h != null) for (const s of live.values()) if (s.f >= 3) s.send({ t: 'at', h }) }
   }
 }

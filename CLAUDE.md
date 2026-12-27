@@ -35,7 +35,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the remotes' pairings (`pad-pair.js`, checked again when read, never synced or exported): `mote:pads` on the page (its room
    and each paired remote's id, key, name, whether the owner renamed it, times and the install id that claimed it) and `mote:pad` in the remote app at
    `remote/` (its own install id, its name, vibrate on or off, `surf`: the touchpad or the ring (a new install starts
-   with the touchpad; a record from before `surf` loads unchanged and keeps the ring, `surfOf`), and each paired page's room, id, key and name;
+   with the touchpad; a record from before `surf` loads unchanged and keeps the ring, `surfOf`), and each paired page's room, id, key and name,
+   and the hint `h` where its bridge answers (private IPv4 addresses and a port only, `decodeHint` in `pad-meet.js`);
    the playing item's pictures a page sends it are held in memory only, at most 4, never stored),
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
@@ -451,6 +452,8 @@ js/docsite.js   the docs page: nav.json checked, routes (#/<page>/<heading>), li
 js/pad-pair.js  remotes ("pads": "remotes" means other bridges): pairing links #p=, the page's and the phone's records, claiming (tested)
 js/pad-wire.js  remotes: every message checked, the handshake MACs over both DTLS fingerprints, rate buckets (tested)
 js/pad-signal.js remotes: one offer (in copies, one per peer the room can hold) and one answer through the WebSocket trackers, the room's hash as info-hash (tested, fake tracker)
+js/ip.js        which IPv4 addresses are private or Tailscale's (tested)
+js/pad-meet.js  remotes: the bridge as the meeting point: the hint in the link, private addresses sealed for the SDP (tested)
 js/pad-link.js  remotes: peer connection, channel, handshake, keep-alive (tested against fake RTC)
 js/pad-host.js  remotes: the page hosting them: limits on offers, handshakes, messages (tested end to end with pad-client)
 js/pad-client.js remotes: the phone connecting (tested end to end with pad-host)
@@ -1487,7 +1490,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   screen reader gets five plain buttons inside it. A picture that passed `artOk` but does not decode shows the placeholder. Search
   takes the screen while it has the keyboard; Enter searches on the TV, whose focus lands on the first result, and the
   keyboard goes. A Mote that is not answering (or a pairing that ended) gets a card of its own with try again and the other
-  pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 2, in auth and ok; none is level 1) and both
+  pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 3, in auth and ok; none is level 1) and both
   speak the lower: a level-1 phone drives a level-2 page as before and the reverse (unknown messages and fields are dropped on
   both ends); the phone shows the strip, subtitles, speeds and chapters only at level 2. Level 2 adds, phone to page, `go`
   (a closed list of sections, `GO_TO`, mapped by the page to its own hashes: never a route, link, magnet or id; refused with
@@ -1518,8 +1521,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
-  **The meeting point** (0.10, `meet.rs`, setting `meet`, off by default): the bridge's half only, unit-tested and over one
-  socket pair on 127.0.0.1; the page neither turns it on nor asks it yet. That browsers send a STUN server exactly 20 bytes was
+  **The meeting point** (0.10, `meet.rs`, setting `meet`, off by default): the bridge's half unit-tested and over one
+  socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a
+  bridge that reports `meet`. While it is on, the pairing link carries `&h=<hint>` (an older remote reads the link without it), both ends
+  add `stun:<addr>:<port>` and Tailscale's to their ICE servers, and the page says the hint again after the handshake (`{ t: 'at' }`,
+  `FEATURES` 3, never to a lower level; '' when the switch is off). `GET /bridge` and `GET /share` are read at every offer. Private IPv4
+  addresses never go to a tracker in what the bridge told: `sealSdp` takes them out of the SDP (also the `c=` line and `raddr`) and adds `a=x-mote:`,
+  AES-256-GCM under HKDF of the pairing key and the room's hash; the page finds the phone by trying each paired key. A browser's own
+  unhidden `host` address is sealed too, but stays as it was when the other end may not read the seal (an offer without one; a pairing without a
+  hint), or an old end would lose a way it has. IPv6 is left as it was. A sealed answer whose hint is another one than the
+  phone asked with makes the phone offer once more after 2.5 s (`HEAL_MS`), while the first try may still open. No address in a log, an
+  error or the line of kinds: `offered` counts a private one as the device's own, whoever told it. Run in headless Chrome with stand-ins for
+  the bridge, its STUN answers and the tracker, all on 127.0.0.1, `.local` names and public STUN removed so that only the sealed way was
+  left: new with new, a moved bridge, and the page and remote of before with the new ones, both ways. Never run: a real bridge, two devices, a VPN. That browsers send a STUN server exactly 20 bytes was
   read in libwebrtc's and nICEr's sources and seen from desktop Chrome only. Never run: a phone asking, Safari or Firefox asking,
   the firewall letting a question in, and which address an answer leaves from with a VPN on the default route (the socket is
   bound to every address and the system picks by its route to the sender, as for a search's answer; a browser drops an answer from another

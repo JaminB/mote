@@ -22,6 +22,19 @@ The list under **remotes** shows each phone and whether it is **connected**, **w
 
 On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not remove it on the TV: remove it there too.
 
+## The meeting point
+
+With the bridge (0.10 or newer) on this computer, the remotes pane has one more switch: **let phones find this computer on your network and over Tailscale**. It is off until you turn it on, and is the same setting as **meeting point** on the bridge's page.
+
+A browser often does not know, or does not say, which address another device can reach it at, above all while a VPN carries the computer's traffic. With the switch on, the phone and this page each ask your bridge "what is my address?" and then try that address too. The bridge answers nothing else, and only devices on this computer's private networks.
+
+- Turn it on before you make a pairing link: the link then says where the bridge answers. A phone paired earlier learns it the next time it connects.
+- When the computer's address changes, the phone gets the new one through the trackers, sealed so that they cannot read it, and tries once more. That takes a few seconds longer, once.
+- A line under the switch says how it stands, such as "another program uses its port".
+- It does not get through everything. A firewall on the computer, a guest network that keeps devices apart, or a VPN that blocks your home network still can stop a phone.
+
+This was run only in headless Chrome on one computer, with a stand-in for the bridge, never between two devices.
+
 ## Install the remote on the phone
 
 The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so pair again from the TV after installing.
@@ -77,7 +90,7 @@ What the phone says, and what to do (here the TV's Mote is called Living room):
 - "This phone is offline." Connect the phone to a network, best the same Wi-Fi as the TV, and press **try again**.
 - "This phone cannot reach the service that introduces it to Living room." The phone has a network, but no tracker that introduces the two devices could be reached, or each closed the connection. Check that the phone's internet works. A network that blocks those trackers cannot pair or connect remotes: try another one.
 - "Living room is not answering. Mote must be open on it, in a tab you can see." The trackers were reached, and nothing answered through them. Open Mote on the TV, bring its tab to the front (a browser may put a hidden tab to sleep) and press **try again**. If Mote is open there, look under **devices**, then **remotes** on the TV: it says when it cannot be reached. On a phone that never connected yet, the link may also have run out: it works for 10 minutes. Press **pair a remote** on the TV for a new one.
-- "Living room answered, but this phone cannot reach it directly." The two found each other, and then no direct way between them worked. Put both on the same Wi-Fi, not a guest network. If they are, a VPN or a firewall on either of them may be in the way: see [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).
+- "Living room answered, but this phone cannot reach it directly." The two found each other, and then no direct way between them worked. Put both on the same Wi-Fi, not a guest network. If they are, a VPN or a firewall on either of them may be in the way. With the bridge on that computer, [the meeting point](#the-meeting-point) may help. See also [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).
 - "This phone is on mobile data, and could not reach Living room from there." Connect the phone to the same Wi-Fi as the TV. Only some browsers tell Mote this.
 - "The browser on Living room gave no address to connect to", or the same about the phone's browser. A setting or an extension in that browser may have turned WebRTC off.
 - "The connection to Living room broke off while it was being set up." Press **try again**.

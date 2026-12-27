@@ -17,7 +17,7 @@ import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT 
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
@@ -46,6 +46,7 @@ import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
 } from './nearby.js'
 import { encode as encodeQr, svgPath } from './qr.js'
+import { hintFrom } from './pad-meet.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
 import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
@@ -88,6 +89,7 @@ import { createHealthCache, createHealthQueue, createSightings, checkFacts, mark
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
+const MEET = { hint: null, none: 0, busy: false } // meetHint's last word, and when a bridge last had no meeting point
 const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
 // Up here because a page opened at the remotes pane draws it at boot (padSay, near the end of the file).
 // Only the time in it moves, once a minute: written in place, so a link in it keeps the focus, and not read
@@ -6742,6 +6744,7 @@ async function saveBridgeField (key, raw) {
   try {
     BR.info = await engine.saveBridgeSettings({ [key]: r.value })
     if (key === 'cacheLimit') await refreshCache()
+    if (key === 'meet') { BR.meet = BR.info; PAD.host?.tell(await meetHint()) }
     if (key === 'health' || key === 'incoming' || key === 'fromMotes') { healthInfo({ ...BR.info, health: { ...BR.info.health, on: BR.info.settings?.health } }); repaintHealth() }
     const restart = BR.info.atStart?.includes(key)
     toast(restart ? 'Saved. It applies when the bridge restarts.' : 'Saved.')
@@ -6896,7 +6899,13 @@ function showBridges ({ quiet = false } = {}) {
   else if (!$('#subnav').contains(document.activeElement)) renderSubnav(null)
   document.title = 'devices · Mote'
   const head = h('h1', { class: 'display' }, BTEXT.title)
-  if (r.tab === 'remotes') { view.replaceChildren(head, ...remotesPane().flat().filter(Boolean)); return }
+  if (r.tab === 'remotes') {
+    if (!quiet) { const had = BR.meet; meetHint().then(() => { if (BR.meet !== had) showBridges({ quiet: true }) }) }
+    const fk = focusKeyOf(document.activeElement)
+    view.replaceChildren(head, ...remotesPane().flat().filter(Boolean))
+    if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+    return
+  }
   if (engine.mode !== 'bridge') return devicesWithoutBridge(head)
   if (!C.state) {
     view.replaceChildren(head, h('p', { class: 'quietline' }, 'reading the bridge…'))
@@ -8123,6 +8132,40 @@ function padUpdate (change) {
   })
 }
 
+// Where this computer's bridge answers a phone's "what is my address?" (0.10, pad-meet.js hintFrom), read anew each
+// time: the address and the setting can change. A slow bridge must not hold up an answer: then what it said last.
+// Never in a log or an error text.
+async function meetHint () {
+  if (engine.mode !== 'bridge') return null
+  if (Date.now() - MEET.none < 600e3) return null // a bridge before 0.10: asked again after a while, it may update
+  const read = async () => {
+    const info = await engine.bridgeInfo()
+    if (!info.meet) { MEET.none = Date.now(); return null }
+    BR.meet = info
+    return hintFrom(info, info.meet.on && await engine.share.get())
+  }
+  const now = read().then(v => { MEET.hint = v ?? MEET.hint; return v })
+  now.catch(() => {})
+  return Promise.race([now, sleep(800).then(() => MEET.hint)]).catch(() => MEET.hint)
+}
+async function setMeet (on) {
+  if (MEET.busy) { showBridges({ quiet: true }); return } // one save at a time: the box shows what is saved
+  MEET.busy = true
+  try { BR.info = BR.meet = await engine.saveBridgeSettings({ meet: on }) } catch (e) { toast(e.message || 'not saved', 'bad') }
+  MEET.busy = false
+  PAD.host?.tell(await meetHint())
+  showBridges({ quiet: true })
+}
+// The switch in the remotes pane; nothing with a bridge that has no meeting point, or without one.
+function meetRow () {
+  if (engine.mode !== 'bridge' || typeof BR.meet?.settings?.meet !== 'boolean') return null
+  const on = BR.meet.settings.meet; const note = meetNote(BR.meet)
+  return h('div', { class: 'meetrow' },
+    h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: on || null, disabled: BR.meet.locked?.includes('meet') || null, data: { k: 'pad-meet' }, 'aria-describedby': 'meet-what', onchange: ev => setMeet(ev.target.checked) }), PAD_TEXT.meet),
+    h('p', { class: 'small', id: 'meet-what' }, PAD_TEXT.meetWhat, ' ', docsLink('more', 'remotes', 'the-meeting-point')),
+    note && h('p', { class: 'small' }, note))
+}
+
 // Host while anything is paired, in the one tab that holds the lock; let go when nothing is.
 function padHostSync () {
   const want = padOk() && PAD.rec?.pads.length > 0
@@ -8134,6 +8177,7 @@ function padHostSync () {
       PAD.host = createPadHost({
         trackers: PAD_TRACKERS, hash: await roomHash(PAD.rec.room), host: () => PAD.rec, tvName: padTvName,
         RTC: RTCPeerConnection, WebSocket, onLive: padLive, onEnd: padEnd, onMessage: padDo,
+        meet: meetHint,
         onReach: ok => { PAD.reach = ok; padSays() }, onTrouble: saw => { PAD.trouble = { at: Date.now(), saw }; padSays() }
       })
       await new Promise(resolve => { PAD.release = resolve })
@@ -8666,16 +8710,18 @@ function remotesPane () {
           p.inst && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pr:' + p.id }, 'aria-label': `Rename ${name}`, onclick: () => askRenamePad(p) }, 'rename'),
           h('button', { class: 'link danger', type: 'button', data: { k: 'pd:' + p.id }, 'aria-label': `Remove ${name}`, onclick: () => askRemovePad(p) }, 'remove')))
     }))],
+    meetRow(),
     h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'pad-new' }, onclick: pairPad }, PAD_TEXT.pair)))]
 }
 
 async function pairPad () {
   let full = false
+  const at = await meetHint()
   const next = await padUpdate(r => { const n = addPad(r || newHost(), newPad(), Date.now()); full = !n; return n })
   if (full) { toast(PAD_TEXT.full(MAX_PADS), 'bad'); return }
   if (!next) return
   const p = next.pads.at(-1)
-  const link = pairLink(remoteBase(linkBase(location, C.state?.site)), { room: next.room, id: p.id, key: p.key })
+  const link = pairLink(remoteBase(linkBase(location, C.state?.site)), { room: next.room, id: p.id, key: p.key, h: at })
   padHostSync()
   const qr = encodeQr(link)
   const w = qr.size + 8

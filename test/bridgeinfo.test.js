@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, meetNote, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -452,5 +452,26 @@ describe('playing from your other Motes (0.9 `fromMotes`)', () => {
     expect(strangers({})).toBe(0)
     expect(summary(info({ fromMotes: motes({ connections: 2 }) })).figures.find(f => f.label === 'peers').value).toBe('10')
     expect(pillTitle(info({ fromMotes: motes({ connections: 2 }) }))).toMatch(/10 peers$/)
+  })
+})
+
+describe('the meeting point', () => {
+  const at = (meet, on = true) => ({ settings: { meet: on }, meet })
+  it('says how it stands', () => {
+    expect(meetNote(null)).toBe('')
+    expect(meetNote({ meet: null })).toBe('')
+    expect(meetNote(at({ on: false, port: null }))).toBe('')
+    expect(meetNote(at({ on: true, port: null, waiting: 'port' }))).toContain('another program uses its port')
+    expect(meetNote(at({ on: true, port: 6683, waiting: 'network' }))).toBe('waiting until this computer is on a network')
+    expect(meetNote(at({ on: true, port: null, waiting: null }))).toBe('starting')
+    expect(meetNote(at({ on: true, port: 6683, waiting: null, heard: null }))).toBe('answering on UDP port 6683 · no other device has asked yet')
+    expect(meetNote(at({ on: true, port: 6683, heard: 5 }))).toContain('a device last asked just now')
+    expect(meetNote(at({ on: true, port: 6683, heard: 300 }))).toContain('a device last asked 5 min ago')
+  })
+  it('is a setting only with a bridge that has it', () => {
+    const keys = i => settingsModel(i).flatMap(g => g.fields.map(f => f.key))
+    expect(keys(at({ on: true, port: 6683 }))).toEqual(['meet'])
+    expect(settingsModel(at({ on: true, port: 6683 }))[0].fields[0].note).toContain('UDP port 6683')
+    expect(keys({ settings: { dht: true } })).toEqual(['dht'])
   })
 })
