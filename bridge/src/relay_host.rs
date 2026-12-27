@@ -423,7 +423,7 @@ impl Lender {
 
     /// What `forget` cancels for `pid`. Taken before the pair is checked for the last time, so a switch
     /// turned off in between is seen by one or the other.
-    fn cut_of(&self, pid: &str) -> CancellationToken {
+    pub(crate) fn cut_of(&self, pid: &str) -> CancellationToken {
         let mut all = self.cuts.lock().unwrap();
         all.entry(pid.to_string()).or_default().clone()
     }

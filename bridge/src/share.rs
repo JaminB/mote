@@ -111,11 +111,18 @@ impl Shares {
         self.plays.retain(|p| p.id != id);
     }
 
-    /// A new play link. One that is over makes room for it, the oldest first; `Err` with `MAX_PLAYS`
-    /// open ones.
-    pub fn add_play(&mut self, id: String, key: String, now: u64) -> Result<(), ()> {
+    /// A new play link. One that is over makes room for it, the oldest first, but never one whose pair
+    /// is still there (`paired`, by the link's id): revoking it is how the owner takes that pair away.
+    /// `Err` with `MAX_PLAYS` that are open or paired.
+    pub fn add_play(
+        &mut self,
+        id: String,
+        key: String,
+        now: u64,
+        paired: impl Fn(&str) -> bool,
+    ) -> Result<(), ()> {
         if self.plays.len() >= MAX_PLAYS {
-            let over = |p: &Play| p.stands(now) != "open";
+            let over = |p: &Play| p.stands(now) != "open" && !paired(&p.id);
             let i = self.plays.iter().position(over).ok_or(())?;
             self.plays.remove(i);
         }
@@ -1409,10 +1416,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_used_play_link_makes_no_room_while_its_pair_is_there() {
+        let play = |n: u8| format!("p{}", key(n));
+        let mut s = shares_with(0);
+        for i in 0..MAX_PLAYS as u8 {
+            let id = format!("k000000{i}");
+            s.add_play(id.clone(), play(i), 1000, |_| true).unwrap();
+            assert!(s.spend(&id, 1000));
+        }
+        let before = s.clone();
+        let new = |s: &mut Shares, paired: &dyn Fn(&str) -> bool| {
+            s.add_play("k0000020".into(), play(20), 9000, paired)
+        };
+        assert_eq!(new(&mut s, &|_| true), Err(()));
+        assert_eq!(s, before, "refused: nothing dropped");
+        // the pair of the fourth was taken away: that one goes, not the oldest
+        assert_eq!(new(&mut s, &|id| id != "k0000003"), Ok(()));
+        assert_eq!(s.plays.len(), MAX_PLAYS);
+        assert!(s.plays.iter().all(|p| p.id != "k0000003"));
+        assert_eq!(s.plays[0].id, "k0000000");
+    }
+
+    #[test]
     fn a_play_link_is_spent_once_and_ended_by_a_request_that_names_it() {
         let play = |n: u8| format!("p{}", key(n));
         let mut s = shares_with(1);
-        s.add_play("k0000011".into(), play(1), 1000).unwrap();
+        s.add_play("k0000011".into(), play(1), 1000, |_| false)
+            .unwrap();
         assert_eq!(s.check(&play(1)), None, "never a guest's key");
         assert_eq!(s.check(&key(1)), Some("k0000000"), "beside the same hex");
         assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
@@ -1424,25 +1454,32 @@ pub(crate) mod tests {
         assert_eq!(s.plays[0].mark, Mark::Used);
         assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
         // ended by its key in the clear
-        s.add_play("k0000012".into(), play(2), 1000).unwrap();
+        s.add_play("k0000012".into(), play(2), 1000, |_| false)
+            .unwrap();
         assert!(!s.burn(&play(9)) && !s.burn(&key(2)));
         assert!(s.burn(&play(2)));
         assert!(!s.spend("k0000012", 1000));
         // too old
-        s.add_play("k0000013".into(), play(3), 1000).unwrap();
+        s.add_play("k0000013".into(), play(3), 1000, |_| false)
+            .unwrap();
         assert!(!s.spend("k0000013", 1600));
         assert!(s.spend("k0000013", 1599));
         s.revoke("k0000011");
         assert_eq!((s.plays.len(), s.links.len()), (2, 1));
         // only what is over makes room
         for i in 0..MAX_PLAYS as u8 - 2 {
-            s.add_play(format!("k000002{i}"), play(20 + i), 2000)
+            s.add_play(format!("k000002{i}"), play(20 + i), 2000, |_| false)
                 .unwrap();
         }
         assert_eq!(s.plays.len(), MAX_PLAYS);
-        s.add_play("k0000030".into(), play(30), 2000).unwrap();
-        s.add_play("k0000031".into(), play(31), 2000).unwrap();
-        assert_eq!(s.add_play("k0000032".into(), play(32), 2000), Err(()));
+        s.add_play("k0000030".into(), play(30), 2000, |_| false)
+            .unwrap();
+        s.add_play("k0000031".into(), play(31), 2000, |_| false)
+            .unwrap();
+        assert_eq!(
+            s.add_play("k0000032".into(), play(32), 2000, |_| false),
+            Err(())
+        );
         assert!(s.plays.iter().all(|p| p.mark == Mark::Fresh));
         // the file: one bad entry, an id twice, a key twice
         let ok = String::from_utf8(s.file_bytes()).unwrap();
@@ -1471,7 +1508,8 @@ pub(crate) mod tests {
         }
         let mut s = shares_with(0);
         let k = format!("p{}", key(1));
-        s.add_play("k0000011".into(), k.clone(), 1000).unwrap();
+        s.add_play("k0000011".into(), k.clone(), 1000, |_| false)
+            .unwrap();
         for own in [true, false] {
             let f = ShareFacts {
                 available: true,
