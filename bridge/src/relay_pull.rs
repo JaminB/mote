@@ -421,6 +421,10 @@ struct Lent {
     answered: bool,
     /// `have` refused in a row (429, 503) before the first answer.
     refused: u32,
+    /// Pieces it said it held and then answered 404 for, since one came.
+    missing: u32,
+    /// Its last `have` was refused (404).
+    barred: bool,
 }
 
 /// How the lenders of a torrent stand, all together.
@@ -432,6 +436,10 @@ pub enum Stand {
     Away,
     /// Not asked yet, or not answered yet.
     Asking,
+    /// One refuses it (404) after it said it holds pieces of it.
+    Barred,
+    /// One refuses it, and never said otherwise: not held there, or not lent to this bridge.
+    Refused,
     /// Every one answered, and none has anything of it.
     Nothing,
 }
@@ -543,12 +551,21 @@ impl Motes {
             (false, _) => Stand::Away,
             (true, false) => Stand::Asking,
             (true, true) if l.bits.iter().any(|&b| b != 0) => Stand::Holds,
+            (true, true) if l.barred && l.missing > 0 => Stand::Barred,
+            (true, true) if l.barred => Stand::Refused,
             (true, true) => Stand::Nothing,
         };
         let all: Vec<Stand> = t.get(hash)?.lent.iter().map(of).collect();
-        [Stand::Holds, Stand::Away, Stand::Asking, Stand::Nothing]
-            .into_iter()
-            .find(|s| all.contains(s))
+        [
+            Stand::Holds,
+            Stand::Away,
+            Stand::Asking,
+            Stand::Barred,
+            Stand::Refused,
+            Stand::Nothing,
+        ]
+        .into_iter()
+        .find(|s| all.contains(s))
     }
 
     /// The pieces of a torrent attached (from memory, at once).
@@ -726,6 +743,8 @@ impl Motes {
                             asked: None,
                             answered: false,
                             refused: 0,
+                            missing: 0,
+                            barred: false,
                         },
                     }
                 })
@@ -798,6 +817,7 @@ impl Motes {
                 if matches!(got, Err(Outcome::Slow | Outcome::Full)) {
                     me.ask_again(hash, &peer);
                 }
+                let barred = matches!(got, Err(Outcome::Missing));
                 let bits = match got {
                     Ok(b) => Some(b),
                     // not lent there (any more): nothing of it
@@ -811,7 +831,7 @@ impl Motes {
                         .and_then(|t| t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, &peer)))
                     {
                         l.bits = b;
-                        l.answered = true;
+                        (l.answered, l.barred) = (true, barred);
                     }
                 }
                 me.bump();
@@ -841,6 +861,36 @@ impl Motes {
         let (me, pid) = (self.me.clone(), peer.pid().to_string());
         tokio::spawn(async move {
             sleep(Duration::from_millis(HAVE_EVERY_MS << n)).await;
+            if let Some(me) = me.upgrade() {
+                me.refresh_one(hash, pid).await;
+            }
+        });
+    }
+
+    /// A lender answered 404 for a piece it said it holds: nothing more is asked of it here until it
+    /// said again what it holds, so one that no longer lends the torrent costs one piece, not one for
+    /// each it held. Asked at once, later each time that happens with no piece between.
+    fn gone_stale(&self, hash: Hash, peer: &Arc<Peer>) {
+        let wait = {
+            let mut t = self.torrents.lock().unwrap();
+            let Some(l) = t
+                .get_mut(&hash)
+                .and_then(|t| t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, peer)))
+                // another piece's 404 said it already
+                .filter(|l| l.bits.iter().any(|&b| b != 0))
+            else {
+                return;
+            };
+            l.bits.fill(0);
+            (l.answered, l.refused) = (false, 0);
+            let due = l.asked.unwrap_or(0) + (HAVE_EVERY_MS << l.missing.min(6));
+            l.missing = l.missing.saturating_add(1);
+            due.saturating_sub(self.now())
+        };
+        self.bump();
+        let (me, pid) = (self.me.clone(), peer.pid().to_string());
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(wait)).await;
             if let Some(me) = me.upgrade() {
                 me.refresh_one(hash, pid).await;
             }
@@ -1103,26 +1153,15 @@ impl Motes {
                     self.stats.bytes.fetch_add(n, Ordering::Relaxed);
                     if let Some(t) = self.torrents.lock().unwrap().get_mut(&hash) {
                         (t.pieces, t.bytes) = (t.pieces + 1, t.bytes + n);
+                        if let Some(l) = t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, &peer)) {
+                            l.missing = 0;
+                        }
                     }
                     return Ok(b);
                 }
                 Err(Outcome::Failed) => return Err("a Mote failed".into()),
-                Err(Outcome::Missing) => {
-                    // it no longer holds it: never announced from there again until its next `have`
-                    if let Some(l) = self
-                        .torrents
-                        .lock()
-                        .unwrap()
-                        .get_mut(&hash)
-                        .and_then(|t| t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, &peer)))
-                    {
-                        let i = index as usize;
-                        if let Some(b) = l.bits.get_mut(i / 8) {
-                            *b &= !(0x80 >> (i % 8));
-                        }
-                    }
-                    self.bump();
-                }
+                // its word no longer stands (the piece let go, or the pair no longer let play)
+                Err(Outcome::Missing) => self.gone_stale(hash, &peer),
                 // refused for now: another lender, if one holds it, else this one after its wait
                 Err(_) => {
                     busy = true;
@@ -1269,7 +1308,10 @@ pub fn why<'a>(
         Some(Stand::Holds) => None,
         Some(Stand::Away) => Some("unreachable"),
         None | Some(Stand::Asking) => list_failed.then_some("unreachable"),
-        Some(Stand::Nothing) => Some("not-held"),
+        // a 404 does not say which: it had pieces of it before, or refuses its list as well
+        Some(Stand::Barred) => Some("not-allowed"),
+        Some(Stand::Refused) if list_failed => Some("not-allowed"),
+        Some(Stand::Refused | Stand::Nothing) => Some("not-held"),
     }
 }
 
@@ -2587,17 +2629,12 @@ mod tests {
         assert_eq!(m.want(t.id.0, 0).await.unwrap(), p0);
     }
 
-    /// A lender's refusals: a 404 takes that piece from what it is asked for (another lender may
-    /// still give it), a 429 or 503 waits, then another lender is asked.
+    /// A 429 or 503 waits, then another lender is asked.
     #[tokio::test]
     async fn a_refused_piece_is_asked_of_another_lender() {
         let t = three();
         let (m, fa, a) = scripted(
-            good(&t, |_, i| match i {
-                1 => Some(Reply::Plain(404, vec![])),
-                2 => Some(Reply::Plain(429, vec![])),
-                _ => None,
-            }),
+            good(&t, |_, i| (i == 2).then(|| Reply::Plain(429, vec![]))),
             Waits::default(),
         )
         .await;
@@ -2608,22 +2645,6 @@ mod tests {
             ..b0
         };
         assert!(m.attach(t.id.0, geometry(&t), &[a, b]).await);
-        assert_eq!(m.want(t.id.0, 1).await.unwrap(), testkit::piece_of(&t, 1));
-        let first = seen(&fa)
-            .iter()
-            .filter(|(r, _)| r.ask == Ask::Piece(1))
-            .count();
-        assert_eq!(first, 1);
-        // the 404: no longer asked of the first
-        assert_eq!(m.want(t.id.0, 1).await.unwrap(), testkit::piece_of(&t, 1));
-        let again = seen(&fa)
-            .iter()
-            .filter(|(r, _)| r.ask == Ask::Piece(1))
-            .count();
-        assert_eq!(
-            again, 1,
-            "a piece it said it lacks is not asked of it again"
-        );
         let at = Instant::now();
         assert_eq!(m.want(t.id.0, 2).await.unwrap(), testkit::piece_of(&t, 2));
         assert!(at.elapsed() < ms(SLOW_MS), "the other lender, at once");
@@ -2638,6 +2659,64 @@ mod tests {
             0,
             "refusals are no failures"
         );
+    }
+
+    /// A 404 for a piece it said it holds: another lender gives it, this one is asked for no other
+    /// piece before it said again what it holds, and one that never keeps its word ever more rarely.
+    #[tokio::test]
+    async fn a_lender_whose_word_no_longer_stands_is_asked_for_it_again_first() {
+        let t = three();
+        let (m, fa, a) = scripted(
+            good(&t, |_, i| (i < 2).then(|| Reply::Plain(404, vec![]))),
+            Waits::default(),
+        )
+        .await;
+        let haves = |f: &Fake| {
+            let s = seen(f);
+            s.iter()
+                .filter(|(r, _)| r.ask == Ask::Have && r.epoch == E)
+                .count()
+        };
+        let (_, fb, b0) = scripted(good(&t, |_, _| None), Waits::default()).await;
+        let b = Host {
+            id: "b1b2c3d4".into(),
+            pid: "p7654321".into(),
+            ..b0
+        };
+        assert!(
+            m.attach(t.id.0, geometry(&t), &[a.clone(), b.clone()])
+                .await
+        );
+        assert_eq!(m.want(t.id.0, 1).await.unwrap(), testkit::piece_of(&t, 1));
+        assert_eq!((asks_of(&fa, 1), asks_of(&fb, 1)), (1, 1));
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0, "no failure");
+        // alone: nothing left to claim, and nothing asked, until its `have`
+        m.forget(&b.id);
+        assert!(!m.has_any(&t.id.0));
+        assert!(m.want(t.id.0, 0).await.is_err());
+        assert_eq!((asks_of(&fa, 0), haves(&fa)), (0, 1));
+        let back = |n: usize, within: u64| {
+            let (m, fa, t) = (&m, &fa, &t);
+            async move {
+                let at = Instant::now();
+                while !m.has_any(&t.id.0) {
+                    assert!(at.elapsed() < ms(within));
+                    sleep(ms(10)).await;
+                }
+                assert_eq!(haves(fa), n);
+                at.elapsed()
+            }
+        };
+        back(2, 2_000).await;
+        assert!(m.want(t.id.0, 0).await.is_err());
+        assert!(
+            back(3, 4_000).await > ms(HAVE_EVERY_MS),
+            "later than before"
+        );
+        // a piece it does give, and its word counts as at first
+        assert!(m.want(t.id.0, 3).await.is_ok());
+        let missing = |m: &Motes| m.torrents.lock().unwrap()[&t.id.0].lent[0].missing;
+        assert_eq!(missing(&m), 0);
     }
 
     /// A lender that started again (a new epoch learnt on a piece): what it holds is asked again.
@@ -2834,6 +2913,30 @@ mod tests {
                 false,
                 true,
                 Some(Stand::Nothing),
+                false,
+                Some("not-held"),
+            ),
+            (
+                vec![&yes],
+                false,
+                true,
+                Some(Stand::Barred),
+                false,
+                Some("not-allowed"),
+            ),
+            (
+                vec![&yes],
+                false,
+                true,
+                Some(Stand::Refused),
+                true,
+                Some("not-allowed"),
+            ),
+            (
+                vec![&yes],
+                false,
+                true,
+                Some(Stand::Refused),
                 false,
                 Some("not-held"),
             ),
@@ -3440,10 +3543,13 @@ mod tests {
                         vec![h.clone()],
                         pull.generation(),
                     );
-                    let mut at_end = 0;
+                    let (mut at_end, mut first) = (0, Duration::ZERO);
                     if all {
-                        until("a few pieces from B", Duration::from_secs(30), || {
-                            pull.motes().counts(&t.id.0).is_some_and(|c| c.0 >= 2)
+                        until("joined", Duration::from_secs(10), || joined(&pull) == 1).await;
+                        // one of B's pieces used by librqbit: what it asked of B first a stranger
+                        // may bring sooner
+                        first = until("a piece of B's used", Duration::from_secs(30), || {
+                            crate::peers::lender_bytes(&th).is_some_and(|b| b.1 > 0)
                         })
                         .await;
                         assert!(!player.is_finished(), "mid-film");
@@ -3463,6 +3569,14 @@ mod tests {
                             }
                         }
                         until("no lender", Duration::from_secs(10), || joined(&pull) == 0).await;
+                        if let Ends::Revoked = ends {
+                            // its list was not read again: the word is from its refusal alone
+                            until("why", Duration::from_secs(10), || {
+                                let j = pull.torrent_json(&t.id.0, || false, || None);
+                                j["why"] == "not-allowed"
+                            })
+                            .await;
+                        }
                         at_end = have(&get, &th);
                         assert!(at_end < pieces as usize, "mid-film");
                     }
@@ -3475,8 +3589,8 @@ mod tests {
                     assert!(files_equal(&ad, &t), "the files are the torrent's");
                     let (_, used) = crate::peers::lender_bytes(&th).unwrap();
                     eprintln!(
-                        "relay_proof i: {ends:?}: {used} of {} bytes from the lender; {at_end} of \
-                         {pieces} pieces when it was gone; the player's longest wait {longest:?}; \
+                        "relay_proof i: {ends:?}: {used} of {} bytes from the lender, the first {first:?} \
+                         after it joined; {at_end} of {pieces} pieces when it was gone; the player's longest wait {longest:?}; \
                          failed {}",
                         t.data.len(),
                         pull.motes().stats().failed.load(Ordering::Relaxed)

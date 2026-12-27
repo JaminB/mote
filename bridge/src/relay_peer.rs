@@ -1619,8 +1619,6 @@ mod tests {
 
         /// (g) The lender of a torrent librqbit counts as finished (nothing selected, no stream)
         /// is not connected while so, and is by a stream or a selection, after it was let go too.
-        // TODO(engine): librqbit asks a lender it let go in the middle of a piece for nothing more
-        #[ignore = "waits for the engine to release what a peer it lets go was asked"]
         #[tokio::test(flavor = "multi_thread")]
         async fn relay_proof_g_a_lender_not_needed_joins_again_when_needed() {
             let d = dir("g");

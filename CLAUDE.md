@@ -1618,7 +1618,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
   again for 1, then 5, then 15 minutes) said `"relay": 1` and named the torrent what it holds (`have`, at most every
-  20 s; one too busy to say, 429 or 503, again by itself 4 times, `ask_again`). Nothing waits for it. Once one holds a piece its lenders are librqbit's local peer of that torrent, running or not,
+  20 s; one too busy to say, 429 or 503, again by itself 4 times, `ask_again`; one that answers 404 for
+  a piece it said it holds gives none more before it said again what it holds, `gone_stale`). Nothing waits for it. Once one holds a piece its lenders are librqbit's local peer of that torrent, running or not,
   no reload; librqbit picks who brings each piece by the pace the bridge declares (`Motes::pace`, measured on the last
   pieces). Pieces that lender lacks come from the
   swarm as before: librqbit still announces to trackers and the DHT. A bridge taken away here (removed, a yes taken

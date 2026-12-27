@@ -473,7 +473,7 @@ a restart (of the page or of the bridge).
   | `why` | Meaning |
   | --- | --- |
   | `private` | the torrent is private: never |
-  | `not-allowed` | one has it, and none that has it allowed this one to play from it (also a library linked with a share link) |
+  | `not-allowed` | one has it, and none that has it allowed this one to play from it (also a library linked with a share link); or the one that did refuses now: it said it holds pieces of it before, or refuses its list too |
   | `old-bridge` | the same, and every one that has it is from before 0.10 |
   | `off-here` | one allows it, and `fromMotes` is off here |
   | `unreachable` | one allows it, and does not answer (or failed too often) |
@@ -2076,8 +2076,9 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   dropped before its bytes come, and after that as soon as another is asked.
 - Nothing from another bridge is trusted: an answer opens only under the pair's key for its own request and status,
   and a piece goes to librqbit only once its SHA-1 is the info dict's (librqbit checks it again).
-- A lender that answers `404` for a piece no longer holds that piece for this bridge (only that piece's bit is cleared,
-  until its next `have`); `429` and `503` wait 1 s and 2 s (another lender that holds the piece and is not waiting is
+- A lender that answers `404` for a piece it said it holds is asked for nothing more of that torrent until it said again
+  what it holds: asked at once (one `have` a second), then 2, 4 … 70 s later while it gives no piece between.
+  `429` and `503` wait 1 s and 2 s (another lender that holds the piece and is not waiting is
   asked first) and, when no other lender holds the piece, the same lender is asked again while a request has room
   before the piece's bound (12 s, at most a quarter of it); never counted as a failure. Anything else (no answer in time,
   a bad seal, a wrong piece) hides that lender until a `have` answers, after 2 s, doubling to 2 minutes; after 4 pieces
