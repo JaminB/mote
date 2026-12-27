@@ -16,10 +16,10 @@ export const probeAgain = (err, attempt, tries = 3) => attempt < tries && /termi
 /**
  * Did a run fail only because its slice holds no sound? A gap in a DTS track, or one that starts later, gives ffmpeg
  * no packet to know the format from, and it ends with an error where AC3 gives nothing. Not when packets were there
- * and could not be read. log: the run's last lines. The converter is damaged by it: later runs
+ * and could not be read; and only for DTS, as a TrueHD track whose every packet is broken gives the same words. log: the run's last lines. The converter is damaged by it: later runs
  * crash or hang, so the next one needs a fresh converter (fixaudio.js convertChunk).
  */
-export const soundless = log => log.some(l => /cannot determine format of input stream .* after EOF/i.test(l)) &&
+export const soundless = log => log.some(l => /Stream #.* -> #.*\bdts\b/i.test(l)) && log.some(l => /cannot determine format of input stream .* after EOF/i.test(l)) &&
   !log.some(l => /error while decoding|error submitting|invalid data/i.test(l))
 
 /** atempo filters for a rate (each takes 0.5-2, so they are chained beyond that). [] at 1. */

@@ -163,7 +163,7 @@ describe('mkvSlicer', () => {
     expect(s).toMatchObject({ head: 1000, start: 7, duration: 30 })
     expect((await s.header()).length).toBe(1000)
     expect((await s.body(10, 20)).length).toBe(4000)
-    expect(calls).toEqual([[0, 1000], [2000, 4064]]) // and a peek at the cluster after the stretch
+    expect(calls).toEqual([[0, 1000], [2000, 4000], [6000, 64]]) // and a peek at the cluster after the stretch
     expect(mkvSlicer({ ...ix, start: undefined }, () => {}).start).toBe(0)
   })
   it('refuses a stretch whose clusters are too far apart to fetch', async () => {
@@ -183,22 +183,22 @@ describe('mkvSlicer', () => {
   it('reads on when the cluster at the end begins before the wanted seconds are over', async () => {
     const { s, read, bytes } = film([0, 5000, 10000, 13500, 19000, 24000])
     const body = await s.body(4, 13.8) // the cue at 15 s ends it, but that cluster begins at 13.5 s
-    expect(read.calls).toEqual([[1000, 3064], [4000, 1064]])
+    expect(read.calls).toEqual([[1000, 3000], [4000, 64], [4000, 1000], [5000, 64]])
     expect([...body]).toEqual([...bytes.subarray(1000, 5000)])
   })
   it('reads on past several such clusters, to the end of the file if it must', async () => {
     const { s, read } = film([0, 5000, 10000, 11000, 12000, 12100])
     expect((await s.body(4, 13.8)).length).toBe(6000)
-    expect(read.calls).toEqual([[1000, 3064], [4000, 1064], [5000, 1064], [6000, 1000]])
+    expect(read.calls).toEqual([[1000, 3000], [4000, 64], [4000, 1000], [5000, 64], [5000, 1000], [6000, 64], [6000, 1000]])
   })
   it('follows the read by its bytes, also when the slice goes on, and passes the signal on', async () => {
     const { bytes } = film([0, 5000, 10000, 13500, 19000, 24000])
     const seen = []; const signals = []; const signal = new AbortController().signal
     const s = mkvSlicer({ ...ix, dataEnd: bytes.length }, async (a, n, o) => { signals.push(o.signal); o.onBytes?.(n / 2); o.onBytes?.(n); return bytes.slice(a, a + n) })
     await s.body(4, 13.8, { signal, onBytes: (got, total) => seen.push([got, total]) })
-    expect(seen).toEqual([[1532, 3064], [3064, 3064], [3532, 4064], [4064, 4064]])
+    expect(seen).toEqual([[1500, 3000], [3000, 3000], [3500, 4000], [4000, 4000]])
     await s.header({ signal })
-    expect(signals).toEqual([signal, signal, signal])
+    expect(signals).toEqual(Array(5).fill(signal))
   })
   it('a shorter tail ends the slice at an earlier cue, and still reads on when that begins too early', async () => {
     const good = film([0, 5000, 10000, 14500, 20000, 25000])
@@ -216,9 +216,16 @@ describe('mkvSlicer', () => {
   it('stops where the cluster begins late enough, by the file\'s own time scale', async () => {
     const { s, read } = film([0, 5000, 10000, 15000, 20000, 25000])
     expect((await s.body(4, 13.8)).length).toBe(3000)
-    expect(read.calls).toHaveLength(1)
+    expect(read.calls).toEqual([[1000, 3000], [4000, 64]])
     // half-millisecond ticks: 15000 is 7.5 s
     expect((await film([0, 5000, 10000, 15000, 20000, 29000], { scale: 5e5 }).s.body(4, 13.8)).length).toBe(5000)
+  })
+  it('a look ahead that does not come in time, or fails, leaves the slice as it was; an abort ends it', async () => {
+    const { bytes } = film([0, 5000, 10000, 13500, 19000, 24000]); const asked = []
+    const at = name => mkvSlicer(ix, async (a, n, o) => { if (n === 64) { asked.push(o); throw Object.assign(new Error('no'), { name }) } return bytes.slice(a, a + n) }).body(4, 13.8)
+    expect((await at('Error')).length).toBe(3000)
+    expect(asked[0].ms).toBeLessThanOrEqual(1000)
+    await expect(at('AbortError')).rejects.toThrow('no')
   })
   it('takes the slice as it is when the next cluster cannot be read, or reading on would be too much', async () => {
     const { bytes } = film([0, 5000, 10000, 13500, 19000, 24000])
@@ -228,7 +235,7 @@ describe('mkvSlicer', () => {
     bytes.set(untimed, 4000)
     expect((await mkvSlicer({ ...ix, dataEnd: 7000 }, reader(bytes)).body(4, 13.8)).length).toBe(3000)
     const far = { head: 10, dataEnd: MAX_SLICE + 5000, cues: [{ t: 0, pos: 10 }, { t: 15, pos: 2010 }, { t: 20, pos: MAX_SLICE + 2000 }] }
-    const read = async (a, n) => { if (n > 5000) throw new Error('must not read'); const b = new Uint8Array(n); b.set(cluster(13500).subarray(0, 64), 2000); return b }
+    const read = async (a, n) => { if (n > 5000) throw new Error('must not read'); return n === 64 ? cluster(13500).subarray(0, 64) : new Uint8Array(n) }
     expect((await mkvSlicer(far, read).body(0, 13.8)).length).toBe(2000)
   })
 })

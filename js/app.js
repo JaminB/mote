@@ -4387,7 +4387,7 @@ const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memo
 // length (the dock's stand-in). -> a PcmPlayer source: { slicer } or a File
 async function convertSource (f, { kind, signal, set, name, still = () => true, needLength = false }) {
   // rejects once cancelled; a slice brings its own signal (fixaudio.js drops one a seek made useless)
-  const raw = (start, length, { signal: own, onBytes } = {}) => readRange(f, start, start + length - 1, 120000, own || signal, false, onBytes)
+  const raw = (start, length, { signal: own, onBytes, ms = 120000 } = {}) => readRange(f, start, start + length - 1, ms, own || signal, false, onBytes)
   const read = exactReader(raw)
   const quiet = e => { if (e.name === 'AbortError') throw e; return null }
   if (kind === 'mkv') {

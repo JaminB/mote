@@ -9,6 +9,7 @@
 const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEKID: 0x53ab, SEEKPOS: 0x53ac, INFO: 0x1549a966, SCALE: 0x2ad7b1, DURATION: 0x4489, CLUSTER: 0x1f43b675, CLUSTERTIME: 0xe7, CUES: 0x1c53bb6b, CUEPOINT: 0xbb, CUETIME: 0xb3, CUETRACKPOS: 0xb7, CUECLUSTERPOS: 0xf1 }
 const MAX_LEVEL1 = 400 // level-1 elements to step over before the first cluster (attachments, tags...)
 export const MAX_SLICE = 256 * 1024 * 1024 // most bytes worth fetching for one chunk of audio
+const PEEK_WAIT = 1000 // ms that look may take: its bytes can be in a piece that is not there yet
 const PEEK_CLUSTER = 64 // bytes that hold a cluster's own time (first in it, or after a checksum)
 const END_MARGIN = 0.25 // s past the wanted end the next cluster must begin at
 const MAX_BODY = 48 * 1024 * 1024 // refuse absurd SeekHead / Info / Cues sizes
@@ -163,12 +164,14 @@ function clusterTime (b, scale) {
 /**
  * Cuts the file for the converter (fixaudio.js), like asfSlicer: `header()` and `body(t0, t1)` -> the
  * clusters around t0..t1. A cue is a keyframe's time and its cluster may begin seconds before it, so the cluster
- * after the slice is asked when it begins, and while that is too early the slice goes on to the next cue.
- * read(start, length, { signal, onBytes }) must return exactly that many bytes (audioguard.js exactReader).
+ * after the slice is asked when it begins, and while that is too early the slice goes on to the next cue. No answer in
+ * time: the slice ends at the cue. read(start, length, { signal, onBytes, ms }) must return exactly that many bytes
+ * (audioguard.js exactReader), or throw; after ms at the latest.
  * body's options: signal drops the read, onBytes(got, total) follows it (total grows when the slice goes on), tail
  * as for clusterRange. reach(t): the byte up to which a slice until t is read.
  */
 export function mkvSlicer (index, read) {
+  const peek = (at, n, signal) => read(at, n, { signal, ms: PEEK_WAIT }).catch(e => { if (e.name === 'AbortError') throw e; return new Uint8Array(0) })
   let top = -Infinity
   const until = index.cues.map(c => (top = Math.max(top, c.t))) // never falls, so it can be searched
   return {
@@ -187,10 +190,8 @@ export function mkvSlicer (index, read) {
       if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
       const parts = []
       for (let from = start, to = end; ;) {
-        const stop = Math.min(to + PEEK_CLUSTER, dataEnd)
-        const b = await read(from, stop - from, { signal, onBytes: onBytes && (n => onBytes(from - start + n, stop - start)) })
-        parts.push(b.subarray(0, to - from))
-        const next = to < dataEnd ? clusterTime(b.subarray(to - from), scale) : null
+        parts.push(await read(from, to - from, { signal, onBytes: onBytes && (n => onBytes(from - start + n, to - start)) }))
+        const next = to < dataEnd ? clusterTime(await peek(to, Math.min(PEEK_CLUSTER, dataEnd - to), signal), scale) : null
         if (next === null || next >= t1 + END_MARGIN) break
         from = to
         to = cues.find(c => c.pos > from)?.pos ?? dataEnd

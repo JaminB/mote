@@ -27,13 +27,14 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
     runs: () => used,
     restarted () { used = 0 },
     /**
-     * A run of n chunks from idx finished with this many seconds of sound.
+     * A run of n chunks from idx finished with this many seconds of sound; gap: its slice holds none, which is not the end.
      * -> { pad: fill up the ones before the last, last: index of the final chunk }
      */
-    converted (idx, seconds, n = 1) {
+    converted (idx, seconds, n = 1, gap = false) {
       used++; tries.delete(idx); waits.delete(idx); lost = 0
       if (seconds > 0) good++
       if (last !== Infinity) return { pad: idx < last, last }
+      if (gap) return { pad: true, last }
       if (seconds <= 0) return { pad: false, last: idx - 1 }
       return { pad: false, last: seconds < n * chunk - SLACK ? idx + Math.max(1, Math.ceil((seconds - SLACK) / chunk)) - 1 : Infinity }
     },
@@ -60,7 +61,7 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
 
 // Matroska's names of the codecs browsers mostly cannot play, and what each is called in a MIME type
 const CODECS = [[/^A_EAC3$/, ['ec-3']], [/^A_AC3(?:\/|$)/, ['ac-3']], [/^A_DTS(?:\/|$)/, ['dtsc', 'dtse', 'dtsh', 'dtsl']], [/^A_(?:TRUEHD|MLP)$/, ['mlpa']]]
-const HEADER_WAIT = 3000 // ms a header still has to answer once the probe could not tell
+const HEADER_WAIT = 20000 // ms a film's header has to come; the probe waits for the same first bytes anyway
 const BOXES = ['audio/mp4', 'video/mp4', 'video/x-matroska']
 
 /**
@@ -75,26 +76,23 @@ export function headerVerdict (codecs, can) {
 }
 
 /**
- * Whether a film's sound plays, by the first way that knows. header(signal) -> 'silent' | null; probe(signal)
- * -> 'ok' | 'silent' | 'unknown' (it plays a little of the film). Both start at once, so a header that is slow
- * to come, or fails, never holds up a probe that knows; one that does not gives the header `wait` ms more. The
- * one not needed is stopped, both when signal aborts (the player closed): 'unknown' then.
+ * Whether a film's sound plays: first by its header, header(signal) -> 'silent' | null, then, when that gives no
+ * answer, fails or takes longer than `wait` ms, by playing a little of it, probe(signal) -> 'ok' | 'silent' |
+ * 'unknown'. Never both at once: each holds one of the browser's six connections to the bridge, and a film whose
+ * data does not come would keep the next window waiting. 'unknown' once signal aborts (the player closed).
  */
 export async function soundVerdict ({ header, probe, signal = null, wait = HEADER_WAIT }) {
-  const stop = new AbortController()
-  const never = new Promise(() => {})
+  if (signal?.aborted) return 'unknown'
+  const all = new AbortController(); const head = new AbortController()
   let timer; let leave
   const left = new Promise(resolve => { leave = () => resolve('unknown') })
-  if (signal?.aborted) return 'unknown'
   signal?.addEventListener('abort', leave)
   try {
-    const head = header(stop.signal).catch(() => null)
-    return await Promise.race([
-      left,
-      head.then(v => v === 'silent' ? v : never),
-      probe(stop.signal).then(v => v !== 'unknown' ? v : Promise.race([head.then(h => h || v), new Promise(resolve => { timer = setTimeout(() => resolve(v), wait) })]))
-    ])
-  } finally { clearTimeout(timer); signal?.removeEventListener('abort', leave); stop.abort() }
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), wait) })
+    const told = await Promise.race([left, late, header(head.signal).catch(() => null)])
+    head.abort()
+    return told ?? await Promise.race([left, probe(all.signal)])
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', leave); head.abort(); all.abort() }
 }
 
 /**
@@ -119,9 +117,9 @@ export function hasMetadata (v, signal) {
  */
 export function exactReader (read, tries = 3) {
   const fault = message => Object.assign(new Error(message), { kind: 'read' })
-  return async (start, length, options) => {
-    for (let i = 0; i < tries; i++) {
-      const b = await read(start, length, options).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
+  return async (start, length, more) => { // more.ms: a time limit, and then there is one try
+    for (let i = 0; i < (more?.ms ? 1 : tries); i++) {
+      const b = await read(start, length, more).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
       if (b.length === length) return b
     }
     throw fault('could not read the file (download stalled)')
