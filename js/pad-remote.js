@@ -74,6 +74,13 @@ export function swipeDir (dx, dy, min = SWIPE_PX) {
 /** The delay before reconnect attempt n (0-based), in ms; past the list, null: stop and offer "try again". */
 export const retryDelay = n => Number.isInteger(n) && n >= 0 && n < RETRY_S.length ? RETRY_S[n] * 1000 : null
 
+// A Mote answers a handful of offers, then one each 5 s (pad-host.js OFFERS), and says nothing to the ones between. So the
+// first offer to a Mote used in the last minute may just have come too soon: it gets this long, then one more is sent.
+export const AGAIN_MS = 5500
+export const JUST_USED_MS = 60000
+/** used: when it last connected. -> how long the first offer waits before the second, null when there is only one. */
+export const askTwice = (used, now) => used > 0 && now >= used && now - used < JUST_USED_MS ? AGAIN_MS : null
+
 /** Where the item is now, moved on from the page's last word by the phone's own clock. */
 export function livePos (play, now, skew = 0) {
   if (!play) return 0
@@ -108,6 +115,25 @@ export function nopeSays (m) {
   // a subtitle or a speed the TV no longer offers: the next state shows what it has
   if (m?.k === 'sub' || m?.k === 'rate') return { buzz: REFUSED_BUZZ, toast: null }
   return { buzz: REFUSED_BUZZ, toast: m?.k === 'go' ? REMOTE_TEXT.goRefused : REMOTE_TEXT.refused }
+}
+
+/** pace(ms) -> due(now): true at most once in ms. */
+export function pace (ms) {
+  let last = -Infinity
+  return now => { if (now - last < ms) return false; last = now; return true }
+}
+
+/**
+ * The page's words on where its bridge answers, kept: put(h) at once, then at most once in ms, with the last word given.
+ * -> { give(h), stop() }: stop drops one still waiting (it was for the Mote the remote just left).
+ */
+export function hintKeeper (put, ms, timers = globalThis) {
+  let t = 0; let next = null
+  const run = () => { t = 0; if (next === null) return; const h = next; next = null; t = timers.setTimeout(run, ms); put(h) }
+  return {
+    give (h) { next = h; if (!t) run() },
+    stop () { timers.clearTimeout(t); t = 0; next = null }
+  }
 }
 
 /** Which buttons do something in the page's state. play: checkPlay's or null; f: the level both ends speak. */
@@ -267,7 +293,7 @@ export function spokenTime (pos, dur) {
  * ended at: offline (this phone has no network) | unmet (no tracker reached) | asleep (no answer) | apart (an
  * answer, no channel) | cut (it broke off while being set up).
  */
-export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'gone', 'used', 'fake', 'offline', 'unmet', 'asleep', 'apart', 'cut'])
+export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'gone', 'used', 'fake', 'offline', 'unmet', 'asleep', 'apart', 'cut', 'elsewhere'])
 /** Stages a connection that worked before is tried again after (retryDelay), before the phone says so. */
 export const RETRIED = new Set(['unmet', 'asleep', 'apart', 'cut'])
 
@@ -298,6 +324,7 @@ export function statusLine (state, tv, { gesture = false, others = [], saw = nul
       return { dot: 'off', text: `Removed on ${name}.`, forget: true }
     case 'used': return { dot: 'off', text: 'That link is used up. Make a new one on the TV.', forget: true }
     case 'fake': return { dot: 'bad', text: `Something answered as ${name} but could not prove it. Pair again.`, forget: true }
+    case 'elsewhere': return { dot: 'off', text: `The remote for ${name} is used in another window.`, note: 'One window at a time controls a Mote. Opened later, that one has it now.', retry: true, again: REMOTE_TEXT.takeBack }
     case 'offline': return { dot: 'off', text: 'This phone is offline.', note: 'Connect it to a network, best the same Wi-Fi as the TV.', retry: true }
     case 'unmet': return { dot: 'off', text: `This phone cannot reach the service that introduces it to ${it}.`, note: 'Check its internet connection. Some networks block that service.', retry: true, check: true }
     case 'cut': return { dot: 'off', text: `The connection to ${it} broke off while it was being set up.`, retry: true, check: true }
@@ -320,13 +347,13 @@ export function failState (code) {
   return { offline: 'unmet', timeout: 'asleep', unreachable: 'apart' }[code] || 'cut'
 }
 
-/** A name for this phone the page shows until the owner renames it. */
-export function phoneName ({ ua = '', platform = '', mobile = null } = {}) {
+/** A name for this phone the page shows until the owner renames it. other: when nothing says what it is. */
+export function phoneName ({ ua = '', platform = '', mobile = null, other = 'phone' } = {}) {
   ua = String(ua)
   if (/iPad/.test(ua) || (/Macintosh/.test(ua) && /Mobile/.test(ua))) return 'iPad'
   if (/iPhone/.test(ua)) return 'iPhone'
   if (/Android/.test(ua) || platform === 'Android') return mobile === false || !/Mobile/.test(ua) ? 'Android tablet' : 'Android phone'
-  return 'phone'
+  return other
 }
 
 /** Words on the remote. */
@@ -338,6 +365,7 @@ export const REMOTE_TEXT = {
   help: 'help',
   // only inside Mote (pad-mount.js)
   close: 'close the remote',
+  takeBack: 'use it here',
   itself: 'this Mote',
   ownLink: 'That link is for this Mote. Open it on the device that should control it.',
   ownApp: 'open as its own app',
@@ -371,3 +399,22 @@ export const REMOTE_TEXT = {
   surfPad: 'touchpad',
   surfRing: 'ring'
 }
+
+/**
+ * The remote's words inside Mote, where it runs on any device and drives any Mote: "this device" for "this phone", "the
+ * other Mote" for "the TV". names: what people chose, left as it is where it stands in the text. At remote/, a phone's
+ * page, the words stay the phone's.
+ */
+export function deviceWords (text, ...names) {
+  const [name, ...more] = names.filter(Boolean)
+  if (name) return text.split(name).map(part => deviceWords(part, ...more)).join(name)
+  return text.replace(/\b([Tt])his phone\b/g, '$1his device').replace(/\b([Tt])he TV\b/g, '$1he other Mote')
+}
+/** REMOTE_TEXT and a sentence's words for a shell (pad-mount.js). */
+export function wordsFor (shell) {
+  if (shell !== 'app') return { TEXT: REMOTE_TEXT, w: text => text }
+  const w = (text, ...names) => typeof text === 'string' ? deviceWords(text, ...names) : text
+  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'On the Mote to control, open devices, then remotes, and pair a remote. Copy its link and paste it here.', pairPlaceholder: 'link from that Mote' } }
+}
+/** What statusLine says, in the shell's words. While connected it names other people's devices: left alone. */
+export const lineWords = (line, w, name) => line.dot === 'live' ? line : { ...line, text: w(line.text, name), note: w(line.note, name), detail: w(line.detail, name) }

@@ -417,3 +417,12 @@ describe('docsHref: the app\'s links into docs/', () => {
     [['a/b'], 'docs/']
   ])('%j -> %s', (args, want) => expect(docsHref(...args)).toBe(want))
 })
+
+describe('this device as a remote (#/remote)', () => {
+  it('is a view of its own, under no pivot', () => {
+    expect(parseRoute(href.remote())).toEqual({ view: 'remote', query: {} })
+    expect(parseRoute('#/remote/')).toEqual({ view: 'remote', query: {} })
+    expect(pivotOf(parseRoute('#/remote'))).toBeNull()
+  })
+  it('has nothing under it', () => expect(parseRoute('#/remote/x').view).toBe('home'))
+})
