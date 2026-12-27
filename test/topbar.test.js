@@ -53,6 +53,8 @@ describe('the marks', () => {
   it('bridge: live and leads to its page, or leads to how to get one', () => {
     expect(bridgeMark({ bridge: true })).toEqual({ id: 'mode', shown: true, live: true, text: 'bridge', title: 'Bridge: TCP peers, trackers and the DHT', href: '#/settings/bridge', guide: false })
     expect(bridgeMark()).toEqual({ id: 'mode', shown: true, live: false, text: 'webrtc', title: 'WebRTC peers only. Select for bridge setup.', href: null, guide: true })
+    expect(bridgeMark({ looking: true })).toEqual({ id: 'mode', shown: true, live: false, text: 'looking…', title: 'Looking for the bridge. Select for bridge setup.', href: null, guide: true })
+    expect(bridgeMark({ bridge: true, looking: true }).text).toBe('bridge')
   })
   it('remote: only while a phone is connected, naming each', () => {
     expect(remoteMark()).toMatchObject({ shown: false, live: false, title: '' })
