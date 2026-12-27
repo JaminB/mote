@@ -2477,6 +2477,14 @@ fn own_addrs() -> Value {
         .collect()
 }
 
+/// What a list says about this bridge beside the etag's part: where it is now, and its install id.
+fn name_self(app: &App, v: &mut Value) {
+    v["addrs"] = own_addrs();
+    if let Some(n) = &app.nearby {
+        v["bid"] = n.lock().unwrap().data.bid.clone().into();
+    }
+}
+
 async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> Response {
     let Ok(slot) = app.guest_slots.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -2487,7 +2495,7 @@ async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> 
         crate::share::LIST_MAX_BYTES,
     );
     let mut v = crate::share::list_answer(full, q.get("etag").map(String::as_str));
-    v["addrs"] = own_addrs();
+    name_self(&app, &mut v);
     (
         [(
             header::CONTENT_TYPE,
@@ -2575,7 +2583,7 @@ async fn pair_list(
         crate::share::LIST_MAX_BYTES,
     );
     let mut v = crate::share::list_answer(full, Some(etag));
-    v["addrs"] = own_addrs();
+    name_self(&app, &mut v);
     crate::relay_host::mark_list(&mut v, cell.lock().unwrap().streams(&pid));
     match crate::nearby::seal(&secret, &pid, n, v.to_string().into_bytes()) {
         Some(b) => (
@@ -2724,7 +2732,6 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
 /// seal it, and only then is the new address kept.
 async fn nearby_search(State(app): S, body: Bytes) -> Response {
     use crate::nearby as nb;
-    use crate::remotes::{fetch_sealed, Scope, ADD_TIMEOUT};
     let cell = match nearby(&app) {
         Ok(c) => c,
         Err(r) => return r,
@@ -2755,38 +2762,89 @@ async fn nearby_search(State(app): S, body: Bytes) -> Response {
     for f in &found {
         let known = match hosts.iter().find(|h| h.bid == f.bid) {
             Some(h) if (h.ip, h.port) == (f.ip, f.port) => Some(h.id.clone()),
-            Some(h) => {
-                let moved = nb::Host {
-                    ip: f.ip,
-                    port: f.port,
-                    ..h.clone()
-                };
-                let only_there = nb::Host {
-                    alt: None,
-                    ..moved.clone()
-                };
-                let proven = fetch_sealed(Scope::Lan, &only_there, None, None, ADD_TIMEOUT).await;
-                let kept = proven.is_ok()
-                    && change_nearby(&app, |d| {
-                        for x in d.hosts.iter_mut().filter(|x| x.id == h.id) {
-                            (x.ip, x.port) = (moved.ip, moved.port);
-                        }
-                        Ok(())
-                    })
-                    .is_ok();
-                kept.then(|| h.id.clone())
-            }
+            Some(h) => follow_host(&app, h, f.ip, f.port)
+                .await
+                .then(|| h.id.clone()),
             None => links
                 .iter()
                 .find(|r| (r.ip, r.port) == (f.ip, f.port))
                 .map(|r| r.id.clone()),
         };
+        // a link's bridge at an address the link does not have: only said, never asked with the key
+        let moved = links
+            .iter()
+            .find(|r| known.is_none() && r.bid.as_ref() == Some(&f.bid))
+            .map(|r| r.id.clone());
         out.push(
             json!({ "bid": f.bid, "name": f.name, "addr": format!("{}:{}", f.ip, f.port),
-                         "known": known }),
+                         "known": known, "moved": moved }),
         );
     }
     Json(json!({ "found": out })).into_response()
+}
+
+/// A paired bridge may be at `ip:port` now: kept once its list, asked for only there with the pair's
+/// MAC, opens under the pair's key. No secret goes to an address that is not it.
+async fn follow_host(app: &App, h: &crate::nearby::Host, ip: Ipv4Addr, port: u16) -> bool {
+    use crate::remotes::{fetch_sealed, Scope, ADD_TIMEOUT};
+    let there = crate::nearby::Host {
+        ip,
+        port,
+        alt: None,
+        ..h.clone()
+    };
+    let proven = fetch_sealed(Scope::Lan, &there, None, None, ADD_TIMEOUT).await;
+    proven.is_ok()
+        && change_nearby(app, |d| {
+            for x in d.hosts.iter_mut().filter(|x| x.id == h.id) {
+                (x.ip, x.port) = (ip, port);
+            }
+            Ok(())
+        })
+        .is_ok()
+}
+
+/// A paired bridge does not answer where it is stored: one search on the home networks, as the page's
+/// (only while `discover` is on, at most one in 5 minutes), and what answers with a pair's id is
+/// tried. Never for a link: its key goes to no address a search found.
+async fn find_hosts_again(app: Arc<App>) {
+    use crate::nearby as nb;
+    let Some(cell) = &app.nearby else { return };
+    let nets = home_nets();
+    if nets.is_empty() || !app.discover_on.load(Ordering::Relaxed) {
+        return;
+    }
+    let bid = cell.lock().unwrap().data.bid.clone();
+    let all = {
+        let Ok(_slot) = app.search_slot.try_acquire() else {
+            return;
+        };
+        if !app.follow.lock().unwrap().search(mono(&app)) {
+            return;
+        }
+        nb::search(&nets, &bid).await.unwrap_or_default()
+    };
+    let hosts = cell.lock().unwrap().data.hosts.clone();
+    let mut done: Vec<String> = Vec::new();
+    for (h, ip, port) in nb::moved(&all, &hosts) {
+        if !done.contains(&h.id) && follow_host(&app, &h, ip, port).await {
+            done.push(h.id);
+        }
+    }
+}
+
+/// This machine's address on the home network it shares with `a`, when a home address a list named may
+/// be asked now (`remotes::via_home`, `Follow::home`).
+fn home_way(app: &App, a: Ipv4Addr, port: u16, link: Option<&str>) -> Option<Ipv4Addr> {
+    let route = crate::tickets::local_ip_toward(SocketAddr::from((a, port)));
+    let mine = crate::remotes::via_home(route, &home_nets(), a)?;
+    let now = mono(app);
+    let mut follow = app.follow.lock().unwrap();
+    let may = match link {
+        Some(id) => follow.link_home(now, id, a),
+        None => follow.home(now, a),
+    };
+    may.then_some(mine)
 }
 
 fn too_many_bridges() -> Response {
@@ -3097,6 +3155,7 @@ async fn remotes_add(State(app): S, body: Bytes) -> Response {
         name: String::new(),
         added: 0,
         alt: n.alt,
+        bid: None,
     };
     let (list, from) =
         match rm::fetch_any(Scope::Lan, &probe, on_tailscale(), None, rm::ADD_TIMEOUT).await {
@@ -3256,16 +3315,49 @@ async fn learn_remote_alt(
     let Some(alt) = rm::confirm_alt(&r, said, route, mine, ask).await else {
         return;
     };
-    let Ok(cell) = remotes(&app) else { return };
+    change_link(&app, |x| x.learn(&r.id, &r.key, (r.ip, r.alt), alt));
+}
+
+/// Keep the home address a link's bridge named in a list that came over Tailscale, once it answered
+/// there with the same key (`remotes::confirm_home`). In the background, like `learn_remote_alt`.
+async fn learn_remote_home(
+    app: Arc<App>,
+    r: crate::remotes::Remote,
+    from: Ipv4Addr,
+    said: Option<Ipv4Addr>,
+) {
+    use crate::remotes as rm;
+    let mine = |a| home_way(&app, a, r.port, Some(&r.id));
+    let ask = |a, mine| {
+        let there = rm::Remote {
+            ip: a,
+            alt: None,
+            ..r.clone()
+        };
+        async move {
+            rm::fetch_list_from(rm::Scope::Lan, &there, None, rm::ADD_TIMEOUT, Some(mine)).await
+        }
+    };
+    let Some(next) = rm::confirm_home(&r, from, said, mine, ask).await else {
+        return;
+    };
+    if let Some(a) = said {
+        app.follow.lock().unwrap().proven(&r.id, a);
+    }
+    change_link(&app, |x| x.learn_home(&r.id, &r.key, (r.ip, r.alt), next));
+}
+
+/// A change this bridge makes to a link by itself: saved, or not made. `f` says whether it changed.
+fn change_link(app: &App, f: impl FnOnce(&mut crate::remotes::Remotes) -> bool) {
+    let Ok(cell) = remotes(app) else { return };
     let mut c = cell.lock().unwrap();
     let _ = crate::share::commit(
         &mut *c,
         |x| {
-            x.learn(&r.id, &r.key, (r.ip, r.alt), alt)
-                .then_some(())
+            f(x).then_some(())
                 .ok_or_else(|| StatusCode::NOT_MODIFIED.into_response())
         },
-        |x| save_remotes(&app, x),
+        |x| save_remotes(app, x),
     );
 }
 
@@ -3274,7 +3366,10 @@ async fn remotes_relay_list(
     Path((_t, id)): Path<(String, String)>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    use crate::remotes::{fetch_any, fetch_sealed, said_alt, Scope, LIST_TIMEOUT};
+    use crate::remotes::{
+        fetch_any, fetch_sealed, learn_home, said_alt, said_bid, said_home, RelayErr, Scope,
+        LIST_TIMEOUT,
+    };
     let etag = q.get("etag").map(String::as_str);
     let ts = on_tailscale();
     // before the bridge is read: taken away while its list is asked, the list is not kept
@@ -3295,6 +3390,23 @@ async fn remotes_relay_list(
                 Ok(())
             });
         }
+        match &r {
+            // it came over Tailscale and says where it is at home now
+            Ok((b, from)) => {
+                if let Some((ip, _)) = learn_home(h.ip, h.alt, *from, said_home(b)) {
+                    let a = app.clone();
+                    tokio::spawn(async move {
+                        if home_way(&a, ip, h.port, None).is_some() {
+                            follow_host(&a, &h, ip, h.port).await;
+                        }
+                    });
+                }
+            }
+            Err(RelayErr::Unreachable | RelayErr::Blocked) => {
+                tokio::spawn(find_hosts_again(app.clone()));
+            }
+            Err(_) => {}
+        }
         r
     } else {
         let r = match remote_of(&app, &id) {
@@ -3302,6 +3414,16 @@ async fn remotes_relay_list(
             Err(res) => return res,
         };
         let got = fetch_any(Scope::Lan, &r, ts, etag, LIST_TIMEOUT).await;
+        if let Ok((b, from)) = &got {
+            // its install id and its home address, in its own words (0.10)
+            if let Some(bid) = said_bid(b).filter(|x| r.bid.as_ref() != Some(x)) {
+                change_link(&app, |x| x.learn_bid(&r.id, &r.key, &bid));
+            }
+            let home = said_home(b);
+            if learn_home(r.ip, r.alt, *from, home).is_some() {
+                tokio::spawn(learn_remote_home(app.clone(), r.clone(), *from, home));
+            }
+        }
         // a link's bridge names its Tailscale address in its own list (0.7.2)
         let said = got.as_ref().ok().and_then(|(b, _)| said_alt(b));
         if ts == Some(true) && crate::remotes::learn_alt(r.ip, r.alt, said).is_some() {
@@ -4295,6 +4417,17 @@ mod tests {
             "x.on=false;",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
+        }
+        // a link's key goes to no address a search found: what follows a search asks with a pair's MAC
+        let search = |from: &str, to: &str| {
+            let s = &code[code.find(from).unwrap()..];
+            s[..s.find(to).unwrap()].to_string()
+        };
+        for part in [
+            search("asyncfnnearby_search(", "asyncfnfollow_host("),
+            search("asyncfnfollow_host(", "fnhome_way("),
+        ] {
+            assert!(!part.contains("fetch_list") && !part.contains("fetch_any"));
         }
         // sharing turned on, turned off, a setting saved, and `keep_up`; the start is in main.rs
         assert_eq!(code.matches("answer_udp(app).await;").count(), 3);

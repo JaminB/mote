@@ -153,7 +153,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    literal, a port, a 32-hex key, a name of at most 32 characters and optionally a second IPv4 literal (4 KiB body, no other fields;
    the second may also be set or replaced, never the first, by a `100.64.0.0/10` address that bridge names in its own list,
    only when the OS reaches it through this machine's Tailscale address and it then answered there, asked from that address
-   (the connection bound to it), as a bridge with the same key), at most
+   (the connection bound to it), as a bridge with the same key; the stored home address, first or second, may be replaced by the
+   RFC 1918 one that bridge names in a list that came over its Tailscale address, only when it is on-link on a home network the OS reaches it
+   from, and it answered there, asked from this machine's address on it, with the same key: at most once in 10 minutes for an address, never again in the run for one that did not answer so, and never
+   where no home address was stored; and
+   the bridge's own install id from its list), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
@@ -232,8 +236,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`100.64.0.0/10`) IPv4 literal that is not this machine (no names, no DNS, no IPv6 or public address),
    without proxy, redirects, cookies or `Referer`, and only a JSON object of at most 16 MiB is passed back to the page; a
    piece goes only to librqbit, through the loopback peer.
-   A search broadcasts only on this machine's own home subnets. A link's key is never sent to an address a search
-   found. Never log or send to the page a pair's secret.
+   A search broadcasts only on this machine's own home subnets: when the page asks, or by itself when a paired bridge
+   answers nowhere (with `discover` on, once in 5 minutes; its new address is kept only once its sealed list opened there). A link's key is never sent to an address a search
+   found, whatever install id answered. Never log or send to the page a pair's secret.
    The same `cfg(test)` scope is the only way they reach loopback. Torrent file names are hostile:
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
@@ -281,8 +286,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `Pull::forget_host` / `Motes::forgotten_since` / `Motes::lookup` / `usable` in `relay_pull.rs`, `motes_reload_wanted` / `reload_wanted` in `store/tracking.rs`, the settings'
    `fromMotes` lock (`Locks::from_motes`), the loopback peer's admission `own_socket` / `owner_of` / `row_in` /
    `owner_of_row` / `client_row` / `rows_of` / `inode_in` / `client_inode` / `admit_owner` in `relay_shim.rs`, `held_in` / `session_bits` (`Lending::held`) in
-   `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
-   `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
+   `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
+   `remotes.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
@@ -1508,6 +1513,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   bound to every address and the system picks by its route to the sender, as for a search's answer; a browser drops an answer from another
   address than it asked, as happens with two adapters on one subnet when it asked the other one), to an on-link and to
   a Tailscale sender. Any device on the home network can use up the 40 answers a second, and phones then ask in vain.
+  **Addresses that follow** (0.10, `learn_home`, `find_hosts_again`): decisions unit-tested, the proof in process on 127.0.0.1. Never run
+  between two bridges or across a real address change. A link without a Tailscale address stays dead after one. The proof sends a
+  link's key in clear to the named address, so on a foreign network with the same subnet a stranger's machine there can receive it.
   **Sharing that waits** (0.10, `steady.rs`): only the decisions are tested. Never run: a start before Wi-Fi is up, a port that
   frees itself, an address changing while it runs. Addresses are read at each request (`/share`, `/bridge`, the lists' `addrs`, the
   knock guard) or at most 5 s late (searches and the meeting point); the start's console line and log are not rewritten, a new line
