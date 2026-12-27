@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import './intl.js'
 import {
   K, BANDS, bandOf, needFor, score, REASON_WORDS, bandWords, label, ageWords, glyph, sortByHealth,
   takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue,

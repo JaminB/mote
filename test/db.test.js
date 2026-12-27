@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll } from 'vitest'
 import { Store, MANIFEST, PREFIX, FORMAT, TARGET, bucketOf, bitsFor, idBits, encode, decode } from '../js/db.js'
 import { MemStorage } from './storage.js'
 
@@ -56,19 +56,19 @@ describe('db: store', () => {
   it('a change rewrites one segment, not the library', async () => {
     const st = new MemStorage()
     const s = new Store(st)
-    for (let i = 0; i < 3000; i++) s.put(H(i * 1431655), doc(i, 1, { pad: 'p'.repeat(60) + i }))
+    for (let i = 0; i < 300; i++) s.put(H(i * 14316550), doc(i, 1, { pad: 'p'.repeat(600) + i }))
     await s.commit()
     const bits = s.bits
     expect(bits).toBeGreaterThan(1)
     const before = new Map(segKeys(st).map(k => [k, st.getItem(k)]))
     st.writes = 0
-    s.put(H(7 * 1431655), doc(7, 2))
+    s.put(H(7 * 14316550), doc(7, 2))
     await s.commit()
     expect(st.writes).toBe(2) // one segment + the manifest
     const after = segKeys(st)
     expect(after.filter(k => !before.has(k))).toHaveLength(1)
     expect(after).toHaveLength(before.size) // the old copy of that segment is gone
-    expect((await saved(st)).get(H(7 * 1431655)).u).toBe(2)
+    expect((await saved(st)).get(H(7 * 14316550)).u).toBe(2)
   })
 
   it('deleting the last document of a segment removes the segment', async () => {
@@ -95,34 +95,38 @@ describe('db: store', () => {
 })
 
 describe('db: torn writes', () => {
+  // few but big documents: as many segments, and so as many writes to die at, as a library of many small ones
   async function library (st, n, u) {
     const s = new Store(st)
     await s.load()
-    for (let i = 0; i < n; i++) s.put(H(i * 7919000), doc(i, u, { pad: 'r'.repeat(120) }))
+    for (let i = 0; i < n; i++) s.put(H(i * 21474836), doc(i, u, { pad: 'r'.repeat(960) }))
     return s
   }
 
-  it('dying at any write of a commit leaves the old library or the new one, never less', async () => {
-    const st0 = new MemStorage()
-    await (await library(st0, 1500, 1)).commit()
-    // how many writes a commit of every document takes
-    const probe = new MemStorage(); probe.m = new Map(st0.m)
-    const sp = await library(probe, 1500, 2); probe.writes = 0; await sp.commit()
-    const total = probe.writes
-    expect(total).toBeGreaterThan(3)
-    for (let k = 1; k <= total + 1; k++) {
-      const st = new MemStorage(); st.m = new Map(st0.m)
-      const s = await library(st, 1500, 2)
-      st.writes = 0; st.failAt = k
+  describe('dying at any write of a commit leaves the old library or the new one, never less', () => {
+    // a test for each write, since each packs and unpacks the library twice
+    const WRITES = 9 // eight segments and the manifest
+    let st0
+    beforeAll(async () => { st0 = new MemStorage(); await (await library(st0, 200, 1)).commit() })
+    const again = async () => { const st = new MemStorage(); st.m = new Map(st0.m); const s = await library(st, 200, 2); st.writes = 0; return { st, s } }
+
+    it(`a commit of every document takes ${WRITES}`, async () => {
+      const { st, s } = await again()
+      await s.commit()
+      expect(st.writes).toBe(WRITES)
+    })
+    it.each(Array.from({ length: WRITES + 1 }, (_, i) => i + 1))('at write %i', async k => {
+      const { st, s } = await again()
+      st.failAt = k
       await s.commit().catch(() => {})
       st.failAt = null
       const back = await saved(st)
-      expect(back.size).toBe(1500)
+      expect(back.size).toBe(200)
       const us = new Set([...back.docs.values()].map(d => d.u))
       expect(us.size).toBe(1) // all old or all new
       expect([1, 2]).toContain([...us][0])
-      if (k > total) expect([...us][0]).toBe(2)
-    }
+      if (k > WRITES) expect([...us][0]).toBe(2)
+    })
   })
 
   it('a failed commit cleans up what it wrote and changes nothing', async () => {
@@ -192,18 +196,18 @@ describe('db: two tabs', () => {
     const a = new Store(st); await a.load()
     a.put(H(1), doc(1)); await a.commit()
     const b = new Store(st); await b.load()
-    for (let i = 10; i < 3000; i++) a.put(H(i * 1431655), doc(i, 1, { pad: 'p'.repeat(60) }))
+    for (let i = 10; i < 300; i++) a.put(H(i * 14316550), doc(i, 1, { pad: 'p'.repeat(600) }))
     await a.commit()
     expect(a.bits).toBeGreaterThan(0)
     b.put(H(2), doc(2)); await b.commit()
     const back = await saved(st)
-    expect(back.size).toBe(2992)
+    expect(back.size).toBe(292)
     // the other tab emptied a bucket we still hold
     const c = new Store(st); await c.load()
     const d = new Store(st); await d.load()
     for (const id of [...c.ids()]) c.del(id)
     await c.commit()
-    expect(await d.refresh()).toHaveLength(2992)
+    expect(await d.refresh()).toHaveLength(292)
     expect(d.size).toBe(0)
   })
 
@@ -247,10 +251,10 @@ describe('db: review fixes', () => {
 
   it('loading while another tab commits and reclaims the old segments starts again from its manifest', async () => {
     const st = new MemStorage(); const a = new Store(st)
-    for (let i = 0; i < 3000; i++) a.put(H(i * 1431655), doc(i, 1, { pad: 'p'.repeat(60) }))
+    for (let i = 0; i < 300; i++) a.put(H(i * 14316550), doc(i, 1, { pad: 'p'.repeat(600) }))
     await a.commit()
     const before = new Map(st.m)
-    a.put(H(7 * 1431655), doc(7, 2)); await a.commit({}, { all: true }) // every segment rewritten, the old ones removed
+    a.put(H(7 * 14316550), doc(7, 2)); await a.commit({}, { all: true }) // every segment rewritten, the old ones removed
     const after = new Map(st.m)
     const st2 = new MemStorage(); st2.m = new Map(before)
     let swapped = false
@@ -258,7 +262,7 @@ describe('db: review fixes', () => {
     st2.getItem = k => { const v = real(k); if (!swapped && k.startsWith(PREFIX + 's')) { swapped = true; st2.m = new Map(after) } return v }
     const b = new Store(st2)
     await b.load()
-    expect(b.size).toBe(3000)
-    expect(b.get(H(7 * 1431655)).u).toBe(2)
+    expect(b.size).toBe(300)
+    expect(b.get(H(7 * 14316550)).u).toBe(2)
   })
 })
