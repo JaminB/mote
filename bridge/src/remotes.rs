@@ -113,13 +113,19 @@ where
 pub struct Follow {
     homes: Window,
     searches: Window,
+    /// Home addresses a link's key was sent to and that have not answered as its bridge (link id, address).
+    unproven: Vec<(String, Ipv4Addr)>,
 }
+
+/// After this many such addresses a link's key is sent to no other one in this run.
+const UNPROVEN_PER_LINK: usize = 8;
 
 impl Default for Follow {
     fn default() -> Self {
         Follow {
             homes: Window::new(1, 600_000, 16, 600_000),
             searches: Window::new(1, 300_000, 1, 300_000),
+            unproven: Vec::new(),
         }
     }
 }
@@ -130,6 +136,26 @@ impl Follow {
         self.homes.take(now, a)
     }
 
+    /// The same for a link, whose key goes there in clear: also never again in this run to an address
+    /// that did not answer as its bridge. It counts as one that did not until `proven`.
+    pub fn link_home(&mut self, now: u64, id: &str, a: Ipv4Addr) -> bool {
+        let of = |x: &&(String, Ipv4Addr)| x.0 == id;
+        let mut seen = self.unproven.iter().filter(of);
+        if seen.clone().count() >= UNPROVEN_PER_LINK || seen.any(|x| x.1 == a) {
+            return false;
+        }
+        if !self.home(now, a) {
+            return false;
+        }
+        self.unproven.push((id.to_string(), a));
+        true
+    }
+
+    /// The link's bridge answered at `a`.
+    pub fn proven(&mut self, id: &str, a: Ipv4Addr) {
+        self.unproven.retain(|x| (x.0.as_str(), x.1) != (id, a));
+    }
+
     /// May a paired bridge that does not answer be searched for now? Once in 5 minutes; one search
     /// looks for every one of them.
     pub fn search(&mut self, now: u64) -> bool {
@@ -138,9 +164,10 @@ impl Follow {
 }
 
 /// The addresses to keep after a list that came over Tailscale (`from`) named the home address `said`
-/// (`said_home`): it takes the place of the stored home address, or an empty second one. The address
-/// that just answered is never touched. `None` when nothing would change, and for a list that came from a
-/// home address: that one is right as it is.
+/// (`said_home`): it takes the place of the stored home address. The address that just answered is never
+/// touched. `None` when nothing would change, for a list that came from a home address (that one is right
+/// as it is), and when no home address is stored: the owner gave none, and asking there would send the
+/// link's key in clear to a network he never named.
 pub fn learn_home(
     ip: Ipv4Addr,
     alt: Option<Ipv4Addr>,
@@ -152,7 +179,7 @@ pub fn learn_home(
         return None;
     }
     if from == ip {
-        alt.is_none_or(v4_private).then_some((ip, Some(s)))
+        alt.is_some_and(v4_private).then_some((ip, Some(s)))
     } else {
         (alt == Some(from) && v4_private(ip)).then_some((s, alt))
     }
@@ -1566,7 +1593,7 @@ mod tests {
             ip("100.101.102.103"),
         );
         let ts2 = ip("100.64.9.9");
-        // accepted: the stored home address replaced in its place, first or second, or an empty one filled
+        // accepted: the stored home address replaced in its place, first or second
         assert_eq!(
             learn_home(old, Some(ts), ts, Some(new)),
             Some((new, Some(ts)))
@@ -1575,7 +1602,8 @@ mod tests {
             learn_home(ts, Some(old), ts, Some(new)),
             Some((ts, Some(new)))
         );
-        assert_eq!(learn_home(ts, None, ts, Some(new)), Some((ts, Some(new))));
+        // no home address stored: none is learnt, so none is asked with the key
+        assert_eq!(learn_home(ts, None, ts, Some(new)), None);
         // refused: nothing said, nothing new
         assert_eq!(learn_home(old, Some(ts), ts, None), None);
         assert_eq!(learn_home(old, Some(ts), ts, Some(old)), None);
@@ -1688,6 +1716,14 @@ mod tests {
         );
         assert_eq!(confirm_home(&r, ts, Some(old), shared, count).await, None);
         assert_eq!(confirm_home(&r, old, Some(new), shared, count).await, None);
+        // a link with a Tailscale address only: its key goes to no home address, shared network or not
+        let only_ts = Remote {
+            ip: ts,
+            alt: None,
+            ..r.clone()
+        };
+        let got = confirm_home(&only_ts, ts, Some(new), shared, count).await;
+        assert_eq!(got, None);
         assert_eq!(asked.get(), 0);
     }
 
@@ -1741,6 +1777,34 @@ mod tests {
         let many = (0..40u8).filter(|i| f.home(700_000, Ipv4Addr::new(10, 0, 0, *i)));
         assert_eq!(many.count(), 15, "16 in ten minutes, one just before");
         assert!(f.search(0) && !f.search(299_999) && f.search(300_000));
+    }
+
+    #[test]
+    fn a_links_key_goes_once_to_an_address_that_did_not_answer() {
+        let ip = |i: u8| Ipv4Addr::new(192, 168, 1, i);
+        let mut f = Follow::default();
+        const LATER: u64 = 600_000;
+        assert!(f.link_home(0, "a1b2c3d4", ip(31)));
+        assert!(!f.link_home(LATER, "a1b2c3d4", ip(31)), "it did not answer");
+        assert!(!f.link_home(100 * LATER, "a1b2c3d4", ip(31)));
+        // another address, and the same one for another link, are asked
+        assert!(f.link_home(100 * LATER, "a1b2c3d4", ip(32)));
+        assert!(f.link_home(100 * LATER, "ffffffff", ip(31)));
+        // one that answered may be asked again, after the usual wait
+        f.proven("a1b2c3d4", ip(32));
+        assert!(!f.link_home(100 * LATER + 1, "a1b2c3d4", ip(32)));
+        assert!(f.link_home(102 * LATER, "a1b2c3d4", ip(32)));
+        // held back by the wait: not counted as one that did not answer
+        assert!(f.home(200 * LATER, ip(40)));
+        assert!(!f.link_home(200 * LATER, "a1b2c3d4", ip(40)));
+        assert!(f.link_home(201 * LATER, "a1b2c3d4", ip(40)));
+        let more =
+            (50..90u8).filter(|i| f.link_home(u64::from(*i) * 10 * LATER, "a1b2c3d4", ip(*i)));
+        assert_eq!(more.count(), UNPROVEN_PER_LINK - 3, "31, 32 and 40 before");
+        assert!(
+            f.link_home(1000 * LATER, "ffffffff", ip(99)),
+            "each link its own"
+        );
     }
 
     #[test]

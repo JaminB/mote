@@ -1759,17 +1759,20 @@ it had when the list was asked for. So a link made before Tailscale ran there ke
 A bridge that allowed this one keeps the address from its sealed list, as in 0.7.
 
 From 0.10 a list that came over the other bridge's **Tailscale** address also corrects its **home** address (DHCP gave it
-another one): the RFC 1918 address in its `addrs` takes the place of the stored home address, first or second, or an
-empty second one, in the background and only when all of these hold: it is on a home network this machine shares and
+another one): the RFC 1918 address in its `addrs` takes the place of the stored home address, first or second,
+in the background and only when all of these hold: it is on a home network this machine shares and
 the OS reaches it from there (the request is bound to this machine's address on it); one list request there with
 the same key answers as a bridge; the entry has not changed meanwhile. For a bridge that allowed this one the request
-carries the pair's MAC and the answer must open under its key. Each address is asked at most once in 10 minutes. The
+carries the pair's MAC and the answer must open under its key. Each address is asked at most once in 10 minutes; one that did not answer
+as the link's bridge is not asked again with that link's key until this bridge restarts, and after 8 such addresses no other is.
+An entry with only a Tailscale address never gets a home address this way: the key would go in clear to a
+network the owner never named. The
 Tailscale address that answered is never touched by this, and a list from a home address corrects no home address.
 A link's bridge's `bid` is stored too (`remotes.json`), and never sent to the page.
 
 When a bridge that allowed this one answers at none of its addresses, this bridge searches the home networks
 once by itself (0.10; while `discover` is on, at most once in 5 minutes, none while another search runs), tries at most
-3 answers with that bridge's `bid`, and keeps the address where its sealed list opened. The request that found it
+3 answers with that bridge's `bid` (one from an address), and keeps the address where its sealed list opened. The request that found it
 missing still answers `502`; the next one finds it. For a link nothing is searched: its key is never sent to an address a search found.
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.

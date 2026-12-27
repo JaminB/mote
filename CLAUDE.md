@@ -155,7 +155,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    only when the OS reaches it through this machine's Tailscale address and it then answered there, asked from that address
    (the connection bound to it), as a bridge with the same key; the stored home address, first or second, may be replaced by the
    RFC 1918 one that bridge names in a list that came over its Tailscale address, only when it is on-link on a home network the OS reaches it
-   from, and it answered there, asked from this machine's address on it, with the same key: at most once in 10 minutes for an address; and
+   from, and it answered there, asked from this machine's address on it, with the same key: at most once in 10 minutes for an address, never again in the run for one that did not answer so, and never
+   where no home address was stored; and
    the bridge's own install id from its list), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,

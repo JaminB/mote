@@ -2835,11 +2835,16 @@ async fn find_hosts_again(app: Arc<App>) {
 
 /// This machine's address on the home network it shares with `a`, when a home address a list named may
 /// be asked now (`remotes::via_home`, `Follow::home`).
-fn home_way(app: &App, a: Ipv4Addr, port: u16) -> Option<Ipv4Addr> {
+fn home_way(app: &App, a: Ipv4Addr, port: u16, link: Option<&str>) -> Option<Ipv4Addr> {
     let route = crate::tickets::local_ip_toward(SocketAddr::from((a, port)));
     let mine = crate::remotes::via_home(route, &home_nets(), a)?;
     let now = mono(app);
-    app.follow.lock().unwrap().home(now, a).then_some(mine)
+    let mut follow = app.follow.lock().unwrap();
+    let may = match link {
+        Some(id) => follow.link_home(now, id, a),
+        None => follow.home(now, a),
+    };
+    may.then_some(mine)
 }
 
 fn too_many_bridges() -> Response {
@@ -3322,7 +3327,7 @@ async fn learn_remote_home(
     said: Option<Ipv4Addr>,
 ) {
     use crate::remotes as rm;
-    let mine = |a| home_way(&app, a, r.port);
+    let mine = |a| home_way(&app, a, r.port, Some(&r.id));
     let ask = |a, mine| {
         let there = rm::Remote {
             ip: a,
@@ -3336,6 +3341,9 @@ async fn learn_remote_home(
     let Some(next) = rm::confirm_home(&r, from, said, mine, ask).await else {
         return;
     };
+    if let Some(a) = said {
+        app.follow.lock().unwrap().proven(&r.id, a);
+    }
     change_link(&app, |x| x.learn_home(&r.id, &r.key, (r.ip, r.alt), next));
 }
 
@@ -3388,7 +3396,7 @@ async fn remotes_relay_list(
                 if let Some((ip, _)) = learn_home(h.ip, h.alt, *from, said_home(b)) {
                     let a = app.clone();
                     tokio::spawn(async move {
-                        if home_way(&a, ip, h.port).is_some() {
+                        if home_way(&a, ip, h.port, None).is_some() {
                             follow_host(&a, &h, ip, h.port).await;
                         }
                     });
