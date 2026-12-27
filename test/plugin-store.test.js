@@ -453,6 +453,22 @@ describe('two tabs on one database', () => {
     await one.replace(T, S, ['k', 'gone'])
     expect(await one.kv(id, 'd2').keys()).toEqual([])
   })
+  it('finishing a removal leaves a plugin alone that another tab finished removing and installed again meanwhile', async () => {
+    const { f, one, two } = await both()
+    f.stores.get('plugins').set(id, rec('s', 'd1'))
+    f.stores.get('pmeta').set('removing:' + id, true)
+    const list = two.pendingRemovals
+    two.pendingRemovals = async () => {
+      const ids = await list()
+      expect(await one.finishRemovals()).toEqual([id])
+      await one.replace(rec('t', 'd2', zip))
+      await one.kv(id, 'd2').set('k', 'T')
+      return ids
+    }
+    expect(await two.finishRemovals()).toEqual([])
+    expect((await one.get(id)).sha256).toBe('t')
+    expect(await one.kv(id, 'd2').get('k')).toBe('T')
+  })
   it('an install inherits nothing that lies under its id, and is refused when another tab installed first', async () => {
     const { f, one, two } = await both()
     f.stores.get('pdata').set(id + '\nlate', '1')

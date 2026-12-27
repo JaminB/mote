@@ -79,6 +79,8 @@ describe('plugin-page: words', () => {
       confirm: 'update',
       confirmDrop: 'update and delete its data'
     })
+    // the long label is cut to fit a small screen
+    expect(consentModel({ ...M, version: '0.0.1' }, { kind: 'zip' }, { replaces: { ...rep, version: '9.0.0' }, data: { bytes: 1 } })).toMatchObject({ confirm: 'replace with the older version', confirmDrop: 'replace and delete its data' })
     // two zips are two sources, and are called that
     const zip = { ...rep, source: { kind: 'zip', name: 'a.zip' } }
     expect(consentModel(M, { kind: 'zip', name: 'a.zip' }, { replaces: zip }).warnings.join()).toMatch('different source')

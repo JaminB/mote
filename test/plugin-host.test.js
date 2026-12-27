@@ -675,6 +675,39 @@ describe('plugin host: two tabs', () => {
     expect(two.host.get(id).reason).toMatch('Reload this page')
     await expect(two.host.call(id, 'store', ['k', 'S'])).rejects.toThrow('changed in another tab')
   })
+  it('its own replacement is not taken for another tab’s, whatever the old copy does while it is written', async () => {
+    for (const act of [
+      (one, id) => one.host.setEnabled(id, false),
+      (one, id) => { one.host.setEnabled(id, false); return one.host.setEnabled(id, true) },
+      () => null
+    ]) {
+      const { one, b, id } = await tabs()
+      await one.host.call(id, 'store', ['k', 'S'])
+      const was = one.rec.data
+      const replace = one.store.replace
+      let late
+      one.store.replace = async (...a) => {
+        await replace(...a) // stored, and this tab does not know it yet
+        late ??= act(one, id)
+        await expect(one.store.kv(id, was).set('k', 'S')).rejects.toMatchObject({ code: 'changed' })
+        expect(one.state()).not.toBe('changed')
+      }
+      await one.host.update(b, terms(b, T, { seen: ['k'] }))
+      await late
+      expect(one.rec.version).toBe('1.1.0')
+      expect(one.state()).not.toBe('changed')
+      expect(await one.store.kv(id, one.rec.data).keys()).toEqual([])
+      expect((await one.store.list())[0]).toMatchObject({ version: '1.1.0', enabled: one.rec.enabled })
+    }
+  })
+  it('an update that keeps the data: the old copy elsewhere goes on with it, and says whose it is when changed there', async () => {
+    const { one, two, b, id } = await tabs()
+    await one.host.update(b, terms(b, S))
+    expect(await two.host.call(id, 'store', ['k', 'S'])).toBe('S')
+    expect(await one.store.kv(id, one.rec.data).get('k')).toBe('S')
+    await expect(two.host.setEnabled(id, false)).rejects.toThrow(/^T: it was changed in another tab\. Reload this page\.$/)
+    expect(one.rec.enabled).toBe(true)
+  })
   it('a late write after a removal is not there for whoever installs next', async () => {
     const { one, two, b, be, id } = await tabs()
     await one.host.remove(id)

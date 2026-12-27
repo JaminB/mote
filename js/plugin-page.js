@@ -264,7 +264,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
     ].filter(Boolean).join(' ') || null,
     confirm,
     // what the button says while the old one's data is not handed over
-    confirmDrop: data ? confirm + ' and delete its data' : null
+    confirmDrop: data ? (/^replace/.test(confirm) ? 'replace' : confirm) + ' and delete its data' : null
   }
 }
 
