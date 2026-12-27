@@ -2571,13 +2571,15 @@ async fn share_guard(
     res
 }
 
-/// A play link's key came in a request's path: void, in memory whether or not it can be saved.
+/// A play link's key came in a request's path: void, in memory whether or not it can be saved. A save
+/// that failed is tried again at the next such request; a start ends every unclaimed link anyway.
 fn burn_play(app: &App, key: &str) {
     let Some(cell) = &app.shares else { return };
     let mut s = cell.lock().unwrap();
     if s.burn(key) {
-        if let Err(e) = write_shares(app, &s) {
-            elogln!("saving share.json: {e}");
+        match write_shares(app, &s) {
+            Ok(()) => s.unsaved = false,
+            Err(e) => elogln!("saving share.json: {e}"),
         }
     }
 }
@@ -2698,6 +2700,11 @@ fn claim_play(
         return (404, None);
     };
     let (mut n, mut s) = (cell.lock().unwrap(), shares.lock().unwrap());
+    // stopped since `share_guard` let the request in (its body may take 5 s): no link is used up, and no
+    // pair waits for sharing to start again
+    if !s.on {
+        return (404, None);
+    }
     let at = play_now(app);
     s.settle(at);
     let plays = s.plays.clone();
@@ -3193,8 +3200,18 @@ async fn nearby_unpair(State(app): S, Path((_t, pid)): Path<(String, String)>) -
         Err(r) => return r,
     };
     let done = cell.lock().unwrap().unpair(&pid, |d| save_nearby(&app, d));
-    app.lender.forget(&pid);
+    pair_changed(&app, cell, &pid);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
+}
+
+/// After a change to a pair, or a try: what is under way to it is cut only when it may not stream now. A
+/// change that could not be saved took nothing away.
+fn pair_changed(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str) {
+    app.lender.forget_ids(pid); // worked out again when it next asks
+    let streams = cell.lock().unwrap().streams(pid);
+    if !streams {
+        app.lender.forget(pid);
+    }
 }
 
 /// The owner lets an allowed bridge stream from this one, or stops it; or has seen a new pair.
@@ -3219,7 +3236,7 @@ async fn nearby_pair_put(
         .lock()
         .unwrap()
         .put_pair(&pid, &body, |d| save_nearby(&app, d));
-    app.lender.forget(&pid); // its ids are worked out again when it next asks
+    pair_changed(&app, cell, &pid);
     match done {
         None => jerr(
             StatusCode::BAD_REQUEST,
@@ -3384,6 +3401,11 @@ async fn remotes_play(
         .unwrap_or_else(|_| jerr(StatusCode::INTERNAL_SERVER_ERROR, "the claim failed"))
 }
 
+fn claim_failed(code: StatusCode, f: &crate::playlink::Fail) -> Response {
+    let (why, m) = f.says();
+    (code, Json(json!({ "error": m, "why": why }))).into_response()
+}
+
 async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
     use crate::{
         playlink::{self as pl, Fail},
@@ -3427,24 +3449,14 @@ async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
                 Fail::Busy => StatusCode::TOO_MANY_REQUESTS,
                 _ => StatusCode::BAD_GATEWAY,
             };
-            let (why, m) = f.says();
-            return (code, Json(json!({ "error": m, "why": why }))).into_response();
+            return claim_failed(code, &f);
         }
     };
-    let (ip, alt) = pl::kept(n.ip, n.alt, got.at);
+    let at = got.at;
     // nearby.json takes only names that are clean already
     let given = crate::share::clean_name(&n.name);
-    let mut h = crate::nearby::Host {
-        id,
-        pid: got.pid,
-        secret: got.secret,
-        bid: got.bid,
-        ip,
-        port: n.port,
-        alt,
-        name: rm::final_name(&given, None, &got.at.to_string()),
-        added: now(),
-    };
+    let name = rm::final_name(&given, None, &at.to_string());
+    let mut h = got.host(id, n.port, name, now());
     // entries this bridge already has for the same one stay; the page may offer to remove them
     let mut same: Vec<String> = Vec::new();
     if let Some(r) = &app.remotes {
@@ -3460,10 +3472,12 @@ async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
         d.hosts.push(h.clone());
         Ok(())
     });
-    if let Err(r) = stored {
-        return r;
+    // the other bridge has made the pair, and this one cannot use it
+    if stored.is_err() {
+        elogln!("nearby.json could not be saved: a bridge that let this one play is not kept");
+        return claim_failed(StatusCode::INTERNAL_SERVER_ERROR, &Fail::Lost);
     }
-    app.reached.lock().unwrap().insert(h.id.clone(), got.at);
+    app.reached.lock().unwrap().insert(h.id.clone(), at);
     // its first list, sealed: what it calls itself, and that it lends
     let list = rm::fetch_sealed(Scope::Lan, &h, on_tailscale(), None, rm::ADD_TIMEOUT).await;
     if let Ok((bytes, _)) = &list {
@@ -3481,7 +3495,7 @@ async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
             h.name = name;
         }
     }
-    let mut v = h.to_json(Some(got.at));
+    let mut v = h.to_json(Some(at));
     v["same"] = same.into();
     Json(v).into_response()
 }
@@ -3948,8 +3962,10 @@ mod tests {
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));",
             "letconns=crate::share::Conns::new(listener,crate::relay_host::CONN_DEADLINE,crate::share::CONNS_PER_PEER,);",
             "axum::serve(conns.tap_io(|_|{}),",
-            "unpair(&pid,|d|save_nearby(&app,d));app.lender.forget(&pid);",
-            ".put_pair(&pid,&body,|d|save_nearby(&app,d));app.lender.forget(&pid);",
+            "unpair(&pid,|d|save_nearby(&app,d));pair_changed(&app,cell,&pid);",
+            ".put_pair(&pid,&body,|d|save_nearby(&app,d));pair_changed(&app,cell,&pid);",
+            // the code is used up over there: the page is told what to do about it
+            "ifstored.is_err(){elogln!(\"nearby.jsoncouldnotbesaved:abridgethatletthisoneplayisnotkept\");returnclaim_failed(StatusCode::INTERNAL_SERVER_ERROR,&Fail::Lost);}",
             "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
             "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
@@ -4889,6 +4905,141 @@ mod tests {
         assert_eq!((pids(), cell.lock().unwrap().plays.len()), (before, 8));
         assert!(!second.is_cancelled());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A temp dir and the whole `App` over it, sharing on, with one play link and one pair that plays.
+    #[cfg(not(windows))]
+    async fn lending_app(name: &str, key: &str) -> (std::path::PathBuf, Arc<App>) {
+        use crate::nearby::{Data, Nearby, Pair};
+        let d = std::env::temp_dir().join(format!("mote-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let mut shares = crate::share::Shares {
+            on: true,
+            ..Default::default()
+        };
+        shares
+            .add_play("k0000001".into(), key.into(), play_now(&app), |_| false)
+            .unwrap();
+        let data = Data {
+            pairs: vec![Pair {
+                pid: "p0000001".into(),
+                secret: [1; 32],
+                name: "phone".into(),
+                bid: "1111111111111111".into(),
+                ip: Ipv4Addr::new(192, 168, 1, 9),
+                made: 1,
+                stream: true,
+                via: None,
+                new: false,
+            }],
+            ..Data::default()
+        };
+        let a = Arc::get_mut(&mut app).unwrap();
+        a.shares = Some(Mutex::new(shares));
+        a.nearby = Some(Mutex::new(Nearby::new(data).unwrap().0));
+        (d, app)
+    }
+
+    /// Sharing stopped between a claim's knock and its reveal, as when the reveal's body came slowly.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claim_that_ends_after_sharing_was_stopped_makes_no_pair() {
+        use crate::playlink::{claim, parse_knock, Claimer, Fail};
+        let key = crate::playlink::new_key().unwrap();
+        let (d, app) = lending_app("play-late", &key).await;
+        let app = &app;
+        let (cell, shares) = (app.nearby.as_ref().unwrap(), app.shares.as_ref().unwrap());
+        let src = Ipv4Addr::new(192, 168, 1, 33);
+        let ways = [(Ipv4Addr::new(192, 168, 1, 20), src)];
+        let run = |stops: bool| {
+            let ask = move |_: Ipv4Addr, from: Ipv4Addr, body: Value| {
+                if stops && body.get("gn").is_some() {
+                    shares.lock().unwrap().on = false;
+                }
+                let k = parse_knock(body.to_string().as_bytes()).unwrap();
+                let (code, v) = claim_play(app, cell, from, &k);
+                std::future::ready(Some((code, v.unwrap_or(Value::Null))))
+            };
+            let mut c = Claimer::new(&key, "bbbbbbbbbbbbbbbb", "pocket").unwrap();
+            async move { claim(&mut c, &ways, ask, Duration::ZERO).await.err() }
+        };
+        assert_eq!(run(true).await, Some(Fail::Lost));
+        assert_eq!(cell.lock().unwrap().data.pairs.len(), 1, "no new pair");
+        let state = shares.lock().unwrap().plays[0].stands(play_now(app));
+        assert_eq!(state, "open", "and the link is not used up");
+        shares.lock().unwrap().on = true;
+        assert_eq!(run(false).await, None, "claimed");
+        assert_eq!(cell.lock().unwrap().data.pairs.len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `nearby.json` and `share.json` cannot be written while their folder is gone.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_change_that_took_access_away_cuts_and_an_unsaved_end_is_saved_later() {
+        let key = crate::playlink::new_key().unwrap();
+        let (d, app) = lending_app("play-cut", &key).await;
+        let (index, pid) = (d.join("index"), "p0000001");
+        let at = || Path((String::new(), pid.to_string()));
+        let put = |body: &'static str| {
+            nearby_pair_put(
+                State(app.clone()),
+                at(),
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        let plays = || app.nearby.as_ref().unwrap().lock().unwrap().streams(pid);
+        let cut = app.lender.cut_of(pid);
+        assert_eq!(put("nonsense").await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(put(r#"{"stream":true}"#).await.status(), StatusCode::OK);
+        assert!(!cut.is_cancelled());
+        std::fs::remove_dir_all(&index).unwrap();
+        let failed = StatusCode::INTERNAL_SERVER_ERROR;
+        assert_eq!(put(r#"{"stream":false}"#).await.status(), failed);
+        assert_eq!(
+            nearby_unpair(State(app.clone()), at()).await.status(),
+            failed
+        );
+        assert!(plays() && !cut.is_cancelled(), "not saved: nothing changed");
+        // a play key in the clear: over at once, and written as soon as it can be
+        burn_play(&app, &key);
+        let cell = app.shares.as_ref().unwrap();
+        assert_eq!(cell.lock().unwrap().plays[0].stands(play_now(&app)), "void");
+        let file = index.join(crate::share::FILE);
+        assert!(!file.exists());
+        std::fs::create_dir_all(&index).unwrap();
+        burn_play(&app, &key);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"void\"") && !text.contains("\"fresh\""));
+        std::fs::remove_file(&file).unwrap();
+        burn_play(&app, &key);
+        assert!(!file.exists(), "saved: not written again");
+        // really turned off, and really removed
+        assert_eq!(put(r#"{"stream":false}"#).await.status(), StatusCode::OK);
+        assert!(!plays() && cut.is_cancelled());
+        assert_eq!(put(r#"{"stream":true}"#).await.status(), StatusCode::OK);
+        let cut = app.lender.cut_of(pid);
+        assert!(!cut.is_cancelled());
+        let done = nearby_unpair(State(app.clone()), at()).await.status();
+        assert_eq!(done, StatusCode::NO_CONTENT);
+        assert!(!plays() && cut.is_cancelled());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_could_not_be_stored_says_what_to_do_there() {
+        let r = claim_failed(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &crate::playlink::Fail::Lost,
+        );
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        let says = v["error"].as_str().unwrap();
+        assert_eq!(v["why"], "lost");
+        assert!(says.contains("remove it there") && says.contains("make a new code"));
     }
 
     /// Without `share.json` a try fails before any listener, so what is seen is whether it was made.

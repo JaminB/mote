@@ -14,9 +14,8 @@
 use crate::{
     nearby::{
         bid_ok, commitment, derive_with, hex, mac, mac_ok, object, on_link, pid_ok, random,
-        sent_name, tag_msg, text, unhex, KeyPair, Net, Parties, KNOCK_BODY_LIMIT,
+        sent_name, tag_msg, text, unhex, Host, KeyPair, Net, Parties, KNOCK_BODY_LIMIT,
     },
-    netguard::v4_private,
     share::{clean_name, v4_cgnat},
 };
 use aws_lc_rs::digest;
@@ -455,6 +454,24 @@ pub struct Claimed {
     pub at: Ipv4Addr,
 }
 
+impl Claimed {
+    /// What is stored. Only the address that proved itself: what else the link names is anybody's word
+    /// (a home address is another machine's on another network).
+    pub fn host(self, id: String, port: u16, name: String, added: u64) -> Host {
+        Host {
+            id,
+            pid: self.pid,
+            secret: self.secret,
+            bid: self.bid,
+            ip: self.at,
+            port,
+            alt: None,
+            name,
+            added,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fail {
     /// One of `ENDS`, in the words of the bridge that made the link.
@@ -485,7 +502,7 @@ impl Fail {
             Fail::Bad => ("bad", "what answers there is not the bridge that made that code"),
             Fail::Lost => (
                 "lost",
-                "no clear answer came back; look on the other computer: if it lists this device, remove it there, then make a new code",
+                "the code may be used up; look on the other computer: if it lists this device, remove it there, then make a new code",
             ),
         }
     }
@@ -514,21 +531,6 @@ pub fn ways(
             (route(to) == Some(IpAddr::V4(from))).then_some((to, from))
         })
         .collect()
-}
-
-/// The two addresses to keep for a bridge that answered at `at`: a home address and a Tailscale one, as
-/// far as the link has them.
-pub fn kept(ip: Ipv4Addr, alt: Option<Ipv4Addr>, at: Ipv4Addr) -> (Ipv4Addr, Option<Ipv4Addr>) {
-    let find = |want: fn(Ipv4Addr) -> bool| {
-        [Some(at), Some(ip), alt]
-            .into_iter()
-            .flatten()
-            .find(|a| want(*a))
-    };
-    match (find(v4_private), find(v4_cgnat)) {
-        (Some(home), ts) => (home, ts),
-        (None, ts) => (ts.unwrap_or(at), None),
-    }
 }
 
 /// Claim the link over the first way that leads to the bridge that made it. `ask(to, from, body)`: one
@@ -1100,11 +1102,6 @@ pub mod tests {
         assert!(ways(pc, None, None, home, vpn).is_empty());
         // itself
         assert!(ways(mine, Some(my_ts), Some(my_ts), home, route).is_empty());
-        assert_eq!(kept(pc, Some(ts), ts), (pc, Some(ts)));
-        assert_eq!(kept(ts, Some(pc), ts), (pc, Some(ts)));
-        assert_eq!(kept(ts, None, ts), (ts, None));
-        let second = ip("10.0.0.20");
-        assert_eq!(kept(pc, Some(second), second), (second, None));
     }
 
     /// `claim` itself: past an address that is not the bridge, the reveal again when its answer was
@@ -1135,6 +1132,19 @@ pub mod tests {
         assert_eq!((got.bid.as_str(), got.at), (HOST, to[1].0));
         assert!(got.secret == d.borrow().n.data.pairs[0].secret);
         assert_eq!(got.pid, d.borrow().n.data.pairs[0].pid);
+        // of the link's two addresses only the one that answered is kept
+        let h = got.host("a1b2c3d4".into(), 6683, "DESK-PC".into(), 1);
+        assert_eq!((h.ip, h.alt), (to[1].0, None));
+        *d.borrow_mut() = desk();
+        let far = [(ip(TS), ip(TS_MINE))];
+        let there = |_: Ipv4Addr, from: Ipv4Addr, body: Value| {
+            std::future::ready(Some(d.borrow_mut().hear(&from.to_string(), &body)))
+        };
+        let Ok(got) = claim(&mut phone(), &far, there, pause).await else {
+            panic!("claimed over Tailscale")
+        };
+        let h = got.host("a1b2c3d4".into(), 6683, "DESK-PC".into(), 1);
+        assert_eq!((h.ip, h.alt), (ip(TS), None), "no home address with it");
         assert_eq!(
             asked.take(),
             [

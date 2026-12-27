@@ -55,6 +55,8 @@ pub struct Shares {
     /// Links that may also play (`playlink.rs`): a list of their own, which a bridge before 0.10 does not
     /// read and drops on its next save.
     pub plays: Vec<Play>,
+    /// A play link ended by its key in the clear, and the file does not say so yet (`burn`). Never saved.
+    pub unsaved: bool,
 }
 
 /// Last guest request per link in this run (memory only).
@@ -150,14 +152,15 @@ impl Shares {
     }
 
     /// A request named this play key in the clear: nobody can claim it any more. A used one stays used.
-    /// -> whether that changed anything
+    /// -> whether the file is to be written: it changed, or an earlier such change is not on the disk yet
     pub fn burn(&mut self, key: &str) -> bool {
-        let fresh = |p: &&mut Play| p.key == key && p.mark == Mark::Fresh;
-        match self.plays.iter_mut().find(fresh) {
-            Some(p) => {
+        match self.plays.iter_mut().find(|p| p.key == key) {
+            Some(p) if p.mark == Mark::Fresh => {
                 (p.mark, p.until) = (Mark::Void, 0);
+                self.unsaved = true;
                 true
             }
+            Some(p) => p.mark == Mark::Void && self.unsaved,
             None => false,
         }
     }
@@ -199,6 +202,7 @@ impl Shares {
             port,
             links: vec![],
             plays: vec![],
+            unsaved: false,
         };
         for l in v
             .get("links")
@@ -1468,6 +1472,10 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!s.burn(&play(9)) && !s.burn(&key(2)));
         assert!(s.burn(&play(2)));
+        // not written yet: every request that names it asks for that again, until it is
+        assert!(s.burn(&play(2)) && !s.burn(&play(1)));
+        s.unsaved = false;
+        assert!(!s.burn(&play(2)));
         assert!(!s.spend("k0000012", at(1000)));
         // too old
         s.add_play("k0000013".into(), play(3), at(1000), |_| false)

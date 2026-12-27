@@ -407,10 +407,15 @@ impl Lender {
     /// A pair taken away or no longer let stream: its ids go at once, and answers under way are cut.
     /// Called after the pair itself was changed.
     pub fn forget(&self, pid: &str) {
-        self.tids.lock().unwrap().remove(pid);
+        self.forget_ids(pid);
         if let Some(c) = self.cuts.lock().unwrap().remove(pid) {
             c.cancel();
         }
+    }
+
+    /// Its torrent ids are worked out again when it next asks. Cuts nothing.
+    pub fn forget_ids(&self, pid: &str) {
+        self.tids.lock().unwrap().remove(pid);
     }
 
     /// `forget` for every pair but `live`, the ones that may stream now.
@@ -1496,9 +1501,16 @@ mod tests {
         l.resolve(0, (&kept, &s, &live), id, ix.clone()).await;
         assert!(!held(&l).contains(&gone), "switched off: dropped");
         assert!(held(&l).contains(&kept));
+        // the ids alone: what is under way goes on
+        let cut = l.cut_of(&kept);
+        l.forget_ids(&kept);
+        assert!(!held(&l).contains(&kept) && !cut.is_cancelled());
+        l.resolve(0, (&kept, &s, &live), id, ix.clone()).await;
+        assert!(held(&l).contains(&kept));
         // and taken away (or switched off) by the owner: at once
         l.forget(&kept);
         assert!(!held(&l).contains(&kept), "forgotten at once");
+        assert!(cut.is_cancelled());
     }
 
     /// Item 1 of the PR #84 review: the MAC is checked before any index work, so a request from

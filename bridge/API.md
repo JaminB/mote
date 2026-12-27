@@ -1778,9 +1778,10 @@ Errors have a `why` beside `error` when the other side was asked:
 | `502` | `unreachable` | No answer at any address. |
 | `502` | `bad` | What answers is not the bridge that made the code. Only before the reveal. |
 | `502` | `lost` | After the reveal nothing came back that proves itself (no answer, or a `404`, `429` or `500`, which anyone on the way can say): the other bridge may have allowed this one. Tell the user to look there, remove this device if it is listed, and make a new code. |
+| `500` | `lost` | The other bridge allowed this one, but this one could not store it: the same advice. |
 
 Without `why`: `403` `blocked (address)` when no address of the link is on a network this computer is on, `409` at 8 other
-bridges, `500` when it could not be stored.
+bridges, `500` when the claim could not be started.
 
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
@@ -1952,8 +1953,9 @@ terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-co
 - Peers: on-link private addresses as for a knock, and `100.64.0.0/10`, only when the connection's local address is this machine's
   own Tailscale address. The asking bridge likewise calls a `100.64.0.0/10` address only from its own Tailscale address, and a private one only
   when on-link. A `"v": 1` knock over Tailscale is `403`.
-- It needs sharing on, not `visible` or `asks`.
-- A bridge claimed over a link with only a Tailscale address is stored with that address as its first and no home address. The
+- It needs sharing on, also when the claim ends (`404` when it was stopped meanwhile; the link is not used up), not `visible` or `asks`.
+- Only the address that answered the claim is stored, never the link's other one, which nothing proved. A bridge claimed at its
+  Tailscale address so has that one and no home address. The
   one its lists name is then not learnt ([above](#get-tokenremotesidlistetagetag)): it is reached over Tailscale, also at home.
 
 A device that plays from here can see which parts of which films this computer has.
@@ -1988,7 +1990,7 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   `503`. One `have` a second per pair and torrent (`429`). Empty bodies.
 - An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as the asking side waits for a
   piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
-- From 0.10, turning `stream` off, removing or blocking the pair, revoking its play link or stopping sharing also ends answers under way: one
+- From 0.10, once it is saved, turning `stream` off, removing or blocking the pair, revoking its play link or stopping sharing also ends answers under way: one
   being read is `404`, one being sent is cut at its next chunk (what the system already took to send still goes).
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
   reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
