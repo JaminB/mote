@@ -19,7 +19,7 @@ While sharing is on, **sharing** shows this computer's addresses, the bridges ne
 
 There are two ways to connect another Mote: a link, for any of your computers, or **nearby**, for one on the same home network.
 
-**What each gives you.** A link shares the list only: names, file lists and magnet links. Playing from what the other Mote has downloaded needs its owner's yes, in one of two ways: [a code that may also play from here](#a-code-that-may-also-play-from-here) (bridge 0.10 on both), at home or over Tailscale, or allowing yours under **nearby**, where asking works on the same home network only. Once allowed there, it goes on working over Tailscale too. A bridge on Android or macOS cannot play from another Mote yet.
+**What each gives you.** A link shares the list only: names, file lists and magnet links. Playing from what the other Mote has downloaded needs its owner's yes, in one of two ways: [a code that may also play from here](#a-code-that-may-also-play-from-here) (bridge 0.10 on both), at home or over Tailscale, or allowing yours under **nearby**, where asking works on the same home network only. Once allowed there, it goes on working over Tailscale too. A 0.9 bridge on Android or macOS cannot play from another Mote; from 0.10 on it can.
 
 ### With a link
 
