@@ -589,11 +589,12 @@ fn sealed(code: StatusCode, body: Body) -> Response {
 
 /// One lending request, after `share_guard`. `now`: this run's milliseconds; `secs`, `from`: what
 /// the owner's page says of the pair's last use. Every refusal before the MAC, or of a torrent or
-/// piece not lent, is the same empty 404.
+/// piece not lent, is the same empty 404. `open`: is sharing on now.
 pub async fn answer(
     lender: Arc<Lender>,
     nearby: &Mutex<Nearby>,
     holder: Arc<dyn Holder>,
+    open: impl Fn() -> bool,
     (now, secs, from): (u64, u64, IpAddr),
     a: Asked<'_>,
 ) -> Response {
@@ -620,7 +621,12 @@ pub async fn answer(
         Err(Refusal::Slow) => return empty(StatusCode::TOO_MANY_REQUESTS),
         Err(Refusal::Full) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
+    // looked at again only now that `cut` is there: sharing turned off, or the pair taken away, before
+    // this is seen here, and after it cancels `cut`
     let cut = lender.cut_of(r.pid.as_str());
+    if !open() {
+        return empty(StatusCode::NOT_FOUND);
+    }
     // a request taken in its epoch, never a replayed one, counts as this pair's use
     let live = {
         let mut nb = nearby.lock().unwrap();
@@ -1506,7 +1512,7 @@ mod tests {
         .unwrap()
         .0;
         let (pid, secret) = pair(&mut n, true);
-        let nearby = Mutex::new(n);
+        let nearby = Arc::new(Mutex::new(n));
         let l = Arc::new(Lender::with_epoch([2; 8]));
         let ix = Index::of(&[1]);
         let one = Id20::new([1; 20]);
@@ -1527,8 +1533,11 @@ mod tests {
             );
             (hex(&id), q)
         };
+        let is_open: Mutex<Box<dyn Fn() -> bool>> = Mutex::new(Box::new(|| true));
+        let now = std::cell::Cell::new(5000);
         let send = |(id, q): (String, String), who: &str| {
-            let (l, ix, nearby) = (l.clone(), ix.clone(), &nearby);
+            let (l, ix, nearby, is_open) = (l.clone(), ix.clone(), &nearby, &is_open);
+            let at = now.get();
             let who = who.to_string();
             async move {
                 let a = Asked {
@@ -1539,7 +1548,8 @@ mod tests {
                     query: Some(&q),
                 };
                 let ip = "127.0.0.1".parse().unwrap();
-                answer(l, nearby, ix, (5000, 7, ip), a).await.status()
+                let open = || is_open.lock().unwrap()();
+                answer(l, nearby, ix, open, (at, 7, ip), a).await.status()
             }
         };
         let good = tid(&secret, &one);
@@ -1560,6 +1570,30 @@ mod tests {
         );
         assert_eq!(ix.reads(), 1);
         assert!(l.tids.lock().unwrap().contains_key(&pid));
+        // sharing was turned off after the guard let the request in: refused before any torrent is
+        // looked up, with what would have cut it already there
+        l.only(&[]);
+        now.set(7000);
+        let (l2, pid2) = (l.clone(), pid.clone());
+        *is_open.lock().unwrap() = Box::new(move || {
+            assert!(l2.cuts.lock().unwrap().contains_key(&pid2));
+            false
+        });
+        let r = send(ask(5, good, secret), &pid).await;
+        assert_eq!(r, StatusCode::NOT_FOUND);
+        assert!(l.tids.lock().unwrap().is_empty(), "not looked up");
+        // the pair is taken away at that moment: the same
+        now.set(9000);
+        let (n2, l3, pid3) = (nearby.clone(), l.clone(), pid.clone());
+        *is_open.lock().unwrap() = Box::new(move || {
+            n2.lock().unwrap().data.pairs.retain(|p| p.pid != pid3);
+            l3.forget(&pid3);
+            true
+        });
+        let r = send(ask(6, good, secret), &pid).await;
+        assert_eq!(r, StatusCode::NOT_FOUND);
+        assert!(nearby.lock().unwrap().data.pairs.is_empty(), "it got there");
+        assert!(l.tids.lock().unwrap().is_empty());
     }
 
     struct Client {
@@ -2182,6 +2216,7 @@ pub mod testkit {
                 h.lender.clone(),
                 &h.nearby,
                 h.torrents.clone(),
+                || true,
                 (5000, 7, peer.ip()),
                 a,
             )

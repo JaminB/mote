@@ -2023,14 +2023,21 @@ fn share_json(app: &App, own: bool) -> Value {
         site: app.site.clone(),
         name: crate::share::host_name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
-        now: now(),
+        now: play_now(app),
         own,
     };
     let Some(cell) = &app.shares else {
         return crate::share::Shares::default().to_json(facts, &Default::default());
     };
     let usage = app.share_usage.lock().unwrap().clone();
-    cell.lock().unwrap().to_json(facts, &usage)
+    let mut s = cell.lock().unwrap();
+    s.settle(facts.now);
+    s.to_json(facts, &usage)
+}
+
+/// What a play link's ten minutes are counted by.
+fn play_now(app: &App) -> crate::playlink::Now {
+    (mono(app), now())
 }
 
 /// Owner-only and on the disk when this returns, like `nearby.json`: a play link is stored as used
@@ -2425,7 +2432,7 @@ fn play_link_new(app: &App, cell: &Mutex<crate::share::Shares>) -> Response {
     let added = crate::share::commit(
         &mut *cell.lock().unwrap(),
         |s| {
-            s.add_play(id, key, now(), paired).map_err(|()| {
+            s.add_play(id, key, play_now(app), paired).map_err(|()| {
                 jerr(
                     StatusCode::CONFLICT,
                     format!(
@@ -2691,7 +2698,9 @@ fn claim_play(
         return (404, None);
     };
     let (mut n, mut s) = (cell.lock().unwrap(), shares.lock().unwrap());
-    let (at, plays) = (now(), s.plays.clone());
+    let at = play_now(app);
+    s.settle(at);
+    let plays = s.plays.clone();
     let spend = |id: &str| {
         crate::share::commit(
             &mut *s,
@@ -2699,9 +2708,7 @@ fn claim_play(
             |x| save_shares(app, x),
         )
     };
-    n.play_knock((mono(app), at), src, &plays, k, spend, |d| {
-        save_nearby(app, d)
-    })
+    n.play_knock(at, src, &plays, k, spend, |d| save_nearby(app, d))
 }
 
 /// The list for a bridge the owner allowed, sealed under the pair's key.
@@ -2786,7 +2793,8 @@ async fn lend(
     };
     let holder = Arc::new(store::Lending(app.clone()));
     let at = (mono(&app), now(), peer.ip());
-    crate::relay_host::answer(app.lender.clone(), cell, holder, at, asked).await
+    let open = || share_port(&app).is_some();
+    crate::relay_host::answer(app.lender.clone(), cell, holder, open, at, asked).await
 }
 
 /// Requests waiting for the owner; `None` without a data directory.
@@ -2911,7 +2919,7 @@ async fn nearby_search(State(app): S, body: Bytes) -> Response {
         .unwrap_or_default();
     let mut out = Vec::new();
     for f in &found {
-        let known = match hosts.iter().find(|h| h.bid == f.bid) {
+        let known = match nb::known_host(&hosts, f) {
             Some(h) if (h.ip, h.port) == (f.ip, f.port) => Some(h.id.clone()),
             Some(h) => follow_host(&app, h, f.ip, f.port)
                 .await
@@ -3956,7 +3964,12 @@ mod tests {
             "claim_play(&app,cell,src,&k)}elseif!home{returnempty(403);",
             // the pair goes before its link, and what is under way with it
             "matchn.unpair_link(id,|d|save_nearby(app,d)){Ok(gone)=>gone.iter().for_each(|pid|app.lender.forget(pid)),",
-            "app.lender.only(&[]);",
+            // the listener is gone first: a request that still saw sharing on is among those cut
+            "app.share_listener.lock().unwrap().take(){task.abort();}app.lender.only(&[]);",
+            "letopen=||share_port(&app).is_some();crate::relay_host::answer(app.lender.clone(),cell,holder,open,at,asked).await",
+            "letat=play_now(app);s.settle(at);letplays=s.plays.clone();",
+            "s.settle(facts.now);",
+            "matchnb::known_host(&hosts,f){",
             // a play key goes to a page on this computer only, and comes from one only
             "Some(true)ifown=>returnplay_link_new(&app,cell),Some(true)=>returnjerr(StatusCode::FORBIDDEN,NOT_HERE),",
             "if!crate::share::same_machine(peer){returnjerr(StatusCode::FORBIDDEN,NOT_HERE);}letn=matchcrate::remotes::parse_play(&body)",
@@ -4830,7 +4843,7 @@ mod tests {
         };
         for i in 0..crate::playlink::MAX_PLAYS {
             let (link, key) = (format!("k000000{i}"), crate::playlink::new_key().unwrap());
-            let at = now();
+            let at = (0, now());
             shares.add_play(link.clone(), key, at, |_| false).unwrap();
             assert!(shares.spend(&link, at));
             data.pairs.push(pair(i, link));
