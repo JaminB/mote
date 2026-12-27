@@ -1868,52 +1868,109 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&d);
             }
 
-            /// (c) A lender that fails: the connection closes, the piece comes from a second (slow,
-            /// real) seed, and set again the lender is back at once.
+            /// The way to `to`, open once `open` says so: a connection before then waits.
+            async fn gate(
+                to: SocketAddr,
+                open: watch::Receiver<bool>,
+            ) -> (SocketAddr, JoinSet<()>) {
+                let on = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                let at = on.local_addr().unwrap();
+                let mut task = JoinSet::new();
+                task.spawn(async move {
+                    let mut ways = JoinSet::new();
+                    while let Ok((mut from, _)) = on.accept().await {
+                        let mut open = open.clone();
+                        ways.spawn(async move {
+                            open.wait_for(|o| *o).await.ok()?;
+                            let mut on = TcpStream::connect(to).await.ok()?;
+                            tokio::io::copy_bidirectional(&mut from, &mut on).await.ok()
+                        });
+                    }
+                });
+                (at, task)
+            }
+
+            /// (c) A lender that fails: the connection closes, a player that waits for the piece has it
+            /// from a second (slow, real) seed, and set again the lender is back at once. Whichever
+            /// came first: a lender beside a seed that already gives gets the last free piece, which
+            /// the seed alone would reach only at the end.
             #[tokio::test(flavor = "multi_thread")]
             async fn relay_proof_c_a_failing_lender_leaves_the_piece_to_the_swarm() {
-                let d = dir("c");
-                let (sd, gd) = (d.join("seed"), d.join("get"));
-                std::fs::create_dir_all(&sd).unwrap();
-                std::fs::create_dir_all(&gd).unwrap();
+                use tokio::io::AsyncSeekExt;
                 // the seed alone would take 200 s; librqbit's limiter needs a rate of at least one
                 // 16 KiB chunk a second, or it never sends one
-                let t = torrent(&[("a.bin", 1600 * 16384)]);
-                let (seed, seed_at) = seeder(&sd, &t, Some(128 * 1024)).await;
-                let fake = Fake::new(t.data.clone(), t.g.clone(), true);
-                fake.failing.store(true, Ordering::SeqCst);
-                let l = lender(&t, &fake);
-                let get = getter(&gd).await;
-                let h = add(&get, &gd, &t, vec![seed_at], false, None).await;
-                h.set_local_peer(Some(l.clone())).unwrap();
-                until("the failure", Duration::from_secs(30), || {
-                    n(&stats(&l).failed) >= 1
-                })
-                .await;
-                let failed = fake.fetched()[0] as usize;
-                let from_seed = until("the piece from the seed", Duration::from_secs(60), || {
-                    have(&get, &h)[failed]
-                })
-                .await;
-                fake.failing.store(false, Ordering::SeqCst);
-                until("closed", Duration::from_secs(5), || !l.is_open()).await;
-                h.set_local_peer(Some(l.clone())).unwrap();
-                let back = until("back", Duration::from_secs(5), || l.is_open()).await;
-                let whole = until("whole", Duration::from_secs(120), || {
-                    count(&get, &h) == t.g.pieces() as usize
-                })
-                .await;
-                let (_, used) = crate::peers::lender_bytes(&h).unwrap();
-                eprintln!(
-                "relay_proof c: the failed piece {failed} came from the seed {from_seed:?} later; \
-                 set again the lender was back in {back:?}, whole {whole:?} later, {used} of {} \
-                 bytes from it",
-                t.data.len()
-            );
-                assert!(used > 0 && used < t.data.len() as u64, "both gave: {used}");
-                get.stop().await;
-                seed.stop().await;
-                let _ = std::fs::remove_dir_all(&d);
+                const BPS: u32 = 128 * 1024;
+                // librqbit asks a peer for at most 128 chunks at once: those come first (16 s), and what
+                // nothing wakes is looked at every 5 s
+                let bound = Duration::from_secs(128 * 16384 / u64::from(BPS) + 5);
+                for seed_first in [false, true] {
+                    let d = dir(if seed_first { "c-seed" } else { "c-lender" });
+                    let (sd, gd) = (d.join("seed"), d.join("get"));
+                    std::fs::create_dir_all(&sd).unwrap();
+                    std::fs::create_dir_all(&gd).unwrap();
+                    let t = torrent(&[("a.bin", 1600 * 16384)]);
+                    let (seed, seed_at) = seeder(&sd, &t, Some(BPS)).await;
+                    let (open, opened) = watch::channel(seed_first);
+                    let (at, _way) = gate(seed_at, opened).await;
+                    let fake = Fake::new(t.data.clone(), t.g.clone(), true);
+                    fake.failing.store(true, Ordering::SeqCst);
+                    let l = lender(&t, &fake);
+                    let get = getter(&gd).await;
+                    let h = add(&get, &gd, &t, vec![at], false, None).await;
+                    if seed_first {
+                        until("the seed gives", Duration::from_secs(30), || {
+                            count(&get, &h) >= 1
+                        })
+                        .await;
+                    }
+                    h.set_local_peer(Some(l.clone())).unwrap();
+                    until("the failure", Duration::from_secs(30), || {
+                        n(&stats(&l).failed) >= 1
+                    })
+                    .await;
+                    let failed = fake.fetched()[0] as usize;
+                    open.send_replace(true);
+                    let t0 = Clock::now();
+                    let mut player = open_stream(h.clone(), 0).await.unwrap();
+                    let at = failed * 16384;
+                    player
+                        .seek(std::io::SeekFrom::Start(at as u64))
+                        .await
+                        .unwrap();
+                    let mut b = vec![0u8; 16384];
+                    let got = timeout(bound, player.read_exact(&mut b)).await;
+                    let waited = t0.elapsed();
+                    assert!(
+                        matches!(got, Ok(Ok(_))),
+                        "piece {failed} not read in {bound:?}: {} others are here, the lender was \
+                         asked for {:?} and failed {} times",
+                        count(&get, &h),
+                        fake.fetched(),
+                        n(&stats(&l).failed)
+                    );
+                    assert!(b == t.data[at..at + 16384]);
+                    drop(player);
+                    assert_eq!(n(&stats(&l).pieces), 0, "none of it from the lender");
+                    fake.failing.store(false, Ordering::SeqCst);
+                    until("closed", Duration::from_secs(5), || !l.is_open()).await;
+                    h.set_local_peer(Some(l.clone())).unwrap();
+                    let back = until("back", Duration::from_secs(5), || l.is_open()).await;
+                    let whole = until("whole", Duration::from_secs(120), || {
+                        count(&get, &h) == t.g.pieces() as usize
+                    })
+                    .await;
+                    let (_, used) = crate::peers::lender_bytes(&h).unwrap();
+                    eprintln!(
+                        "relay_proof c: seed first {seed_first}: a player had the failed piece {failed} \
+                         from the seed in {waited:?}; set again the lender was back in {back:?}, whole \
+                         {whole:?} later, {used} of {} bytes from it",
+                        t.data.len()
+                    );
+                    assert!(used > 0 && used < t.data.len() as u64, "both gave: {used}");
+                    get.stop().await;
+                    seed.stop().await;
+                    let _ = std::fs::remove_dir_all(&d);
+                }
             }
 
             /// A seed far away, reached at `at`: every message passes both ways but its pieces, which
