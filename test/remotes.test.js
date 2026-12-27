@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
-  stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
+  stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
 import { fmtBytes } from '../js/format.js'
@@ -345,6 +345,20 @@ describe('states and words', () => {
     expect(diskShareLine({ share: { available: true, on: false } })).toEqual({ text: 'sharing: off · ', link: 'share this bridge’s list' })
     expect(diskShareLine({ share: { available: true, on: true, links: 2 } })).toEqual({ text: 'sharing: on · 2 links · ', link: 'manage' })
     expect(diskShareLine({ share: { available: true, on: true } }).text).toBe('sharing: on · 0 links · ')
+  })
+
+  it('a read that failed says so and is asked again, never that the bridge has no data directory', () => {
+    const none = shareUnread(null, 500)
+    expect(shareLine(none)).toBe(TEXT.shareUnread)
+    expect(shareState(none)).toBe('off')
+    expect(shareDue(none, { now: 2000, at: 0 })).toBe(true)
+    expect(shareDue(none, { now: 1999, at: 0 })).toBe(false)
+    expect(shareDue(none, { now: 9000, at: 0, visible: false })).toBe(false)
+    expect(shareUnread({ available: true, on: true }, undefined)).toEqual(none) // 0.9: what it said may no longer hold
+    const wish = { available: true, on: false, wanted: true, waiting: 'port' }
+    expect(shareUnread(wish, 500)).toBe(wish) // the way to take it back stays
+    expect(shareLine(shareUnread(null, 404))).toBe(TEXT.noData) // a bridge without sharing: not asked again
+    expect(shareDue(shareUnread(null, 404), { now: 1e6, at: 0 })).toBe(false)
   })
 
   // GET /share of a 0.10 bridge
