@@ -10,11 +10,13 @@
 //! bridge's own index: info-hashes, names, magnets, file paths and lengths; a guest that opens an
 //! item fetches it from the swarm itself. The last two, `GET /pair/{pid}/have|piece/...`, lend whole
 //! verified pieces to a pair the owner lets stream (`relay_host.rs`); a link's guest never gets
-//! torrent data. Every connection is closed `relay_host::CONN_DEADLINE` after it was accepted, and a
+//! torrent data. A play link (`playlink.rs`) is another kind: its key is never sent, `/guest` never
+//! takes it, and it makes one pair through `/knock`. Every connection is closed `relay_host::CONN_DEADLINE` after it was accepted, and a
 //! peer address holds at most `CONNS_PER_PEER` at once (`Conns`). The decisions are the pure
 //! functions below; the routes in `api.rs` carry them out.
 
 use crate::netguard::v4_private;
+use crate::playlink::{Mark, Now, Play, MAX_PLAYS};
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::{
@@ -50,6 +52,11 @@ pub struct Shares {
     pub on: bool,
     pub port: Option<u16>,
     pub links: Vec<Link>,
+    /// Links that may also play (`playlink.rs`): a list of their own, which a bridge before 0.10 does not
+    /// read and drops on its next save.
+    pub plays: Vec<Play>,
+    /// A play link ended by its key in the clear, and the file does not say so yet (`burn`). Never saved.
+    pub unsaved: bool,
 }
 
 /// Last guest request per link in this run (memory only).
@@ -103,6 +110,59 @@ impl Shares {
 
     pub fn revoke(&mut self, id: &str) {
         self.links.retain(|l| l.id != id);
+        self.plays.retain(|p| p.id != id);
+    }
+
+    /// A new play link. One that is over makes room for it, the oldest first, but never one whose pair
+    /// is still there (`paired`, by the link's id): revoking it is how the owner takes that pair away.
+    /// `Err` with `MAX_PLAYS` that are open or paired.
+    pub fn add_play(
+        &mut self,
+        id: String,
+        key: String,
+        now: Now,
+        paired: impl Fn(&str) -> bool,
+    ) -> Result<(), ()> {
+        self.settle(now);
+        if self.plays.len() >= MAX_PLAYS {
+            let over = |p: &Play| p.stands(now) != "open" && !paired(&p.id);
+            let i = self.plays.iter().position(over).ok_or(())?;
+            self.plays.remove(i);
+        }
+        self.plays.push(Play::new(id, key, now));
+        Ok(())
+    }
+
+    /// Play links whose time is over stay over, whatever the clock says later. Before each look at them.
+    pub fn settle(&mut self, now: Now) {
+        self.plays.iter_mut().for_each(|p| p.settle(now));
+    }
+
+    /// One device claims the play link `id`: once, while it is open. -> false: it cannot be claimed
+    pub fn spend(&mut self, id: &str, now: Now) -> bool {
+        self.settle(now);
+        let open = |p: &&mut Play| p.id == id && p.stands(now) == "open";
+        match self.plays.iter_mut().find(open) {
+            Some(p) => {
+                (p.mark, p.until) = (Mark::Used, 0);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A request named this play key in the clear: nobody can claim it any more. A used one stays used.
+    /// -> whether the file is to be written: it changed, or an earlier such change is not on the disk yet
+    pub fn burn(&mut self, key: &str) -> bool {
+        match self.plays.iter_mut().find(|p| p.key == key) {
+            Some(p) if p.mark == Mark::Fresh => {
+                (p.mark, p.until) = (Mark::Void, 0);
+                self.unsaved = true;
+                true
+            }
+            Some(p) => p.mark == Mark::Void && self.unsaved,
+            None => false,
+        }
     }
 
     pub fn file_bytes(&self) -> Vec<u8> {
@@ -111,8 +171,10 @@ impl Shares {
             .iter()
             .map(|l| json!({ "id": l.id, "key": l.key, "made": l.made }))
             .collect();
+        let plays: Vec<Value> = self.plays.iter().map(Play::file_json).collect();
         serde_json::to_vec_pretty(
-            &json!({ "v": VERSION, "on": self.on, "port": self.port, "links": links }),
+            &json!({ "v": VERSION, "on": self.on, "port": self.port, "links": links,
+                     "plays": plays }),
         )
         .unwrap_or_default()
     }
@@ -139,6 +201,8 @@ impl Shares {
             on,
             port,
             links: vec![],
+            plays: vec![],
+            unsaved: false,
         };
         for l in v
             .get("links")
@@ -154,6 +218,19 @@ impl Shares {
             s.add_link(id.into(), key.into(), made)
                 .map_err(|_| "too many links")?;
         }
+        let plays = match v.get("plays") {
+            None => &[][..],
+            Some(p) => p.as_array().ok_or("plays must be a list")?,
+        };
+        for p in plays {
+            let p = Play::parse(p).ok_or("bad link")?;
+            let twice = s.links.iter().any(|x| x.id == p.id)
+                || s.plays.iter().any(|x| x.id == p.id || x.key == p.key);
+            if twice || s.plays.len() >= MAX_PLAYS {
+                return Err("bad link".into());
+            }
+            s.plays.push(p);
+        }
         Ok(s)
     }
 
@@ -162,7 +239,7 @@ impl Shares {
         if !f.available {
             return json!({ "available": false, "on": false, "wanted": false, "waiting": null,
                            "port": null, "addr": null, "tailscale": null, "site": f.site, "name": f.name,
-                           "torrents": 0, "links": [] });
+                           "torrents": 0, "links": [], "plays": [] });
         }
         let links: Vec<Value> = self
             .links
@@ -173,10 +250,11 @@ impl Shares {
                         "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()) })
             })
             .collect();
+        let plays: Vec<Value> = self.plays.iter().map(|p| p.to_json(f.now, f.own)).collect();
         json!({ "available": true, "on": f.listening.is_some(), "wanted": f.wanted,
                 "waiting": f.waiting, "port": f.listening.or(self.port),
                 "addr": f.addr, "tailscale": f.tailscale, "site": f.site, "name": f.name,
-                "torrents": f.torrents, "links": links })
+                "torrents": f.torrents, "links": links, "plays": plays })
     }
 
     /// The `/state` summary.
@@ -202,6 +280,16 @@ pub struct ShareFacts {
     /// The name other bridges see.
     pub name: String,
     pub torrents: usize,
+    /// For the play links' age.
+    pub now: Now,
+    /// The page that asks runs on this computer: only it is given a play link's key.
+    pub own: bool,
+}
+
+/// Is this peer this computer itself (loopback)? A play key goes no other way over the owner's
+/// listener, which `--lan` opens to the network in the clear.
+pub fn same_machine(peer: SocketAddr) -> bool {
+    peer.ip().to_canonical().is_loopback()
 }
 
 /// `k` + 7 hex from the OS RNG.
@@ -291,20 +379,51 @@ pub fn knock_peer_ok(peer: SocketAddr, nets: &[crate::nearby::Net]) -> bool {
     }
 }
 
-/// `POST /knock`, in order: method, `Host`, peer, no `Origin` (browsers send one on every
+/// Both ends of a connection of the share listener: who asks, and at which of this machine's addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ends {
+    pub peer: SocketAddr,
+    pub local: SocketAddr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Home,
+    /// Over this machine's own Tailscale: for a play link's claim only.
+    Tailnet,
+}
+
+/// How a knock came in, or `None` for one nobody answers: from a home network (`knock_peer_ok`), or from
+/// `100.64.0.0/10` to this machine's own Tailscale address (`nearby::tailscale_ip`). Another address of that
+/// range at any other address of ours is a customer of the same carrier, not a machine of the owner's.
+pub fn knock_way(
+    at: Ends,
+    nets: &[crate::nearby::Net],
+    tailscale: Option<std::net::Ipv4Addr>,
+) -> Option<Way> {
+    if knock_peer_ok(at.peer, nets) {
+        return Some(Way::Home);
+    }
+    let (IpAddr::V4(peer), Some(mine)) = (at.peer.ip(), tailscale) else {
+        return None;
+    };
+    let own_end = v4_cgnat(mine) && at.local.ip() == IpAddr::V4(mine);
+    (own_end && v4_cgnat(peer) && peer != mine).then_some(Way::Tailnet)
+}
+
+/// `POST /knock`, in order: method, `Host`, `way` (`knock_way`), no `Origin` (browsers send one on every
 /// cross-origin POST, so no page can knock), and exactly JSON.
 pub fn knock_request_ok(
     method: &Method,
     (host, port): (&str, u16),
-    peer: SocketAddr,
-    nets: &[crate::nearby::Net],
+    way: Option<Way>,
     origin: Option<&[u8]>,
     content_type: Option<&[u8]>,
 ) -> Result<(), StatusCode> {
     if method != Method::POST {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
-    if !guest_host_ok(host, port) || !knock_peer_ok(peer, nets) || origin.is_some() {
+    if !guest_host_ok(host, port) || way.is_none() || origin.is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
     if content_type != Some(b"application/json") {
@@ -694,9 +813,9 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Conn<S> {
 
 impl axum::serve::Listener for Conns {
     type Io = Conn;
-    type Addr = SocketAddr;
+    type Addr = Ends;
 
-    async fn accept(&mut self) -> (Conn, SocketAddr) {
+    async fn accept(&mut self) -> (Conn, Ends) {
         loop {
             let (io, at) = match self.inner.accept().await {
                 Ok(x) => x,
@@ -706,16 +825,21 @@ impl axum::serve::Listener for Conns {
                     continue;
                 }
             };
+            let Ok(local) = io.local_addr() else {
+                continue; // gone already
+            };
             if !conn_admit(&mut self.open.lock().unwrap(), at.ip(), self.per_peer) {
                 continue; // dropped here: closed at once
             }
             let open = self.open.clone();
-            return (Conn::new(io, self.deadline, at.ip(), open), at);
+            let ends = Ends { peer: at, local };
+            return (Conn::new(io, self.deadline, at.ip(), open), ends);
         }
     }
 
-    fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.inner.local_addr()
+    fn local_addr(&self) -> std::io::Result<Ends> {
+        let local = self.inner.local_addr()?;
+        Ok(Ends { peer: local, local })
     }
 }
 
@@ -1192,7 +1316,18 @@ pub(crate) mod tests {
         }];
         const JSON: Option<&[u8]> = Some(b"application/json");
         let host = ("192.168.1.20:6683", 6683);
-        let ask = |m: &Method, h, peer: &str, o, ct| knock_request_ok(m, h, p(peer), &nets, o, ct);
+        let ask = |m: &Method, h, peer: &str, o, ct| {
+            let local = p("192.168.1.20:6683");
+            let way = knock_way(
+                Ends {
+                    peer: p(peer),
+                    local,
+                },
+                &nets,
+                None,
+            );
+            knock_request_ok(m, h, way, o, ct)
+        };
         let anna = "192.168.1.33:5000";
         assert_eq!(ask(&Method::POST, host, anna, None, JSON), Ok(()));
         for m in [Method::GET, Method::HEAD, Method::PUT, Method::OPTIONS] {
@@ -1243,6 +1378,173 @@ pub(crate) mod tests {
             assert_eq!(
                 ask(&Method::POST, host, anna, None, ct),
                 Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+            );
+        }
+    }
+
+    #[test]
+    fn a_knock_over_tailscale_must_end_at_this_machines_own_tailscale_address() {
+        let nets = [crate::nearby::Net {
+            ip: "192.168.1.20".parse().unwrap(),
+            mask: "255.255.255.0".parse().unwrap(),
+        }];
+        let ts = Some("100.101.102.103".parse().unwrap());
+        let way = |peer: &str, local: &str, ts| {
+            let at = |s: &str| SocketAddr::new(s.parse().unwrap(), 6683);
+            let ends = Ends {
+                peer: at(peer),
+                local: at(local),
+            };
+            knock_way(ends, &nets, ts)
+        };
+        let phone = "100.101.102.104";
+        assert_eq!(way(phone, "100.101.102.103", ts), Some(Way::Tailnet));
+        assert_eq!(way("192.168.1.33", "192.168.1.20", ts), Some(Way::Home));
+        assert_eq!(way("192.168.1.33", "192.168.1.20", None), Some(Way::Home));
+        for (peer, local, ts, why) in [
+            (phone, "192.168.1.20", ts, "at the home address"),
+            (phone, "100.70.0.9", ts, "at a carrier's address"),
+            (phone, "100.101.102.103", None, "no Tailscale here"),
+            ("100.101.102.103", "100.101.102.103", ts, "this machine"),
+            ("203.0.113.7", "100.101.102.103", ts, "a public address"),
+            (
+                "10.0.0.9",
+                "100.101.102.103",
+                ts,
+                "another network behind it",
+            ),
+            ("::ffff:100.101.102.104", "100.101.102.103", ts, "not IPv4"),
+        ] {
+            assert_eq!(way(peer, local, ts), None, "{why}");
+        }
+        let odd = Some("192.168.1.20".parse().unwrap());
+        assert_eq!(way(phone, "192.168.1.20", odd), None);
+    }
+
+    /// Both clocks as they go when nobody touches them; this run began at 1000.
+    fn at(secs: u64) -> Now {
+        ((secs - 1000) * 1000, secs)
+    }
+
+    #[test]
+    fn a_used_play_link_makes_no_room_while_its_pair_is_there() {
+        let play = |n: u8| format!("p{}", key(n));
+        let mut s = shares_with(0);
+        for i in 0..MAX_PLAYS as u8 {
+            let id = format!("k000000{i}");
+            s.add_play(id.clone(), play(i), at(1000), |_| true).unwrap();
+            assert!(s.spend(&id, at(1000)));
+        }
+        let before = s.clone();
+        let new = |s: &mut Shares, paired: &dyn Fn(&str) -> bool| {
+            s.add_play("k0000020".into(), play(20), at(9000), paired)
+        };
+        assert_eq!(new(&mut s, &|_| true), Err(()));
+        assert_eq!(s, before, "refused: nothing dropped");
+        // the pair of the fourth was taken away: that one goes, not the oldest
+        assert_eq!(new(&mut s, &|id| id != "k0000003"), Ok(()));
+        assert_eq!(s.plays.len(), MAX_PLAYS);
+        assert!(s.plays.iter().all(|p| p.id != "k0000003"));
+        assert_eq!(s.plays[0].id, "k0000000");
+    }
+
+    #[test]
+    fn a_play_link_is_spent_once_and_ended_by_a_request_that_names_it() {
+        let play = |n: u8| format!("p{}", key(n));
+        let mut s = shares_with(1);
+        s.add_play("k0000011".into(), play(1), at(1000), |_| false)
+            .unwrap();
+        assert_eq!(s.check(&play(1)), None, "never a guest's key");
+        assert_eq!(s.check(&key(1)), Some("k0000000"), "beside the same hex");
+        // a start ends an unclaimed one, and keeps the rest
+        let mut read = Shares::parse_file(&s.file_bytes()).unwrap();
+        assert_eq!((read.plays[0].mark, &read.links), (Mark::Void, &s.links));
+        assert!(!read.spend("k0000011", at(1001)));
+        // spent once, and a request in the clear does not make it anything else
+        assert!(!s.spend("k0000000", at(1000)), "an ordinary link");
+        assert!(s.spend("k0000011", at(1000)));
+        assert!(!s.spend("k0000011", at(1000)));
+        assert!(!s.burn(&play(1)));
+        assert_eq!(s.plays[0].mark, Mark::Used);
+        assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
+        // ended by its key in the clear
+        s.add_play("k0000012".into(), play(2), at(1000), |_| false)
+            .unwrap();
+        assert!(!s.burn(&play(9)) && !s.burn(&key(2)));
+        assert!(s.burn(&play(2)));
+        // not written yet: every request that names it asks for that again, until it is
+        assert!(s.burn(&play(2)) && !s.burn(&play(1)));
+        s.unsaved = false;
+        assert!(!s.burn(&play(2)));
+        assert!(!s.spend("k0000012", at(1000)));
+        // too old
+        s.add_play("k0000013".into(), play(3), at(1000), |_| false)
+            .unwrap();
+        let mut late = s.clone();
+        assert!(s.spend("k0000013", at(1599)));
+        assert!(!late.spend("k0000013", at(1600)));
+        assert!(!late.spend("k0000013", at(1599)), "seen as over once");
+        s.revoke("k0000011");
+        assert_eq!((s.plays.len(), s.links.len()), (2, 1));
+        // only what is over makes room
+        for i in 0..MAX_PLAYS as u8 - 2 {
+            s.add_play(format!("k000002{i}"), play(20 + i), at(2000), |_| false)
+                .unwrap();
+        }
+        assert_eq!(s.plays.len(), MAX_PLAYS);
+        s.add_play("k0000030".into(), play(30), at(2000), |_| false)
+            .unwrap();
+        s.add_play("k0000031".into(), play(31), at(2000), |_| false)
+            .unwrap();
+        assert_eq!(
+            s.add_play("k0000032".into(), play(32), at(2000), |_| false),
+            Err(())
+        );
+        assert!(s.plays.iter().all(|p| p.mark == Mark::Fresh));
+        // the file: one bad entry, an id twice, a key twice
+        let ok = String::from_utf8(s.file_bytes()).unwrap();
+        for (what, with) in [
+            ("fresh", "open"),
+            ("k0000030", "k0000031"),
+            ("k0000030", "k0000000"),
+        ] {
+            let bad = ok.replacen(what, with, 1);
+            assert!(Shares::parse_file(bad.as_bytes()).is_err(), "{what}");
+        }
+        let twice = ok.replacen(&play(30), &play(31), 1);
+        assert!(Shares::parse_file(twice.as_bytes()).is_err());
+        // a file from before 0.10 has none
+        let old = br#"{"v":1,"on":true,"port":6683,"links":[]}"#;
+        assert!(Shares::parse_file(old).unwrap().plays.is_empty());
+    }
+
+    #[test]
+    fn a_play_key_is_shown_only_to_a_page_on_this_computer() {
+        let p = |s: &str| s.parse::<SocketAddr>().unwrap();
+        assert!(same_machine(p("127.0.0.1:1")) && same_machine(p("[::1]:1")));
+        assert!(same_machine(p("[::ffff:127.0.0.1]:1")));
+        for far in ["192.168.1.33:1", "100.101.102.103:1", "[fe80::1]:1"] {
+            assert!(!same_machine(p(far)), "{far}");
+        }
+        let mut s = shares_with(0);
+        let k = format!("p{}", key(1));
+        s.add_play("k0000011".into(), k.clone(), at(1000), |_| false)
+            .unwrap();
+        for own in [true, false] {
+            let f = ShareFacts {
+                available: true,
+                now: at(1010),
+                own,
+                ..Default::default()
+            };
+            let v = s.to_json(f, &Usage::default());
+            assert_eq!(v["plays"][0]["state"], "open");
+            assert_eq!(v["plays"][0]["left"], 590);
+            assert_eq!(v.to_string().contains(&k), own);
+            assert_eq!(
+                v["links"],
+                json!([]),
+                "an older page never shows it as a link"
             );
         }
     }
@@ -1331,6 +1633,8 @@ pub(crate) mod tests {
                 site: "https://jaminb.github.io/mote".into(),
                 name: "DESK-PC".into(),
                 torrents: 4,
+                now: at(1010),
+                own: true,
             },
             &u,
         );
@@ -1416,11 +1720,7 @@ pub(crate) mod tests {
         let open = conns.open.clone();
         let conns = conns.tap_io(|_| {});
         tokio::spawn(async move {
-            axum::serve(
-                conns,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
+            axum::serve(conns, app.into_make_service_with_connect_info::<Ends>()).await
         });
         let ask = |path: &'static str| async move {
             let mut s = TcpStream::connect(at).await.unwrap();
