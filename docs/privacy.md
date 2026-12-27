@@ -8,7 +8,7 @@ Mote has no server and no account. This page lists what is kept on your devices,
 
 - the library: torrents' magnet links, names, file lists, what each file is, your edits, what you watched and where you stopped, small thumbnails;
 - the bridge pairing (its port and token), and remotes' pairings;
-- installed plugins, their settings and their own data (at most 5 MiB each, deleted with the plugin);
+- installed plugins, their settings and their own data (at most 5 MiB each, deleted with the plugin). A [library file](files.md#back-up-your-library) you save holds the plugins, their settings only if you tick them (the backup made before a replace always does), and never their own data or what you allowed them;
 - details looked up for films, shows, albums and books (pictures, years, summaries);
 - the page's own files, for offline use (written only by its service worker). Never torrent data.
 - While a file plays in the browser alone, its pieces are held in temporary browser storage and deleted when the torrent closes. Audio being converted is copied there too, and deleted when the player moves on.

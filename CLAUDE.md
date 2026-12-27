@@ -416,7 +416,7 @@ js/dockaudio.js the dock's undecodable audio: which files convert at once, where
 js/pcm.js       the converter's decisions: ffmpeg arguments (speed with the pitch kept), where chunks play (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
-js/libfile.js   library files (.mote): gzip'd v2 JSON, limits, cleaning a stranger's file, plugin entries (tested)
+js/libfile.js   library files (.mote): gzip'd v2 JSON, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
@@ -1936,6 +1936,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (the storage-full rollback is unit-tested only). `.mote` file handling launched from an OS was never run.
   Undo lives in memory and does not survive a reload. Up to 128 MiB of JSON is parsed in one piece: a very large
   file can exhaust a small phone's memory. Plugin `repos` are not written to the file (optional in the design).
+  A plugin's settings are written only when **their settings** is ticked (off by default; the backup before a replace
+  always holds them and says so). An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
+  settings that would change something are offered (`changedSettings`), and two library files are never one source (`sameSource`): the
+  file's word for where a plugin came from proves nothing. The envelope is unchanged (`v: 2`, `f: 1`, no new part). A plugin named or labelled
+  `network` or `backup` (`LATER_NAMES`) installs only from a library file or the bridge's copy (`restores`): neither proves
+  it was installed before, so a stranger's file can bring one too, and the consent dialog is what stands before it.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).

@@ -74,17 +74,17 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed, newNameProblems, defaults, changedSettings } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
-import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
-import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
+import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
+import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
 import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K, markHash } from './health.js'
 
@@ -6336,26 +6336,29 @@ function refused (title, errors) {
 }
 
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
-// to apply once it is installed (a plugin from a library file); the host keeps only declared ones.
+// that came with it (a library file): applied to a new install, and to an installed plugin only when chosen.
 function offerPackage (pkg, source, { settings = null } = {}) {
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
-  const taken = cur ? [] : newNameProblems(m)
+  const taken = cur ? [] : newNameProblems(m, source)
   if (taken.length) return refused(m.name, taken)
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
-  const withSettings = !!settings && Object.keys(settings).length > 0
+  const brings = changedSettings(settings, m, cur ? cur.rec.settings : defaults(m))
+  const withSettings = Object.keys(brings).length > 0
   const model = consentModel(m, source, {
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings
   })
+  const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
   const go = async () => {
+    const take = withSettings && (!choice || choice.checked)
     try {
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
       if (cur) await PL.host.update(pkg, { source, granted })
       else await PL.host.install(pkg, { source, granted })
-      if (withSettings) await PL.host.setSettings(m.id, settings)
+      const saved = !take || await savePluginSettings(m.id, brings, { quiet: true })
       PL.failed = null
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
@@ -6363,7 +6366,7 @@ function offerPackage (pkg, source, { settings = null } = {}) {
       })
       PL.offers = PL.offers.filter(o => o.id !== m.id)
       clearResults()
-      toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
+      if (saved) toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`) // else the failure is what to read
       showPlugins({ quiet: true })
       if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true })
     } catch (err) { toast(err.message, 'bad') }
@@ -6377,6 +6380,7 @@ function offerPackage (pkg, source, { settings = null } = {}) {
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     h('p', { class: 'small' }, model.note),
+    choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote)
   ].filter(Boolean), [{ label: model.confirm, run: go }])
 }
@@ -6539,6 +6543,12 @@ async function keepGone (id) {
   showPlugins({ quiet: true })
 }
 
+// -> whether they are saved. A store that is full keeps the old ones, and the user hears it.
+async function savePluginSettings (id, values, { quiet = false } = {}) {
+  try { await PL.host.setSettings(id, values) } catch (err) { toast(`Settings not saved: ${err.message}`, 'bad'); return false }
+  if (!quiet) toast('Settings saved')
+  return true
+}
 function settingsForm (row) {
   const vals = PL.host.settings(row.id)
   const fields = row.settings.map(s => {
@@ -6555,8 +6565,7 @@ function settingsForm (row) {
       ev.preventDefault()
       const out = {}
       for (const el of ev.target.querySelectorAll('input, select')) out[el.name] = el.type === 'checkbox' ? el.checked : el.value
-      await PL.host.setSettings(row.id, out)
-      toast('Settings saved')
+      await savePluginSettings(row.id, out)
     }
   }, fields, h('div', { class: 'actions' }, h('button', { class: 'btn sm', type: 'submit' }, 'save')))
 }
@@ -7688,11 +7697,10 @@ async function ensureExport () {
   IO.ex.building = true
   try {
     const snap = await lib.snapshot()
-    const plug = await pluginSection(PL.host?.list() || [])
+    const plug = await pluginSection(PL.host?.list() || [], { settings: true }) // the ticks decide in repack
     const m = await measure(snap, plug)
     Object.assign(IO.ex, { key, snap, plug, m, bytes: null })
-    if (!IO.ex.parts) IO.ex.parts = { progress: true, edits: true, art: true, plugins: true }
-    for (const k of ['progress', 'edits', 'art', 'plugins']) if (!m[k].n) IO.ex.parts[k] = false
+    if (!IO.ex.parts) IO.ex.parts = { ...EXPORT_DEFAULTS }
   } catch (err) {
     IO.ex.status = IO_TEXT.buildFailed(err.message || String(err)); IO.ex.alert = true
   } finally { IO.ex.building = false }
@@ -7705,13 +7713,14 @@ async function ensureExport () {
 function repack (wait = 200) {
   clearTimeout(IO.ex.timer)
   IO.ex.bytes = null
+  // a pack under way holds the ticks of before (perhaps settings just left out): it must not become the file
+  const seq = ++IO.ex.seq
   updateSave()
   IO.ex.timer = setTimeout(async () => {
-    const seq = ++IO.ex.seq
     const { snap, plug, parts } = IO.ex
     if (!snap) return
     try {
-      const bytes = await pack(selectParts(snap, parts), parts.plugins ? plug : null)
+      const bytes = await pack(selectParts(snap, parts), choosePlugins(plug, parts))
       if (seq !== IO.ex.seq) return
       IO.ex.bytes = bytes
     } catch (err) { IO.ex.status = IO_TEXT.buildFailed(err.message || String(err)); IO.ex.alert = true }
@@ -7740,7 +7749,7 @@ function ioCard (total, kinds, pics) {
 function exportColumn () {
   const items = lib.all()
   const m = IO.ex.m
-  const parts = IO.ex.parts
+  const parts = IO.ex.parts || EXPORT_DEFAULTS
   const hasPlugins = (PL.host?.list() || []).length > 0
   const out = [h('h2', { id: 'io-ex-h' }, 'export')]
   if (!items.length && !hasPlugins) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(IO_TEXT.nothing))
@@ -7751,12 +7760,12 @@ function exportColumn () {
   }
   const rows = m
     ? exportRows(m)
-    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: 1 }, edits: { n: 1 }, art: { n: 1 }, plugins: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…', off: false }))
-  const shown = rows.filter(r => items.length ? true : r.id === 'plugins')
+    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: 1 }, edits: { n: 1 }, art: { n: 1 }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…', off: false }))
+  const shown = rows.filter(r => items.length ? true : r.id === 'plugins' || r.id === 'settings')
   const opt = r => {
-    const on = r.fixed || (!r.off && (parts ? parts[r.id] : true))
-    return h('label', { class: 'opt' + (r.off ? ' off' : ''), title: r.hint || null },
-      h('input', { type: 'checkbox', checked: on || null, disabled: r.fixed || r.off || !m || null, data: { k: 'io-part:' + r.id }, onchange: ev => { IO.ex.parts[r.id] = ev.target.checked; repack() } }),
+    const { on, off } = exportTick(r, parts)
+    return h('label', { class: 'opt' + (off ? ' off' : ''), title: r.hint || null },
+      h('input', { type: 'checkbox', checked: on || null, disabled: r.fixed || off || !m || null, data: { k: 'io-part:' + r.id }, onchange: ev => { IO.ex.parts[r.id] = ev.target.checked; if (rows.some(x => x.needs === r.id)) showBackup({ quiet: true }); repack() } }),
       h('span', {}, r.label, r.hint && h('small', { class: 'small' }, r.hint)),
       h('span', { class: 'n' }, r.count),
       h('span', { class: 'sz' }, r.size))
@@ -7815,7 +7824,7 @@ async function readLibFile (file) {
     return
   }
   const checks = new Map()
-  for (const p of data.plugins) checks.set(p.id, zipCheck(p, p.zip ? await fromZip(p.zip) : null))
+  for (const p of data.plugins) checks.set(p.id, entryCheck(p, p.zip ? await fromZip(p.zip) : null))
   const kinds = new Map()
   const kindOf = e => { if (!kinds.has(e.h)) kinds.set(e.h, lib.kindOf(e)); return kinds.get(e.h) }
   IO.file = { name: plainFileName(file.name), size: file.size, data, counts: countParts(data.payload), checks, kindOf }
@@ -7861,7 +7870,7 @@ async function runImport () {
     if (p.mode === 'replace' && IO.backup) {
       try {
         // a backup that is too large to import again would be no backup: packBackup keeps it under the limit
-        const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || []))
+        const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || [], { settings: true }))
         downloadBytes(bytes, libFileName(new Date(), 'before-import'))
       } catch {
         Object.assign(IO, { stage: 'preview', status: '', error: IO_TEXT.backupFailed, progress: null })
@@ -7937,7 +7946,8 @@ function previewBlock () {
       model.modes.map(m => h('label', {},
         h('input', { type: 'radio', name: 'io-mode', value: m.id, checked: IO.mode === m.id || null, 'aria-describedby': 'io-mode-' + m.id, data: { k: 'io-mode:' + m.id }, onchange: () => { IO.mode = m.id; again() } }),
         h('span', {}, m.label), h('small', { id: 'io-mode-' + m.id }, m.words)))),
-    model.backupOffer && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: IO.backup || null, data: { k: 'io-backup' }, onchange: ev => { IO.backup = ev.target.checked } }), 'save a backup of this library first'),
+    model.backupOffer && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: IO.backup || null, data: { k: 'io-backup' }, onchange: ev => { IO.backup = ev.target.checked } }), IO_TEXT.backup),
+    model.backupOffer && (PL.host?.list() || []).some(p => Object.keys(p.rec.settings || {}).length) && h('p', { class: 'small' }, IO_TEXT.backupSettings),
     ...model.notices.map(n => h('p', { class: 'notice' }, n)),
     h('div', { class: 'ioact' },
       h('button', { class: 'btn' + (model.button.danger ? ' danger' : ''), type: 'button', data: { k: 'io-go' }, disabled: model.button.disabled || null, onclick: runImport }, model.button.label),
@@ -7953,11 +7963,11 @@ function pluginsBlock () {
     const r = await fromZip(e.zip)
     const c = zipCheck(e, r)
     if (!c.ok) { toast(`${e.name}: failed the checks: ${c.error}`, 'bad'); return }
-    offerPackage(r.pkg, { kind: 'library', name: IO.file.name }, { settings: e.settings })
+    offerPackage(r.pkg, librarySource(IO.file.name, e.source), { settings: e.settings })
   }
   const useSettings = (e, name) => confirmBox(IO_TEXT.settingsTitle, [h('p', {}, IO_TEXT.settingsBody(name))], [{
     label: 'use them',
-    run: async () => { await PL.host.setSettings(e.id, e.settings); toast('Settings saved'); showBackup({ quiet: true }) }
+    run: async () => { if (await savePluginSettings(e.id, e.settings)) showBackup({ quiet: true }) }
   }])
   return h('section', { class: 'ioplug', 'aria-labelledby': 'io-pl-h' },
     h('h3', { id: 'io-pl-h' }, 'plugins in this file'),
@@ -7965,7 +7975,7 @@ function pluginsBlock () {
     h('div', { class: 'list' }, rows.map(r => {
       const e = list.find(x => x.id === r.id)
       return h('div', { class: 'row' },
-        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, r.name, h('span', { class: 'pver' }, ' ' + r.version)), h('div', { class: 'rs' }, h('span', { class: r.failed ? 'bad' : null }, r.text))),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, r.name, h('span', { class: 'pver' }, ' ' + r.version)), h('div', { class: 'rs' }, h('span', { class: r.failed ? 'bad' : null }, r.text), r.asks && h('span', {}, r.asks), r.from && h('span', {}, r.from))),
         h('div', { class: 'ract' },
           PL.host && r.action === 'review' && h('button', { class: 'btn sm sec', type: 'button', data: { k: r.key }, onclick: () => review(e) }, 'review'),
           PL.host && r.action === 'settings' && h('button', { class: 'link', type: 'button', data: { k: r.key }, onclick: () => useSettings(e, r.name) }, 'use its settings')))

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -31,6 +31,10 @@ describe('plugin-page: words', () => {
     expect(sourceText({ kind: 'dir' })).toBe('folder ')
     expect(sourceText({ kind: 'library', name: 'mote-library-2026-12-01.mote' })).toBe('library file mote-library-2026-12-01.mote')
     expect(sourceText({ kind: 'library' })).toBe('library file')
+    expect(librarySource('b.mote', { kind: 'repo', address: 'github.com/a/b', commit: 'x' })).toEqual({ kind: 'library', name: 'b.mote', address: 'github.com/a/b' })
+    expect(librarySource('b.mote', { kind: 'library', address: 'github.com/a/b' }).address).toBe('github.com/a/b')
+    for (const s of [null, { kind: 'zip', name: 'p.zip' }, { kind: 'zip', address: 'github.com/a/b' }, { kind: 'repo', address: 'not one' }]) expect(librarySource('b.mote', s)).toEqual({ kind: 'library', name: 'b.mote' })
+    expect(sourceText({ kind: 'library', name: 'b.mote', address: 'github.com/a/b' })).toBe('library file b.mote, said to be from repository github.com/a/b')
     expect(sourceText({ kind: '?' })).toBe('unknown source')
     expect(sourceText(null)).toBe('unknown source')
   })
@@ -51,6 +55,17 @@ describe('plugin-page: words', () => {
     expect(u.permissions.find(p => p.id === 'ui').added).toBe(false)
     expect(u.hosts[0].added).toBe(true)
     expect(u.confirm).toBe('update')
+    // an installed plugin keeps its settings unless the user chooses the file's
+    const rep = { name: 'Finder', version: '1.1.0', source: { kind: 'library', name: 'mine.mote' } }
+    const up = consentModel(M, { kind: 'library', name: 'a.mote' }, { settings: true, replaces: rep })
+    expect(up.settingsNote).toBe(null)
+    expect(up.settingsChoice).toBe('replace my settings with the ones in the file')
+    expect(consentModel(M, { kind: 'library' }, { settings: false, replaces: rep }).settingsChoice).toBe(null)
+    expect(consentModel(M, { kind: 'library' }, { settings: true }).settingsChoice).toBe(null)
+    // two library files are two sources, whatever they are called
+    expect(up.warnings.join()).toMatch('different source')
+    expect(consentModel(M, rep.source, { replaces: rep }).warnings.join()).toMatch('different source')
+    expect(consentModel(M, { kind: 'repo', address: 'x' }, { replaces: { ...rep, source: { kind: 'repo', address: 'x' } } }).warnings).toEqual([])
     const bare = validateManifest({ mote: 1, id: 'a.b', name: 'B', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'm.js', files: ['m.js'] }).manifest
     expect(consentModel(bare, null).nothing).toBe(true)
     expect(consentModel(bare, null).facts.map(f => f[0])).not.toContain('homepage')
