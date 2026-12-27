@@ -13,6 +13,14 @@ export const chunkRate = r => (r > 0 && Number.isFinite(r)) ? Math.round(r * 100
 /** Ask a file's length again after this failure? Only when the converter was stopped under it (the theater). */
 export const probeAgain = (err, attempt, tries = 3) => attempt < tries && /terminate/i.test(err?.message || '')
 
+/**
+ * Did a run fail only because its slice holds no sound? A gap in a DTS track, or one that starts later, gives ffmpeg
+ * no packet to know the format from, and it ends with an error where AC3 gives nothing. Not when packets were there
+ * and could not be read. log: the run's last lines. The converter goes on working after it.
+ */
+export const soundless = log => log.some(l => /cannot determine format of input stream .* after EOF/i.test(l)) &&
+  !log.some(l => /error while decoding|error submitting|invalid data/i.test(l))
+
 /** atempo filters for a rate (each takes 0.5-2, so they are chained beyond that). [] at 1. */
 export function atempoChain (rate) {
   if (!(rate > 0) || rate === 1) return []

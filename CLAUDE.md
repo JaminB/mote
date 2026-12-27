@@ -915,6 +915,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   sound goes to 48 kHz before ffmpeg places it: 44.1 and 32 kHz tracks lost more sound with every chunk. Checked in the
   vendored converter in headless Chrome: made AC3 and DTS files (length, gaps, the tone's place) and nine real films
   against native ffmpeg; 48 kHz output is unchanged byte for byte. Not checked by ear.
+  A slice in a gap of a DTS track makes ffmpeg fail; `soundless` (`pcm.js`) knows it by its words and it counts as silence.
 * A film's sound in short runs (`soundplan.js`, PcmPlayer with `cells`): only for a Matroska film in the theater. The dock
   and files copied whole keep 10 s chunks and 20 s ahead (`cell` = `run` = 10). Sound is kept in cells of 2 s; one run makes
   1 to 5 of them (`nextRun`), and `CORE_CHUNKS` counts runs. The hold (`holdNeeded`) is the least of 5 to 20 s with which
@@ -942,7 +943,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read while the hidden player
   probes, and settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
   them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
-  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Checked
+  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). A probe that
+  cannot tell waits 3 s more for the header; both stop when the player closes. Checked
   in headless Chrome: on 19 real and 14 made files, no "silent" the probe did not also give, in about 10 ms instead of
   1.6 s; on five of them at 200 KB/s with nothing cached, no later than the probe alone; and in the page with a stand-in bridge. Not run: other
   browsers, a real swarm. A Matroska film with no audio track still goes through the probe, which calls it silent.

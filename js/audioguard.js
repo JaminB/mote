@@ -60,6 +60,7 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
 
 // Matroska's names of the codecs browsers mostly cannot play, and what each is called in a MIME type
 const CODECS = [[/^A_EAC3$/, ['ec-3']], [/^A_AC3(?:\/|$)/, ['ac-3']], [/^A_DTS(?:\/|$)/, ['dtsc', 'dtse', 'dtsh', 'dtsl']], [/^A_(?:TRUEHD|MLP)$/, ['mlpa']]]
+const HEADER_WAIT = 3000 // ms a header still has to answer once the probe could not tell
 const BOXES = ['audio/mp4', 'video/mp4', 'video/x-matroska']
 
 /**
@@ -76,17 +77,38 @@ export function headerVerdict (codecs, can) {
 /**
  * Whether a film's sound plays, by the first way that knows. header(signal) -> 'silent' | null; probe(signal)
  * -> 'ok' | 'silent' | 'unknown' (it plays a little of the film). Both start at once, so a header that is slow
- * to come, or fails, never holds up the probe. The one not needed is stopped.
+ * to come, or fails, never holds up a probe that knows; one that does not gives the header `wait` ms more. The
+ * one not needed is stopped, both when signal aborts (the player closed): 'unknown' then.
  */
-export async function soundVerdict ({ header, probe }) {
+export async function soundVerdict ({ header, probe, signal = null, wait = HEADER_WAIT }) {
   const stop = new AbortController()
   const never = new Promise(() => {})
+  let timer; let leave
+  const left = new Promise(resolve => { leave = () => resolve('unknown') })
+  if (signal?.aborted) return 'unknown'
+  signal?.addEventListener('abort', leave)
   try {
+    const head = header(stop.signal).catch(() => null)
     return await Promise.race([
-      header(stop.signal).then(v => v === 'silent' ? v : never, () => never),
-      probe(stop.signal)
+      left,
+      head.then(v => v === 'silent' ? v : never),
+      probe(stop.signal).then(v => v !== 'unknown' ? v : Promise.race([head.then(h => h || v), new Promise(resolve => { timer = setTimeout(() => resolve(v), wait) })]))
     ])
-  } finally { stop.abort() }
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', leave); stop.abort() }
+}
+
+/**
+ * Waits until a media element knows its file. -> true; false when it cannot play it (its error may have come
+ * before or come now) or signal aborts: the wait would never end.
+ */
+export function hasMetadata (v, signal) {
+  if (v.error || signal?.aborted) return Promise.resolve(false)
+  if (v.readyState >= 1) return Promise.resolve(true)
+  return new Promise(resolve => {
+    const ends = [[v, 'loadedmetadata', () => end(true)], [v, 'error', () => end(false)], ...(signal ? [[signal, 'abort', () => end(false)]] : [])]
+    const end = ok => { for (const [t, ev, fn] of ends) t.removeEventListener(ev, fn); resolve(ok) }
+    for (const [t, ev, fn] of ends) t.addEventListener(ev, fn)
+  })
 }
 
 /**

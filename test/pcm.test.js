@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { atempoChain, chunkArgs, chunkSpan, aheadOf, placeChunk, keepChunk, chunkRate, probeAgain, RAMP } from '../js/pcm.js'
+import { atempoChain, chunkArgs, chunkSpan, aheadOf, placeChunk, keepChunk, chunkRate, probeAgain, RAMP, soundless } from '../js/pcm.js'
 
 const base = { idx: 3, chunk: 10, sr: 48000, path: '/in/input', out: '/c3.pcm' }
 const af = args => args[args.indexOf('-af') + 1]
@@ -165,5 +165,16 @@ describe('probeAgain: asking a file\'s length again', () => {
     expect(probeAgain(stopped, 3)).toBe(false)
     expect(probeAgain(new Error('the converter stopped responding'), 1)).toBe(false)
     expect(probeAgain(null, 1)).toBe(false)
+  })
+})
+
+describe('soundless: a run that failed only because its slice holds no sound', () => {
+  // the vendored converter's words for a slice inside a gap of a DTS track
+  const gap = ['Cannot determine format of input stream 0:1 after EOF', 'Error marking filters as finished', 'Conversion failed!', 'Aborted()']
+  it('knows it by ffmpeg\'s words', () => expect(soundless(['Stream mapping:', ...gap])).toBe(true))
+  it('not when packets were there and could not be read, nor any other failure', () => {
+    expect(soundless(['[dca @ 0x1] Error submitting packet to decoder: Invalid data found', ...gap])).toBe(false)
+    expect(soundless(['Conversion failed!', 'Aborted()'])).toBe(false)
+    expect(soundless([])).toBe(false)
   })
 })

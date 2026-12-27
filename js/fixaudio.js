@@ -21,7 +21,7 @@ const CELL_TAIL = 0.25 // s read past the last cell: the slicer checks where the
 import { AUDIO_AHEAD } from './stages.js'
 import { createChunkPlan } from './audioguard.js'
 import { logDuration } from './dockaudio.js'
-import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, RAMP } from './pcm.js'
+import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, soundless, RAMP } from './pcm.js'
 import { AHEAD, CELL, PEAKS, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from './soundplan.js'
 
 let ff = null
@@ -108,6 +108,7 @@ export async function convertChunk (idx, { path = '/in/input', abs = false, star
   const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
   const work = (async () => {
     const { code, log } = await exec(f, chunkArgs({ idx, chunk, n, over, lively, sr: SR, path, out, abs, start, gapless, rate }), heard)
+    if (code !== 0 && soundless(log)) return new Uint8Array(0)
     const tail = log.slice(-4).join(' | ')
     if (code !== 0) throw fault(/matches no streams|no audio/i.test(tail) ? 'fatal' : 'convert', 'ffmpeg could not read the audio: ' + tail)
     const data = await f.readFile(out)

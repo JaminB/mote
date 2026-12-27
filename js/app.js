@@ -23,7 +23,7 @@ import { pipeline, torrentLine, dockState, LABEL, startAt, rateChoices, BOOK_RAT
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
-import { createStreamGuard, createSoundWatch, exactReader, headerVerdict, soundVerdict } from './audioguard.js'
+import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -3505,7 +3505,7 @@ function openTheater (hash, idx) {
     hash, idx, kind: f.m.kind, loader, stage: h('div', { class: 'stage held' }, loader.el),
     phase: 'start', wantPlay: true, seek: null, stall: false, stallAt: 0, verdict: null, fx: null, error: null, loaded: false,
     opened: Date.now(), recv: -1, recvAt: Date.now(), activeId: null, activeAt: Date.now(), noticeShown: false, noticeUntil: 0,
-    codec: f.m.acodec || null
+    codec: f.m.acodec || null, gone: new AbortController() // aborted when the player closes
   }
   tv.tracks = pluginTracks(tv)
   tv.headMark = makeMark()
@@ -4155,7 +4155,8 @@ async function fillTheater (t, idx, kind) {
   // Decide BEFORE anything plays whether the browser can decode this file's audio.
   const verdict = await soundVerdict({
     header: signal => MKV.test(f.path) ? headerAudio(f, signal) : Promise.resolve(null),
-    probe: signal => probeAudio(url, signal, () => tv !== mine)
+    probe: signal => probeAudio(url, signal, () => tv !== mine),
+    signal: mine.gone.signal
   })
   if (tv !== mine) return
   mine.verdict = verdict
@@ -4276,6 +4277,7 @@ const removeOpfs = name => navigator.storage.getDirectory().then(r => r.removeEn
 
 async function fixAudio (mine, auto = false) {
   if (!mine?.video) return
+  if (mine.error || mine.video.error) return // no picture to give the sound to
   if (mine.fixing) return skipAudio(mine)
   if (mine.player) return toast('Audio is already converted.')
   const v = mine.video; const hash = mine.hash; const idx = mine.idx
@@ -4292,7 +4294,10 @@ async function fixAudio (mine, auto = false) {
   import('./fixaudio.js').then(fx => { if (mine.fixing && tv === mine) return fx.ffmpeg() }).catch(() => {}) // it loads while the index is read; the player asks again
   let ok = false
   try {
-    if (v.readyState < 1) await new Promise(r => v.addEventListener('loadedmetadata', r, { once: true }))
+    if (!await hasMetadata(v, mine.abort.signal)) {
+      if (tv === mine) import('./fixaudio.js').then(fx => fx.cancel()) // the film cannot play: no converter
+      return
+    }
     const fx = await import('./fixaudio.js')
     const kind = MKV.test(f.path) ? 'mkv' : 'copy'
     mine.opfsName = newTemp(hash, idx) // known before the copy starts, so a cancelled one is removed
@@ -4395,7 +4400,7 @@ function disposeTheater () {
   tv.tracks.dispose()
   clearInterval(tv.watch); clearInterval(tv.tick); clearInterval(tv.alive)
   tv.loader.swarm.end()
-  tv.abort?.abort()
+  tv.gone.abort(); tv.abort?.abort()
   tv.player?.destroy()
   if (tv.fixing) import('./fixaudio.js').then(fx => fx.cancel())
   if (tv.opfsName) removeOpfs(tv.opfsName)
