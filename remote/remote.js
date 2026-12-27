@@ -233,7 +233,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   /* ---- what the TV says ---- */
   // However often that Mote speaks, it costs one refusal on screen at a time and one write a second.
-  const buzzDue = pace(150); const toastDue = pace(7000) // as long as the toast stands (ui.js)
+  const buzzDue = pace(150); const toastDue = pace(8000) // the toast stands for 7 s (ui.js)
   const hints = hintKeeper(h => {
     if (!S.tv || (S.tv.h || '') === h) return
     S.rec = hintTv(S.rec, S.tv.room, h); save()
