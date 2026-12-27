@@ -984,14 +984,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
 * A film's sound in short runs (`soundplan.js`, PcmPlayer with `cells`): only for a Matroska film in the theater. The dock
   and files copied whole keep 10 s chunks and 20 s ahead (`cell` = `run` = 10). Sound is kept in cells of 2 s; one run makes
-  1 to 5 of them (`nextRun`), and `CORE_CHUNKS` counts runs. The hold (`holdNeeded`) is the least of 5 to 30 s with which
+  1 to 5 of them (`nextRun`), and `CORE_CHUNKS` counts runs. The hold (`holdNeeded`) is the least, from 5 s, with which
   the next two minutes would not stop again, played through the film's own index at three quarters of the measured supply:
   what the network brings, but at most twice what the slices brought (`createSupply`), so a cached beginning does not hide
   a slow swarm; of a file all here, what the slices brought. After falling behind it is at least 20 s. A network
-  figure of 0 for a file not all here gives 30 s while the reads are quick (what is on disk is there at once); once
+  figure of 0 for a file not all here gives the most while the reads are quick (what is on disk is there at once); once
   they took 2 s only they count. A source that brings the film in bursts looks fast at first, so `least` asks for 20 s until 10 s
-  of reading were seen, then for the longest pause without a byte and 8 s more; the read in hand counts in both. The 10 s
-  chunks before held 20 to 30 s, by where in a chunk the film began. Nothing measured and 20 s ready is enough: there may
+  of reading were seen, then for the longest pause without a byte and 8 s more; the read in hand counts in both. It never
+  asks for more than the 10 s chunks before held (`mostAt`): 20 s from the start of a film, 20 to 30 s elsewhere, by where in a
+  chunk it begins, so no film starts later than it did. Nothing measured and 20 s ready is enough: there may
   be nothing left to read. "Fell behind" is said only when sound at this speed had played since the last seek or change. A seek or a speed change drops a slice nobody waits for (`stillWanted`), which is
   no failure. Cells start on whole samples (`placeCell`): a start between two is resampled and heard as a tick.
   `PcmPlayer.progress()` is the one progress shape, for the words (`fixStep`) and for a picture of it; its comment names

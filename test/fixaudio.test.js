@@ -115,16 +115,16 @@ describe('PcmPlayer with cells', () => {
     expect(dry()).toBe(false)
     player.destroy()
   })
-  it('a source that stands still raises what must be ready, up to 30 s', async () => {
+  it('a source that stands still raises what must be ready, up to 20 s from the start of a film', async () => {
     const { player } = playing({ network: () => 1e7 })
     await player.start(true)
     expect(player.needed()).toBe(20) // seen for a moment only
     player.supply.add(1e8, 10000)
     expect(player.needed()).toBe(5)
-    player.supply.quiet(14000)
-    expect(player.needed()).toBe(22)
+    player.supply.quiet(8000)
+    expect(player.needed()).toBe(16)
     player.supply.quiet(60000)
-    expect(player.needed()).toBe(30)
+    expect(player.needed()).toBe(20)
     player.fell = true; player.supply.reset(); player.supply.add(1e8, 10000)
     expect(player.needed()).toBe(20)
     player.destroy()

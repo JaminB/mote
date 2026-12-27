@@ -10,7 +10,9 @@ export const RUN = 10 // s of film the longest run covers
 export const AHEAD = 90 // s converted past the playhead, then the converter rests
 export const LEAST = 5 // s of sound ahead that are enough when the film arrives much faster than it plays
 export const UNSURE = 20 // the same while the supply was seen only for a moment: it may come in bursts
-export const MOST = 30 // the most asked for. The 10 s chunks before held 20 to 30 s, by where in a chunk the film began
+const BEFORE = 20 // s the hold was before: up to the end of a 10 s chunk, so 20 s from the start of a film, 20 to 30 s elsewhere
+// the most asked for at t: never more than that, or a film on a slow line would start later than it did
+const mostAt = (t, run) => Math.ceil((t + BEFORE) / run) * run - t
 export const PEAKS = 8 // peaks a second kept for drawing
 
 const MARGIN = 0.75 // the share of the measured supply counted on: it changes, and the picture's own read shares it
@@ -105,11 +107,11 @@ export function createSupply (now = Date.now) {
 
 /**
  * Seconds of sound to have ready before the film plays: the least with which it would not stop again in the next
- * two minutes, from the film's own index and the supply, between `least` and `most`.
+ * two minutes, from the film's own index and the supply, between `least` and `most` (mostAt).
  * reach(t): the byte up to which the file must be read for the sound until t. supply: bytes/s; rate: playing
  * speed; work: s of converting for a second of film.
  */
-export function holdNeeded ({ t, reach, supply, last, rate = 1, work = 0, cell = CELL, run = RUN, ahead = AHEAD, least = LEAST, most = MOST }) {
+export function holdNeeded ({ t, reach, supply, last, rate = 1, work = 0, cell = CELL, run = RUN, ahead = AHEAD, least = LEAST, most = mostAt(t, run) }) {
   const v = supply * MARGIN
   const end = (last + 1) * cell
   const lasts = h => {

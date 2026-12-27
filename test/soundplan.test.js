@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { statSync } from 'node:fs'
-import { AHEAD, CELL, CORE_BYTES, LEAST, MOST, UNSURE, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from '../js/soundplan.js'
+import { AHEAD, CELL, CORE_BYTES, LEAST, UNSURE, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from '../js/soundplan.js'
 
 const SR = 48000
 const set = (...cells) => { const s = new Set(cells); return i => s.has(i) }
@@ -132,20 +132,25 @@ describe('createSupply least: how far a quick start is believed', () => {
 
 describe('holdNeeded: seconds ready before the film plays', () => {
   const flat = 5e5 // bytes a second of film
-  const film = { t: 100, reach: t => t * flat, last: 1799 }
+  const film = { t: 101, reach: t => t * flat, last: 1799 }; const most = 29 // up to the end of a 10 s chunk
   it('is the least when the source is clearly faster than the film', () => {
     for (const x of [3, 4, 100]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(LEAST)
   })
   it('is the most when it is barely as fast, slower, or silent', () => {
-    for (const x of [1, 0.5, 0]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(MOST)
+    for (const x of [1, 0.5, 0]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(most)
     expect(holdNeeded({ ...film, supply: 1.2 * flat })).toBeGreaterThan(20)
     expect(holdNeeded({ ...film, supply: 100 * flat, least: UNSURE })).toBe(UNSURE)
-    expect(holdNeeded({ ...film, supply: 100 * flat, least: 99 })).toBe(MOST)
+    expect(holdNeeded({ ...film, supply: 100 * flat, least: 99 })).toBe(most)
   })
   it('never falls when the source gets slower', () => {
     const h = [4, 3, 2.5, 2, 1.8, 1.6, 1.4, 1.3, 1.2].map(x => holdNeeded({ ...film, supply: x * flat }))
     expect([...h].sort((a, b) => a - b)).toEqual(h)
     expect(h.some(x => x > LEAST && x < 20)).toBe(true)
+  })
+  it('never asks for more than the 10 s chunks before it held: two whole ones from the start, 20 to 30 s elsewhere', () => {
+    const busy = t => t * 836e3 + Math.min(t, 30) * 232e3 // a real film's first minutes: 1.07 MB/s for 30 s, then 0.84
+    expect(holdNeeded({ t: 0, reach: busy, last: 673, supply: 1e6 })).toBe(20) // 16 would do at this speed
+    for (const [t, s] of [[0, 20], [100, 20], [101, 29], [309.5, 20.5]]) expect(holdNeeded({ ...film, t, supply: 0 })).toBeCloseTo(s)
   })
   it('sees a costly scene coming in the film\'s index', () => {
     const reach = t => t * flat + Math.max(0, Math.min(20, t - 130)) * 3 * flat // four times the bytes for 20 s
