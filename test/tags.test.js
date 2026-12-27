@@ -23,6 +23,12 @@ describe('readRange', () => {
   const f = fileOf('x.mp3', Uint8Array.from({ length: 100 }, (_, i) => i))
   it('reads an inclusive range', async () => expect([...(await readRange(f, 10, 14))]).toEqual([10, 11, 12, 13, 14]))
   it('clamps the end to the file length', async () => expect((await readRange(f, 95, 500)).length).toBe(5))
+  it('says how many bytes have come so far', async () => {
+    const seen = []
+    const slow = { length: 9, stream: () => new ReadableStream({ start (c) { c.enqueue(new Uint8Array(4)); c.enqueue(new Uint8Array(5)); c.close() } }) }
+    await readRange(slow, 0, 8, 1000, null, false, n => seen.push(n))
+    expect(seen).toEqual([4, 9])
+  })
   it('returns nothing for an inverted range', async () => expect((await readRange(f, 50, 40)).length).toBe(0))
   it('rejects at once when already aborted, without opening a stream', async () => {
     const ctl = new AbortController(); ctl.abort()

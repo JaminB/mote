@@ -35,8 +35,9 @@ const flag = v => /^\s*1/.test(v) || undefined
  * need every byte must check the length). With an AbortSignal it stops reading and rejects on abort.
  * peek: a read inside the file for its tags or picture, not playback; the bridge then neither counts the
  * file as watched nor keeps fetching it (`?peek=1`). WebTorrent ignores the option.
+ * onBytes(n): n bytes have arrived so far.
  */
-export async function readRange (file, start, end, timeoutMs = 20000, signal = null, peek = false) {
+export async function readRange (file, start, end, timeoutMs = 20000, signal = null, peek = false, onBytes = null) {
   const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' })
   if (signal?.aborted) throw aborted()
   end = Math.min(end, file.length - 1)
@@ -52,6 +53,7 @@ export async function readRange (file, start, end, timeoutMs = 20000, signal = n
       const { value, done } = await reader.read()
       if (done) break
       chunks.push(value); total += value.length
+      onBytes?.(total)
     }
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop) }
   if (signal?.aborted) throw aborted()

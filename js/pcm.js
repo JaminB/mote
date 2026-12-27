@@ -25,7 +25,9 @@ export function atempoChain (rate) {
 }
 
 /**
- * ffmpeg's arguments for chunk `idx` (interleaved 16-bit stereo PCM at `sr`).
+ * ffmpeg's arguments for chunk `idx` (interleaved 16-bit stereo PCM at `sr`), or for the n chunks from it on.
+ * over: seconds more than that of a stretched slice, for the caller to cut: atempo leaves out a little at the end.
+ * lively: say often how far the run is (ffmpeg's own half second is longer than most runs).
  * abs: the input is a slice whose packets keep the file's timestamps (from `start` on): keep them (-copyts)
  * and cut at the absolute time. Otherwise the input is the whole file and ffmpeg seeks in it.
  * gapless: no first_pts (a slice of a file that is only sound; first_pts there dropped far more than the lead).
@@ -33,20 +35,22 @@ export function atempoChain (rate) {
  * rate (44.1 kHz).
  * rate: playback rate; away from 1 the cut is made before atempo (a cut after it would count sped-up time).
  */
-export function chunkArgs ({ idx, chunk, sr, path, out, abs = false, start = 0, gapless = false, rate = 1 }) {
+export function chunkArgs ({ idx, chunk, sr, path, out, abs = false, start = 0, gapless = false, rate = 1, n = 1, over = 0, lively = false }) {
+  const span = n * chunk
   const from = idx * chunk + (abs ? start : 0)
   // time without audio packets (a gap, a track that starts late) becomes silence, so what follows stays in sync
   const fill = gapless ? `aresample=${sr}:async=1` : `${abs ? `aresample=${sr},` : ''}aresample=${sr}:async=1:first_pts=${Math.round((abs ? from : 0) * sr)}`
   const tempo = atempoChain(rate)
   const tail = ['-ac', '2', '-ar', String(sr), '-f', 's16le', '-y', out]
+  const say = ['-hide_banner', ...(lively ? ['-stats_period', '0.1'] : [])]
   const pick = ['-map', '0:a:0', '-vn', '-sn', '-dn']
   if (abs && tempo.length) {
-    const af = [fill, `atrim=start=${from}:end=${from + chunk}`, 'asetpts=PTS-STARTPTS', ...tempo].join(',')
-    return ['-hide_banner', '-copyts', '-i', path, ...pick, '-af', af, ...tail]
+    const af = [fill, `atrim=start=${from}:end=${from + span + over}`, 'asetpts=PTS-STARTPTS', ...tempo].join(',')
+    return [...say, '-copyts', '-i', path, ...pick, '-af', af, ...tail]
   }
-  const cut = ['-ss', String(from), '-t', String(chunk)]
+  const cut = ['-ss', String(from), '-t', String(span)]
   const af = [fill, ...tempo].join(',')
-  return ['-hide_banner', ...(abs ? ['-copyts', '-i', path, ...cut] : [...cut, '-i', path]), ...pick, '-af', af, ...tail]
+  return [...say, ...(abs ? ['-copyts', '-i', path, ...cut] : [...cut, '-i', path]), ...pick, '-af', af, ...tail]
 }
 
 /** Seconds of sound a chunk converted at `rate` should hold (a short one is padded with silence to this). */

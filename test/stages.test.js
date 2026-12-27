@@ -191,21 +191,55 @@ describe('pipeline: preparing audio', () => {
     expect(r.fraction).toBe(0.25)
   })
 
-  it('reports loading the converter as indeterminate', () => {
-    const r = fixing({ phase: 'loader' })
-    expect(r.detail).toMatch(/loading the converter/)
-    expect(r.fraction).toBeNull()
+  it('says how much of the converter has arrived, then that it starts', () => {
+    const r = fixing({ phase: 'core', got: 13 * 2 ** 20, total: 31 * 2 ** 20, need: null, ready: 0 })
+    expect(r.detail).toBe('getting the converter · 13.0 MB of 31.0 MB · first use only')
+    expect(r.fraction).toBeCloseTo(13 / 31)
+    const boot = fixing({ phase: 'boot' })
+    expect(boot.detail).toBe('starting the converter')
+    expect(boot.fraction).toBeNull()
   })
 
-  it(`holds until ${AUDIO_AHEAD} s of converted audio are ahead`, () => {
-    const r = fixing({ phase: 'convert', ready: 7.6, need: AUDIO_AHEAD })
-    expect(r.detail).toBe(`7 s of ${AUDIO_AHEAD} s converted`)
-    expect(r.fraction).toBeCloseTo(7.6 / AUDIO_AHEAD)
+  it('holds until as many seconds as this film needs are ready, and says that number', () => {
+    const r = fixing({ phase: 'convert', ready: 7.6, need: 12 })
+    expect(r.detail).toBe('converting the sound · 7 of 12 s ready')
+    expect(r.fraction).toBeCloseTo(7.6 / 12)
     expect(r.done).toBe(false)
-    expect(fixing({ phase: 'convert' }).detail).toBe(`0 s of ${AUDIO_AHEAD} s converted`) // need defaults to the rule
+    expect(fixing({ phase: 'read', ready: 4, need: 5 })).toMatchObject({ done: false, detail: 'reading the file · 4 of 5 s ready' })
     const ready = fixing({ phase: 'convert', ready: Infinity, need: AUDIO_AHEAD })
     expect(ready.done).toBe(true)
     expect(ready.steps[4].detail).toBe('converted ahead')
+    expect(fixing({ phase: 'read', ready: 5, need: 5 }).done).toBe(true)
+  })
+
+  it('names no number of seconds before the supply was measured', () => {
+    const r = fixing({ phase: 'read', got: 2 ** 20, total: 4 * 2 ** 20, ready: 0, need: null })
+    expect(r).toMatchObject({ done: false, fraction: null, detail: 'reading the file · 1.0 MB of 4.0 MB' })
+    expect(fixing({ phase: 'convert', ready: Infinity, need: null }).done).toBe(false)
+  })
+
+  it('says how fast it converts, and when that is too slow', () => {
+    const words = speed => fixing({ phase: 'convert', speed, ready: 0, need: null }).detail
+    expect(words(null)).toBe('converting the sound')
+    expect(words(4.9)).toBe('converting the sound · 4× speed')
+    expect(words(1.2)).toBe('converting the sound · just keeping up')
+    expect(words(0.7)).toBe('converting the sound · slower than it plays')
+    expect(fixing({ phase: 'convert', speed: 4, quiet: 6.5 }).detail).toBe('converting the sound · nothing for 6 s')
+  })
+
+  it('says why no byte comes, as far as that is known', () => {
+    const words = facts => pipeline({ ...base, media: media(5), audio: 'silent', fix: { phase: 'read', got: 0, total: 2 ** 20, quiet: 4.2 }, ...facts }).detail
+    expect(words({ local: 'cache' })).toBe('reading the file · the disk is slow, 4 s so far')
+    expect(words({ source: 'disk' })).toBe('reading the file · the disk is slow, 4 s so far')
+    expect(words({ peers: 0, received: 1 })).toBe('reading the file · no peers right now')
+    expect(words({ peers: 2, source: 'waiting' })).toBe('reading the file · waiting for peers')
+    expect(words({ peers: 2 })).toBe('reading the file · 0 B of 1.0 MB')
+    expect(words({ peers: 0, received: 1, mote: 'Den' })).toBe('reading the file · 0 B of 1.0 MB')
+  })
+
+  it('says a fresh converter and another try for what they are', () => {
+    expect(fixing({ phase: 'restart', ready: 3, need: 5 }).detail).toBe('restarting the converter · 3 of 5 s ready')
+    expect(fixing({ phase: 'retry' }).detail).toBe('that part failed · trying again')
   })
 
   it('is done once converted or skipped', () => {
@@ -462,9 +496,10 @@ describe('dockState: what the audio dock waits for', () => {
   it('says what a file the browser cannot decode waits for: reading, copying, the converter, converted seconds', () => {
     expect(dockState({ ...playing, paused: true, convert: { phase: 'index', want: true } })).toMatchObject({ phase: 'buffer', busy: true, label: LABEL.fix, detail: 'reading the file index' })
     expect(dockState({ loaded: false, convert: { phase: 'copy', done: 50, total: 200, want: true } })).toMatchObject({ busy: true, label: LABEL.fix, detail: expect.stringContaining('25%') })
-    expect(dockState({ loaded: false, convert: { phase: 'loader', want: false } })).toMatchObject({ busy: true, label: LABEL.fix, detail: expect.stringContaining('converter') })
+    expect(dockState({ loaded: false, convert: { phase: 'boot', want: false } })).toMatchObject({ busy: true, label: LABEL.fix, detail: 'starting the converter' })
+    expect(dockState({ loaded: false, convert: { phase: 'read', ready: 0, need: AUDIO_AHEAD, want: true } })).toMatchObject({ busy: true, label: LABEL.fixSeek, detail: `reading the file · 0 of ${AUDIO_AHEAD} s ready` })
     const held = dockState({ ...playing, paused: true, convert: { phase: 'convert', ready: 5, need: AUDIO_AHEAD, want: true } })
-    expect(held).toMatchObject({ phase: 'buffer', busy: true, label: LABEL.fixSeek, detail: `5 s of ${AUDIO_AHEAD} s converted`, announce: LABEL.fixSeek })
+    expect(held).toMatchObject({ phase: 'buffer', busy: true, label: LABEL.fixSeek, detail: `converting the sound · 5 of ${AUDIO_AHEAD} s ready`, announce: LABEL.fixSeek })
   })
 
   it('a paused converted file is just paused, and a converted one plays like any other', () => {

@@ -191,6 +191,28 @@ describe('mkvSlicer', () => {
     expect((await s.body(4, 13.8)).length).toBe(6000)
     expect(read.calls).toEqual([[1000, 3064], [4000, 1064], [5000, 1064], [6000, 1000]])
   })
+  it('follows the read by its bytes, also when the slice goes on, and passes the signal on', async () => {
+    const { bytes } = film([0, 5000, 10000, 13500, 19000, 24000])
+    const seen = []; const signals = []; const signal = new AbortController().signal
+    const s = mkvSlicer({ ...ix, dataEnd: bytes.length }, async (a, n, o) => { signals.push(o.signal); o.onBytes?.(n / 2); o.onBytes?.(n); return bytes.slice(a, a + n) })
+    await s.body(4, 13.8, { signal, onBytes: (got, total) => seen.push([got, total]) })
+    expect(seen).toEqual([[1532, 3064], [3064, 3064], [3532, 4064], [4064, 4064]])
+    await s.header({ signal })
+    expect(signals).toEqual([signal, signal, signal])
+  })
+  it('a shorter tail ends the slice at an earlier cue, and still reads on when that begins too early', async () => {
+    const good = film([0, 5000, 10000, 14500, 20000, 25000])
+    expect((await good.s.body(4, 14.2)).length).toBe(4000)
+    expect((await good.s.body(4, 14.2, { tail: 0.25 })).length).toBe(3000)
+    expect((await film([0, 5000, 10000, 14300, 20000, 25000]).s.body(4, 14.2, { tail: 0.25 })).length).toBe(4000)
+  })
+  it('reach says up to where a slice reads, as clusterRange does, also with cues out of order', () => {
+    const odd = { ...ix, cues: [0, 5, 12, 10, 11, 25].map((t, i) => ({ t, pos: 1000 + i * 1000 })) }
+    for (const x of [ix, odd]) {
+      const s = mkvSlicer(x, () => {})
+      for (let t = 0; t < 30; t += 0.5) for (const tail of [undefined, 0.25]) expect(s.reach(t, tail), `${t}`).toBe(clusterRange(x, 0, t, 0.5, tail).end)
+    }
+  })
   it('stops where the cluster begins late enough, by the file\'s own time scale', async () => {
     const { s, read } = film([0, 5000, 10000, 15000, 20000, 25000])
     expect((await s.body(4, 13.8)).length).toBe(3000)

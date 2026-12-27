@@ -163,21 +163,32 @@ function clusterTime (b, scale) {
 /**
  * Cuts the file for the converter (fixaudio.js), like asfSlicer: `header()` and `body(t0, t1)` -> the
  * clusters around t0..t1. A cue is a keyframe's time and its cluster may begin seconds before it, so the cluster
- * after the slice is asked when it begins, and while that is too early the slice goes on to the next cue. read(start, length) must return exactly that many bytes (audioguard.js exactReader).
+ * after the slice is asked when it begins, and while that is too early the slice goes on to the next cue.
+ * read(start, length, { signal, onBytes }) must return exactly that many bytes (audioguard.js exactReader).
+ * body's options: signal drops the read, onBytes(got, total) follows it (total grows when the slice goes on), tail
+ * as for clusterRange. reach(t): the byte up to which a slice until t is read.
  */
 export function mkvSlicer (index, read) {
+  let top = -Infinity
+  const until = index.cues.map(c => (top = Math.max(top, c.t))) // never falls, so it can be searched
   return {
     head: index.head,
     start: index.start || 0,
     duration: index.duration,
-    header: () => read(0, index.head),
-    async body (t0, t1) {
+    header: options => read(0, index.head, options),
+    reach (t, tail = 1) {
+      let a = 0; let b = until.length
+      while (a < b) { const m = (a + b) >> 1; if (until[m] >= t + tail) b = m; else a = m + 1 }
+      return index.cues[a]?.pos ?? index.dataEnd
+    },
+    async body (t0, t1, { signal, onBytes, tail } = {}) {
       const { cues, dataEnd, scale = 1e6 } = index
-      const { start, end } = clusterRange(index, t0, t1)
+      const { start, end } = clusterRange(index, t0, t1, undefined, tail)
       if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
       const parts = []
       for (let from = start, to = end; ;) {
-        const b = await read(from, Math.min(to + PEEK_CLUSTER, dataEnd) - from)
+        const stop = Math.min(to + PEEK_CLUSTER, dataEnd)
+        const b = await read(from, stop - from, { signal, onBytes: onBytes && (n => onBytes(from - start + n, stop - start)) })
         parts.push(b.subarray(0, to - from))
         const next = to < dataEnd ? clusterTime(b.subarray(to - from), scale) : null
         if (next === null || next >= t1 + END_MARGIN) break

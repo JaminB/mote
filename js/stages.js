@@ -9,7 +9,8 @@ import { fmtBytes, fmtSpeed, fmtTime, plural } from './format.js'
 
 export const START_AHEAD = 4 // seconds of video buffered past the playhead before playback starts
 export const SEEK_AHEAD = 2 // the same after a seek or a stall
-export const AUDIO_AHEAD = 20 // seconds of converted audio ahead before playback (re)starts (fixaudio.js uses this)
+export const AUDIO_AHEAD = 20 // the most seconds of converted audio ahead before playback (re)starts (fixaudio.js says how many it needs: `need`)
+const READ_QUIET = 3; const RUN_QUIET = 5 // seconds without a byte, or without a word from the converter, before saying so
 export const NO_PEERS_AFTER = 25 // seconds without a peer before saying so (in-page WebRTC)
 // Through the bridge peers come from TCP and the DHT (librqbit opens no uTP socket; with incoming
 // connections on it listens on TCP only): a swarm found only through the DHT often takes longer than
@@ -225,7 +226,32 @@ function audioStep (s) {
   return { id: 'audio', label: LABEL.audio, done: true, detail }
 }
 
-function fixStep (fix, label) {
+// What the converter does now, in words (fix: PcmPlayer's progress(), fixaudio.js; s: the facts around it).
+function fixWords (fix, s) {
+  const bytes = fix.total > 0 ? ` · ${fmtBytes(Math.min(fix.got || 0, fix.total))} of ${fmtBytes(fix.total)}` : ''
+  const quiet = fix.quiet || 0
+  switch (fix.phase) {
+    case 'core': return 'getting the converter' + bytes + ' · first use only'
+    case 'boot': return 'starting the converter'
+    case 'restart': return 'restarting the converter'
+    case 'retry': return 'that part failed · trying again'
+    case 'read': {
+      const now = 'reading the file'
+      if (quiet < READ_QUIET) return now + bytes
+      if (s.local || s.source === 'disk') return `${now} · the disk is slow, ${Math.floor(quiet)} s so far`
+      if (s.peers === 0 && s.mote == null) return now + ' · no peers right now'
+      return now + (s.source === 'waiting' ? ' · waiting for peers' : bytes)
+    }
+    default: {
+      const now = 'converting the sound'
+      if (quiet >= RUN_QUIET) return `${now} · nothing for ${Math.floor(quiet)} s`
+      if (!(fix.speed > 0)) return now
+      return `${now} · ${fix.speed < 1 ? 'slower than it plays' : fix.speed < 1.5 ? 'just keeping up' : Math.floor(fix.speed) + '× speed'}`
+    }
+  }
+}
+
+function fixStep (fix, label, s = {}) {
   const base = { id: 'fix', label }
   switch (fix.phase) {
     case 'done': return { ...base, done: true, detail: 'converted' }
@@ -233,12 +259,13 @@ function fixStep (fix, label) {
     case 'failed': return { ...base, done: true, failed: true, warn: true, detail: WARN.fixFailed }
     case 'index': return { ...base, done: false, detail: 'reading the file index' }
     case 'copy': return { ...base, done: false, detail: `copying the file to temporary storage · ${Math.floor(clamp(fix.done / fix.total) * 100)}%`, fraction: clamp(fix.done / fix.total) }
-    case 'loader': return { ...base, done: false, detail: 'loading the converter (first use, about 32 MB)' }
     default: {
-      const need = fix.need || AUDIO_AHEAD
-      const ready = Math.min(need, fix.ready || 0)
-      if (ready >= need) return { ...base, done: true, detail: 'converted ahead' }
-      return { ...base, done: false, detail: `${Math.floor(ready)} s of ${need} s converted`, fraction: clamp(ready / need) }
+      const { need = null, ready = 0 } = fix
+      if (need !== null && ready >= need) return { ...base, done: true, detail: 'converted ahead' }
+      const words = fixWords(fix, s)
+      // how much is enough is known only once the first sound was made
+      if (need === null) return { ...base, done: false, detail: words, fraction: fix.phase === 'core' && fix.total > 0 ? clamp(fix.got / fix.total) : null }
+      return { ...base, done: false, detail: `${words} · ${Math.floor(ready)} of ${need} s ready`, fraction: clamp(ready / need) }
     }
   }
 }
@@ -260,7 +287,9 @@ function fixStep (fix, label) {
  *             ahead = s buffered past it, left = s to the end, blind = the element reports no buffered
  *             ranges at all
  *   audio     null while checking, else 'ok' | 'silent' | 'unknown'
- *   fix       null, or { phase: 'index'|'copy'|'loader'|'convert'|'done'|'failed'|'off', done, total, ready, need, codec }
+ *   fix       null, or { phase: 'index' | 'copy' (with done, total) | 'done' | 'failed' | 'off' }, or what the
+ *             converter says of itself (PcmPlayer.progress() in fixaudio.js names every field), plus codec and
+ *             quiet: s since its last byte, line or change
  *   error     null, or a sentence: the file cannot be played here
  *   local     null, or 'cache' | 'kept': the whole file is on disk (bridge), so no peers are needed
  *   source    null, or where the bridge served the latest bytes: 'disk' | 'peers' | 'waiting'
@@ -273,12 +302,12 @@ export function pipeline (s) {
   let raw
   if (f.seek) {
     raw = [bufferStep(f, SEEK_AHEAD, f.seek.at != null ? `buffering at ${fmtTime(f.seek.at)}` : 'buffering')]
-    if (f.fix) raw.push(fixStep(f.fix, LABEL.fixSeek))
+    if (f.fix) raw.push(fixStep(f.fix, LABEL.fixSeek, f))
   } else {
     raw = [peersStep(f), metaStep(f)]
     if (f.kind === 'video') {
       raw.push(bufferStep(f, START_AHEAD, LABEL.buffer), audioStep(f))
-      if (f.fix) raw.push(fixStep(f.fix, LABEL.fix))
+      if (f.fix) raw.push(fixStep(f.fix, LABEL.fix, f))
     } else raw.push(loadStep(f))
   }
   let active = null
@@ -345,6 +374,8 @@ export const DOCK = {
   convertFailed: 'Could not convert the audio. Download it to play elsewhere.'
 }
 
+const PREPARING = ['index', 'copy', 'core', 'boot'] // before there is any sound to convert
+
 /**
  * The audio dock's state, so a listener always sees whether sound is coming or being waited for.
  * facts: {
@@ -359,7 +390,7 @@ export const DOCK = {
  *   ahead     s buffered past the playhead, or null
  *   error     null, or a sentence
  *   convert   null, or the converter's progress for a file the browser cannot decode (pipeline's `fix`:
- *             { phase, done, total, ready, need }) plus want: the listener asked for sound
+ *             see there) plus want: the listener asked for sound
  * }
  * -> { phase: 'connect' | 'buffer' | 'play' | 'pause' | 'error', busy, label, detail, warn, announce }
  * busy: something is being waited for; the dock spins and says what. announce changes only with the
@@ -373,8 +404,8 @@ export function dockState (s = {}) {
     const c = f.convert
     if (c.phase === 'failed') return out('error', 'cannot play', DOCK.convertFailed, true)
     // reading and preparing happen whether or not it plays; the converter holds playback only when asked
-    if (c.want || ['index', 'copy', 'loader'].includes(c.phase)) {
-      const st = fixStep(c, c.phase === 'convert' ? LABEL.fixSeek : LABEL.fix)
+    if (c.want || PREPARING.includes(c.phase)) {
+      const st = fixStep(c, PREPARING.includes(c.phase) ? LABEL.fix : LABEL.fixSeek, f)
       if (!st.done) return out('buffer', st.label, st.detail)
     }
   }

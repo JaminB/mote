@@ -59,6 +59,20 @@ describe('chunkArgs: ffmpeg\'s arguments for one chunk', () => {
     expect(af(chunkArgs({ ...base, abs: true, start: 1, rate: 3 }))).toBe(`aresample=48000,aresample=48000:async=1:first_pts=${31 * 48000},atrim=start=31:end=41,asetpts=PTS-STARTPTS,atempo=2,atempo=1.5`)
   })
 
+  it('makes several cells in one run', () => {
+    const cells = { ...base, idx: 7, chunk: 2, n: 3 }
+    const a = chunkArgs({ ...cells, abs: true, start: 1 })
+    expect(a.slice(a.indexOf('-ss'), a.indexOf('-ss') + 4)).toEqual(['-ss', '15', '-t', '6'])
+    expect(af(chunkArgs({ ...cells, abs: true, rate: 1.5 }))).toContain('atrim=start=14:end=20')
+    expect(af(chunkArgs({ ...cells, abs: true, rate: 1.5, over: 0.5 }))).toContain('atrim=start=14:end=20.5')
+    expect(chunkArgs({ ...cells, abs: true, over: 0.5 })).toEqual(chunkArgs({ ...cells, abs: true }))
+  })
+
+  it('says often how far it is only when asked', () => {
+    expect(chunkArgs(base)).not.toContain('-stats_period')
+    for (const o of [{}, { abs: true }, { abs: true, rate: 2 }]) expect(chunkArgs({ ...base, ...o, lively: true }).slice(0, 3)).toEqual(['-hide_banner', '-stats_period', '0.1'])
+  })
+
   it('writes interleaved 16-bit stereo to the output named', () => {
     for (const a of [chunkArgs(base), chunkArgs({ ...base, abs: true, rate: 2 })]) expect(a.slice(-8)).toEqual(['-ac', '2', '-ar', '48000', '-f', 's16le', '-y', '/c3.pcm'])
   })

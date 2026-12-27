@@ -5,16 +5,19 @@
 // 122nd, whatever the file (measured with the vendored core). Start a fresh one long before that.
 export const CORE_CHUNKS = 50
 export const RETRIES = 2 // times a chunk that cannot be converted is tried again, each time in a fresh converter
-export const MAX_LOST = 6 // chunks in a row replaced by silence before giving up and saying so
+export const MAX_LOST = 6 // chunks of 10 s in a row replaced by silence before giving up and saying so
+const SLACK = 0.2 // s a chunk may miss at the end of a file and still count as whole
 
 const known = d => Number.isFinite(d) && d > 0
 
 /**
  * One file's conversion, chunk by chunk. Only the file's duration says where the audio ends: a short or
  * failed chunk in the middle is a gap, and the sound has to come back after it.
+ * chunk: seconds of one chunk. A run of the converter may make n of them (soundplan.js): what the leak and the
+ * retries count is runs, what is lost is counted in seconds.
  */
 export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
-  const last = known(duration) ? Math.max(0, Math.ceil(duration / chunk - 0.02) - 1) : Infinity
+  const last = known(duration) ? Math.max(0, Math.ceil((duration - SLACK) / chunk) - 1) : Infinity
   const tries = new Map() // chunk -> conversions that failed
   const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
   let used = before; let good = 0; let lost = 0 // before: runs a converter kept from an earlier player made
@@ -23,29 +26,33 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
     needsRestart: () => used >= CORE_CHUNKS,
     runs: () => used,
     restarted () { used = 0 },
-    /** A run finished with this many seconds of sound. -> { pad: fill up to a whole chunk, last: index of the final chunk } */
-    converted (idx, seconds) {
+    /**
+     * A run of n chunks from idx finished with this many seconds of sound.
+     * -> { pad: fill up the ones before the last, last: index of the final chunk }
+     */
+    converted (idx, seconds, n = 1) {
       used++; tries.delete(idx); waits.delete(idx); lost = 0
       if (seconds > 0) good++
       if (last !== Infinity) return { pad: idx < last, last }
       if (seconds <= 0) return { pad: false, last: idx - 1 }
-      return { pad: false, last: seconds < chunk * 0.98 ? idx : Infinity }
+      return { pad: false, last: seconds < n * chunk - SLACK ? idx + Math.max(1, Math.ceil((seconds - SLACK) / chunk)) - 1 : Infinity }
     },
     /**
      * kind 'read': the bytes did not arrive (peers come and go: keep trying, the loader says it is waiting);
      * 'fatal': the file has no audio ffmpeg can read; anything else: the converter failed.
      * -> { act: 'retry', delay ms, restart } | { act: 'silence', restart } | { act: 'fail' }
      */
-    failed (idx, kind) {
+    failed (idx, kind, n = 1) {
       used++
       const count = kind === 'read' ? waits : tries
-      const n = (count.get(idx) || 0) + 1
-      count.set(idx, n)
-      if (kind === 'read') return { act: 'retry', delay: Math.min(15000, 500 * 2 ** (n - 1)), restart: false }
+      const again = (count.get(idx) || 0) + 1
+      count.set(idx, again)
+      if (kind === 'read') return { act: 'retry', delay: Math.min(15000, 500 * 2 ** (again - 1)), restart: false }
       if (kind === 'fatal' && !good) return { act: 'fail' }
-      if (n <= RETRIES) return { act: 'retry', delay: 0, restart: true }
+      if (again <= RETRIES) return { act: 'retry', delay: 0, restart: true }
       tries.delete(idx)
-      if (!good || ++lost >= MAX_LOST) return { act: 'fail' }
+      lost += n * chunk
+      if (!good || lost >= MAX_LOST * 10) return { act: 'fail' }
       return { act: 'silence', restart: true }
     }
   }
@@ -86,12 +93,13 @@ export async function soundVerdict ({ header, probe }) {
  * read(start, length) that never hands back fewer bytes than asked for. A short read (a stalled download cut
  * off by a timeout) must never reach the converter: it would look like the end of the audio. Tries again, then
  * fails with kind 'read' (createChunkPlan waits those out). A cancelled read (AbortError) passes as it is.
+ * options (a signal, a byte count: app.js convertSource) go to read untouched.
  */
 export function exactReader (read, tries = 3) {
   const fault = message => Object.assign(new Error(message), { kind: 'read' })
-  return async (start, length) => {
+  return async (start, length, options) => {
     for (let i = 0; i < tries; i++) {
-      const b = await read(start, length).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
+      const b = await read(start, length, options).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
       if (b.length === length) return b
     }
     throw fault('could not read the file (download stalled)')

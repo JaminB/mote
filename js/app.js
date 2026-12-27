@@ -19,7 +19,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
@@ -3828,8 +3828,11 @@ function factsOf (mine) {
   const player = mine.player && !mine.player.closed ? mine.player : null
   const seek = mine.seek ? { at: mine.seek.at } : mine.phase === 'playing' && (mine.stall || player?.holding) ? { at: null } : null
   let fix = mine.fx ? { ...mine.fx, codec: mine.codec } : null
-  if (seek) fix = player ? { phase: 'convert', ready: player.ahead(), need: AUDIO_AHEAD } : null
-  else if (player && fix?.phase === 'convert') fix.ready = player.ahead()
+  if (player && (seek || !['done', 'off', 'failed'].includes(fix?.phase))) {
+    fix = { ...player.progress(), codec: mine.codec }
+    if (seek && !mine.seek && !player.holding) fix.need = 0 // only the picture ran out: the sound is not waited for
+    fix.quiet = (now - fix.at) / 1000
+  } else if (seek) fix = null
   return {
     kind: mine.kind,
     mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
@@ -4217,8 +4220,8 @@ function watchAudio (t, idx, v, mine) {
 }
 
 // Copy the file into temporary OPFS, then PcmPlayer (ffmpeg.wasm) converts its first audio track chunk by chunk.
-// The loader holds video + audio until ~20 s of converted audio is ahead of the playhead; the player holds
-// again if it runs low. Progress is reported as structured facts (stages.js words them).
+// The loader holds video + audio until enough converted audio is ahead of the playhead (5 to 20 s, by how fast the
+// film arrives); the player holds again if it runs low. Progress is reported as structured facts (stages.js words them).
 const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memory for in-place conversion
 
 // Where the converter reads a file. Matroska carries an index and ASF has packets of one size, so only the
@@ -4227,7 +4230,8 @@ const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memo
 // the caller removes. still(): the caller still wants it. needLength: a slice must also tell the file's
 // length (the dock's stand-in). -> a PcmPlayer source: { slicer } or a File
 async function convertSource (f, { kind, signal, set, name, still = () => true, needLength = false }) {
-  const raw = (start, length) => readRange(f, start, start + length - 1, 120000, signal) // rejects once cancelled
+  // rejects once cancelled; a slice brings its own signal (fixaudio.js drops one a seek made useless)
+  const raw = (start, length, { signal: own, onBytes } = {}) => readRange(f, start, start + length - 1, 120000, own || signal, false, onBytes)
   const read = exactReader(raw)
   const quiet = e => { if (e.name === 'AbortError') throw e; return null }
   if (kind === 'mkv') {
@@ -4283,19 +4287,22 @@ async function fixAudio (mine, auto = false) {
   mine.fx = { phase: 'index' }; mine.noticeShown = false
   // the loader offers "play without sound" (and cancel) while converting: one way out, not two
   mine.fixing = true; mine.fixBtn.hidden = true
+  mine.abort = new AbortController() // from the start: "play without sound" may come before the film's length does
+  yieldDockConverter() // one converter at a time: ffmpeg.wasm is shared
+  import('./fixaudio.js').then(fx => { if (mine.fixing && tv === mine) return fx.ffmpeg() }).catch(() => {}) // it loads while the index is read; the player asks again
   let ok = false
   try {
     if (v.readyState < 1) await new Promise(r => v.addEventListener('loadedmetadata', r, { once: true }))
     const fx = await import('./fixaudio.js')
-    mine.abort = new AbortController()
-    yieldDockConverter() // one converter at a time: ffmpeg.wasm is shared
     const kind = MKV.test(f.path) ? 'mkv' : 'copy'
     mine.opfsName = newTemp(hash, idx) // known before the copy starts, so a cancelled one is removed
     const source = await convertSource(f, { kind, signal: mine.abort.signal, set, name: mine.opfsName, still: () => tv === mine })
     if (tv !== mine || mine.abort.signal.aborted) return
-    set({ phase: 'loader' })
-    const player = new fx.PcmPlayer(source, v, set)
+    // what the network brings now, null once the whole file is here
+    const network = () => fileCache(hash, idx)?.ready || f.downloaded >= f.length ? null : S.live.get(hash)?.downloadSpeed || 0
+    const player = new fx.PcmPlayer(source, v, set, { cells: true, network })
     mine.player = player
+    player.onSound = () => { if (tv === mine && mine.seek) tickTheater(mine) } // a seek goes on as soon as its sound is there
     // the loader says so; once it had been playing, offer converting again
     player.onFail = err => {
       console.warn('fix audio', err)
@@ -4918,7 +4925,7 @@ async function dockConvert (t, idx, want) {
     const source = await convertSource(f, { kind, signal: c.abort.signal, set, name: c.opfs, still: () => dc === c, needLength: true })
     if (dc !== c) return
     let duration = usableLength(source.slicer?.duration)
-    if (duration == null && source instanceof Blob) { set({ phase: 'loader' }); duration = await fx.fileDuration(source) }
+    if (duration == null && source instanceof Blob) { duration = await fx.fileDuration(source, set) }
     if (dc !== c) return
     const w = standIn(duration)
     if (!w) throw new Error('could not tell how long the file is')

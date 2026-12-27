@@ -4,29 +4,33 @@
 // scheduled through WebAudio in lock-step with the <video>. Video and audio are both held until the converted
 // audio is comfortably AHEAD of the playhead, and held again if it ever falls behind (or after a far seek).
 // The wasm core (~32 MB) is fetched lazily, the first time this is needed. Video is never re-encoded.
+// A film read in pieces is kept in cells of 2 s, several made by one run, and starts once the sound it measured
+// itself to need is ready (soundplan.js); everything else in chunks of 10 s with 20 s ahead.
 // The audio dock uses the same player for files its <audio> cannot load at all (WMA, APE): there the element
 // plays a silent stand-in of the same length and is the clock (dockaudio.js).
 
 export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
-const AHEAD = 90 // keep converting until this far past the playhead
 const BACK = 30 // keep this much behind the playhead (for small rewinds)
-const START = AUDIO_AHEAD // buffered seconds needed before (re)starting playback (the loader shows the same rule)
 const CONVERT_TIMEOUT = 120000 // a converter silent for this long on one chunk is hung
 const MIN = 3 // below this while playing -> pause both and rebuffer
+const MIN_CELLS = 1 // the same with cells: their next run is short
+const OVER = 0.1 // s a stretched run makes past its last cell, which are cut off again
+const CELL_TAIL = 0.25 // s read past the last cell: the slicer checks where the next cluster begins (mkv.js)
 
 import { AUDIO_AHEAD } from './stages.js'
 import { createChunkPlan } from './audioguard.js'
 import { logDuration } from './dockaudio.js'
-import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain } from './pcm.js'
-
-const sleep = ms => new Promise(r => setTimeout(r, ms))
+import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, RAMP } from './pcm.js'
+import { AHEAD, CELL, PEAKS, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from './soundplan.js'
 
 let ff = null
 let booting = null // the instance being loaded, so cancel() can stop it too
 let loading = null
 let sink = null // the log lines of the run going on now (exec)
+let onTime = null // told how many seconds the run going on now has made
 let queue = Promise.resolve()
+let coming = { phase: 'boot' } // how far the converter's own loading is: { phase: 'core', got, total, at } | { phase: 'boot', at }
 let kept = null // { f, runs }: a converter a player left loaded for the next one, and the runs it has made
 const PROBE_TIMEOUT = 30000
 let wasm = null // blob URL of the converter: it is started afresh now and then, which must not need the network
@@ -39,12 +43,14 @@ async function core () {
     if (!wasm) {
       const r = await fetch(new URL('../vendor/ffmpeg/ffmpeg-core.wasm', import.meta.url))
       if (!r.ok) throw new Error('could not load the converter: ' + r.status)
-      const bytes = await r.arrayBuffer()
+      const bytes = await download(r)
       // cancelled meanwhile: a newer load makes its own copy, and a second one would never be freed
       if (loading === mine) wasm = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }))
     }
     if (loading !== mine) throw new Error('called FFmpeg.terminate()') // cancelled while fetching
+    coming = { phase: 'boot', at: Date.now() }
     const f = booting = new FFmpeg()
+    f.on('progress', ({ time }) => onTime?.(time / 1e6))
     f.on('log', ({ message }) => { if (sink) { sink.push(message); if (sink.length > 40) sink.shift() } })
     await f.load({
       coreURL: new URL('../vendor/ffmpeg/ffmpeg-core.js', import.meta.url).href,
@@ -57,17 +63,33 @@ async function core () {
   return mine
 }
 
+// The converter's 32 MB, counted as they arrive.
+async function download (r) {
+  const total = coreTotal(r.headers); const parts = []; let got = 0
+  coming = { phase: 'core', got, total, at: Date.now() }
+  if (!r.body) return r.arrayBuffer()
+  for (const reader = r.body.getReader(); ;) {
+    const { value, done } = await reader.read()
+    if (done) return new Blob(parts).arrayBuffer()
+    parts.push(value); got += value.length
+    coming = { phase: 'core', got: Math.min(got, total), total, at: Date.now() }
+  }
+}
+
 export { core as ffmpeg }
+/** How far loading the converter is, in the shape of PcmPlayer's progress. */
+const loadProgress = () => ({ ...coming })
 export function cancel () { for (const f of [ff, booting]) { try { f?.terminate() } catch { /* already gone */ } } ff = null; booting = null; loading = null }
 
 const fault = (kind, message) => Object.assign(new Error(message), { kind })
 
 // One run at a time, each with its own log: the worker runs them in turn anyway, and the dock may ask a
 // file's length while the theater converts a film (its lines must not be taken for the file's).
-function exec (f, args) {
+function exec (f, args, heard = null) {
   const run = queue.then(async () => {
     const log = sink = []
-    try { return { code: await f.exec(args), log } } finally { if (sink === log) sink = null }
+    onTime = heard
+    try { return { code: await f.exec(args), log } } finally { if (sink === log) { sink = null; onTime = null } }
   })
   queue = run.catch(() => {})
   return run
@@ -76,15 +98,16 @@ function exec (f, args) {
 /**
  * Convert one chunk to interleaved 16-bit stereo PCM (empty = no audio in that time). Throws when ffmpeg fails.
  * The arguments (pcm.js chunkArgs): abs for a slice of the file that keeps its timestamps, gapless for a
- * slice of a file that is only sound (ASF), rate: made at this speed with the pitch kept.
+ * slice of a file that is only sound (ASF), rate: made at this speed with the pitch kept, chunk and n: that many
+ * chunks of so many seconds, and over. heard(t): t seconds of the sound are made (lively only).
  */
-export async function convertChunk (idx, { path = '/in/input', abs = false, start = 0, gapless = false, rate = 1 } = {}) {
+export async function convertChunk (idx, { path = '/in/input', abs = false, start = 0, gapless = false, rate = 1, chunk = CH, n = 1, over = 0, lively = false, heard = null } = {}) {
   const f = await core()
   const out = `/c${idx % 4}.pcm`
   let timer
   const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
   const work = (async () => {
-    const { code, log } = await exec(f, chunkArgs({ idx, chunk: CH, sr: SR, path, out, abs, start, gapless, rate }))
+    const { code, log } = await exec(f, chunkArgs({ idx, chunk, n, over, lively, sr: SR, path, out, abs, start, gapless, rate }), heard)
     const tail = log.slice(-4).join(' | ')
     if (code !== 0) throw fault(/matches no streams|no audio/i.test(tail) ? 'fatal' : 'convert', 'ffmpeg could not read the audio: ' + tail)
     const data = await f.readFile(out)
@@ -95,10 +118,10 @@ export async function convertChunk (idx, { path = '/in/input', abs = false, star
   try { return await Promise.race([work, hung]) } finally { clearTimeout(timer) }
 }
 
-// PCM -> AudioBuffer, filled up with silence to `seconds` when that is longer.
-function toBuffer (data, seconds = 0) {
+// PCM -> AudioBuffer, filled up with silence to `length` samples when that is longer.
+function toBuffer (data, length = 0) {
   const n = Math.floor(data.byteLength / 4)
-  const buf = new AudioBuffer({ numberOfChannels: 2, length: Math.max(1, n, Math.round(seconds * SR)), sampleRate: SR })
+  const buf = new AudioBuffer({ numberOfChannels: 2, length: Math.max(1, n, length), sampleRate: SR })
   const l = buf.getChannelData(0); const r = buf.getChannelData(1)
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength)
   for (let i = 0; i < n; i++) { l[i] = dv.getInt16(i * 4, true) / 32768; r[i] = dv.getInt16(i * 4 + 2, true) / 32768 }
@@ -109,11 +132,16 @@ function toBuffer (data, seconds = 0) {
  * The length of a whole file (a copy in temporary storage), as ffmpeg reads it: null when it cannot tell.
  * The dock needs it before anything plays, for the silent stand-in (dockaudio.js). The theater may restart
  * or stop the converter meanwhile: asked again then (pcm.js probeAgain). A run that hangs fails.
+ * report(progress): how far loading the converter is.
  */
-export async function fileDuration (blob) {
-  for (let i = 1; ; i++) {
-    try { return await probe(blob) } catch (e) { if (!probeAgain(e, i)) throw e }
-  }
+export async function fileDuration (blob, report = () => {}) {
+  const timer = ff ? null : setInterval(() => report(loadProgress()), 250)
+  if (!ff) report({ phase: 'boot' })
+  try {
+    for (let i = 1; ; i++) {
+      try { return await probe(blob) } catch (e) { if (!probeAgain(e, i)) throw e }
+    }
+  } finally { clearInterval(timer) }
 }
 async function probe (blob) {
   const f = await core()
@@ -136,15 +164,23 @@ export class PcmPlayer {
    * source: either a disk-backed File of the whole media file, or { slicer } for a file read in pieces
    * around the playhead (mkv.js mkvSlicer, asf.js asfSlicer: header(), body(t0, t1), start, duration).
    * media: the <video> to accompany, or the dock's <audio> playing a silent stand-in of the same length.
-   * report(progress): structured progress for the loader (stages.js),
-   * { phase: 'convert', ready, need } while holding, { phase: 'done' } once released, { phase: 'failed', error }.
+   * report(progress): progress() while holding, { phase: 'done' } once released, { phase: 'failed', error }.
    * options: duration (s) when the element cannot know it yet; fallback: on failure let the element play on
-   * without converted sound (a film's picture is still worth having; the dock's silence is not).
+   * without converted sound (a film's picture is still worth having; the dock's silence is not); cells: short
+   * runs and a hold measured from the supply, for a Matroska slicer only; network(): bytes/s arriving now, null
+   * when the whole file is here (soundplan.js createSupply).
    */
-  constructor (source, video, report = () => {}, { duration = null, fallback = true } = {}) {
+  constructor (source, video, report = () => {}, { duration = null, fallback = true, cells = false, network = () => null } = {}) {
     if (source instanceof Blob) this.file = new File([source], 'input') // mounted read-only; ffmpeg probes content, so no extension needed
     else this.src = source.slicer
     this.duration = duration; this.fallback = fallback
+    this.cells = cells && !!this.src?.reach
+    this.cell = this.cells ? CELL : CH
+    this.min = this.cells ? MIN_CELLS : MIN
+    this.network = network; this.supply = createSupply()
+    this.step = { phase: this.src ? 'read' : 'convert', at: Date.now() }
+    this.reading = null // the slice being read: { idx, n, got, total, at, stop (an AbortController), dropped, done }
+    this.speed = null; this.fell = false; this.changedAt = 0
     this.v = video; this.report = report
     this.chunks = new Map(); this.lastIdx = Infinity
     this.closed = false; this.holding = false; this.expectPause = false; this.want = false
@@ -152,6 +188,7 @@ export class PcmPlayer {
     this.sources = new Set(); this.sched = new Set(); this.cb = 0; this.mb = 0
     this.offs = []
     this.onFail = () => {}
+    this.onSound = () => {} // more sound is ready
   }
 
   openContext () {
@@ -179,8 +216,8 @@ export class PcmPlayer {
     on('playing', () => { if (!this.holding) this.schedule() })
     on('pause', () => { if (this.expectPause) this.expectPause = false; else this.want = false; this.stopAll() })
     on('waiting', () => this.stopAll())
-    on('seeking', () => this.stopAll())
-    on('seeked', () => { if (!this.holding && !v.paused) { if (this.ahead() >= MIN) this.schedule(); else this.hold() } })
+    on('seeking', () => { this.stopAll(); this.fell = false; this.moved() })
+    on('seeked', () => { if (!this.holding && !v.paused) { if (this.ahead() >= this.min) this.schedule(); else this.hold() } })
     on('ratechange', () => this.rateChanged())
     on('volumechange', () => { this.gain.gain.value = v.muted ? 0 : v.volume })
     on('ended', () => this.stopAll())
@@ -197,6 +234,7 @@ export class PcmPlayer {
   destroy ({ keep = false } = {}) {
     this.closed = true
     clearInterval(this.timer)
+    this.reading?.stop.abort(); this.wake?.()
     this.offs.forEach(f => f()); this.offs = []
     this.stopAll()
     this._ready?.(); this._ready = null
@@ -222,13 +260,64 @@ export class PcmPlayer {
   }
 
   /** Seconds of contiguous converted audio ahead of the playhead (Infinity once the end is buffered). */
-  ahead () { return aheadOf(this.v.currentTime, this.chunks, this.lastIdx, CH) }
+  ahead () { return aheadOf(this.v.currentTime, this.chunks, this.lastIdx, this.cell) }
+
+  /** Seconds that must be ahead before it plays, as measured so far: null until something was measured. */
+  needed () {
+    if (!this.cells || this.fell) return AUDIO_AHEAD // it fell behind: what was measured was too hopeful
+    const supply = this.supply.rate(this.network())
+    if (supply === null) return null
+    return holdNeeded({ t: this.v.currentTime, reach: t => this.src.reach(t + this.src.start, CELL_TAIL), supply, last: this.lastIdx, rate: chunkRate(this.v.playbackRate), work: this.speed ? 1 / this.speed : 0, most: AUDIO_AHEAD })
+  }
+
+  /**
+   * What the converter is doing, for the loader (stages.js fixStep) and its picture:
+   * {
+   *   phase    'core' (its 32 MB arrive) | 'boot' (it starts) | 'read' (the file's bytes arrive) | 'convert'
+   *            | 'restart' (a fresh converter, planned or after a crash) | 'retry' (a run failed, once more)
+   *   got, total  bytes: of the converter in 'core', of the slice in 'read'. total may grow; absent when unknown
+   *   idx, n   the run in hand: cells idx to idx + n - 1, of `cell` seconds each
+   *   cell     seconds of film in a cell
+   *   t        in 'convert': seconds of film of this run made so far. Only a run longer than 0.1 s says so
+   *   at       ms (Date.now) of the last byte, line or change
+   *   speed    seconds of film converted in a second by the last run, null before one is done
+   *   ready    seconds of sound ahead of the playhead, at most `need` (Infinity: to the end of the film)
+   *   need     seconds that must be ready before it plays: it varies with the supply. null: not measured yet
+   *   behind   it had been playing and the sound ran out
+   * }
+   * Peaks are asked for by cell: peaks(i).
+   */
+  progress () {
+    const s = this.step; const need = this.needed(); const ahead = this.ahead()
+    const more = s.phase === 'core' ? (this.booted ? { phase: 'restart' } : coming) : s.phase === 'read' && this.reading ? { got: this.reading.got, total: this.reading.total, at: this.reading.at } : {}
+    return { ...s, ...more, cell: this.cell, speed: this.speed, need, ready: need === null ? ahead : Math.min(need, ahead), behind: this.fell }
+  }
+
+  /** Cell i's peaks, 8 a second of film, 0 to 255: null while it is not there. */
+  peaks (i) { return this.chunks.get(i)?.peaks ?? null }
+
+  say (phase, more = {}) {
+    this.step = { phase, at: Date.now(), ...more }
+    if (this.holding) this.report(this.progress())
+  }
+
+  // The playhead jumped, or the speed changed: look again now, and let go of a read nobody waits for any more.
+  moved () {
+    const where = { t: this.v.currentTime, has: i => this.chunks.has(i), last: this.lastIdx, cell: this.cell }
+    if (this.cells && !this.chunks.has(Math.floor(where.t / this.cell))) this.supply.reset() // another place, other peers
+    if (this.cells && this.reading && !this.reading.done && !stillWanted(this.reading, where)) { this.reading.dropped = true; this.reading.stop.abort() }
+    this.wake?.()
+  }
+
+  nap (ms) { return new Promise(resolve => { const t = setTimeout(resolve, ms); this.wake = () => { clearTimeout(t); resolve() } }) }
 
   // Chunks are made at the speed they play at (pitch kept): another speed needs them made again. Until
   // enough is, the player holds (check), as after a far seek.
   rateChanged () {
     const r = chunkRate(this.v.playbackRate)
+    this.changedAt = Date.now()
     for (const [k, c] of this.chunks) if (c.rate !== r) this.chunks.delete(k)
+    this.moved()
     this.schedule()
   }
 
@@ -238,11 +327,11 @@ export class PcmPlayer {
       if (!this.v.paused) { this.want = true; this.expectPause = true; this.v.pause() }
       this.stopAll()
     }
-    this.report({ phase: 'convert', ready: Math.min(START, this.ahead()), need: START })
+    this.report(this.progress())
   }
 
   release () {
-    this.holding = false
+    this.holding = false; this.fell = false
     this._ready?.(); this._ready = null
     this.report({ phase: 'done' })
     if (this.want) this.v.play().catch(() => {})
@@ -252,11 +341,11 @@ export class PcmPlayer {
     if (this.closed) return
     const a = this.ahead()
     if (this.holding) {
-      if (a >= START) return this.release()
-      return this.report({ phase: 'convert', ready: Math.min(START, a), need: START })
+      const now = this.progress()
+      return a >= (now.need ?? Infinity) ? this.release() : this.report(now)
     }
     if (this.v.paused || this.v.seeking) { this.clock.at = Date.now(); return }
-    if (a < MIN) return this.hold()
+    if (a < this.min) { this.fell = Date.now() - this.changedAt > 1000; return this.hold() } // a new speed's sound is still to be made
     if (this.outputStuck()) {
       this.stopAll()
       this.ctx.close().catch(() => {})
@@ -264,7 +353,7 @@ export class PcmPlayer {
       return this.schedule()
     }
     // converted audio for this moment, but nothing queued to play it (a pause that ended without an event)
-    if (!this.sources.size && this.chunks.has(Math.floor(this.v.currentTime / CH))) return this.schedule()
+    if (!this.sources.size && this.chunks.has(Math.floor(this.v.currentTime / this.cell))) return this.schedule()
     const exp = this.mb + (this.ctx.currentTime - this.cb) * this.v.playbackRate
     if (Math.abs(exp - this.v.currentTime) > 0.15) this.schedule() // video clock and audio clock drifted: re-lock
   }
@@ -272,7 +361,9 @@ export class PcmPlayer {
   // A converter ready to work: the loaded one, or a fresh one with the input mounted again.
   async boot () {
     // mid-film a converter that will not load is most likely a network hiccup: wait it out
+    if (!ff) this.say('core')
     const f = await core().catch(e => { throw this.chunks.size ? fault('read', e.message) : e })
+    this.booted = true
     if (this.f === f) return f
     await f.createDir('/in').catch(() => {})
     if (this.file) await f.mount('WORKERFS', { files: [this.file] }, '/in')
@@ -285,39 +376,58 @@ export class PcmPlayer {
   async run () {
     const used = kept && kept.f === ff ? kept.runs : 0 // a converter the last player left loaded
     kept = null
-    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.duration ?? this.duration ?? this.v.duration, used })
+    this.plan = createChunkPlan({ chunk: this.cell, duration: this.src?.duration ?? this.duration ?? this.v.duration, used })
     this.lastIdx = this.plan.last
     while (!this.closed) {
-      const pi = Math.floor(this.v.currentTime / CH)
+      const t = this.v.currentTime
+      const pi = Math.floor(t / this.cell)
       // after a seek back, chunks far ahead are no use any more: only memory
-      for (const k of this.chunks.keys()) if (!keepChunk(k, pi, { back: BACK, ahead: AHEAD, chunk: CH })) this.chunks.delete(k)
-      let idx = null
-      for (let i = pi; i <= Math.min(this.lastIdx, pi + Math.ceil(AHEAD / CH)); i++) if (!this.chunks.has(i)) { idx = i; break }
-      if (idx === null) { await sleep(300); continue }
-      let buf
-      const rate = chunkRate(this.v.playbackRate)
+      for (const k of this.chunks.keys()) if (!keepChunk(k, pi, { back: BACK, ahead: AHEAD, chunk: this.cell })) this.chunks.delete(k)
+      const job = nextRun({ t, has: i => this.chunks.has(i), last: this.lastIdx, cell: this.cell, waiting: this.holding || this.v.paused, need: this.needed() ?? AUDIO_AHEAD })
+      if (!job) { await this.nap(300); continue }
+      const { idx, n } = job
+      let made; let rate; let pad = true
       try {
         if (this.plan.needsRestart()) this.restart()
-        const f = await this.boot()
-        const data = this.src ? await this.sliceChunk(f, idx, rate) : await this.converting(convertChunk(idx, { rate }))
+        const r = await this.make(job)
         if (this.closed) return
-        const r = this.plan.converted(idx, data.byteLength / 4 / SR * rate) // seconds of the file it covers
-        this.lastIdx = Math.min(this.lastIdx, r.last)
+        rate = r.rate
+        const p = this.plan.converted(idx, r.data.byteLength / 4 / SR * rate, n) // seconds of the file it covers
+        this.lastIdx = Math.min(this.lastIdx, p.last); pad = p.pad
         if (idx > this.lastIdx) continue
         if (chunkRate(this.v.playbackRate) !== rate) continue // the speed changed meanwhile: made again
-        buf = toBuffer(data, r.pad ? chunkSpan(CH, rate) : 0)
+        made = r.data
       } catch (e) {
         if (this.closed) return
-        const d = this.plan.failed(idx, e.kind)
+        const read = this.reading
+        if (read?.dropped && e.name === 'AbortError') continue // the playhead went elsewhere: no failure
+        read?.stop.abort() // the converter failed while its slice was still coming
+        const d = this.plan.failed(idx, e.kind, n)
         console.warn('fix audio', `chunk ${idx}: ${d.act}`, e)
         if (d.act === 'fail') throw e
         if (d.restart) this.restart()
-        if (d.act === 'retry') { await sleep(d.delay); continue }
-        buf = toBuffer(new Uint8Array(0), chunkSpan(CH, rate))
+        if (d.act === 'retry') { if (e.kind !== 'read') this.say('retry', job); await this.nap(d.delay); continue }
+        made = new Uint8Array(0); rate = chunkRate(this.v.playbackRate)
+      } finally { this.reading = null }
+      this.keep(job, made, rate, pad)
+      this.check()
+      this.onSound()
+    }
+  }
+
+  // Cuts a run's sound into its cells.
+  keep ({ idx, n }, data, rate, pad) {
+    for (let i = idx; i < idx + n && i <= this.lastIdx; i++) {
+      let part = data; let length = pad ? Math.round(chunkSpan(CH, rate) * SR) : 0
+      if (this.cells) {
+        const at = cellSamples(i, { from: idx, rate, sr: SR })
+        part = data.subarray(Math.min(data.length, at.at * 4), Math.min(data.length, (at.at + at.length) * 4))
+        length = pad && (i < this.lastIdx || !data.length) ? at.length : 0
       }
-      const c = { buf, duration: buf.duration, rate }
-      this.chunks.set(idx, c)
-      if (!this.holding && !this.v.paused && !this.v.seeking) this.playChunk(idx, c)
+      const buf = toBuffer(part, length)
+      const c = { buf, duration: buf.duration, rate, first: i === idx, tail: i === idx + n - 1, peaks: peaksOf(buf.getChannelData(0), buf.getChannelData(1), PEAKS * this.cell) }
+      this.chunks.set(i, c)
+      if (!this.holding && !this.v.paused && !this.v.seeking) this.playChunk(i, c)
     }
   }
 
@@ -327,17 +437,44 @@ export class PcmPlayer {
     try { return await work } finally { this.busy = false }
   }
 
-  /** Matroska or ASF: fetch the header once and just the part covering this chunk, and convert that. */
-  async sliceChunk (f, idx, rate) {
+  /**
+   * One run: its slice is read while the converter still loads, then converted at the speed the film plays at now.
+   * -> { data, rate }
+   */
+  async make (job) {
+    const slice = this.src && this.read(job)
+    slice?.catch(() => {}) // looked at below, once the converter is there
+    const f = await this.boot()
+    let args = {}
+    if (slice) {
+      this.say('read', job)
+      const body = await slice
+      if (this.closed) return { data: new Uint8Array(0), rate: 1 }
+      if (this.mounted) await f.unmount('/in').catch(() => {})
+      await f.mount('WORKERFS', { files: [new File([this.head, body], 'input')] }, '/in')
+      this.mounted = true
+      args = { abs: true, start: this.src.start, gapless: !!this.src.gapless }
+    }
+    const rate = chunkRate(this.v.playbackRate); const span = job.n * this.cell
+    this.say('convert', job)
+    const heard = t => { if (t >= 0 && t * rate <= span + 1) this.step = { ...this.step, t: Math.min(span, t * rate), at: Date.now() } }
+    const from = performance.now()
+    const data = await this.converting(convertChunk(job.idx, { ...args, rate, chunk: this.cell, n: job.n, over: this.cells ? OVER : 0, lively: this.cells, heard }))
+    this.speed = span / Math.max(0.001, (performance.now() - from) / 1000)
+    return { data, rate }
+  }
+
+  /** Matroska or ASF: fetch the header once and just the part covering this run. */
+  async read ({ idx, n }) {
     const s = this.src
-    if (!this.head) this.head = new Blob([await s.header()])
-    const t0 = idx * CH + s.start
-    const body = await s.body(t0, t0 + CH)
-    if (this.closed) return new Uint8Array(0)
-    if (this.mounted) await f.unmount('/in').catch(() => {})
-    await f.mount('WORKERFS', { files: [new File([this.head, body], 'input')] }, '/in')
-    this.mounted = true
-    return this.converting(convertChunk(idx, { abs: true, start: s.start, gapless: !!s.gapless, rate }))
+    const me = this.reading = { idx, n, at: Date.now(), stop: new AbortController(), dropped: false }
+    const { signal } = me.stop
+    if (!this.head) this.head = new Blob([await s.header({ signal })])
+    const from = performance.now(); const t0 = idx * this.cell + s.start
+    const body = await s.body(t0, t0 + n * this.cell, { signal, tail: this.cells ? CELL_TAIL : undefined, onBytes: (got, total) => { me.got = got; me.total = total; me.at = Date.now() } })
+    me.done = true
+    this.supply.add(body.length, performance.now() - from)
+    return body
   }
 
   stopAll () {
@@ -351,7 +488,7 @@ export class PcmPlayer {
     this.ctx.resume().catch(() => {})
     this.cb = this.ctx.currentTime + 0.06
     this.mb = this.v.currentTime
-    for (let i = Math.floor(this.mb / CH); ; i++) {
+    for (let i = Math.floor(this.mb / this.cell); ; i++) {
       const b = this.chunks.get(i)
       if (!b) break
       this.playChunk(i, b)
@@ -360,15 +497,19 @@ export class PcmPlayer {
 
   playChunk (i, c) {
     if (this.sched.has(i)) return
-    const p = placeChunk({ s: i * CH, duration: c.duration, crate: c.rate, rate: chunkRate(this.v.playbackRate), mb: this.mb, cb: this.cb, now: this.ctx.currentTime })
+    const at = { rate: chunkRate(this.v.playbackRate), mb: this.mb, cb: this.cb, now: this.ctx.currentTime }
+    const p = this.cells
+      ? placeCell({ ...at, i, length: c.buf.length, crate: c.rate, sr: SR, first: c.first, tail: c.tail, ramp: RAMP })
+      : placeChunk({ ...at, s: i * CH, duration: c.duration, crate: c.rate })
     if (!p) return
     const src = this.ctx.createBufferSource()
     src.buffer = c.buf; src.playbackRate.value = p.speed
     let out = this.gain
-    if (p.ramp) { // a stretched chunk's ends do not meet the next one's sample for sample: fade them
+    const fadeIn = p.fadeIn ?? p.ramp; const fadeOut = p.fadeOut ?? p.ramp
+    if (fadeIn || fadeOut) { // a stretched run's ends do not meet the next one's sample for sample: fade them
       const g = this.ctx.createGain()
-      g.gain.setValueAtTime(0, p.when); g.gain.linearRampToValueAtTime(1, p.when + p.ramp)
-      g.gain.setValueAtTime(1, Math.max(p.when + p.ramp, p.end - p.ramp)); g.gain.linearRampToValueAtTime(0, p.end)
+      if (fadeIn) { g.gain.setValueAtTime(0, p.when); g.gain.linearRampToValueAtTime(1, p.when + fadeIn) }
+      if (fadeOut) { g.gain.setValueAtTime(1, Math.max(p.when + fadeIn, p.end - fadeOut)); g.gain.linearRampToValueAtTime(0, p.end) }
       g.connect(this.gain); out = g
     }
     src.connect(out)

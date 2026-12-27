@@ -75,6 +75,36 @@ describe('createChunkPlan', () => {
   })
 })
 
+describe('createChunkPlan: runs of several cells', () => {
+  const plan = (o = {}) => createChunkPlan({ chunk: 2, duration: 300, ...o })
+  it('restarts the converter by runs, not by cells', () => {
+    const p = plan({ duration: 7200 })
+    for (let i = 0; i < CORE_CHUNKS; i++) { expect(p.needsRestart()).toBe(false); p.converted(i * 5, 10, 5) }
+    expect(p.runs()).toBe(CORE_CHUNKS)
+    expect(p.needsRestart()).toBe(true)
+  })
+  it('the duration names the last cell, a sliver past it none', () => {
+    expect(plan().last).toBe(149)
+    expect(plan({ duration: 300.1 }).last).toBe(149)
+    expect(plan({ duration: 300.5 }).last).toBe(150)
+  })
+  it('without a duration a short run ends the sound at the cell it reached', () => {
+    const p = plan({ duration: null })
+    expect(p.converted(10, 9.9, 5)).toEqual({ pad: false, last: Infinity })
+    expect(p.converted(15, 5, 5)).toEqual({ pad: false, last: 17 })
+    expect(p.converted(15, 0.1, 5).last).toBe(15)
+    expect(p.converted(15, 0, 5).last).toBe(14)
+  })
+  it('gives up after a minute of lost sound, however short the runs', () => {
+    const lose = (p, i, n) => { for (let k = 0; k < RETRIES; k++) p.failed(i, 'convert', n); return p.failed(i, 'convert', n).act }
+    for (const [n, runs] of [[1, 30], [5, 6]]) {
+      const p = plan(); p.converted(0, 2)
+      for (let i = 1; i < runs; i++) expect(lose(p, i * n, n)).toBe('silence')
+      expect(lose(p, runs * n, n)).toBe('fail')
+    }
+  })
+})
+
 describe('headerVerdict: what the header says about the sound', () => {
   const none = () => false
   it.each([[['A_EAC3']], [['A_AC3']], [['A_AC3/BSID9']], [['A_DTS']], [['A_DTS/LOSSLESS']], [['A_TRUEHD']], [['A_MLP']], [['A_AC3', 'A_EAC3', 'A_DTS']]])('%j: silent where the browser plays none of them', codecs => {
@@ -121,6 +151,12 @@ describe('exactReader', () => {
   it('passes a whole read through', async () => {
     const read = exactReader(async (s, n) => new Uint8Array(n).fill(s))
     expect(await read(7, 3)).toEqual(Uint8Array.from([7, 7, 7]))
+  })
+
+  it('hands its options to the read, every time', async () => {
+    const seen = []; const options = { signal: 1 }; let calls = 0
+    await exactReader(async (s, n, o) => { seen.push(o); return new Uint8Array(++calls === 1 ? 0 : n) })(0, 2, options)
+    expect(seen).toEqual([options, options])
   })
 
   it('tries a short read again, and fails as a read the plan waits out', async () => {
