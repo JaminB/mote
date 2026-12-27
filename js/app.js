@@ -23,6 +23,7 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
+import { soon, whenFree, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
@@ -1534,8 +1535,9 @@ async function handlePairing (str) {
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
   await engine.init()
   await refreshCache()
-  toast(engine.mode === 'bridge' ? 'Bridge connected' : 'Bridge not reachable. Check that it is running.', engine.mode === 'bridge' ? '' : 'bad')
+  toast(engine.mode === 'bridge' ? 'Bridge connected' : 'The bridge has not answered yet. Check that it is running; Mote keeps looking.', engine.mode === 'bridge' ? '' : 'bad')
   renderMode()
+  LOOK.start()
   loadRemotes()
   showSection(parseRoute(''))
 }
@@ -1543,8 +1545,9 @@ async function handlePairing (str) {
 function renderMode () {
   const b = engine.mode === 'bridge'
   const pill = $('#mode')
-  pill.replaceChildren(h('span', { class: 'dot ' + (b ? 'live' : '') }), b ? 'bridge' : 'webrtc')
-  pill.title = b ? pillTitle(BR.info) : 'WebRTC peers only. Select for bridge setup.'
+  const looks = LOOK.on && !inPage()
+  pill.replaceChildren(h('span', { class: 'dot ' + (b ? 'live' : '') }), b ? 'bridge' : looks ? LOOK_TEXT.pill : 'webrtc')
+  pill.title = b ? pillTitle(BR.info) : looks ? LOOK_TEXT.title : 'WebRTC peers only. Select for bridge setup.'
   pill.onclick = b ? () => { location.hash = href.bridge() } : () => bridgeHelp()
 }
 const BRIDGE_ABOUT = 'The bridge is a small local program that finds BitTorrent peers through trackers and the DHT and connects to them over TCP, for this page. What it fetches is cached on disk, up to a limit (20 GB by default), so playing again needs no peers; files you keep stay in Downloads/Mote. Run it with --no-cache to delete everything on exit.'
@@ -1596,32 +1599,56 @@ function installState () {
   return installOffer({ prompt: !!INST.prompt, standalone: standalone(), installed: INST.installed, dismissed: INST.dismissed, platform })
 }
 const noticeFor = view => bridgeNotice({
-  bridge: engine.mode === 'bridge', platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported()
+  bridge: engine.mode === 'bridge', looking: LOOK.on, platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported()
 })
 
 // Probe for the bridge again: after "I've started it", or when another tab of this page paired.
 let rechecking = null
-function recheckBridge () {
-  rechecking ||= engine.init().then(() => {
-    rechecking = null
-    if (engine.mode !== 'bridge') return false
+function recheckBridge (ms, may) {
+  if (rechecking && (may || !rechecking.quiet)) return rechecking // one that was asked for takes the place of a quiet look
+  const mine = engine.init(ms, may).then(found => {
+    if (rechecking === mine) rechecking = null
+    if (!found) return false
     // Torrents opened before the bridge answered are WebRTC-only objects: drop them so the views
     // re-open them through the bridge. One that is playing right now is left alone.
     for (const [hash, t] of [...S.live]) {
-      if (tv?.hash === hash) continue
+      if (tv?.hash === hash || S.play?.hash === hash || S.saving.has(hash)) continue
       S.live.delete(hash)
+      if (handedHere.has(hash)) continue // the browser's download manager may still read it from this page
       try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
     }
     renderMode()
     healthReset() // another bridge, or this one again: ask what it checks
     toast(recheckMessage(true))
-    refreshCache().then(loadRemotes).then(route)
+    // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
+    const at = location.hash
+    soon(refreshCache()).then(() => soon(loadRemotes())).then(() => whenFree(may ?? (() => !tv), () => location.hash === at)).then(ok => { if (ok) route() })
     return true
-  }, () => { rechecking = null; return false })
-  return rechecking
+  }, () => { if (rechecking === mine) rechecking = null; return false })
+  mine.quiet = !!may
+  rechecking = mine
+  return mine
 }
+// A paired bridge that was busy or starting when this page opened: looked for until it is there (bridge-wait.js), and
+// used from then on. Never while something plays, downloads or is being typed here: a switch lets go of the in-page torrents.
+const inPage = () => !!(tv || S.play || S.video || S.opening || S.saving.size || S.dl.size)
+const typing = () => { const a = document.activeElement; return !!a?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea') && a.value !== '' }
+const mayUse = () => !inPage() && !typing() && $('#modal').hidden
+const lookText = () => lookWords({ waited: LOOK.waited(), held: inPage() })
+const LOOK = createLooker({
+  paired: engine.paired,
+  connected: () => engine.mode === 'bridge',
+  blocked: () => document.hidden || !mayUse(),
+  look: () => recheckBridge(LOOK_MS, mayUse),
+  changed: () => { if (engine.mode !== 'bridge' && ($('#mode').textContent === LOOK_TEXT.pill) !== (LOOK.on && !inPage())) renderMode(); for (const el of document.querySelectorAll('.looking')) setText(el, lookText()) }
+})
+addEventListener('visibilitychange', () => { if (!document.hidden) LOOK.wake() })
+addEventListener('online', () => LOOK.wake())
+// The words where a view has no bridge: this page is looking for it, or (never paired) what the view says itself.
+const noBridge = (...said) => h('p', { class: 'quietline' }, ...(LOOK.on ? [h('span', { class: 'looking', role: 'status' }, lookText())] : said), ' ',
+  h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, LOOK.on ? 'bridge setup' : 'get the bridge'))
 // The bridge opens its pairing link in a new tab; that tab saves the pairing and this one hears it.
-addEventListener('storage', e => { if (e.key === PAIRING_KEY && e.newValue && engine.mode !== 'bridge') recheckBridge() })
+addEventListener('storage', e => { if (e.key === PAIRING_KEY && e.newValue && engine.mode !== 'bridge') recheckBridge().then(() => LOOK.start()) })
 
 // The home screen without a bridge: getting it comes first, the open box second.
 function bridgePanel (kind, pick = platform) {
@@ -2270,10 +2297,11 @@ const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.t
 
 function homeView (c, items) {
   const notice = noticeFor('home')
+  if (notice === 'looking' && !engine.supported()) return [noBridge()]
   if (notice === 'panel') return [bridgePanel('panel'), declineBlock()]
   if (notice === 'required') return [bridgePanel('required')]
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
-  const quiet = (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
+  const quiet = notice === 'looking' ? noBridge() : (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
   const welcome = () => [h('section', { class: 'welcome' }, openForm(), quiet,
     h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
       h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
@@ -2492,7 +2520,7 @@ function tile (e) {
 function diskView () {
   filesNav('disk')
   if (engine.mode !== 'bridge') {
-    return [heading('on disk', 0), h('p', { class: 'quietline' }, CONTROLS_TEXT.bridge + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))]
+    return [heading('on disk', 0), noBridge(CONTROLS_TEXT.bridge)]
   }
   if (!C.state) {
     if (C.failed) return [heading('on disk', 0), h('p', { class: 'quietline' }, 'The bridge did not answer. ', h('button', { class: 'link', type: 'button', onclick: () => { C.failed = false; refreshSection(true) } }, 'try again'))]
@@ -3281,7 +3309,7 @@ function renderTorrent () {
     filesBox.append(h('p', { class: 'empty' }, h('span', { class: 'dot wait', 'aria-hidden': 'true' }), LABEL.meta))
   }
   // arriving by a share link or a torrent route without the bridge: say so, never block
-  const banner = ['banner', 'required'].includes(noticeFor('torrent')) &&
+  const banner = noticeFor('torrent') === 'looking' ? noBridge() : ['banner', 'required'].includes(noticeFor('torrent')) &&
     h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))
   V.banner = !!banner
   view.replaceChildren(...[
@@ -3418,7 +3446,7 @@ function renderDiskBar () {
     const at = linkAt(box)
     V.dsum = h('span', { class: 'dsum' })
     box.classList.remove('diskline')
-    if (c === 'bridge') box.replaceChildren(...(V.banner ? [] : [h('p', { class: 'quietline' }, CONTROLS_TEXT.bridge + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))]))
+    if (c === 'bridge') box.replaceChildren(...(V.banner ? [] : [noBridge(CONTROLS_TEXT.bridge)]))
     else if (c === 'off') box.replaceChildren(h('p', { class: 'quietline' }, CONTROLS_TEXT.off))
     else if (!t) box.replaceChildren()
     else {
@@ -5161,6 +5189,21 @@ function updateViewing () {
 setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
 addEventListener('visibilitychange', () => updateViewing())
+// Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
+engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handing() || viewingPlayers().some(p => p.playing && !p.ended))
+setInterval(engine.settle, 1000) // playing in a tab out of sight began or ended
+setInterval(engine.touch, TOUCH_MS) // one out of sight, without a connection, still says that it is there
+addEventListener('visibilitychange', () => { engine.settle(); if (!document.hidden && engine.mode === 'bridge') refreshCache() })
+// Kept aside by the browser to go back to: nothing may stay open, but the stream of a page whose file the browser still saves.
+// A page that played or was reading starts over when it
+// comes back, as it does where the browser keeps none (the place in a film or book is saved); any other goes on.
+let startOver = false
+addEventListener('pagehide', ev => { if (ev.persisted) startOver = !!(engine.putAway(engine.mode === 'bridge' && handing()) || (engine.mode === 'bridge' && (tv || S.play))) })
+addEventListener('pageshow', ev => {
+  if (!ev.persisted) return
+  if (startOver) { location.reload(); return }
+  engine.comeBack(); if (engine.mode === 'bridge') refreshCache()
+})
 addEventListener('pagehide', () => {
   if (engine.mode !== 'bridge' || !VW.sender.holds()) return
   engine.releaseViewing(VW.client); VW.sender.released()
@@ -5224,6 +5267,9 @@ audio.addEventListener('timeupdate', () => {
 
 /* --------------------------------------------------------------- downloading */
 
+const handed = handOvers()
+const handedHere = new Set() // the same without the bridge: torrents of this page
+const handing = () => handed.waits(h => engine.liveStats(h)?.files, C.state?.cache?.persistent === true, Date.now())
 async function saveFile (hash, idx, dirHandle) {
   const k = key(hash, idx)
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
@@ -5244,6 +5290,7 @@ async function saveNow (hash, idx, dirHandle) {
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
+    if (engine.mode === 'bridge') handed.add(hash, idx, f.length, Date.now()); else handedHere.add(hash)
     toast('Download started.')
     return
   }
@@ -6556,8 +6603,7 @@ function showBridge ({ quiet = false } = {}) {
   if (document.activeElement !== qInput) qInput.value = ''
   document.title = 'bridge · Mote'
   if (engine.mode !== 'bridge') {
-    view.replaceChildren(h('h1', { class: 'display' }, 'bridge'), h('p', { class: 'quietline' }, 'No bridge is connected. ',
-      h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+    view.replaceChildren(h('h1', { class: 'display' }, 'bridge'), noBridge('No bridge is connected.'))
     return
   }
   // figures change every few seconds: refresh them while the page is shown, never the form under a cursor
@@ -6568,7 +6614,7 @@ function showBridge ({ quiet = false } = {}) {
   }, 3000)
   if (!BR.info && !BR.missing) {
     view.replaceChildren(h('h1', { class: 'display' }, 'bridge'), h('p', { class: 'quietline' }, 'reading the bridge…'))
-    loadBridgeInfo().then(() => refreshCache()).then(() => showBridge({ quiet: true }), e => toast(bridgeError(e.status, e.message), 'bad'))
+    loadBridgeInfo().then(() => refreshCache()).then(() => showBridge({ quiet: true }), e => { toast(bridgeError(e.status, e.message), 'bad'); bridgeSilent('bridge', h('h1', { class: 'display' }, 'bridge')) })
     return
   }
   const fk = focusKeyOf(document.activeElement)
@@ -6869,8 +6915,7 @@ async function loadShare ({ changed = false } = {}) {
 }
 
 function noBridgeHere (head) {
-  view.replaceChildren(head, h('p', { class: 'quietline' }, BTEXT.needsBridge, ' ',
-    h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+  view.replaceChildren(head, noBridge(BTEXT.needsBridge))
 }
 
 // /state gave nothing (the bridge stopped, or one too old to answer it): say so once, with a
@@ -6941,7 +6986,7 @@ function devicesWithoutBridge (head) {
   const rows = placeRows({ sources: librarySources(), here: { bytes: localBytes(), bridge: false } })
   view.replaceChildren(head,
     placesList(rows, h('button', { class: 'pmain', type: 'button', data: { k: 'pl-add' }, onclick: () => bridgeHelp() }, h('span', { class: 'pglyph', 'aria-hidden': 'true' }, '+'), h('span', { class: 'pname' }, NAV_TEXT.link), h('span', { class: 'pline' }, 'needs the bridge'))),
-    h('p', { class: 'quietline' }, BTEXT.needsBridge, ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+    noBridge(BTEXT.needsBridge))
 }
 
 function librariesPane () {
@@ -7021,21 +7066,25 @@ function askShare () {
   confirmBox(BTEXT.shareAsk, (nearbyOn() ? (N.data?.lends ? BTEXT.shareBodyLends : BTEXT.shareBodyNearby) : BTEXT.shareBody).map(p => h('p', {}, p)), [{
     label: 'share',
     run: async () => {
+      try { R.share = await R.shares.after(engine.share.set(shareChange(true, R.share))) } catch (e) {
+        if (e.late) await loadShare() // it may have been done all the same
+        if (!e.late || !['on', 'waiting'].includes(shareState(R.share))) { toast('Could not start sharing: ' + e.message, 'bad'); await refreshCache(); showBridges({ quiet: true }); return }
+      }
+      toast(shareDone(R.share))
       try {
-        R.share = await R.shares.after(engine.share.set(shareChange(true, R.share))); toast(shareDone(R.share))
         // "can find this computer by name", as the dialog said. Refused without a home network (Tailscale only).
         if (nearbyOn() && shareState(R.share) === 'on') N.data = checkNearby(await N.reads.after(engine.nearby.set({ here: true })).catch(() => N.reads.load()))
-      } catch (e) { toast('Could not start sharing: ' + e.message, 'bad') }
+      } catch (e) { toast(e.message, 'bad') }
       await refreshCache(); showBridges({ quiet: true })
     }
   }])
 }
 async function stopSharing () {
-  try { R.share = await R.shares.after(engine.share.set(shareChange(false))); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad') }
+  try { R.share = await R.shares.after(engine.share.set(shareChange(false))); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad'); if (e.late) await loadShare() }
   await refreshCache(); showBridges({ quiet: true })
 }
 async function newShareLink () {
-  try { R.share = await R.shares.after(engine.share.newLink()) } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad') }
+  try { R.share = await R.shares.after(engine.share.newLink()) } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad'); if (e.late) await loadShare() }
   showBridges({ quiet: true })
 }
 function askRevoke (l) {
@@ -7069,7 +7118,7 @@ function askJoin (j) {
       confirmBox(phone.title, [phone.lines.map(t => h('p', {}, t)), h('p', {}, docsLink('how to pair a phone', 'remotes', 'pair-a-phone'))].flat(), send ? [{ ...copy, quiet: true }, send] : [copy])
       return
     }
-    confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), h('p', {}, BTEXT.needsBridge)], [{ ...copy, quiet: true }, { label: 'get the bridge', run: () => bridgeHelp() }])
+    confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), h('p', {}, LOOK.on ? `${lookText()} Open this link again when it is there.` : BTEXT.needsBridge)], [{ ...copy, quiet: true }, { label: 'get the bridge', run: () => bridgeHelp() }])
     return
   }
   const name = h('input', { id: 'join-name', type: 'text', placeholder: BTEXT.namePlaceholder, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false', data: { pad: 'no' } })
@@ -7974,12 +8023,13 @@ async function connectSync (st) {
   await sync.connect(st?.library ?? null)
 }
 await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
-await refreshCache() // what is on disk, so the first view already marks it
+await soon(refreshCache()) // what is on disk, so the first view already marks it; a bridge that does not answer never holds the view back
 platform = await currentPlatform()
 renderMode()
-await loadRemotes() // other bridges' pivots are there from the first view; their lists arrive later
+await soon(loadRemotes()) // other bridges' pivots are there from the first view; their lists arrive later
 connectSync(C.state)
 maybeSyncPluginsDisk()
+LOOK.start()
 // the search index is built when the page is idle, so the first search does not pay for it
 ;(window.requestIdleCallback || setTimeout)(() => lib.warmSearch())
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
