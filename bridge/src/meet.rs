@@ -8,7 +8,8 @@
 //!
 //! * Exactly 20 bytes are answered: a Binding request without attributes, as browsers send to a STUN
 //!   server. The answer is 32 bytes and holds only the address and port it goes to.
-//! * Only to this machine, to another one on a home network, and to `100.64.0.0/10` while this machine
+//! * Only to this machine, to another one on a home network (or on a VPN's shared private subnet, which
+//!   `home_nets` cannot tell from one), and to `100.64.0.0/10` while this machine
 //!   has a Tailscale address. Never to a public address.
 //! * STUN carries no key (a browser sends a bare request), so the bounds are what is answered, to whom
 //!   and how often: a forged sender gets at most 4 answers a second sent to it, 40 in all, and an answer

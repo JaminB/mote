@@ -2038,7 +2038,8 @@ A subset of STUN (RFC 8489) over IPv4 UDP, on the port searches use (6683, never
   adds no attribute, and Firefox (nICEr's `nr_stun_build_req_no_auth`) none either. Read in their sources on 2026-12-26; seen
   on the wire from desktop Chrome only.
 - Answered: this computer (loopback, or one of its own private or `100.64.0.0/10` addresses), another device on-link on a home network
-  (as [above](#bridges-nearby)), and any `100.64.0.0/10` address while this computer has a Tailscale address. Never a public
+  (as [above](#bridges-nearby): any adapter with a private address and a /16 to /30 mask, so also a VPN's shared subnet, whose
+  hosts then learn their own address), and any `100.64.0.0/10` address while this computer has a Tailscale address. Never a public
   address, IPv6, or a source port below 1024.
 - At most 4 answers a second to one address and 40 in all. Both browsers ask again when an answer does not
   come (after 100 to 250 ms, then ever later).

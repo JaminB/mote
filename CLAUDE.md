@@ -94,7 +94,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    once; sharing never turns it on, and it never makes a search answered): a STUN Binding request of exactly 20 bytes (no
    attributes) gets 32 bytes that hold only the sender's own address and port, so a phone's and this computer's browser
    learn their addresses on a network they share. It is the one keyless answer (browsers send a bare request) and the one
-   longer than its question, so: only to this machine, an on-link home address, or `100.64.0.0/10` while this
+   longer than its question, so: only to this machine, an on-link private address (`home_nets` takes a VPN's shared
+   /16 to /30 subnet for a home network too: adapter names do not tell them apart on Windows), or `100.64.0.0/10` while this
    machine has a Tailscale address; never a public address or a source port below 1024; at most 4 answers a second per address and 40 in
    all; anything else gets silence. The socket is open while sharing (with a `nearby.json`) or `meet` needs it, never otherwise.
    `/bridge` tells the page only `on`, `port` and seconds since another device was answered, never an address.
