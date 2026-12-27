@@ -261,6 +261,11 @@ describe('plugins', () => {
     expect(parseRoute(href.settings())).toEqual({ view: 'plugins', query: {} })
     expect(parseRoute('#/x/org.example.books/shelf')).toEqual({ view: 'plugin', pid: 'org.example.books', tab: 'shelf', path: '', query: {} })
     expect(parseRoute('#/x/org.example.books/shelf/book/abc')).toMatchObject({ path: 'book/abc' })
+    // a plugin tab called as one of the settings tabs: each has an address of its own
+    for (const t of ['network', 'backup']) {
+      expect(parseRoute('#/settings/' + t).view).toBe(t)
+      expect(parseRoute(`#/x/org.example.${t}/${t}`)).toEqual({ view: 'plugin', pid: 'org.example.' + t, tab: t, path: '', query: {} })
+    }
     expect(parseRoute(href.plugin('org.a.b', 'tab', 'a_b/c-1.x'))).toMatchObject({ pid: 'org.a.b', tab: 'tab', path: 'a_b/c-1.x' })
     expect(href.plugin('org.a.b', 'tab')).toBe('#/x/org.a.b/tab')
     expect(pivotOf(parseRoute('#/x/org.a.b/tab/1'))).toBe('apps')

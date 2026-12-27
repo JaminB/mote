@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { pivotRow, appsModel, appsLanding, subnavFor, SETTINGS_TABS, scopeModel, scopeApplies, scopeSaid, scopeNotice, missingModel, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
 import { parseRoute, pivotOf } from '../js/routes.js'
-import { validateManifest } from '../js/plugin-manifest.js'
+import { validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { sourceList } from '../js/sources.js'
 
 const tab = (pid, id, label = id, name = pid.split('.').pop()) => ({ pid, id, label, name })
@@ -248,9 +248,11 @@ describe('a plugin cannot pass for the navigation', () => {
   ]
   it.each([...new Set(words)])('%s is refused as a plugin name and as a tab label', w => {
     const m = over => ({ mote: 1, id: 'org.example.test', name: 'Test', version: '1.0.0', description: 'x', author: 'x', license: 'MIT', main: 'main.js', files: ['main.js'], permissions: ['ui'], ...over })
-    expect(validateManifest(m({ name: w })).errors.join(), w).toMatch('own names')
-    expect(validateManifest(m({ name: w.toUpperCase().replace(' ', '-') })).errors.join(), w).toMatch('own names')
-    expect(validateManifest(m({ contributes: { tabs: [{ id: 'x', label: w }] } })).errors.join(), w).toMatch('own names')
+    // refused by the checks, or, for a word Mote took later, where the plugin is not installed yet
+    const errs = over => [...validateManifest(m(over)).errors, ...newNameProblems(m(over))].join()
+    expect(errs({ name: w }), w).toMatch('own names')
+    expect(errs({ name: w.toUpperCase().replace(' ', '-') }), w).toMatch('own names')
+    expect(errs({ contributes: { tabs: [{ id: 'x', label: w }] } }), w).toMatch('own names')
   })
 })
 

@@ -93,9 +93,9 @@ const GROUPS = [
   { id: 'storage', tab: 'bridge', label: 'on disk', fields: ['cacheLimit'] },
   { id: 'startup', tab: 'bridge', label: 'this program', fields: ['autostart'] },
   { id: 'speed', tab: 'network', label: 'speed', fields: ['downLimit', 'upLimit'] },
+  { id: 'devices', tab: 'network', label: 'other devices', fields: ['discover', 'meet', 'lan', 'fromMotes'] },
   { id: 'peers', tab: 'network', label: 'finding peers', fields: ['dht', 'trackerList', 'health', 'localDiscovery', 'peerLimit'] },
   { id: 'inout', tab: 'network', label: 'sending and incoming', fields: ['upload', 'incoming', 'peerPort'] },
-  { id: 'devices', tab: 'network', label: 'other devices', fields: ['discover', 'meet', 'lan', 'fromMotes'] },
   { id: 'plugins', tab: 'plugins', label: 'through the bridge', fields: ['fetch'] }
 ]
 // help: one line under the field, with what it tells others when it tells them something. more: the heading of
@@ -105,9 +105,9 @@ const FIELDS = {
   downLimit: { label: 'download', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: '' },
   upLimit: { label: 'upload', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: 'Peers send faster to those who send back.' },
   dht: { label: 'dht', kind: 'toggle', help: 'Finds peers without trackers. Most torrents need it.' },
-  trackerList: { label: 'public tracker list', kind: 'toggle', more: 'finding-peers', help: 'Finds more peers through public trackers, which then see this computer’s address and the torrent. Never for private torrents.' },
+  trackerList: { label: 'public tracker list', kind: 'toggle', more: 'finding-peers', help: 'Finds more peers. The trackers see this computer’s address and the torrent (never a private one); GitHub, which has the list, the address.' },
   health: { label: 'stream health', kind: 'toggle', more: 'finding-peers', help: 'Asks a few public trackers how many share a torrent, also one only looked at. They see this computer’s address.' },
-  localDiscovery: { label: 'local peer discovery', kind: 'toggle', more: 'finding-peers', help: 'Finds peers on this network.' },
+  localDiscovery: { label: 'local peer discovery', kind: 'toggle', more: 'finding-peers', help: 'Finds peers on this network. With incoming connections on, it also announces your running torrents to it.' },
   meet: { label: 'meeting point', kind: 'toggle', more: 'other-devices', help: 'Lets a phone used as a remote find this computer, at home or over Tailscale.' },
   upload: { label: 'send to peers', kind: 'toggle', help: 'Only while a torrent is fetching. Off: some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
@@ -153,6 +153,7 @@ export function settingsModel (info) {
       return {
         key,
         ...f,
+        ...(f.more && { moreKey: 'bset-more-' + key }), // two of them lead to one heading: the focus needs to tell them apart
         ...(key === 'peerLimit' ? { empty: peersEmpty(info) } : {}),
         // what came from your other Motes: a line of its own under the explanation
         ...(key === 'fromMotes' ? { figures: motesNote(info) } : {}),

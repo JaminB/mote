@@ -73,7 +73,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed, newNameProblems } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
@@ -1581,7 +1581,8 @@ const BRIDGE_ABOUT = 'The bridge is a small local program that finds BitTorrent 
 const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 // A link into the documentation (docs/). A new tab, so playback and the page's state stay; never a remote's
 // target, since it leaves the app.
-const docsLink = (text, page, anchor) => h('a', { class: 'link', href: docsHref(page, anchor), target: '_blank', rel: 'noopener', data: { pad: 'no' } }, text)
+// k: a focus key, needed where two links on a screen that redraws itself lead to one address (focusKeyOf)
+const docsLink = (text, page, anchor, k) => h('a', { class: 'link', href: docsHref(page, anchor), target: '_blank', rel: 'noopener', data: { pad: 'no', ...(k && { k }) } }, text)
 
 // The build for one system: install steps, the download, and every other build because the
 // user-agent guess can be wrong. Shared by the home panel and the dialog. onPick(id) switches.
@@ -6294,6 +6295,8 @@ function offerPackage (pkg, source, { settings = null } = {}) {
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
+  const taken = cur ? [] : newNameProblems(m)
+  if (taken.length) return refused(m.name, taken)
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
   const withSettings = !!settings && Object.keys(settings).length > 0
   const model = consentModel(m, source, {
@@ -6686,7 +6689,7 @@ function networkPage () {
     h('legend', {}, g.label),
     g.id === 'devices' && h('p', { class: 'small' }, 'Who is connected is under ', h('a', { class: 'link', href: href.devices(), data: { k: 'bn-devices' } }, 'devices'), '.'),
     g.fields.map(f => bridgeField(f, f.key === 'lan' ? lan : null)))
-  const [left, right] = [['speed', 'peers'], ['inout', 'devices']].map(ids => groups.filter(g => ids.includes(g.id)))
+  const [left, right] = [['speed', 'devices'], ['peers', 'inout']].map(ids => groups.filter(g => ids.includes(g.id)))
   return [
     h('p', { class: 'small' }, 'How the bridge connects. Saved by the bridge, for every browser paired with it. ', docsLink('what each setting does', 'bridge', 'settings')),
     bridgeBar(info),
@@ -6785,7 +6788,7 @@ function bridgeField (f, under = null) {
   const id = 'bset-' + f.key
   const err = BR.errors[f.key]
   // what it does, then on a line of its own how it stands
-  const note = h('small', { id: id + '-n', class: err ? 'bad' : '' }, err || [f.help, f.more && [' ', docsLink('more', 'bridge', f.more)], f.note && h('span', { class: 'bnote' + (f.pending ? ' bpend' : '') }, ' ' + f.note)])
+  const note = h('small', { id: id + '-n', class: err ? 'bad' : '' }, err || [f.help, f.more && [' ', docsLink('more', 'bridge', f.more, f.moreKey)], f.note && h('span', { class: 'bnote' + (f.pending ? ' bpend' : '') }, ' ' + f.note)])
   // a figure of its own under the explanation (play from your other Motes: what came from them)
   const figures = f.figures ? h('p', { class: 'small quietline', id: id + '-f' }, f.figures) : null
   const describe = { 'aria-describedby': id + '-n' + (figures ? ' ' + id + '-f' : '') }
