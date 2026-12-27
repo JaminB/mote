@@ -32,7 +32,9 @@ network-interface = "2.0.5"
 # Self-update: unpacking the .tar.gz builds (already in the tree through reqwest's gzip).
 flate2 = "1"
 # The log file: librqbit's warnings (already in the tree through librqbit; no subscriber crate).
-tracing = { version = "0.1", default-features = false, features = ["std"] }
+# release_max_level_info: a release build has no DEBUG or TRACE call of any crate in it, for the size. `log::Tap`
+# refuses those anyway. To log one some day, this feature must go first, or it never appears in a release build.
+tracing = { version = "0.1", default-features = false, features = ["std", "release_max_level_info"] }
 
 # Start at login on Windows: the HKCU Run value, without running reg.exe.
 [target.'cfg(windows)'.dependencies]

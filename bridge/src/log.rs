@@ -1043,7 +1043,8 @@ pub fn panic_hook() {
 }
 
 /// librqbit's events, through `tracing`: WARN and ERROR from any target, INFO from the data check.
-/// Spans are never enabled (librqbit's are all DEBUG or TRACE), so they cost nothing.
+/// Spans are never enabled (librqbit's are all DEBUG or TRACE), so they cost nothing. A release build
+/// does not even hold the DEBUG and TRACE calls (`release_max_level_info`, Cargo.toml).
 pub struct Tap<F>(pub F);
 
 /// Installs `Tap` for the whole process, writing to the log (once; a second call changes nothing).
@@ -1113,7 +1114,8 @@ fn site_text(target: &str, file: &str, line: u32) -> String {
 
 /// A source file as the compiler named it, from its last `src` directory on (only its name without
 /// one), `/` between parts: a crate from the registry is compiled from under the user's home, and
-/// the compiler's absolute path names it.
+/// the compiler's absolute path names it. A release is built with short paths instead (`r` for the
+/// registry, `g` for the git checkouts, scripts/bridge-paths.mjs), which read the same here.
 fn src_tail(file: &str) -> String {
     let parts: Vec<&str> = file.split(['/', '\\']).collect();
     let from = parts
@@ -1573,6 +1575,9 @@ mod tests {
         for f in [
             r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\librqbit-9.1.0\src\session.rs",
             "/home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librqbit-9.1.0/src/session.rs",
+            // as a release has them
+            "r/librqbit-9.1.0/src/session.rs",
+            r"g\rqbit-9a36188dd3e341f9\74c806d\crates\librqbit\src\session.rs",
         ] {
             assert_eq!(
                 panic_text(Some("boom"), Some((f, 3, 1)), None),
@@ -1611,6 +1616,136 @@ mod tests {
                 (Level::Info, "librqbit::torrent_state::initializing: Initial check results: have 1 MiB, needed 2 MiB torrent=3".to_string()),
             ]
         );
+    }
+
+    /// A release's short paths (scripts/bridge-paths.mjs) read as the whole ones did, so a line's
+    /// place, and what `Limiter` counts by, is the same in every build.
+    #[test]
+    fn a_short_source_path_reads_as_the_whole_one() {
+        for (short, whole, want) in [
+            (
+                "r/librqbit-utp-0.7.0/src/socket.rs",
+                "/home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librqbit-utp-0.7.0/src/socket.rs",
+                "src/socket.rs",
+            ),
+            (
+                r"r\tokio-1.54.2\src\sync\once_cell.rs",
+                r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.54.2\src\sync\once_cell.rs",
+                "src/sync/once_cell.rs",
+            ),
+            (
+                r"g\rqbit-9a36188dd3e341f9\74c806d\crates\librqbit\src\session.rs",
+                r"C:\Users\someone\.cargo\git\checkouts\rqbit-9a36188dd3e341f9\74c806d\crates\librqbit\src\session.rs",
+                "src/session.rs",
+            ),
+            (r"src\log.rs", "src/log.rs", "src/log.rs"),
+        ] {
+            assert_eq!(src_tail(short), want);
+            assert_eq!(src_tail(whole), want);
+            assert_eq!(
+                site_text("librqbit::session", short, 7),
+                site_text("librqbit::session", whole, 7)
+            );
+        }
+    }
+
+    /// Hears everything, and notes what `wanted` says of it: (level, target, an event, wanted).
+    #[cfg(debug_assertions)]
+    type Asked = (tracing::Level, String, bool, bool);
+    #[cfg(debug_assertions)]
+    struct Ask(std::sync::Arc<Mutex<Vec<Asked>>>);
+    #[cfg(debug_assertions)]
+    impl Ask {
+        fn note(&self, m: &tracing::Metadata<'_>) {
+            let asked = (*m.level(), m.target().into(), m.is_event(), wanted(m));
+            self.0.lock().unwrap().push(asked);
+        }
+    }
+    #[cfg(debug_assertions)]
+    impl tracing::Subscriber for Ask {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, a: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            self.note(a.metadata());
+            tracing::span::Id::from_u64(1)
+        }
+        fn event(&self, e: &tracing::Event<'_>) {
+            self.note(e.metadata());
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// `release_max_level_info` takes DEBUG and TRACE out of a release build: the log must never
+    /// have wanted one, from anywhere, so that no line is lost by it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn no_debug_or_trace_event_and_no_span_is_ever_wanted() {
+        use tracing::Level as L;
+        macro_rules! say_all {
+            ($($t:expr),*) => {$(
+                tracing::trace!(target: $t, "x");
+                tracing::debug!(target: $t, "x");
+                tracing::info!(target: $t, "x");
+                tracing::warn!(target: $t, "x");
+                tracing::error!(target: $t, "x");
+                let _ = tracing::trace_span!(target: $t, "s");
+                let _ = tracing::debug_span!(target: $t, "s");
+                let _ = tracing::info_span!(target: $t, "s");
+                let _ = tracing::warn_span!(target: $t, "s");
+                let _ = tracing::error_span!(target: $t, "s");
+            )*};
+        }
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(Ask(asked.clone()), || {
+            say_all!(
+                CHECK_TARGET,
+                "librqbit::torrent_state::initializing::inner",
+                "librqbit::session",
+                "librqbit_dht::dht",
+                "librqbit_utp::socket",
+                "mote_bridge::log",
+                ""
+            );
+        });
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 7 * 10, "a debug build has them all");
+        for (level, target, event, wanted) in asked.iter() {
+            let kept = *event
+                && (*level <= L::WARN || (*level == L::INFO && target.starts_with(CHECK_TARGET)));
+            assert_eq!(*wanted, kept, "{level} {target:?} event: {event}");
+            assert!(!(*wanted && *level > L::INFO), "{level} {target:?}");
+        }
+        assert_eq!(asked.iter().filter(|a| a.3).count(), 7 * 2 + 2);
+    }
+
+    /// The build keeps every level the subscriber asks for, and a debug build all of them.
+    #[test]
+    fn a_release_build_drops_debug_and_trace_and_nothing_the_log_takes() {
+        use tracing::{level_filters::*, Subscriber as _};
+        let hint = Tap(|_: Level, _: &str, _: &str| {}).max_level_hint();
+        assert_eq!(hint, Some(LevelFilter::INFO));
+        let built = if cfg!(debug_assertions) {
+            LevelFilter::TRACE
+        } else {
+            LevelFilter::INFO
+        };
+        assert_eq!(STATIC_MAX_LEVEL, built);
+        let toml = include_str!("../Cargo.toml");
+        let deps: Vec<&str> = toml
+            .lines()
+            .filter(|l| l.starts_with("tracing = "))
+            .collect();
+        assert_eq!(deps.len(), 1);
+        assert!(
+            deps[0].contains("\"release_max_level_info\""),
+            "{}",
+            deps[0]
+        );
+        assert!(!deps[0].contains("\"max_level_"), "a debug build keeps all");
     }
 
     /// Another program holding bridge.log without FILE_SHARE_DELETE (a tail) blocks the rename: the

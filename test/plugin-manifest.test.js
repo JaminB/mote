@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -233,6 +233,118 @@ describe('plugin-manifest: the trackers permission', () => {
   })
 })
 
+describe('plugin-manifest: secret settings', () => {
+  const m = (s, over = {}) => validateManifest({ mote: 1, id: 'org.example.t', name: 'Keyed', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], permissions: ['ui'], api: 4, contributes: { settings: [{ key: 'k', label: 'key', type: 'text', ...s }, { key: 'lang', label: 'language', type: 'text' }] }, ...over })
+  it('takes the mark on a text setting at API level 4', () => {
+    const r = m({ secret: true })
+    expect(r.errors).toEqual([])
+    expect(r.manifest.contributes.settings).toEqual([{ key: 'k', label: 'key', type: 'text', default: '', secret: true }, { key: 'lang', label: 'language', type: 'text', default: '' }])
+    expect(m({ secret: false }).manifest.contributes.settings[0]).not.toHaveProperty('secret')
+    expect(m({}, { api: undefined }).errors).toEqual([])
+  })
+  it('refuses it without the level, on another type, as another value and with a default', () => {
+    for (const api of [undefined, 3]) expect(m({ secret: true }, { api }).errors.join()).toMatch('"secret" settings need "api": 4')
+    expect(m({ secret: true, type: 'toggle' }).errors.join()).toMatch('only a "text" setting can be secret')
+    expect(m({ secret: 'yes' }).errors.join()).toMatch('must be true or false')
+    expect(m({ secret: true, default: 'abc' }).errors.join()).toMatch('a secret setting has no default')
+  })
+  it('keeps the keys apart, and never lets a file replace or empty one typed in here', () => {
+    const { manifest } = m({ secret: true })
+    const rec = k => ({ manifest, settings: { k, lang: 'en' } })
+    expect(secretKeys(manifest)).toEqual(['k'])
+    expect(secretKeys(undefined)).toEqual([])
+    expect(splitSettings(rec('MINE'))).toEqual({ open: { lang: 'en' }, keys: { k: 'MINE' } })
+    expect(splitSettings(rec(''))).toEqual({ open: { lang: 'en' }, keys: {} })
+    expect(importSettings(manifest, { k: 'THEIRS', lang: 'de' }, rec('MINE'))).toEqual({ lang: 'de' })
+    expect(importSettings(manifest, { k: '', lang: 'de' }, rec('MINE'))).toEqual({ lang: 'de' })
+    expect(importSettings(manifest, { k: 'THEIRS' }, rec(''))).toEqual({ k: 'THEIRS' })
+    expect(importSettings(manifest, { k: 'THEIRS' })).toEqual({ k: 'THEIRS' })
+    expect(importSettings(manifest, null)).toEqual({})
+    expect(settingsToTake(manifest, { k: 'THEIRS', lang: 'de', z: 1 }, rec('MINE'))).toEqual({ lang: 'de' })
+    expect(settingsToTake(manifest, { k: 'THEIRS', lang: '' })).toEqual({ k: 'THEIRS' })
+    // an older copy without the mark does not get round it
+    expect(importSettings(m({}).manifest, { k: 'THEIRS' }, rec('MINE'))).toEqual({})
+    expect([keysMissing(manifest, {}, ['k']), keysMissing(manifest, { k: 'x' }, ['k']), keysMissing(manifest, {}, null), keysMissing(manifest, {}, ['lang', 'z']), keysMissing(undefined, {}, ['k'])]).toEqual([['k'], [], [], [], []])
+    // only text that says something is a key: a file is a stranger's
+    for (const k of [true, 5, '', '  ', null, {}]) {
+      expect(keysMissing(manifest, { k }, ['k'])).toEqual(['k'])
+      expect(importSettings(manifest, { k })).toEqual({})
+    }
+  })
+  it('hands a key on only to the same source, and only while it stays marked', () => {
+    const marked = m({ secret: true }).manifest; const plain = m({}).manifest
+    const repo = address => ({ kind: 'repo', address }); const A = repo('github.com/a/b')
+    const rec = (manifest, source) => ({ manifest, source, settings: { k: 'MINE', lang: 'en' } })
+    const go = (from, to, src) => { const r = carrySettings(from, to, src); return [r.settings.k, r.settings.lang, r.lost, r.kept] }
+    expect(go(rec(marked, A), marked, A)).toEqual(['MINE', 'en', [], ['k']])
+    expect(go(rec(marked, A), plain, A)).toEqual(['', 'en', ['k'], []]) // the mark dropped
+    // another source: also what only reads like a key, which is every plugin from before the mark
+    for (const src of [repo('github.com/c/d'), { kind: 'library', address: 'github.com/a/b' }, { kind: 'zip' }, { kind: 'disk' }, null]) {
+      expect(go(rec(marked, A), marked, src)).toEqual(['', 'en', ['k'], []])
+      expect(go(rec(plain, A), plain, src)).toEqual(['', 'en', ['k'], []])
+    }
+    // two zips, or two library files, are anyone's; the bridge's copy is what any paired browser installed last
+    for (const kind of ['zip', 'library', 'disk']) expect(go(rec(marked, { kind, name: 'x' }), marked, { kind, name: 'x' })[0]).toBe('')
+    expect(go(rec(plain, A), plain, A)).toEqual(['MINE', 'en', [], ['k']])
+    expect(go(rec(plain, A), marked, A)[0]).toBe('MINE') // the author marks it now
+    expect(carrySettings({ ...rec(marked, A), settings: { k: '', lang: 'en' } }, marked, null).lost).toEqual([])
+    // a field the new package renames: the value is gone all the same
+    expect(carrySettings(rec(marked, A), m({ secret: true, key: 'other' }).manifest, null).settings).toEqual({ other: '', lang: 'en' })
+  })
+  it('remembers which keys were left behind until they are typed in again', () => {
+    const { manifest } = m({ secret: true })
+    expect(retypeOf({}, ['k'], { k: '' }, manifest)).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, [], { k: '' }, manifest)).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, ['lang', 'gone'], { k: 'x' }, manifest)).toEqual(['lang'])
+  })
+  it('asks for no key where the new package takes no text', () => {
+    const rec = { manifest: m({ secret: true }).manifest, source: null, settings: { k: '12345', lang: 'en' }, retype: ['k'] }
+    for (const [over, value] of [[{ type: 'number' }, 0], [{ type: 'toggle' }, false]]) {
+      const next = m(over)
+      expect(next.errors).toEqual([])
+      expect(updatePlan(rec, next.manifest, null)).toMatchObject({ settings: { k: value }, lost: [], absent: [] })
+      expect(retypeOf(rec, [], { k: value }, next.manifest)).toEqual([])
+    }
+  })
+  it('plans a replacement: a key typed in here is asked for, never filled from the file', () => {
+    const { manifest } = m({ secret: true })
+    const file = { settings: { k: 'THEIRS', lang: 'fr' } }
+    const rec = (k, more) => ({ manifest, source: { kind: 'library' }, settings: { k, lang: 'en' }, ...more })
+    const plan = (r, f = file) => { const p = updatePlan(r, manifest, { kind: 'library' }, f); return [p.brings, p.lost, p.absent] }
+    expect(plan(rec('MINE'))).toEqual([{ lang: 'fr' }, ['k'], []])
+    expect(plan(rec('', { retype: ['k'] }))).toEqual([{ lang: 'fr' }, [], ['k']]) // blanked by the update before
+    expect(plan(rec(''))).toEqual([{ k: 'THEIRS', lang: 'fr' }, [], []]) // none was typed in
+    // the installed version never had the field, and the file says it left that key out
+    const old = { manifest: { contributes: { settings: [] } }, source: null, settings: {} }
+    expect(plan(old, { left: ['k', 'lang', 'nope'] })).toEqual([{}, [], ['k']])
+    expect(plan(old, {})).toEqual([{}, [], []])
+    expect(plan(rec('MINE'), { left: ['k'] })).toEqual([{}, ['k'], []]) // asked for once
+    // the same repository keeps the key, so nothing is asked
+    const A = { kind: 'repo', address: 'github.com/a/b' }
+    expect(updatePlan(rec('MINE', { source: A }), manifest, A, { left: ['k'] })).toMatchObject({ settings: { k: 'MINE' }, lost: [], absent: [], kept: ['k'] })
+  })
+  it('refuses a text that is too long, in words, and never cuts one', () => {
+    const { manifest } = m({ secret: true })
+    const at = n => 'x'.repeat(n)
+    expect([TEXT_MAX, SECRET_MAX]).toEqual([200, 1000])
+    expect(settingsProblem({ k: at(SECRET_MAX), lang: at(TEXT_MAX) }, manifest)).toBe('')
+    expect(settingsProblem({ k: at(SECRET_MAX + 1) }, manifest)).toBe('"key" is longer than 1,000 characters')
+    expect(settingsProblem({ lang: at(TEXT_MAX + 1) }, manifest)).toBe('"language" is longer than 200 characters')
+    expect(settingsProblem(null, manifest)).toBe('')
+    expect(pick({ k: at(SECRET_MAX), lang: at(TEXT_MAX + 1) }, manifest)).toEqual({ k: at(SECRET_MAX) }) // from a file
+    expect(m({ default: at(TEXT_MAX) }).errors).toEqual([])
+    expect(m({ default: at(TEXT_MAX + 1) }).errors.join()).toMatch('does not fit its type')
+  })
+  it('notes a text setting that reads like a key and is not marked', () => {
+    expect(unmarkedKeys(m({}).manifest)).toEqual(['k'])
+    expect(unmarkedKeys(m({ secret: true }).manifest)).toEqual([])
+    const reads = (key, label) => unmarkedKeys(m({ key, label }).manifest).length > 0
+    for (const w of ['API key', 'PIN', 'Your PIN code', 'passphrase', 'Credentials', 'access token', 'Password', 'client-secret', 'passcode', 'Bearer', 'pass', 'pw', 'auth', 'Authorization', 'cookie', 'session', 'JWT', 'Passwort', 'API-Schlüssel', 'contraseña', 'contrasen\u0303a', 'Clave', 'senha', 'mot de passe', 'clé', 'ключ']) expect([w, reads('v', w)]).toEqual([w, true])
+    for (const w of ['apiKey', 'APIKey', 'api_key', 'apikey', 'authToken', 'userPin', 'PASSWD', 'key1', 'token2', 'usertoken', 'clientsecret', 'secretkey', 'privatekey', 'mypassword']) expect([w, reads(w, 'code')]).toEqual([w, true])
+    for (const w of ['Monkey', 'Hotkey', 'keywords', 'keyboard', 'Spinner', 'pinned', 'opinion', 'compass', 'author', 'clever', 'passage', 'Turkey']) expect([w, reads('v', w), reads(w, 'code')]).toEqual([w, false, false])
+  })
+})
+
 describe('plugin-manifest: settings a file brings', () => {
   const m = { contributes: { settings: [{ key: 'a', type: 'text', default: '' }, { key: 'n', type: 'number', default: 1 }] } }
   it('are only those declared, of their type, that change something', () => {
@@ -255,10 +367,10 @@ describe('plugin-manifest: the health permission', () => {
     const dataOnly = { ...base, main: undefined, files: ['s.json'], permissions: ['net', 'search', 'health'], hosts: ['archive.org'], contributes: { sources: ['s.json'], search: [{ id: 's', label: 'S' }] } }
     expect(validateManifest(dataOnly).errors.join()).toMatch('permission "health" needs code')
   })
-  it('is host API level 3: a plugin needing 3 installs, one needing 4 does not', () => {
-    expect(API_LEVEL).toBe(3)
+  it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
+    expect(API_LEVEL).toBe(4)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 4 }).errors.join()).toMatch('needs a newer Mote (host API 4; this page has 3)')
+    expect(validateManifest({ ...base, api: 5 }).errors.join()).toMatch('needs a newer Mote (host API 5; this page has 4)')
   })
 })
 

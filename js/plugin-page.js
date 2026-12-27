@@ -202,16 +202,22 @@ export function librarySource (name, claimed) {
 }
 // A library file is anyone's, and what it says of where a plugin came from is its word only: another package from
 // one never counts as the same source (the same package is never offered as an update).
-const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && (a.kind !== 'repo' || a.address === b.address)
+const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && a.kind !== 'disk' && (a.kind !== 'repo' || a.address === b.address)
 /** How a host pattern reads in the dialog: a wildcard is every site under the name. */
 export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice(2) : p
+
+/** n keys that were typed in once and did not come along: left out of a file, or left behind by an update. */
+export const againWords = n => n === 1 ? 'needs its key again' : 'needs its keys again'
 
 /**
  * The consent dialog: what is being installed and everything it may do, in plain words.
  * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
+ * keys: { lost, kept } of carrySettings() and `absent`, the keysMissing() of a file, each a count.
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null, settings = false } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {} } = {}) {
+  const { lost = 0, kept = 0, absent = 0 } = keys
+  const newHosts = replaces && update ? update.hosts.length : 0
   const { permissions, hosts } = consentLines(manifest)
   const isNew = p => !update || update.permissions.includes(p)
   const newHost = hst => !update || update.hosts.includes(hst)
@@ -228,7 +234,9 @@ export function consentModel (manifest, source, { update = null, replaces = null
     warnings: replaces
       ? [
           compareVersions(manifest.version, replaces.version) < 0 && `This is an older version (${manifest.version}) than the one installed (${replaces.version}).`,
-          !sameSource(source, replaces.source) && 'This copy comes from a different source than the installed one.'
+          !sameSource(source, replaces.source) && 'This copy comes from a different source than the installed one.',
+          lost > 0 && `The ${lost === 1 ? 'key' : 'keys'} you typed in ${lost === 1 ? 'is' : 'are'} not handed to this copy: type ${lost === 1 ? 'it' : 'them'} in again under its settings if you trust it.`,
+          kept > 0 && newHosts > 0 && `It keeps the ${kept === 1 ? 'key' : 'keys'} you typed in and may send ${kept === 1 ? 'it' : 'them'} to the new ${newHosts === 1 ? 'site' : 'sites'}.`
         ].filter(Boolean)
       : [],
     description: manifest.description,
@@ -242,7 +250,10 @@ export function consentModel (manifest, source, { update = null, replaces = null
     // a plugin from a library file can bring the settings it had there: applied after a new install, while the
     // user's own stay unless they choose otherwise
     settingsChoice: settings && replaces ? 'replace my settings with the ones in the file' : null,
-    settingsNote: settings && !replaces ? 'Its settings from the file are applied after it is installed.' : null,
+    settingsNote: [
+      settings && !replaces && 'Its settings from the file are applied after it is installed.',
+      absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is ${replaces ? 'updated' : 'installed'}.`
+    ].filter(Boolean).join(' ') || null,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
 }
@@ -278,6 +289,7 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     annotated,
     added,
     settings: m.contributes.settings,
+    retype: (n => n ? `${againWords(n)}: type ${n === 1 ? 'it' : 'them'} in under settings` : null)((p.rec.retype || []).filter(k => m.contributes.settings.some(s => s.key === k && s.type === 'text')).length),
     update: repo && repo.status === 'update' ? repo.version : null
   }
 }
@@ -428,8 +440,13 @@ export function thumbPicture (k, cached) {
   return v === undefined ? { url: null, cold: key } : { url: v || null, cold: null }
 }
 
-/** The input type for a text or number setting. A number input's default step (1) would refuse 1.5. */
+/**
+ * The input type for a text or number setting. A number input's default step (1) would refuse 1.5. A secret
+ * is hidden while typed, and a remote reads no password field (pad-tv.js); 'new-password' keeps the
+ * browser from filling in a login of its own.
+ */
 export function settingInput (s) {
+  if (s.secret) return { type: 'password', step: null, autocomplete: 'new-password' }
   return s.type === 'number' ? { type: 'number', step: 'any' } : { type: 'text', step: null }
 }
 

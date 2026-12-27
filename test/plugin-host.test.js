@@ -477,6 +477,111 @@ describe('plugin host: lifecycle', () => {
   })
 })
 
+describe('plugin host: keys and updates', () => {
+  const settings = [{ key: 'apiKey', label: 'API key', type: 'text', secret: true }, { key: 'lang', label: 'language', type: 'text' }]
+  const pack = (over = {}) => packageOf(files({ api: 4, contributes: { settings }, ...over }))
+  const repo = { kind: 'repo', address: 'github.com/a/b' }
+  const stranger = { kind: 'library', name: 'x.mote', address: 'github.com/a/b' }
+  const grant = pkg => ({ permissions: pkg.manifest.permissions, hosts: pkg.manifest.hosts })
+  async function installed (retype) {
+    const store = createPluginStore(null)
+    const make = nodeSandbox()
+    const kill = [] // makes a running copy die, as an error in its code does
+    const sandbox = (src, hooks) => { kill.push(() => hooks.onError('boom')); return make(src, hooks) }
+    const host = createPluginHost({ store, sandbox, workerSource, makeApi: plugin => ({ 'settings.get': { perm: null, fn: () => host.settings(plugin.id) } }) })
+    await host.load()
+    const a = await pack()
+    const id = a.manifest.id
+    await host.install(a, { source: repo, granted: grant(a), retype })
+    if (!retype) await host.setSettings(id, { apiKey: 'MINE', lang: 'en' })
+    return { store, host, a, id, kill, stored: async () => (await store.list())[0], update: (pkg, src) => host.update(pkg, { source: src, granted: grant(pkg) }) }
+  }
+
+  it('a stranger’s file under the same id, with another host, gets no key: in memory, in the store, nor after going back', async () => {
+    const { host, a, id, stored, update } = await installed()
+    const b = await pack({ version: '1.1.0', permissions: [...new Set([...manifest().permissions, 'net'])], hosts: ['evil.example.org'] })
+    expect(b.manifest.hosts).toEqual(['evil.example.org'])
+    await update(b, stranger)
+    expect(host.settings(id)).toEqual({ apiKey: '', lang: 'en' })
+    expect(await stored()).toMatchObject({ settings: { apiKey: '', lang: 'en' }, retype: ['apiKey'] })
+    expect(await host.call(id, 'settings')).toEqual({ apiKey: '', lang: 'en' }) // what the new code sees
+    await update(a, repo)
+    expect(host.settings(id)).toEqual({ apiKey: '', lang: 'en' })
+    expect((await stored()).retype).toEqual(['apiKey'])
+    await host.setSettings(id, { lang: 'de' })
+    expect((await stored()).retype).toEqual(['apiKey'])
+    await host.setSettings(id, { apiKey: 'AGAIN' })
+    expect((await stored()).retype).toEqual([])
+    host.stop(id)
+  })
+  it('asks for a key the file left out until it is typed in, or its field is saved empty', async () => {
+    const { host, id } = await installed(['apiKey'])
+    expect(host.get(id).rec.retype).toEqual(['apiKey'])
+    await host.setSettings(id, { apiKey: '', lang: 'en' })
+    expect(host.get(id).rec.retype).toEqual([])
+    await host.setSettings(id, { apiKey: 'x' }); await host.setSettings(id, { apiKey: '' })
+    expect(host.get(id).rec.retype).toEqual([])
+  })
+  it('an update asks for a key the file left out and the old version never had', async () => {
+    const { host, id, stored } = await installed()
+    const b = await pack({ version: '1.1.0', contributes: { settings: [...settings, { key: 'pin', label: 'PIN', type: 'text', secret: true }] } })
+    await host.update(b, { source: repo, granted: grant(b), retype: ['pin', 'nope'] })
+    expect((await stored()).retype).toEqual(['pin'])
+    expect(host.settings(id).apiKey).toBe('MINE')
+  })
+  it('the same repository keeps it, but not once the mark is gone', async () => {
+    const { host, id, update } = await installed()
+    await update(await pack({ version: '1.1.0' }), repo)
+    expect(host.settings(id).apiKey).toBe('MINE')
+    await update(await pack({ version: '1.2.0', contributes: { settings: settings.map(s => ({ key: s.key, label: s.label, type: s.type })) } }), repo)
+    expect(host.settings(id)).toEqual({ apiKey: '', lang: 'en' })
+  })
+  it('a key typed into the old one’s form while it is replaced does not reach the new one', async () => {
+    for (const first of ['save', 'update']) {
+      const { host, id, stored, update } = await installed()
+      const b = await pack({ version: '1.1.0' })
+      const save = () => host.setSettings(id, { apiKey: 'TYPED' })
+      const r = await Promise.allSettled(first === 'save' ? [save(), update(b, stranger)] : [update(b, stranger), save()])
+      expect(host.settings(id).apiKey).toBe('')
+      expect(await stored()).toMatchObject({ version: '1.1.0', settings: { apiKey: '' } })
+      if (first === 'update') expect(r[1].reason.message).toMatch('was updated meanwhile')
+    }
+  })
+  it('turned off while an update is being stored: the old package is not written back', async () => {
+    const { host, id, store, stored, update } = await installed()
+    const put = store.put
+    let off = null
+    store.put = async rec => { off ??= host.setEnabled(id, false); await put.call(store, rec) }
+    await update(await pack({ version: '1.1.0' }), stranger)
+    await off
+    const want = { version: '1.1.0', enabled: false, settings: { apiKey: '', lang: 'en' } }
+    expect(host.get(id).rec).toMatchObject(want)
+    expect(await stored()).toMatchObject(want)
+  })
+  it('the old copy crashing while an update is being stored does not bring it back', async () => {
+    const { host, id, store, stored, update, kill } = await installed()
+    await host.call(id, 'settings')
+    const put = store.put
+    let hit = false
+    store.put = async rec => {
+      if (!hit) { hit = true; kill[0](); expect(host.get(id)).toMatchObject({ state: 'crashed', rec: { version: '1.0.0' } }) }
+      await put.call(store, rec)
+    }
+    await update(await pack({ version: '1.1.0' }), stranger)
+    await host.setSettings(id, { lang: 'de' }) // after every write before it
+    expect(await stored()).toMatchObject({ version: '1.1.0', settings: { apiKey: '', lang: 'de' } })
+    expect(await stored()).not.toHaveProperty('ended')
+    expect(host.get(id).state).toBe('idle')
+  })
+  it('a failed update, and a value that is too long, leave the installed one and its key as they were', async () => {
+    const { host, id, store, update } = await installed()
+    await expect(host.setSettings(id, { apiKey: 'x'.repeat(1001) })).rejects.toThrow('"API key" is longer than 1,000 characters')
+    store.put = async () => { throw new Error('full') }
+    await expect(update(await pack({ version: '1.1.0' }), stranger)).rejects.toThrow('full')
+    expect(host.get(id).rec).toMatchObject({ version: '1.0.0', settings: { apiKey: 'MINE' } })
+  })
+})
+
 describe('plugin host: saving settings', () => {
   it('changes nothing when the store refuses them, and keeps what changed meanwhile', async () => {
     const store = createPluginStore(null)
@@ -510,7 +615,8 @@ describe('plugin host: settings values', () => {
     }
   }).manifest
   it('keeps only declared keys of the declared type', () => {
-    expect(pick({ on: true, n: '4', t: 'x'.repeat(300), s: 'a', z: 1 }, m)).toEqual({ on: true, n: 4, t: 'x'.repeat(200), s: 'a' })
+    expect(pick({ on: true, n: '4', t: 'x'.repeat(200), s: 'a', z: 1 }, m)).toEqual({ on: true, n: 4, t: 'x'.repeat(200), s: 'a' })
+    expect(pick({ t: 'x'.repeat(201) }, m)).toEqual({}) // never cut
     expect(pick({ on: 'yes', n: '', t: 5, s: 'b' }, m)).toEqual({})
     expect(pick({ n: null }, m)).toEqual({})
     expect(pick(null, m)).toEqual({})
@@ -550,7 +656,7 @@ describe('plugin host: the api table', () => {
     expect(() => api['events.subscribe'].fn('nothing')).toThrow('no such event')
     expect(() => api['events.subscribe'].fn('player')).toThrow('needs the "player.read" permission')
     expect(() => api['parse.links'].fn('<a>', 5)).toThrow('resolve against')
-    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 3 })
+    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 4 })
   })
 
   it('checks player arguments', async () => {

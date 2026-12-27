@@ -48,6 +48,8 @@ describe('plugin-page: words', () => {
     expect(c.nothing).toBe(false)
     expect(c.settingsNote).toBe(null)
     expect(consentModel(M, { kind: 'library', name: 'a.mote' }, { settings: true }).settingsNote).toBe('Its settings from the file are applied after it is installed.')
+    expect(consentModel(M, { kind: 'library' }, { keys: { absent: 1 } }).settingsNote).toBe('It needs its key again: type it in under its settings once it is installed.')
+    expect(consentModel(M, { kind: 'library' }, { settings: true, keys: { absent: 2 } }).settingsNote).toBe('Its settings from the file are applied after it is installed. It needs its keys again: type them in under its settings once it is installed.')
     expect(consentModel(M, { kind: 'library', name: 'a.mote' }).facts).toContainEqual(['from', 'library file a.mote'])
     const u = consentModel(M, { kind: 'zip' }, { update: { permissions: ['net'], hosts: ['archive.org'] } })
     expect(u.title).toBe('update Finder to 1.2.0?')
@@ -62,6 +64,15 @@ describe('plugin-page: words', () => {
     expect(up.settingsChoice).toBe('replace my settings with the ones in the file')
     expect(consentModel(M, { kind: 'library' }, { settings: false, replaces: rep }).settingsChoice).toBe(null)
     expect(consentModel(M, { kind: 'library' }, { settings: true }).settingsChoice).toBe(null)
+    // a key left behind, or one that goes along to a site it did not go to before
+    const say = (keys, hosts = []) => consentModel(M, { kind: 'zip' }, { replaces: { ...rep, source: { kind: 'zip' } }, update: { permissions: [], hosts }, keys }).warnings
+    expect(say({ lost: 1 })).toEqual(['The key you typed in is not handed to this copy: type it in again under its settings if you trust it.'])
+    expect(say({ lost: 2 }).join()).toMatch('The keys you typed in are not handed to this copy: type them in again')
+    expect(say({ kept: 1 })).toEqual([])
+    expect(say({ kept: 1 }, ['archive.org'])).toEqual(['It keeps the key you typed in and may send it to the new site.'])
+    expect(say({ kept: 2 }, ['a.org', 'b.org'])).toEqual(['It keeps the keys you typed in and may send them to the new sites.'])
+    // the bridge's copy may have been replaced from any paired browser: never taken for the same one
+    expect(consentModel(M, { kind: 'disk' }, { replaces: { ...rep, source: { kind: 'disk' } } }).warnings.join()).toMatch('different source')
     // two library files are two sources, whatever they are called
     expect(up.warnings.join()).toMatch('different source')
     expect(consentModel(M, rep.source, { replaces: rep }).warnings.join()).toMatch('different source')
@@ -78,6 +89,10 @@ describe('plugin-page: words', () => {
     const ok = rowModel({ ...p, state: 'weird', reason: null, rec: { ...p.rec, enabled: false, bytes: undefined } })
     expect(ok).toMatchObject({ state: 'weird', problem: null, canRestart: false, enabled: false, storage: 0, package: 0, update: null })
     expect(rowModel({ ...p, state: 'idle' }, { repo: { status: 'installed' } }).update).toBeNull()
+    expect(r.retype).toBe(null)
+    const asks = type => rowModel({ ...p, rec: { ...p.rec, retype: ['n', 'gone'], manifest: { ...M, contributes: { ...M.contributes, settings: [{ key: 'n', label: 'n', type }] } } } }).retype
+    expect(asks('text')).toBe('needs its key again: type it in under settings')
+    expect([asks('number'), asks('toggle')]).toEqual([null, null])
   })
   it('sizes and the remove dialog', () => {
     expect(sizeWords(0)).toBe('0 B')
@@ -418,6 +433,7 @@ describe('plugin-page: a setting\'s input', () => {
   it('a number setting takes any number (the host accepts 1.5), a text setting is text', () => {
     expect(settingInput({ type: 'number' })).toEqual({ type: 'number', step: 'any' })
     expect(settingInput({ type: 'text' })).toEqual({ type: 'text', step: null })
+    expect(settingInput({ type: 'text', secret: true })).toEqual({ type: 'password', step: null, autocomplete: 'new-password' })
   })
 })
 
