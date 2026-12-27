@@ -120,6 +120,12 @@ describe('why a torrent is not played from another Mote', () => {
     expect(whyNot({ why: 'private' }, null)).toBe(null)
     expect(whyNot({ attached: true, why: 'not-held' }, 'Desk')).toBe(null)
     expect(whyNot(null, 'Desk')).toBe(null)
+    expect(whyNot({ attached: true, why: 'no-list' }, null)).toBe(null)
+  })
+  it('says that a list is missing, whoever is named or nobody', () => {
+    for (const name of [null, '', 'Desk']) {
+      expect(whyNot({ attached: false, why: 'no-list' }, name)).toMatchObject({ text: expect.stringMatching(/did not answer.*\.$/), act: { id: 'again' } })
+    }
   })
   it('says how to allow it', () => {
     expect(howLines('Desk')[0]).toMatch(/^On Desk, /)

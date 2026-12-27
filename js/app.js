@@ -1551,7 +1551,8 @@ function paintWhyNot (el) {
 async function whyNotAct (id, hh) {
   if (id === 'how') { confirmBox(LTEXT.howAsk, howLines(listerOf(R.list, R.listings, hh)).map(t => h('p', {}, t)), []); return }
   if (id === 'on') try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info) } catch (e) { toast(e.message || 'not saved', 'bad') }
-  if (id === 'again') await Promise.all(R.list.filter(x => R.listings.get(x.id)?.torrents.some(t => t.infoHash === hh)).map(x => askListing(x.id)))
+  // those whose list names it, and those that gave none
+  if (id === 'again') await Promise.all(R.list.filter(x => { const l = R.listings.get(x.id); return !l || l.torrents.some(t => t.infoHash === hh) }).map(x => askListing(x.id)))
   await refreshCache(); paintWhyNots()
 }
 const paintWhyNots = () => { for (const el of view.querySelectorAll('[data-wn]')) paintWhyNot(el) }

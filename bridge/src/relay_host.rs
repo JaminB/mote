@@ -36,6 +36,8 @@ pub const IN_FLIGHT: usize = 4;
 pub const PER_PAIR: usize = 2;
 /// One `have` a second per pair and torrent.
 pub const HAVE_EVERY_MS: u64 = 1000;
+/// The log says at most this often per pair what it was told this bridge holds.
+pub const SAY_EVERY_MS: u64 = 60_000;
 /// The least time an answer is given to be read off disk, and to be sent (a piece is given as long
 /// as the asking side waits for it, `relay::piece_timeout`).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -264,6 +266,16 @@ pub fn read_have(h: &Held, l: &Layout, epoch: &[u8; 8]) -> Option<Vec<u8>> {
     Some(v.to_string().into_bytes())
 }
 
+/// The log's line for a `have` answered (`read_have`'s bytes): numbers and words only.
+fn told_line(answer: &[u8], g: &Geometry) -> Option<String> {
+    let have = crate::relay::have_ok(answer, g)?;
+    let n: u32 = have.bits.iter().map(|b| b.count_ones()).sum();
+    Some(format!(
+        "Motes: a paired bridge asked what this one holds of a torrent: {n} of {} pieces",
+        g.pieces()
+    ))
+}
+
 /// Piece `i` read whole from where `servable` says, and only if its SHA-1 is the info dict's.
 pub fn read_piece(h: &Held, l: &Layout, i: u32) -> Option<Vec<u8>> {
     let bits = bits_of(h, l)?;
@@ -311,6 +323,8 @@ struct Gate {
     windows: HashMap<String, Window64>,
     asked: HashMap<(String, [u8; 20]), u64>,
     pairs: HashMap<String, Arc<Semaphore>>,
+    /// When the log last said what a pair was told.
+    said: HashMap<String, u64>,
 }
 
 /// One pair's torrent ids (`tid`) and when they were last worked out.
@@ -475,6 +489,16 @@ impl Lender {
             _pair: pair,
             _all: all,
         })
+    }
+
+    /// Whether the log says now what `pid` was told, which is then marked as said.
+    fn say_due(&self, now: u64, pid: &str) -> bool {
+        let mut g = self.gate.lock().unwrap();
+        if g.said.get(pid).is_some_and(|at| now < at + SAY_EVERY_MS) {
+            return false;
+        }
+        g.said.insert(pid.to_string(), now);
+        true
     }
 
     /// The first counter `pid` may use now.
@@ -660,7 +684,15 @@ pub async fn answer(
             return None;
         }
         match r.ask {
-            Ask::Have => read_have(&held, &lay, &l.epoch()),
+            Ask::Have => {
+                let b = read_have(&held, &lay, &l.epoch())?;
+                if l.say_due(now, r.pid.as_str()) {
+                    if let Some(line) = told_line(&b, &lay.g) {
+                        logln!("{line}");
+                    }
+                }
+                Some(b)
+            }
             Ask::Piece(i) => read_piece(&held, &lay, i),
         }
     });
@@ -1220,6 +1252,32 @@ mod tests {
     }
 
     // ---- the reads, in a temp dir ----
+
+    /// What the log says of a `have`: the counts and nothing that names the torrent or the pair, and
+    /// once a minute per pair.
+    #[test]
+    fn the_log_says_what_a_pair_was_told_once_a_minute() {
+        let d = dir("told");
+        let t = three();
+        let l = layout(&t.info, t.id).unwrap();
+        let h = held(&d.0, &t);
+        std::fs::write(&h.bitv, bits(5, &[0, 2, 4])).unwrap();
+        let answer = read_have(&h, &l, &[3; 8]).unwrap();
+        assert_eq!(
+            told_line(&answer, &l.g).as_deref(),
+            Some("Motes: a paired bridge asked what this one holds of a torrent: 3 of 5 pieces")
+        );
+        assert_eq!(told_line(b"{}", &l.g), None);
+        let g = Lender::with_epoch([1; 8]);
+        assert!(g.say_due(5, "p0000001"));
+        assert!(!g.say_due(5 + SAY_EVERY_MS - 1, "p0000001"));
+        assert!(g.say_due(6, "p0000002"), "each pair its own");
+        assert!(g.say_due(5 + SAY_EVERY_MS, "p0000001"));
+        assert!(
+            !g.say_due(6 + SAY_EVERY_MS, "p0000001"),
+            "from the last one"
+        );
+    }
 
     #[test]
     fn a_piece_is_read_whole_and_only_when_it_hashes() {

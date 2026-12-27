@@ -179,7 +179,10 @@ export function listerOf (remotes, listings, hash) {
  * -> { text, act: null | { id: 'how' | 'on' | 'again', label } }
  */
 export function whyNot (fromMotes, name) {
-  if (name == null || !plain(fromMotes) || fromMotes.attached === true) return null
+  if (!plain(fromMotes) || fromMotes.attached === true) return null
+  // the one reason that holds for a torrent no list names: a list is what is missing
+  if (fromMotes.why === 'no-list') return { text: 'One of your other Motes did not answer, so this device cannot tell whether it has this one.', act: { id: 'again', label: 'try again' } }
+  if (name == null) return null
   const who = name || 'your other Mote'; const Who = name || 'Your other Mote'
   switch (fromMotes.why) {
     case 'not-allowed': return { text: `${Who} shares its list with this device but does not let it play from it.`, act: { id: 'how', label: 'how to allow it' } }
@@ -188,6 +191,7 @@ export function whyNot (fromMotes, name) {
     case 'unreachable': return { text: `${Who} is not answering. Playing from peers.`, act: { id: 'again', label: 'try again' } }
     case 'private': return { text: 'Private torrents are never fetched from another Mote.', act: null }
     case 'old-bridge': return { text: `The bridge on ${who} is too old to play from.`, act: null }
+    case 'no-list': return null // said above, whoever is named
     case 'not-here': return { text: 'This device cannot play from other Motes yet.', act: null }
     default: return null
   }
