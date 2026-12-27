@@ -52,7 +52,9 @@
 .rmt .quiet:active { color: var(--text); }
 .rmt .status { min-height: 1.5em; margin: 0; color: var(--dim); font-size: var(--t-small); flex: none; }
 .rmt .status:empty { display: none; }
-.rmt .link { background: none; border: 0; padding: var(--s2) 0; color: var(--accent); font-size: var(--t-small); text-decoration: underline; text-underline-offset: 3px; }
+/* also in the start line that index.html puts before the root when nothing starts */
+.rmt-page .quietline .link { font: inherit; cursor: pointer; }
+.rmt-page .quietline .link, .rmt .link { background: none; border: 0; padding: var(--s2) 0; color: var(--accent); font-size: var(--t-small); text-decoration: underline; text-underline-offset: 3px; }
 
 /* the remote dims, never disappears, while it is not connected */
 .rmt .pad { display: flex; flex-direction: column; gap: var(--s2); flex: 1; min-height: 0; transition: opacity var(--dur-2) ease-out; }
