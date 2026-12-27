@@ -157,6 +157,7 @@ pub(super) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         nearby: None,
         lender: Default::default(),
         pull: Arc::new(relay_pull::Pull::new(false)),
+        meet: Default::default(),
         nearby_task: Default::default(),
         search_slot: sem(1),
         clock: std::time::Instant::now(),

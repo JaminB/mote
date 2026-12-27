@@ -14,6 +14,7 @@ mod healthnet;
 mod install;
 mod library;
 mod licenses;
+mod meet;
 mod nearby;
 mod netguard;
 mod pairing;
@@ -134,7 +135,10 @@ pub struct App {
     /// Streaming from other Motes (`relay_pull.rs`): the setting `fromMotes`, what paired bridges
     /// lend, the loopback seeder once started, the torrents loaded with it. This run only.
     pub pull: Arc<relay_pull::Pull>,
-    /// Answers searches while sharing is on; `None` also when the discovery port is taken.
+    /// The meeting point (`meet.rs`): the setting `meet`, its limits, when it was last asked.
+    pub meet: Mutex<meet::Meet>,
+    /// Answers searches while sharing is on, and the meeting point's question while `meet` is on;
+    /// `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
     pub search_slot: tokio::sync::Semaphore,
@@ -669,6 +673,7 @@ async fn run(
             .map(Mutex::new),
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
+        meet: Mutex::new(meet::Meet::new(s.meet)),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),
@@ -763,6 +768,8 @@ async fn run(
             Err((_, m)) => logln!("\nCould not start sharing: {m}"),
         }
     }
+    // sharing opened the UDP port already, if it is on
+    api::answer_udp(&app).await;
     if open {
         open_page(&link);
     }
