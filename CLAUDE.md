@@ -462,7 +462,9 @@ js/pad-tv.js    remotes: what a press does in each state of the page, what a rem
 js/pad-remote.js remotes: the remote app's decisions: connection states and words, the bar between messages, its screens and pivots, the touchpad's steps, pictures joined (tested)
 js/spatial.js   remotes: which target lies up/down/left/right, groups entered by memory, the start, the edge, the ring's box (tested)
 js/pad-focus.js remotes: what a TV remote's arrows may land on (default deny, the target table, data-pad*), memory per route (tested)
-remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
+js/pad-mount.js remotes: one remote in two shells: what a mount started and takes back, its menu and head per shell, never itself (tested)
+remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js;
+                `mountRemote(root, { shell, own, onClose })` draws it, at remote/ or as a layer inside Mote
 docs/           the user documentation: Markdown files that read on GitHub and are what the site shows at docs/
                 (index.html, site.js: a thin shell over js/markdown.js and js/docsite.js; docs.css: the app's
                 tokens only; nav.json: sections and page order; images/: pictures, openly licensed media only).
@@ -1487,6 +1489,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tab and a row's last tile, a mouse move ending it, the edge, a search, settings, the up-next card (raised by hand) and the
   full-screen dock (drawn as if a file played: none loads headless); and with a phone tab through the public tracker, an edge
   ticking without a toast and a refusal still showing one. Never run with a real phone, a real TV browser or a playing file.
+  **Mounting.** `remote/remote.js` does nothing on import but mount itself where the page marks its root
+  (`data-shell="page"`, remote/index.html). All state is made in `mountRemote`; every timer, every listener on the window or
+  the document and a connection still being made belong to its `lifetime` (`pad-mount.js`), so `close()` leaves nothing. Only
+  the page shell reads the address, registers the worker and takes the install and launch events. `remote.css` keeps every
+  rule under `.rmt` (the root and its dialogs) or `.rmt-page` (the page itself); there are tests for both.
   **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
   back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
   transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's
