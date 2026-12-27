@@ -139,6 +139,14 @@ export function artId (url) {
 export const padMayPress = ({ view = '', danger = false, padNo = false, link = false, frame = false } = {}) =>
   !danger && !padNo && (REFUSED_VIEWS.has(view) ? link && frame : link || view !== 'bridges')
 
+const PLAYS = new Set(['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
+/**
+ * While this page itself is open as another Mote's remote: is a phone's message still carried out? Only what works
+ * the player (it goes on beside the layer). Nothing that moves, opens or types: a phone must not steer a third Mote
+ * through this one, nor a page its user cannot see.
+ */
+export const padPastLayer = m => m?.t === 'key' ? PLAYS.has(m.k) : ['seek', 'vol', 'sub', 'rate'].includes(m?.t)
+
 export const NOPE_EDGE = 'edge'
 
 /**
@@ -274,6 +282,9 @@ export const PAD_TEXT = {
   qr: 'Scan with the phone’s camera. The link works once, for 10 minutes.',
   full: n => `${n} remotes at most. Remove one first.`,
   insecure: 'Remotes need Mote opened over https.',
+  control: 'Use this device as a remote for another Mote:',
+  openRemote: 'open the remote',
+  noRemote: 'The remote could not be loaded. Check the connection and try again.',
   removeAsk: name => `Remove ${name}?`,
   removeBody: 'It loses control at once. It can be paired again.',
   refused: 'Do that on this device.',

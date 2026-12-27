@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { lifetime, headAction, menuRows, isOwn, firstMote } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, overPage, layerExit } from '../js/pad-mount.js'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 
@@ -110,9 +110,112 @@ describe('remote/ keeps to its mount', () => {
   it('styles nothing outside the remote', () => {
     const rules = [...css.replace(/@keyframes [\w-]+ \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '').matchAll(/([^{}]+)\{/g)].map(m => m[1].trim()).filter(s => !s.startsWith('@'))
     expect(rules.length).toBeGreaterThan(150)
-    const loose = rules.flatMap(s => s.replace(/\([^()]*\)/g, '').split(',')).map(s => s.trim()).filter(s => !/^\.rmt(?:-page)?(?![\w-])/.test(s))
+    const loose = rules.flatMap(s => s.replace(/\([^()]*\)/g, '').split(',')).map(s => s.trim()).filter(s => !/^\.rmt(?:-page|-box)?(?![\w-])/.test(s))
     expect(loose).toEqual([])
     for (const [, name] of css.matchAll(/@keyframes ([\w-]+)/g)) expect(name).toMatch(/^rmt-/)
     for (const [, name] of css.matchAll(/animation: ([\w-]+)/g)) expect(name === 'none' || css.includes(`@keyframes ${name} `), name).toBe(true)
+  })
+  it('shares no class with style.css but the ones ui.js draws, so neither reaches the other\'s elements', () => {
+    const plain = t => t.replace(/\/\*[\s\S]*?\*\//g, '')
+    const selectors = t => [...plain(t).matchAll(/([^{};]*)\{/g)].flatMap(m => m[1].replace(/\([^()]*\)/g, '').split(',')).map(x => x.trim())
+    const classes = x => [...x.matchAll(/\.([a-zA-Z][\w-]*)/g)].map(m => m[1])
+    const ours = new Set(selectors(css).flatMap(classes))
+    // ui.js: a dialog, a toast (and a bad one), an icon, words for a screen reader
+    for (const c of ['dlg', 'modal', 'toast', 'toasts', 'bad', 'i', 'sr']) ours.delete(c)
+    // a rule can reach the remote only when every class it names is one of the remote's
+    const reach = selectors(read('style.css')).filter(x => !/^body|#/.test(x) && classes(x).length && classes(x).every(c => ours.has(c)))
+    expect(reach).toEqual([])
+    expect(ours.size).toBeGreaterThan(60)
+  })
+  it('its layout asks the box it is in, never the window', () => {
+    const asked = [...css.matchAll(/@(media|container)([^{]*)\{/g)].map(m => m[1] + m[2].trim()).filter(x => x.startsWith('media'))
+    expect(asked).toEqual(['media(prefers-reduced-motion: reduce)'])
+    expect(css).toMatch(/@container rmt \(\(orientation: landscape\) and \(max-height: 560px\)\) or \(min-width: 720px\)/)
+    for (const rule of css.split('}').filter(r => /\d(?:dvh|vh|vw)\b|position: fixed/.test(r))) expect(rule.trim()).toMatch(/^\.rmt-page|^\.rmt\.dlg/)
+    expect(js).not.toMatch(/matchMedia\('\((?:orientation|min|max)/)
+  })
+})
+
+describe('the remote in a box', () => {
+  it.each([[390, 844, false], [420, 632, false], [719, 900, false], [720, 900, true], [844, 390, true], [560, 560, false], [600, 560, true], [600, 561, false]])('%i by %i: side by side %s', (w, h, on) => expect(sideBySide({ w, h })).toBe(on))
+})
+
+describe('keys in the remote inside Mote', () => {
+  const key = (k, more = {}) => ({ key: k, ...more })
+  it('the arrows step, Enter is ok', () => {
+    expect(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].map(k => stepKey(key(k)))).toEqual(['up', 'down', 'left', 'right', 'ok'])
+  })
+  it('a held arrow repeats, a held Enter does not', () => {
+    expect(stepKey(key('ArrowUp', { repeat: true }))).toBe('up')
+    expect(stepKey(key('Enter', { repeat: true }))).toBeNull()
+  })
+  it('a field keeps its arrows, a button its Enter', () => {
+    expect(stepKey(key('ArrowLeft'), { field: true })).toBeNull()
+    expect(stepKey(key('Enter'), { control: true })).toBeNull()
+    expect(stepKey(key('ArrowLeft'), { control: true })).toBe('left')
+  })
+  it('nothing else, and nothing with a modifier', () => {
+    for (const k of [' ', 'k', '/', 'Tab', 'Escape', 'toString']) expect(stepKey(key(k))).toBeNull()
+    for (const m of ['ctrlKey', 'metaKey', 'altKey', 'shiftKey']) expect(stepKey(key('ArrowUp', { [m]: true }))).toBeNull()
+  })
+})
+
+describe('two windows of one browser', () => {
+  const tv = { room: 'a', id: 'one' }
+  it('another window\'s change counts here at once', () => {
+    const rec = { tvs: [{ room: 'b' }, { room: 'a', id: 'two' }] }
+    expect(otherWindow({ rec, tv })).toEqual({ rec, tv: rec.tvs[1], gone: false })
+    expect(otherWindow({ rec, tv: null })).toEqual({ rec, tv: null, gone: false })
+  })
+  it('a Mote forgotten there is gone here', () => expect(otherWindow({ rec: { tvs: [] }, tv }).gone).toBe(true))
+  const claim = (at, id, room = 'a') => ({ room, at, id })
+  it('the later claim has the connection', () => {
+    expect(yieldsTo(claim(1, 'x'), claim(2, 'y'))).toBe(true)
+    expect(yieldsTo(claim(2, 'y'), claim(1, 'x'))).toBe(false) // a message that waited while the window slept
+  })
+  it('of two at the same moment exactly one lets go', () => {
+    expect([yieldsTo(claim(1, 'x'), claim(1, 'y')), yieldsTo(claim(1, 'y'), claim(1, 'x'))]).toEqual([true, false])
+  })
+  it('not for another Mote, its own claim, or no claim', () => {
+    expect(yieldsTo(claim(1, 'x'), claim(2, 'y', 'b'))).toBe(false)
+    expect(yieldsTo(claim(1, 'x'), claim(1, 'x'))).toBe(false)
+    expect(yieldsTo(null, claim(2, 'y'))).toBe(false)
+    expect(yieldsTo(claim(1, 'x'), null)).toBe(false)
+    expect(yieldsTo(claim(1, 'x'), claim('9', 'y'))).toBe(false)
+  })
+})
+
+describe('the page under the layer', () => {
+  const at = () => overPage(h => h === '#/remote')
+  it('opens over the page, which is not drawn again, there or on the way back', () => {
+    const p = at()
+    expect(p.visit('#/movies')).toEqual({ layer: null, draw: true })
+    expect(p.stays('#/remote')).toBe(true)
+    expect(p.visit('#/remote')).toEqual({ layer: 'open', draw: false })
+    expect([p.open(), p.under('#/remote')]).toEqual([true, '#/movies'])
+    expect(p.stays('#/movies')).toBe(true)
+    expect(p.visit('#/movies')).toEqual({ layer: 'close', draw: false })
+    expect(p.open()).toBe(false)
+  })
+  it('going elsewhere closes it and draws that page', () => {
+    const p = at(); p.visit('#/movies'); p.visit('#/remote')
+    expect(p.stays('#/shows')).toBe(false)
+    expect(p.under('#/shows')).toBe('#/shows')
+    expect(p.visit('#/shows')).toEqual({ layer: 'close', draw: true })
+  })
+  it('opened first thing it lies over home', () => {
+    const p = at()
+    expect(p.visit('#/remote')).toEqual({ layer: 'open', draw: true })
+    expect(p.under('#/remote')).toBe('#/')
+    expect(p.visit('')).toEqual({ layer: 'close', draw: false }) // '' is home too
+  })
+  it('a page asking to be drawn again is, with the layer left alone', () => {
+    const p = at(); p.visit('#/movies')
+    expect(p.visit('#/movies')).toEqual({ layer: null, draw: true })
+    p.visit('#/remote')
+    expect(p.visit('#/remote')).toEqual({ layer: null, draw: true })
+  })
+  it('closes by going back over its own entry, else by giving the entry to the page', () => {
+    expect([layerExit({ fresh: true }), layerExit({ fresh: false })]).toEqual(['back', 'replace'])
   })
 })

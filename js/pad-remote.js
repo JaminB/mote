@@ -267,7 +267,7 @@ export function spokenTime (pos, dur) {
  * ended at: offline (this phone has no network) | unmet (no tracker reached) | asleep (no answer) | apart (an
  * answer, no channel) | cut (it broke off while being set up).
  */
-export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'gone', 'used', 'fake', 'offline', 'unmet', 'asleep', 'apart', 'cut'])
+export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'gone', 'used', 'fake', 'offline', 'unmet', 'asleep', 'apart', 'cut', 'elsewhere'])
 /** Stages a connection that worked before is tried again after (retryDelay), before the phone says so. */
 export const RETRIED = new Set(['unmet', 'asleep', 'apart', 'cut'])
 
@@ -298,6 +298,7 @@ export function statusLine (state, tv, { gesture = false, others = [], saw = nul
       return { dot: 'off', text: `Removed on ${name}.`, forget: true }
     case 'used': return { dot: 'off', text: 'That link is used up. Make a new one on the TV.', forget: true }
     case 'fake': return { dot: 'bad', text: `Something answered as ${name} but could not prove it. Pair again.`, forget: true }
+    case 'elsewhere': return { dot: 'off', text: `The remote for ${name} is used in another window.`, note: 'One window at a time controls a Mote. Opened later, that one has it now.', retry: true, again: REMOTE_TEXT.takeBack }
     case 'offline': return { dot: 'off', text: 'This phone is offline.', note: 'Connect it to a network, best the same Wi-Fi as the TV.', retry: true }
     case 'unmet': return { dot: 'off', text: `This phone cannot reach the service that introduces it to ${it}.`, note: 'Check its internet connection. Some networks block that service.', retry: true, check: true }
     case 'cut': return { dot: 'off', text: `The connection to ${it} broke off while it was being set up.`, retry: true, check: true }
@@ -338,6 +339,7 @@ export const REMOTE_TEXT = {
   help: 'help',
   // only inside Mote (pad-mount.js)
   close: 'close the remote',
+  takeBack: 'use it here',
   itself: 'this Mote',
   ownLink: 'That link is for this Mote. Open it on the device that should control it.',
   ownApp: 'open as its own app',

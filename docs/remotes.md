@@ -35,9 +35,25 @@ A browser often does not know, or does not say, which address another device can
 
 This was run only in headless Chrome on one computer, with a stand-in for the bridge, never between two devices.
 
+## In the Mote app
+
+A device with Mote open can itself be the remote of another Mote, without leaving Mote. Open **devices**, then **remotes**, and select **open the remote** (its address is `#/remote`). To pair, make a link on the other Mote with **pair a remote** and paste it under **link from the TV**. It is the same remote as the one below, with the same list of Motes: one paired in either place is in both.
+
+- In a narrow or low window the remote fills it. Otherwise it is a panel on the right, and the page beside it stays usable.
+- What plays on this device goes on playing, and the bar at the bottom still controls it. Only a very low window, such as a phone held sideways, covers the bar.
+- With a keyboard, the arrow keys move on the other Mote and Enter is ok, while the remote has the focus.
+- **×**, Esc, the browser's back button, or going to another page of Mote closes it. **Closing it ends the connection.** Open it again and it connects to the Mote used last.
+- **⋯** has **open as its own app**, which leads to the remote's own page, where it can be installed.
+- A Mote is never its own remote: in the list it is called "this Mote".
+- While the remote is open here, a phone that controls this Mote can still play, pause, seek and change the volume. Anything else it presses is refused.
+
+One window at a time controls a Mote. When you open the remote in a second window of the same browser, or in the installed remote, that one takes over, and the first says "The remote for Living room is used in another window." Press **use it here** to take it back.
+
+This was run only in headless Chrome, between tabs of one browser.
+
 ## Install the remote on the phone
 
-The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so pair again from the TV after installing.
+The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so pair again from the TV after installing. The installed Mote on iOS is apart in the same way: a scanned code opens Safari, so paste the link in Mote instead.
 
 ## The remote screen
 

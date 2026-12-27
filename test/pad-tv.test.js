@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, vi } from 'vitest'
-import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, troubleNext, ageing, TROUBLE_MS } from '../js/pad-tv.js'
+import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, troubleNext, ageing, TROUBLE_MS, padPastLayer } from '../js/pad-tv.js'
 import { checkPlay, GO_TO, ART_ID } from '../js/pad-wire.js'
 import { parseRoute, pivotOf, PIVOTS } from '../js/routes.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
@@ -425,5 +425,17 @@ describe('the page opened at its remotes pane', () => {
       expect(at).toBeGreaterThan(0)
       expect(at).toBeLessThan(boot)
     }
+  })
+})
+
+describe('padPastLayer: a phone while this page is another Mote\'s remote', () => {
+  it('still works the player', () => {
+    for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next']) expect(padPastLayer({ t: 'key', k }), k).toBe(true)
+    for (const t of ['seek', 'vol', 'sub', 'rate']) expect(padPastLayer({ t }), t).toBe(true)
+  })
+  it('moves, opens and types nothing', () => {
+    for (const k of ['up', 'down', 'left', 'right', 'ok', 'back', 'home']) expect(padPastLayer({ t: 'key', k }), k).toBe(false)
+    for (const t of ['go', 'text', 'search', 'submit']) expect(padPastLayer({ t }), t).toBe(false)
+    expect(padPastLayer(null)).toBe(false)
   })
 })

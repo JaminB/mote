@@ -415,3 +415,14 @@ describe('the ring keys in remote.css', () => {
     })
   }
 })
+
+describe('the remote used in another window', () => {
+  it('says so on a card of its own, with a way to take it back', () => {
+    const line = statusLine('elsewhere', 'Living room')
+    expect(line.text).toBe('The remote for Living room is used in another window.')
+    expect(line).toMatchObject({ dot: 'off', retry: true, again: 'use it here' })
+    expect(line.check || line.forget).toBeFalsy()
+    expect(screenOf({ state: 'elsewhere', paired: true })).toBe('down')
+    expect(STATES.has('elsewhere')).toBe(true)
+  })
+})

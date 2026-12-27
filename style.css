@@ -607,6 +607,26 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
 .pdisk { display: inline-flex; gap: var(--s3); align-items: baseline; margin-right: var(--s4); }
 .pdisk:empty { display: none; }
 
+/* the remote, open over the page (app.js openRemote; what is in it is remote/remote.css): a panel beside the page,
+   under the header and above the dock, or the whole window where there is no room beside it. It lies under the
+   full-screen dock and the player. app.js REMOTE_FULL is the same rule */
+.rlayer { position: fixed; z-index: calc(var(--z-top) - 2); top: var(--top-h, 0px); right: 0; bottom: 0; width: 420px; background: var(--bg); border-left: 1px solid var(--line); outline: none; overflow: hidden; }
+.rlayer .rl-wait { display: flex; justify-content: space-between; align-items: center; margin: 0; padding: var(--s3) var(--s4); color: var(--dim); }
+/* "not answering" and the other Motes: a panel can be too low for them, so they scroll (from the top: flex-end cannot) */
+.rlayer .rmt .offline { min-height: 0; overflow-y: auto; justify-content: flex-start; }
+.rlayer .rmt .offline > * { flex: none; }
+.rlayer .rmt .offline > :first-child { margin-top: auto; }
+body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
+/* a lower window: the panel takes the header's height too */
+@media (max-height: 699px) { .rlayer { top: 0; z-index: calc(var(--z-dock) + 3); } }
+@media (max-width: 640px), (max-height: 560px) {
+  .rlayer { top: 0; left: 0; width: auto; border-left: 0; z-index: calc(var(--z-dock) + 3); }
+  body.remote-open { overflow: hidden; }
+}
+@media (max-height: 560px) { body.has-dock .rlayer { bottom: 0; } }
+/* room for both: the page moves over */
+@media (min-width: 1100px) and (min-height: 561px) { body.remote-open main { margin-right: 420px; } }
+
 /* modal */
 .modal { position: fixed; inset: 0; z-index: var(--z-modal); background: var(--scrim); display: grid; place-items: center;
   padding: calc(var(--s5) + var(--safe-t)) var(--s5) calc(var(--s5) + var(--safe-b)); animation: fade var(--dur-1) ease-out; }

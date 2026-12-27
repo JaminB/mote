@@ -59,3 +59,77 @@ export function menuRows ({ shell, offer, vibrate, paired }) {
 export const isOwn = (tv, own = []) => own.includes(tv?.room)
 /** The Mote to start with: the first (last used) that is not this one, or null. */
 export const firstMote = (tvs, own = []) => tvs.find(t => !isOwn(t, own)) || null
+
+/**
+ * Do the touchpad and what plays stand side by side in a box this large (CSS pixels)? The same rule as remote.css's
+ * container query; there the pivots are gone, and a sideways swipe switches nothing.
+ */
+export const sideBySide = ({ w, h }) => w >= 720 || (w > h && h <= 560)
+
+const STEP_KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }
+/**
+ * A key pressed in the remote inside Mote -> the press it stands for, or null (the browser's own). field: in a text
+ * field or a slider, which use the arrows themselves; control: on a button or link, which Enter presses.
+ */
+export function stepKey (e, { field = false, control = false } = {}) {
+  if (field || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return null
+  if (Object.hasOwn(STEP_KEYS, e.key)) return STEP_KEYS[e.key]
+  return e.key === 'Enter' && !control && !e.repeat ? 'ok' : null
+}
+
+/**
+ * Another window of this browser changed the shared record. rec: the record as it is now (checked); tv: the Mote this
+ * remote is on. -> { rec, tv, gone }: gone when that Mote was forgotten there. A pairing made anew there is not
+ * connected to from here: the Mote knows one connection per phone, and it is the other window's now.
+ */
+export function otherWindow ({ rec, tv }) {
+  const now = tv ? rec.tvs.find(t => t.room === tv.room) || null : null
+  return { rec, tv: now, gone: !!tv && !now }
+}
+
+/**
+ * Two windows of one browser are the same phone to a Mote, which keeps one connection per phone. The window whose user
+ * asked last has it: claims are { room, at (ms), id }, and a window lets go when another's is newer (the id settles a
+ * tie), so that exactly one of two holds on. mine: this window's last claim, or null.
+ */
+export const yieldsTo = (mine, theirs) => !!mine && !!theirs && mine.room === theirs.room && mine.id !== theirs.id &&
+  Number.isFinite(theirs.at) && (theirs.at > mine.at || (theirs.at === mine.at && String(theirs.id) > mine.id))
+
+/* ---- the layer inside Mote (app.js) ---- */
+
+const HOME = '#/'
+/**
+ * The page under the layer. #/remote is an address of its own, but the page it was opened over stays as it is under
+ * it, so everything in Mote that asks "which page is this" must get that one. isLayer(hash): is it the layer's?
+ */
+export function overPage (isLayer) {
+  let page = HOME; let drawn = false; let open = false
+  return {
+    open: () => open,
+    /** The address of the page itself: the one under the layer while hash is the layer's. */
+    under: hash => isLayer(hash) ? page : hash || HOME,
+    /** Would going to hash leave the page as it is (only the layer opens or closes)? Asked before visit. */
+    stays: hash => isLayer(hash) || (open && (hash || HOME) === page),
+    /**
+     * The address changed, or the page asked to be drawn again. -> { layer: 'open' | 'close' | null, draw }: what the
+     * layer does, and whether the page is drawn. Opened first thing (a bookmark), it lies over home.
+     */
+    visit (hash) {
+      if (isLayer(hash)) {
+        const layer = open ? null : 'open'; const draw = open || !drawn
+        open = drawn = true
+        return { layer, draw }
+      }
+      const at = hash || HOME
+      const layer = open ? 'close' : null; const draw = !(open && at === page)
+      page = at; open = false; drawn = true
+      return { layer, draw }
+    }
+  }
+}
+
+/**
+ * How the layer closes itself. fresh: its history entry was made by opening it, so the page is one step back; after
+ * a reload, a bookmark or a way back into it, the entry becomes the page's (nothing to go back over).
+ */
+export const layerExit = ({ fresh }) => fresh ? 'back' : 'replace'

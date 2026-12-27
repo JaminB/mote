@@ -277,3 +277,27 @@ describe('SHORTCUT_KEYS: every key keyAction answers, by where (docs/playing.md 
     expect(Object.isFrozen(SHORTCUT_KEYS.theater)).toBe(true)
   })
 })
+
+describe('the remote open over the page', () => {
+  const esc = ctx => keyAction({ key: 'Escape' }, ctx)
+  it('Escape closes it, after what lies above it', () => {
+    expect(esc({ remote: 'in' })).toBe('close-remote')
+    expect(esc({ remote: 'out' })).toBe('close-remote')
+    expect(esc({ remote: 'in', modal: true })).toBe('close-modal')
+    expect(esc({ remote: 'in', full: true })).toBe('dock-full')
+  })
+  it('in a field Escape only leaves the field; the page\'s own field sees to itself', () => {
+    expect(esc({ remote: 'in', typing: true })).toBe('leave-field')
+    expect(esc({ remote: 'out', typing: true })).toBeNull()
+  })
+  it('none of the page\'s keys work from inside it', () => {
+    for (const key of ['/', ' ', 'k', 'f', 'ArrowLeft', 'ArrowRight']) {
+      expect(keyAction({ key }, { remote: 'in', book: true })).toBeNull()
+      expect(keyAction({ key, shiftKey: true }, { remote: 'in', book: true })).toBeNull()
+    }
+  })
+  it('beside it the page keeps its keys', () => {
+    expect(keyAction({ key: ' ' }, { remote: 'out', book: true })).toBe('book-toggle')
+    expect(keyAction({ key: '/' }, { remote: 'out' })).toBe('focus-search')
+  })
+})
