@@ -11,7 +11,7 @@
 // opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
-import { grantDiff, retired } from './plugin-manifest.js'
+import { grantDiff, retired, newNameProblems } from './plugin-manifest.js'
 import { providerInput } from './plugin-sources.js'
 
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
@@ -222,6 +222,8 @@ export function createPluginHost (opts) {
   async function install (pkg, { source, granted }) {
     const m = pkg.manifest
     if (plugins.has(m.id)) throw new PluginError('exists', `${m.name} is already installed`)
+    const taken = newNameProblems(m)
+    if (taken.length) throw new PluginError('invalid', taken[0])
     if (grantDiff(granted, m).consent) throw new PluginError('consent', 'the user did not agree to everything this plugin asks for')
     const t = now()
     const rec = {

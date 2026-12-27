@@ -4,14 +4,14 @@
 //
 // A remote is a keyboard in the next room, nothing more: it moves focus, presses what is focused, plays
 // and pauses, and types into a field. It cannot bring new content or new trust onto this machine, so it is
-// refused in settings (plugins, the bridge), the library file page, on anything marked dangerous, on
+// refused in settings (plugins, the bridge, its network, the library file), on anything marked dangerous, on
 // controls marked data-pad="no" (pairing, sharing, joining another bridge, the open field), and it never
 // reads a secret field.
 import { parsePair } from './pad-pair.js'
 import { APART, sawWords } from './pad-link.js'
 
 export const VOL_STEP = 0.05
-export const REFUSED_VIEWS = new Set(['plugins', 'bridge', 'backup'])
+export const REFUSED_VIEWS = new Set(['plugins', 'bridge', 'network', 'backup'])
 export const SECRET_TYPES = new Set(['password'])
 export const TEXT_TYPES = new Set(['', 'text', 'search', 'url', 'email', 'tel', 'number'])
 export const FOCUS_IDLE_MS = 10000 // remote focus mode ends after this long without a remote press

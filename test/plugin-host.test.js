@@ -5,7 +5,7 @@ import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
-import { validateManifest } from '../js/plugin-manifest.js'
+import { validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
 import { rowModel } from '../js/plugin-page.js'
 import { SUB_LIMITS } from '../js/subtitles.js'
@@ -69,6 +69,40 @@ const files = (over = {}, main = MAIN) => ({
 
 let run
 afterEach(() => run?.close())
+
+// "network" and "backup" became Mote's own words in 0.10.1: a plugin that already had one keeps it
+describe('names Mote took later', () => {
+  const tab = (id, label) => ({ contributes: { tabs: [{ id, label }] } })
+  const cases = { 'a plugin named Network': { name: 'Network' }, 'a plugin named net-work': { name: 'net-work' }, 'a tab labelled Backup': tab('backup', 'Backup') }
+  const open = async store => { const h = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) }); await h.load(); return h }
+  const put = (host, pkg) => host.install(pkg, { source: { kind: 'zip' }, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+  for (const [what, over] of Object.entries(cases)) {
+    it(`${what}: not installed anew`, async () => {
+      const store = createPluginStore(null); const host = await open(store); const pkg = await packageOf(files(over))
+      expect(newNameProblems(pkg.manifest).join()).toMatch('own names')
+      await expect(put(host, pkg)).rejects.toThrow('own names')
+      expect(host.list()).toEqual([])
+      expect(await store.list()).toEqual([])
+    })
+    it(`${what}: already installed, it starts, and updates itself`, async () => {
+      const store = createPluginStore(null); const old = await packageOf(files(over))
+      const first = await open(store)
+      const rec = await put(first, await packageOf(files()))
+      await store.put({ ...rec, name: old.manifest.name, manifest: old.manifest, zip: old.zip, sha256: old.sha256 }) // as an earlier Mote stored it
+      const host = await open(store)
+      expect(await host.call(rec.id, 'hello', ['you'])).toBe('hi you!')
+      await host.update(await packageOf(files({ ...over, version: '1.1.0' })), { source: { kind: 'repo' } })
+      expect(await host.call(rec.id, 'hello', ['me'])).toBe('hi me!')
+      expect(host.list()[0]).toMatchObject({ state: 'running', errors: [], rec: { version: '1.1.0' } })
+      host.stop(rec.id)
+    })
+  }
+  it('any other name is no problem, and an older reserved one is refused as ever', async () => {
+    expect(newNameProblems(manifest())).toEqual([])
+    expect(validateManifest(manifest({ name: 'Bridge' })).errors.join()).toMatch('own names')
+    expect(validateManifest(manifest({ name: 'Network' })).errors).toEqual([])
+  })
+})
 
 describe('plugin host: a plugin end to end', () => {
   it('loads its modules and answers calls', async () => {

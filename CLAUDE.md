@@ -431,7 +431,7 @@ js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub
 js/topbar.js    the header's marks and words: which are shown, what each says, their order, wide or narrow (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
-js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds; the switch
+js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
@@ -1404,8 +1404,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   updated and install are on the second. The elements themselves are moved, so the keyboard's order is the order seen; never place
   one with CSS `order` alone. To 1080 px a long library name is cut (never to nothing), and the marks lose their words while updated or install shows.
 * Navigation (`js/nav.js`): plugin tabs live under one **apps** pivot and linked libraries under one **devices**
-  pivot, so the row never holds more than eight; settings (plugins, bridge) is the link in the corner. Old routes
-  (`#/plugins`, `#/bridge`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside
+  pivot, so the row never holds more than eight; settings is the link in the corner: how this Mote behaves, in four tabs
+  (plugins, bridge: the program, network: how it connects, backup), while devices is what it is connected to. A bridge
+  setting has one home: its group's `tab` in `bridgeinfo.js` (`fieldTab`; a link to a field goes through `fieldLink`).
+  Its hint is one line that still says what others learn; the rest is in `docs/bridge.md` behind `more`. Old routes
+  (`#/plugins`, `#/bridge`, `#/backup`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside
   the wordmark (and "show only this library" on a device) is the library filter of `js/sources.js` above
   (`librarySources()` / `setLibraryFilter()`), in memory only. An item's page the chosen library does not hold says "Not in
   <library>." with **show everything**, which clears the filter and stays on the item (`missingModel`), under the item's
@@ -1925,7 +1928,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   with its track on the video, two plugins' tracks at once, and any of it with the bridge attached.
   Torrent subtitles lose their cue positions and styles now that
   they go through the same parser. Only UTF-8 files read correctly, as before.
-* Library files (`#/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
+* Library files (`#/settings/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
   `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
   plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard
   use were run in headless Chrome only, with fixtures of 30 torrents; never on a phone, never with the bridge
