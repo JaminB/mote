@@ -60,6 +60,9 @@ export async function bounded (go, ms, { write = false, outer = null, timers = g
   } finally { timers.clearTimeout(t); outer?.removeEventListener('abort', stop) }
 }
 
+/** May the page look for its bridge, and switch to it? waits: the open dialog itself waits for the bridge (a scanned link). */
+export const mayLook = ({ busy = false, typing = false, dialog = false, waits = false }) => !busy && !typing && (!dialog || waits)
+
 /** Looks every half second: true as soon as may() allows it, false once same() no longer holds (the page moved on). */
 export async function whenFree (may, same, timers = globalThis) {
   for (;;) {
@@ -88,6 +91,7 @@ export const LOOK_TEXT = {
   title: 'Looking for the bridge. Select for bridge setup.',
   line: 'Looking for the bridge…',
   silent: 'The bridge has not answered yet. Mote keeps looking and switches to it by itself.',
+  join: 'Leave this open: it goes on by itself.',
   tabs: ' Close other Mote tabs if this stays.',
   held: 'Mote looks for the bridge again when what plays or downloads here is over.'
 }

@@ -637,7 +637,8 @@ describe('a remote and the page', () => {
       const { host, connect } = await setup(net)
       const tries = Array.from({ length: MAX_PENDING + 3 }, () => connect({ timeoutMs: 1000 }).catch(e => e.code))
       await until(() => net.offered === MAX_PENDING + 3) // every phone's offer is out and its timeout set
-      await settle() // the page answers the ones it takes
+      await until(() => net.taken === MAX_PENDING) // the page answered the ones it takes
+      await settle() // and their wait for a channel has begun
       await vi.advanceTimersByTimeAsync(OPEN_MS + 1000)
       const codes = await Promise.all(tries)
       // the answered ones got their answer and then no channel; the ones over the limit no answer at all
