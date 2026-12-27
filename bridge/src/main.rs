@@ -31,6 +31,7 @@ mod settings;
 mod share;
 mod space;
 mod ssdp;
+mod steady;
 mod store;
 mod streams;
 mod stuck;
@@ -137,6 +138,8 @@ pub struct App {
     pub pull: Arc<relay_pull::Pull>,
     /// The meeting point (`meet.rs`): the setting `meet`, its limits, when it was last asked.
     pub meet: Mutex<meet::Meet>,
+    /// How keeping sharing and the UDP port open goes (`steady.rs`, `api::keep_up`).
+    pub keep: Mutex<steady::Keep>,
     /// Answers searches while sharing is on, and the meeting point's question while `meet` is on;
     /// `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -674,6 +677,7 @@ async fn run(
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
         meet: Mutex::new(meet::Meet::new(s.meet)),
+        keep: Mutex::default(),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),
@@ -756,20 +760,14 @@ async fn run(
         logln!("\nCould not start sharing: it needs the bridge's data directory (not with --no-cache, or while another bridge uses it).");
     }
     if share::start_on(flag("--share"), saved_on) && app.shares.is_some() {
-        match api::start_sharing(&app).await {
-            Ok(p) => {
-                let links = app
-                    .shares
-                    .as_ref()
-                    .map_or(0, |s| s.lock().unwrap().links.len());
-                let at = share::addrs_line(&api::share_addrs(), p);
-                logln!("{}", sharing_line(&at, links));
-            }
-            Err((_, m)) => logln!("\nCould not start sharing: {m}"),
-        }
+        app.keep.lock().unwrap().share.want(true);
+        api::open_sharing(&app, true).await;
     }
     // sharing opened the UDP port already, if it is on
     api::answer_udp(&app).await;
+    if app.shares.is_some() || app.settings.is_some() {
+        tokio::spawn(api::keep_up(app.clone()));
+    }
     if open {
         open_page(&link);
     }
@@ -895,6 +893,16 @@ fn lan_line(quiet: bool, link: &str) -> String {
 /// The way to turn it off is named as the page names it (js/nav.js).
 fn sharing_line(at: &str, links: usize) -> String {
     format!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). To turn it off, open devices, then sharing, in the page.")
+}
+
+/// Sharing is on and could not be opened: the only line until it is.
+fn sharing_waits_line(why: &str) -> String {
+    format!("\nSharing is on but cannot start yet: {why}. The bridge keeps trying.")
+}
+
+/// Sharing goes on at another address than the last line said.
+fn sharing_moved_line(at: &str) -> String {
+    format!("This computer's address changed: sharing is now at {at}. A link made before may name the old one.")
 }
 
 /// Start this same program again, from the same path, with the arguments it was started with
@@ -1577,6 +1585,17 @@ mod tests {
         // the page's own labels
         let nav = include_str!("../../js/nav.js");
         assert!(nav.contains("devices: 'devices'") && nav.contains("sharing: 'sharing'"));
+    }
+
+    #[test]
+    fn the_lines_about_waiting_and_moving_say_what_and_no_secret() {
+        let w = sharing_waits_line("port 6683 is in use");
+        assert!(w.contains("port 6683 is in use") && w.contains("keeps trying"));
+        let m = sharing_moved_line("192.168.1.31:6683 (this network)");
+        assert!(m.contains("now at 192.168.1.31:6683"));
+        for l in [w, m] {
+            assert_eq!(log::redact(&l), l);
+        }
     }
 
     #[test]

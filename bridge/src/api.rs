@@ -48,6 +48,7 @@
 
 use crate::{
     cache::Mode,
+    steady::Why,
     store::{self, Fail, KeptAction, Tracked},
     App,
 };
@@ -1201,8 +1202,18 @@ fn info_json(app: &App) -> Value {
         "incoming": incoming,
         "health": health_json(app),
         "fromMotes": app.pull.bridge_json(),
-        "meet": app.meet.lock().unwrap().json(mono(app), udp_open(app)),
+        "meet": meet_json(app),
     })
+}
+
+/// `/bridge`'s `meet` (its presence says the bridge has a meeting point, `meet.rs`).
+fn meet_json(app: &App) -> Value {
+    let (on, open) = (app.meet.lock().unwrap().on(), udp_open(app));
+    // the interfaces are read only when that says something
+    let reachable =
+        on && crate::meet::Here::of(&crate::nearby::ifaces().unwrap_or_default()).reachable();
+    let waiting = app.keep.lock().unwrap().udp.waiting(open, reachable);
+    app.meet.lock().unwrap().json(mono(app), open, waiting)
 }
 
 /// `/bridge`'s `health` (its presence says the bridge answers `POST /health`): the setting, the
@@ -1979,9 +1990,20 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
 
 fn share_json(app: &App) -> Value {
     let a = share_addrs();
+    let listening = share_port(app);
+    let (wanted, waiting) = {
+        let keep = app.keep.lock().unwrap();
+        let reachable = !a.ordered().is_empty();
+        (
+            keep.share.wanted(),
+            keep.share.waiting(listening.is_some(), reachable),
+        )
+    };
     let facts = crate::share::ShareFacts {
         available: app.shares.is_some(),
-        listening: share_port(app),
+        listening,
+        wanted,
+        waiting,
         addr: a.lan.map(|i| i.to_string()),
         tailscale: a.tailscale.map(|i| i.to_string()),
         site: app.site.clone(),
@@ -2010,26 +2032,55 @@ async fn share_get(State(app): S) -> Response {
     Json(share_json(&app)).into_response()
 }
 
-/// `{"on": true|false}`.
+/// A `PUT /share` body: `on`, and `wait` (0.10; absent is false: a page that does not know of it).
+fn share_ask(body: &[u8]) -> Option<(bool, bool)> {
+    let v = serde_json::from_slice::<Value>(body).ok()?;
+    let on = v.get("on")?.as_bool()?;
+    let wait = v.get("wait").map_or(Some(false), Value::as_bool)?;
+    Some((on, wait))
+}
+
+/// `{"on": true|false, "wait": true|false}`. On without `wait` opens it now or changes nothing. With
+/// `wait` it is the owner's wish: saved first, tried at once, and tried again by `keep_up` while there is
+/// no network or the port is taken.
 async fn share_put(State(app): S, body: Bytes) -> Response {
     let Some(cell) = &app.shares else {
         return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
     };
-    let Some(on) = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|v| v.get("on").and_then(Value::as_bool))
-    else {
+    let Some((on, wait)) = share_ask(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"on": true|false}"#,
+            r#"body must be {"on": true|false}, with "wait": true|false if any"#,
         );
     };
     let _g = app.share_op.lock().await;
     if on {
-        if share_port(&app).is_none() {
-            if let Err((c, m)) = start_sharing(&app).await {
-                return jerr(c, m);
+        if share_port(&app).is_none() && !wait {
+            // an older page shows only that sharing is off, so it could not take a saved wish back
+            match start_sharing(&app).await {
+                Ok(port) => sharing_opened(&app, port, false),
+                Err((why, m)) => {
+                    let code = match why {
+                        Why::Network => StatusCode::CONFLICT,
+                        Why::Port | Why::Save => StatusCode::INTERNAL_SERVER_ERROR,
+                    };
+                    return jerr(code, m);
+                }
             }
+        } else if share_port(&app).is_none() {
+            let saved = crate::share::commit(
+                &mut *cell.lock().unwrap(),
+                |x| {
+                    x.on = true;
+                    Ok(())
+                },
+                |x| save_shares(&app, x),
+            );
+            if let Err(r) = saved {
+                return r;
+            }
+            app.keep.lock().unwrap().share.want(true);
+            open_sharing(&app, false).await;
         }
     } else {
         // saved off first: if that fails, sharing stays on, as the file says
@@ -2044,20 +2095,91 @@ async fn share_put(State(app): S, body: Bytes) -> Response {
         if let Err(r) = saved {
             return r;
         }
+        app.keep.lock().unwrap().share.want(false);
         stop_sharing(&app).await;
     }
     Json(share_json(&app)).into_response()
 }
 
+/// One try at what the owner turned on (one at a time: `share_op`, or the start). The first failure
+/// in a row gets a line, and so does the success after one, or any with `say`.
+pub async fn open_sharing(app: &Arc<App>, say: bool) {
+    match start_sharing(app).await {
+        Ok(port) => sharing_opened(app, port, say),
+        Err((why, m)) => {
+            let first = app.keep.lock().unwrap().share.failed(why);
+            if first {
+                logln!("{}", crate::sharing_waits_line(&m));
+            }
+        }
+    }
+}
+
+/// `start_sharing` opened `port`: it is what the owner wants from now on.
+fn sharing_opened(app: &App, port: u16, say: bool) {
+    let at = share_addrs();
+    let failed_before = {
+        let mut keep = app.keep.lock().unwrap();
+        keep.told.said(at);
+        keep.share.want(true);
+        keep.share.opened()
+    };
+    if say || failed_before {
+        let links = app
+            .shares
+            .as_ref()
+            .map_or(0, |s| s.lock().unwrap().links.len());
+        let at = crate::share::addrs_line(&at, port);
+        logln!("{}", crate::sharing_line(&at, links));
+    }
+}
+
+/// Until the bridge exits: open what the owner turned on and is not open yet, and say in the
+/// log when the address sharing is at has changed. Everything the page and other devices are given is
+/// read from the interfaces when they ask, so nothing else waits for this.
+pub async fn keep_up(app: Arc<App>) {
+    loop {
+        let wait = app.keep.lock().unwrap().delay();
+        tokio::time::sleep(wait).await;
+        if !look_again(&app).await {
+            return;
+        }
+    }
+}
+
+/// One look of `keep_up`. False once the bridge is exiting: then nothing is opened or saved any more (a
+/// bridge started in its place reads the same files and needs the same ports).
+async fn look_again(app: &Arc<App>) -> bool {
+    let _g = app.share_op.lock().await;
+    if app.store.exiting() {
+        return false;
+    }
+    let wanted = app.keep.lock().unwrap().share.wanted();
+    if wanted && share_port(app).is_none() {
+        open_sharing(app, false).await;
+    }
+    answer_udp(app).await;
+    if let Some(port) = share_port(app) {
+        let at = share_addrs();
+        let due = app.keep.lock().unwrap().told.due(mono(app), at);
+        if due {
+            let at = crate::share::addrs_line(&at, port);
+            logln!("{}", crate::sharing_moved_line(&at));
+        }
+    }
+    true
+}
+
 /// Open the share listener on every interface: the saved port, else 6683, else one the OS picks.
-/// Saves `on` and the port, and makes the first link if there is none.
-pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> {
+/// Saves `on` and the port, and makes the first link if there is none. Not without an address on a
+/// home network or Tailscale: nobody it would answer could ask.
+async fn start_sharing(app: &Arc<App>) -> Result<u16, (Why, String)> {
     let Some(cell) = &app.shares else {
-        return Err((StatusCode::CONFLICT, NO_DATA_DIR.into()));
+        return Err((Why::Save, NO_DATA_DIR.into()));
     };
     if share_addrs().ordered().is_empty() {
         return Err((
-            StatusCode::CONFLICT,
+            Why::Network,
             "this computer has no address on a home network or Tailscale".into(),
         ));
     }
@@ -2067,9 +2189,9 @@ pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> 
         got = std::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], p))).ok();
         got.is_some()
     })
-    .map_err(|m| (StatusCode::INTERNAL_SERVER_ERROR, m))?;
-    let std_listener = got.ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no listener".into()))?;
-    let fail = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    .map_err(|m| (Why::Port, m))?;
+    let std_listener = got.ok_or((Why::Port, "no listener".into()))?;
+    let fail = |e: std::io::Error| (Why::Port, e.to_string());
     std_listener.set_nonblocking(true).map_err(fail)?;
     let port = std_listener.local_addr().map_err(fail)?.port();
     let listener = tokio::net::TcpListener::from_std(std_listener).map_err(fail)?;
@@ -2081,15 +2203,14 @@ pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> 
                 s.on = true;
                 s.port = Some(port);
                 if s.links.is_empty() {
-                    let (id, key) = crate::share::new_link()
-                        .map_err(|m| (StatusCode::INTERNAL_SERVER_ERROR, m))?;
+                    let (id, key) = crate::share::new_link().map_err(|m| (Why::Save, m))?;
                     let _ = s.add_link(id, key, now());
                 }
                 Ok(())
             },
             |s| {
                 crate::share::save_file(&app.store.dirs.data, crate::share::FILE, &s.file_bytes())
-                    .map_err(fail)
+                    .map_err(|e| (Why::Save, format!("saving share.json: {e}")))
             },
         )?;
     }
@@ -2120,12 +2241,14 @@ fn udp_open(app: &App) -> bool {
 
 /// Open the UDP port, or close it, as sharing and the setting `meet` ask (`meet::socket_wanted`).
 /// `answer_to` decides what is answered. When the port is taken this bridge cannot be found and
-/// `/bridge`'s `meet.port` is null; links still work, and the next call tries again. One call at a
-/// time (`share_op`, or the start).
+/// `/bridge`'s `meet.port` is null; links still work, and the next call tries again (`keep_up`). One
+/// call at a time (`share_op`, or the start).
 pub async fn answer_udp(app: &Arc<App>) {
     let sharing = share_port(app).is_some() && app.nearby.is_some();
     let meet = app.meet.lock().unwrap().on();
-    if !crate::meet::socket_wanted(sharing, meet) {
+    let wanted = crate::meet::socket_wanted(sharing, meet);
+    app.keep.lock().unwrap().udp.want(wanted);
+    if !wanted {
         let old = app.nearby_task.lock().unwrap().take();
         if let Some(task) = old {
             // until the task is gone its socket holds the port
@@ -2143,8 +2266,19 @@ pub async fn answer_udp(app: &Arc<App>) {
         tokio::net::UdpSocket::from_std(s).ok()
     };
     let Some(sock) = bind() else {
+        let first = app.keep.lock().unwrap().udp.failed(Why::Port);
+        if first {
+            logln!(
+                "UDP port {} is in use: other bridges and phones cannot find this one until it is free. The bridge keeps trying.",
+                crate::nearby::UDP_PORT
+            );
+        }
         return;
     };
+    let failed_before = app.keep.lock().unwrap().udp.opened();
+    if failed_before {
+        logln!("UDP port {} is open now.", crate::nearby::UDP_PORT);
+    }
     let a = app.clone();
     // the interfaces are listed at most every 5 s, however many questions arrive
     let mut seen: Option<(std::time::Instant, crate::meet::Here)> = None;
@@ -4152,13 +4286,107 @@ mod tests {
             "r.meet=s.meet;",
             "let_g=app.share_op.lock().await;answer_udp(&app).await;}Json(info_json(&app))",
             "port:share_port(app).is_some()&&udp_open(app),",
-            "\"meet\":app.meet.lock().unwrap().json(mono(app),udp_open(app)),",
+            "\"meet\":meet_json(app),",
+            // a failed try never turns it off: only PUT /share does
+            "ifwanted&&share_port(app).is_none(){open_sharing(app,false).await;}",
+            "ifapp.store.exiting(){returnfalse;}letwanted=app.keep.lock().unwrap().share.wanted();",
+            "app.keep.lock().unwrap().share.want(true);",
+            "app.keep.lock().unwrap().share.want(false);",
+            "x.on=false;",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }
-        // sharing turned on, turned off, and a setting saved; the start is in main.rs
-        assert_eq!(code.matches("answer_udp(app).await;").count(), 2);
+        // sharing turned on, turned off, a setting saved, and `keep_up`; the start is in main.rs
+        assert_eq!(code.matches("answer_udp(app).await;").count(), 3);
         assert_eq!(code.matches("answer_udp(&app).await;").count(), 1);
         assert!(include_str!("main.rs").contains("api::answer_udp(&app).await;"));
+    }
+
+    #[test]
+    fn a_share_request_waits_only_when_it_says_so() {
+        for (body, want) in [
+            (r#"{"on":true}"#, Some((true, false))),
+            (r#"{"on":true,"wait":false}"#, Some((true, false))),
+            (r#"{"on":true,"wait":true}"#, Some((true, true))),
+            (r#"{"on":false}"#, Some((false, false))),
+            (r#"{"on":true,"wait":1}"#, None),
+            (r#"{"on":true,"wait":null}"#, None),
+            (r#"{"wait":true}"#, None),
+            (r#"{"on":"true"}"#, None),
+            ("", None),
+        ] {
+            assert_eq!(share_ask(body.as_bytes()), want, "{body}");
+        }
+    }
+
+    /// The share port is held on 127.0.0.1 by the test, so sharing never opens. Linux only: elsewhere
+    /// the listener on every address may be let in beside it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sharing_that_cannot_start_is_saved_only_for_a_page_that_asked_to_wait() {
+        let d = std::env::temp_dir().join(format!("mote-share-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let shares = crate::share::Shares {
+            port: Some(held.local_addr().unwrap().port()),
+            ..Default::default()
+        };
+        Arc::get_mut(&mut app).unwrap().shares = Some(Mutex::new(shares));
+        let file = d.join("index").join(crate::share::FILE);
+        let put =
+            |body: &'static str| share_put(State(app.clone()), Bytes::from_static(body.as_bytes()));
+        let state = || {
+            let on = app.shares.as_ref().unwrap().lock().unwrap().on;
+            (on, app.keep.lock().unwrap().share.wanted())
+        };
+        // as before 0.10: an error (409 without a network, 500 for the port) and nothing saved
+        let old = put(r#"{"on":true}"#).await.status();
+        assert!(old == StatusCode::CONFLICT || old == StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!((state(), file.exists()), ((false, false), false));
+        // asked to wait: saved, and shown as waiting
+        let res = put(r#"{"on":true,"wait":true}"#).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!((state(), file.exists()), ((true, true), true));
+        let shown = share_json(&app);
+        assert_eq!(
+            (&shown["on"], &shown["wanted"]),
+            (&json!(false), &json!(true))
+        );
+        assert!(shown["waiting"] == "port" || shown["waiting"] == "network");
+        // and it can be taken back
+        assert_eq!(put(r#"{"on":false}"#).await.status(), StatusCode::OK);
+        assert_eq!(state(), (false, false));
+        assert!(share_port(&app).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without `share.json` a try fails before any listener, so what is seen is whether it was made.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_is_opened_or_saved_once_the_bridge_exits() {
+        let d = std::env::temp_dir().join(format!("mote-share-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let tried = || app.keep.lock().unwrap().share.waiting(false, true);
+        app.keep.lock().unwrap().share.want(true);
+        crate::store::pause_all(&app).await;
+        assert!(!look_again(&app).await, "exiting: the loop ends");
+        assert_eq!(tried(), None, "and nothing was tried");
+        // the same bridge, not exiting: it is tried, and looked at again later
+        let e = std::env::temp_dir().join(format!("mote-share-stay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&e);
+        std::fs::create_dir_all(e.join("index")).unwrap();
+        let app = crate::store::test_support::test_app(&e, u64::MAX).await;
+        app.keep.lock().unwrap().share.want(true);
+        assert!(look_again(&app).await);
+        assert_eq!(
+            app.keep.lock().unwrap().share.waiting(false, true),
+            Some("save")
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&e);
     }
 }
