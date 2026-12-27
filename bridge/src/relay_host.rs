@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 pub const HAVE: &str = "/pair/{pid}/have/{tid}";
 pub const PIECE: &str = "/pair/{pid}/piece/{tid}/{index}";
@@ -333,6 +334,8 @@ pub struct Lender {
     /// Each pair's ids behind a lock of its own: only that pair's requests, past their MAC, wait
     /// on it while its ids are worked out.
     tids: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Tids>>>>,
+    /// Cancelled for a pair when it may no longer stream: what is being read for it or sent to it ends.
+    cuts: Mutex<HashMap<String, CancellationToken>>,
     /// How long an answer's read may take: `READ_TIMEOUT` (a test may pass another).
     read_for: Duration,
 }
@@ -351,6 +354,7 @@ impl Lender {
             all: Arc::new(Semaphore::new(IN_FLIGHT)),
             layouts: Mutex::default(),
             tids: Mutex::default(),
+            cuts: Mutex::default(),
             read_for: READ_TIMEOUT,
         }
     }
@@ -400,9 +404,28 @@ impl Lender {
         t.of.get(&id).copied()
     }
 
-    /// A pair taken away or no longer let stream: its ids go at once.
+    /// A pair taken away or no longer let stream: its ids go at once, and answers under way are cut.
+    /// Called after the pair itself was changed.
     pub fn forget(&self, pid: &str) {
         self.tids.lock().unwrap().remove(pid);
+        if let Some(c) = self.cuts.lock().unwrap().remove(pid) {
+            c.cancel();
+        }
+    }
+
+    /// `forget` for every pair but `live`, the ones that may stream now.
+    pub fn only(&self, live: &[String]) {
+        let known: Vec<String> = self.cuts.lock().unwrap().keys().cloned().collect();
+        for pid in known.iter().filter(|p| !live.contains(p)) {
+            self.forget(pid);
+        }
+    }
+
+    /// What `forget` cancels for `pid`. Taken before the pair is checked for the last time, so a switch
+    /// turned off in between is seen by one or the other.
+    fn cut_of(&self, pid: &str) -> CancellationToken {
+        let mut all = self.cuts.lock().unwrap();
+        all.entry(pid.to_string()).or_default().clone()
     }
 
     pub fn epoch(&self) -> [u8; 8] {
@@ -597,12 +620,16 @@ pub async fn answer(
         Err(Refusal::Slow) => return empty(StatusCode::TOO_MANY_REQUESTS),
         Err(Refusal::Full) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
+    let cut = lender.cut_of(r.pid.as_str());
     // a request taken in its epoch, never a replayed one, counts as this pair's use
     let live = {
         let mut nb = nearby.lock().unwrap();
         nb.note_use(r.pid.as_str(), secs, from);
         nb.streaming()
     };
+    if !live.iter().any(|p| p == r.pid.as_str()) {
+        return empty(StatusCode::NOT_FOUND); // turned off since the MAC was checked
+    }
     // which torrent the pair's id stands for: only the pair and this bridge know
     let ask = (r.pid.as_str(), &secret, live.as_slice());
     let Some(hash) = lender.resolve(now, ask, r.tid, holder.clone()).await else {
@@ -626,14 +653,19 @@ pub async fn answer(
             Ask::Piece(i) => read_piece(&held, &lay, i),
         }
     });
-    let plain = match tokio::time::timeout(read_for, job).await {
+    let read = tokio::select! {
+        biased;
+        _ = cut.cancelled() => return empty(StatusCode::NOT_FOUND),
+        r = tokio::time::timeout(read_for, job) => r,
+    };
+    let plain = match read {
         Ok(Ok(Some(b))) => b,
         Ok(_) => return empty(StatusCode::NOT_FOUND),
         Err(_) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
     let bound = send_bound(plain.len());
     match seal_for(&secret, &r.aad(200), plain) {
-        Some(b) => sealed(StatusCode::OK, timed_body(b, places, bound)),
+        Some(b) => sealed(StatusCode::OK, timed_body(b, places, bound, cut)),
         None => empty(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -661,6 +693,7 @@ struct Left {
 struct Sending {
     left: Arc<Mutex<Option<Left>>>,
     dog: tokio::task::AbortHandle,
+    cut: CancellationToken,
     failed: bool,
 }
 
@@ -678,6 +711,9 @@ impl Iterator for Sending {
             return None;
         }
         let mut g = self.left.lock().unwrap();
+        if self.cut.is_cancelled() {
+            *g = None;
+        }
         let Some(l) = g.as_mut() else {
             self.failed = true;
             return Some(Err(std::io::Error::new(
@@ -696,18 +732,28 @@ impl Iterator for Sending {
     }
 }
 
-/// `b` in chunks, holding `places` until it is sent, the client leaves, or `bound` passes: then the
+/// `b` in chunks, holding `places` until it is sent, the client leaves, `bound` passes or `cut` is
+/// cancelled (the pair may no longer stream): then the
 /// answer and its places are let go at once and the connection is cut at its next chunk. A reader
 /// that stopped reading holds one chunk, never the piece.
-pub fn timed_body(b: Vec<u8>, places: Arc<Places>, bound: Duration) -> Body {
+pub fn timed_body(
+    b: Vec<u8>,
+    places: Arc<Places>,
+    bound: Duration,
+    cut: CancellationToken,
+) -> Body {
     let left = Arc::new(Mutex::new(Some(Left {
         b,
         at: 0,
         _places: places,
     })));
     let w: Weak<Mutex<Option<Left>>> = Arc::downgrade(&left);
+    let ends = cut.clone();
     let dog = tokio::spawn(async move {
-        tokio::time::sleep(bound).await;
+        tokio::select! {
+            _ = tokio::time::sleep(bound) => {}
+            _ = ends.cancelled() => {}
+        }
         if let Some(l) = w.upgrade() {
             l.lock().unwrap().take();
         }
@@ -716,6 +762,7 @@ pub fn timed_body(b: Vec<u8>, places: Arc<Places>, bound: Duration) -> Body {
     Body::from_stream(tokio_stream::iter(Sending {
         left,
         dog,
+        cut,
         failed: false,
     }))
 }
@@ -1273,16 +1320,17 @@ mod tests {
                 _all: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
             })
         };
-        let body = timed_body(vec![1; 3 * CHUNK + 5], take(&all), SEND_TIMEOUT);
+        let body = timed_body(vec![1; 3 * CHUNK + 5], take(&all), SEND_TIMEOUT, no_cut());
         assert_eq!(all.available_permits(), 1);
         let sent = axum::body::to_bytes(body, 1 << 20).await.unwrap();
         assert_eq!(sent.len(), 3 * CHUNK + 5);
         assert_eq!(all.available_permits(), 2, "sent: let go");
         // a client that leaves lets them go at once
-        drop(timed_body(vec![1; 10], take(&all), SEND_TIMEOUT));
+        drop(timed_body(vec![1; 10], take(&all), SEND_TIMEOUT, no_cut()));
         assert_eq!(all.available_permits(), 2);
         // a reader that stops reading: let go at the bound, and cut at its next chunk
-        let mut s = timed_body(vec![2; 3 * CHUNK], take(&all), SEND_TIMEOUT).into_data_stream();
+        let mut s =
+            timed_body(vec![2; 3 * CHUNK], take(&all), SEND_TIMEOUT, no_cut()).into_data_stream();
         assert_eq!(s.next().await.unwrap().unwrap().len(), CHUNK);
         tokio::time::sleep(SEND_TIMEOUT - Duration::from_millis(1)).await;
         assert_eq!(all.available_permits(), 1, "still within its bound");
@@ -1295,6 +1343,43 @@ mod tests {
         );
         assert!(s.next().await.unwrap().is_err());
         assert!(s.next().await.is_none());
+        // the pair is turned off while its answer goes out: no further chunk, and the piece is let go
+        // though nobody reads
+        let l = Lender::with_epoch([1; 8]);
+        let (cut, other) = (l.cut_of("p1234abc"), l.cut_of("p0000001"));
+        let body = |cut| timed_body(vec![3; 3 * CHUNK], take(&all), SEND_TIMEOUT, cut);
+        let mut s = body(cut).into_data_stream();
+        let mut o = body(other).into_data_stream();
+        assert_eq!(s.next().await.unwrap().unwrap().len(), CHUNK);
+        assert_eq!(all.available_permits(), 0);
+        l.forget("p1234abc");
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(all.available_permits(), 1, "let go unread");
+        assert!(s.next().await.unwrap().is_err());
+        assert!(s.next().await.is_none());
+        assert_eq!(
+            o.next().await.unwrap().unwrap().len(),
+            CHUNK,
+            "another pair's goes on"
+        );
+        l.only(&["p0000001".to_string()]);
+        assert_eq!(
+            o.next().await.unwrap().unwrap().len(),
+            CHUNK,
+            "it may stream"
+        );
+        l.only(&[]);
+        assert!(o.next().await.unwrap().is_err(), "sharing was turned off");
+        assert!(
+            !l.cut_of("p1234abc").is_cancelled(),
+            "turned on again: a new one"
+        );
+    }
+
+    fn no_cut() -> CancellationToken {
+        CancellationToken::new()
     }
 
     // ---- in process, over HTTP on 127.0.0.1 ----
@@ -1663,6 +1748,20 @@ mod tests {
             let (code, b) = c.ask(ask, hash).await;
             assert_eq!((code, b.len()), (404, 0), "{why}");
         }
+        // a pair made by a play link is lent to alike: never a private torrent
+        let mut by_link = {
+            let (pid, secret) = crate::playlink::tests::claimed(&mut host.nearby.lock().unwrap());
+            Client {
+                port,
+                pid,
+                secret,
+                epoch,
+                c: 0,
+            }
+        };
+        assert_eq!(by_link.ask(Ask::Piece(0), t.id).await.0, 200);
+        assert_eq!(by_link.ask(Ask::Piece(0), p.id).await, (404, vec![]));
+        assert_eq!(by_link.ask(Ask::Have, p.id).await, (404, vec![]));
         // a replayed request: refused, sealed for a 409 only, and not counted as a use
         let (path, r) = c.path(Ask::Piece(0), t.id);
         assert_eq!(c.raw(&path, &[], reqwest::Method::GET).await.0, 200);

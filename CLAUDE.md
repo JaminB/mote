@@ -77,7 +77,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
    from the OS RNG, made by a token-guarded request, at most 8, revocable (`DELETE /share/links/{id}`).
    The other two are for bridges on the same home network (`nearby.rs`): `POST /knock` asks for access (IPv4-literal
-   `Host`, an on-link RFC 1918 peer only, no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
+   `Host`, an on-link RFC 1918 peer (for a play link's claim, below, also a `100.64.0.0/10` one, but only when the socket's
+   local address is this machine's own Tailscale address: `knock_way`), no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
    bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed). The last two are for a
    bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
@@ -91,7 +92,15 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    selects, touches or pins a torrent, announces nothing and fetches nothing. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
-   more bytes than it was asked with; nothing is announced unasked. Asking never works over Tailscale or carrier NAT.
+   more bytes than it was asked with; nothing is announced unasked. Asking without a play link never works over Tailscale or carrier NAT.
+   A **play link** (`playlink.rs`) is a kind of its own, made only by the owner with "can play from here" ticked, never out of an
+   existing link: its key is `p` + 32 hex, which bridges before 0.10 refuse. The key is never sent, logged or put in a path, only
+   MACs made with it; the page gets it only over loopback; `/guest` never takes it, a request that names it in its path ends that link, and nothing
+   falls back to `/guest`. It becomes one pair with `stream` on through `POST /knock` (`"v": 2`): the MAC is checked first (wrong ones have a limit apart
+   from the four-digit knocks'), the reveal's MAC covers both public keys, both ids and both nonces, and nothing is kept before it is right. The
+   first right reveal uses the link up for good within its 10 minutes; it never replaces a pair, whatever `bid` it claims, and the owner is shown the new pair
+   until they acknowledge it. Write order: used, then the pair, then the answer; to revoke, the pair, then the link: a crash between two writes leaves less access, never
+   more. Turning `stream` off, removing a pair or stopping sharing also cuts answers under way (`Lender::forget` / `only`).
    The same port answers one other message, the **meeting point** (`meet.rs`, setting `meet`, off by default, applied at
    once; sharing never turns it on, and it never makes a search answered): a STUN Binding request of exactly 20 bytes (no
    attributes) gets 32 bytes that hold only the sender's own address and port, so a phone's and this computer's browser
@@ -117,7 +126,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    checked by `relay_pull.rs` before the seeder gets it and again by the seeder; librqbit checks it again and writes it.
    Nothing from another bridge is trusted: every answer opens only for its own request and status under the pair's key. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
    the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
-   listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route. Never lend to a link, lend a private torrent,
+   listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route. Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
@@ -229,7 +238,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`remotes.rs`, `nearby.rs`, `relay_pull.rs`) are only for their list, to knock, or, to a bridge that allowed this one
    and said it lets it stream, for what it holds of a torrent this bridge is loading that its list names (never a private
    torrent; a fresh connection each, at most 2 at once to one bridge, its own time limits, every body capped), and go only to an address a search in this run
-   recorded (a knock) or to a stored private (RFC 1918) or CGNAT/Tailscale
+   recorded (a knock), to an address of a play link the page was given (its claim: `playlink::ways`, a home address only on-link, a Tailscale one only from this machine's own) or to a stored private (RFC 1918) or CGNAT/Tailscale
    (`100.64.0.0/10`) IPv4 literal that is not this machine (no names, no DNS, no IPv6 or public address),
    without proxy, redirects, cookies or `Referer`, and only a JSON object of at most 16 MiB is passed back to the page; a
    piece goes only to librqbit, through the loopback peer.
@@ -275,8 +284,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
    the meeting point's `stun_request_ok` / `sender_of` / `Meet::answer` / `socket_wanted` in `meet.rs` with the settings patch for `meet`,
    `Steady` / `Told::due` in `steady.rs`,
+   the play links' `key_ok` / `key_in_path` / `parse_new` / `Play::stands` / `Play::to_json` / `parse_knock` / `PlayKnock::proves` / `host_nonce` / `Claimer` / `ways` / `claim` in
+   `playlink.rs`, `Shares::add_play` / `spend` / `burn` / `same_machine` / `knock_way` in `share.rs`, `Nearby::play_knock` / `seen` / `unpair_link` in `nearby.rs`, `parse_play` in `remotes.rs`,
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
-   `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
+   `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `only` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
    `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `too_slow` / `Motes::attach` and `Motes::piece` (`piece_ok` before the seeder gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
    `peer_given` / `reload_for_shim` / `list_due` / `list_backoff` / `geometry_of` / `Pull::initial_peer` / `Pull::reload_due` /
@@ -517,6 +528,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
+                playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
                 meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)
                 trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
                 every tracker as given for later checks, merge lists, check asks in lists of 32, 512 a round
@@ -1475,6 +1487,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   **Addresses that follow** (0.10, `learn_home`, `find_hosts_again`): decisions unit-tested, the proof in process on 127.0.0.1. Never run
   between two bridges or across a real address change. A link without a Tailscale address stays dead after one. The proof sends a
   link's key in clear to the named address, so on a foreign network with the same subnet a stranger's machine there can receive it.
+  **Play links** (0.10, `playlink.rs`): the bridge's half only, both sides in process without a socket; the wiring in `api.rs` is
+  checked as source text. The page neither makes nor opens one yet. Never run: a claim between two bridges, over a home network or
+  Tailscale, and the local address each system reports for a Tailscale connection. What it leaves open: whoever sees the code first within its 10 minutes gets the pair,
+  and the owner learns it from the new pair only. Someone on the network can end nothing without the key, but can keep the two from
+  reaching each other. The asking bridge keeps an older entry of the same bridge beside the new one. A 0.9 bridge drops play links and
+  a pair's `via` and `new` on its next save, but keeps the pair.
   **Sharing that waits** (0.10, `steady.rs`): only the decisions are tested. Never run: a start before Wi-Fi is up, a port that
   frees itself, an address changing while it runs. Addresses are read at each request (`/share`, `/bridge`, the lists' `addrs`, the
   knock guard) or at most 5 s late (searches and the meeting point); the start's console line and log are not rewritten, a new line

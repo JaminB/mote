@@ -730,6 +730,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | --- | --- |
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
+| `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
 | `have` | Unchanged legacy field: verified bytes of the *selected* files. Use `onDisk`. |
@@ -1592,7 +1593,7 @@ Turning it on needs a private IPv4 address or a Tailscale address on this machin
 
 There are two ways in. A **link** (below) is approval by itself: whoever holds it can read the list.
 A bridge without a link has to **ask**, on the home network only, and the owner allows or denies
-it: [Bridges nearby](#bridges-nearby).
+it: [Bridges nearby](#bridges-nearby). From 0.10 a [play link](#play-links-010) makes one device a pair that may also play.
 
 Access is by **link**: a random 128-bit key (OS RNG, 32 lowercase hex) with an id (`k` + 7 hex).
 At most 8 links; turning sharing on makes the first one. A link stays valid until revoked; there
@@ -1604,7 +1605,8 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 { "available": true, "on": true, "wanted": true, "waiting": null, "port": 6683, "addr": "192.168.1.20",
   "tailscale": "100.101.102.103", "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
   "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
-               "used": 1797616425, "from": "192.168.1.33" } ] }
+               "used": 1797616425, "from": "192.168.1.33" } ],
+  "plays": [ { "id": "k0a1b2c3", "key": "p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100, "state": "open", "left": 540 } ] }
 ```
 
 - `on`: the share listener is open. `wanted` (0.10): the owner turned sharing on, open or not. `waiting` (0.10): why other
@@ -1633,6 +1635,11 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
   `-<tailscale>` when both addresses exist (Tailscale's alone when there is no other). A page or
   bridge of 0.6 reads the first address and ignores the rest; a bridge of 0.7 tries Tailscale first by
   itself when it runs there (below). The page shows Tailscale first; the link keeps this order.
+- `plays` (0.10): the [play links](#play-links-010), which may also play: codes for one device each. A bridge without this
+  field cannot make one (it would make an ordinary link), so the page offers the box only when it is there. `state`: `open`,
+  `used` (one device claimed it; the pair with `via` = this `id` in `GET /nearby`), `expired` (10 minutes over) or `void` (its key
+  came in a request's path). `left`: seconds an open one can still be claimed. `key`: only while it is open, and only for a page on
+  this computer (a loopback peer); else `null`: with `--lan` a page elsewhere is served in the clear.
 - `torrents`: torrents in this bridge's index, which is what guests see.
 - `used`, `from`: the last guest request with this link and the address it came from, since the
   bridge started (`null` before). Kept in memory only.
@@ -1650,11 +1657,14 @@ turns the setting off, and never moves sharing to another port than the saved on
 
 #### `POST /{token}/share/links`
 
-Makes a link. Answers like `GET /share`; `409` at 8 links.
+Makes a link. Answers like `GET /share`; `409` at 8 links. No body or `{"play": false}`: an ordinary link. `{"play": true}`
+(0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 open ones (one that is over
+makes room). Any other body is `400`. An ordinary link is never changed into a play link.
 
 #### `DELETE /{token}/share/links/{id}`
 
-Revokes a link at once. `204`, also for an unknown id.
+Revokes a link at once. `204`, also for an unknown id. For a play link the pair it made goes first, then the link, and pieces
+on their way to that device are cut. `500` when a file could not be written: ask again (the pair may be gone already).
 
 ### The share listener (guests)
 
@@ -1731,6 +1741,35 @@ same key again updates that entry (`"updated": true`). `409` at 8 bridges, those
 one given, else the name the other bridge reports, else its address.
 
 Answers `{"id", "name", "addr", "added", "via", "addrs", "reached", "updated"}`, or the errors below.
+
+#### `POST /{token}/remotes/play` (0.10)
+
+Opens a [play link](#play-links-010) another bridge made. The body is that of `POST /remotes`, with a play key (`p` and 32 hex);
+each route refuses the other's kind of key (`400`). Only from a page on this computer (`403`). It does not turn `fromMotes`
+on: the page does, with the user's press.
+
+Answers like `POST /remotes` without `updated` (`via` is `nearby`: it is a pair), plus `same`: the ids of entries this bridge
+already had for the same bridge. They stay as they are; the page may offer to remove them. Takes up to about 25 s (two addresses,
+a repeated reveal, the first list); a page that closes meanwhile stops nothing. Send it once: a second request for the same code
+answers `used`.
+
+Errors have a `why` beside `error` when the other side was asked:
+
+| Code | `why` | Meaning |
+| --- | --- | --- |
+| `409` | `used` | One device used that code already: "already used". |
+| `409` | `expired` | It is older than 10 minutes. |
+| `409` | `void` | Its key was named in the clear. |
+| `409` | `full` | The other bridge allows 16 bridges already. The code is not used up. |
+| `409` | `no` | Its owner blocked this bridge, or it is this bridge itself. |
+| `409` | `refused` | It does not know that code, or is older than 0.10. |
+| `429` | `busy` | Too many wrong codes from here; try again in a few minutes. |
+| `502` | `unreachable` | No answer at any address. |
+| `502` | `bad` | What answers is not the bridge that made the code. |
+| `502` | `lost` | It stopped answering after the reveal: the code may be used up. Remove this device there and make a new code. |
+
+Without `why`: `403` `blocked (address)` when no address of the link is on a network this computer is on, `409` at 8 other
+bridges, `500` when it could not be stored.
 
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
@@ -1829,8 +1868,8 @@ Refusals have empty bodies; no CORS, `no-store` and `nosniff` as for guests.
 
 #### `POST /knock`
 
-`POST` only (`405`); IPv4-literal `Host` with the share port, a private peer that is on-link (never CGNAT/Tailscale or
-this machine), no `Origin` (`403`); `Content-Type: application/json` (`415`); at most 512 bytes (`413`); exactly
+`POST` only (`405`); IPv4-literal `Host` with the share port, a private peer that is on-link (never this machine; CGNAT/Tailscale
+only for a [play link](#play-links-010)), no `Origin` (`403`); `Content-Type: application/json` (`415`); at most 512 bytes (`413`); exactly
 `{"v":1,"pk","hpk","bid","name","c"}`, plus `gn` from the reveal on (`400`).
 
 | Answer | Meaning |
@@ -1857,6 +1896,51 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
 and from 0.9 `"relay": 1` when the owner lets this pair stream (beside `addrs`, outside the etag, also on the short
 `same` answer).
 `404` for an unknown `pid` or a wrong `m`; `429` above one request a second per pair or 16 lists in flight.
+
+### Play links (0.10)
+
+`playlink.rs`. A code the owner makes with "can play from here" ticked: whoever opens it first becomes a pair with `stream`
+on, without four digits. For one of the owner's own devices, once, within 10 minutes.
+
+**The key** is `p` and 32 lowercase hex: `K`, 16 bytes from the OS RNG. Older bridges refuse it as a link's key. It is never
+sent to another bridge, only MACs made with it, and `/guest` never takes it: a request to the share listener with such a key anywhere in its path
+is an empty `404`, and that link is `void` from then on (a used one stays used). There is no fallback from a play link to
+`/guest`; a page must never send one to `POST /remotes`. The page's join link is the ordinary one with this key in the key's place:
+`#j=<addr>.<port>.p<32 hex>[-<tailscale>]`.
+
+`POST /knock` with these bodies, `v` being `2`. All binary values are lowercase hex in the JSON and raw bytes below; `bid`s are
+their 16 ASCII characters, `name` its UTF-8 bytes, `‖` joins without separators, quoted labels are ASCII without a
+terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-commit-1" ‖ gpk ‖ gn)` as in [Asking](#asking).
+
+| | JSON (exactly these fields) | `m` |
+| --- | --- | --- |
+| Knock | `v`, `pk` (gpk), `bid` (gbid), `name`, `c`, `m` | `HMAC(L, "mote-play-knock-1" ‖ gpk ‖ c ‖ gbid ‖ name)` |
+| Open | `v`, `state: "open"`, `hpk`, `hbid`, `hn`, `m` | `HMAC(L, "mote-play-open-1" ‖ gpk ‖ c ‖ gbid ‖ hpk ‖ hbid ‖ hn)` |
+| Reveal | the knock's, with `gn` and its own `m` | `HMAC(L, "mote-play-reveal-1" ‖ gpk ‖ hpk ‖ gbid ‖ hbid ‖ gn ‖ hn)` |
+| Yes | `v`, `state: "yes"`, `pid`, `tag` | none; `tag = HMAC(S, "ok\n" + pid)` |
+| End | `v`, `state`, `m` | `HMAC(L, "mote-play-end-1" ‖ gpk ‖ c ‖ state)` |
+
+`pk`, `c`, `hpk`, `m` and `tag` are 32 bytes, `gn` and `hn` 16. `name` must be as `clean_name` leaves it. The pair's secret is
+`S = HKDF-SHA256(salt "mote-nearby-1", X25519, "pair-link" ‖ gpk ‖ hpk ‖ gbid ‖ hbid ‖ K)`; everything after is as for any pair.
+
+- The knock has no `hpk`: the asking bridge learns it from the answer, which only the bridge that made the link can MAC. It sends
+  the reveal only to an address that proved itself so, up to three times when no answer comes.
+- The host checks `m` first, against each of its play links. A wrong one is an empty `404`; more than 5 from one address or 40 in
+  all in 10 minutes are `429`. That limit is apart from the one for four-digit knocks: neither uses up the other, and a
+  right `m` passes however many wrong ones came.
+- The host stores nothing before a right reveal: `hn` is an HMAC, under a secret of this run, of the link, the sender's address and the knock.
+  So a recorded knock gets the same public answer again, and a recorded reveal fits no other address, run or knock;
+  after the claim it gets at most the winner's `yes`, which holds nothing secret.
+- The first right reveal uses the link up: `share.json` is written (used), then `nearby.json` (the pair), then `yes` goes out,
+  repeated for 60 s to the same key and address. When a write fails: `500`, and no pair. It adds a pair and
+  never replaces one, whatever `bid` it claims.
+- End states: `used`, `expired`, `void`, `full` (16 pairs) and `no` (that `bid` is blocked, or the host's own), told only to who has the key. The last two do not use the link up.
+- Peers: on-link private addresses as for a knock, and `100.64.0.0/10`, only when the connection's local address is this machine's
+  own Tailscale address. The asking bridge likewise calls a `100.64.0.0/10` address only from its own Tailscale address, and a private one only
+  when on-link. A `"v": 1` knock over Tailscale is `403`.
+- It needs sharing on, not `visible` or `asks`.
+
+A device that plays from here can see which parts of which films this computer has.
 
 ### Lending pieces to a pair (0.9)
 
@@ -1888,6 +1972,8 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   `503`. One `have` a second per pair and torrent (`429`). Empty bodies.
 - An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as the asking side waits for a
   piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
+- From 0.10, turning `stream` off, removing or blocking the pair, revoking its play link or stopping sharing also ends answers under way: one
+  being read is `404`, one being sent is cut at its next chunk (what the system already took to send still goes).
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
   reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
   is closed as it is accepted. This holds for all five routes. The asking side should open a fresh connection for
@@ -1978,7 +2064,7 @@ machine's address.
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
-               "stream": false } ],
+               "stream": false, "via": null, "new": false } ],
   "blocked": [ { "bid": "0123456789abcdef", "name": "x", "at": 1797616100 } ],
   "out": [ { "id": "0a1b2c3d", "bid": "aaaaaaaaaaaaaaaa", "name": "ATTIC", "addr": "192.168.1.22:6683", "code": "1093",
              "state": "wait", "left": 580, "remote": null } ],
@@ -1988,6 +2074,9 @@ machine's address.
 - `lends` (0.9): this bridge can lend pieces, and `stream` on each pair says whether that pair may ask
   ([lending](#lending-pieces-to-a-pair-09)). `used` and `from` count those requests too.
 
+- `stream` is the pair's "can play from here". `via` (0.10): the [play link](#play-links-010) that made this pair (its `id` in
+  `GET /share`), else `null`. `new` (0.10): a play link made it and the owner has not acknowledged it; kept over restarts. Show it
+  until then, with **remove**: whoever got hold of the code first would appear here.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
   `held`: addresses turned away by the limits in the last 2 minutes.
@@ -2033,6 +2122,8 @@ Exactly `{"stream": bool}` (else `400`): let this allowed bridge stream from thi
 Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like `GET`. In `nearby.json` a pair carries
 `"stream"`; a file without it (before 0.9) loads with it off, and a 0.8 bridge ignores it and drops it on its next save
 (so streaming is off again, never on).
+
+Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
