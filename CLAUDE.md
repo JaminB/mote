@@ -979,12 +979,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
 * A film's sound in short runs (`soundplan.js`, PcmPlayer with `cells`): only for a Matroska film in the theater. The dock
   and files copied whole keep 10 s chunks and 20 s ahead (`cell` = `run` = 10). Sound is kept in cells of 2 s; one run makes
-  1 to 5 of them (`nextRun`), and `CORE_CHUNKS` counts runs. The hold (`holdNeeded`) is the least of 5 to 20 s with which
+  1 to 5 of them (`nextRun`), and `CORE_CHUNKS` counts runs. The hold (`holdNeeded`) is the least of 5 to 30 s with which
   the next two minutes would not stop again, played through the film's own index at three quarters of the measured supply:
   what the network brings, but at most twice what the slices brought (`createSupply`), so a cached beginning does not hide
-  a slow swarm; of a file all here, what the slices brought. After falling behind it is 20 s. A network
-  figure of 0 for a file not all here gives 20 s too while the reads are quick (what is on disk is there at once); once
-  they took 2 s only they count. A seek or a speed change drops a slice nobody waits for (`stillWanted`), which is
+  a slow swarm; of a file all here, what the slices brought. After falling behind it is at least 20 s. A network
+  figure of 0 for a file not all here gives 30 s while the reads are quick (what is on disk is there at once); once
+  they took 2 s only they count. A source that brings the film in bursts looks fast at first, so `least` asks for 20 s until 10 s
+  of reading were seen, then for the longest pause without a byte and 8 s more; the read in hand counts in both. The 10 s
+  chunks before held 20 to 30 s, by where in a chunk the film began. Nothing measured and 20 s ready is enough: there may
+  be nothing left to read. "Fell behind" is said only when sound at this speed had played since the last seek or change. A seek or a speed change drops a slice nobody waits for (`stillWanted`), which is
   no failure. Cells start on whole samples (`placeCell`): a start between two is resampled and heard as a tick.
   `PcmPlayer.progress()` is the one progress shape, for the words (`fixStep`) and for a picture of it; its comment names
   every field. The vendored core says `time=` every half second, or as `-stats_period` asks (0.1 s here); a run of 10 s
@@ -1005,7 +1008,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   probes, and settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
   them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
   track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). A probe that
-  cannot tell waits 3 s more for the header; both stop when the player closes. Checked
+  cannot tell waits 3 s more for the header; both stop when the player closes. While both run a film holds four of
+  the browser's six connections to the bridge (events, picture, probe, header), one more than before, until one of them knows. Checked
   in headless Chrome: on 19 real and 14 made files, no "silent" the probe did not also give, in about 10 ms instead of
   1.6 s; on five of them at 200 KB/s with nothing cached, no later than the probe alone; and in the page with a stand-in bridge. Not run: other
   browsers, a real swarm. A Matroska film with no audio track still goes through the probe, which calls it silent.
@@ -1558,6 +1562,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the document and a connection still being made belong to its `lifetime` (`pad-mount.js`), so `close()` leaves nothing. Only
   the page shell reads the address, registers the worker and takes the install and launch events. `remote.css` keeps every
   rule under `.rmt` (the root and its dialogs) or `.rmt-page` (the page itself); there are tests for both.
+  **Inside Mote** (`#/remote`, `openRemote` in app.js): a layer over the page, imported on first use. The page under it is not
+  drawn again: `overPage` (`pad-mount.js`) keeps its address, and app.js asks `pageRoute()`, never `parseRoute(location.hash)`,
+  which page this is (the search field alone reads the real address). Closing the layer, or going anywhere, ends the
+  connection. One mount per page; between windows the later claim wins once it is connected (`turns`, a BroadcastChannel) and the other shows
+  `elsewhere` and never retries by itself, or the two would evict each other at the Mote for ever. What the
+  controlled Mote sends is a stranger's: a message budget (`pad-client.js` MESSAGES, PICTURES), one refusal on screen at a time, its
+  hint stored at most once a second (`hintKeeper`). A phone that controls this page is told nothing of a focus inside
+  `[data-pad="no"]` (`mayTell`). Its keys are its own (`keyAction`'s
+  `remote`), and a phone's presses are refused while it is open, but for the player's (`padPastLayer`). The layout asks its
+  box by container queries, never the window; a class that style.css has too is written `r-…` in remote.css (a test compares them).
   **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
   back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
   transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's

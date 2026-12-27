@@ -31,18 +31,21 @@ export const SHORTCUT_KEYS = Object.freeze({
 })
 
 //   menu       a menu (the library scope switch) is open: it is the topmost layer
+//   remote     the remote is open over the page: 'in' (the focus is in it, or it covers the page) |
+//              'out' (on something of the page) | 'none' (nowhere: the page's player does not answer) | falsy.
+//              Its keys are its own (pad-mount.js stepKey), so none of the page's works there
 export function keyAction (ev, ctx = {}) {
   const key = ev?.key
   if (!key) return null
   // a modal (share, open) can sit above the theater: Escape closes the topmost layer
-  if (key === 'Escape') return ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.theater ? 'close-theater' : ctx.full ? 'dock-full' : null
-  if (ev.ctrlKey || ev.metaKey || ev.altKey || ctx.typing || ctx.modal) return null
+  if (key === 'Escape') return ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.theater ? 'close-theater' : ctx.full ? 'dock-full' : ctx.remote ? (ctx.typing ? (ctx.remote === 'in' ? 'leave-field' : null) : 'close-remote') : null
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ctx.typing || ctx.modal || ctx.remote === 'in') return null
   if (ctx.theater) {
     if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]
     return THEATER_LETTERS[key.toLowerCase()] || null
   }
   if (key in GLOBAL_KEYS) return GLOBAL_KEYS[key]
-  return ctx.book && !ctx.onControl ? (ev.shiftKey ? BOOK_SHIFT : BOOK_KEYS)[key] || null : null
+  return ctx.book && !ctx.onControl && ctx.remote !== 'none' ? (ev.shiftKey ? BOOK_SHIFT : BOOK_KEYS)[key] || null : null
 }
 
 // Focus decisions, kept pure so they are tested.
@@ -54,6 +57,9 @@ export const afterTheaterFocus = (openerAlive, rowFound) => openerAlive ? 'opene
 // When a dialog closes above an open theater, focus belongs in the theater, not behind it.
 export const afterModalFocus = (theaterOpen, openerInTheater, openerAlive) =>
   theaterOpen && !openerInTheater ? 'theater' : openerAlive ? 'opener' : 'none'
+
+// Where focus goes when the question of another bridge is answered and its card goes.
+export const afterAskFocus = ({ dialog, remote, theater }) => dialog ? 'dialog' : theater ? 'theater' : remote ? 'remote' : 'view'
 
 // Tab inside an open dialog: which control focus is sent to instead of the browser's default, or null to
 // leave the key alone. The question from another bridge (#askbar) is reachable from every dialog but stands

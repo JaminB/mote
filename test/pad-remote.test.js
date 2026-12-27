@@ -1,13 +1,14 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
+  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, askTwice, AGAIN_MS, JUST_USED_MS, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
   screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
-  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES
+  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, pace, hintKeeper, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT
 } from '../js/pad-remote.js'
 import { artParts, checkArt, GO_TO } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
+import { OFFERS } from '../js/pad-host.js'
 
 describe('nopeSays', () => {
   it('ticks at an edge and says nothing', () => {
@@ -35,6 +36,17 @@ describe('retryDelay', () => {
     expect(RETRY_S.map((_, i) => retryDelay(i))).toEqual([1000, 2000, 4000, 8000])
     expect(retryDelay(RETRY_S.length)).toBeNull()
     expect(retryDelay(-1)).toBeNull()
+  })
+})
+
+describe('askTwice', () => {
+  it('asks a Mote used just now a second time, once it has room for one more offer', () => {
+    expect(askTwice(1000, 1000)).toBe(AGAIN_MS)
+    expect(askTwice(1000, 999 + JUST_USED_MS)).toBe(AGAIN_MS)
+    expect(AGAIN_MS / 1000 * OFFERS.rate).toBeGreaterThan(1)
+  })
+  it('asks once when it was longer ago, never, or by a clock that was set back', () => {
+    for (const [used, now] of [[1000, 1000 + JUST_USED_MS], [0, 5], [undefined, 5], [2000, 1000]]) expect(askTwice(used, now)).toBeNull()
   })
 })
 
@@ -414,4 +426,63 @@ describe('the ring keys in remote.css', () => {
       expect(loose).toEqual([])
     })
   }
+})
+
+describe('the remote used in another window', () => {
+  it('says so on a card of its own, with a way to take it back', () => {
+    const line = statusLine('elsewhere', 'Living room')
+    expect(line.text).toBe('The remote for Living room is used in another window.')
+    expect(line).toMatchObject({ dot: 'off', retry: true, again: 'use it here' })
+    expect(line.check || line.forget).toBeFalsy()
+    expect(screenOf({ state: 'elsewhere', paired: true })).toBe('down')
+    expect(STATES.has('elsewhere')).toBe(true)
+  })
+})
+
+describe('the remote\'s words inside Mote', () => {
+  const app = wordsFor('app'); const page = wordsFor('page')
+  it('speak of a device and of any Mote, in every text and every state', () => {
+    const said = Object.values(app.TEXT).map(t => typeof t === 'function' ? t('Attic') : t)
+    for (const s of STATES) for (const fresh of [true, false]) for (const mobile of [true, false]) for (const saw of [null, { mine: {}, theirs: {} }, { mine: { near: true }, theirs: {} }]) said.push(...Object.values(lineWords(statusLine(s, '', { fresh, mobile, saw }), app.w, 'Mote')).filter(x => typeof x === 'string'))
+    for (const t of said) expect(t).not.toMatch(/phone|\bTV\b/i)
+    expect(app.TEXT.pairedHere).toBe('paired with this device')
+  })
+  it('stay a phone\'s at remote/', () => {
+    expect(page.TEXT).toBe(RT)
+    const line = statusLine('apart', '', { mobile: true })
+    expect(lineWords(line, page.w, 'Mote')).toEqual(line)
+  })
+  it('leave a name alone', () => {
+    expect(deviceWords('Lost the TV den. This phone', 'the TV den')).toBe('Lost the TV den. This device')
+    expect(lineWords(statusLine('live', 'x', { others: ['this phone'] }), app.w, 'x').text).toBe('this phone is also connected.')
+  })
+  it('a computer is not called a phone', () => {
+    expect(phoneName({ ua: 'Windows', other: 'computer' })).toBe('computer')
+    expect(phoneName({ ua: 'Windows' })).toBe('phone')
+  })
+})
+
+describe('a Mote that will not stop talking', () => {
+  it('pace: once in a while, however often it is asked', () => {
+    const due = pace(7000); let n = 0
+    for (let t = 0; t < 14000; t += 5) if (due(t)) n++
+    expect(n).toBe(2)
+  })
+  it('hintKeeper: the first at once, then once a second, and the last word counts', () => {
+    vi.useFakeTimers()
+    const put = []; const k = hintKeeper(h => put.push(h), 1000)
+    for (let i = 0; i < 500; i++) { k.give('h' + i); vi.advanceTimersByTime(5) } // 2.5 s
+    expect(put.length).toBe(3)
+    vi.advanceTimersByTime(1000); expect(put.at(-1)).toBe('h499'); expect(put.length).toBe(4)
+    vi.advanceTimersByTime(5000); expect(put.length).toBe(4)
+    vi.useRealTimers()
+  })
+  it('hintKeeper: what waited for one Mote is not written on the next', () => {
+    vi.useFakeTimers()
+    const put = []; const k = hintKeeper(h => put.push(h), 1000)
+    k.give('a'); k.give('b'); k.stop(); vi.advanceTimersByTime(3000)
+    expect(put).toEqual(['a'])
+    k.give(''); expect(put).toEqual(['a', '']) // '' forgets the hint
+    vi.useRealTimers()
+  })
 })

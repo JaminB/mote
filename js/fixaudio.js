@@ -9,6 +9,12 @@
 // The audio dock uses the same player for files its <audio> cannot load at all (WMA, APE): there the element
 // plays a silent stand-in of the same length and is the clock (dockaudio.js).
 
+import { AUDIO_AHEAD } from './stages.js'
+import { createChunkPlan } from './audioguard.js'
+import { logDuration } from './dockaudio.js'
+import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, soundless, RAMP } from './pcm.js'
+import { AHEAD, CELL, PEAKS, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from './soundplan.js'
+
 export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
 const BACK = 30 // keep this much behind the playhead (for small rewinds)
@@ -17,12 +23,6 @@ const MIN = 3 // below this while playing -> pause both and rebuffer
 const MIN_CELLS = 1 // the same with cells: their next run is short
 const OVER = 0.1 // s a stretched run makes past its last cell, which are cut off again
 const CELL_TAIL = 0.25 // s read past the last cell: the slicer checks where the next cluster begins (mkv.js)
-
-import { AUDIO_AHEAD } from './stages.js'
-import { createChunkPlan } from './audioguard.js'
-import { logDuration } from './dockaudio.js'
-import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, soundless, RAMP } from './pcm.js'
-import { AHEAD, CELL, PEAKS, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from './soundplan.js'
 
 let ff = null
 let booting = null // the instance being loaded, so cancel() can stop it too
