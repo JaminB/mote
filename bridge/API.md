@@ -1638,7 +1638,7 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 - `plays` (0.10): the [play links](#play-links-010), which may also play: codes for one device each. A bridge without this
   field cannot make one (it would make an ordinary link), so the page offers the box only when it is there. `state`: `open`,
   `used` (one device claimed it; the pair with `via` = this `id` in `GET /nearby`), `expired` (10 minutes over) or `void` (its key
-  came in a request's path). `left`: seconds an open one can still be claimed. `key`: only while it is open, and only for a page on
+  came in a request's path, or the bridge stopped before anyone claimed it). One that is over stays over, whatever the clock does. `left`: seconds an open one can still be claimed. `key`: only while it is open, and only for a page on
   this computer (a loopback peer); else `null`: with `--lan` a page elsewhere is served in the clear.
 - `torrents`: torrents in this bridge's index, which is what guests see.
 - `used`, `from`: the last guest request with this link and the address it came from, since the
@@ -1666,12 +1666,13 @@ turns the setting off, and never moves sharing to another port than the saved on
 #### `POST /{token}/share/links`
 
 Makes a link. Answers like `GET /share`; `409` at 8 links. No body or `{"play": false}`: an ordinary link. `{"play": true}`
-(0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 open ones (one that is over
-makes room). Any other body is `400`. An ordinary link is never changed into a play link.
+(0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 that are open or whose pair
+is still there (the oldest other one makes room: expired, void, or used and its pair removed; revoke one to get room). Any other body is `400`. An ordinary link is never changed into a play link.
 
 #### `DELETE /{token}/share/links/{id}`
 
-Revokes a link at once. `204`, also for an unknown id. For a play link the pair it made goes first, then the link, and pieces
+Revokes a link at once. `204`, also for an unknown id. For a play link the pair it made (`via`) goes first, then the link, also when
+`plays` no longer lists it, and pieces
 on their way to that device are cut. `500` when a file could not be written: ask again (the pair may be gone already).
 
 ### The share listener (guests)
@@ -1757,7 +1758,9 @@ each route refuses the other's kind of key (`400`). Only from a page on this com
 on: the page does, with the user's press.
 
 Answers like `POST /remotes` without `updated` (`via` is `nearby`: it is a pair), plus `same`: the ids of entries this bridge
-already had for the same bridge. They stay as they are; the page may offer to remove them. Takes up to about 25 s (two addresses,
+already had for the same bridge. They stay as they are; the page may offer to
+remove them, but must never preselect that: `same` rests on the `bid` alone, which every bridge says in answer to a search and anybody
+can claim, so whoever made this link may name another bridge's. Takes up to about 25 s (two addresses,
 a repeated reveal, the first list); a page that closes meanwhile stops nothing. Send it once: a second request for the same code
 answers `used`.
 
@@ -1767,17 +1770,18 @@ Errors have a `why` beside `error` when the other side was asked:
 | --- | --- | --- |
 | `409` | `used` | One device used that code already: "already used". |
 | `409` | `expired` | It is older than 10 minutes. |
-| `409` | `void` | Its key was named in the clear. |
+| `409` | `void` | Its key was named in the clear, or its bridge was started again since. |
 | `409` | `full` | The other bridge allows 16 bridges already. The code is not used up. |
 | `409` | `no` | Its owner blocked this bridge, or it is this bridge itself. |
 | `409` | `refused` | It does not know that code, or is older than 0.10. |
 | `429` | `busy` | Too many wrong codes from here; try again in a few minutes. |
 | `502` | `unreachable` | No answer at any address. |
-| `502` | `bad` | What answers is not the bridge that made the code. |
-| `502` | `lost` | It stopped answering after the reveal: the code may be used up. Remove this device there and make a new code. |
+| `502` | `bad` | What answers is not the bridge that made the code. Only before the reveal. |
+| `502` | `lost` | After the reveal nothing came back that proves itself (no answer, or a `404`, `429` or `500`, which anyone on the way can say): the other bridge may have allowed this one. Tell the user to look there, remove this device if it is listed, and make a new code. |
+| `500` | `lost` | The other bridge allowed this one, but this one could not store it: the same advice. |
 
 Without `why`: `403` `blocked (address)` when no address of the link is on a network this computer is on, `409` at 8 other
-bridges, `500` when it could not be stored.
+bridges, `500` when the claim could not be started.
 
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
@@ -1943,14 +1947,15 @@ terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-co
   So a recorded knock gets the same public answer again, and a recorded reveal fits no other address, run or knock;
   after the claim it gets at most the winner's `yes`, which holds nothing secret.
 - The first right reveal uses the link up: `share.json` is written (used), then `nearby.json` (the pair), then `yes` goes out,
-  repeated for 60 s to the same key and address. When a write fails: `500`, and no pair. It adds a pair and
+  repeated for 60 s to the same key and address. The asking bridge sends it up to three times and takes only a `yes` or an end state it can check. When a write fails: `500`, and no pair. It adds a pair and
   never replaces one, whatever `bid` it claims.
 - End states: `used`, `expired`, `void`, `full` (16 pairs) and `no` (that `bid` is blocked, or the host's own), told only to who has the key. The last two do not use the link up.
 - Peers: on-link private addresses as for a knock, and `100.64.0.0/10`, only when the connection's local address is this machine's
   own Tailscale address. The asking bridge likewise calls a `100.64.0.0/10` address only from its own Tailscale address, and a private one only
   when on-link. A `"v": 1` knock over Tailscale is `403`.
-- It needs sharing on, not `visible` or `asks`.
-- A bridge claimed over a link with only a Tailscale address is stored with that address as its first and no home address. The
+- It needs sharing on, also when the claim ends (`404` when it was stopped meanwhile; the link is not used up), not `visible` or `asks`.
+- Only the address that answered the claim is stored, never the link's other one, which nothing proved. A bridge claimed at its
+  Tailscale address so has that one and no home address. The
   one its lists name is then not learnt ([above](#get-tokenremotesidlistetagetag)): it is reached over Tailscale, also at home.
 
 A device that plays from here can see which parts of which films this computer has.
@@ -1985,7 +1990,7 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   `503`. One `have` a second per pair and torrent (`429`). Empty bodies.
 - An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as the asking side waits for a
   piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
-- From 0.10, turning `stream` off, removing or blocking the pair, revoking its play link or stopping sharing also ends answers under way: one
+- From 0.10, once it is saved, turning `stream` off, removing or blocking the pair, revoking its play link or stopping sharing also ends answers under way: one
   being read is `404`, one being sent is cut at its next chunk (what the system already took to send still goes).
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
   reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
