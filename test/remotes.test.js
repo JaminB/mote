@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
+import './intl.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
-  stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
+  stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
 import { fmtBytes } from '../js/format.js'
@@ -12,6 +13,11 @@ const CODE = '192.168.1.20.6683.' + KEY
 const J = { ip: '192.168.1.20', port: 6683, key: KEY }
 
 describe('parseJoin', () => {
+  it('reads a play link: its key keeps the p, with either address', () => {
+    expect(parseJoin('#j=192.168.1.20.6683.p' + KEY)).toEqual({ ...J, key: 'p' + KEY })
+    expect(parseJoin(joinLink('https://example.org/mote/', { ...J, key: 'p' + KEY, alt: '100.101.102.103' }))).toEqual({ ...J, key: 'p' + KEY, alt: '100.101.102.103' })
+    for (const bad of ['q' + KEY, 'pp' + KEY, 'p' + KEY + '0', 'P' + KEY]) expect(parseJoin('#j=192.168.1.20.6683.' + bad)).toBe(null)
+  })
   it.each([
     'https://example.org/mote/#j=' + CODE,
     '#j=' + CODE,
@@ -179,6 +185,31 @@ const torrent = (over = {}) => ({
   ...over
 })
 
+describe('checkListing: plugins of a paired bridge', () => {
+  const sha256 = 'a'.repeat(64)
+  const p = (over = {}) => ({ id: 'org.example.one', version: '1.2.0', sha256, ...over })
+  const read = plugins => checkListing({ v: 1, torrents: [], plugins }).plugins
+  it('says nothing when the bridge does not, and keeps what a short answer leaves standing', () => {
+    const l = checkListing({ v: 1, torrents: [] })
+    expect(l.plugins).toBe(null)
+    const full = checkListing({ v: 1, torrents: [], plugins: [p()] })
+    expect(full.plugins).toEqual([p()])
+    expect(mergeListing(full, checkListing({ v: 1, same: true })).plugins).toEqual([p()])
+    expect(mergeListing(full, l).plugins).toBe(null) // turned off there: forgotten
+    expect(read([])).toEqual([])
+  })
+  it('keeps only what is exactly right', () => {
+    for (const v of [{}, 'x', 7, true, { length: 1, 0: p() }]) expect(read(v)).toBe(null)
+    const bad = [null, 7, [], 'org.example.one', p({ id: '<img src=x>' }), p({ id: 'Org.Example' }), p({ id: 'one' }), p({ id: 'a.' + 'b'.repeat(64) }), p({ id: 5 }),
+      p({ version: '1.0' }), p({ version: 'x'.repeat(10 * 1024 * 1024) }), p({ version: '1.0.0-' + 'a'.repeat(60) }), p({ version: '1.0.0\n' }), p({ version: 1 }),
+      p({ sha256: 'a'.repeat(63) }), p({ sha256: 'A'.repeat(64) }), p({ sha256: null }), Object.create(p()), JSON.parse('{"__proto__":{"id":"org.example.one","version":"1.0.0","sha256":"' + sha256 + '"}}')]
+    expect(read(bad)).toEqual([])
+    expect(read([...bad, p({ more: 'x', name: '<b>' })])).toEqual([p()])
+    expect(read([p(), p({ version: '9.9.9' })])).toEqual([p()]) // each id once
+    expect(read(Array.from({ length: 10000 }, (_, i) => p({ id: 'org.e' + i })))).toHaveLength(64)
+  })
+})
+
 describe('checkListing: another bridge\'s list is hostile', () => {
   it('keeps well-formed torrents, lowercases hashes and keeps trackers from a matching magnet', () => {
     const l = checkListing({ v: 1, name: 'DESK\n', etag: '0123456789abcdef', truncated: true, torrents: [torrent()] })
@@ -342,6 +373,70 @@ describe('states and words', () => {
     expect(diskShareLine({ share: { available: true, on: true } }).text).toBe('sharing: on · 0 links · ')
   })
 
+  it('a read that failed says so and is asked again, never that the bridge has no data directory', () => {
+    const none = shareUnread(null, 500)
+    expect(shareLine(none)).toBe(TEXT.shareUnread)
+    expect(shareState(none)).toBe('off')
+    expect(shareDue(none, { now: 2000, at: 0 })).toBe(true)
+    expect(shareDue(none, { now: 1999, at: 0 })).toBe(false)
+    expect(shareDue(none, { now: 9000, at: 0, visible: false })).toBe(false)
+    expect(shareUnread({ available: true, on: true }, undefined)).toEqual(none) // 0.9: what it said may no longer hold
+    const wish = { available: true, on: false, wanted: true, waiting: 'port' }
+    expect(shareUnread(wish, 500)).toBe(wish) // the way to take it back stays
+    expect(shareLine(shareUnread(null, 404))).toBe(TEXT.noData) // a bridge without sharing: not asked again
+    expect(shareDue(shareUnread(null, 404), { now: 1e6, at: 0 })).toBe(false)
+  })
+
+  // GET /share of a 0.10 bridge
+  const W = { available: true, on: false, wanted: true, waiting: 'network', port: 6683, addr: null, tailscale: null, links: [] }
+  it('tells a wish that waits from sharing that is off or on', () => {
+    expect(shareState(null)).toBe('off')
+    expect(shareState({ on: true })).toBe('on') // 0.9
+    expect(shareState({ on: false })).toBe('off')
+    expect(shareState(W)).toBe('waiting')
+    expect(shareState({ ...W, waiting: null })).toBe('waiting') // wanted, the first try still to come
+    expect(shareState({ ...W, on: true })).toBe('waiting') // the network went away while it runs
+    expect(shareState({ ...W, on: true, waiting: null })).toBe('on')
+    expect(shareState({ ...W, wanted: false, waiting: null })).toBe('off')
+  })
+
+  it('says what sharing waits for', () => {
+    expect(shareLine(W)).toBe('On, but this computer is on no network now. Sharing starts once this computer is on a network.')
+    expect(shareLine({ ...W, on: true })).toBe(shareLine(W))
+    expect(shareLine({ ...W, waiting: 'port' })).toBe('On, but another program uses its port (6683). Sharing starts once that port is free.')
+    expect(shareLine({ ...W, waiting: 'port', port: null })).toContain('uses its port. Sharing')
+    expect(shareLine({ ...W, waiting: 'save' })).toContain('could not write its sharing file')
+    expect(shareLine({ ...W, waiting: null })).toBe('On, but not started yet. The bridge keeps trying.')
+    expect(shareLine({ ...W, waiting: 'constructor' })).toBe('On, but not started yet. The bridge keeps trying.')
+    expect(shareLine({ ...W, wanted: false })).toBe(TEXT.shareOff)
+    expect(shareDone(W)).toBe(TEXT.sharingLater)
+    expect(shareDone({ ...W, waiting: 'port' })).toBe(TEXT.sharingWaits)
+    expect(shareDone({ on: true })).toBe(TEXT.sharingOn)
+    const state = { share: { available: true, on: false } }
+    expect(diskShareLine(state, W)).toEqual({ text: 'sharing: on, waiting for a network · ', link: 'manage' })
+    expect(diskShareLine(state, { ...W, waiting: 'port' }).text).toBe('sharing: on, waiting for its port · ')
+    expect(diskShareLine(state, { ...W, waiting: null }).text).toBe('sharing: on, waiting · ')
+    expect(diskShareLine(state, { on: false }).text).toBe('sharing: off · ')
+  })
+
+  it('asks for a wish that waits only of a bridge that says how it stands', () => {
+    expect(shareChange(true, { available: true, on: false })).toEqual({ on: true }) // 0.9: the same request as ever
+    expect(shareChange(true, null)).toEqual({ on: true })
+    expect(shareChange(true, { ...W, wanted: false, waiting: null })).toEqual({ on: true, wait: true })
+    expect(shareChange(false, W)).toEqual({ on: false })
+  })
+
+  it('reads GET /share again while the pane is open, never on a bridge before 0.10', () => {
+    expect(shareDue(null, { now: 1e6, at: 0 })).toBe(false)
+    expect(shareDue({ available: true, on: true }, { now: 1e6, at: 0 })).toBe(false)
+    expect(shareDue(W, { now: 2000, at: 0 })).toBe(true)
+    expect(shareDue(W, { now: 1999, at: 0 })).toBe(false)
+    expect(shareDue(W, { now: 9000, at: 0, visible: false })).toBe(false)
+    const on = { ...W, on: true, waiting: null }
+    expect(shareDue(on, { now: 4999, at: 0 })).toBe(false)
+    expect(shareDue(on, { now: 5000, at: 0 })).toBe(true)
+  })
+
   it('words a link\'s use', () => {
     const made = new Date(2026, 11, 12, 12).getTime() / 1000
     expect(linkLine({ made }, made)).toBe('made 12 Dec · not used since the bridge started')
@@ -349,6 +444,7 @@ describe('states and words', () => {
     expect(linkLine({ made, used: made }, made + 5)).toBe('made 12 Dec · last used just now')
     expect(linkLine({ made, used: made }, made + 7200)).toContain('2 hours ago')
     expect(linkLine({ made, used: made }, made + 86400 * 3)).toContain('3 days ago')
+    expect(TEXT.footerLends('desk-pc')).toContain('What desk-pc has downloaded can come from there')
     expect(TEXT.footer('desk-pc')).toBe('Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from desk-pc.')
     expect(TEXT.removeAsk('attic')).toBe('remove attic?')
     expect(TEXT.shown(5)).toBe('Showing 5 torrents of a longer list.')
@@ -441,5 +537,23 @@ describe('lenders: which of your other Motes gives a torrent (0.9)', async () =>
     expect(lenderName(null, null, A)).toBe('')
     expect(lenderName([{ id: 'x1', name: 7 }], L({ x1: lends([A]) }), A), 'a name that is not text').toBe('')
     expect(lenderName(remotes, L({ x1: { relay: true } }), A), 'no torrents').toBe('')
+  })
+})
+
+describe('a join link where no bridge runs', () => {
+  it('tells a phone what the code is for, and which one it needs', () => {
+    for (const p of ['ios', 'android']) {
+      const { title, lines } = joinOnPhone(p)
+      expect(title).toBe('this code is for another device')
+      expect(lines[0]).toMatch(/for another device that runs the bridge.*open devices, then remotes/)
+      expect(lines.join(' ').includes('Termux')).toBe(p === 'android')
+    }
+  })
+  it('leaves a computer to the bridge', () => {
+    for (const p of ['windows', 'macos', 'linux-x64', null]) expect(joinOnPhone(p)).toBeNull()
+  })
+  it('names a changed address as a possible reason for a dead link', () => {
+    expect(joinError(502, 'unreachable', '192.168.1.20:6683').text).toContain('If its address changed since the link was made, make a new link there.')
+    expect(stateWords('offline', { name: 'attic', addr: 'x' }).hint).toBe('If its address changed, make a new link there under devices, then sharing, and open it here.')
   })
 })

@@ -6,11 +6,13 @@ When two of your computers run the bridge on the same home network (or over Tail
 
 To let another of your bridges play from this one, allow it first (see [Nearby](devices.md#nearby)), then open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**, or tick "also let … play what this computer has downloaded" on the card when you allow it. It is off for every bridge until you tick it.
 
+With bridge 0.10 on both, a code does this in one step, also over Tailscale: see [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
+
 While it is ticked and sharing is on, that bridge can ask which pieces of a torrent this computer holds and fetch those pieces, each one whole and checked against the torrent before it is sent. It never gets a private torrent, a link's guest never gets anything this way, and this bridge never starts, fetches or announces anything for it. Untick the box to stop it at its next request.
 
 ## On the computer that plays
 
-Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, open **settings**, then **bridge**, and tick **play from your other Motes** (under **your other Motes**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It works with a bridge on Windows or Linux only: on macOS and Android the bridge cannot tell which program on the computer connects to it, so there is no switch, only a line saying so. A bridge older than 0.9 has neither.
+Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, open **settings**, then **network**, and tick **play from your other Motes** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It works with a bridge on Windows or Linux only: on macOS and Android the bridge cannot tell which program on the computer connects to it, so there is no switch, only a line saying so. A bridge older than 0.9 has neither.
 
 When you play a torrent, change how it is kept, or resume it, the bridge first asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. It does this while it checks the torrent's trackers, so you wait no longer than that check already takes (at most 3 seconds); the asking itself is given at most 2 seconds. A torrent your other Mote was already asked about, and a seek, wait for nothing. If one holds pieces, those come from it; every other piece comes from the swarm as usual, and the torrent is still announced to its trackers and the DHT.
 

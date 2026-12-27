@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="rmt-page">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -16,10 +16,43 @@
 </head>
 <body>
 <div id="askbar" hidden></div>
-<main id="app" class="app"></main>
+<main id="app" class="rmt app" data-shell="page"></main>
 <div id="modal" class="modal" hidden></div>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 <noscript><p class="pad-note">The remote needs JavaScript.</p></noscript>
+<script>
+// Did the app start? Inline, so that it needs no file of its own and never holds the app up; the same in index.html and
+// remote/index.html (test/bootwatch.test.js runs both). Only a file of the app that certainly failed loads the page
+// again, twice at most in a row. Silence never does: after 20 s a line with a button stands above what is there. The
+// app's first drawing in <main> ends all of it.
+(function () {
+  var KEY = 'mote:boot'; var main = document.querySelector('main'); var over = false; var line = null; var again = 0
+  function count (n) { try { n ? sessionStorage.setItem(KEY, n) : sessionStorage.removeItem(KEY); return true } catch (e) { return false } }
+  function tries () { try { return Number(sessionStorage.getItem(KEY)) || 0 } catch (e) { return 2 } }
+  function say (text) {
+    if (line) { line.firstChild.data = text; return }
+    line = document.createElement('p'); line.className = 'quietline pad-note'; line.style.margin = '16px 24px'; line.setAttribute('role', 'status')
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'link'; b.textContent = 'load again'
+    b.onclick = function () { count(0); location.reload() }
+    line.append(text, b); main.before(line)
+  }
+  var slow = setTimeout(function () { if (!over) say('Mote has not started yet. ') }, 20000)
+  function failed (ev) {
+    var el = ev.target
+    if (over || again || !el || el.tagName !== 'SCRIPT' || String(el.src).indexOf(location.origin + '/') !== 0) return
+    var n = tries()
+    if (n < 2 && count(n + 1)) again = setTimeout(function () { if (!over) location.reload() }, n ? 2000 : 500)
+    else say('Mote could not load all of its files. ')
+  }
+  addEventListener('error', failed, true)
+  var seen = new MutationObserver(function () {
+    if (!main.firstElementChild) return
+    over = true; clearTimeout(slow); clearTimeout(again); seen.disconnect(); removeEventListener('error', failed, true); count(0)
+    if (line) line.remove()
+  })
+  seen.observe(main, { childList: true })
+})()
+</script>
 <script type="module" src="remote.js"></script>
 </body>
 </html>

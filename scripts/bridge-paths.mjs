@@ -1,0 +1,75 @@
+// Keeps the build machine's directories out of the released bridge. No dependencies.
+//
+//   node scripts/bridge-paths.mjs env <target> >> "$GITHUB_ENV"     after `cargo fetch`: the build's RUSTFLAGS
+//   node scripts/bridge-paths.mjs check <program> [--warn]          exits 1 when the program names cargo's directory or the workspace
+//
+// The compiler writes a crate's source path into the program at every place that can panic or log, each with cargo's
+// whole directory in front. `r` stands for the registry's directory, `g` for the git checkouts. log.rs `src_tail` keeps
+// such a path from its last `src` on, so bridge.log reads the same.
+import { execFileSync } from 'node:child_process'
+import { readFileSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const WINDOWS = 'x86_64-pc-windows-msvc'
+
+// home: cargo's directory; registries: the directories the crates' sources are in; shorts: those by their Windows
+// short names -> { name: value } for the environment. RUSTFLAGS set here replaces any other, so all of it is here.
+export function buildEnv (target, { home, sep, registries, shorts = [] }) {
+  if (!registries.length) throw new Error('no registry sources: run cargo fetch first')
+  const all = [home, ...registries, ...shorts]
+  if (all.some(d => /[\s=]/.test(d))) throw new Error('a space or = in cargo\'s directory: RUSTFLAGS cannot carry it')
+  const win = target === WINDOWS
+  const env = {
+    RUSTFLAGS: [
+      ...(win ? ['-C target-feature=+crt-static'] : []), // no Visual C++ runtime to install
+      ...registries.map(d => `--remap-path-prefix=${d}=r`),
+      `--remap-path-prefix=${[home, 'git', 'checkouts'].join(sep)}=g`
+    ].join(' ')
+  }
+  // aws-lc's C code names its files too. Its build cuts them itself except with Microsoft's compiler, which
+  // it hands some files under their short names.
+  if (win) env.CFLAGS_x86_64_pc_windows_msvc = [...new Set([...registries, ...shorts])].map(d => `-d1trimfile:${d}${sep}`).join(' ')
+  return env
+}
+
+// How often the program names one of the directories, with either slash -> [[dir, count], ...], only those found
+export function named (program, dirs) {
+  const forms = new Set(dirs.flatMap(d => [d.replaceAll('\\', '/'), d.replaceAll('/', '\\')]))
+  return [...forms].map(d => {
+    let n = 0
+    for (let at = program.indexOf(d); at >= 0; at = program.indexOf(d, at + d.length)) n++
+    return [d, n]
+  }).filter(([, n]) => n)
+}
+
+const cargoHome = () => resolve(process.env.CARGO_HOME || join(homedir(), '.cargo'))
+
+// C:\Users\RUNNER~1\... ; the long name again on a disk without short names
+function shortName (dir) {
+  const line = `for %I in ("${dir}") do @echo %~sI`
+  return execFileSync('cmd.exe', ['/d', '/c', line], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
+}
+
+function main ([what, arg, flag, ...rest]) {
+  const home = cargoHome()
+  if (what === 'env' && arg && !flag) {
+    const src = join(home, 'registry', 'src')
+    const registries = readdirSync(src).map(n => join(src, n))
+    const shorts = process.platform === 'win32' ? registries.map(shortName) : []
+    const env = buildEnv(arg, { home, sep: process.platform === 'win32' ? '\\' : '/', registries, shorts })
+    for (const [k, v] of Object.entries(env)) console.log(`${k}=${v}`)
+    return 0
+  }
+  if (what === 'check' && arg && (!flag || flag === '--warn') && !rest.length) {
+    const found = named(readFileSync(arg), [home, ...(process.platform === 'win32' ? [shortName(home)] : []), ...(process.env.GITHUB_WORKSPACE ? [process.env.GITHUB_WORKSPACE] : [])])
+    for (const [dir, n] of found) console.log(`::${flag ? 'warning' : 'error'}::${arg} names ${dir} ${n} times (scripts/bridge-paths.mjs)`)
+    if (!found.length) console.log(`${arg} names neither cargo's directory nor the workspace`)
+    return found.length && !flag ? 1 : 0
+  }
+  console.error('usage: node scripts/bridge-paths.mjs env <target> | check <program> [--warn]')
+  return 2
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))

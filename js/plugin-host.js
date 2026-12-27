@@ -11,9 +11,11 @@
 // opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
-import { grantDiff, retired } from './plugin-manifest.js'
+import { grantDiff, retired, newNameProblems, defaults, pick, settingsProblem, carrySettings, sameKeeper, retypeOf } from './plugin-manifest.js'
+import { newDataId } from './plugin-store.js'
 import { providerInput } from './plugin-sources.js'
 
+const STALE = 'it was changed in another tab. Reload this page.'
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
 export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20000, action: 10000, resolve: 30000 }
 
@@ -44,7 +46,9 @@ export function createPluginHost (opts) {
     await store.finishRemovals?.().catch(() => {})
     // one that still could not be finished is listed as being removed and never runs (remove it again)
     const pending = new Set(await store.pendingRemovals?.().catch(() => []) || [])
-    for (const rec of await store.list()) {
+    for (let rec of await store.list()) {
+      // installed before records named their data (plugin-store.js); when that cannot be written now, the next visit does
+      if (!rec.data && store.adopt) try { rec = await store.adopt(rec.id) || rec } catch { /* as it is */ }
       const ended = rec.enabled && rec.ended
       const over = rec.enabled && retired(rec.id)
       const p = { rec, state: ended && !over ? 'crashed' : initial(rec), reason: over || (ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null), errors: [], pkg: null, run: null, local: null, gen: 0, removing: false }
@@ -73,12 +77,22 @@ export function createPluginHost (opts) {
     run.fail?.(new PluginError('stopped', 'the plugin stopped: ' + reason))
     if (p.state === 'running' || p.state === 'starting') rest(p)
   }
+  // Another tab replaced or removed it: this tab's copy stops, and nothing here may write its record or touch its data.
+  function stale (p) {
+    if (p.stale || p.removing) return
+    p.stale = true
+    stop(p.rec.id, 'changed in another tab')
+    set(p, 'changed', STALE)
+  }
+  // While this tab's own change of it is written, the store can be ahead of p.rec: the old copy finds the new data id there.
+  // That is no other tab's doing, and one that is makes the write itself fail (change).
+  store.onChanged = (id, data) => { const p = plugins.get(id); if (p && !p.changing && p.rec.data === data) stale(p) }
   function crash (p, reason) {
     stop(p.rec.id, reason)
-    if (p.removing) return // a removal is under way: never write the record back
+    if (p.removing || p.stale) return // a removal is under way, or it is another tab's by now: never write the record back
     set(p, 'crashed', reason)
     p.rec = { ...p.rec, ended: { reason: String(reason).slice(0, 300), at: now() } }
-    store.put(p.rec).catch(() => {})
+    change(p).catch(() => {})
   }
   // the user turned it back on, restarted or updated it: forget how it ended
   const fresh = rec => { const r = { ...rec }; delete r.ended; return r }
@@ -99,7 +113,7 @@ export function createPluginHost (opts) {
   function startable (id) {
     const p = plugins.get(id)
     if (!p) throw new PluginError('not-found', 'no such plugin')
-    if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`)
+    notRemoving(p)
     if (!p.rec.enabled) throw new PluginError('disabled', `${p.rec.name} is turned off`)
     if (held) throw new PluginError('held', 'plugins wait until you leave the plugins section or start one there')
     if (p.state === 'crashed') throw new PluginError('crashed', `${p.rec.name} stopped: ${p.reason}. Restart it in plugins.`)
@@ -118,7 +132,7 @@ export function createPluginHost (opts) {
     if (p.gen !== gen || plugins.get(id) !== p || p.removing || !p.rec.enabled) throw new PluginError('stopped', `${p.rec.name} was stopped`)
     if (p.local) return p.local
     const granted = new Set(p.rec.granted.permissions)
-    const plugin = { id, name: p.rec.name, manifest: pkg.manifest, granted, pkg }
+    const plugin = { id, name: p.rec.name, manifest: pkg.manifest, granted, pkg, data: p.rec.data }
     p.local = opts.declarative({ ...plugin, api: opts.makeApi(plugin) })
     if (!pkg.manifest.main && !p.run) {
       p.run = { provides: p.local.provides, local: p.local, ready: Promise.resolve(null) }
@@ -153,7 +167,7 @@ export function createPluginHost (opts) {
       if (p.run !== run) throw new PluginError('stopped', 'the plugin stopped')
       set(p, 'starting')
       const granted = new Set(p.rec.granted.permissions)
-      const api = opts.makeApi({ id, name: p.rec.name, manifest: pkg.manifest, granted, pkg })
+      const api = opts.makeApi({ id, name: p.rec.name, manifest: pkg.manifest, granted, pkg, data: p.rec.data })
       return await new Promise((resolve, reject) => {
         run.fail = reject
         const timer = timers.setTimeout(() => { if (p.run === run) crash(p, 'it did not start in time') }, START_WAIT)
@@ -214,14 +228,54 @@ export function createPluginHost (opts) {
   }
   function emitTo (id, name, data) { if (subs.get(id)?.has(name)) plugins.get(id)?.run?.channel?.notify(name, data) }
 
-  async function save (p) { await store.put(p.rec); changed() }
+  // One change of a plugin's record at a time, stored before it shows: a save under way cannot put back the package or
+  // the keys an update has just replaced. fn makes the next record from the one that stands; it is asked again when
+  // that one changed meanwhile (turned off, crashed), and may throw to give up. done runs at once with the change.
+  // write(next, was, base) stores it in one step, when the stored record is still base's package (plugin-store.js).
+  function change (p, fn = rec => rec, done, write = (next, was, base) => store.put(next, base)) {
+    const turn = (p.turn || Promise.resolve()).then(async () => {
+      p.changing = (p.changing || 0) + 1
+      try {
+        let was, next, base
+        let stored = false
+        do {
+          notRemoving(p)
+          was = p.rec
+          base ??= was
+          next = fn(was)
+          // once stored it counts, also when writing it again on top of a newer change fails: that change has its own
+          // write waiting, which reports the failure
+          try { await write(next, was, base); stored = true; base = next } catch (err) {
+            if (err.code === 'changed') { stale(p); notRemoving(p) } // says whose
+            if (!stored || p.stale) throw err
+            break
+          }
+        } while (p.rec !== was)
+        notRemoving(p)
+        p.rec = next
+        done?.()
+        changed()
+        return next
+      } finally { p.changing-- }
+    })
+    p.turn = turn.catch(() => {})
+    return turn
+  }
   // nothing but a repeated removal touches a plugin being removed (a write would bring its record back)
-  const notRemoving = p => { if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`) }
+  const notRemoving = p => {
+    if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`)
+    if (p.stale) throw new PluginError('changed', `${p.rec.name}: ${STALE}`)
+  }
 
-  /** pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }). */
-  async function install (pkg, { source, granted }) {
+  /**
+   * pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }); settings: values that came with it
+   * and are taken; retype: keysMissing() of a file.
+   */
+  async function install (pkg, { source, granted, settings = null, retype = [] }) {
     const m = pkg.manifest
     if (plugins.has(m.id)) throw new PluginError('exists', `${m.name} is already installed`)
+    const taken = newNameProblems(m, source)
+    if (taken.length) throw new PluginError('invalid', taken[0])
     if (grantDiff(granted, m).consent) throw new PluginError('consent', 'the user did not agree to everything this plugin asks for')
     const t = now()
     const rec = {
@@ -237,54 +291,74 @@ export function createPluginHost (opts) {
       enabled: true,
       installed: t,
       updated: t,
-      settings: defaults(m)
+      settings: { ...defaults(m), ...pick(settings, m) },
+      retype,
+      data: newDataId()
     }
     const p = { rec, state: 'idle', reason: null, errors: [], pkg, run: null, local: null }
     plugins.set(m.id, p) // reserved while the write is awaited: a second install sees it
-    try { await save(p) } catch (err) { plugins.delete(m.id); changed(); throw err }
+    // whatever still lies under this id (written late by another tab after a removal) is nobody's: it goes
+    try { await change(p, undefined, undefined, next => store.replace(next)) } catch (err) { plugins.delete(m.id); changed(); throw err }
     return rec
   }
 
-  /** A newer (or different) package for an installed plugin. New permissions or hosts need `granted`. */
-  async function update (pkg, { source, granted = null }) {
+  /**
+   * A newer (or different) package for an installed plugin. New permissions or hosts need `granted`. settings: values
+   * of the file it came with, when the user takes them; retype: other keys to ask for. A package from another source
+   * gets nothing of what the old one stored unless the user hands it over (keepData): it is deleted in the same step.
+   * seen: the names of the stored keys the user was told about; with others there it fails with `ask`.
+   */
+  async function update (pkg, { source, granted = null, settings: taken = null, retype = [], keepData = false, seen = [] }) {
     const p = plugins.get(pkg.manifest.id)
     if (!p) throw new PluginError('not-found', 'not installed')
     notRemoving(p)
     if (grantDiff(granted || p.rec.granted, pkg.manifest).consent) throw new PluginError('consent', 'this update asks for more than was agreed to')
     const m = pkg.manifest
-    // stored first: memory changes only once the new record is durable
-    const next = {
-      ...fresh(p.rec),
-      name: m.name,
-      version: m.version,
-      manifest: m,
-      zip: pkg.zip,
-      sha256: pkg.sha256,
-      bytes: pkg.bytes,
-      source,
-      granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
-      updated: now(),
-      settings: { ...defaults(m), ...pick(p.rec.settings, m) }
-    }
-    await store.put(next)
-    stop(p.rec.id, 'updated')
-    p.rec = next
-    p.pkg = pkg
-    p.errors = []
-    rest(p)
-    return p.rec
+    // stored first: memory changes only once the new record is durable. The keys that may not go along are gone in
+    // that same write, before any of the new code runs (carrySettings)
+    const data = newDataId()
+    const keeps = was => keepData || sameKeeper(source, was.source)
+    return change(p, was => {
+      const { settings: own, lost } = carrySettings(was, m, source)
+      const settings = { ...own, ...pick(taken, m) }
+      return {
+        ...fresh(was),
+        name: m.name,
+        version: m.version,
+        manifest: m,
+        zip: pkg.zip,
+        sha256: pkg.sha256,
+        bytes: pkg.bytes,
+        source,
+        granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
+        updated: now(),
+        settings,
+        retype: retypeOf(was, [...lost, ...retype], settings, m),
+        data: (keeps(was) && was.data) || data
+      }
+    }, () => {
+      stop(p.rec.id, 'updated')
+      p.pkg = pkg
+      p.errors = []
+      rest(p)
+    }, (next, was, base) => keeps(was) ? store.put(next, base) : store.replace(next, base, seen))
   }
 
   async function remove (id) {
     const p = plugins.get(id)
     if (!p) return false
+    if (p.stale) notRemoving(p)
     // marked before anything else: from here it cannot start, and a crash cannot write its record back
     p.removing = true
     stop(id, 'removed')
     set(p, 'removing', null)
     // forgotten only once the store has deleted it: a failed removal stays listed, out of use, and can be
     // repeated (and is finished at the next start, plugin-store.js)
-    try { await store.remove(id) } catch (err) { set(p, 'removing', 'its removal did not finish; remove it again'); throw err }
+    try { await store.remove(id, p.rec) } catch (err) {
+      if (err.code === 'changed') { p.removing = false; stale(p); notRemoving(p) }
+      set(p, 'removing', 'its removal did not finish; remove it again')
+      throw err
+    }
     plugins.delete(id)
     changed()
     return true
@@ -297,7 +371,7 @@ export function createPluginHost (opts) {
     if (!on) stop(id, 'turned off')
     p.rec = { ...fresh(p.rec), enabled: !!on }
     if (p.state !== 'invalid' || retired(id)) { p.state = initial(p.rec); p.reason = on ? retired(id) : null }
-    await save(p)
+    await change(p)
   }
 
   /** After a crash: let it start again (on next use, or now). */
@@ -309,7 +383,7 @@ export function createPluginHost (opts) {
     p.pkg = null // check the stored package again
     p.errors = []
     held = false // the user acted
-    if (p.rec.ended) { p.rec = fresh(p.rec); await store.put(p.rec) }
+    if (p.rec.ended) { p.rec = fresh(p.rec); await change(p) }
     rest(p)
     if (p.rec.enabled) await start(id).catch(() => {})
   }
@@ -318,9 +392,17 @@ export function createPluginHost (opts) {
     const p = plugins.get(id)
     if (!p) return
     notRemoving(p)
-    p.rec = { ...p.rec, settings: { ...p.rec.settings, ...pick(values, p.rec.manifest) } }
-    await save(p)
-    emitTo(id, 'settings', p.rec.settings)
+    const problem = settingsProblem(values, p.rec.manifest)
+    if (problem) throw new PluginError('limit', problem)
+    // typed in for the package installed now: one that replaces it meanwhile must not get them
+    const { sha256 } = p.rec
+    const next = await change(p, was => {
+      if (was.sha256 !== sha256) throw new PluginError('stopped', `${was.name} was updated meanwhile. Look at its settings and save them again`)
+      const settings = { ...was.settings, ...pick(values, was.manifest) }
+      // a key typed in, or its field saved empty on purpose, needs no more asking
+      return { ...was, settings, retype: retypeOf(was, [], settings, was.manifest).filter(k => !Object.hasOwn(values || {}, k)) }
+    })
+    emitTo(id, 'settings', next.settings)
   }
 
   /** Stop every search, list or detail the interpreter is still running (the user left the screen). */
@@ -351,21 +433,4 @@ export function createPluginHost (opts) {
   }
 }
 
-function defaults (m) {
-  const out = {}
-  for (const s of m.contributes.settings) out[s.key] = s.default
-  return out
-}
-// Only declared settings, each of its declared type.
-export function pick (values, m) {
-  const out = {}
-  for (const s of m.contributes.settings) {
-    const v = values?.[s.key]
-    if (v === undefined) continue
-    if (s.type === 'toggle' && typeof v === 'boolean') out[s.key] = v
-    else if (s.type === 'number' && v !== '' && v !== null && Number.isFinite(+v)) out[s.key] = +v
-    else if (s.type === 'text' && typeof v === 'string') out[s.key] = v.slice(0, 200)
-    else if (s.type === 'select' && s.options.some(o => o.value === v)) out[s.key] = v
-  }
-  return out
-}
+export { pick }

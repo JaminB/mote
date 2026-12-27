@@ -3,11 +3,13 @@
 //
 // The page never reaches another bridge itself: its own bridge asks for the other's list (bridge/API.md,
 // "Other bridges"). The list is metadata only: an item opened from it is fetched from the swarm by
-// this bridge, like any magnet, never from the other bridge. A join link is attacker-controllable text and another bridge's list is a stranger's
+// this bridge, like any magnet, and from the other bridge only where its owner allowed that (docs/motes.md). A join link is attacker-controllable text and another bridge's list is a stranger's
 // data: both are parsed strictly here and walked with caps before anything reads them.
 import { parseMagnet } from './codec.js'
 import { SHARED_MAX } from './routes.js'
 import { plural, fmtBytes } from './format.js'
+import { isPrivate } from './ip.js'
+import { ID as PLUGIN_ID, parseVersion } from './plugin-manifest.js'
 
 export const MAX_NAME = 32
 export const NAME_SHOWN = 16 // characters of a bridge's name in its pivot (full in the title and on its page)
@@ -16,11 +18,12 @@ const octet = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
 const IP = `${octet}\\.${octet}\\.${octet}\\.${octet}`
 // <a>.<b>.<c>.<d>.<port>.<key>[-<a>.<b>.<c>.<d>]: dots only, like #b=<port>.<token>; never mistaken for a share link (it has '=' and '.')
 // The second address (the other computer's Tailscale address) came with 0.7: a page before it reads the first and stops.
-const CODE = new RegExp(`(?:^|[^0-9A-Za-z.])(${IP})\\.(\\d{4,5})\\.([0-9a-f]{32})(?![0-9A-Za-z])(?:-(${IP})(?![0-9A-Za-z]|\\.\\d))?`)
+const CODE = new RegExp(`(?:^|[^0-9A-Za-z.])(${IP})\\.(\\d{4,5})\\.(p?[0-9a-f]{32})(?![0-9A-Za-z])(?:-(${IP})(?![0-9A-Za-z]|\\.\\d))?`)
 
 /**
  * A join link (full link, bare #j=… or the bare code), also inside surrounding text -> { ip, port, key } with
- * `alt` when it names a second address, or null.
+ * `alt` when it names a second address, or null. A key that starts with p is a play link's (playlink.js isPlayKey), which
+ * has a route of its own on the bridge.
  */
 export function parseJoin (text) {
   text = String(text ?? '').slice(0, SHARED_MAX)
@@ -101,12 +104,7 @@ export function remoteAddr (x) {
   return { ip: String(x?.addr || '').split(':')[0], label: '' }
 }
 
-/** RFC 1918 or CGNAT/Tailscale (100.64.0.0/10). Only for the words: the bridge enforces what it may call. */
-export function isPrivate (ip) {
-  const o = String(ip).split('.').map(Number)
-  if (o.length !== 4 || o.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
-  return o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168) || (o[0] === 100 && o[1] >= 64 && o[1] <= 127)
-}
+export { isPrivate }
 
 // control characters, and those that draw nothing or turn the text around: with them one name can look like
 // another (the same set as clean_name in bridge/src/share.rs)
@@ -125,7 +123,7 @@ export function shortName (s) {
 
 // files: read and checked in all; kept/perTorrent: what is kept for the tiles, since every kept file
 // goes through the library's classifier on each list (a stranger's list must not stall the page)
-export const LIST_LIMITS = { torrents: 20000, files: 200000, kept: 20000, perTorrent: 1000, path: 1024, name: 255 }
+export const LIST_LIMITS = { torrents: 20000, files: 200000, kept: 20000, perTorrent: 1000, path: 1024, name: 255, plugins: 64 }
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -139,7 +137,8 @@ const count = v => Number.isSafeInteger(v) && v >= 0
  * properties are read; caps on torrents, files read in all, path and name lengths. A torrent keeps at
  * most `perTorrent` files (`cut: true` past that, its size still counts them all) and the list at most
  * `kept` files: past either cap the list says `truncated`. `relay` (0.9): that bridge lets this one play from it
- * (`"relay": 1`, exactly; a `same` answer says it too).
+ * (`"relay": 1`, exactly; a `same` answer says it too). `plugins` (0.10.1): what that Mote says it runs, checkPlugins();
+ * null while it does not say.
  */
 export function checkListing (json) {
   if (!plain(json) || !own(json, 'v') || json.v !== 1) return null
@@ -160,7 +159,23 @@ export function checkListing (json) {
     seen.add(c.infoHash); kept += c.files.length; out.push(c)
   }
   if (json.torrents.length > LIST_LIMITS.torrents) truncated = true
-  return { same: false, name, etag, relay, truncated, torrents: out, dropped }
+  return { same: false, name, etag, relay, truncated, torrents: out, dropped, plugins: checkPlugins(own(json, 'plugins') ? json.plugins : null) }
+}
+
+/**
+ * `plugins` of another bridge's list -> [{ id, version, sha256 }], the first 64 read and each id once, or null when it is
+ * no list. Kept in memory with the listing only; anything not exactly right is dropped without a word.
+ */
+export function checkPlugins (v) {
+  if (!Array.isArray(v)) return null
+  const out = new Map()
+  for (const p of v.slice(0, LIST_LIMITS.plugins)) {
+    if (!plain(p) || !['id', 'version', 'sha256'].every(k => own(p, k) && typeof p[k] === 'string')) continue
+    const { id, version, sha256 } = p
+    if (id.length > 64 || !PLUGIN_ID.test(id) || out.has(id) || !parseVersion(version) || !/^[0-9a-f]{64}$/.test(sha256)) continue
+    out.set(id, { id, version, sha256 })
+  }
+  return [...out.values()]
 }
 
 /**
@@ -307,19 +322,38 @@ export const TEXT = {
   connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other bridge. It sees this computer’s address and when it asks.',
   namePlaceholder: 'name, e.g. desk-pc',
   needsBridge: 'Connecting to another bridge goes through the bridge on this computer: a web page cannot reach other computers on your network itself.',
+  phoneAsk: 'this code is for another device',
+  phoneBody: 'It is for another device that runs the bridge. To use this phone with the computer that showed it, make it a remote: on that computer open devices, then remotes, press “pair a remote”, and scan the code it shows.',
+  phoneRemote: 'A remote moves around and plays things on that computer. It does not show its library here.',
+  phoneAndroid: 'This phone can run the bridge too, in Termux. With it running, open this link again.',
   tooOld: 'Sharing and connecting need bridge 0.6.0 or newer.',
+  shareUnread: 'The bridge did not say how sharing stands. Asking again…',
   noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
   unknown: 'That bridge is not connected here.',
+  footerLends: name => `Opening one adds it to your library, and this computer fetches it. What ${name} has downloaded can come from there while “play from your other Motes” is on; the rest comes from peers.`,
   footer: name => `Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from ${name}.`,
   removeAsk: name => `remove ${name}?`,
   removeBody: 'This computer forgets the link. Things you opened from it stay in your library.',
   removeBodyNearby: 'This computer forgets it. Things you opened from it stay in your library.',
   sharingOn: 'Sharing on',
+  sharingLater: 'Sharing starts once this computer is on a network',
+  sharingWaits: 'Sharing is on, but has not started yet',
+  shareCancel: 'turn sharing off',
+  noAddress: 'This computer has no address on a home network right now.',
   sharingStopped: 'Sharing stopped',
   linkCopied: 'Link copied',
   linkRevoked: 'Link revoked',
   linksFull: '8 links at most. Revoke one first.',
   shown: n => `Showing ${plural(n, 'torrent')} of a longer list.`
+}
+
+/**
+ * A join link opened where no bridge runs: on a phone, what the code is for and which one it needs, or null
+ * for a computer (which gets the bridge). platform: detectPlatform's. -> { title, lines }
+ */
+export function joinOnPhone (platform) {
+  if (platform !== 'ios' && platform !== 'android') return null
+  return { title: TEXT.phoneAsk, lines: [TEXT.phoneBody, TEXT.phoneRemote, ...(platform === 'android' ? [TEXT.phoneAndroid] : [])] }
 }
 
 /** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via } */
@@ -329,7 +363,7 @@ export function stateWords (state, { name = '', addr = '', count = 0, via = 'lin
   switch (state) {
     case 'asking': return { row: 'asking…', view: `Asking ${name}…` }
     case 'online': return { row: count ? plural(count, 'torrent') : 'no torrents yet', view: count ? '' : `${name} has no torrents yet.` }
-    case 'offline': return { row: 'not answering', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, open a new link from it.' }
+    case 'offline': return { row: 'not answering', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, make a new link there under devices, then sharing, and open it here.' }
     case 'revoked': return { row: 'link revoked', view: `${name} no longer accepts this link. Ask for a new one.` }
     case 'gone': return { row: 'not connected', view: TEXT.unknown }
     case 'nobridge': return { row: 'no bridge here', view: TEXT.needsBridge }
@@ -346,7 +380,7 @@ export function joinError (status, error = '', addr = '') {
   if (status === 409 && /remembers|at most 8/.test(e)) return { tone: 'bad', text: 'This bridge already remembers 8 others. Remove one first.' }
   if (status === 409) return { tone: 'bad', text: TEXT.noData }
   if (status === 404) return { tone: 'bad', text: TEXT.tooOld }
-  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Check that sharing is on there and that both computers are on the same network.` }
+  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Check that sharing is on there and that both devices are on the same network, or both on Tailscale. If its address changed since the link was made, make a new link there.` }
   if (status === 400) return { tone: 'bad', text: 'That is not a link from a bridge.' }
   return { tone: 'bad', text: `That bridge sent an answer this page cannot read${e ? ' (' + e + ')' : ''}.` }
 }
@@ -354,12 +388,54 @@ export function joinError (status, error = '', addr = '') {
 /** The connect toast: ok or "address updated". */
 export const joinDone = (r) => r.updated ? `Address updated for ${r.name}` : `Connected to ${r.name}`
 
+/**
+ * How sharing stands. A bridge from 0.10 says `wanted` (the owner turned it on, open or not) and `waiting` (why it
+ * cannot be used now); an older one only `on`. -> 'on', 'waiting' (on, but nobody can reach it yet) or 'off'
+ */
+export function shareState (share) {
+  if (share?.wanted === true && (!share.on || share.waiting != null)) return 'waiting'
+  return share?.on ? 'on' : 'off'
+}
+
+/** Does this bridge keep the wish to share by itself (0.10)? Then its answer can change and is read again. */
+export const keepsWish = share => typeof share?.wanted === 'boolean'
+
+/** The PUT /share body. A wish that waits is asked only of a bridge whose page side can show it and take it back. */
+export const shareChange = (on, share) => ({ on: !!on, ...(on && keepsWish(share) && { wait: true }) })
+
+/**
+ * What stands after GET /share failed: what a bridge from 0.10 said last (it is read again), else that nothing is known
+ * yet. `available: false` alone is the bridge's own word for having no data directory; 404: one without sharing.
+ */
+export const shareUnread = (share, status) => keepsWish(share) ? share : { available: false, ...(status !== 404 && { unread: true }) }
+
+/** Is another read of GET /share due while the sharing pane is open? For a bridge before 0.10 only after a read that failed. */
+export const shareDue = (share, { now, at, visible = true }) =>
+  visible && (keepsWish(share) || share?.unread === true) && now - at >= (share.unread || shareState(share) === 'waiting' ? 2000 : 5000)
+
+/** Why sharing is on but not reachable, and what ends it. */
+function waitLine (share) {
+  const port = Number.isInteger(share.port) ? ` (${share.port})` : ''
+  switch (share.waiting) {
+    case 'network': return 'On, but this computer is on no network now. Sharing starts once this computer is on a network.'
+    case 'port': return `On, but another program uses its port${port}. Sharing starts once that port is free.`
+    case 'save': return 'On, but the bridge could not write its sharing file, so it has not started. It keeps trying.'
+    default: return 'On, but not started yet. The bridge keeps trying.'
+  }
+}
+
+/** The word after turning sharing on. */
+export const shareDone = share => shareState(share) === 'waiting' ? (share.waiting === 'network' ? TEXT.sharingLater : TEXT.sharingWaits) : TEXT.sharingOn
+
 /** The sharing block's first line. share: GET /share (or null before it arrives). nearby: this bridge can be asked.
  * lends: it may lend pieces to a bridge allowed here (0.9, only to one its owner lets play from here). */
 export function shareLine (share, nearby = false, lends = false) {
   if (!share) return 'reading…'
+  if (share.unread) return TEXT.shareUnread
   if (!share.available) return TEXT.noData
-  if (!share.on) return TEXT.shareOff
+  const st = shareState(share)
+  if (st === 'off') return TEXT.shareOff
+  if (st === 'waiting') return waitLine(share)
   const files = nearby && lends ? 'Not the files, unless you let one play from here.' : 'Never the files.'
   return `On. Bridges ${nearby ? 'you allow' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. ${files}`
 }
@@ -374,10 +450,11 @@ export function linkNote (share) {
   return `A link works without asking, on this network and over Tailscale (${share.tailscale}) ${who}. ${until}`
 }
 
-/** The one line in the "on disk" view head. -> { text, link } */
-export function diskShareLine (state) {
+/** The one line in the "on disk" view head. share: GET /share when read; GET /state does not say `wanted`. -> { text, link } */
+export function diskShareLine (state, share = null) {
   const s = state?.share
   if (!s?.available) return null
+  if (shareState(share) === 'waiting') return { text: `sharing: on, waiting${{ network: ' for a network', port: ' for its port' }[share.waiting] || ''} · `, link: 'manage' }
   if (!s.on) return { text: 'sharing: off · ', link: 'share this bridge’s list' }
   return { text: `sharing: on · ${plural(s.links || 0, 'link')} · `, link: 'manage' }
 }

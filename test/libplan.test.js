@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { mergeEntry, whatDiffers, plan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, hasPictures, IO_TEXT, TRACKER_CAP } from '../js/libplan.js'
+import './intl.js'
+import { mergeEntry, whatDiffers, plan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, askWords, ASK_WORDS, EXPORT_DEFAULTS, exportRows, exportTick, backupNotes, saveLabel, hasPictures, IO_TEXT, TRACKER_CAP } from '../js/libplan.js'
+import { PERMISSIONS } from '../js/plugin-manifest.js'
 
 const H = n => String(n).padStart(40, '0')
 const JPEG = 'data:image/jpeg;base64,/9j/4AAQ'
@@ -192,15 +194,22 @@ describe('kinds, fits, words', () => {
   })
 
   it('words the export rows and the button', () => {
-    const rows = exportRows({ torrents: { n: 214, bytes: 412 * 1024 }, progress: { n: 1203, bytes: 9000 }, edits: { n: 0, bytes: 0 }, art: { n: 388, bytes: 6.1 * 1048576 }, plugins: { n: 3, bytes: 212 * 1024 } })
+    const rows = exportRows({ torrents: { n: 214, bytes: 412 * 1024 }, progress: { n: 1203, bytes: 9000 }, edits: { n: 0, bytes: 0 }, art: { n: 388, bytes: 6.1 * 1048576 }, plugins: { n: 3, bytes: 212 * 1024 }, settings: { n: 2, bytes: 300, unmarked: 1 } })
     expect(rows.map(r => [r.label, r.count, r.size, r.off, r.fixed])).toEqual([
       ['torrents and file lists', '214', '412 KB', false, true],
       ['progress and watched', '1,203', '8.8 KB', false, false],
       ['edits', '0', '—', true, false],
       ['thumbnails', '388', '6.1 MB', false, false],
-      ['plugins and their settings', '3', '212 KB', false, false]
+      ['plugins', '3', '212 KB', false, false],
+      ['their settings', '2', '300 B', false, false]
     ])
-    expect(rows[4].hint).toBe(IO_TEXT.pluginsHint)
+    expect(rows[5]).toMatchObject({ hint: IO_TEXT.settingsHint, needs: 'plugins' })
+    expect(EXPORT_DEFAULTS).toEqual({ progress: true, edits: true, art: true, plugins: true, settings: false, keys: false })
+    for (const w of ['pairings', 'allowed a plugin', 'data a plugin keeps', 'repositories you added']) expect(IO_TEXT.never).toContain(w)
+    expect(IO_TEXT.settingsHint).toMatch('Moving to another browser: tick it, or type them again there.')
+    expect(IO_TEXT.pluginsLead).toMatch('updates only once you add its repository')
+    expect(IO_TEXT.keysHint).toMatch('Moving to another browser: tick it, or type them again there.')
+    expect(IO_TEXT.backupSettings).toMatch(/includes your plugins’ settings/)
     expect(saveLabel(null)).toBe('preparing…')
     expect(saveLabel(7025459)).toBe('save file · 6.7 MB')
     expect(IO_TEXT.reading('a.mote')).toBe('Reading a.mote…')
@@ -291,10 +300,65 @@ describe('resultModel', () => {
   })
 })
 
+describe('keys', () => {
+  const manifest = { contributes: { settings: [{ key: 'k', type: 'text', secret: true }, { key: 'l', type: 'text' }] } }
+  it('has a row only when there is one, off and with its warning; the settings warn only where nothing is marked', () => {
+    const none = { n: 0 }
+    const m = { torrents: none, progress: none, edits: none, art: none, plugins: { n: 1, bytes: 1 }, settings: { n: 1, bytes: 1, unmarked: 0 }, keys: { n: 1, bytes: 9 } }
+    const rows = exportRows(m)
+    expect(rows.slice(5).map(r => [r.id, r.label, r.hint])).toEqual([['settings', 'their settings', null], ['keys', 'with keys', IO_TEXT.keysHint]])
+    expect(exportTick(rows[6], EXPORT_DEFAULTS)).toEqual({ off: false, on: false })
+    expect(exportTick(rows[6], { plugins: false, keys: true })).toEqual({ off: true, on: false })
+    expect(exportRows({ ...m, keys: none })).toHaveLength(6)
+  })
+  it('the backup says what it holds and what it leaves out', () => {
+    expect(backupNotes([])).toEqual([])
+    expect(backupNotes([{ rec: { manifest, settings: { k: 'x', l: 'y' } } }])).toEqual([IO_TEXT.backupSettings, IO_TEXT.backupKeys])
+    expect(backupNotes([{ rec: { manifest, settings: { k: '' } } }])).toEqual([])
+  })
+  it('an import row says when a key is missing, and a file’s key is no reason to replace the one here', () => {
+    const e = { id: 'io.x.a', name: 'A', version: '1.0.0', sha256: 'a'.repeat(64), settings: {} }
+    const checks = new Map([['io.x.a', { ok: true, error: null, manifest: { permissions: [], hosts: [], ...manifest } }]])
+    const row = (settings, cur, left, retype) => pluginRows([{ ...e, settings, left }], cur ? [{ id: e.id, rec: { sha256: e.sha256, version: '1.0.0', manifest, settings: cur, retype } }] : [], checks)[0]
+    expect(row({}, null, ['k']).keys).toBe('needs its key again')
+    expect(row({}, null, ['l', 'nope'])).not.toHaveProperty('keys') // names the package does not mark
+    expect(row({})).not.toHaveProperty('keys') // no list: the key may be optional
+    expect(row({}, { k: '' }, ['k'])).not.toHaveProperty('keys') // cleared here on purpose
+    expect(row({}, { k: '' }, ['k'], ['k']).keys).toBe('needs its key again')
+    expect(row({ k: 'x' })).not.toHaveProperty('keys')
+    expect(row({ k: 'theirs' }, { k: 'mine' })).toMatchObject({ action: null })
+    expect(row({ k: 'theirs' }, { k: 'mine' })).not.toHaveProperty('keys')
+    expect(row({ k: 'theirs' }, { k: '' })).toMatchObject({ action: 'settings' })
+    // another package of it does not get the key typed in here, and the row says so before the dialog does
+    const other = pluginRows([{ ...e, sha256: 'b'.repeat(64) }], [{ id: e.id, rec: { sha256: e.sha256, version: '1.0.0', manifest, settings: { k: 'mine' } } }], checks)[0]
+    expect(other).toMatchObject({ keys: 'needs its key again', action: 'review' })
+    // an installed version without that field, and a file that says it left the key out
+    const older = { id: e.id, rec: { sha256: e.sha256, version: '0.9.0', manifest: { contributes: { settings: [] } }, settings: {} } }
+    expect(pluginRows([{ ...e, sha256: 'b'.repeat(64), left: ['k'] }], [older], checks)[0].keys).toBe('needs its key again')
+    expect(pluginRows([{ ...e, sha256: 'b'.repeat(64) }], [older], checks)[0]).not.toHaveProperty('keys')
+    expect(IO_TEXT.settingsBody('radio', true)).toMatch('A key you typed in here stays.')
+  })
+})
+
+describe('exportTick', () => {
+  it('draws an empty part off without losing its tick, and settings only with the plugins', () => {
+    const parts = { ...EXPORT_DEFAULTS }
+    const [torrents, , , , plugins, settings] = exportRows({ torrents: { n: 0 }, progress: { n: 0 }, edits: { n: 0 }, art: { n: 0 }, plugins: { n: 1, bytes: 1 }, settings: { n: 1, bytes: 1 } })
+    expect(exportTick(torrents, parts).on).toBe(true)
+    expect(exportTick({ ...plugins, off: true }, parts)).toEqual({ off: true, on: false })
+    expect(exportTick(plugins, parts)).toEqual({ off: false, on: true })
+    expect(exportTick(settings, parts)).toEqual({ off: false, on: false })
+    expect(exportTick(settings, { ...parts, settings: true })).toEqual({ off: false, on: true })
+    expect(exportTick(settings, { ...parts, settings: true, plugins: false })).toEqual({ off: true, on: false })
+    expect(parts).toEqual(EXPORT_DEFAULTS)
+  })
+})
+
 describe('plugins in a file', () => {
   const entry = (id, o = {}) => ({ id, name: 'Name ' + id, version: '1.2.0', sha256: 'a'.repeat(64), settings: { k: 1 }, ...o })
   const inst = (id, o = {}) => ({ id, rec: { id, version: '1.2.0', sha256: 'a'.repeat(64), settings: { k: 1 }, ...o } })
   const ok = { ok: true, error: null }
+  const man = (id, o = {}) => ({ id, name: 'Name ' + id, version: '1.2.0', permissions: [], hosts: [], contributes: { settings: [{ key: 'k', type: 'number', default: 0 }] }, ...o })
 
   it('checks a package against what the file says', () => {
     const e = entry('io.x.a')
@@ -307,18 +371,42 @@ describe('plugins in a file', () => {
     expect(zipCheck(e, { ...r, pkg: { ...r.pkg, manifest: { id: 'io.x.b' } } }).error).toMatch(/different plugin/)
   })
 
+  it('says what a package asks for, read from the package, and where the file says it came from', () => {
+    const manifest = { id: 'io.x.a', name: 'Real name', version: '3.0.0', permissions: ['net', 'ui', 'library.read', 'search', 'open', 'storage'], hosts: ['a.example.org', 'b.example.org'] }
+    const c = entryCheck(entry('io.x.a'), { ok: true, pkg: { sha256: 'a'.repeat(64), manifest } })
+    expect(c).toEqual({ ok: true, error: null, manifest })
+    expect(entryCheck(entry('io.x.a'), null)).not.toHaveProperty('manifest')
+    const [r] = pluginRows([entry('io.x.a', { source: { kind: 'repo', address: 'github.com/a/b' } })], [], new Map([['io.x.a', c]]))
+    expect([r.name, r.version]).toEqual(['Real name', '3.0.0']) // never the file's words for it
+    expect(r.asks).toBe('2 sites · sees your library · opens torrents · adds search results · 2 more')
+    expect(r.from).toBe('the file says it came from: repository github.com/a/b')
+    expect(pluginRows([entry('io.x.a', { source: {} })], [], new Map([['io.x.a', c]]))[0]).not.toHaveProperty('from')
+    expect(askWords({ permissions: [], hosts: [] })).toBe('asks for no access')
+    expect(askWords({ permissions: ['net'], hosts: ['a.example.org'] })).toBe('1 site')
+    expect(askWords({ permissions: ['net'], hosts: ['*.example.org'] })).toBe('any site under 1 address')
+    expect(Object.keys(PERMISSIONS).filter(p => p !== 'net' && !ASK_WORDS[p])).toEqual([])
+  })
+
+  it('offers only settings that would change something, by the package’s version', () => {
+    const row = (settings, cur, over) => pluginRows([entry('io.x.a', { settings, ...over })], [inst('io.x.a', { settings: cur })], new Map([['io.x.a', { ...ok, manifest: man('io.x.a') }]]))[0]
+    expect(row({ k: 2 }, { k: 1 }).action).toBe('settings')
+    expect(row({ k: 2 }, { k: 2 }).action).toBe(null)
+    expect(row({ k: 'two', other: 'x' }, { k: 1 }).action).toBe(null) // of the wrong type, not declared
+    expect(row({}, { k: 1 }, { sha256: 'b'.repeat(64), version: '9.0.0' }).text).toBe('a different copy of 1.2.0')
+  })
+
   it('gives each state its words and action', () => {
     const files = [entry('io.x.new'), entry('io.x.same'), entry('io.x.set', { settings: { k: 2 } }), entry('io.x.up', { version: '2.0.0', sha256: 'b'.repeat(64) }), entry('io.x.down', { version: '1.0.0', sha256: 'b'.repeat(64) }), entry('io.x.copy', { sha256: 'b'.repeat(64) }), entry('io.x.bad'), entry('io.x.unk')]
     const installed = [inst('io.x.same'), inst('io.x.set'), inst('io.x.up'), inst('io.x.down'), inst('io.x.copy')]
-    const checks = new Map(files.map(f => [f.id, ok]))
+    const checks = new Map(files.map(f => [f.id, { ...ok, manifest: man(f.id, { version: f.version }) }]))
     checks.set('io.x.bad', { ok: false, error: 'plugin.json is missing' }); checks.delete('io.x.unk')
     const rows = pluginRows(files, installed, checks)
     expect(rows.map(r => [r.id, r.text, r.action])).toEqual([
       ['io.x.new', 'not installed here', 'review'],
-      ['io.x.same', 'installed, same version', null],
-      ['io.x.set', 'installed, same version', 'settings'],
-      ['io.x.up', 'newer than yours (1.2.0)', 'review'],
-      ['io.x.down', 'older than yours (1.2.0)', 'review'],
+      ['io.x.same', 'installed, same package', null],
+      ['io.x.set', 'installed, same package', 'settings'],
+      ['io.x.up', 'newer than installed (1.2.0)', 'review'],
+      ['io.x.down', 'older than installed (1.2.0)', 'review'],
       ['io.x.copy', 'a different copy of 1.2.0', 'review'],
       ['io.x.bad', 'failed the checks: plugin.json is missing', null],
       ['io.x.unk', 'failed the checks: not checked', null]

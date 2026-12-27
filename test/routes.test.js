@@ -239,13 +239,15 @@ describe('sharedHash: hostile input stays cheap', () => {
 })
 
 describe('backup', () => {
-  it('is a page of the files pivot, with no sub-paths or query', () => {
+  it('is a tab of settings, under no pivot, with no sub-paths or query; the old address opens it', () => {
     expect(parseRoute('#/backup')).toEqual({ view: 'backup', query: {} })
     expect(parseRoute(href.backup())).toEqual({ view: 'backup', query: {} })
     expect(parseRoute('#/backup?q=x')).toEqual({ view: 'backup', query: {} })
-    expect(href.backup()).toBe('#/backup')
+    expect(href.backup()).toBe('#/settings/backup')
+    expect(parseRoute('#/settings/backup?q=x')).toEqual({ view: 'backup', query: {} })
+    expect(parseRoute('#/settings/backup/x').view).toBe('home')
     expect(parseRoute('#/backup/x')).toEqual({ view: 'home', query: {} })
-    expect(pivotOf(parseRoute('#/backup'))).toBe('files')
+    expect(pivotOf(parseRoute('#/backup'))).toBeNull()
   })
 })
 
@@ -259,6 +261,11 @@ describe('plugins', () => {
     expect(parseRoute(href.settings())).toEqual({ view: 'plugins', query: {} })
     expect(parseRoute('#/x/org.example.books/shelf')).toEqual({ view: 'plugin', pid: 'org.example.books', tab: 'shelf', path: '', query: {} })
     expect(parseRoute('#/x/org.example.books/shelf/book/abc')).toMatchObject({ path: 'book/abc' })
+    // a plugin tab called as one of the settings tabs: each has an address of its own
+    for (const t of ['network', 'backup']) {
+      expect(parseRoute('#/settings/' + t).view).toBe(t)
+      expect(parseRoute(`#/x/org.example.${t}/${t}`)).toEqual({ view: 'plugin', pid: 'org.example.' + t, tab: t, path: '', query: {} })
+    }
     expect(parseRoute(href.plugin('org.a.b', 'tab', 'a_b/c-1.x'))).toMatchObject({ pid: 'org.a.b', tab: 'tab', path: 'a_b/c-1.x' })
     expect(href.plugin('org.a.b', 'tab')).toBe('#/x/org.a.b/tab')
     expect(pivotOf(parseRoute('#/x/org.a.b/tab/1'))).toBe('apps')
@@ -268,6 +275,9 @@ describe('plugins', () => {
     expect(parseRoute('#/plugins')).toEqual({ view: 'plugins', query: {} })
     // app.js holds plugins when the first route's view is 'plugins': every form of the section must say so
     for (const h of ['#/plugins', '#/settings', '#/settings/', '#/settings/plugins', '#/settings/plugins?q=x']) expect(parseRoute(h).view, h).toBe('plugins')
+  })
+  it('no other settings tab reads as the plugins section, so a load there starts them as any view does', () => {
+    for (const h of ['#/settings/bridge', '#/bridge', '#/settings/network', '#/settings/backup', '#/backup']) expect(parseRoute(h).view, h).not.toBe('plugins')
   })
   it('refuses malformed plugin routes', () => {
     for (const h of ['#/plugins/x', '#/x', '#/x/org.a.b', '#/x/Org/tab', '#/x/org.a.b/Tab', '#/x/org.a.b/tab/..', '#/x/org.a.b/tab/a%2Fb', '#/x/org.a.b/tab/1/2/3/4/5/6/7/8/9', '#/x/org.a.b/tab/<x>', '#/settings/nope', '#/settings/plugins/x', '#/settings/bridge/x']) {
@@ -293,6 +303,8 @@ describe('canonicalHash: the old forms move to the new ones', () => {
     ['#/plugins?q=x', '#/settings/plugins?q=x'],
     ['#/bridge', '#/settings/bridge'],
     ['#/bridge?sort=a', '#/settings/bridge?sort=a'],
+    ['#/backup', '#/settings/backup'],
+    ['#/backup/', '#/settings/backup'],
     ['#/bridges', '#/devices'],
     ['#/on/a1b2c3d4', '#/devices/a1b2c3d4'],
     ['#/on/a1b2c3d4/', '#/devices/a1b2c3d4']
@@ -305,7 +317,7 @@ describe('canonicalHash: the old forms move to the new ones', () => {
     '#/on/a1b2c3d4/x', '#/bridges/x', '#b=1.2', '#j=1.2.3.4', '#m=abc', '#magnet:?xt=urn:btih:' + HASH, '#' + 'A'.repeat(27), null, undefined
   ])('%j is left alone', h => expect(canonicalHash(h)).toBeNull())
   it('every link the page builds is already canonical', () => {
-    for (const h of [href.plugins(), href.bridge(), href.bridges(), href.on('a1b2c3d4'), href.apps(), href.devices(), href.devices('nearby'), href.settings()]) expect(canonicalHash(h), h).toBeNull()
+    for (const h of [href.plugins(), href.bridge(), href.network(), href.backup(), href.bridges(), href.on('a1b2c3d4'), href.apps(), href.devices(), href.devices('nearby'), href.settings()]) expect(canonicalHash(h), h).toBeNull()
   })
 })
 
@@ -327,6 +339,12 @@ describe('routes: a plugin\'s own path, the same rule wherever it is made or rea
 })
 
 describe('bridge', () => {
+  it('network, how it connects, is a tab of its own', () => {
+    expect(href.network()).toBe('#/settings/network')
+    expect(parseRoute('#/settings/network')).toEqual({ view: 'network', query: {} })
+    expect(parseRoute('#/settings/network/x').view).toBe('home')
+    expect(pivotOf(parseRoute('#/settings/network'))).toBeNull()
+  })
   it('has its own page under settings, under no pivot', () => {
     expect(href.bridge()).toBe('#/settings/bridge')
     expect(parseRoute('#/settings/bridge')).toEqual({ view: 'bridge', query: {} })

@@ -5,6 +5,7 @@ import { decode, encode, MANIFEST } from '../js/db.js'
 import { build } from '../js/catalog.js'
 import { MemStorage } from './storage.js'
 import * as D from '../js/docs.js'
+import { cpuTime } from './cpu.js'
 
 const H = n => String(n).padStart(40, '0')
 const durable = () => ({ ...memoryBackend(), durable: true })
@@ -805,9 +806,7 @@ describe('library: search', () => {
 describe('library: size', () => {
   it('derives a 5,000-file library quickly', async () => {
     const files = Array.from({ length: 5000 }, (_, i) => ({ p: `Show/Season ${1 + (i % 9)}/Show - s0${1 + (i % 9)}e${String(i % 99).padStart(2, '0')} - Title.mkv`, l: 1e9 }))
-    const t0 = performance.now()
-    lib.upsert(H(1), { files })
-    const ms = performance.now() - t0
+    const ms = cpuTime(() => lib.upsert(H(1), { files }))
     expect(lib.get(H(1)).files[4999].m.type).toBe('episode')
     expect(ms).toBeLessThan(5000) // the plan's 200 ms is a local target, not a CI gate
   })

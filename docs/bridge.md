@@ -70,15 +70,16 @@ A bridge started at login opens no tab and prints no pairing link. On Windows a 
 
 ## The bridge's page
 
-Open **settings**, then **bridge** (or select the `bridge` dot in the header). It shows:
+Open **settings**, then **bridge** (or select the `bridge` dot in the header). It is about the program itself, and shows:
 
 - whether it runs, its version, system and address;
 - figures: download and upload speed, peers, torrents, and what was fetched and sent since it started;
 - **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**;
-- **on disk**: the cache's size against its limit, and the folders for the cache, kept files, and library and settings;
-- the settings, below;
-- **this program**: where it runs from, **restart the bridge**, **quit the bridge** and **new pairing**;
+- **on disk**: the cache's size against its limit, the **cache limit** itself, and the folders for the cache, kept files, and library and settings;
+- **this program**: where it runs from, **start at login**, **restart the bridge**, **quit the bridge** and **new pairing**;
 - **updates**.
+
+How the bridge connects is on the next tab, **network**. Settings waiting for a restart are listed at the top of both tabs.
 
 ## Settings
 
@@ -96,35 +97,55 @@ Restarting has been run against a development build on Windows only, never on ma
 
 ### Storage
 
+On the **bridge** tab, under **on disk**.
+
 - **cache limit**: in GB, 0.5 GB or more. Empty is the default, 20 GB. Beyond it, the least recently played data is deleted. Kept files never count. Applies at once. A start with `--cache-limit` fixes it, and the page then cannot change it.
+
+### Startup
+
+On the **bridge** tab, under **this program**.
+
+- **start at login**: see [Start at login](#start-at-login). Only the installed bridge can change it.
+
+### Network
+
+Everything about how the bridge connects is on the **network** tab, in four groups. Each switch has one line that says what it does; **more** beside it leads here.
 
 ### Speed
 
 - **download** and **upload**: limits in MB/s, at least 16 KB/s (about 0.016 MB/s). Empty means no limit. Apply at once.
 
-### Network
+### Other devices
+
+Who is connected is under **devices** (see [Other devices and sharing](devices.md)); these say what may connect.
+
+- **find devices**: finds other bridges on your network, and lets plugins look for TVs and speakers on it. On by default; applies at once.
+- **meeting point** (`meet`, bridge 0.10): off by default; applies at once. On: your bridge answers one kind of question, "what is my address?", to devices on a private network this computer is connected to (your home network, but also a VPN that puts this computer on a shared private subnet) and, while Tailscale runs here, on your Tailscale network. A phone and this computer can then find each other on a network they share, also when a VPN on this computer hides its home address. Nothing else is answered, and never to an address on the internet. It uses UDP port 6683, the one bridges nearby use; while another program has that port the bridge keeps trying. Windows may ask once whether to allow the bridge through the firewall. It is also a switch under **devices**, then **remotes** (see [Remotes](remotes.md#the-meeting-point)). It has never been tried between two devices. See [Privacy](privacy.md#the-bridge).
+- **lan mode**: lets phones and other devices on your network use the bridge with its link. Anyone on the network who has the link can drive the bridge. Applies at restart. It is meant for a copy of the page served on your own network over plain http (see [`--site`](#start-flags)); the hosted https page cannot reach a bridge over http. A start with `--lan` fixes it on. A restart into LAN mode has not been run. While it is on, the address phones on your network open stands under the switch.
+- **play from your other Motes** (bridge 0.9): off by default. When another of your computers running Mote has ticked **can play from here** for this one, the parts of a torrent it has downloaded come from it over your home network or Tailscale, and the rest from peers as usual. That computer learns which of its torrents you play and which parts you fetch. Never for a private torrent; while it gives pieces, peers of that torrent may learn that a Mote is there, not your address. Applies at once. Not on macOS or Android, where the bridge cannot tell which program connects to it: there the page shows one line instead of the switch. See [Streaming between your Motes](motes.md) and [Privacy](privacy.md#the-bridge).
+- **tell your other Motes your plugins** (bridge 0.10.1): off by default; applies at once. The bridges you allowed see which plugins are installed here, by id, version and checksum, so that their owner can add them there too. Never the plugins, their settings or their data. An id can show which sites you use. A computer that only has a link never sees them. See [Plugins on your other Motes](plugins.md#plugins-on-your-other-motes).
+
+### Finding peers
 
 - **dht**: finds peers without trackers. Most torrents need it. On by default. Applies at restart.
 - **public tracker list**: on by default. Once a day the bridge fetches a list of public trackers from `raw.githubusercontent.com` (GitHub), which sees your computer's address. Each torrent that is not private may then also be announced to up to 8 of those trackers (of 12 public trackers in all, with those built in), which learn your address and which torrent it is, as any tracker does. A tracker joins only after 20 hours on the list. Never for private torrents. Off: only the trackers built into the bridge, at once. See [Privacy](privacy.md#the-bridge).
 - **stream health**: on by default; applies at once. To judge how well a torrent would stream, the bridge asks up to 7 public trackers from its own list, plus up to 2 of the torrent's own, how many people share it. Those trackers see your computer's address and which torrents were asked about, including torrents you only looked at and never played. A private torrent the bridge holds is never asked about (one it does not hold cannot be known to be private). **check again** on an item's page also asks the DHT for its peers for 2 seconds, without announcing you; the DHT nodes it asks still see your computer's address and which torrent it is, as for any lookup. Off: nothing is asked, and no health is shown. See [Privacy](privacy.md#the-bridge).
 - **local peer discovery**: finds peers on your network. With incoming connections on, it also announces your running torrents to it. Applies at restart.
-- **send to peers**: uploads while a torrent is fetching, never after it is done. Off: fetch only; some peers then send more slowly. Applies at restart.
 - **peers per torrent**: 5 to 500. Empty is the default, 250 (on macOS, Linux and Android it may be held lower by the system's open-file limit; the field then shows the number in effect). Applies at restart.
-- **incoming connections**: off by default. On: your computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach you. It helps only if that port is forwarded to your computer by your router or a VPN. Anyone who connects and names a torrent that is running learns that your computer has it. TCP only; no UPnP. Applies at restart. If the port cannot be used, that run is outbound only and the page says so. It has never been tried on a real network.
+
+### Sending and incoming
+
+- **send to peers**: uploads while a torrent is fetching, never after it is done. Off: fetch only; some peers then send more slowly. Applies at restart.
+- **incoming connections**: off by default. On: your computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach you. It helps only if that port is forwarded to your computer by your router or a VPN. Anyone who connects and names a torrent that is running learns that your computer has it. TCP only; no UPnP. Windows may ask once whether to allow it. Applies at restart. If the port cannot be used, that run is outbound only and the page says so. It has never been tried on a real network.
 - **incoming port**: the TCP port for incoming connections, 1024 to 65535. Empty is 6684. It cannot be the bridge's own port or the sharing port.
-- **lan mode**: lets phones and other devices on your network use the bridge with its link. Anyone on the network who has the link can drive the bridge. Applies at restart. It is meant for a copy of the page served on your own network over plain http (see [`--site`](#start-flags)); the hosted https page cannot reach a bridge over http. A start with `--lan` fixes it on. A restart into LAN mode has not been run.
 
 ### Plugins
 
+On the **plugins** tab, under **through the bridge** (only while a bridge is connected).
+
 - **plugin requests**: plugins may reach the sites they declared through the bridge. Most search plugins need it. On by default; applies at once.
-- **play from your other Motes** (0.9, under **your other Motes**): off by default. When another of your computers running Mote has ticked **can play from here** for this one, the parts of a torrent it has downloaded come from it over your home network or Tailscale, and the rest from peers as usual. That computer learns which of its torrents you play and which parts you fetch. Never for a private torrent; while it gives pieces, peers of that torrent may learn that a Mote is there, not your address. Applies at once. Not on macOS or Android, where the bridge cannot tell which program connects to it: there the page shows one line instead of the switch. See [Streaming between your Motes](motes.md) and [Privacy](privacy.md#the-bridge).
-- **find devices**: finds other bridges on your network, and lets plugins look for TVs and speakers on it. On by default; applies at once.
 
-Both have been tested only against stand-ins: never against the real internet, a real network or a real TV, and never on macOS, Linux or Android.
-
-### Startup
-
-- **start at login**: see [Start at login](#start-at-login). Only the installed bridge can change it.
+**plugin requests** and **find devices** have been tested only against stand-ins: never against the real internet, a real network or a real TV, and never on macOS, Linux or Android.
 
 ## Cache, warm and keep
 

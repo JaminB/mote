@@ -4,6 +4,8 @@
 // remote app only wire these to the browser's own.
 import { decode, encode, fromPad, fromTv, fingerprint, nonce as newNonce, mac as hmac, macText, sameMac, FEATURES } from './pad-wire.js'
 import { admit } from './pad-pair.js'
+import { meetServers } from './pad-meet.js'
+import { isPrivate } from './ip.js'
 
 // The STUN servers WebTorrent itself uses (vendor/webtorrent.min.js): a phone and a PC on one network
 // meet without them, through mDNS host candidates; across networks they need one. Nothing is relayed.
@@ -28,33 +30,88 @@ function gathered (pc, timers) {
   })
 }
 
-/** The remote's side: a peer connection with its channel and a finished offer. -> { pc, dc, offer } */
-export async function makeOffer ({ RTC, timers = globalThis }) {
-  const pc = new RTC({ iceServers: ICE_SERVERS })
+/**
+ * The other end's private addresses, from its seal (pad-meet.js openSeal), given to the browser one by one: one it
+ * does not take leaves the others.
+ */
+async function addHome (pc, lines = []) {
+  const sdpMid = /^a=mid:(\S+)/m.exec(pc.remoteDescription?.sdp ?? '')?.[1]
+  for (const candidate of lines) await pc.addIceCandidate({ candidate, ...(sdpMid && { sdpMid }), sdpMLineIndex: 0 }).catch(() => {})
+}
+
+/** The remote's side: a peer connection with its channel and a finished offer. hint: the bridge to ask too. -> { pc, dc, offer } */
+export async function makeOffer ({ RTC, hint, timers = globalThis, signal }) {
+  const pc = new RTC({ iceServers: [...ICE_SERVERS, ...meetServers(hint)] })
+  const stop = () => closeQuietly(pc) // no longer wanted while it was still being made
+  signal?.addEventListener('abort', stop, { once: true })
   try {
     const dc = pc.createDataChannel(LABEL, { ordered: true })
     await pc.setLocalDescription(await pc.createOffer())
     await gathered(pc, timers)
     return { pc, dc, offer: { type: 'offer', sdp: pc.localDescription.sdp } }
-  } catch (e) { closeQuietly(pc); throw e } // the caller never had it, so it cannot close it
+  } catch (e) { closeQuietly(pc); throw e } finally { signal?.removeEventListener('abort', stop) } // the caller never had it, so it cannot close it
 }
 
-/** The remote's side, once the answer came back. */
-export const takeAnswer = (pc, answer) => pc.setRemoteDescription(answer)
+/** The remote's side, once the answer came back. home: the page's private addresses (addHome). */
+export async function takeAnswer (pc, answer, home) {
+  await pc.setRemoteDescription(answer)
+  await addHome(pc, home)
+}
 
 /**
  * The page's side: answer an offer. -> { pc, answer, channel: Promise<{ dc, ch }> }, ch: wrap()'s, made the
- * moment the channel appears, so a message the remote sends at once is queued, not lost.
+ * moment the channel appears, so a message the remote sends at once is queued, not lost. hint: this page's bridge,
+ * asked too; home: the remote's private addresses (addHome).
  */
-export async function makeAnswer ({ RTC, offer, timers = globalThis }) {
-  const pc = new RTC({ iceServers: ICE_SERVERS })
+export async function makeAnswer ({ RTC, offer, hint, home, timers = globalThis }) {
+  const pc = new RTC({ iceServers: [...ICE_SERVERS, ...meetServers(hint)] })
   try {
     const channel = new Promise(resolve => pc.addEventListener('datachannel', ev => { if (ev.channel?.label === LABEL) resolve({ dc: ev.channel, ch: wrap(ev.channel, timers) }) }))
     await pc.setRemoteDescription(offer)
+    await addHome(pc, home)
     await pc.setLocalDescription(await pc.createAnswer())
     await gathered(pc, timers)
     return { pc, answer: { type: 'answer', sdp: pc.localDescription.sdp }, channel }
   } catch (e) { closeQuietly(pc); throw e }
+}
+
+/**
+ * What one side's SDP offered to be reached at, by kind only, never an address: near (an address of its own, or the
+ * name that hides it: on the home network, a VPN's or a public one, which it does not say; also when its bridge told it), far (the address the internet sees). -> { near, far }
+ */
+export function offered (sdp) {
+  const all = [...String(sdp ?? '').matchAll(/^a=candidate:(.*) typ (\w+)/gm)].map(m => ({ own: m[2] === 'host' || isPrivate(m[1].split(' ')[4]), seen: m[2] === 'srflx' || m[2] === 'prflx' }))
+  return { near: all.some(c => c.own), far: all.some(c => c.seen && !c.own) }
+}
+
+/**
+ * What a connection that never opened saw, for the words that say why (sawWords): what each side offered,
+ * how many ways were tried, and whether anything of the other end's arrived here. Kinds and counts only.
+ * Ask before closing pc; statistics that fail or hang count as nothing seen.
+ */
+export async function iceSaw (pc, timers = globalThis) {
+  let tried = 0; let heard = false; let t
+  try {
+    const stats = await Promise.race([pc.getStats(), new Promise(resolve => { t = timers.setTimeout(() => resolve([]), 1000) })])
+    stats.forEach(s => {
+      if (s.type !== 'candidate-pair') return
+      if (s.requestsSent > 0) tried++
+      if (s.requestsReceived > 0 || s.responsesReceived > 0) heard = true
+    })
+  } catch { /* no statistics here */ } finally { timers.clearTimeout(t) }
+  return { mine: offered(pc.localDescription?.sdp), theirs: offered(pc.remoteDescription?.sdp), tried, heard }
+}
+
+/** Why two devices may not reach each other: nothing here was seen, so it is all "may". */
+export const APART = 'They may be on different networks, or on a guest Wi-Fi that keeps devices apart, or a VPN or firewall on either of them may be in the way.'
+
+/** What was seen (iceSaw), in one line. me / other: the two devices' names, as in "this phone". */
+export function sawWords (saw, me, other) {
+  if (!saw) return ''
+  const has = o => o.near && o.far ? 'an address of its own and the one the internet sees' : o.near ? 'only an address of its own' : o.far ? 'only the address the internet sees' : 'no address'
+  // none counted says nothing: a browser forgets the ways it tried once it has given up on them
+  const tried = saw.tried ? `${saw.tried} ${saw.tried === 1 ? 'way' : 'ways'} tried. ` : ''
+  return `${tried}Offered by ${me}: ${has(saw.mine)}; by ${other}: ${has(saw.theirs)}.${saw.heard ? ` Something from ${other} did arrive.` : ''}`
 }
 
 /** Both ends' fingerprints as this end saw them: offer (the remote's) and answer (the page's), or null. */

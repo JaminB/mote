@@ -166,7 +166,7 @@ const WEBP = 'data:image/webp;base64,' + b64([...Buffer.from('RIFF'), 1, 2, 3, 4
 
 describe('level 2: the feature level', () => {
   it('reads f in auth and ok; absent or malformed is level 1', () => {
-    expect(FEATURES).toBe(2)
+    expect(FEATURES).toBe(3)
     expect(fromPad({ t: 'auth', mac: M, inst: INST, f: 2 }).f).toBe(2)
     expect(fromTv({ t: 'ok', name: 'TV', f: 2 }).f).toBe(2)
     for (const f of [0, -1, 1.5, '2', null, 1001, {}]) {

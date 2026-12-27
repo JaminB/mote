@@ -260,7 +260,8 @@ torrent gets them at its next load. A temporary run (`--no-cache`) has no backgr
 torrent gets public trackers only when a request waits for them (above).
 
 Going back to a 0.8 bridge after 0.9: it sets aside a `settings.json` that holds `fromMotes` (written only when it
-is on) and starts with the default settings, as below; turn `fromMotes` off before going back.
+is on) and starts with the default settings, as below; turn `fromMotes` off before going back. The same goes for
+`meet` and a bridge before 0.10.
 
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
@@ -729,6 +730,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | --- | --- |
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
+| `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
 | `have` | Unchanged legacy field: verified bytes of the *selected* files. Use `onDisk`. |
@@ -737,7 +739,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `state` | `checking`, `paused`, `live`, `error`. |
 | `onDisk` | Verified bytes of the torrent on disk (cache): the sum of `files`. |
 | `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart, and from 0.8.0 when the torrent is forgotten). |
-| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_MS` in `stuck.rs`). While it waits on one piece that does not come though others do (12 s and more, at least 4 others and three times their mean time, 2 live peers or more; from 0.8.1 the 12 s keep counting while no read waits for up to 8 s since one last waited there, as between a player's two requests), and that piece has at most one missing piece ahead of it in librqbit's order once the file is selected again, the bridge deselects and at once reselects the file: every missing piece of it is queued again, the other in-flight ones too, their received chunks dropped. At most twice a piece, a minute apart, and 4 times a torrent in 10 minutes. Nothing about it is in this answer; the log says each one, numbers only. |
+| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_SECS` in `stuck.rs`). From 0.9.2 other peers, at most 6 at a time, help fetch the piece a read waits on, from the start of the wait (the bridge's patched librqbit; 0.8.0 to 0.9.1 instead asked for the file's missing pieces again after 12 s). Nothing about that is in this answer. While a read has waited 12 s or more on a piece that has been asked for, the log has one `Held:` line a minute at most per torrent: the piece's number, the seconds and how many other peers are asked for what it still misses, never an address. |
 | `swarm` | From 0.9.1, and only for a torrent of which a viewing lease watches a file (`PUT /viewing`) while it runs: its peers one by one, for the picture in the page's loader. Missing otherwise and on older bridges: use `peers`. See below. |
 
 `swarm`, once a second (about 5 KB with 256 peers):
@@ -1258,11 +1260,11 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
                 "autostart": true, "trackerList": true, "fromMotes": false, "incoming": false,
-                "peerPort": null, "health": true },
+                "peerPort": null, "health": true, "meet": false },
   "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
   "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart", "trackerList", "fromMotes",
-           "health"],
+           "health", "meet"],
   "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit", "incoming", "peerPort"],
   "install": { "state": "installed", "path": "C:\\Users\\a\\AppData\\Local\\Programs\\mote\\mote-bridge.exe",
                "autostart": { "supported": true, "on": true } },
@@ -1272,7 +1274,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "incoming": { "on": false, "port": null, "listening": false, "peers": 0, "reached": false },
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
-                 "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 }
+                 "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
+  "meet": { "on": false, "port": null, "waiting": null, "heard": null }
 }
 ```
 
@@ -1315,6 +1318,14 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `on`: the setting in effect. `trackers.usable`: the public UDP trackers this run found usable;
   `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
   rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
+- `meet` (0.10): the [meeting point](#meeting-point-udp-6683); its presence says the bridge has it. `on`: the
+  setting in effect. `port`: the UDP port that answers (6683), or `null` while it is off or when another program
+  has the port. `waiting`: why no other device can use it although it is on: `"port"` (another program has UDP
+  6683; the bridge keeps trying), `"network"` (this computer is on no home network and not on Tailscale now), or `null`
+  (nothing is wrong, or it is off). `heard`: whole seconds since the
+  last answer to a device other than this computer, `null` when there was none since it was turned on in this
+  run. Never an address: the addresses to ask at are `addr` and `tailscale` of [`GET /share`](#get-tokenshare),
+  there also while sharing is off.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
   (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
@@ -1348,10 +1359,11 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
 | `fromMotes` | bool (default `false`, 0.9) | now | play from other Motes that let this one stream (see "Playing from a pair"): off lets go of every lender at once and asks none; never for a private torrent. Windows and Linux only: elsewhere `400` `fromMotes is not available on this system` and named in `locked` |
 | `health` | bool (default `true`) | now | stream health (see [Stream health](#stream-health)): off answers `POST /health` with `403` `turned off in the bridge settings` and asks no tracker. It names nothing: the trackers are the bridge's own |
+| `meet` | bool (default `false`, 0.10) | now | the [meeting point](#meeting-point-udp-6683): answer "which address do you see me at?" on UDP 6683 to devices on this computer's own networks. Off closes the port at once unless sharing needs it. It names nothing: no address, port or device |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
-(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `fromMotes` only when `true`,
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `fromMotes` and `meet` only when `true`,
 `incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
@@ -1577,11 +1589,11 @@ the bridge opens a second listener, on every IPv4 interface, at the port saved i
 the OS picks (a saved port that is taken is an error, never silently changed: links already
 handed out name it). It is turned on again at the next start-up while `share.json` says `on`, and
 always with `--share` (the flag wins over the file; the page can still turn it off for that run).
-Turning it on needs a private IPv4 address or a Tailscale address on this machine (`409` otherwise).
+Turning it on needs a private IPv4 address or a Tailscale address on this machine (`409` otherwise, unless the request says `wait`).
 
 There are two ways in. A **link** (below) is approval by itself: whoever holds it can read the list.
 A bridge without a link has to **ask**, on the home network only, and the owner allows or denies
-it: [Bridges nearby](#bridges-nearby).
+it: [Bridges nearby](#bridges-nearby). From 0.10 a [play link](#play-links-010) makes one device a pair that may also play.
 
 Access is by **link**: a random 128-bit key (OS RNG, 32 lowercase hex) with an id (`k` + 7 hex).
 At most 8 links; turning sharing on makes the first one. A link stays valid until revoked; there
@@ -1590,12 +1602,21 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 #### `GET /{token}/share`
 
 ```json
-{ "available": true, "on": true, "port": 6683, "addr": "192.168.1.20",
+{ "available": true, "on": true, "wanted": true, "waiting": null, "port": 6683, "addr": "192.168.1.20",
   "tailscale": "100.101.102.103", "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
   "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
-               "used": 1797616425, "from": "192.168.1.33" } ] }
+               "used": 1797616425, "from": "192.168.1.33" } ],
+  "plays": [ { "id": "k0a1b2c3", "key": "p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100, "state": "open", "left": 540 } ] }
 ```
 
+- `on`: the share listener is open. `wanted` (0.10): the owner turned sharing on, open or not. `waiting` (0.10): why other
+  computers cannot use it although it is wanted, one of four values: `"network"` (this computer has no address on a home
+  network or Tailscale now; also beside `on: true`, when the network went away while it runs), `"port"` (another program has the
+  share port), `"save"` (`share.json` could not be written), or `null`. So `wanted` and `on` with `waiting: null` is
+  "on"; `wanted` with a word is "on, waiting for" that; `wanted: false` is off.
+- `addr` and `tailscale` are read from the interfaces at each request, never remembered from the start, and so are the
+  `addrs` in a list. An address can change while the bridge runs (DHCP, Wi-Fi later than login, Tailscale coming
+  online): read this again before showing a link.
 - `addr`: this machine's private IPv4 address on its home network (`null` when it has none). From 0.7.2 it is
   not a VPN's own address when that address has a /31 or /32 mask or a wide one (`/8` to `/15`) on a tunnel
   interface (while a VPN carries the default route the OS reaches the internet from an address no other
@@ -1614,22 +1635,45 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
   `-<tailscale>` when both addresses exist (Tailscale's alone when there is no other). A page or
   bridge of 0.6 reads the first address and ignores the rest; a bridge of 0.7 tries Tailscale first by
   itself when it runs there (below). The page shows Tailscale first; the link keeps this order.
+- `plays` (0.10): the [play links](#play-links-010), which may also play: codes for one device each. A bridge without this
+  field cannot make one (it would make an ordinary link), so the page offers the box only when it is there. `state`: `open`,
+  `used` (one device claimed it; the pair with `via` = this `id` in `GET /nearby`), `expired` (10 minutes over) or `void` (its key
+  came in a request's path, or the bridge stopped before anyone claimed it). One that is over stays over, whatever the clock does. `left`: seconds an open one can still be claimed. `key`: only while it is open, and only for a page on
+  this computer (a loopback peer); else `null`: with `--lan` a page elsewhere is served in the clear.
 - `torrents`: torrents in this bridge's index, which is what guests see.
 - `used`, `from`: the last guest request with this link and the address it came from, since the
   bridge started (`null` before). Kept in memory only.
 
 #### `PUT /{token}/share`
 
-Body `{"on": true}` or `{"on": false}` (else `400`). Answers like `GET /share`. `on: true` while
-already on changes nothing.
+Body `{"on": true}` or `{"on": false}`, with an optional boolean `wait` (0.10; default `false`; another type is
+`400`, as is a body without a boolean `on`). Answers like `GET /share`. `on: true` while already on changes
+nothing. When it cannot start now:
+
+- without `"wait": true`: `409` when this machine has no address to share at, `500` when the share port is taken,
+  each with an `error` text, and nothing is saved, as before 0.10. (A wish saved earlier stays as it was.)
+- `{"on": true, "wait": true}` (0.10): saved as the owner's wish first, and answered `200` with `"on": false,
+  "wanted": true` and a `waiting` word. Send it only from a page that shows `wanted` and `waiting` and can then send
+  `{"on": false}`, which takes the wish back (`wait` means nothing with it). A bridge before 0.10 ignores
+  the field and answers as in the first case.
+
+`500` when `share.json` cannot be written; nothing changed then.
+
+A bridge whose sharing is wanted keeps trying by itself (0.10, `steady.rs`), also after a start with no network yet: after 2, 4, 8 and 16 s,
+then every 30 s, for sharing and for the UDP port 6683. It logs the first failure and the success after it. It never
+turns the setting off, and never moves sharing to another port than the saved one, which links carry.
 
 #### `POST /{token}/share/links`
 
-Makes a link. Answers like `GET /share`; `409` at 8 links.
+Makes a link. Answers like `GET /share`; `409` at 8 links. No body or `{"play": false}`: an ordinary link. `{"play": true}`
+(0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 that are open or whose pair
+is still there (the oldest other one makes room: expired, void, or used and its pair removed; revoke one to get room). Any other body is `400`. An ordinary link is never changed into a play link.
 
 #### `DELETE /{token}/share/links/{id}`
 
-Revokes a link at once. `204`, also for an unknown id.
+Revokes a link at once. `204`, also for an unknown id. For a play link the pair it made (`via`) goes first, then the link, also when
+`plays` no longer lists it, and pieces
+on their way to that device are cut. `500` when a file could not be written: ask again (the pair may be gone already).
 
 ### The share listener (guests)
 
@@ -1661,6 +1705,8 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 - `magnet`: the magnet link with the shareable trackers only (0.7.3; see **Shareable** under
   `POST /t`). The trackers as stored (`original`) never leave the owner: a private tracker's passkey,
   credentials or an address on the owner's network are not in this list.
+- `addrs`: this machine's addresses now, Tailscale first; `bid` (0.10): its install id, the one its answer to a search
+  gives. Both are outside the etag and also on the short `same` answer.
 - `etag`: 16 hex characters of the SHA-256 of the list and its `truncated` flag. With `?etag=` equal to it the answer is
   `{"v": 1, "same": true, "etag": "…"}`.
 - The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.
@@ -1705,6 +1751,38 @@ one given, else the name the other bridge reports, else its address.
 
 Answers `{"id", "name", "addr", "added", "via", "addrs", "reached", "updated"}`, or the errors below.
 
+#### `POST /{token}/remotes/play` (0.10)
+
+Opens a [play link](#play-links-010) another bridge made. The body is that of `POST /remotes`, with a play key (`p` and 32 hex);
+each route refuses the other's kind of key (`400`). Only from a page on this computer (`403`). It does not turn `fromMotes`
+on: the page does, with the user's press.
+
+Answers like `POST /remotes` without `updated` (`via` is `nearby`: it is a pair), plus `same`: the ids of entries this bridge
+already had for the same bridge. They stay as they are; the page may offer to
+remove them, but must never preselect that: `same` rests on the `bid` alone, which every bridge says in answer to a search and anybody
+can claim, so whoever made this link may name another bridge's. Takes up to about 25 s (two addresses,
+a repeated reveal, the first list); a page that closes meanwhile stops nothing. Send it once: a second request for the same code
+answers `used`.
+
+Errors have a `why` beside `error` when the other side was asked:
+
+| Code | `why` | Meaning |
+| --- | --- | --- |
+| `409` | `used` | One device used that code already: "already used". |
+| `409` | `expired` | It is older than 10 minutes. |
+| `409` | `void` | Its key was named in the clear, or its bridge was started again since. |
+| `409` | `full` | The other bridge allows 16 bridges already. The code is not used up. |
+| `409` | `no` | Its owner blocked this bridge, or it is this bridge itself. |
+| `409` | `refused` | It does not know that code, or is older than 0.10. |
+| `429` | `busy` | Too many wrong codes from here; try again in a few minutes. |
+| `502` | `unreachable` | No answer at any address. |
+| `502` | `bad` | What answers is not the bridge that made the code. Only before the reveal. |
+| `502` | `lost` | After the reveal nothing came back that proves itself (no answer, or a `404`, `429` or `500`, which anyone on the way can say): the other bridge may have allowed this one. Tell the user to look there, remove this device if it is listed, and make a new code. |
+| `500` | `lost` | The other bridge allowed this one, but this one could not store it: the same advice. |
+
+Without `why`: `403` `blocked (address)` when no address of the link is on a network this computer is on, `409` at 8 other
+bridges, `500` when the claim could not be started.
+
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
 `PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`).
@@ -1722,6 +1800,23 @@ second home-network address from the link is never replaced); one list request t
 answers as a bridge (`"v": 1` and a `torrents` array); and the entry still holds that key and the addresses
 it had when the list was asked for. So a link made before Tailscale ran there keeps working from elsewhere.
 A bridge that allowed this one keeps the address from its sealed list, as in 0.7.
+
+From 0.10 a list that came over the other bridge's **Tailscale** address also corrects its **home** address (DHCP gave it
+another one): the RFC 1918 address in its `addrs` takes the place of the stored home address, first or second,
+in the background and only when all of these hold: it is on a home network this machine shares and
+the OS reaches it from there (the request is bound to this machine's address on it); one list request there with
+the same key answers as a bridge; the entry has not changed meanwhile. For a bridge that allowed this one the request
+carries the pair's MAC and the answer must open under its key. Each address is asked at most once in 10 minutes; one that did not answer
+as the link's bridge is not asked again with that link's key until this bridge restarts, and after 8 such addresses no other is.
+An entry with only a Tailscale address never gets a home address this way: the key would go in clear to a
+network the owner never named. The
+Tailscale address that answered is never touched by this, and a list from a home address corrects no home address.
+A link's bridge's `bid` is stored too (`remotes.json`), and never sent to the page.
+
+When a bridge that allowed this one answers at none of its addresses, this bridge searches the home networks
+once by itself (0.10; while `discover` is on, at most once in 5 minutes, none while another search runs), tries at most
+3 answers with that bridge's `bid` (one from an address), and keeps the address where its sealed list opened. The request that found it
+missing still answers `502`; the next one finds it. For a link nothing is searched: its key is never sent to an address a search found.
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 
@@ -1763,6 +1858,9 @@ interface that is neither internal nor Tailscale's. "On-link" means: another mac
 
 So any device on a network the owner chose can learn the computer's name, `bid`, share port and `pk`.
 
+The same port also answers one other question, only while the setting `meet` is on: see
+[Meeting point](#meeting-point-udp-6683). When only `meet` opened the port, searches get no answer.
+
 ### Asking
 
 1. The guest makes an X25519 key and 16 random bytes `gn` for this ask, and posts a **knock** with
@@ -1785,8 +1883,8 @@ Refusals have empty bodies; no CORS, `no-store` and `nosniff` as for guests.
 
 #### `POST /knock`
 
-`POST` only (`405`); IPv4-literal `Host` with the share port, a private peer that is on-link (never CGNAT/Tailscale or
-this machine), no `Origin` (`403`); `Content-Type: application/json` (`415`); at most 512 bytes (`413`); exactly
+`POST` only (`405`); IPv4-literal `Host` with the share port, a private peer that is on-link (never this machine; CGNAT/Tailscale
+only for a [play link](#play-links-010)), no `Origin` (`403`); `Content-Type: application/json` (`415`); at most 512 bytes (`413`); exactly
 `{"v":1,"pk","hpk","bid","name","c"}`, plus `gn` from the reveal on (`400`).
 
 | Answer | Meaning |
@@ -1813,6 +1911,54 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
 and from 0.9 `"relay": 1` when the owner lets this pair stream (beside `addrs`, outside the etag, also on the short
 `same` answer).
 `404` for an unknown `pid` or a wrong `m`; `429` above one request a second per pair or 16 lists in flight.
+
+### Play links (0.10)
+
+`playlink.rs`. A code the owner makes with "can play from here" ticked: whoever opens it first becomes a pair with `stream`
+on, without four digits. For one of the owner's own devices, once, within 10 minutes.
+
+**The key** is `p` and 32 lowercase hex: `K`, 16 bytes from the OS RNG. Older bridges refuse it as a link's key. It is never
+sent to another bridge, only MACs made with it, and `/guest` never takes it: a request to the share listener with such a key anywhere in its path
+is an empty `404`, and that link is `void` from then on (a used one stays used). There is no fallback from a play link to
+`/guest`; a page must never send one to `POST /remotes`. The page's join link is the ordinary one with this key in the key's place:
+`#j=<addr>.<port>.p<32 hex>[-<tailscale>]`.
+
+`POST /knock` with these bodies, `v` being `2`. All binary values are lowercase hex in the JSON and raw bytes below; `bid`s are
+their 16 ASCII characters, `name` its UTF-8 bytes, `‖` joins without separators, quoted labels are ASCII without a
+terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-commit-1" ‖ gpk ‖ gn)` as in [Asking](#asking).
+
+| | JSON (exactly these fields) | `m` |
+| --- | --- | --- |
+| Knock | `v`, `pk` (gpk), `bid` (gbid), `name`, `c`, `m` | `HMAC(L, "mote-play-knock-1" ‖ gpk ‖ c ‖ gbid ‖ name)` |
+| Open | `v`, `state: "open"`, `hpk`, `hbid`, `hn`, `m` | `HMAC(L, "mote-play-open-1" ‖ gpk ‖ c ‖ gbid ‖ hpk ‖ hbid ‖ hn)` |
+| Reveal | the knock's, with `gn` and its own `m` | `HMAC(L, "mote-play-reveal-1" ‖ gpk ‖ hpk ‖ gbid ‖ hbid ‖ gn ‖ hn)` |
+| Yes | `v`, `state: "yes"`, `pid`, `tag` | none; `tag = HMAC(S, "ok\n" + pid)` |
+| End | `v`, `state`, `m` | `HMAC(L, "mote-play-end-1" ‖ gpk ‖ c ‖ state)` |
+
+`pk`, `c`, `hpk`, `m` and `tag` are 32 bytes, `gn` and `hn` 16. `name` must be as `clean_name` leaves it. The pair's secret is
+`S = HKDF-SHA256(salt "mote-nearby-1", X25519, "pair-link" ‖ gpk ‖ hpk ‖ gbid ‖ hbid ‖ K)`; everything after is as for any pair.
+
+- The knock has no `hpk`: the asking bridge learns it from the answer, which only the bridge that made the link can MAC. It sends
+  the reveal only to an address that proved itself so, up to three times when no answer comes.
+- The host checks `m` first, against each of its play links. A wrong one is an empty `404`; more than 5 from one address or 40 in
+  all in 10 minutes are `429`. That limit is apart from the one for four-digit knocks: neither uses up the other, and a
+  right `m` passes however many wrong ones came.
+- The host stores nothing before a right reveal: `hn` is an HMAC, under a secret of this run, of the link, the sender's address and the knock.
+  So a recorded knock gets the same public answer again, and a recorded reveal fits no other address, run or knock;
+  after the claim it gets at most the winner's `yes`, which holds nothing secret.
+- The first right reveal uses the link up: `share.json` is written (used), then `nearby.json` (the pair), then `yes` goes out,
+  repeated for 60 s to the same key and address. The asking bridge sends it up to three times and takes only a `yes` or an end state it can check. When a write fails: `500`, and no pair. It adds a pair and
+  never replaces one, whatever `bid` it claims.
+- End states: `used`, `expired`, `void`, `full` (16 pairs) and `no` (that `bid` is blocked, or the host's own), told only to who has the key. The last two do not use the link up.
+- Peers: on-link private addresses as for a knock, and `100.64.0.0/10`, only when the connection's local address is this machine's
+  own Tailscale address. The asking bridge likewise calls a `100.64.0.0/10` address only from its own Tailscale address, and a private one only
+  when on-link. A `"v": 1` knock over Tailscale is `403`.
+- It needs sharing on, also when the claim ends (`404` when it was stopped meanwhile; the link is not used up), not `visible` or `asks`.
+- Only the address that answered the claim is stored, never the link's other one, which nothing proved. A bridge claimed at its
+  Tailscale address so has that one and no home address. The
+  one its lists name is then not learnt ([above](#get-tokenremotesidlistetagetag)): it is reached over Tailscale, also at home.
+
+A device that plays from here can see which parts of which films this computer has.
 
 ### Lending pieces to a pair (0.9)
 
@@ -1844,6 +1990,8 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   `503`. One `have` a second per pair and torrent (`429`). Empty bodies.
 - An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as the asking side waits for a
   piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
+- From 0.10, once it is saved, turning `stream` off, removing or blocking the pair, revoking its play link or stopping sharing also ends answers under way: one
+  being read is `404`, one being sent is cut at its next chunk (what the system already took to send still goes).
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
   reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
   is closed as it is accepted. This holds for all five routes. The asking side should open a fresh connection for
@@ -1934,7 +2082,7 @@ machine's address.
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
-               "stream": false } ],
+               "stream": false, "via": null, "new": false } ],
   "blocked": [ { "bid": "0123456789abcdef", "name": "x", "at": 1797616100 } ],
   "out": [ { "id": "0a1b2c3d", "bid": "aaaaaaaaaaaaaaaa", "name": "ATTIC", "addr": "192.168.1.22:6683", "code": "1093",
              "state": "wait", "left": 580, "remote": null } ],
@@ -1944,6 +2092,9 @@ machine's address.
 - `lends` (0.9): this bridge can lend pieces, and `stream` on each pair says whether that pair may ask
   ([lending](#lending-pieces-to-a-pair-09)). `used` and `from` count those requests too.
 
+- `stream` is the pair's "can play from here". `via` (0.10): the [play link](#play-links-010) that made this pair (its `id` in
+  `GET /share`), else `null`. `new` (0.10): a play link made it and the owner has not acknowledged it; kept over restarts. Show it
+  until then, with **remove**: whoever got hold of the code first would appear here.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
   `held`: addresses turned away by the limits in the last 2 minutes.
@@ -1962,7 +2113,9 @@ After an update from 0.6 a bridge is not visible until its owner says so.
 
 #### `POST /{token}/nearby/search`
 
-No body. `{"found": [{"bid", "name", "addr", "known"}]}`; `known` is the id of a bridge already connected. One at a time
+No body. `{"found": [{"bid", "name", "addr", "known", "moved"}]}`; `known` is the id of a bridge already connected. `moved` (0.10): the
+id of a link whose bridge has this `bid` but another address stored, else `null`: it says it has a new address, which anyone who
+heard the id can say, so nothing is asked there and nothing changes; offer to ask it, or a new link. One at a time
 (`429`); `409` while `discover` is off. A bridge that allowed this one and answers from a new address is asked for its
 sealed list there; only when that opens is the new address stored. A link is never sent to an address found this way.
 
@@ -1988,9 +2141,62 @@ Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like
 `"stream"`; a file without it (before 0.9) loads with it off, and a 0.8 bridge ignores it and drops it on its next save
 (so streaming is off again, never on).
 
+Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
+
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
 Takes access away at the next request (a bridge allowed a moment ago and not told yet is not told any more), or unblocks. `204`, also for an unknown id.
+
+## Meeting point (UDP 6683)
+
+Added in 0.10 (`meet.rs`). Off until the setting `meet` is turned on ([`PUT /settings`](#put-tokensettings)); sharing does
+not turn it on. A browser hides its own home address from a page, and with a VPN that carries the default route it
+offers only the VPN's. So this computer's page and a phone's page each name the bridge as a STUN server,
+`stun:<addr>:6683` with the `addr` and `tailscale` of `GET /share`: the bridge tells each the address it sees it at,
+which is the one the other can reach. A phone that reaches neither address gets no extra candidate and loses nothing.
+
+A subset of STUN (RFC 8489) over IPv4 UDP, on the port searches use (6683, never another: when a program has it,
+`meet.port` is `null`):
+
+| Request (exactly 20 bytes) | |
+| --- | --- |
+| 0..2 | `00 01` Binding request |
+| 2..4 | `00 00` length: no attributes |
+| 4..8 | `21 12 a4 42` magic cookie |
+| 8..20 | transaction id, any |
+
+| Answer (exactly 32 bytes) | |
+| --- | --- |
+| 0..2 | `01 01` Binding success |
+| 2..4 | `00 0c` length 12 |
+| 4..8 | `21 12 a4 42` |
+| 8..20 | the request's transaction id |
+| 20..24 | `00 20 00 08` XOR-MAPPED-ADDRESS, 8 bytes |
+| 24..26 | `00 01` IPv4 |
+| 26..28 | the sender's port XOR `2112`, big-endian |
+| 28..32 | the sender's address XOR `2112a442`, big-endian |
+
+- Anything else gets silence, never a STUN error: another length, type or cookie, or any attribute. Browsers
+  send a STUN server the bare 20 bytes: libwebrtc (`StunBindingRequest` in `stun_port.cc`: Chrome, Edge, Safari)
+  adds no attribute, and Firefox (nICEr's `nr_stun_build_req_no_auth`) none either. Read in their sources on 2026-12-26; seen
+  on the wire from desktop Chrome only.
+- Answered: this computer (loopback, or one of its own private or `100.64.0.0/10` addresses), another device on-link on a home network
+  (as [above](#bridges-nearby): any adapter with a private address and a /16 to /30 mask, so also a VPN's shared subnet, whose
+  hosts then learn their own address), and any `100.64.0.0/10` address while this computer has a Tailscale address. Never a public
+  address, IPv6, or a source port below 1024.
+- At most 4 answers a second to one address and 40 in all. Both browsers ask again when an answer does not
+  come (after 100 to 250 ms, then ever later).
+- The answer leaves from the address the system picks by its route to the sender (the socket is bound to every
+  address), as a search's answer does. Browsers take it only from the address they asked. That is the same one
+  for a device on the home network and one on the tailnet, but not when this computer has two adapters
+  on one subnet and was asked at the other one; that request then goes unanswered for the browser.
+- It says only what the sender's own packet carried: no name, id, key or version. It shows that something
+  answers STUN here.
+
+It cannot carry a key (a browser sends a bare request), so a sender's address can be forged by a device that can already send
+to this port. Such a device makes the bridge send at most 128 bytes a second of STUN to one private address, 1280
+in all, 1.6 times what it sent itself, less than it could send there directly. An answer is never a question, so
+two bridges cannot be set to answer each other.
 
 ## Flags
 

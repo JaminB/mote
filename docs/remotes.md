@@ -12,13 +12,28 @@ A phone can be a remote for Mote: move around the screen, play and pause, seek, 
 3. The phone opens Mote's remote and asks "Pair with this Mote?". Give the phone a name if you like, then press **pair**. Nothing is contacted until you press it.
 4. The dialog on the TV closes by itself, and the TV says the phone is paired.
 
+Use the code under **remotes**, not the one under **sharing**: that one is for another device that runs the bridge, and a phone without the bridge cannot use it (see [Other devices and sharing](devices.md#with-a-link)).
+
 A link works for one phone only: the first one to use it. Up to 4 phones can be paired with one Mote; when there are 4, remove one first. A phone can be the remote of up to 8 Motes and switches between them from the name at the top of its screen.
 
 On the phone, you can also open the remote without a link and paste one into the field **link from the TV**.
 
-The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header says **remote**. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
+The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrower window only the ring), beside the bridge's dot. Select it to come back to this list. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
 
 On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not remove it on the TV: remove it there too.
+
+## The meeting point
+
+With the bridge (0.10 or newer) on this computer, the remotes pane has one more switch: **let phones find this computer on your network and over Tailscale**. It is off until you turn it on, and is the same setting as **meeting point** under **settings**, then **network**.
+
+A browser often does not know, or does not say, which address another device can reach it at, above all while a VPN carries the computer's traffic. With the switch on, the phone and this page each ask your bridge "what is my address?" and then try that address too. The bridge answers nothing else, and only devices on this computer's private networks.
+
+- Turn it on before you make a pairing link: the link then says where the bridge answers. A phone paired earlier learns it the next time it connects.
+- When the computer's address changes, the phone gets the new one through the trackers, sealed so that they cannot read it, and tries once more. That takes a few seconds longer, once.
+- A line under the switch says how it stands, such as "another program uses its port".
+- It does not get through everything. A firewall on the computer, a guest network that keeps devices apart, or a VPN that blocks your home network still can stop a phone.
+
+This was run only in headless Chrome on one computer, with a stand-in for the bridge, never between two devices.
 
 ## Install the remote on the phone
 
@@ -58,7 +73,7 @@ When nothing plays it says "Nothing playing."
 A remote can do what a keyboard in the next room could, and no more. It cannot bring anything new onto the TV:
 
 - It cannot open a magnet link, a share link or a pairing code.
-- It cannot use **settings** (plugins, the bridge) or the library's backup page.
+- It cannot use **settings** (plugins, bridge, network, backup).
 - Under **devices** it can only move between the tabs: it cannot pair, share, link another library or press any of the buttons there.
 - It never reads a password field.
 - Back never leaves Mote: from the first page it goes home.
@@ -72,13 +87,26 @@ The two devices find each other through the public WebSocket trackers Mote also 
 What the phone says, and what to do (here the TV's Mote is called Living room):
 
 - "Connecting…", then "Still looking for Living room…". Wait a few seconds. When a connection that worked is lost, the phone tries again by itself after 1, 2, 4 and 8 seconds.
-- "Living room is not answering. Mote must be open on it." Open Mote on the TV and press **try again**. If Mote is open there, the two devices cannot reach each other: put them on the same network.
+- "This phone is offline." Connect the phone to a network, best the same Wi-Fi as the TV, and press **try again**.
+- "This phone cannot reach the service that introduces it to Living room." The phone has a network, but no tracker that introduces the two devices could be reached, or each closed the connection. Check that the phone's internet works. A network that blocks those trackers cannot pair or connect remotes: try another one.
+- "Living room is not answering. Mote must be open on it, in a tab you can see." The trackers were reached, and nothing answered through them. Open Mote on the TV, bring its tab to the front (a browser may put a hidden tab to sleep) and press **try again**. If Mote is open there, look under **devices**, then **remotes** on the TV: it says when it cannot be reached. On a phone that never connected yet, the link may also have run out: it works for 10 minutes. Press **pair a remote** on the TV for a new one.
+- "Living room answered, but this phone cannot reach it directly." The two found each other, and then no direct way between them worked. Put both on the same Wi-Fi, not a guest network. If they are, a VPN or a firewall on either of them may be in the way. With the bridge on that computer, [the meeting point](#the-meeting-point) may help. See also [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).
+- "This phone is on mobile data, and could not reach Living room from there." Connect the phone to the same Wi-Fi as the TV. Only some browsers tell Mote this.
+- "The browser on Living room gave no address to connect to", or the same about the phone's browser. A setting or an extension in that browser may have turned WebRTC off.
+- "The connection to Living room broke off while it was being set up." Press **try again**.
 - "Press any key on Living room once." Press a key or click once on the TV. Its browser does not start playing for a page nobody has touched yet.
 - "Removed on Living room." The TV removed this phone. Press **pair again** and scan a new code.
+- "That link no longer works: it ran out or was removed. Make a new one on the TV." Press **pair a remote** on the TV again.
 - "That link is used up. Make a new one on the TV." Each link works once, for 10 minutes. Press **pair a remote** on the TV again.
 - "Something answered as Living room but could not prove it. Pair again." Something other than your Mote answered. Pair again from the TV.
-- "This phone is offline." Connect the phone to a network and press **try again**. The phone also says this when it has a network but none of the trackers that introduce the two devices answers: a network that blocks them cannot pair or connect remotes.
+
+When the two could not reach each other, a small line below says what was seen: how many ways were tried, when the browser still knows, and whether each side offered an address of its own (on the home network or a VPN's: it cannot tell), the address the internet sees, or none. It names no address. Quote it when you ask for help.
 
 It also tries again by itself when you turn the phone's screen back on and when the network comes back.
 
-On the TV, "Remotes need Mote opened over https." usually means the page was opened on a plain http address. The hosted site is https. A copy of your own needs an https address the phone can reach: `localhost` counts as secure on the TV, but on the phone it would mean the phone itself (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). The same message shows when the browser lacks something remotes need (WebRTC, its built-in cryptography or locks between tabs): then update the browser, or try another one. The TV waits for its remotes in one tab only, and only while at least one remote is paired.
+The TV says its half under **devices**, then **remotes**, and in the pairing dialog:
+
+- "This Mote cannot reach the service that introduces a phone to it." None of the trackers answers the TV. Check its internet connection.
+- "A phone asked to connect 2 min ago, but no connection came about." The TV answered the phone, and no direct way worked, or the phone stopped trying. This goes away when a phone connects, or after 10 minutes.
+
+"Remotes need Mote opened over https." usually means the page was opened on a plain http address. The hosted site is https. A copy of your own needs an https address the phone can reach: `localhost` counts as secure on the TV, but on the phone it would mean the phone itself (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). The same message shows when the browser lacks something remotes need (WebRTC, its built-in cryptography or locks between tabs): then update the browser, or try another one. The TV waits for its remotes in one tab only, and only while at least one remote is paired.

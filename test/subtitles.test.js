@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { parseSubtitles, toVtt, langTag, createTracks, createModes, SUB_LIMITS, FILE_SUB_LIMITS } from '../js/subtitles.js'
+import { cpuTime } from './cpu.js'
 
 const srt = (...texts) => texts.map((t, n) => `${n + 1}\n00:00:0${n},000 --> 00:00:0${n + 1},000\n${t}\n`).join('\n')
 const textOf = raw => parseSubtitles(srt(raw)).cues[0]?.text
@@ -76,13 +77,10 @@ no minutes that long`
   it('reads times without a fraction', () => {
     expect(parseSubtitles('1\n00:00:01 --> 00:00:02\nA\n00:00:03 --> 00:00:04,5\nB').cues).toEqual([{ start: 1, end: 2, text: 'A' }, { start: 3, end: 4.5, text: 'B' }])
   })
-  it('stays linear on text made to be slow', () => {
-    const fill = c => { const one = '0:01.0 --> 0:02.0\n' + c + '\n\n'; return one.repeat(Math.floor((FILE_SUB_LIMITS.text - 1) / one.length)) }
-    for (const evil of ['<' + 'a'.repeat(999), '<' + 'a'.repeat(900000), '<'.repeat(900000), '{\\'.repeat(400000), '&#1'.repeat(300000), '<b>'.repeat(300000), '\r'.repeat(900000)]) {
-      const t = performance.now()
-      parseSubtitles(fill(evil), FILE_SUB_LIMITS)
-      expect(performance.now() - t, evil.slice(0, 8)).toBeLessThan(1500) // about 0.1 s here
-    }
+  it.each([['<a, a thousand', '<' + 'a'.repeat(999)], ['<a, all of it', '<' + 'a'.repeat(900000)], ['<', '<'.repeat(900000)], ['{\\', '{\\'.repeat(400000)], ['&#1', '&#1'.repeat(300000)], ['<b>', '<b>'.repeat(300000)], ['line ends', '\r'.repeat(900000)]])('stays linear on text made to be slow: %s', (_, evil) => {
+    const one = '0:01.0 --> 0:02.0\n' + evil + '\n\n'
+    const text = one.repeat(Math.floor((FILE_SUB_LIMITS.text - 1) / one.length))
+    expect(cpuTime(() => parseSubtitles(text, FILE_SUB_LIMITS))).toBeLessThan(1500) // about 0.1 s here
   })
   it('counts cues it cannot use', () => {
     const cue = (a, b, t) => `${a} --> ${b}\n${t}\n\n`

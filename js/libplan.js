@@ -8,8 +8,8 @@
 import { wins, canon } from './docs.js'
 import { select, countParts } from './libfile.js'
 import { plural, fmtBytes } from './format.js'
-import { compareVersions } from './plugin-manifest.js'
-import { plainName } from './plugin-page.js'
+import { compareVersions, splitSettings, settingsToTake, keysMissing, updatePlan, retypeOf } from './plugin-manifest.js'
+import { plainName, sourceText, againWords } from './plugin-page.js'
 
 export const TRACKER_CAP = 50
 export const LIST_MAX = 50
@@ -200,21 +200,25 @@ export function fits (usage, p) {
 export const IO_TEXT = {
   intro: 'A library file holds your torrents, where you stopped, your edits, thumbnails and plugins. Keep it as a copy, or open it in another browser to move.',
   shared: ' Browsers paired with the same bridge already share this library.',
-  never: 'Never in the file: the bridge pairing, this browser’s settings, anything on disk.',
+  never: 'Never in the file: the pairings with a bridge or a remote, what you allowed a plugin, the data a plugin keeps, the repositories you added, this browser’s settings, anything on disk.',
   reads: 'Reads .mote files and older mote-library.json files. Nothing changes until you have seen what is in the file.',
   nothing: 'Nothing to export yet.',
-  pluginsHint: 'Settings can hold keys you typed in. Leave this out of a file you give to someone else.',
+  settingsHint: 'Settings can hold keys you typed in. Leave this out of a file you give to someone else. Moving to another browser: tick it, or type them again there.',
   tooBig: 'This file would be too large to import again (64 MB at most). Leave out thumbnails.',
   readOnly: 'This library was written by a newer version of Mote. Reload the page to update it, then import.',
   changed: 'The library changed while this was open. The numbers are updated: check them and press again.',
   tight: 'This browser may not have room for all of it. If it does not fit, nothing is changed.',
   noDetail: 'File lists and thumbnails are not kept between visits here, so only part of this file will stay.',
   newer: 'Made by a newer version of Mote: anything this version does not know is left out.',
+  backup: 'save a backup of this library first',
+  keysHint: 'Writes the keys you typed in as they are: whoever has the file can use them. Moving to another browser: tick it, or type them again there. Asked again for each file.',
+  backupKeys: 'Keys your plugins mark as secret are left out.',
+  backupSettings: 'It includes your plugins’ settings, which can hold keys you typed in: keep that file to yourself.',
   backupFailed: 'The backup could not be made, so nothing was replaced.',
   full: 'Not imported: this browser’s storage is full. Nothing was changed. Leave out thumbnails, or remove torrents first.',
   fullStuck: 'Not imported: this browser’s storage is full. Reload the page; what was saved before is still there.',
   undoNote: 'Undo stays here until you reload or leave Mote.',
-  pluginsLead: 'Plugins are never installed with an import. Review each one.',
+  pluginsLead: 'Plugins are never installed with an import. Review each one. It gets updates only once you add its repository under plugins.',
   settingsTitle: 'use the file’s settings?',
   modeAdd: 'Nothing here is removed. Where both have a torrent, the newer copy is kept and progress from both is combined.',
   oneAtATime: name => `One library file at a time. Opening ${name}.`,
@@ -222,10 +226,12 @@ export const IO_TEXT = {
   importing: (n, total) => `Importing ${num(n)} of ${num(total)}…`,
   saved: name => `Saved ${name} to your downloads.`,
   buildFailed: msg => `The file could not be made: ${msg}.`,
-  settingsBody: name => `Replaces ${name}’s current settings with the ones in the file.`
+  settingsBody: (name, keys = false) => `Replaces ${name}’s current settings with the ones in the file.` + (keys ? ' A key you typed in here stays.' : '')
 }
 
-/** The export rows: label, count and size of each part, and whether it can be chosen. m: measure(). */
+/** What an export takes until the user says otherwise. */
+export const EXPORT_DEFAULTS = { progress: true, edits: true, art: true, plugins: true, settings: false, keys: false }
+/** The export rows: label, count and size of each part, and whether it can be chosen. m: measure(). needs: the part it goes with. */
 export function exportRows (m) {
   const row = (id, label, part, fixed = false) => ({ id, label, n: part.n, count: part.n ? num(part.n) : '0', size: part.n ? fmtBytes(part.bytes) : '—', off: !part.n, fixed })
   return [
@@ -233,8 +239,26 @@ export function exportRows (m) {
     row('progress', 'progress and watched', m.progress),
     row('edits', 'edits', m.edits),
     row('art', 'thumbnails', m.art),
-    { ...row('plugins', 'plugins and their settings', m.plugins), hint: IO_TEXT.pluginsHint }
+    row('plugins', 'plugins', m.plugins),
+    { ...row('settings', 'their settings', m.settings), hint: m.settings.unmarked ? IO_TEXT.settingsHint : null, needs: 'plugins' },
+    ...(m.keys?.n ? [{ ...row('keys', 'with keys', m.keys), hint: IO_TEXT.keysHint, needs: 'plugins' }] : [])
   ]
+}
+/**
+ * How an export row is drawn. parts: the user's ticks, never changed here: an empty part is only drawn off,
+ * so a first plugin installed later is in the file without another press.
+ */
+export function exportTick (r, parts) {
+  const off = r.off || (!!r.needs && !parts[r.needs])
+  return { off, on: r.fixed || (!off && !!parts[r.id]) }
+}
+/** What the backup before a replace says about the plugins in it. installed: host.list() rows. */
+export function backupNotes (installed) {
+  const all = installed.map(p => splitSettings(p.rec))
+  return [
+    all.some(s => Object.keys(s.open).length) && IO_TEXT.backupSettings,
+    all.some(s => Object.keys(s.keys).length) && IO_TEXT.backupKeys
+  ].filter(Boolean)
 }
 /** The save button's label. bytes: the packed file's length, or null while it is being made. */
 export const saveLabel = bytes => bytes == null ? 'preparing…' : 'save file · ' + fmtBytes(bytes)
@@ -322,8 +346,43 @@ export function zipCheck (entry, r) {
   return { ok: true, error: null }
 }
 
+/** zipCheck with, for a package that passed, its manifest: what it asks for is read there, not from the file's words. */
+export function entryCheck (entry, r) {
+  const c = zipCheck(entry, r)
+  return c.ok ? { ...c, manifest: r.pkg.manifest } : c
+}
+
+// What a plugin asks for in a few words, the weightiest first. `net` is said by its sites.
+export const ASK_WORDS = {
+  'library.write': 'adds to your library',
+  'library.read': 'sees your library',
+  'player.control': 'controls playback',
+  'cache.write': 'fetches files to disk',
+  open: 'opens torrents',
+  trackers: 'uses its own trackers',
+  health: 'asks public trackers',
+  'cache.read': 'sees what is on disk',
+  'player.read': 'sees what is playing',
+  media: 'sorts your library',
+  'player.subtitles': 'shows subtitles',
+  search: 'adds search results',
+  storage: 'keeps its own data',
+  ui: 'adds its own screens'
+}
+const ASK_MAX = 3
+/** "2 sites · sees your library · 1 more". The consent dialog says all of it. */
+export function askWords (manifest) {
+  const { permissions = [], hosts = [] } = manifest
+  const words = Object.keys(ASK_WORDS).filter(p => permissions.includes(p)).map(p => ASK_WORDS[p])
+  // a wildcard is every site under a name, so the count is only the least it may reach
+  const sites = hosts.length ? (hosts.some(x => x.startsWith('*.')) ? 'any site under ' + plural(hosts.length, 'address', 'addresses') : plural(hosts.length, 'site')) : null
+  const more = words.length - ASK_MAX
+  return [sites, ...words.slice(0, ASK_MAX), more > 0 && `${more} more`].filter(Boolean).join(' · ') || 'asks for no access'
+}
+
 /**
- * The rows of "plugins in this file". installed: host.list() rows; checks: Map(id -> zipCheck()).
+ * The rows of "plugins in this file". installed: host.list() rows; checks: Map(id -> entryCheck()).
+ * keys: said when a key has to be typed in again after this; asks: what it may do; from: where the file says it came from (its word only, so it is worded so).
  * action: 'review' (the consent dialog), 'settings' (use the file's settings) or null.
  */
 export function pluginRows (filePlugins, installed, checks) {
@@ -331,14 +390,23 @@ export function pluginRows (filePlugins, installed, checks) {
     const base = { id: e.id, key: 'io:' + e.id, name: plainName(e.name).slice(0, 80), version: plainName(e.version).slice(0, 32) }
     const c = checks.get(e.id)
     if (!c?.ok) return { ...base, text: 'failed the checks: ' + (c?.error || 'not checked'), action: null, failed: true }
+    // what the package says of itself: the file's own words for it are a stranger's
+    const m = c.manifest
+    if (m) Object.assign(base, { name: plainName(m.name).slice(0, 80), version: m.version, asks: askWords(m) })
+    const from = sourceText(e.source)
+    if (from !== 'unknown source') base.from = 'the file says it came from: ' + from
     const cur = installed.find(p => p.id === e.id)?.rec
+    // another package of an installed plugin does not get the keys typed in here (carrySettings)
+    const plan = m && cur && cur.sha256 !== e.sha256 ? updatePlan(cur, m, { kind: 'library' }, e) : null
+    const again = plan ? [...plan.lost, ...plan.absent] : cur ? retypeOf(cur, [], cur.settings || {}, m) : keysMissing(m, e.settings, e.left)
+    if (again.length) base.keys = againWords(again.length)
     if (!cur) return { ...base, text: 'not installed here', action: 'review' }
     if (cur.sha256 === e.sha256) {
-      const differ = Object.entries(e.settings || {}).some(([k, v]) => cur.settings?.[k] !== v)
-      return { ...base, text: 'installed, same version', action: differ ? 'settings' : null }
+      const differ = !!m && Object.keys(settingsToTake(m, e.settings, cur)).length > 0
+      return { ...base, text: 'installed, same package', action: differ ? 'settings' : null }
     }
-    const cmp = compareVersions(e.version, cur.version)
-    const text = cmp > 0 ? `newer than yours (${cur.version})` : cmp < 0 ? `older than yours (${cur.version})` : `a different copy of ${cur.version}`
+    const cmp = compareVersions(base.version, cur.version)
+    const text = cmp > 0 ? `newer than installed (${cur.version})` : cmp < 0 ? `older than installed (${cur.version})` : `a different copy of ${cur.version}`
     return { ...base, text, action: 'review' }
   })
 }

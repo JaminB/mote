@@ -14,11 +14,13 @@ mod healthnet;
 mod install;
 mod library;
 mod licenses;
+mod meet;
 mod nearby;
 mod netguard;
 mod pairing;
 mod paths;
 mod peers;
+mod playlink;
 mod plugins;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
 mod relay;
@@ -30,6 +32,7 @@ mod settings;
 mod share;
 mod space;
 mod ssdp;
+mod steady;
 mod store;
 mod streams;
 mod stuck;
@@ -134,7 +137,14 @@ pub struct App {
     /// Streaming from other Motes (`relay_pull.rs`): the setting `fromMotes`, what paired bridges
     /// lend, the loopback seeder once started, the torrents loaded with it. This run only.
     pub pull: Arc<relay_pull::Pull>,
-    /// Answers searches while sharing is on; `None` also when the discovery port is taken.
+    /// The meeting point (`meet.rs`): the setting `meet`, its limits, when it was last asked.
+    pub meet: Mutex<meet::Meet>,
+    /// How keeping sharing and the UDP port open goes (`steady.rs`, `api::keep_up`).
+    pub keep: Mutex<steady::Keep>,
+    /// How often this bridge looks for another one's new address by itself.
+    pub follow: Mutex<remotes::Follow>,
+    /// Answers searches while sharing is on, and the meeting point's question while `meet` is on;
+    /// `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
     pub search_slot: tokio::sync::Semaphore,
@@ -669,6 +679,9 @@ async fn run(
             .map(Mutex::new),
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
+        meet: Mutex::new(meet::Meet::new(s.meet)),
+        keep: Mutex::default(),
+        follow: Mutex::default(),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),
@@ -751,17 +764,13 @@ async fn run(
         logln!("\nCould not start sharing: it needs the bridge's data directory (not with --no-cache, or while another bridge uses it).");
     }
     if share::start_on(flag("--share"), saved_on) && app.shares.is_some() {
-        match api::start_sharing(&app).await {
-            Ok(p) => {
-                let links = app
-                    .shares
-                    .as_ref()
-                    .map_or(0, |s| s.lock().unwrap().links.len());
-                let at = share::addrs_line(&api::share_addrs(), p);
-                logln!("{}", sharing_line(&at, links));
-            }
-            Err((_, m)) => logln!("\nCould not start sharing: {m}"),
-        }
+        app.keep.lock().unwrap().share.want(true);
+        api::open_sharing(&app, true).await;
+    }
+    // sharing opened the UDP port already, if it is on
+    api::answer_udp(&app).await;
+    if app.shares.is_some() || app.settings.is_some() {
+        tokio::spawn(api::keep_up(app.clone()));
     }
     if open {
         open_page(&link);
@@ -888,6 +897,16 @@ fn lan_line(quiet: bool, link: &str) -> String {
 /// The way to turn it off is named as the page names it (js/nav.js).
 fn sharing_line(at: &str, links: usize) -> String {
     format!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). To turn it off, open devices, then sharing, in the page.")
+}
+
+/// Sharing is on and could not be opened: the only line until it is.
+fn sharing_waits_line(why: &str) -> String {
+    format!("\nSharing is on but cannot start yet: {why}. The bridge keeps trying.")
+}
+
+/// Sharing goes on at another address than the last line said.
+fn sharing_moved_line(at: &str) -> String {
+    format!("This computer's address changed: sharing is now at {at}. A link made before may name the old one.")
 }
 
 /// Start this same program again, from the same path, with the arguments it was started with
@@ -1281,7 +1300,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 /// `cache::counter_ran_ahead`); 7-37 s with 32 over 9 runs; 16 looked as good (3 runs).
 /// Suggestive, not settled: one swarm, one piece size, few runs. It caps one peer at 32 x 16 KiB a
 /// round trip, about 2.6 MB/s at 200 ms, for every torrent, so a torrent with few fast distant
-/// seeds may fetch slower than with 128; fast seeds and 2-16 MiB pieces were never measured.
+/// seeds may fetch slower than with 128; fast seeds and 2-16 MiB pieces were never measured. Those
+/// numbers are from stock librqbit. Kept with the patched one (`Cargo.toml`), whose real-swarm runs
+/// all used it; what it costs there is in CLAUDE.md, "One piece holding a player".
 pub const REQUEST_WINDOW: usize = 32;
 /// Peers per torrent without a `peerLimit` setting.
 pub const PEERS_DEFAULT: u64 = 250;
@@ -1568,6 +1589,17 @@ mod tests {
         // the page's own labels
         let nav = include_str!("../../js/nav.js");
         assert!(nav.contains("devices: 'devices'") && nav.contains("sharing: 'sharing'"));
+    }
+
+    #[test]
+    fn the_lines_about_waiting_and_moving_say_what_and_no_secret() {
+        let w = sharing_waits_line("port 6683 is in use");
+        assert!(w.contains("port 6683 is in use") && w.contains("keeps trying"));
+        let m = sharing_moved_line("192.168.1.31:6683 (this network)");
+        assert!(m.contains("now at 192.168.1.31:6683"));
+        for l in [w, m] {
+            assert_eq!(log::redact(&l), l);
+        }
     }
 
     #[test]

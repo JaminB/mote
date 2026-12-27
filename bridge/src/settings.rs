@@ -40,6 +40,7 @@ pub const LIVE: &[&str] = &[
     "trackerList",
     "fromMotes",
     "health",
+    "meet",
 ];
 /// Applied when the bridge starts.
 pub const AT_START: &[&str] = &[
@@ -87,6 +88,9 @@ pub struct Settings {
     pub peer_port: Option<u64>,
     /// Stream health: ask public trackers how many share a torrent (`POST /health`, `health.rs`).
     pub health: bool,
+    /// The meeting point (`meet.rs`): tell a device on this machine's own networks which address it
+    /// has there. Off by default, applied at once.
+    pub meet: bool,
 }
 
 impl Default for Settings {
@@ -108,6 +112,7 @@ impl Default for Settings {
             incoming: false,
             peer_port: None,
             health: true,
+            meet: false,
         }
     }
 }
@@ -170,6 +175,7 @@ impl Settings {
             "incoming": self.incoming,
             "peerPort": opt(self.peer_port),
             "health": self.health,
+            "meet": self.meet,
         })
     }
 
@@ -229,6 +235,7 @@ impl Settings {
                 "incoming" => s.incoming = boolean(k, v)?,
                 "peerPort" => s.peer_port = size(k, v, MIN_PEER_PORT, MAX_PEER_PORT)?,
                 "health" => s.health = boolean(k, v)?,
+                "meet" => s.meet = boolean(k, v)?,
                 _ => return Err(format!("unknown setting {k:?}")),
             }
         }
@@ -277,6 +284,10 @@ impl Settings {
         // stream health (on) as trackerList: written only when off
         if self.health {
             m.remove("health");
+        }
+        // the meeting point (off) as fromMotes: written only when on
+        if !self.meet {
+            m.remove("meet");
         }
         serde_json::to_vec_pretty(&Value::Object(m)).unwrap_or_default()
     }
@@ -626,6 +637,54 @@ mod tests {
         assert!(Settings::parse_file(br#"{"v":1,"health":"off"}"#).is_err());
         assert_eq!(d.to_json()["health"], true);
         assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
+    }
+
+    /// The meeting point, off by default, applied at once; a boolean and nothing else (no address,
+    /// port or device can be named).
+    #[test]
+    fn meet_is_a_switch_off_by_default() {
+        let d = Settings::default();
+        assert!(!d.meet, "off by default");
+        let on = patch(r#"{"meet":true}"#).unwrap();
+        assert_eq!(
+            on,
+            Settings {
+                meet: true,
+                ..d.clone()
+            },
+            "nothing else"
+        );
+        assert!(
+            !on.patch(br#"{"meet":false}"#, Locks::default())
+                .unwrap()
+                .meet
+        );
+        for bad in [
+            r#"{"meet":"on"}"#,
+            r#"{"meet":null}"#,
+            r#"{"meet":1}"#,
+            r#"{"meet":6683}"#,
+            r#"{"meet":"192.168.1.20"}"#,
+            r#"{"meet":{"on":true,"port":6683}}"#,
+            r#"{"meet":true,"meetPort":6683}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+        assert!(LIVE.contains(&"meet") && !AT_START.contains(&"meet"));
+        assert!(on.pending(&d).is_empty(), "nothing waits for a restart");
+        assert_eq!(Settings::parse_file(&on.file_bytes()).unwrap(), on);
+        assert!(
+            !Settings::parse_file(br#"{"v":1,"dht":false}"#)
+                .unwrap()
+                .meet,
+            "a file from before it reads as off"
+        );
+        assert!(Settings::parse_file(br#"{"v":1,"meet":"on"}"#).is_err());
+        let off = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(!off.contains("meet"), "written only when on: {off}");
+        let written = String::from_utf8(on.file_bytes()).unwrap();
+        assert!(written.contains("\"meet\": true"), "{written}");
+        assert_eq!(d.to_json()["meet"], false, "/bridge says it");
     }
 
     /// Stream health and streaming from other Motes together: each written only when it differs

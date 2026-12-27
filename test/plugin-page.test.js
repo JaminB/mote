@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -31,6 +31,10 @@ describe('plugin-page: words', () => {
     expect(sourceText({ kind: 'dir' })).toBe('folder ')
     expect(sourceText({ kind: 'library', name: 'mote-library-2026-12-01.mote' })).toBe('library file mote-library-2026-12-01.mote')
     expect(sourceText({ kind: 'library' })).toBe('library file')
+    expect(librarySource('b.mote', { kind: 'repo', address: 'github.com/a/b', commit: 'x' })).toEqual({ kind: 'library', name: 'b.mote', address: 'github.com/a/b' })
+    expect(librarySource('b.mote', { kind: 'library', address: 'github.com/a/b' }).address).toBe('github.com/a/b')
+    for (const s of [null, { kind: 'zip', name: 'p.zip' }, { kind: 'zip', address: 'github.com/a/b' }, { kind: 'repo', address: 'not one' }]) expect(librarySource('b.mote', s)).toEqual({ kind: 'library', name: 'b.mote' })
+    expect(sourceText({ kind: 'library', name: 'b.mote', address: 'github.com/a/b' })).toBe('library file b.mote, said to be from repository github.com/a/b')
     expect(sourceText({ kind: '?' })).toBe('unknown source')
     expect(sourceText(null)).toBe('unknown source')
   })
@@ -44,6 +48,8 @@ describe('plugin-page: words', () => {
     expect(c.nothing).toBe(false)
     expect(c.settingsNote).toBe(null)
     expect(consentModel(M, { kind: 'library', name: 'a.mote' }, { settings: true }).settingsNote).toBe('Its settings from the file are applied after it is installed.')
+    expect(consentModel(M, { kind: 'library' }, { keys: { absent: 1 } }).settingsNote).toBe('It needs its key again: type it in under its settings once it is installed.')
+    expect(consentModel(M, { kind: 'library' }, { settings: true, keys: { absent: 2 } }).settingsNote).toBe('Its settings from the file are applied after it is installed. It needs its keys again: type them in under its settings once it is installed.')
     expect(consentModel(M, { kind: 'library', name: 'a.mote' }).facts).toContainEqual(['from', 'library file a.mote'])
     const u = consentModel(M, { kind: 'zip' }, { update: { permissions: ['net'], hosts: ['archive.org'] } })
     expect(u.title).toBe('update Finder to 1.2.0?')
@@ -51,6 +57,59 @@ describe('plugin-page: words', () => {
     expect(u.permissions.find(p => p.id === 'ui').added).toBe(false)
     expect(u.hosts[0].added).toBe(true)
     expect(u.confirm).toBe('update')
+    // an installed plugin keeps its settings unless the user chooses the file's
+    const rep = { name: 'Finder', version: '1.1.0', source: { kind: 'library', name: 'mine.mote' } }
+    const up = consentModel(M, { kind: 'library', name: 'a.mote' }, { settings: true, replaces: rep })
+    expect(up.settingsNote).toBe(null)
+    expect(up.settingsChoice).toBe('replace my settings with the ones in the file')
+    expect(consentModel(M, { kind: 'library' }, { settings: false, replaces: rep }).settingsChoice).toBe(null)
+    expect(consentModel(M, { kind: 'library' }, { settings: true }).settingsChoice).toBe(null)
+    // a key left behind, or one that goes along to a site it did not go to before
+    const say = (keys, hosts = []) => consentModel(M, { kind: 'zip' }, { replaces: { ...rep, source: { kind: 'zip' } }, update: { permissions: [], hosts }, keys }).warnings.filter(w => !/different source/.test(w))
+    expect(say({ lost: 1 })).toEqual(['The key you typed in is not handed to this copy: type it in again under its settings if you trust it.'])
+    expect(say({ lost: 2 }).join()).toMatch('The keys you typed in are not handed to this copy: type them in again')
+    expect(say({ kept: 1 })).toEqual([])
+    expect(say({ kept: 1 }, ['archive.org'])).toEqual(['It keeps the key you typed in and may send it to the new site.'])
+    expect(say({ kept: 2 }, ['a.org', 'b.org'])).toEqual(['It keeps the keys you typed in and may send them to the new sites.'])
+    // what the old one stored: asked about only when there is some, and off is the deletion
+    expect(consentModel(M, { kind: 'zip' }, { replaces: rep })).toMatchObject({ dataChoice: null, dataNote: null })
+    expect(consentModel(M, { kind: 'zip' }, { replaces: rep, data: { bytes: 2048 } })).toMatchObject({
+      dataChoice: 'hand over what the old one stored (2.0 KB)',
+      dataNote: 'Without it that data is deleted and cannot be brought back.',
+      confirm: 'update',
+      confirmDrop: 'update and delete its data'
+    })
+    // the long label is cut to fit a small screen
+    expect(consentModel({ ...M, version: '0.0.1' }, { kind: 'zip' }, { replaces: { ...rep, version: '9.0.0' }, data: { bytes: 1 } })).toMatchObject({ confirm: 'replace with the older version', confirmDrop: 'replace and delete its data' })
+    // what other Motes say of the package: passed on as it is, and nothing else changes
+    const plain = consentModel(M, { kind: 'zip' })
+    expect(plain.hint).toBe(null)
+    expect(consentModel(M, { kind: 'zip' }, { hint: '“Den” says it runs 1.0.0.' })).toEqual({ ...plain, hint: '“Den” says it runs 1.0.0.' })
+    // a commit or a pull request under somebody's address
+    for (const replaces of [null, rep]) {
+      expect(consentModel(M, { kind: 'repo', address: 'github.com/a/b@refs/pull/9/head' }, { replaces }).warnings[0]).toMatch('may be somebody else’s, not the owner’s')
+      expect(consentModel(M, { kind: 'repo', address: 'github.com/a/b@v1' }, { replaces }).warnings.join()).not.toMatch('somebody else')
+    }
+    // two zips are two sources, and are called that
+    const zip = { ...rep, source: { kind: 'zip', name: 'a.zip' } }
+    expect(consentModel(M, { kind: 'zip', name: 'a.zip' }, { replaces: zip }).warnings.join()).toMatch('different source')
+    expect(consentModel(M, { kind: 'zip' }, { replaces: zip }).confirmDrop).toBe(null)
+    // from a repository, the bridge’s copy on offer: the update that keeps both
+    const fromRepo = consentModel(M, { kind: 'disk' }, { replaces: { ...rep, source: { kind: 'repo', address: 'github.com/a/b' } }, data: { bytes: 1 }, keys: { lost: 1 } })
+    expect(fromRepo.dataNote).toBe('Without it that data is deleted and cannot be brought back. An update from github.com/a/b keeps it.')
+    expect(fromRepo.warnings.join()).toMatch('if you trust it. An update from github.com/a/b keeps it.')
+    expect(consentModel(M, { kind: 'zip' }, { replaces: zip, data: { bytes: 1 }, again: true }).warnings[0]).toBe('This asks again: the plugin stored something meanwhile.')
+    expect(doneWords(M, {})).toBe(`${M.name} ${M.version} installed`)
+    expect(doneWords(M, { replaced: true })).toBe(`${M.name} ${M.version} updated`)
+    expect(doneWords(M, { replaced: true, data: true })).toBe(`${M.name} ${M.version} updated. What the old one stored was deleted`)
+    expect(doneWords(M, { replaced: true, data: true, kept: true })).toBe(`${M.name} ${M.version} updated, with what the old one stored`)
+    expect(consentModel(M, { kind: 'zip' }, { replaces: rep, data: { bytes: null } }).dataChoice).toBe('hand over what the old one stored')
+    // the bridge's copy may have been replaced from any paired browser: never taken for the same one
+    expect(consentModel(M, { kind: 'disk' }, { replaces: { ...rep, source: { kind: 'disk' } } }).warnings.join()).toMatch('different source')
+    // two library files are two sources, whatever they are called
+    expect(up.warnings.join()).toMatch('different source')
+    expect(consentModel(M, rep.source, { replaces: rep }).warnings.join()).toMatch('different source')
+    expect(consentModel(M, { kind: 'repo', address: 'x' }, { replaces: { ...rep, source: { kind: 'repo', address: 'x' } } }).warnings).toEqual([])
     const bare = validateManifest({ mote: 1, id: 'a.b', name: 'B', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'm.js', files: ['m.js'] }).manifest
     expect(consentModel(bare, null).nothing).toBe(true)
     expect(consentModel(bare, null).facts.map(f => f[0])).not.toContain('homepage')
@@ -63,6 +122,10 @@ describe('plugin-page: words', () => {
     const ok = rowModel({ ...p, state: 'weird', reason: null, rec: { ...p.rec, enabled: false, bytes: undefined } })
     expect(ok).toMatchObject({ state: 'weird', problem: null, canRestart: false, enabled: false, storage: 0, package: 0, update: null })
     expect(rowModel({ ...p, state: 'idle' }, { repo: { status: 'installed' } }).update).toBeNull()
+    expect(r.retype).toBe(null)
+    const asks = type => rowModel({ ...p, rec: { ...p.rec, retype: ['n', 'gone'], manifest: { ...M, contributes: { ...M.contributes, settings: [{ key: 'n', label: 'n', type }] } } } }).retype
+    expect(asks('text')).toBe('needs its key again: type it in under settings')
+    expect([asks('number'), asks('toggle')]).toEqual([null, null])
   })
   it('sizes and the remove dialog', () => {
     expect(sizeWords(0)).toBe('0 B')
@@ -403,6 +466,7 @@ describe('plugin-page: a setting\'s input', () => {
   it('a number setting takes any number (the host accepts 1.5), a text setting is text', () => {
     expect(settingInput({ type: 'number' })).toEqual({ type: 'number', step: 'any' })
     expect(settingInput({ type: 'text' })).toEqual({ type: 'text', step: null })
+    expect(settingInput({ type: 'text', secret: true })).toEqual({ type: 'password', step: null, autocomplete: 'new-password' })
   })
 })
 

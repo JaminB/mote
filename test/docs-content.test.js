@@ -162,6 +162,13 @@ describe('docs: what a user can see or set is described', () => {
     expect(inBold(label), `docs/ does not describe the bridge setting "${label}" (${f.key}, js/bridgeinfo.js). In docs/bridge.md, under Settings, write **${label}** and say what it does, when it applies and what it tells whom.`).toBe(true)
   })
 
+  it.each(settingFields().filter(f => f.more).map(f => [f.label, f]))('**more** beside **%s** leads to a heading that describes it', (label, f) => {
+    const { src, nodes } = byId.get('bridge')
+    expect(headingIdsOf(nodes), `docs/bridge.md has no heading #${f.more} (${f.key}, js/bridgeinfo.js)`).toContain(f.more)
+    const part = src.split(/^#+ /m).find(p => p.split('\n')[0].toLowerCase().replaceAll(' ', '-') === f.more)
+    expect(part, `docs/bridge.md, #${f.more} does not describe **${label}**`).toContain(`- **${label}**`)
+  })
+
   const sections = () => {
     const row = pivotRow({ tabs: [{ pid: 'a.b', id: 't', label: 't', name: 'A' }] }).map(p => p.label)
     const devices = subnavFor({ view: 'bridges', tab: 'libraries' }, { bridge: true, nearbyKnown: true }).links.map(l => l.label)
@@ -244,8 +251,8 @@ describe('docs: shipped and kept offline', () => {
     // two links: in the remote's menu (function mainMenu) and on its pair screen (function pairScreen)
     const remote = read('remote/remote.js')
     for (const fn of ['mainMenu', 'pairScreen']) {
-      const body = remote.slice(remote.indexOf(`function ${fn} (`), remote.indexOf('\nfunction ', remote.indexOf(`function ${fn} (`) + 1))
-      expect(body, `remote/remote.js: ${fn} has no help link to the remotes guide (href: REMOTE_HELP)`).toMatch(/href: REMOTE_HELP/)
+      const body = remote.slice(remote.indexOf(`function ${fn} (`), remote.indexOf('\n  function ', remote.indexOf(`function ${fn} (`) + 1))
+      expect(body, `remote/remote.js: ${fn} has no help link to the remotes guide (href: at(REMOTE_HELP))`).toMatch(/href: at\(REMOTE_HELP\)/)
     }
   })
 })
