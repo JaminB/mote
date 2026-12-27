@@ -24,7 +24,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { soon, whenFree, mayLook, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
-import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
+import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -3710,7 +3710,7 @@ function openTheater (hash, idx) {
     hash, idx, kind: f.m.kind, loader, stage: h('div', { class: 'stage held' }, loader.el),
     phase: 'start', wantPlay: true, seek: null, stall: false, stallAt: 0, verdict: null, fx: null, error: null, loaded: false,
     opened: Date.now(), recv: -1, recvAt: Date.now(), activeId: null, activeAt: Date.now(), noticeShown: false, noticeUntil: 0,
-    codec: f.m.acodec || null
+    codec: f.m.acodec || null, gone: new AbortController() // aborted when the player closes
   }
   tv.tracks = pluginTracks(tv)
   tv.headMark = makeMark()
@@ -4355,29 +4355,44 @@ async function fillTheater (t, idx, kind) {
   loadSubtitles(t, idx, v)
 
   // Decide BEFORE anything plays whether the browser can decode this file's audio.
-  const verdict = await probeAudio(url, () => tv !== mine)
+  const verdict = await soundVerdict({
+    header: signal => MKV.test(f.path) ? headerAudio(f, signal) : Promise.resolve(null),
+    probe: signal => probeAudio(url, signal, () => tv !== mine),
+    ready: hasMetadata(v, mine.gone.signal),
+    signal: mine.gone.signal
+  })
   if (tv !== mine) return
   mine.verdict = verdict
   if (verdict === 'silent' || (verdict === 'unknown' && hintsUndecodableAudio(f.path))) fixAudio(mine, true)
   tickTheater(mine)
 }
 
+const MKV = /\.(mkv|mka|webm)$/i
+const canPlay = mime => !!document.createElement('video').canPlayType(mime) || !!globalThis.MediaSource?.isTypeSupported(mime)
+// A Matroska file names its codecs in its first bytes: no need to play it to know (audioguard.js).
+async function headerAudio (f, signal) {
+  const { audioCodecs } = await import('./mkv.js')
+  return headerVerdict(await audioCodecs((start, n) => readRange(f, start, start + n - 1, 120000, signal), f.length), canPlay)
+}
+
 // Play the file muted in a hidden element and see whether any audio gets decoded.
 // Chromium: webkitAudioDecodedByteCount; Firefox: mozHasAudio. 'unknown' elsewhere. The 9 s budget
 // starts once the element has data: with slow peers the first frame can take far longer than that.
-async function probeAudio (url, gone = () => false, maxMs = 9000) {
+async function probeAudio (url, signal, gone, maxMs = 9000) {
   const p = document.createElement('video')
   const moz = 'mozHasAudio' in p
   if (p.webkitAudioDecodedByteCount === undefined && !moz) return 'unknown'
   p.muted = true; p.preload = 'auto'; p.crossOrigin = 'anonymous'; p.playsInline = true
   p.style.cssText = 'position:fixed;left:-9999px;width:2px;height:2px;opacity:0;pointer-events:none'
   document.body.append(p)
+  const end = () => { p.pause(); p.removeAttribute('src'); p.load(); p.remove() } // also ends a play() still waiting for data
+  signal.addEventListener('abort', end, { once: true })
   try {
     p.src = url
     await p.play().catch(() => {})
     const begun = Date.now()
     let t0 = begun
-    while (!gone() && Date.now() - begun < 300000) {
+    while (!signal.aborted && !gone() && Date.now() - begun < 300000) {
       await sleep(250)
       if (p.error) return 'unknown'
       if (moz) { if (p.readyState >= 1) return p.mozHasAudio ? 'ok' : 'silent'; continue }
@@ -4387,7 +4402,7 @@ async function probeAudio (url, gone = () => false, maxMs = 9000) {
       if (Date.now() - t0 > maxMs) return 'unknown'
     }
     return 'unknown'
-  } finally { p.pause(); p.removeAttribute('src'); p.load(); p.remove() }
+  } finally { signal.removeEventListener('abort', end); end() }
 }
 
 // Mid-playback safety net (probe inconclusive, or the audio vanished later).
@@ -4419,7 +4434,7 @@ const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memo
 // the caller removes. still(): the caller still wants it. needLength: a slice must also tell the file's
 // length (the dock's stand-in). -> a PcmPlayer source: { slicer } or a File
 async function convertSource (f, { kind, signal, set, name, still = () => true, needLength = false }) {
-  const raw = (start, length) => readRange(f, start, start + length - 1, 120000, signal) // rejects once cancelled
+  const raw = (start, length, { ms = 120000 } = {}) => readRange(f, start, start + length - 1, ms, signal) // rejects once cancelled
   const read = exactReader(raw)
   const quiet = e => { if (e.name === 'AbortError') throw e; return null }
   if (kind === 'mkv') {
@@ -4464,6 +4479,7 @@ const removeOpfs = name => navigator.storage.getDirectory().then(r => r.removeEn
 
 async function fixAudio (mine, auto = false) {
   if (!mine?.video) return
+  if (mine.error || mine.video.error) return // no picture to give the sound to
   if (mine.fixing) return skipAudio(mine)
   if (mine.player) return toast('Audio is already converted.')
   const v = mine.video; const hash = mine.hash; const idx = mine.idx
@@ -4475,13 +4491,13 @@ async function fixAudio (mine, auto = false) {
   mine.fx = { phase: 'index' }; mine.noticeShown = false
   // the loader offers "play without sound" (and cancel) while converting: one way out, not two
   mine.fixing = true; mine.fixBtn.hidden = true
+  mine.abort = new AbortController() // from the start: "play without sound" may come before the film's length does
   let ok = false
   try {
-    if (v.readyState < 1) await new Promise(r => v.addEventListener('loadedmetadata', r, { once: true }))
+    if (!await hasMetadata(v, mine.abort.signal)) return
     const fx = await import('./fixaudio.js')
-    mine.abort = new AbortController()
     yieldDockConverter() // one converter at a time: ffmpeg.wasm is shared
-    const kind = /\.(mkv|mka|webm)$/i.test(f.path) ? 'mkv' : 'copy'
+    const kind = MKV.test(f.path) ? 'mkv' : 'copy'
     mine.opfsName = newTemp(hash, idx) // known before the copy starts, so a cancelled one is removed
     const source = await convertSource(f, { kind, signal: mine.abort.signal, set, name: mine.opfsName, still: () => tv === mine })
     if (tv !== mine || mine.abort.signal.aborted) return
@@ -4580,7 +4596,7 @@ function disposeTheater () {
   tv.tracks.dispose()
   clearInterval(tv.watch); clearInterval(tv.tick); clearInterval(tv.alive)
   tv.loader.swarm.end()
-  tv.abort?.abort()
+  tv.gone.abort(); tv.abort?.abort()
   tv.player?.destroy()
   if (tv.fixing) import('./fixaudio.js').then(fx => fx.cancel())
   if (tv.opfsName) removeOpfs(tv.opfsName)

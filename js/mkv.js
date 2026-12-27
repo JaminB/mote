@@ -6,9 +6,12 @@
 //
 // read(start, length) -> Promise<Uint8Array> is the only I/O; everything else is pure.
 
-const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEKID: 0x53ab, SEEKPOS: 0x53ac, INFO: 0x1549a966, SCALE: 0x2ad7b1, DURATION: 0x4489, CLUSTER: 0x1f43b675, CUES: 0x1c53bb6b, CUEPOINT: 0xbb, CUETIME: 0xb3, CUETRACKPOS: 0xb7, CUECLUSTERPOS: 0xf1 }
+const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEKID: 0x53ab, SEEKPOS: 0x53ac, INFO: 0x1549a966, SCALE: 0x2ad7b1, DURATION: 0x4489, CLUSTER: 0x1f43b675, CLUSTERTIME: 0xe7, CUES: 0x1c53bb6b, CUEPOINT: 0xbb, CUETIME: 0xb3, CUETRACKPOS: 0xb7, CUECLUSTERPOS: 0xf1 }
 const MAX_LEVEL1 = 400 // level-1 elements to step over before the first cluster (attachments, tags...)
 export const MAX_SLICE = 256 * 1024 * 1024 // most bytes worth fetching for one chunk of audio
+const PEEK_WAIT = 1000 // ms that look may take: its bytes can be in a piece that is not there yet
+const PEEK_CLUSTER = 64 // bytes that hold a cluster's own time (first in it, or after a checksum)
+const END_MARGIN = 0.25 // s past the wanted end the next cluster must begin at
 const MAX_BODY = 48 * 1024 * 1024 // refuse absurd SeekHead / Info / Cues sizes
 
 /** Element header at offset o: { id, size (-1 = unknown), len (header bytes) }, or null if bytes run out. */
@@ -71,7 +74,7 @@ export function parseCues (body, segStart, scale) {
 /**
  * Index a Matroska file. Returns null when it is not Matroska or has no usable Cues (the caller
  * then falls back to another way of feeding ffmpeg).
- * -> { head, dataEnd, cues: [{ t seconds, pos bytes }], duration seconds | null, start seconds }
+ * -> { head, dataEnd, scale (ns per tick), cues: [{ t seconds, pos bytes }], duration seconds | null, start seconds }
  *    start = timestamp of the first cluster. Players show the film from 0, so add it to player time
  *    to get a timestamp in the file.
  *    head = offset of the first cluster: bytes [0, head) are the header ffmpeg needs.
@@ -121,6 +124,7 @@ export async function indexMkv (read, size) {
   return {
     head,
     dataEnd: cuesAt > head ? cuesAt : size, // Cues written after the clusters mark where they end
+    scale,
     cues,
     start: cues[0].pos === head ? cues[0].t : 0,
     duration: Number.isFinite(duration) && duration > 0 ? duration * scale / 1e9 : null
@@ -142,20 +146,50 @@ export function clusterRange (index, t0, t1, lead = 0.5, tail = 1) {
   return { start, end }
 }
 
+function joined (parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let o = 0
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
+}
+
+/** When the cluster at the start of b begins, in seconds of the file: null when that cannot be read there. */
+function clusterTime (b, scale) {
+  const h = readHeader(b, 0)
+  if (h?.id !== ID.CLUSTER) return null
+  const t = children(b.subarray(h.len)).find(c => c.id === ID.CLUSTERTIME)
+  return t ? readUint(t.data) * scale / 1e9 : null
+}
+
 /**
  * Cuts the file for the converter (fixaudio.js), like asfSlicer: `header()` and `body(t0, t1)` -> the
- * clusters around t0..t1. read(start, length) must return exactly that many bytes (audioguard.js exactReader).
+ * clusters around t0..t1. A cue is a keyframe's time and its cluster may begin seconds before it, so the cluster
+ * after the slice is asked when it begins, and while that is too early the slice goes on to the next cue. No answer in
+ * time: the slice ends at the cue. read(start, length, { ms }) must return exactly that many bytes (audioguard.js
+ * exactReader), or throw; after ms at the latest.
  */
 export function mkvSlicer (index, read) {
+  const peek = (at, n) => read(at, n, { ms: PEEK_WAIT }).catch(e => { if (e.name === 'AbortError') throw e; return new Uint8Array(0) })
   return {
     head: index.head,
     start: index.start || 0,
     duration: index.duration,
+    until: index.cues[index.cues.length - 1].t - (index.start || 0), // the film goes on at least this long
     header: () => read(0, index.head),
-    body (t0, t1) {
+    async body (t0, t1) {
+      const { cues, dataEnd, scale = 1e6 } = index
       const { start, end } = clusterRange(index, t0, t1)
-      if (end - start > MAX_SLICE) return Promise.reject(new Error('this file\'s index is too coarse to convert in place'))
-      return read(start, end - start)
+      if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
+      const parts = []
+      for (let from = start, to = end; ;) {
+        parts.push(await read(from, to - from))
+        const next = to < dataEnd ? clusterTime(await peek(to, Math.min(PEEK_CLUSTER, dataEnd - to)), scale) : null
+        if (next === null || next >= t1 + END_MARGIN) break
+        from = to
+        to = cues.find(c => c.pos > from)?.pos ?? dataEnd
+        if (to - start > MAX_SLICE) break
+      }
+      return parts.length > 1 ? joined(parts) : parts[0]
     }
   }
 }
@@ -178,11 +212,12 @@ export function largestRange (index, chunk) {
 // What a library tile can show without playing the file: running time, picture size, title and an
 // attached cover (mkvmerge's cover.jpg / small_cover.jpg). Attachments are often fonts of tens of MB,
 // so only their small leading fields are read, and the data of the one picture chosen.
-const P = { TRACKS: 0x1654ae6b, ATTACH: 0x1941a469, TITLE: 0x7ba9, ENTRY: 0xae, TYPE: 0x83, VIDEO: 0xe0, PW: 0xb0, PH: 0xba, FILE: 0x61a7, FNAME: 0x466e, FMIME: 0x4660, FDATA: 0x465c }
+const P = { TRACKS: 0x1654ae6b, ATTACH: 0x1941a469, TITLE: 0x7ba9, ENTRY: 0xae, TYPE: 0x83, VIDEO: 0xe0, PW: 0xb0, PH: 0xba, CODEC: 0x86, FILE: 0x61a7, FNAME: 0x466e, FMIME: 0x4660, FDATA: 0x465c }
+export const MAX_TRACKS = 4 << 20 // most bytes of track descriptions worth reading for their codecs
 export const PEEK_LIMITS = { level1: 64, info: 64 * 1024, tracks: 256 * 1024, files: 64, fileHead: 4096, picture: 4 << 20 }
 const COVER_RANK = ['cover', 'poster', 'folder', 'cover_land', 'small_cover']
 const IMAGE_NAME = /\.(?:jpe?g|png|webp)$/i
-const utf8 = b => new TextDecoder().decode(b).replace(/\0+$/, '').trim()
+const utf8 = b => new TextDecoder().decode(Uint8Array.from(b)).replace(/\0+$/, '').trim()
 
 // Headers of the children in a buffer that may end inside the last one: [{ id, at (body offset), size }].
 function headers (b) {
@@ -195,6 +230,46 @@ function headers (b) {
     o += h.len + h.size
   }
   return out
+}
+
+/**
+ * The codec of every audio track, from the header alone: ['A_EAC3', ...], [] for a file without sound. null when
+ * the header does not say it for certain (not Matroska, tracks after the clusters, anything missing or cut off).
+ * Throws whatever read throws.
+ */
+export async function audioCodecs (read, size) {
+  const top = await read(0, Math.min(64, size))
+  const ebml = readHeader(top, 0)
+  if (!ebml || ebml.id !== ID.EBML || ebml.size < 0) return null
+  let off = ebml.len + ebml.size
+  const seg = readHeader(await read(off, 12), 0)
+  if (!seg || seg.id !== ID.SEGMENT) return null
+  off += seg.len
+  for (let i = 0; i < PEEK_LIMITS.level1 && off < size; i++) {
+    const h = readHeader(await read(off, 12), 0)
+    if (!h || h.size < 0 || h.id === ID.CLUSTER) return null
+    if (h.id !== P.TRACKS) { off += h.len + h.size; continue }
+    if (h.size > MAX_TRACKS) return null
+    const body = await read(off + h.len, h.size)
+    const tracks = wholeChildren(body)
+    if (body.length !== h.size || !tracks) return null
+    const out = []
+    for (const t of tracks) {
+      if (t.id !== P.ENTRY) continue
+      const kids = wholeChildren(t.data)
+      const type = kids?.find(x => x.id === P.TYPE)
+      if (!type) return null
+      if (readUint(type.data) === 2) out.push(utf8(kids.find(x => x.id === P.CODEC)?.data || []))
+    }
+    return out
+  }
+  return null
+}
+// children(), or null when a malformed one hides what follows it
+function wholeChildren (body) {
+  const list = children(body)
+  const end = list.length ? list[list.length - 1].data : null
+  return (end ? end.byteOffset + end.length : body.byteOffset) === body.byteOffset + body.length ? list : null
 }
 
 /** Which of an MKV's attachments to show: an image, cover names first. [{ name, mime }] -> index or -1 */

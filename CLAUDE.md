@@ -416,7 +416,7 @@ js/infosource.js where an item's lookup stands, "no details", look up again, its
 js/matchpick.js "pick a match": the pick's formats, the sheet's fields, order, words and states (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
-js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, and the peek (length, size, attached cover) (tested)
+js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, its audio tracks' codecs, and the peek (length, size, attached cover) (tested)
 js/asf.js       Windows Media (ASF/WMA): header, packet send times, the packets that cover a stretch of time (tested)
 js/dockaudio.js the dock's undecodable audio: which files convert at once, where they are read, the silent stand-in,
                 temporary copies' names and locks (tested)
@@ -489,7 +489,7 @@ js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
-js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
+js/audioguard.js  whether a film's sound plays (header or probe), and keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS in the theater and WMA/APE in the dock (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
 js/plugin-zip.js       zip reader/writer with the package limits      (tested)
@@ -966,6 +966,30 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   decodes it. ASF without a fixed packet size, or a live broadcast, is copied whole. A part of a book starts only once
   20 s are converted (a second or two), so the gap between files is longer than for MP3.
   `.ac3`/`.dts` files are not counted as audio (beside a film they are its other soundtracks), so they never reach the dock.
+* A Matroska film's slices for the converter (`mkvSlicer`): a cue gives a keyframe's time, and its cluster may begin up to a
+  few seconds earlier, so a slice cut at the cue lost the last sound of its 10 s (up to 1.6 s, 0 to 6% of the chunks of a
+  film). The cluster after the slice is now asked when it begins and the slice goes on while that is too early. That look is a
+  read of its own of 64 bytes and at most 1 s: its bytes can lie in a torrent piece that is not there yet, and the slice
+  must not wait for them. Without an answer the slice ends at the cue, so its last sound can be missing, as before. A slice's
+  sound goes to 48 kHz before ffmpeg places it: 44.1 and 32 kHz tracks lost more sound with every chunk. Checked in the
+  vendored converter in headless Chrome: made AC3 and DTS files (length, gaps, the tone's place) and nine real films
+  against native ffmpeg; 48 kHz output is unchanged byte for byte. Not checked by ear.
+  A slice in a gap of a DTS track makes ffmpeg fail; `soundless` (`pcm.js`) knows it by its words and it counts as silence,
+  in a film of unknown length too. There an empty or short chunk is otherwise the end, unless the index has a cue after
+  it (`until`), as for a gap in AC3, which gives nothing without an error. Only for DTS: a TrueHD track whose every
+  packet is broken gives the same words, and that is a failure.
+  The failed run damages the converter (later runs crash with "memory access out of bounds" or hang), so the next run gets a
+  fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
+* Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read first, and the hidden player
+  probes only once that gave no answer or the video knows its metadata: a header read that hangs must not hold up a film
+  that is there. The header settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
+  them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
+  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Never both
+  while nothing of the film comes: each holds one of the browser's six connections to the bridge, and with both a window
+  whose film does not arrive kept the film of a second window waiting. Checked
+  in headless Chrome: on 19 real and 14 made files, no "silent" the probe did not also give, in about 10 ms instead of
+  1.6 s; on five of them at 200 KB/s with nothing cached, no later than the probe alone; and in the page with a stand-in bridge. Not run: other
+  browsers, a real swarm. A Matroska film with no audio track still goes through the probe, which calls it silent.
 * A film that plays with no buffered ranges (`mediaFacts` `blind`, `bufferStep` in `stages.js`): Chrome 159 on Windows
   played one Matroska file (HEVC, two AAC tracks, 40 text tracks, a negative start time) with `video.buffered` empty the
   whole time, so the loader's "seconds ahead" never came and it sat on "buffering video" for ever, at any download

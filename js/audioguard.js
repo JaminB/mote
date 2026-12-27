@@ -11,9 +11,10 @@ const known = d => Number.isFinite(d) && d > 0
 
 /**
  * One file's conversion, chunk by chunk. Only the file's duration says where the audio ends: a short or
- * failed chunk in the middle is a gap, and the sound has to come back after it.
+ * failed chunk in the middle is a gap, and the sound has to come back after it. until: seconds the film surely has,
+ * for one whose duration is not known.
  */
-export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
+export function createChunkPlan ({ chunk, duration = null, until = 0, used: before = 0 }) {
   const last = known(duration) ? Math.max(0, Math.ceil(duration / chunk - 0.02) - 1) : Infinity
   const tries = new Map() // chunk -> conversions that failed
   const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
@@ -23,11 +24,12 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
     needsRestart: () => used >= CORE_CHUNKS,
     runs: () => used,
     restarted () { used = 0 },
-    /** A run finished with this many seconds of sound. -> { pad: fill up to a whole chunk, last: index of the final chunk } */
-    converted (idx, seconds) {
+    /** A run finished with this many seconds of sound; gap: its slice holds none, which is not the end. -> { pad: fill up to a whole chunk, last: index of the final chunk } */
+    converted (idx, seconds, gap = false) {
       used++; tries.delete(idx); waits.delete(idx); lost = 0
       if (seconds > 0) good++
       if (last !== Infinity) return { pad: idx < last, last }
+      if (gap || idx * chunk < until) return { pad: true, last }
       if (seconds <= 0) return { pad: false, last: idx - 1 }
       return { pad: false, last: seconds < chunk * 0.98 ? idx : Infinity }
     },
@@ -51,6 +53,61 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
   }
 }
 
+// Matroska's names of the codecs browsers mostly cannot play, and what each is called in a MIME type
+const CODECS = [[/^A_EAC3$/, ['ec-3']], [/^A_AC3(?:\/|$)/, ['ac-3']], [/^A_DTS(?:\/|$)/, ['dtsc', 'dtse', 'dtsh', 'dtsl']], [/^A_(?:TRUEHD|MLP)$/, ['mlpa']]]
+const HEADER_WAIT = 3000 // ms a header still has to answer once the probe could not tell
+const BOXES = ['audio/mp4', 'video/mp4', 'video/x-matroska']
+
+/**
+ * What a film's header says about its sound (mkv.js audioCodecs). can(mime): the browser says it may play that.
+ * -> 'silent': every audio track is one this browser cannot play. A browser skips such a track for one it can
+ * play, so one other track is enough for null: ask by playing (also with no audio track, or codecs unknown).
+ */
+export function headerVerdict (codecs, can) {
+  if (!codecs?.length) return null
+  const dead = c => { const names = CODECS.find(([re]) => re.test(c))?.[1]; return !!names && !names.some(n => BOXES.some(b => can(`${b}; codecs="${n}"`))) }
+  return codecs.every(dead) ? 'silent' : null
+}
+
+/**
+ * Whether a film's sound plays, by the first way that knows: its header, header(signal) -> 'silent' | null, or
+ * playing a little of it, probe(signal) -> 'ok' | 'silent' | 'unknown'. The header is asked first. The probe starts
+ * once that gives no answer, or once `ready` settles (the film is there: a header read that hangs must not hold it
+ * up). Before that it would only hold one more of the browser's six connections to the bridge, and a film whose data
+ * does not come would keep the next window waiting. A probe that cannot tell gives the header `wait` ms more. What is
+ * not needed is stopped, both when signal aborts (the player closed): 'unknown' then.
+ */
+export async function soundVerdict ({ header, probe, ready, signal = null, wait = HEADER_WAIT }) {
+  if (signal?.aborted) return 'unknown'
+  const stop = new AbortController()
+  const never = new Promise(() => {})
+  let timer; let leave
+  const left = new Promise(resolve => { leave = () => resolve('unknown') })
+  signal?.addEventListener('abort', leave)
+  try {
+    const head = header(stop.signal).catch(() => null)
+    const known = head.then(v => v || never)
+    const start = Promise.race([ready, head.then(v => v ? never : null)])
+    const played = start.then(() => stop.signal.aborted ? never : probe(stop.signal))
+    const late = () => new Promise(resolve => { timer = setTimeout(() => resolve('unknown'), wait) })
+    return await Promise.race([left, known, played.then(v => v !== 'unknown' ? v : Promise.race([head.then(h => h || v), late()]))])
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', leave); stop.abort() }
+}
+
+/**
+ * Waits until a media element knows its file. -> true; false when it cannot play it (its error may have come
+ * before or come now) or signal aborts: the wait would never end.
+ */
+export function hasMetadata (v, signal) {
+  if (v.error || signal?.aborted) return Promise.resolve(false)
+  if (v.readyState >= 1) return Promise.resolve(true)
+  return new Promise(resolve => {
+    const ends = [[v, 'loadedmetadata', () => end(true)], [v, 'error', () => end(false)], ...(signal ? [[signal, 'abort', () => end(false)]] : [])]
+    const end = ok => { for (const [t, ev, fn] of ends) t.removeEventListener(ev, fn); resolve(ok) }
+    for (const [t, ev, fn] of ends) t.addEventListener(ev, fn)
+  })
+}
+
 /**
  * read(start, length) that never hands back fewer bytes than asked for. A short read (a stalled download cut
  * off by a timeout) must never reach the converter: it would look like the end of the audio. Tries again, then
@@ -58,9 +115,9 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
  */
 export function exactReader (read, tries = 3) {
   const fault = message => Object.assign(new Error(message), { kind: 'read' })
-  return async (start, length) => {
-    for (let i = 0; i < tries; i++) {
-      const b = await read(start, length).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
+  return async (start, length, more) => { // more.ms: a time limit, and then there is one try
+    for (let i = 0; i < (more?.ms ? 1 : tries); i++) {
+      const b = await read(start, length, more).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
       if (b.length === length) return b
     }
     throw fault('could not read the file (download stalled)')
