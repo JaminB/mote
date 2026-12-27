@@ -973,6 +973,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   vendored converter in headless Chrome: made AC3 and DTS files (length, gaps, the tone's place) and nine real films
   against native ffmpeg; 48 kHz output is unchanged byte for byte. Not checked by ear.
   A slice in a gap of a DTS track makes ffmpeg fail; `soundless` (`pcm.js`) knows it by its words and it counts as silence.
+  The failed run damages the converter (later runs crash with "memory access out of bounds" or hang), so the next run gets a
+  fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
 * Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read while the hidden player
   probes, and settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
   them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
