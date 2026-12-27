@@ -18,7 +18,7 @@ const MIN = 3 // below this while playing -> pause both and rebuffer
 import { AUDIO_AHEAD } from './stages.js'
 import { createChunkPlan } from './audioguard.js'
 import { logDuration } from './dockaudio.js'
-import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain } from './pcm.js'
+import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, soundless } from './pcm.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -85,6 +85,7 @@ export async function convertChunk (idx, { path = '/in/input', abs = false, star
   const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
   const work = (async () => {
     const { code, log } = await exec(f, chunkArgs({ idx, chunk: CH, sr: SR, path, out, abs, start, gapless, rate }))
+    if (code !== 0 && soundless(log)) return new Uint8Array(0)
     const tail = log.slice(-4).join(' | ')
     if (code !== 0) throw fault(/matches no streams|no audio/i.test(tail) ? 'fatal' : 'convert', 'ffmpeg could not read the audio: ' + tail)
     const data = await f.readFile(out)
