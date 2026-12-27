@@ -2,6 +2,11 @@ import { describe, it, expect } from 'vitest'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from '../js/onboard.js'
 
 describe('bridgeNotice', () => {
+  it('a paired browser that is looking for its bridge is told so, never to install one', () => {
+    for (const x of [{}, { declined: true }, { webrtc: false }, { platform: 'ios' }]) for (const view of ['home', 'torrent']) expect(bridgeNotice({ looking: true, view, ...x })).toBe('looking')
+    expect(bridgeNotice({ looking: true, view: 'other' })).toBe('none')
+    expect(bridgeNotice({ looking: true, bridge: true })).toBe('none')
+  })
   it('shows nothing anywhere once a bridge is connected', () => {
     for (const view of ['home', 'torrent', 'other']) {
       for (const platform of ['windows', 'ios', null]) {

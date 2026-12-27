@@ -83,7 +83,7 @@ export function createLimiter ({ perMinute = NET_LIMITS.perMinute, concurrent = 
 }
 
 // Read at most max bytes of a body. -> { bytes, truncated }
-export async function readCapped (body, max) {
+export async function readCapped (body, max, onPart = () => {}) { // onPart: called for every part that arrives
   if (!body) return { bytes: new Uint8Array(), truncated: false }
   const reader = body.getReader()
   const chunks = []
@@ -92,6 +92,7 @@ export async function readCapped (body, max) {
   for (;;) {
     const { value, done } = await reader.read()
     if (done) break
+    onPart()
     if (n + value.length > max) {
       chunks.push(value.subarray(0, max - n)); n = max; truncated = true
       reader.cancel().catch(() => {})

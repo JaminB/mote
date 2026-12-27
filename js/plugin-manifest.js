@@ -370,6 +370,28 @@ export function consentLines (manifest) {
   }
 }
 
+/** A plugin's settings before the user changed any. */
+export function defaults (m) {
+  const out = {}
+  for (const s of m.contributes.settings) out[s.key] = s.default
+  return out
+}
+// Only declared settings, each of its declared type.
+export function pick (values, m) {
+  const out = {}
+  for (const s of m.contributes.settings) {
+    const v = values?.[s.key]
+    if (v === undefined) continue
+    if (s.type === 'toggle' && typeof v === 'boolean') out[s.key] = v
+    else if (s.type === 'number' && v !== '' && v !== null && Number.isFinite(+v)) out[s.key] = +v
+    else if (s.type === 'text' && typeof v === 'string') out[s.key] = v.slice(0, 200)
+    else if (s.type === 'select' && s.options.some(o => o.value === v)) out[s.key] = v
+  }
+  return out
+}
+/** Of the values a file brings, those the plugin takes and does not have yet: all an import may offer. -> {} when nothing would change */
+export const changedSettings = (values, m, current) => Object.fromEntries(Object.entries(pick(values, m)).filter(([k, v]) => current?.[k] !== v))
+
 /* Secret settings: keys the user typed in. They stay in this browser unless the user says otherwise for one file. */
 
 const declared = m => m?.contributes?.settings || []
@@ -392,6 +414,8 @@ export function importSettings (m, settings, rec = null) {
 export const keysMissing = (m, settings, rec = null) => secretKeys(m).filter(k => !settings?.[k] && !rec?.settings?.[k]).length
 /** Text settings that read like a key and are not marked secret: a note for the author, never an error. */
 export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(v => /(key(?!word|board)|token|passw|secret)/i.test(v))).map(s => s.key)
+/** What an import may offer of a file's settings: only what would change something, and never over a key typed in here. */
+export const settingsToTake = (m, settings, rec = null) => changedSettings(importSettings(m, settings, rec), m, rec ? rec.settings : defaults(m))
 
 /**
  * An update against what was granted: new permissions or hosts need the user's consent again.

@@ -8,7 +8,7 @@
 import { wins, canon } from './docs.js'
 import { select, countParts } from './libfile.js'
 import { plural, fmtBytes } from './format.js'
-import { compareVersions, splitSettings, importSettings, keysMissing } from './plugin-manifest.js'
+import { compareVersions, splitSettings, settingsToTake, keysMissing } from './plugin-manifest.js'
 import { plainName, sourceText, keyWords } from './plugin-page.js'
 
 export const TRACKER_CAP = 50
@@ -390,7 +390,9 @@ export function pluginRows (filePlugins, installed, checks) {
     const base = { id: e.id, key: 'io:' + e.id, name: plainName(e.name).slice(0, 80), version: plainName(e.version).slice(0, 32) }
     const c = checks.get(e.id)
     if (!c?.ok) return { ...base, text: 'failed the checks: ' + (c?.error || 'not checked'), action: null, failed: true }
-    if (c.manifest) base.asks = askWords(c.manifest)
+    // what the package says of itself: the file's own words for it are a stranger's
+    const m = c.manifest
+    if (m) Object.assign(base, { name: plainName(m.name).slice(0, 80), version: m.version, asks: askWords(m) })
     const from = sourceText(e.source)
     if (from !== 'unknown source') base.from = 'the file says it came from: ' + from
     const cur = installed.find(p => p.id === e.id)?.rec
@@ -398,10 +400,10 @@ export function pluginRows (filePlugins, installed, checks) {
     if (missing) base.keys = keyWords(missing)
     if (!cur) return { ...base, text: 'not installed here', action: 'review' }
     if (cur.sha256 === e.sha256) {
-      const differ = Object.entries(importSettings(c.manifest, e.settings, cur)).some(([k, v]) => cur.settings?.[k] !== v)
+      const differ = !!m && Object.keys(settingsToTake(m, e.settings, cur)).length > 0
       return { ...base, text: 'installed, same package', action: differ ? 'settings' : null }
     }
-    const cmp = compareVersions(e.version, cur.version)
+    const cmp = compareVersions(base.version, cur.version)
     const text = cmp > 0 ? `newer than installed (${cur.version})` : cmp < 0 ? `older than installed (${cur.version})` : `a different copy of ${cur.version}`
     return { ...base, text, action: 'review' }
   })

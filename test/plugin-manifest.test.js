@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, secretKeys, splitSettings, importSettings, keysMissing, unmarkedKeys, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, unmarkedKeys, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -260,6 +260,8 @@ describe('plugin-manifest: secret settings', () => {
     expect(importSettings(manifest, { k: 'THEIRS' }, rec(''))).toEqual({ k: 'THEIRS' })
     expect(importSettings(manifest, { k: 'THEIRS' })).toEqual({ k: 'THEIRS' })
     expect(importSettings(manifest, null)).toEqual({})
+    expect(settingsToTake(manifest, { k: 'THEIRS', lang: 'de', z: 1 }, rec('MINE'))).toEqual({ lang: 'de' })
+    expect(settingsToTake(manifest, { k: 'THEIRS', lang: '' })).toEqual({ k: 'THEIRS' })
     // an older copy without the mark does not get round it
     expect(importSettings(m({}).manifest, { k: 'THEIRS' }, rec('MINE'))).toEqual({})
     expect([keysMissing(manifest, {}), keysMissing(manifest, { k: 'x' }), keysMissing(manifest, null, rec('MINE')), keysMissing(manifest, {}, rec(''))]).toEqual([1, 0, 0, 1])
@@ -269,6 +271,16 @@ describe('plugin-manifest: secret settings', () => {
     expect(unmarkedKeys(m({ secret: true }).manifest)).toEqual([])
     expect(unmarkedKeys(m({ label: 'keywords' }).manifest)).toEqual([])
     expect(unmarkedKeys(m({ key: 'apiToken', label: 'code' }).manifest)).toEqual(['apiToken'])
+  })
+})
+
+describe('plugin-manifest: settings a file brings', () => {
+  const m = { contributes: { settings: [{ key: 'a', type: 'text', default: '' }, { key: 'n', type: 'number', default: 1 }] } }
+  it('are only those declared, of their type, that change something', () => {
+    expect(changedSettings({ a: 'x', n: '2', z: 1 }, m, { a: 'x', n: 1 })).toEqual({ n: 2 })
+    expect(changedSettings({ n: 'two', z: 1 }, m, { a: 'x', n: 1 })).toEqual({})
+    expect(changedSettings({ a: '', n: 1 }, m, defaults(m))).toEqual({})
+    expect(changedSettings(null, m, null)).toEqual({})
   })
 })
 
