@@ -93,7 +93,7 @@ const GROUPS = [
   { id: 'storage', tab: 'bridge', label: 'on disk', fields: ['cacheLimit'] },
   { id: 'startup', tab: 'bridge', label: 'this program', fields: ['autostart'] },
   { id: 'speed', tab: 'network', label: 'speed', fields: ['downLimit', 'upLimit'] },
-  { id: 'devices', tab: 'network', label: 'other devices', fields: ['discover', 'meet', 'lan', 'fromMotes'] },
+  { id: 'devices', tab: 'network', label: 'other devices', fields: ['discover', 'meet', 'lan', 'fromMotes', 'sharePlugins'] },
   { id: 'peers', tab: 'network', label: 'finding peers', fields: ['dht', 'trackerList', 'health', 'localDiscovery', 'peerLimit'] },
   { id: 'inout', tab: 'network', label: 'sending and incoming', fields: ['upload', 'incoming', 'peerPort'] },
   { id: 'plugins', tab: 'plugins', label: 'through the bridge', fields: ['fetch'] }
@@ -117,7 +117,8 @@ const FIELDS = {
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge. Most search plugins need it.' },
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' },
-  fromMotes: { label: 'play from your other Motes', kind: 'toggle', more: 'other-devices', help: 'Fetches from your other computers running Mote, where they allow it. Peers may learn that a Mote is here. Never for private torrents.' }
+  fromMotes: { label: 'play from your other Motes', kind: 'toggle', more: 'other-devices', help: 'Fetches from your other computers running Mote, where they allow it. Peers may learn that a Mote is here. Never for private torrents.' },
+  sharePlugins: { label: 'tell your other Motes your plugins', kind: 'toggle', more: 'other-devices', help: 'Bridges you allowed see which plugins are here (id, version, checksum), never the plugins or their settings. An id can show which sites you use.' }
 }
 /** The settings tab that draws a field, or null: where a link to it leads. */
 export const fieldTab = key => GROUPS.find(g => g.fields.includes(key))?.tab ?? null

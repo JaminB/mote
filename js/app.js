@@ -83,6 +83,7 @@ import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
+import { pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
 import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
@@ -5491,6 +5492,8 @@ const PL = {
   contrib: { tabs: [], search: [], media: [], actions: [] },
   repos: [], // [{ address, repo, list, error, loading, commit }]
   offers: [], // packages on the bridge's disk not installed here
+  looking: null, // the id a review of a hint is looking for
+  hinted: '', // hintsSig as last drawn
   gone: [], // installed here, removed from the bridge's disk elsewhere
   sync: { agreed: {}, removed: {} },
   failed: null, // { title, errors } of the last refused package
@@ -6399,7 +6402,8 @@ function refused (title, errors) {
 
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
 // that came with it (a library file; left: the names of keys that file left out): applied to a new install, and to an installed plugin only when chosen.
-async function offerPackage (pkg, source, { settings = null, left = null } = {}) {
+async function offerPackage (pkg, source, opts = {}) {
+  const { settings = null, left = null, motes = null } = opts
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
@@ -6415,9 +6419,10 @@ async function offerPackage (pkg, source, { settings = null, left = null } = {})
     ? PL.store.kv(m.id).usage().then(u => u.keys ? { bytes: u.bytes } : null, () => ({ bytes: null }))
     : null
   const data = await stored()
-  if (PL.host.get(m.id)?.rec !== cur?.rec) return offerPackage(pkg, source, { settings, left }) // changed while that was read
+  if (PL.host.get(m.id)?.rec !== cur?.rec) return offerPackage(pkg, source, opts) // changed while that was read
   const model = consentModel(m, source, {
     data,
+    hint: hintWords(motes, pkg),
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings,
@@ -6429,7 +6434,7 @@ async function offerPackage (pkg, source, { settings = null, left = null } = {})
     const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
       // it stored something since the dialog opened, which did not ask about it: ask now
-      if (!hand && await stored()) return offerPackage(pkg, source, { settings, left })
+      if (!hand && await stored()) return offerPackage(pkg, source, opts)
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
       if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked })
       else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
@@ -6449,6 +6454,7 @@ async function offerPackage (pkg, source, { settings = null, left = null } = {})
     h('p', {}, model.description),
     h('dl', { class: 'pfacts' }, model.facts.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     ...model.warnings.map(w => h('p', { class: 'notice', role: 'alert' }, w)),
+    model.hint && h('p', { class: 'small', data: { k: 'pin-hint' } }, model.hint),
     model.nothing
       ? h('p', {}, 'It asks for no access.')
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
@@ -6541,12 +6547,54 @@ async function removeRepo (r) {
   await saveMeta('repos', PL.repos.map(x => x.address))
   showPlugins({ quiet: true })
 }
-async function installFromRepo (r, entry) {
+async function installFromRepo (r, entry, motes = null) {
   try {
     const res = await assemble(r.commit ? pinnedRepo(r.repo, r.commit) : r.repo, entry, repoFetch) // the listing's commit
     if (!res.ok) return refused(entry.id, res.errors)
-    offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null })
+    offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null }, { motes })
   } catch (err) { toast(`${entry.id}: ${err.message}`, 'bad') }
+}
+// What your other Motes say they run and this browser lacks (plugin-hints.js). Drawing it asks nobody anything:
+// only review reads the repositories, and only the user's own.
+const hintsNow = (remotes = R.list) => pluginHints({ remotes, listings: R.listings, status: R.status, installed: PL.host?.list().map(p => p.id) || [], repos: PL.repos })
+async function reviewHint (id) {
+  if (PL.looking) return
+  const find = () => hintsNow().find(x => x.id === id)
+  let x = find()
+  if (x && !x.found) {
+    PL.looking = id
+    showPlugins({ quiet: true })
+    try { await Promise.all(PL.repos.filter(r => !r.list).map(loadRepo)) } finally { PL.looking = null }
+    x = find()
+    showPlugins({ quiet: true })
+  }
+  if (!x || parseRoute(location.hash).view !== 'plugins') return // no longer said, installed meanwhile, or the user left
+  if (x.found) return installFromRepo(x.found.r, x.found.e, x.motes)
+  const failed = PL.repos.filter(r => r.error).length
+  toast(failed ? `${id}: not found. ${plural(failed, 'repository', 'repositories')} could not be read.` : `${id} is not in your repositories.`, 'bad')
+}
+function hintsBlock () {
+  const hints = hintsNow()
+  PL.hinted = hintsSig(hints)
+  if (!hints.length) return null
+  return h('section', { class: 'shelf', 'aria-labelledby': 'ph-h' }, h('h2', { id: 'ph-h' }, HINT_TEXT.title, h('span', { class: 'n' }, ' ' + hints.length)),
+    h('p', { class: 'small' }, HINT_TEXT.lead),
+    h('div', { class: 'list' }, hints.map(x => {
+      const row = hintRow(x, { repos: PL.repos.length, looking: PL.looking })
+      return h('div', { class: 'row' }, h('div', { class: 'ficon' }, icon('plug')),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, row.id), h('div', { class: 'rs' }, h('span', {}, row.says), h('span', {}, row.where))),
+        h('div', { class: 'ract' }, row.review && h('button', { class: 'btn sm sec', type: 'button', disabled: row.busy || null, data: { k: row.key }, 'aria-label': `${row.review} ${row.id}`, onclick: () => reviewHint(row.id) }, row.review)))
+    })))
+}
+// A list arrived, changed or left: the rows follow, unless the user is busy there.
+function hintsMoved (calm) {
+  if (parseRoute(location.hash).view === 'plugins' && calm && hintsSig(hintsNow()) !== PL.hinted) showPlugins({ quiet: true })
+}
+// The repository a library file named for a plugin: offered, never added by itself.
+function claimLine (rec) {
+  const address = claimedRepo(rec, PL.repos)
+  return address && h('p', { class: 'small' }, CLAIM_TEXT.line(address), ' ',
+    h('button', { class: 'link', type: 'button', data: { k: 'pcl:' + rec.id }, onclick: () => confirmBox(CLAIM_TEXT.title, [h('p', { class: 'mono' }, address), ...CLAIM_TEXT.body(address, rec.name).map(t => h('p', {}, t))], [{ label: 'add', run: async () => { await addRepo(address); if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true }) } }]) }, CLAIM_TEXT.add))
 }
 function repoInfo (id) {
   for (const r of PL.repos) {
@@ -6659,6 +6707,7 @@ function pluginRow (p) {
       h('label', { class: 'opt ptoggle', for: tid },
         h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked) }), 'on')),
     row.retype && h('p', { class: 'notice' }, `${row.name} ${row.retype}.`),
+    claimLine(p.rec),
     row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart')),
     (p.errors || []).length > 1 && h('ul', { class: 'perrs' }, p.errors.map(e => h('li', {}, e))),
     h('details', {}, h('summary', {}, 'access'),
@@ -7060,6 +7109,7 @@ async function askListing (id) {
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (r.view === 'on' && r.id === id && calm) showRemote({ quiet: true })
   if (r.view === 'bridges' && calm) showBridges({ quiet: true })
+  hintsMoved(calm)
   sourcesMoved(was)
 }
 
@@ -7748,7 +7798,8 @@ function showRemote ({ quiet = false } = {}) {
         h('button', { class: 'link', type: 'button', data: { k: 'rn:' + x.id }, 'aria-label': 'Rename ' + x.name, onclick: () => askRename(x) }, 'rename'),
         h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')
       ]))
-  const body = []
+  const hinted = hintLine(hintsNow([x]))
+  const body = [hinted && h('p', { class: 'quietline' }, hinted, ' ', h('a', { class: 'link', href: href.plugins(), data: { k: 'on-plugins' } }, HINT_TEXT.see))]
   if (st !== 'online' && st !== 'asking') {
     body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',
       st === 'offline' && h('button', { class: 'link', type: 'button', data: { k: 'retry' }, onclick: () => askListing(x.id) }, 'try again'),
@@ -7854,6 +7905,7 @@ function showPlugins ({ quiet = false } = {}) {
       !PL.store.durable && h('p', { class: 'quietline' }, 'IndexedDB is unavailable: plugins are kept for this visit only.'),
       h('p', { class: 'small' }, 'A library file can carry plugins too: ', h('a', { class: 'link', href: href.backup(), data: { k: 'pl-backup' } }, 'backup'), '.'),
       disk),
+    hintsBlock(),
     h('section', { class: 'shelf' }, heading('repositories', PL.repos.length), repoForm, suggested, ...PL.repos.map(repoBlock)),
     h('section', { class: 'shelf', id: 'pthrough', 'aria-label': 'through the bridge', hidden: true })
   ].filter(Boolean))

@@ -1,0 +1,119 @@
+// Where a plugin could come from, by somebody's word: which plugins your other Motes say they run (the `plugins`
+// of a paired bridge's list, bridge 0.10.1, remotes.js checkPlugins) and the repository a library file names for a
+// plugin. Both are hints and nothing more: a plugin comes only from a repository the user added, through the
+// consent dialog, and never from the other Mote. Pure: app.js draws the rows and does the fetching.
+import { retired } from './plugin-manifest.js'
+import { parseRepo } from './plugin-repo.js'
+import { cleanName } from './remotes.js'
+import { plural } from './format.js'
+
+const NAMED = 3 // Motes named in one row or sentence
+const VERSION_SHOWN = 32
+const short = v => v.length > VERSION_SHOWN ? v.slice(0, VERSION_SHOWN - 1) + '…' : v
+const listed = names => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]
+
+export const HINT_TEXT = {
+  title: 'on your other Motes',
+  lead: 'They say they run these; it is not checked. Nothing comes from them: a plugin is only fetched from a repository you added, and you see what it asks for first.',
+  notHere: 'Not in your repositories. Add the repository it comes from below, or save it there in a library file and import that here.',
+  noRepos: 'You have no repository yet. Add the one it comes from below, or save it there in a library file and import that here.',
+  unread: 'Not looked for yet: review reads your repositories.',
+  looking: 'looking…',
+  see: 'see them'
+}
+
+/**
+ * The plugins your other Motes run and this browser does not have. remotes: GET /remotes; listings: id ->
+ * checkListing(); status: id -> its state; installed: ids; repos: [{ address, list, error }] as added here.
+ * -> [{ id, motes: [{ name, version, sha256 }], found: { r, e } | null, unread }] by id. found: the entry of one of the
+ * user's repositories, one with the version a Mote runs first. unread: some repository has not been read yet.
+ */
+export function pluginHints ({ remotes = [], listings = new Map(), status = new Map(), installed = [], repos = [] }) {
+  const have = new Set(installed)
+  const byId = new Map()
+  for (const x of remotes) {
+    if (status.get(x.id) === 'revoked') continue // it no longer tells this bridge anything
+    for (const p of listings.get(x.id)?.plugins || []) {
+      if (have.has(p.id) || retired(p.id)) continue
+      if (!byId.has(p.id)) byId.set(p.id, [])
+      byId.get(p.id).push({ name: cleanName(x.name) || 'a Mote', version: p.version, sha256: p.sha256 })
+    }
+  }
+  return [...byId.keys()].sort().map(id => {
+    const motes = byId.get(id)
+    const at = repos.flatMap(r => (r.list?.plugins || []).filter(e => e.id === id).map(e => ({ r, e })))
+    const found = at.find(f => motes.some(m => m.version === f.e.manifest?.version)) || at.find(f => f.e.manifest) || at[0] || null
+    return { id, motes, found, unread: repos.some(r => !r.list) }
+  })
+}
+
+/** One hint as a row. looking: the id a review is looking for now. */
+export function hintRow (hint, { repos = 0, looking = null } = {}) {
+  const { id, motes, found, unread } = hint
+  const says = motes.slice(0, NAMED).map(m => `${m.name} has ${short(m.version)}`)
+  if (motes.length > NAMED) says.push(`and ${motes.length - NAMED} more`)
+  const busy = looking === id
+  return {
+    id,
+    key: 'ph:' + id,
+    says: says.join(' · '),
+    where: found
+      ? found.r.address + (found.e.manifest ? ' has ' + short(found.e.manifest.version) : ' lists it')
+      : !repos ? HINT_TEXT.noRepos : unread ? HINT_TEXT.unread : HINT_TEXT.notHere,
+    review: found || (repos && unread) ? (busy ? HINT_TEXT.looking : 'review') : null,
+    busy
+  }
+}
+
+/** Changes when what the rows say changes. */
+export const hintsSig = hints => JSON.stringify(hints.map(h => [h.id, h.motes, h.found?.r.address, h.found?.e.manifest?.version, h.unread]))
+
+/** The quiet line on a linked library's page, '' when that Mote has nothing this browser lacks. */
+export function hintLine (hints) {
+  return hints.length ? `It has ${plural(hints.length, 'plugin')} you do not have here.` : ''
+}
+
+/**
+ * The dialog's line about a package from a repository, against what the Motes say they run. Never that it is safe: the
+ * same bytes say nothing about that. The same version packed another way has another checksum too.
+ */
+export function hintWords (motes, pkg) {
+  if (!motes?.length) return null
+  const { version } = pkg.manifest
+  const names = list => listed([...list.slice(0, NAMED).map(m => m.name), ...(list.length > NAMED ? [`${list.length - NAMED} more`] : [])])
+  const same = motes.filter(m => m.sha256 === pkg.sha256)
+  const other = motes.filter(m => m.sha256 !== pkg.sha256)
+  const twin = other.filter(m => m.version === version)
+  const rest = other.filter(m => m.version !== version).slice(0, NAMED)
+  const say = n => n === 1 ? 'says it runs' : 'say they run'
+  return [
+    same.length && `${names(same)} ${say(same.length)} this same package.`,
+    twin.length && `${names(twin)} ${say(twin.length)} ${short(version)} too, but its checksum differs: it was changed, or only packed another way.`,
+    rest.length && rest.map(m => `${m.name} says it runs ${short(m.version)}.`).join(' '),
+    'That does not mean the plugin is safe.'
+  ].filter(Boolean).join(' ')
+}
+
+/**
+ * The repository a library file named for an installed plugin, when it can be offered: not yet added, and an address on
+ * the internet (a file is a stranger's: it must not make this page ask this computer or the home network).
+ */
+export function claimedRepo (rec, repos) {
+  if (rec?.source?.kind !== 'library') return null
+  const repo = parseRepo(rec.source.address)
+  if (!repo || repos.some(r => r.address === repo.address)) return null
+  if (repo.kind === 'web') {
+    const u = new URL(repo.base)
+    if (u.protocol !== 'https:' || u.port || !/\.[a-z][a-z0-9-]*[a-z0-9]$/.test(u.hostname) || /\.(local|localhost|internal|lan|home|arpa)$/.test(u.hostname)) return null
+  }
+  return repo.address
+}
+export const CLAIM_TEXT = {
+  line: address => `It gets no updates: it came from a library file. The file says its repository is ${address}.`,
+  add: 'add that repository',
+  title: 'add this repository?',
+  body: (address, name) => [
+    `The library file named ${address} for ${name}. Nobody checked that.`,
+    'Adding it reads its list of plugins now, which shows it your address, and installs nothing. An update from it shows the usual dialog: it counts as another source, so a key you typed in and what the plugin stored do not go along by themselves.'
+  ]
+}

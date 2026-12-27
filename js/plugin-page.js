@@ -213,10 +213,11 @@ export const againWords = n => n === 1 ? 'needs its key again' : 'needs its keys
  * The consent dialog: what is being installed and everything it may do, in plain words.
  * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
  * keys: { lost, kept } of carrySettings() and `absent`, the keysMissing() of a file, each a count.
+ * hint: what your other Motes say about this package (plugin-hints.js hintWords), or null.
  * data: { bytes } the installed one stored, when this copy is from another source (bytes null: size unknown).
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {}, data = null } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {}, data = null, hint = null } = {}) {
   const { lost = 0, kept = 0, absent = 0 } = keys
   const newHosts = replaces && update ? update.hosts.length : 0
   const { permissions, hosts } = consentLines(manifest)
@@ -241,6 +242,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
         ].filter(Boolean)
       : [],
     description: manifest.description,
+    hint,
     permissions: permissions.map(p => ({ ...p, added: !!update && isNew(p.id) })),
     hosts: hosts.map(hh => ({ host: hostWords(hh), added: !!update && newHost(hh) })),
     nothing: !permissions.length,
