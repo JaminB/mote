@@ -395,6 +395,20 @@ impl Plugins {
         })
     }
 
+    /// An index without packages on disk, for tests that only list.
+    #[cfg(all(test, not(windows)))]
+    pub fn listed(dir: &Path, all: &[(&str, Meta)]) -> Plugins {
+        Plugins {
+            dir: dir.to_path_buf(),
+            index: Mutex::new(
+                all.iter()
+                    .map(|(id, m)| (id.to_string(), m.clone()))
+                    .collect(),
+            ),
+            write: Mutex::new(()),
+        }
+    }
+
     fn path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.zip"))
     }

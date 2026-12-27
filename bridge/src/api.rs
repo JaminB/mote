@@ -1489,6 +1489,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.tracker_list = s.tracker_list;
     r.health = s.health;
     r.meet = s.meet;
+    r.share_plugins = s.share_plugins;
     r.from_motes = s.from_motes;
 }
 
@@ -2615,6 +2616,12 @@ fn name_self(app: &App, v: &mut Value) {
     }
 }
 
+/// The installed plugins, while the owner tells allowed bridges (`sharePlugins`): for `pair_list` only.
+fn told_plugins(app: &App) -> Option<Value> {
+    let on = app.running.lock().unwrap().share_plugins;
+    app.plugins.as_ref().filter(|_| on).map(|p| p.list())
+}
+
 async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> Response {
     let Ok(slot) = app.guest_slots.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -2745,10 +2752,11 @@ async fn pair_list(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     cell.lock().unwrap().note_use(&pid, now(), peer.ip());
-    let full = crate::share::listing(
+    let full = crate::share::pair_listing(
         &crate::share::host_name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
+        told_plugins(&app).as_ref(),
     );
     let mut v = crate::share::list_answer(full, Some(etag));
     name_self(&app, &mut v);
@@ -4839,6 +4847,97 @@ mod tests {
         assert_eq!(put(r#"{"on":false}"#).await.status(), StatusCode::OK);
         assert_eq!(state(), (false, false));
         assert!(share_port(&app).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The plugins an allowed bridge may be told of have one way out: the sealed list, by the setting.
+    #[test]
+    fn plugins_are_told_in_the_pairs_list_only() {
+        let code = include_str!("api.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let body = |name: &str| {
+            let s = &code[code.find(name).unwrap()..];
+            s[..s[1..].find("asyncfn").unwrap()].to_string()
+        };
+        let (guest, pair) = (body("asyncfnguest_list("), body("asyncfnpair_list("));
+        assert!(guest.contains("crate::share::listing(") && !guest.contains("plugins"));
+        assert!(
+            pair.contains("crate::share::pair_listing(") && pair.contains("told_plugins(&app)")
+        );
+        for want in [
+            "told_plugins(&app)",
+            "share::pair_listing(",
+            "leton=app.running.lock().unwrap().share_plugins;app.plugins.as_ref().filter(|_|on).map(|p|p.list())",
+            "r.share_plugins=s.share_plugins;",
+        ] {
+            assert_eq!(code.matches(want).count(), 1, "{want}");
+        }
+    }
+
+    /// Both list routes for real over the whole `App`, with no listener: off, on, off again.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allowed_bridge_is_told_the_plugins_and_a_guest_never() {
+        use crate::nearby::{list_path, open, Data, Nearby, Pair};
+        let d = std::env::temp_dir().join(format!("mote-told-plugins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        // one pair a request: each may ask once a second
+        let pair = |i: u8| Pair {
+            pid: format!("p000000{i}"),
+            secret: [i; 32],
+            name: format!("den {i}"),
+            bid: format!("{i:016x}"),
+            ip: Ipv4Addr::new(192, 168, 1, 9),
+            made: 1,
+            stream: false,
+            via: None,
+            new: false,
+        };
+        let data = Data {
+            pairs: (0..3).map(pair).collect(),
+            ..Data::default()
+        };
+        let meta = crate::plugins::Meta {
+            version: "1.2.0".into(),
+            sha256: "ab".repeat(32),
+            bytes: 1234,
+            updated: 5,
+        };
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            a.nearby = Some(Mutex::new(Nearby::new(data).unwrap().0));
+            a.plugins = Some(crate::plugins::Plugins::listed(
+                &d,
+                &[("org.example.one", meta)],
+            ));
+        }
+        let read = |r: Response| async {
+            assert_eq!(r.status(), StatusCode::OK);
+            axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()
+        };
+        let query = |uri: &str| Query::try_from_uri(&uri.parse().unwrap()).unwrap();
+        let n = "000102030405060708090a0b";
+        for (i, on) in [(0u8, false), (1, true), (2, false)] {
+            app.running.lock().unwrap().share_plugins = on;
+            let (pid, secret) = (format!("p000000{i}"), [i; 32]);
+            let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)));
+            let q = query(&list_path(&secret, &pid, n, None));
+            let r = pair_list(State(app.clone()), peer, Path(pid.clone()), q).await;
+            let sealed = read(r).await;
+            let v: Value =
+                serde_json::from_slice(&open(&secret, &pid, n, &sealed).unwrap()).unwrap();
+            assert_eq!(v["v"], 1);
+            let told =
+                json!([{ "id": "org.example.one", "version": "1.2.0", "sha256": "ab".repeat(32) }]);
+            assert_eq!(v.get("plugins"), on.then_some(&told), "{on}");
+            let guest = read(guest_list(State(app.clone()), query("/list")).await).await;
+            let guest = String::from_utf8(guest.to_vec()).unwrap();
+            assert!(guest.contains("\"torrents\""), "{guest}");
+            assert!(!guest.contains("plugins") && !guest.contains("org.example"));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

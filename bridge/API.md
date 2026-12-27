@@ -261,7 +261,7 @@ torrent gets public trackers only when a request waits for them (above).
 
 Going back to a 0.8 bridge after 0.9: it sets aside a `settings.json` that holds `fromMotes` (written only when it
 is on) and starts with the default settings, as below; turn `fromMotes` off before going back. The same goes for
-`meet` and a bridge before 0.10.
+`meet` and a bridge before 0.10, and for `sharePlugins` and one before 0.10.1.
 
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
@@ -1277,11 +1277,11 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
                 "autostart": true, "trackerList": true, "fromMotes": false, "incoming": false,
-                "peerPort": null, "health": true, "meet": false },
+                "peerPort": null, "health": true, "meet": false, "sharePlugins": false },
   "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
   "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart", "trackerList", "fromMotes",
-           "health", "meet"],
+           "health", "meet", "sharePlugins"],
   "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit", "incoming", "peerPort"],
   "install": { "state": "installed", "path": "C:\\Users\\a\\AppData\\Local\\Programs\\mote\\mote-bridge.exe",
                "autostart": { "supported": true, "on": true } },
@@ -1379,10 +1379,11 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `fromMotes` | bool (default `false`, 0.9) | now | play from other Motes that let this one stream (see "Playing from a pair"): off lets go of every lender at once and asks none; never for a private torrent. On every system from 0.10 on (before: Windows and Linux only) |
 | `health` | bool (default `true`) | now | stream health (see [Stream health](#stream-health)): off answers `POST /health` with `403` `turned off in the bridge settings` and asks no tracker. It names nothing: the trackers are the bridge's own |
 | `meet` | bool (default `false`, 0.10) | now | the [meeting point](#meeting-point-udp-6683): answer "which address do you see me at?" on UDP 6683 to devices on this computer's own networks. Off closes the port at once unless sharing needs it. It names nothing: no address, port or device |
+| `sharePlugins` | bool (default `false`, 0.10.1) | now | the list for a bridge the owner allowed also names the installed plugins by id, version and sha256 (see [`plugins`](#get-pairpidlistn24-hexetagetagm64-hex)). Never in a link's list. Off: that list is as before, from its next answer. It names nothing: no plugin and no bridge |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
-(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `fromMotes` and `meet` only when `true`,
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `fromMotes`, `meet` and `sharePlugins` only when `true`,
 `incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
@@ -1730,7 +1731,7 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
   `{"v": 1, "same": true, "etag": "…"}`.
 - The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.
 - Taken from the bridge's own index, never from the library mirror: no library documents,
-  thumbnails, plugin data, local paths, modes or progress leave the machine.
+  thumbnails, plugins, plugin data, local paths, modes or progress leave the machine.
 - `addrs` (0.7.2): this machine's own addresses, Tailscale first, as in `GET /share` (also on a `same`
   answer). A guest already has them from its link; a guest of 0.7.2 learns from it a Tailscale address
   that came up after the link was made (see `GET /remotes/{id}/list`).
@@ -1929,6 +1930,24 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
 `"addrs"`: this machine's Tailscale address and home address (in that order from 0.7.2), which the guest uses to reach it from elsewhere,
 and from 0.9 `"relay": 1` when the owner lets this pair stream (beside `addrs`, outside the etag, also on the short
 `same` answer).
+
+`plugins` (0.10.1), only while the owner has `sharePlugins` on, and only here, never in `/guest/{key}/list`:
+
+```json
+"plugins": [ { "id": "org.example.one", "version": "1.2.0", "sha256": "<64 hex>" } ]
+```
+
+- The packages in this bridge's `<data>/plugins/`, sorted by id, at most 64; `[]` when there are none. Exactly these three fields, as
+  [`GET /plugins`](#get-tokenplugins) gives them: `version` is the package's own text (1 to 64 bytes, any characters), `sha256` that of the whole zip. No name,
+  no package, no setting, no plugin data, no size or date, and not where it was installed from. No route gives a package to another bridge.
+- **The field is absent** while the setting is off, from a bridge before 0.10.1, and where plugin storage is unavailable. The list is then byte for
+  byte what it was before.
+- Inside the etag: the setting turned on or off, or a plugin added, updated or removed, gives a new `etag` and a full answer. The short `same` answer never
+  carries it: what was read with that `etag` still stands. A full answer without the field means the names read before are to be forgotten.
+- It counts towards the 16 MiB.
+- The asking bridge does not look at it: `GET /remotes/{id}/list` passes the object through as it came, also in versions before 0.10.1. A page
+  must treat it as hostile (an id by the plugin id's pattern, a `version` of at most 64 bytes that may hold any character, checked with `parseVersion`, 64 hex, at most 64 entries, each id once) and as a hint only: it says what the other bridge
+  claims to run, never that it is safe or where to get it.
 `404` for an unknown `pid` or a wrong `m`; `429` above one request a second per pair or 16 lists in flight.
 
 ### Play links (0.10)

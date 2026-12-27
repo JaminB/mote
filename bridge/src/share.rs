@@ -579,6 +579,36 @@ pub fn listing(name: &str, mut ts: Vec<ListTorrent>, max: usize) -> Value {
     json!({ "v": 1, "name": name, "etag": etag, "truncated": truncated, "torrents": torrents })
 }
 
+/// The list for a bridge the owner allowed (sealed; a link's guest gets `listing` alone). `plugins` is
+/// `Plugins::list` while the setting `sharePlugins` is on, `None` while it is off: then this is `listing`
+/// to the byte. On, it adds `plugins`: id, version and sha256 of each package and nothing else, inside
+/// `max` and the etag.
+pub fn pair_listing(
+    name: &str,
+    ts: Vec<ListTorrent>,
+    max: usize,
+    plugins: Option<&Value>,
+) -> Value {
+    let Some(installed) = plugins else {
+        return listing(name, ts, max);
+    };
+    let told: Vec<Value> = installed["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(crate::plugins::MAX_PACKAGES)
+        .map(|p| json!({ "id": p["id"], "version": p["version"], "sha256": p["sha256"] }))
+        .collect();
+    let told = Value::Array(told);
+    let text = told.to_string();
+    let field = text.len() + r#","plugins":"#.len();
+    let mut v = listing(name, ts, max.saturating_sub(field));
+    let etag = v["etag"].as_str().unwrap_or_default();
+    v["etag"] = sha16(format!("{etag}\n{text}").as_bytes()).into();
+    v["plugins"] = told;
+    v
+}
+
 /// Change a stored value only once the new value is saved: `change` works on a copy (and may
 /// refuse), `save` writes it, and only then does it replace `cur`. A refused change or a failed
 /// save leaves memory and the file as they were, so a retry does the same work again.
@@ -1181,6 +1211,77 @@ pub(crate) mod tests {
         assert_eq!(again["etag"], v["etag"], "the etag follows the content");
         let changed = listing("DESK-PC", vec![t('c', 2, &[true])], LIST_MAX_BYTES);
         assert_ne!(changed["etag"], v["etag"]);
+    }
+
+    /// As `Plugins::list` answers.
+    fn installed(version: &str) -> Value {
+        json!({ "plugins": [{ "id": "org.example.one", "version": version, "sha256": "ab".repeat(32),
+                              "bytes": 1234, "updated": 1797616100000u64 }] })
+    }
+
+    #[test]
+    fn a_pairs_list_names_plugins_only_while_told_to() {
+        let ts = || vec![t('a', 1, &[true]), t('b', 2, &[false])];
+        let guest = listing("DESK-PC", ts(), LIST_MAX_BYTES);
+        let pair = |p: Option<&Value>| pair_listing("DESK-PC", ts(), LIST_MAX_BYTES, p);
+        assert_eq!(pair(None).to_string(), guest.to_string(), "off: as before");
+        assert!(!guest.to_string().contains("plugin"));
+
+        let on = pair(Some(&installed("1.2.0")));
+        assert_eq!(
+            on["plugins"],
+            json!([{ "id": "org.example.one", "version": "1.2.0", "sha256": "ab".repeat(32) }]),
+            "three fields, not its size or when it was installed"
+        );
+        let mut rest = on.clone();
+        rest.as_object_mut().unwrap().remove("plugins");
+        rest["etag"] = guest["etag"].clone();
+        assert_eq!(rest, guest, "nothing else differs");
+        assert_eq!(
+            pair(Some(&json!({ "plugins": [] })))["plugins"],
+            json!([]),
+            "on with none installed"
+        );
+
+        // a bridge from before this reads it as it reads any list, and passes it on
+        let body = on.to_string().into_bytes();
+        assert_eq!(crate::remotes::check_list(200, &body, false), Ok(()));
+        assert!(crate::remotes::list_envelope_ok(&body));
+    }
+
+    #[test]
+    fn the_etag_covers_the_plugins() {
+        let pair = |p: Option<&Value>| pair_listing("x", vec![t('a', 1, &[true])], 100_000, p);
+        let (off, one) = (pair(None), pair(Some(&installed("1.2.0"))));
+        let two = pair(Some(&installed("1.2.1")));
+        let none = pair(Some(&json!({ "plugins": [] })));
+        let tags: std::collections::HashSet<&str> = [&off, &one, &two, &none]
+            .map(|v| v["etag"].as_str().unwrap())
+            .into();
+        assert_eq!(tags.len(), 4, "turned on, updated, removed: each is news");
+        assert!(tags.iter().all(|e| crate::remotes::etag_ok(e)));
+        assert_eq!(pair(Some(&installed("1.2.0"))), one, "the same twice");
+        // turned off, a bridge that still holds the names gets a full list without them
+        let e = one["etag"].as_str();
+        assert_eq!(list_answer(off.clone(), e), off);
+        assert_eq!(list_answer(one.clone(), e)["same"], true);
+        assert!(list_answer(one.clone(), e).get("plugins").is_none());
+    }
+
+    #[test]
+    fn the_plugins_are_bounded_and_count_towards_the_lists_size() {
+        let many: Vec<Value> = (0..100)
+            .map(|i| {
+                json!({ "id": format!("org.p{i}.x"), "version": "\u{1}".repeat(64), "sha256": "ab".repeat(32) })
+            })
+            .collect();
+        let many = json!({ "plugins": many });
+        let all: Vec<ListTorrent> = (0..200).map(|i| t('a', i, &[true])).collect();
+        let v = pair_listing("x", all, 50_000, Some(&many));
+        assert_eq!(v["plugins"].as_array().unwrap().len(), 64);
+        assert_eq!(v["truncated"], true);
+        assert!(!v["torrents"].as_array().unwrap().is_empty());
+        assert!(v.to_string().len() <= 50_000);
     }
 
     #[test]

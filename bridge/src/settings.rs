@@ -41,6 +41,7 @@ pub const LIVE: &[&str] = &[
     "fromMotes",
     "health",
     "meet",
+    "sharePlugins",
 ];
 /// Applied when the bridge starts.
 pub const AT_START: &[&str] = &[
@@ -91,6 +92,9 @@ pub struct Settings {
     /// The meeting point (`meet.rs`): tell a device on this machine's own networks which address it
     /// has there. Off by default, applied at once.
     pub meet: bool,
+    /// The list for a bridge the owner allowed also says which plugins are installed: id, version and
+    /// sha256 (`share::pair_listing`). Off by default, applied at once; never in a link's list.
+    pub share_plugins: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +117,7 @@ impl Default for Settings {
             peer_port: None,
             health: true,
             meet: false,
+            share_plugins: false,
         }
     }
 }
@@ -168,6 +173,7 @@ impl Settings {
             "peerPort": opt(self.peer_port),
             "health": self.health,
             "meet": self.meet,
+            "sharePlugins": self.share_plugins,
         })
     }
 
@@ -223,6 +229,7 @@ impl Settings {
                 "peerPort" => s.peer_port = size(k, v, MIN_PEER_PORT, MAX_PEER_PORT)?,
                 "health" => s.health = boolean(k, v)?,
                 "meet" => s.meet = boolean(k, v)?,
+                "sharePlugins" => s.share_plugins = boolean(k, v)?,
                 _ => return Err(format!("unknown setting {k:?}")),
             }
         }
@@ -275,6 +282,10 @@ impl Settings {
         // the meeting point (off) as fromMotes: written only when on
         if !self.meet {
             m.remove("meet");
+        }
+        // and telling allowed bridges which plugins are here (off)
+        if !self.share_plugins {
+            m.remove("sharePlugins");
         }
         serde_json::to_vec_pretty(&Value::Object(m)).unwrap_or_default()
     }
@@ -655,6 +666,54 @@ mod tests {
         let written = String::from_utf8(on.file_bytes()).unwrap();
         assert!(written.contains("\"meet\": true"), "{written}");
         assert_eq!(d.to_json()["meet"], false, "/bridge says it");
+    }
+
+    /// Telling allowed bridges which plugins are here, off by default, applied at once; a boolean and
+    /// nothing else (no plugin, bridge or link can be named).
+    #[test]
+    fn share_plugins_is_a_switch_off_by_default() {
+        let d = Settings::default();
+        assert!(!d.share_plugins, "off by default");
+        let on = patch(r#"{"sharePlugins":true}"#).unwrap();
+        assert_eq!(
+            on,
+            Settings {
+                share_plugins: true,
+                ..d.clone()
+            },
+            "nothing else"
+        );
+        assert!(
+            !on.patch(br#"{"sharePlugins":false}"#, Locks::default())
+                .unwrap()
+                .share_plugins
+        );
+        for bad in [
+            r#"{"sharePlugins":"on"}"#,
+            r#"{"sharePlugins":null}"#,
+            r#"{"sharePlugins":1}"#,
+            r#"{"sharePlugins":["org.example.one"]}"#,
+            r#"{"sharePlugins":{"pid":"p1234567"}}"#,
+            r#"{"shareplugins":true}"#,
+            r#"{"sharePlugins":true,"shareLinks":true}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+        assert!(LIVE.contains(&"sharePlugins") && !AT_START.contains(&"sharePlugins"));
+        assert!(on.pending(&d).is_empty(), "nothing waits for a restart");
+        assert_eq!(Settings::parse_file(&on.file_bytes()).unwrap(), on);
+        assert!(
+            !Settings::parse_file(br#"{"v":1,"meet":true}"#)
+                .unwrap()
+                .share_plugins,
+            "a file from before it reads as off"
+        );
+        assert!(Settings::parse_file(br#"{"v":1,"sharePlugins":"on"}"#).is_err());
+        let off = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(!off.contains("sharePlugins"), "written only when on: {off}");
+        let written = String::from_utf8(on.file_bytes()).unwrap();
+        assert!(written.contains("\"sharePlugins\": true"), "{written}");
+        assert_eq!(d.to_json()["sharePlugins"], false, "/bridge says it");
     }
 
     /// Stream health and streaming from other Motes together: each written only when it differs
