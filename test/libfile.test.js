@@ -318,6 +318,17 @@ describe('measure and pluginSection', () => {
   })
 })
 
+describe('a plugin that came from a file, saved again', () => {
+  it('names the repository as a claim, and not the file it came from', async () => {
+    const from = source => pluginSection([{ rec: { ...hostRow.rec, source } }]).then(p => p[0].source)
+    expect(await from({ kind: 'library', name: 'mine.mote', address: 'github.com/a/b' })).toEqual({ kind: 'library', address: 'github.com/a/b' })
+    expect(await from({ kind: 'library', name: 'mine.mote' })).toEqual({ kind: 'library' })
+    expect(await from({ kind: 'repo', address: 'github.com/a/b' })).toEqual({ kind: 'repo', address: 'github.com/a/b' })
+    const again = await unpack(await pack(fixture(), [{ ...(await pluginSection([hostRow]))[0], source: { kind: 'library', address: 'github.com/a/b' } }]), opts)
+    expect(again.plugins[0].source).toEqual({ kind: 'library', address: 'github.com/a/b' })
+  })
+})
+
 describe('what a file may hold', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
   it('never a pairing, a grant or a plugin’s own data; its settings only when ticked', async () => {

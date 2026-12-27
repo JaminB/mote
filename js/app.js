@@ -81,7 +81,7 @@ import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -6360,7 +6360,7 @@ function offerPackage (pkg, source, { settings = null } = {}) {
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
       if (cur) await PL.host.update(pkg, { source, granted })
       else await PL.host.install(pkg, { source, granted })
-      if (take) await PL.host.setSettings(m.id, brings)
+      const saved = !take || await savePluginSettings(m.id, brings, { quiet: true })
       PL.failed = null
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
@@ -6368,7 +6368,7 @@ function offerPackage (pkg, source, { settings = null } = {}) {
       })
       PL.offers = PL.offers.filter(o => o.id !== m.id)
       clearResults()
-      toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
+      if (saved) toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`) // else the failure is what to read
       showPlugins({ quiet: true })
       if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true })
     } catch (err) { toast(err.message, 'bad') }
@@ -6545,6 +6545,12 @@ async function keepGone (id) {
   showPlugins({ quiet: true })
 }
 
+// -> whether they are saved. A store that is full keeps the old ones, and the user hears it.
+async function savePluginSettings (id, values, { quiet = false } = {}) {
+  try { await PL.host.setSettings(id, values) } catch (err) { toast(`Settings not saved: ${err.message}`, 'bad'); return false }
+  if (!quiet) toast('Settings saved')
+  return true
+}
 function settingsForm (row) {
   const vals = PL.host.settings(row.id)
   const fields = row.settings.map(s => {
@@ -6561,8 +6567,7 @@ function settingsForm (row) {
       ev.preventDefault()
       const out = {}
       for (const el of ev.target.querySelectorAll('input, select')) out[el.name] = el.type === 'checkbox' ? el.checked : el.value
-      await PL.host.setSettings(row.id, out)
-      toast('Settings saved')
+      await savePluginSettings(row.id, out)
     }
   }, fields, h('div', { class: 'actions' }, h('button', { class: 'btn sm', type: 'submit' }, 'save')))
 }
@@ -6686,7 +6691,7 @@ function bridgeAway () {
 // What stands above the fields on both tabs: settings waiting for a restart, or why there are none to change.
 function bridgeBar (info) {
   if (info.settings) return pendingBar(info, restartPlan(info, { remote: overLan(location) }))
-  return h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, noSettings(info)),
+  return h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, BR.restarting ? 'The bridge is restarting…' : noSettings(info)),
     h('button', { class: 'btn sm', type: 'button', data: { k: 'br-restart-held' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart this bridge'))
 }
 
@@ -6828,6 +6833,7 @@ async function newPairing () {
 }
 
 function pendingBar (info, plan) {
+  if (BR.restarting) return h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, 'The bridge is restarting…'))
   if (!info.pending?.length) return null
   return h('div', { class: 'notice bpending', role: 'status' },
     h('p', {}, plan.changes.replace('It starts again with', 'Waiting for a restart')),
@@ -7962,11 +7968,11 @@ function pluginsBlock () {
     const r = await fromZip(e.zip)
     const c = zipCheck(e, r)
     if (!c.ok) { toast(`${e.name}: failed the checks: ${c.error}`, 'bad'); return }
-    offerPackage(r.pkg, { kind: 'library', name: IO.file.name }, { settings: e.settings })
+    offerPackage(r.pkg, librarySource(IO.file.name, e.source), { settings: e.settings })
   }
   const useSettings = (e, name) => confirmBox(IO_TEXT.settingsTitle, [h('p', {}, IO_TEXT.settingsBody(name, secretKeys(PL.host.get(e.id)?.rec.manifest).length > 0))], [{
     label: 'use them',
-    run: async () => { const rec = PL.host.get(e.id)?.rec; if (!rec) return; await PL.host.setSettings(e.id, settingsToTake(rec.manifest, e.settings, rec)); toast('Settings saved'); showBackup({ quiet: true }) }
+    run: async () => { const rec = PL.host.get(e.id)?.rec; if (rec && await savePluginSettings(e.id, settingsToTake(rec.manifest, e.settings, rec))) showBackup({ quiet: true }) }
   }])
   return h('section', { class: 'ioplug', 'aria-labelledby': 'io-pl-h' },
     h('h3', { id: 'io-pl-h' }, 'plugins in this file'),
