@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs'
 // a classic script, a side-effect module here (as swpolicy.js)
 import '../js/bootwatch.js'
 
-const { AGAIN, SLOW, QUIET, KEY, TEXT, watch, draw } = globalThis.MoteBootWatch
+const { AGAIN, SLOW, QUIET, KEY, TEXT, watch, draw, standing } = globalThis.MoteBootWatch
 
-function page (kept = new Map(), broken = false) {
+function page (kept = new Map(), broken = false, stands = undefined) {
   const timers = new Map(); let id = 0; const on = {}; const clock = { now: 0, last: 0 }
   const win = {
     setTimeout: (f, ms) => { timers.set(++id, [f, ms]); return id },
@@ -17,7 +17,7 @@ function page (kept = new Map(), broken = false) {
     get sessionStorage () { if (broken) throw new Error('no storage'); return { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: k => kept.delete(k) } }
   }
   const say = vi.fn()
-  const w = watch(win, say)
+  const w = watch(win, say, stands)
   const pass = ms => { for (const [i, [f, at]] of [...timers]) if (at <= ms) { timers.delete(i); f() } }
   const wait = (ms, arriving) => { for (let t = 0; t < ms; t += 5000) { clock.now += 5000; if (arriving) clock.last = clock.now; pass(5000) } }
   return { wait, win, say, w, pass, fail: (target = { tagName: 'SCRIPT', type: 'module' }) => on.error?.({ target }), kept }
@@ -48,6 +48,18 @@ describe('a page whose files did not all arrive', () => {
       p.wait(5000); p.pass(0); expect(p.win.location.reload).toHaveBeenCalledTimes(1); expect(p.say).not.toHaveBeenCalled()
     }
     const p = page(kept); p.wait(SLOW); expect(p.win.location.reload).not.toHaveBeenCalled(); expect(p.say).toHaveBeenCalledTimes(1)
+  })
+  it('a page that shows a view started, also when its saved app.js never says so', () => {
+    const main = { firstElementChild: null }; const doc = { querySelector: () => main }
+    for (const quiet of [true, false]) {
+      main.firstElementChild = null
+      const p = page(new Map([[KEY, '1']]), false, standing(doc)); main.firstElementChild = {}
+      p.wait(SLOW * 2, !quiet); p.fail(); p.pass(SLOW)
+      expect(p.say).not.toHaveBeenCalled(); expect(p.win.location.reload).not.toHaveBeenCalled(); expect(p.kept.has(KEY)).toBe(false)
+    }
+    main.firstElementChild = null
+    const q = page(new Map(), false, standing(doc)); q.wait(SLOW, true); expect(q.say).toHaveBeenCalled()
+    for (const f of ['index.html', 'remote/index.html']) expect(readFileSync(f, 'utf8')).toMatch(/<main [^>]*><\/main>/)
   })
   it('a picture or a classic script that fails is no matter; without storage it never loads by itself', () => {
     const p = page(); p.fail({ tagName: 'IMG' }); p.fail({ tagName: 'SCRIPT', type: '' }); p.pass(AGAIN[2]); expect(p.win.location.reload).not.toHaveBeenCalled()

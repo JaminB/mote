@@ -23,7 +23,7 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
-import { soon, createLooker, lookWords, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
+import { soon, createLooker, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
@@ -5180,9 +5180,10 @@ function updateViewing () {
 setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
 addEventListener('visibilitychange', () => updateViewing())
-// Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays, one a phone controls.
-engine.busyWhen(() => PAD.host != null || viewingPlayers().some(p => p.playing && !p.ended))
+// Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
+engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || viewingPlayers().some(p => p.playing && !p.ended))
 setInterval(engine.settle, 1000) // playing in a tab out of sight began or ended
+setInterval(engine.touch, TOUCH_MS) // one out of sight, without a connection, still says that it is there
 addEventListener('visibilitychange', () => { engine.settle(); if (!document.hidden && engine.mode === 'bridge') refreshCache() })
 // Kept aside by the browser to go back to: nothing may stay open. A page that played or was reading starts over when it
 // comes back, as it does where the browser keeps none (the place in a film or book is saved); any other goes on.

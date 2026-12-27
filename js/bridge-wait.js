@@ -5,6 +5,9 @@
 
 export const READ_MS = 20000 // the bridge answers a read at once
 export const WRITE_MS = 60000 // a change may wait for the disk or for another bridge
+export const TOUCH_MS = 30000 // a page out of sight tells the bridge this often that it is there (bridge.js touch)
+/** Has another tab told it a moment ago? Browsers run a hidden tab's timers once a minute at worst: 20 + 60 s is under the bridge's 90 s. */
+export const toldLately = (heard, now) => heard > 0 && now - heard < 20000
 export const FIND_MS = 100000 // file details from peers: the bridge itself gives up after 60 s
 export const BOOT_MS = 3000 // the first view is drawn after this, with or without the bridge's answer
 
@@ -17,7 +20,8 @@ export const waitWords = write => write
   : 'The bridge did not answer. Try again; if Mote is open in many windows, close some.'
 
 /**
- * go(signal) -> a request, given up after ms with waitWords. outer: the caller's own AbortSignal, whose reason is
+ * go(signal, beat) -> a request, given up after ms of silence with waitWords: each beat() starts the time again, so a
+ * large answer that keeps coming is never cut off. outer: the caller's own AbortSignal, whose reason is
  * passed on as it is.
  */
 export async function bounded (go, ms, { write = false, outer = null, timers = globalThis } = {}) {
@@ -25,8 +29,10 @@ export async function bounded (go, ms, { write = false, outer = null, timers = g
   let late = false
   const stop = () => ctl.abort(outer.reason)
   if (outer?.aborted) stop(); else outer?.addEventListener('abort', stop, { once: true })
-  const t = timers.setTimeout(() => { late = true; ctl.abort() }, ms)
-  try { return await go(ctl.signal) } catch (e) {
+  const arm = () => timers.setTimeout(() => { late = true; ctl.abort() }, ms)
+  let t = arm()
+  const beat = () => { timers.clearTimeout(t); if (!ctl.signal.aborted) t = arm() }
+  try { return await go(ctl.signal, beat) } catch (e) {
     throw late ? Object.assign(new Error(waitWords(write)), { late: true }) : e
   } finally { timers.clearTimeout(t); outer?.removeEventListener('abort', stop) }
 }

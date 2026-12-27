@@ -102,7 +102,7 @@ export { info as bridgeInfo, saveSettings as saveBridgeSettings, restart as rest
 export { health } from './bridge.js'
 export { addTrackers, details as fetchDetails, state as cacheState, have as cacheHave, setMode, dropCache, forget as forgetTorrent, deleteKept, live as liveStats } from './bridge.js'
 export { remotes, share, nearby, onAsk } from './bridge.js'
-export { settle, busyWhen, putAway, comeBack, paired } from './bridge.js'
+export { settle, touch, busyWhen, putAway, comeBack, paired } from './bridge.js'
 export { onDownloads, downloads, pauseDownload, resumeDownload, stopAll as stopAllDownloads, resumeAll as resumeAllDownloads } from './bridge.js'
 
 // Lets go of a torrent in this page. Through the bridge this deletes nothing.

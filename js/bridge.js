@@ -6,7 +6,7 @@ import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
 import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
-import { holdsStream, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
+import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
 if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
@@ -36,14 +36,31 @@ export const downloads = () => (cfg?.alive && dl) || null
 // first message after opening again brings everything up to date (revisions, downloads, questions, torrents).
 export function settle () {
   const want = holdsStream({ hidden: globalThis.document?.hidden === true, busy: busy(), away })
-  if (!want && events && cfg) { resting = true; events.close(); events = null } else if (want && resting) { resting = false; reopen?.() }
+  if (!want && events && cfg) { resting = true; events.close(); events = null } else if (want && resting) { resting = false; quietTabs(); reopen?.() }
 }
 export const busyWhen = fn => { busy = fn }
+// The bridge counts a page as in touch for 90 s after a request or a message of the stream (0.9.2 store/holds.rs
+// page_alive), and only then fetches for a read without a viewing lease: a file the browser's download manager saves, a
+// player outside Mote. Started with --no-cache it even drops everything after that. So a page that holds no stream says
+// that it is there: the bridge's smallest answer, for all tabs once (the others hear of it), never holding a connection.
+let tabs = null; let heard = 0
+export async function touch () {
+  if (!resting || away || !cfg) return false
+  if (!tabs && globalThis.BroadcastChannel) { tabs = new BroadcastChannel('mote:touch'); tabs.onmessage = () => { heard = Date.now() } }
+  if (toldLately(heard, Date.now())) return false
+  try {
+    const r = await fetch(cfg.base + '/downloads', { signal: AbortSignal.timeout(10000), cache: 'no-store' })
+    r.body?.cancel().catch(() => {})
+    tabs?.postMessage(1)
+    return true
+  } catch { return false } // no answer: the next one tries again
+}
+const quietTabs = () => { tabs?.close(); tabs = null; heard = 0 }
 // Long requests of a page the browser keeps aside (pagehide, persisted) would hold connections the others need. They are
 // ended without a word: such a page starts over when it comes back (app.js), as one that was not kept does.
 const long = new Set() // what ends each long request under way
 export function putAway () {
-  away = true; settle()
+  away = true; settle(); quietTabs()
   const n = long.size
   for (const end of [...long]) end()
   return n
@@ -253,17 +270,19 @@ export const live = hash => (cfg?.alive && latest.get(hash)) || null // nothing 
 
 async function call (path, init) {
   if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
-  return answer(init, async init => {
+  return answer(init, async (init, beat) => {
     const r = await fetch(cfg.base + path, init)
     if (!r.ok) throw Object.assign(new Error((await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
-    return r.status === 204 ? null : r.json()
+    return r.status === 204 ? null : parsed(await whole(r, beat))
   })
 }
+const whole = async (r, beat) => (await readCapped(r.body, Infinity, beat)).bytes
+const parsed = bytes => JSON.parse(new TextDecoder().decode(bytes))
 // Nothing waits for ever, also not for a free connection. A caller with a time of its own keeps it.
 function answer (init, go) {
   if (init?.signal) return go(init)
   const write = !!init?.method && init.method !== 'GET'
-  return bounded(signal => go({ ...init, signal }), write ? WRITE_MS : READ_MS, { write })
+  return bounded((signal, beat) => go({ ...init, signal }, beat), write ? WRITE_MS : READ_MS, { write })
 }
 const json = body => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
@@ -345,10 +364,11 @@ export const library = {
 // { "error": "..." }; an oversize body is the HTTP framework's plain-text 413. bridgeMessage reads both.
 async function pcall (path, init, bytes = false) {
   if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
-  return answer(init, async init => {
+  return answer(init, async (init, beat) => {
     const r = await fetch(cfg.base + path, init)
     if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
-    return bytes ? new Uint8Array(await r.arrayBuffer()) : r.json()
+    const b = await whole(r, beat)
+    return bytes ? b : parsed(b)
   })
 }
 export const plugins = {
@@ -359,11 +379,13 @@ export const plugins = {
   // a package is at most 2 MiB: read no more than that, whatever the bridge sends
   get: async id => {
     if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
-    const r = await fetch(cfg.base + '/plugins/' + encodeURIComponent(id))
-    if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
-    const { bytes, truncated } = await readCapped(r.body, ZIP_LIMITS.bytes)
-    if (truncated) throw new Error('the package on the bridge’s disk is larger than 2 MiB')
-    return bytes
+    return answer(undefined, async (init, beat) => {
+      const r = await fetch(cfg.base + '/plugins/' + encodeURIComponent(id), init)
+      if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
+      const { bytes, truncated } = await readCapped(r.body, ZIP_LIMITS.bytes, beat)
+      if (truncated) throw new Error('the package on the bridge’s disk is larger than 2 MiB')
+      return bytes
+    })
   },
   del: id => pcall('/plugins/' + encodeURIComponent(id), { method: 'DELETE' })
 }

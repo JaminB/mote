@@ -1966,10 +1966,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   not closed, deferred, replaced or dropped, and that the bridge, which lists the torrent, sent its file details within
   20 s; otherwise it opens it again (`reopenWhy`, 3 times a file). An events stream that the browser closed for good is
   opened again (1 s doubling to 30 s). A browser gives all pages of Mote together six connections to one bridge
-  (HTTP/1.1), pages kept to go back to (bfcache) included, so only a page in sight, one that plays or one a phone controls
+  (HTTP/1.1), pages kept to go back to (bfcache) included, so only a page in sight, one that plays or saves, or one a phone controls
   holds the events stream (`holdsStream`); a page put aside ends its stream and long requests (`putAway`), and starts over
-  when it comes back if it was reading or playing. Every request ends: 20 s a read, 60 s a write, 100 s file details, and
-  the first view waits 3 s at most. Six windows in sight still use all six: the next one says that the bridge did not
+  when it comes back if it was reading or playing. Every request ends: after 20 s of
+  silence for a read, 60 s for a write (a large answer that keeps coming is not cut off), 100 s for file details; the first
+  view waits 3 s at most. A page without a stream still tells the bridge that it is there (`touch`: `GET /downloads` every 30 s,
+  once for all tabs; hidden timers run once a minute at worst): the bridge forgets a page after 90 s (`page_alive`), then
+  fetches nothing for a read without a viewing lease (a save by the browser's download manager, a player outside Mote), lets
+  that file be evicted and, with `--no-cache`, drops everything. A tab the browser froze or discarded says nothing, so such a
+  save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
   something plays, downloads, is typed or a dialog is open. An unpaired page never looks. Checked headless against a

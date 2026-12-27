@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { holdsStream, bounded, waitWords, soon, createLooker, lookGap, lookWords, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
+import { holdsStream, bounded, waitWords, soon, createLooker, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules() })
@@ -137,6 +137,36 @@ describe('the bridge\'s connections', () => {
     const slow = bridge.probe(LOOK_MS); const now = bridge.probe()
     expect(await slow).toBe(false); expect(made[0].closed).toBe(true)
     made[1].onopen(); made[0].onopen(); expect(await now).toBe(true); expect(made[1].closed).toBeUndefined()
+  })
+  it('out of sight it says that it is there, once for all tabs, and holds nothing', async () => {
+    const { bridge, made, doc } = await open()
+    const chans = []; vi.stubGlobal('BroadcastChannel', class { constructor () { chans.push(this) } postMessage () { this.sent = (this.sent || 0) + 1 } close () { this.closed = true } })
+    const sent = []; const body = { cancel: vi.fn(async () => {}) }
+    vi.stubGlobal('fetch', async (url, init) => { sent.push([url, init.signal]); return { ok: true, body } })
+    expect(await bridge.touch()).toBe(false) // in sight: the stream says it
+    doc.hidden = true; bridge.settle(); expect(await bridge.touch()).toBe(true)
+    expect(sent[0][0]).toMatch(/\/downloads$/); expect(sent[0][1]).toBeInstanceOf(AbortSignal); expect(body.cancel).toHaveBeenCalled(); expect(chans[0].sent).toBe(1)
+    chans[0].onmessage(); await vi.advanceTimersByTimeAsync(19000); expect(await bridge.touch()).toBe(false)
+    await vi.advanceTimersByTimeAsync(2000); expect(await bridge.touch()).toBe(true)
+    vi.stubGlobal('fetch', async () => { throw new Error('x') }); expect(await bridge.touch()).toBe(false)
+    bridge.putAway(); expect(await bridge.touch()).toBe(false); expect(chans[0].closed).toBe(true)
+    bridge.comeBack(); doc.hidden = false; bridge.settle(); expect(await bridge.touch()).toBe(false); expect(made).toHaveLength(2)
+  })
+  it('the bridge never waits 90 s for a word, also with timers that run once a minute', () => {
+    expect(TOUCH_MS).toBeLessThanOrEqual(30000)
+    expect(toldLately(0, 5)).toBe(false); expect(toldLately(1000, 20999)).toBe(true); expect(toldLately(1000, 21000)).toBe(false) // 20 + 60 < 90
+  })
+  it('a large answer may take as long as it keeps coming; silence ends it', async () => {
+    const { bridge } = await open()
+    let part; const slow = init => new Response(new ReadableStream({ start (c) { part = c; init.signal.addEventListener('abort', () => c.error(new Error('gone'))) } }))
+    vi.stubGlobal('fetch', async (url, init) => slow(init))
+    for (const [get, want] of [[() => bridge.library.pull(), { a: 12345 }], [() => bridge.remotes.listing('a1'), { a: 12345 }], [() => bridge.plugins.get('x'), new TextEncoder().encode('{"a":12345}')]]) {
+      const p = get(); await vi.advanceTimersByTimeAsync(0)
+      for (const x of ['{"a"', ':123', '45}']) { await vi.advanceTimersByTimeAsync(READ_MS - 1000); part.enqueue(new TextEncoder().encode(x)); await vi.advanceTimersByTimeAsync(0) }
+      part.close(); expect(await p).toEqual(want)
+      const q = get().catch(e => e.message); await vi.advanceTimersByTimeAsync(5000); part.enqueue(new Uint8Array([123])); await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(READ_MS + 1); expect(await q).toBe(waitWords(false))
+    }
   })
   it('a read without an answer ends', async () => {
     const { bridge } = await open()
