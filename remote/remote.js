@@ -50,6 +50,14 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   const root = h('div', { class: 'rmt app' })
   box.classList.add('rmt-box')
   box.replaceChildren(root)
+  // Inside Mote the keys go to what has the focus, so a redraw that took the focused control away (or hid it) gives the
+  // focus to the box: the arrows go on moving the other Mote. A focus elsewhere on the page is never taken.
+  const inBox = () => shell === 'app' && box.contains(document.activeElement)
+  function keepFocus (had) {
+    const a = document.activeElement
+    if (had && !box.hidden && (a === document.body || (box.contains(a) && !a.getClientRects().length))) box.focus({ preventScroll: true })
+  }
+  function put (...nodes) { const had = inBox(); root.replaceChildren(...nodes); keepFocus(had) }
   const wide = () => sideBySide({ w: box.clientWidth, h: box.clientHeight })
 
   // -> saved? A pairing is used only once saved (pairWith): the TV binds it to this install id at once.
@@ -102,6 +110,8 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const dlg = document.getElementById('modal').firstElementChild
     dlg.classList.add('rmt')
     if (shell === 'app') dlg.dataset.pad = 'no' // names other Motes: nothing for a phone that controls this one
+    // what opened it may be gone by now, redrawn under it
+    if (shell === 'app') dlg.addEventListener('closed', () => queueMicrotask(() => { if (!life.over() && document.getElementById('modal').hidden) keepFocus(true) }))
     shut = () => { if (dlg.isConnected) close() } // another dialog in its place is not the remote's to close
     return close
   }
@@ -681,6 +691,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function drawStatus () {
     const { dot, status, pad, down } = S.el
     if (!dot) return
+    const had = inBox()
     const line = lineWords(statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, fresh: fresh(), mobile: navigator.connection?.type === 'cellular' }), w, tvName())
     dot.className = 'r-dot ' + line.dot
     const screen = screenOf({ state: S.state, paired: !!S.tv })
@@ -689,6 +700,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     pad.hidden = screen === 'down'
     down.hidden = screen !== 'down'
     if (screen === 'down') drawDown(line)
+    keepFocus(had)
     drawKeys(); drawStrip()
     const words = line.text || (S.state === 'live' ? `Connected to ${tvName()}.` : '')
     if (words && words !== S.el.lastSaid) { S.el.lastSaid = words; say(words) }
@@ -747,7 +759,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const down = h('section', { class: 'offline', hidden: true, 'aria-label': 'not connected' })
     const pad = h('div', { class: 'pad off' }, pivotRow(), status, panes, big)
     Object.assign(S.el, { pad, panes, down })
-    root.replaceChildren(head, pad, down, liveEl)
+    put(head, pad, down, liveEl)
     setPivot(S.pivot, false)
     drawHead(); drawNp(); drawTyping(false); drawStatus()
   }
@@ -809,7 +821,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     S.el = { keys: new Map() }
     root.classList.remove('searching')
     const input = h('input', { type: 'text', name: 'l', placeholder: TEXT.pairPlaceholder, 'aria-label': TEXT.pairPlaceholder, autocomplete: 'off', spellcheck: 'false' })
-    root.replaceChildren(h('section', { class: 'pair' },
+    put(h('section', { class: 'pair' },
       closer(),
       h('h1', {}, TEXT.title),
       S.rec.tvs.length > 0 && [h('h2', {}, 'paired'), h('ul', { class: 'tvs' }, S.rec.tvs.map(t => h('li', {}, h('button', { type: 'button', disabled: mine(t), onclick: () => switchTo(t) }, h('span', { class: 'r-nm' }, t.name || 'Mote'), h('span', { class: 'r-st' }, useWord(t))))))],
@@ -825,13 +837,13 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     if (mine(p)) { toast(TEXT.ownLink, 'bad'); return } // a Mote is never its own remote
     S.el = { keys: new Map() }
     root.classList.remove('searching')
-    const name = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': TEXT.namePlaceholder, autocomplete: 'off' })
-    root.replaceChildren(h('section', { class: 'pair' },
+    const name = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': TEXT.namePlaceholder, autocomplete: 'off', form: 'r-pairing' }) // Enter in it pairs
+    put(h('section', { class: 'pair' },
       closer(),
       h('h1', {}, TEXT.pairAsk),
       h('p', {}, w('This phone becomes a remote for the Mote that showed the link. The link works once.')),
       h('h2', {}, w('this phone')), name,
-      h('form', { onsubmit: e => { e.preventDefault(); pairWith(p, name.value) } },
+      h('form', { id: 'r-pairing', onsubmit: e => { e.preventDefault(); pairWith(p, name.value) } },
         h('button', { class: 'r-btn sec', type: 'button', onclick: home }, 'cancel'),
         h('button', { class: 'r-btn', type: 'submit' }, 'pair'))))
     name.focus()
@@ -887,7 +899,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const next = otherWindow({ rec: load(), tv: S.tv })
     S.rec = next.rec
     if (next.gone) { S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT); S.tv = null; S.wasLive = false; setState('idle'); shut(); return home() }
-    if (S.tv) S.tv = next.tv
+    if (S.tv) { S.tv = next.tv; drawHead() }
     const field = root.querySelector('.pair [name="l"]')
     if (field && !field.value) pairScreen() // the list of paired Motes; never over a link being typed
     else if (S.el.down && !S.el.down.hidden) drawStatus()
@@ -926,7 +938,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
   function start () {
     if (!window.isSecureContext || typeof RTCPeerConnection !== 'function' || !crypto?.subtle) {
-      root.replaceChildren(h('section', { class: 'pair' }, closer(), h('h1', {}, TEXT.title), h('p', {}, TEXT.insecure)))
+      put(h('section', { class: 'pair' }, closer(), h('h1', {}, TEXT.title), h('p', {}, TEXT.insecure)))
       return
     }
     const p = shell === 'page' ? bootPage() : null

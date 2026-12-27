@@ -4548,6 +4548,8 @@ for (const type of ['keydown', 'pointerdown']) addEventListener(type, () => { wa
 
 function closeTheater (navigate) {
   const had = !theater.hidden
+  const v = tv?.video
+  if (v && tv.saveAt && v.currentTime > 0) lib.setProgress(tv.hash, tv.idx, v.currentTime, v.duration) // to the second: while it plays it is kept each 5 s
   const idx = tv?.idx; const shown = tv?.hash
   disposeTheater()
   theater.hidden = true; theater.replaceChildren()
@@ -9126,7 +9128,7 @@ function leaveRemote () {
   route()
 }
 // Whose keys are they (keys.js)? A click on plain ground in the layer leaves the focus on the layer itself.
-function remoteKeys (el) { return rlayer.hidden ? null : REMOTE_FULL.matches || rlayer.contains(el) ? 'in' : 'out' }
+function remoteKeys (el) { return rlayer.hidden ? null : REMOTE_FULL.matches || rlayer.contains(el) ? 'in' : el === document.body ? 'none' : 'out' }
 
 /* the remotes pane (#/devices/remotes) */
 

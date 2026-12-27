@@ -31,7 +31,8 @@ export const SHORTCUT_KEYS = Object.freeze({
 })
 
 //   menu       a menu (the library scope switch) is open: it is the topmost layer
-//   remote     the remote is open over the page: 'in' (the focus is in it, or it covers the page) | 'out' | falsy.
+//   remote     the remote is open over the page: 'in' (the focus is in it, or it covers the page) |
+//              'out' (on something of the page) | 'none' (nowhere: the page's player does not answer) | falsy.
 //              Its keys are its own (pad-mount.js stepKey), so none of the page's works there
 export function keyAction (ev, ctx = {}) {
   const key = ev?.key
@@ -44,7 +45,7 @@ export function keyAction (ev, ctx = {}) {
     return THEATER_LETTERS[key.toLowerCase()] || null
   }
   if (key in GLOBAL_KEYS) return GLOBAL_KEYS[key]
-  return ctx.book && !ctx.onControl ? (ev.shiftKey ? BOOK_SHIFT : BOOK_KEYS)[key] || null : null
+  return ctx.book && !ctx.onControl && ctx.remote !== 'none' ? (ev.shiftKey ? BOOK_SHIFT : BOOK_KEYS)[key] || null : null
 }
 
 // Focus decisions, kept pure so they are tested.

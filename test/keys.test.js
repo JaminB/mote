@@ -296,6 +296,11 @@ describe('the remote open over the page', () => {
       expect(keyAction({ key, shiftKey: true }, { remote: 'in', book: true })).toBeNull()
     }
   })
+  it('with the focus nowhere the player here does not answer, the search does', () => {
+    for (const key of [' ', 'k', 'f', 'ArrowLeft', 'ArrowRight']) for (const shiftKey of [false, true]) expect(keyAction({ key, shiftKey }, { remote: 'none', book: true })).toBeNull()
+    expect(keyAction({ key: '/' }, { remote: 'none', book: true })).toBe('focus-search')
+    expect(esc({ remote: 'none' })).toBe('close-remote')
+  })
   it('beside it the page keeps its keys', () => {
     expect(keyAction({ key: ' ' }, { remote: 'out', book: true })).toBe('book-toggle')
     expect(keyAction({ key: '/' }, { remote: 'out' })).toBe('focus-search')

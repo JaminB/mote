@@ -40,7 +40,7 @@ This was run only in headless Chrome on one computer, with a stand-in for the br
 A device with Mote open can itself be the remote of another Mote, without leaving Mote. Open **devices**, then **remotes**, and select **open the remote** (its address is `#/remote`). To pair, make a link on the other Mote with **pair a remote** and paste it under **link from that Mote**. It is the same remote as the one below, with the same list of Motes: one paired in either place is in both.
 
 - In a narrow or low window the remote fills it. Otherwise it is a panel on the right, and the page beside it stays usable.
-- What plays on this device goes on playing, and the bar at the bottom still controls it. Only a very low window, such as a phone held sideways, covers the bar.
+- Music or an audiobook on this device goes on playing, and the bar at the bottom still controls it. A film or episode that is open is closed; it keeps its place. Only a very low window, such as a phone held sideways, covers the bar.
 - With a keyboard, the arrow keys move on the other Mote and Enter is ok, while the remote has the focus.
 - **×**, Esc, the browser's back button, or going to another page of Mote closes it. **Closing it ends the connection.** Open it again and it connects to the Mote used last.
 - **⋯** has **open as its own app**, which leads to the remote's own page, where it can be installed.
