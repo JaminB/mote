@@ -133,11 +133,11 @@ impl Meet {
         self.on
     }
 
-    /// Turned off, it forgets that anyone asked.
+    /// Turned off, it forgets that anyone asked: the time, and the addresses the limits counted.
     pub fn set_on(&mut self, on: bool) {
         self.on = on;
         if !on {
-            self.heard = None;
+            *self = Meet::new(false);
         }
     }
 
@@ -215,6 +215,21 @@ mod tests {
         let mut v = home();
         v.push(iface("Tailscale", "100.101.102.103", "255.255.255.255"));
         v
+    }
+
+    #[test]
+    fn turned_off_it_forgets_the_addresses_the_limits_counted() {
+        let here = Here::of(&home());
+        let mut m = Meet::new(true);
+        let src = at("192.168.1.30:50000");
+        for _ in 0..EACH {
+            assert!(m.answer(0, &request(), src, &here).is_some());
+        }
+        assert!(m.answer(0, &request(), src, &here).is_none());
+        m.set_on(false);
+        assert!(m.answer(0, &request(), src, &here).is_none());
+        m.set_on(true);
+        assert!(m.answer(0, &request(), src, &here).is_some());
     }
 
     #[test]
