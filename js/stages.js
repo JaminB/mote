@@ -172,16 +172,21 @@ function metaStep (s) {
 
 /**
  * Seconds buffered past the playhead, and whether the element can play there. v: a media element.
- * A film whose first frame comes a little after 0 (0.125 s with B-frames and no edit list) has nothing buffered at 0,
- * ever, yet plays from there: before the first range, a settled element that says it can play counts from that range.
+ * No range may hold the playhead though the element plays from there: a film that starts a little after 0, or a place
+ * just before the next picture. A settled element that says it can play then counts from the next range. In a real hole
+ * it says it cannot, or is still seeking.
  */
 export function mediaFacts (v) {
   if (!v || v.readyState < 1) return null
   const t = v.currentTime
   const b = v.buffered
   let ahead = 0
-  if (b.length && t < b.start(0) && v.readyState >= 3 && !v.seeking) ahead = b.end(0) - b.start(0)
-  for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.1 && b.end(i) >= t) ahead = b.end(i) - t
+  let next = -1
+  for (let i = 0; i < b.length; i++) {
+    if (b.start(i) <= t + 0.1 && b.end(i) >= t) ahead = b.end(i) - t
+    else if (next < 0 && b.start(i) > t) next = i
+  }
+  if (!ahead && next >= 0 && v.readyState >= 3 && !v.seeking) ahead = b.end(next) - b.start(next)
   return { loaded: true, ready: v.readyState >= 3, enough: v.readyState >= 4, ahead, left: isFinite(v.duration) ? v.duration - t : Infinity, blind: b.length === 0 }
 }
 

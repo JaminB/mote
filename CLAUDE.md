@@ -913,11 +913,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   percentage. With no ranges at all the loader now takes `readyState` 4 as enough, at the start and after a seek. Why
   Chrome reports none for that file is not known. Checked in headless Chrome with that file from a plain local server
   through `mediaFacts` and `pipeline` only; never in the page with the bridge.
-* A film whose first frame comes after 0 (`mediaFacts`): two H.264 MP4s with B-frames and no edit list started at 0.125 s,
-  so `video.buffered` never held the playhead at 0 and the loader sat on "buffering video", even with the film whole on
-  disk, while Chrome and Edge said `readyState` 4. Before the first range the seconds now count from that range, once the
-  element can play and is not seeking. Checked in headless Chrome and Edge with both films from a plain local server
-  through `mediaFacts` and `pipeline`.
+* No buffered range at the playhead (`mediaFacts`): two large H.264 MP4s whose picture starts at 0.125 s (sound at 0) had
+  no range at 0, so the loader sat on "buffering video", even with one whole on disk, while Chrome and Edge said
+  `readyState` 4. The same happened at a seek, a resume or a `t=` link just before the next picture. The seconds now count
+  from the next range once the element can play and is not seeking; in a real hole Chrome says `readyState` 1. (Chrome
+  reports a range from 0 once about 1% of a file is read, so small samples do not show it.) Checked in headless Chrome and
+  Edge, with both films from a plain server and with made films in the page with a stand-in bridge. Still open: a film with
+  a box after its media data needs its last KB before it plays, and the loader does not say so.
 * Fix audio, the bridge pairing flow and playback have only been verified by hand in Chrome.
   There is no automated browser (e2e) test yet; adding Playwright is the next quality step.
 * Bridge builds: file names in `.github/workflows/bridge-release.yml` and `js/platform.js` must match
