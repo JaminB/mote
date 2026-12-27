@@ -1533,6 +1533,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the document and a connection still being made belong to its `lifetime` (`pad-mount.js`), so `close()` leaves nothing. Only
   the page shell reads the address, registers the worker and takes the install and launch events. `remote.css` keeps every
   rule under `.rmt` (the root and its dialogs) or `.rmt-page` (the page itself); there are tests for both.
+  **Inside Mote** (`#/remote`, `openRemote` in app.js): a layer over the page, imported on first use. The page under it is not
+  drawn again: `overPage` (`pad-mount.js`) keeps its address, and app.js asks `pageRoute()`, never `parseRoute(location.hash)`,
+  which page this is (the search field alone reads the real address). Closing the layer, or going anywhere, ends the
+  connection. One mount per page; between windows the later claim wins once it is connected (`turns`, a BroadcastChannel) and the other shows
+  `elsewhere` and never retries by itself, or the two would evict each other at the Mote for ever. What the
+  controlled Mote sends is a stranger's: a message budget (`pad-client.js` MESSAGES, PICTURES), one refusal on screen at a time, its
+  hint stored at most once a second (`hintKeeper`). A phone that controls this page is told nothing of a focus inside
+  `[data-pad="no"]` (`mayTell`). Its keys are its own (`keyAction`'s
+  `remote`), and a phone's presses are refused while it is open, but for the player's (`padPastLayer`). The layout asks its
+  box by container queries, never the window; a class that style.css has too is written `r-…` in remote.css (a test compares them).
   **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
   back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
   transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's

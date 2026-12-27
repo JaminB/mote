@@ -217,5 +217,22 @@ export function hintTv (rec, room, h) {
   }
 }
 
+/**
+ * Taking a new pairing back. addedTv(before, after, pair) says what addTv did: the pairing it replaced (the same Mote's
+ * older one) and those it pushed out. withoutAdded(rec, was) undoes only that, on the record as it is now: what another
+ * window paired, renamed or forgot meanwhile stays, and so does a pairing with the same Mote made there since.
+ */
+export function addedTv (before, after, pair) {
+  const a = checkPhone(before); const kept = new Set(checkPhone(after).tvs.map(t => t.room))
+  return { room: pair.room, id: pair.id, back: a.tvs.filter(t => t.room === pair.room || !kept.has(t.room)) }
+}
+export function withoutAdded (rec, was) {
+  const r = checkPhone(rec)
+  if (!r.tvs.some(t => t.room === was.room && t.id === was.id)) return r
+  const rest = r.tvs.filter(t => t.room !== was.room)
+  const back = was.back.filter(t => !rest.some(x => x.room === t.room)).slice(0, MAX_TVS - rest.length)
+  return { ...r, tvs: [...rest, ...back].sort((a, b) => b.used - a.used) }
+}
+
 /** The phone's record without the page of `room`. */
 export const forgetTv = (rec, room) => { const r = checkPhone(rec); return { ...r, tvs: r.tvs.filter(t => t.room !== room) } }
