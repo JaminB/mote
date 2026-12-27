@@ -485,6 +485,15 @@ pub fn one_each(all: Vec<Found>, hosts: &[Host]) -> Vec<Found> {
     out
 }
 
+/// The paired bridge an answer is from. One bridge may be stored twice (a play link beside an older
+/// pair): the entry it answered at, else the first with its id.
+pub fn known_host<'a>(hosts: &'a [Host], f: &Found) -> Option<&'a Host> {
+    let same = |h: &&Host| h.bid == f.bid;
+    let here = |h: &&Host| (h.ip, h.port) == (f.ip, f.port);
+    let mut all = hosts.iter().filter(same);
+    all.clone().find(here).or_else(|| all.next())
+}
+
 /// Where paired bridges may be now: the answers of a search with a stored id at another address than
 /// the stored one. None for a bridge that also answered where it is stored; at most 3 places each, one for
 /// an address (the first), since anyone who heard an id can answer with it, as often as it likes. Each is proven before it is kept (`api::follow_host`).
@@ -1794,7 +1803,7 @@ impl Nearby {
                 return (200, Some(yes(&w.pid, &w.tag)));
             }
         }
-        let mut state = link.stands(secs);
+        let mut state = link.stands((now, secs));
         if state == "open" {
             if k.bid == self.data.bid || self.data.blocked.iter().any(|b| b.bid == k.bid) {
                 state = "no";
@@ -2774,6 +2783,36 @@ mod tests {
             })
             .collect();
         assert_eq!(one_each(many, &[]).len(), MAX_FOUND);
+    }
+
+    #[test]
+    fn of_two_entries_for_one_bridge_the_one_it_answered_at_is_known() {
+        let old = stored("192.168.1.20");
+        let new = Host {
+            id: "n0000002".into(),
+            ..stored("192.168.1.33")
+        };
+        let other = Host {
+            id: "n0000003".into(),
+            bid: "bbbbbbbbbbbbbbbb".into(),
+            ..stored("192.168.1.41")
+        };
+        let hosts = [other, old.clone(), new.clone()];
+        let id = |f: &Found| known_host(&hosts, f).map(|h| h.id.clone());
+        assert_eq!(id(&at("192.168.1.33")), Some(new.id));
+        assert_eq!(id(&at("192.168.1.20")), Some(old.id.clone()));
+        // at neither, or at another port: the first, which is then proven where it answered
+        assert_eq!(id(&at("192.168.1.41")), Some(old.id.clone()));
+        let port = Found {
+            port: 40000,
+            ..at("192.168.1.33")
+        };
+        assert_eq!(id(&port), Some(old.id));
+        let stranger = Found {
+            bid: "cccccccccccccccc".into(),
+            ..at("192.168.1.33")
+        };
+        assert_eq!(id(&stranger), None);
     }
 
     #[test]

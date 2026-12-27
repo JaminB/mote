@@ -14,9 +14,8 @@
 use crate::{
     nearby::{
         bid_ok, commitment, derive_with, hex, mac, mac_ok, object, on_link, pid_ok, random,
-        sent_name, tag_msg, text, unhex, KeyPair, Net, Parties, KNOCK_BODY_LIMIT,
+        sent_name, tag_msg, text, unhex, Host, KeyPair, Net, Parties, KNOCK_BODY_LIMIT,
     },
-    netguard::v4_private,
     share::{clean_name, v4_cgnat},
 };
 use aws_lc_rs::digest;
@@ -34,6 +33,10 @@ const SKEW_S: u64 = 60;
 pub const MAX_PLAYS: usize = 8;
 /// A reveal whose answer was lost is sent again this often in all.
 const REVEALS: usize = 3;
+
+/// When: this run's milliseconds (they only go up) and Unix seconds (which the owner, or the network's
+/// time, may set back).
+pub type Now = (u64, u64);
 
 /// `p` + 32 lowercase hex.
 pub fn key_ok(s: &str) -> bool {
@@ -64,7 +67,7 @@ pub enum Mark {
     Fresh,
     /// One device claimed it, for good.
     Used,
-    /// Its key was named in the clear.
+    /// Its key was named in the clear, or it was unclaimed when the bridge stopped.
     Void,
 }
 
@@ -86,25 +89,51 @@ pub struct Play {
     /// Unix seconds.
     pub made: u64,
     pub mark: Mark,
+    /// Open until then at most, in this run's milliseconds; 0 once it is over, whatever any clock says
+    /// later. Never saved: no run knows how long ago another one was.
+    pub until: u64,
 }
 
 impl Play {
-    /// `open`, `used`, `expired` or `void`. Only an open one can be claimed.
-    pub fn stands(&self, now: u64) -> &'static str {
+    pub fn new(id: String, key: String, (mono, secs): Now) -> Play {
+        Play {
+            id,
+            key,
+            made: secs,
+            mark: Mark::Fresh,
+            until: mono + LIFE_S * 1000,
+        }
+    }
+
+    /// `open`, `used`, `expired` or `void`. Only an open one can be claimed. Over by either clock is
+    /// over: this run's cannot be set back, but on some systems stands still while the computer sleeps.
+    pub fn stands(&self, (mono, secs): Now) -> &'static str {
+        let runs = mono < self.until;
         match self.mark {
             Mark::Used => "used",
             Mark::Void => "void",
-            Mark::Fresh if now + SKEW_S >= self.made && now < self.made + LIFE_S => "open",
+            Mark::Fresh if runs && secs + SKEW_S >= self.made && secs < self.made + LIFE_S => {
+                "open"
+            }
             Mark::Fresh => "expired",
+        }
+    }
+
+    /// Once over, over for good.
+    pub fn settle(&mut self, now: Now) {
+        if self.stands(now) != "open" {
+            self.until = 0;
         }
     }
 
     /// What the page sees. `own`: the page is on this computer; only it gets the key, and only while
     /// the link is open.
-    pub fn to_json(&self, now: u64, own: bool) -> Value {
+    pub fn to_json(&self, now: Now, own: bool) -> Value {
         let state = self.stands(now);
         let open = state == "open";
-        let left = (self.made + LIFE_S).saturating_sub(now).min(LIFE_S);
+        let left = (self.made + LIFE_S)
+            .saturating_sub(now.1)
+            .min(self.until.saturating_sub(now.0).div_ceil(1000));
         json!({ "id": self.id, "key": (own && open).then_some(&self.key), "made": self.made,
                 "state": state, "left": if open { left } else { 0 } })
     }
@@ -113,6 +142,7 @@ impl Play {
         json!({ "id": self.id, "key": self.key, "made": self.made, "mark": self.mark.name() })
     }
 
+    /// As read at a start: an unclaimed one is over (`until`).
     pub fn parse(v: &Value) -> Option<Play> {
         let of = |k: &str| v.get(k).and_then(Value::as_str);
         let mark = of("mark")?;
@@ -122,9 +152,12 @@ impl Play {
                 .to_string(),
             key: of("key").filter(|k| key_ok(k))?.to_string(),
             made: v.get("made")?.as_u64()?,
-            mark: [Mark::Fresh, Mark::Used, Mark::Void]
-                .into_iter()
-                .find(|m| m.name() == mark)?,
+            mark: match mark {
+                "fresh" | "void" => Mark::Void,
+                "used" => Mark::Used,
+                _ => return None,
+            },
+            until: 0,
         })
     }
 }
@@ -421,6 +454,24 @@ pub struct Claimed {
     pub at: Ipv4Addr,
 }
 
+impl Claimed {
+    /// What is stored. Only the address that proved itself: what else the link names is anybody's word
+    /// (a home address is another machine's on another network).
+    pub fn host(self, id: String, port: u16, name: String, added: u64) -> Host {
+        Host {
+            id,
+            pid: self.pid,
+            secret: self.secret,
+            bid: self.bid,
+            ip: self.at,
+            port,
+            alt: None,
+            name,
+            added,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fail {
     /// One of `ENDS`, in the words of the bridge that made the link.
@@ -429,7 +480,7 @@ pub enum Fail {
     Busy,
     Unreachable,
     Bad,
-    /// The reveal was sent and no answer came: the link may be used up.
+    /// The reveal was sent and nothing the bridge can prove came back: it may have made the pair.
     Lost,
 }
 
@@ -451,7 +502,7 @@ impl Fail {
             Fail::Bad => ("bad", "what answers there is not the bridge that made that code"),
             Fail::Lost => (
                 "lost",
-                "the other bridge stopped answering; if it lists this one, remove it there, and make a new code",
+                "the code may be used up; look on the other computer: if it lists this device, remove it there, then make a new code",
             ),
         }
     }
@@ -482,24 +533,11 @@ pub fn ways(
         .collect()
 }
 
-/// The two addresses to keep for a bridge that answered at `at`: a home address and a Tailscale one, as
-/// far as the link has them.
-pub fn kept(ip: Ipv4Addr, alt: Option<Ipv4Addr>, at: Ipv4Addr) -> (Ipv4Addr, Option<Ipv4Addr>) {
-    let find = |want: fn(Ipv4Addr) -> bool| {
-        [Some(at), Some(ip), alt]
-            .into_iter()
-            .flatten()
-            .find(|a| want(*a))
-    };
-    match (find(v4_private), find(v4_cgnat)) {
-        (Some(home), ts) => (home, ts),
-        (None, ts) => (ts.unwrap_or(at), None),
-    }
-}
-
 /// Claim the link over the first way that leads to the bridge that made it. `ask(to, from, body)`: one
 /// `POST /knock`, `None` without an answer. The knock says nothing a stranger could use; the reveal goes
-/// only to an address that proved it has the key, and only there is it sent again.
+/// only to an address that proved it has the key, and only there is it sent again. After it only an answer
+/// the link's bridge alone can make (`yes`, an end) counts: any other may be forged on the way, or come
+/// from that bridge after a restart, so it is asked again and ends as `Lost`.
 pub async fn claim<F>(
     c: &mut Claimer,
     ways: &[(Ipv4Addr, Ipv4Addr)],
@@ -538,17 +576,18 @@ where
             let Some((status, v)) = ask(*to, *from, body).await else {
                 continue;
             };
-            return match (c.heard(status, &v), &c.host) {
-                (Said::Yes(pid), Some((who, _, secret))) => Ok(Claimed {
-                    pid,
-                    secret: *secret,
-                    bid: who.hbid.clone(),
-                    at: *to,
-                }),
-                (Said::End(e), _) => Err(Fail::End(e)),
-                (Said::Failed, _) => Err(Fail::Lost),
-                _ => Err(Fail::Bad),
-            };
+            match (c.heard(status, &v), &c.host) {
+                (Said::Yes(pid), Some((who, _, secret))) => {
+                    return Ok(Claimed {
+                        pid,
+                        secret: *secret,
+                        bid: who.hbid.clone(),
+                        at: *to,
+                    })
+                }
+                (Said::End(e), _) => return Err(Fail::End(e)),
+                _ => {}
+            }
         }
         return Err(Fail::Lost);
     }
@@ -572,12 +611,7 @@ pub mod tests {
     }
 
     fn play(made: u64) -> Play {
-        Play {
-            id: "k0000001".into(),
-            key: KEY.into(),
-            made,
-            mark: Mark::Fresh,
-        }
+        Play::new("k0000001".into(), KEY.into(), (0, made))
     }
 
     /// The host's half as `api.rs` wires it: the link's file and the pairs' file, each of which can
@@ -613,6 +647,9 @@ pub mod tests {
             let Some(k) = parse_knock(body.to_string().as_bytes()) else {
                 return (400, Value::Null);
             };
+            for p in &mut self.plays {
+                p.settle((self.mono, self.now));
+            }
             let links = self.plays.clone();
             let wrote = RefCell::new(&mut self.wrote);
             let (plays, spend_fails, save_fails) =
@@ -715,22 +752,27 @@ pub mod tests {
     #[test]
     fn a_play_link_is_open_for_ten_minutes_and_its_key_is_shown_only_here() {
         let p = play(T0);
-        assert_eq!(p.stands(T0), "open");
-        assert_eq!(p.stands(T0 + LIFE_S - 1), "open");
-        assert_eq!(p.stands(T0 + LIFE_S), "expired");
-        assert_eq!(p.stands(T0 - SKEW_S), "open", "a clock put right a little");
-        assert_eq!(p.stands(T0 - SKEW_S - 1), "expired", "a clock set back");
-        assert_eq!(p.to_json(T0, true)["key"], KEY);
-        assert_eq!(p.to_json(T0, true)["left"], 600);
-        assert_eq!(p.to_json(T0, false)["key"], Value::Null, "a page elsewhere");
-        assert_eq!(p.to_json(T0 + LIFE_S, true)["key"], Value::Null);
+        let on = |secs: u64| (0, secs);
+        assert_eq!(p.stands(on(T0)), "open");
+        assert_eq!(p.stands(on(T0 + LIFE_S - 1)), "open");
+        assert_eq!(p.stands(on(T0 + LIFE_S)), "expired");
+        assert_eq!(p.stands(on(T0 - SKEW_S)), "open", "put right a little");
+        assert_eq!(p.stands(on(T0 - SKEW_S - 1)), "expired", "set back");
+        assert_eq!(p.to_json(on(T0), true)["key"], KEY);
+        assert_eq!(p.to_json(on(T0), true)["left"], 600);
+        assert_eq!(p.to_json((595_500, T0), true)["left"], 5, "the shorter one");
+        assert_eq!(p.to_json(on(T0), false)["key"], Value::Null, "elsewhere");
+        assert_eq!(p.to_json(on(T0 + LIFE_S), true)["key"], Value::Null);
         for (mark, name) in [(Mark::Used, "used"), (Mark::Void, "void")] {
-            let p = Play { mark, ..play(T0) };
-            assert_eq!(p.stands(T0), name);
-            assert_eq!(p.to_json(T0, true)["key"], Value::Null, "{name}");
+            let p = Play {
+                mark,
+                until: 0,
+                ..play(T0)
+            };
+            assert_eq!(p.stands(on(T0)), name);
+            assert_eq!(p.to_json(on(T0), true)["key"], Value::Null, "{name}");
             assert_eq!(Play::parse(&p.file_json()), Some(p));
         }
-        assert_eq!(Play::parse(&p.file_json()), Some(p.clone()));
         for (k, v) in [
             ("mark", json!("open")),
             ("mark", Value::Null),
@@ -742,6 +784,37 @@ pub mod tests {
             bad[k] = v;
             assert_eq!(Play::parse(&bad), None, "{k}");
         }
+    }
+
+    #[test]
+    fn a_play_link_that_is_over_never_opens_again_whatever_the_clock_says() {
+        // the clock is set back within the ten minutes, by less than the skew, and runs on: they end
+        // as this run counts them
+        let p = play(T0);
+        assert_eq!(p.stands((500_000, T0 - 30)), "open");
+        assert_eq!(p.stands((600_000, T0 + 70)), "expired");
+        // seen as over by the clock alone (this run's stood still in between), then set back
+        for over in [T0 + LIFE_S, T0 - 7200] {
+            let mut p = play(T0);
+            p.settle((5000, T0 + 5));
+            assert_eq!(p.stands((5000, T0 + 5)), "open");
+            p.settle((6000, over));
+            for (mono, secs) in [(7000, T0 + 5), (8000, T0 + 6), (300_000, T0 + 300)] {
+                p.settle((mono, secs));
+                assert_eq!(p.stands((mono, secs)), "expired", "{over} {secs}");
+            }
+        }
+        // claimed by nobody when the bridge stopped: over at the next start, a second later too
+        let read = Play::parse(&play(T0).file_json()).unwrap();
+        assert_eq!(read.stands((0, T0 + 1)), "void");
+        assert_eq!(read.to_json((0, T0 + 1), true)["key"], Value::Null);
+        // and over the wire: a clock set back by two hours, that then runs to the same time again
+        let mut d = desk();
+        (d.mono, d.now) = (5000, T0 - 7200);
+        assert_eq!(d.whole(&mut phone(), HOME), Said::End("expired"));
+        (d.mono, d.now) = (6000, T0 + 6);
+        assert_eq!(d.whole(&mut phone(), HOME), Said::End("expired"));
+        assert!(d.n.data.pairs.is_empty());
     }
 
     #[test]
@@ -852,7 +925,7 @@ pub mod tests {
         let mut later = desk();
         assert_eq!(later.hear(HOME, &reveal).0, 404);
         assert!(later.wrote.is_empty());
-        // any part of it changed
+        // any part of it changed (five: no more than one address may get wrong)
         for (f, x) in [
             ("bid", json!("cccccccccccccccc")),
             ("name", json!("other")),
@@ -862,7 +935,7 @@ pub mod tests {
         ] {
             let mut bad = reveal.clone();
             bad[f] = x;
-            assert_eq!(desk_hears(&mut d, &bad), 404, "{f}");
+            assert_eq!(d.hear(HOME, &bad).0, 404, "{f}");
         }
         assert!(d.wrote.is_empty());
         // after the claim the replayer gets what the winner got, which says nothing without its key
@@ -874,18 +947,13 @@ pub mod tests {
         assert_eq!(d.n.data.pairs.len(), 1);
     }
 
-    /// From a new address each time, so that no limit answers in place of the check.
-    fn desk_hears(d: &mut Desk, v: &Value) -> u16 {
-        d.mono += 600_000;
-        d.hear(HOME, v).0
-    }
-
     #[test]
     fn a_link_that_is_over_says_so_only_to_who_has_its_key() {
         let mut d = desk();
         d.now = T0 + LIFE_S;
         assert_eq!(d.whole(&mut phone(), HOME), Said::End("expired"));
         // over between the knock and the reveal
+        d.plays = vec![play(T0)];
         d.now = T0 + LIFE_S - 1;
         let mut c = phone();
         let (s, v) = d.hear(HOME, &c.knock());
@@ -1034,11 +1102,6 @@ pub mod tests {
         assert!(ways(pc, None, None, home, vpn).is_empty());
         // itself
         assert!(ways(mine, Some(my_ts), Some(my_ts), home, route).is_empty());
-        assert_eq!(kept(pc, Some(ts), ts), (pc, Some(ts)));
-        assert_eq!(kept(ts, Some(pc), ts), (pc, Some(ts)));
-        assert_eq!(kept(ts, None, ts), (ts, None));
-        let second = ip("10.0.0.20");
-        assert_eq!(kept(pc, Some(second), second), (second, None));
     }
 
     /// `claim` itself: past an address that is not the bridge, the reveal again when its answer was
@@ -1069,6 +1132,19 @@ pub mod tests {
         assert_eq!((got.bid.as_str(), got.at), (HOST, to[1].0));
         assert!(got.secret == d.borrow().n.data.pairs[0].secret);
         assert_eq!(got.pid, d.borrow().n.data.pairs[0].pid);
+        // of the link's two addresses only the one that answered is kept
+        let h = got.host("a1b2c3d4".into(), 6683, "DESK-PC".into(), 1);
+        assert_eq!((h.ip, h.alt), (to[1].0, None));
+        *d.borrow_mut() = desk();
+        let far = [(ip(TS), ip(TS_MINE))];
+        let there = |_: Ipv4Addr, from: Ipv4Addr, body: Value| {
+            std::future::ready(Some(d.borrow_mut().hear(&from.to_string(), &body)))
+        };
+        let Ok(got) = claim(&mut phone(), &far, there, pause).await else {
+            panic!("claimed over Tailscale")
+        };
+        let h = got.host("a1b2c3d4".into(), 6683, "DESK-PC".into(), 1);
+        assert_eq!((h.ip, h.alt), (ip(TS), None), "no home address with it");
         assert_eq!(
             asked.take(),
             [
@@ -1089,5 +1165,50 @@ pub mod tests {
         lost.set(9);
         let e = claim(&mut phone(), &to[1..], ask, pause).await.err();
         assert_eq!(e, Some(Fail::Lost));
+    }
+
+    /// After the reveal the host may hold a pair: what anyone on the way could have said, or the host
+    /// after a restart, never ends the claim as "not that bridge".
+    #[tokio::test(start_paused = true)]
+    async fn after_a_reveal_only_the_links_bridge_can_end_a_claim() {
+        let to = [(ip("192.168.1.20"), ip(HOME))];
+        let pause = Duration::from_secs(1);
+        let forged = json!({ "v": 2, "state": "used", "m": "00".repeat(32) });
+        for (code, v) in [
+            (404, Value::Null),
+            (429, Value::Null),
+            (403, Value::Null),
+            (302, Value::Null),
+            (500, Value::Null),
+            (200, Value::Null),
+            (200, forged),
+        ] {
+            // `bad` answers in place of the host's, whose pair is made at the first reveal
+            for (bad, want) in [(1, None), (9, Some(Fail::Lost))] {
+                let d = RefCell::new(desk());
+                let left = Cell::new(bad);
+                let ask = |_: Ipv4Addr, from: Ipv4Addr, body: Value| {
+                    let r = d.borrow_mut().hear(&from.to_string(), &body);
+                    let swap = body.get("gn").is_some() && left.get() > 0;
+                    if swap {
+                        left.set(left.get() - 1);
+                    }
+                    std::future::ready(Some(if swap { (code, v.clone()) } else { r }))
+                };
+                let e = claim(&mut phone(), &to, ask, pause).await.err();
+                assert_eq!(e, want, "{code} {bad}");
+                assert_eq!(d.borrow().n.data.pairs.len(), 1, "it holds the pair");
+            }
+        }
+        let (why, says) = Fail::Lost.says();
+        assert_eq!(why, "lost");
+        assert!(says.contains("look on the other computer") && says.contains("remove it there"));
+        // before the reveal they still mean what they say
+        for (code, want) in [(404, Fail::Refused), (429, Fail::Busy), (302, Fail::Bad)] {
+            let ask =
+                |_: Ipv4Addr, _: Ipv4Addr, _: Value| std::future::ready(Some((code, Value::Null)));
+            let e = claim(&mut phone(), &to, ask, pause).await.err();
+            assert_eq!(e, Some(want));
+        }
     }
 }
