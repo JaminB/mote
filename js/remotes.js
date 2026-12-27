@@ -312,6 +312,7 @@ export const TEXT = {
   phoneRemote: 'A remote moves around and plays things on that computer. It does not show its library here.',
   phoneAndroid: 'This phone can run the bridge too, in Termux. With it running, open this link again.',
   tooOld: 'Sharing and connecting need bridge 0.6.0 or newer.',
+  shareUnread: 'The bridge did not say how sharing stands. Asking again…',
   noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
   unknown: 'That bridge is not connected here.',
   footer: name => `Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from ${name}.`,
@@ -319,6 +320,10 @@ export const TEXT = {
   removeBody: 'This computer forgets the link. Things you opened from it stay in your library.',
   removeBodyNearby: 'This computer forgets it. Things you opened from it stay in your library.',
   sharingOn: 'Sharing on',
+  sharingLater: 'Sharing starts once this computer is on a network',
+  sharingWaits: 'Sharing is on, but has not started yet',
+  shareCancel: 'turn sharing off',
+  noAddress: 'This computer has no address on a home network right now.',
   sharingStopped: 'Sharing stopped',
   linkCopied: 'Link copied',
   linkRevoked: 'Link revoked',
@@ -367,12 +372,54 @@ export function joinError (status, error = '', addr = '') {
 /** The connect toast: ok or "address updated". */
 export const joinDone = (r) => r.updated ? `Address updated for ${r.name}` : `Connected to ${r.name}`
 
+/**
+ * How sharing stands. A bridge from 0.10 says `wanted` (the owner turned it on, open or not) and `waiting` (why it
+ * cannot be used now); an older one only `on`. -> 'on', 'waiting' (on, but nobody can reach it yet) or 'off'
+ */
+export function shareState (share) {
+  if (share?.wanted === true && (!share.on || share.waiting != null)) return 'waiting'
+  return share?.on ? 'on' : 'off'
+}
+
+/** Does this bridge keep the wish to share by itself (0.10)? Then its answer can change and is read again. */
+export const keepsWish = share => typeof share?.wanted === 'boolean'
+
+/** The PUT /share body. A wish that waits is asked only of a bridge whose page side can show it and take it back. */
+export const shareChange = (on, share) => ({ on: !!on, ...(on && keepsWish(share) && { wait: true }) })
+
+/**
+ * What stands after GET /share failed: what a bridge from 0.10 said last (it is read again), else that nothing is known
+ * yet. `available: false` alone is the bridge's own word for having no data directory; 404: one without sharing.
+ */
+export const shareUnread = (share, status) => keepsWish(share) ? share : { available: false, ...(status !== 404 && { unread: true }) }
+
+/** Is another read of GET /share due while the sharing pane is open? For a bridge before 0.10 only after a read that failed. */
+export const shareDue = (share, { now, at, visible = true }) =>
+  visible && (keepsWish(share) || share?.unread === true) && now - at >= (share.unread || shareState(share) === 'waiting' ? 2000 : 5000)
+
+/** Why sharing is on but not reachable, and what ends it. */
+function waitLine (share) {
+  const port = Number.isInteger(share.port) ? ` (${share.port})` : ''
+  switch (share.waiting) {
+    case 'network': return 'On, but this computer is on no network now. Sharing starts once this computer is on a network.'
+    case 'port': return `On, but another program uses its port${port}. Sharing starts once that port is free.`
+    case 'save': return 'On, but the bridge could not write its sharing file, so it has not started. It keeps trying.'
+    default: return 'On, but not started yet. The bridge keeps trying.'
+  }
+}
+
+/** The word after turning sharing on. */
+export const shareDone = share => shareState(share) === 'waiting' ? (share.waiting === 'network' ? TEXT.sharingLater : TEXT.sharingWaits) : TEXT.sharingOn
+
 /** The sharing block's first line. share: GET /share (or null before it arrives). nearby: this bridge can be asked.
  * lends: it may lend pieces to a bridge allowed here (0.9, only to one its owner lets play from here). */
 export function shareLine (share, nearby = false, lends = false) {
   if (!share) return 'reading…'
+  if (share.unread) return TEXT.shareUnread
   if (!share.available) return TEXT.noData
-  if (!share.on) return TEXT.shareOff
+  const st = shareState(share)
+  if (st === 'off') return TEXT.shareOff
+  if (st === 'waiting') return waitLine(share)
   const files = nearby && lends ? 'Not the files, unless you let one play from here.' : 'Never the files.'
   return `On. Bridges ${nearby ? 'you allow' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. ${files}`
 }
@@ -387,10 +434,11 @@ export function linkNote (share) {
   return `A link works without asking, on this network and over Tailscale (${share.tailscale}) ${who}. ${until}`
 }
 
-/** The one line in the "on disk" view head. -> { text, link } */
-export function diskShareLine (state) {
+/** The one line in the "on disk" view head. share: GET /share when read; GET /state does not say `wanted`. -> { text, link } */
+export function diskShareLine (state, share = null) {
   const s = state?.share
   if (!s?.available) return null
+  if (shareState(share) === 'waiting') return { text: `sharing: on, waiting${{ network: ' for a network', port: ' for its port' }[share.waiting] || ''} · `, link: 'manage' }
   if (!s.on) return { text: 'sharing: off · ', link: 'share this bridge’s list' }
   return { text: `sharing: on · ${plural(s.links || 0, 'link')} · `, link: 'manage' }
 }

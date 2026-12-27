@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
-  stateWords, joinError, joinDone, joinOnPhone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
+  stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
 import { fmtBytes } from '../js/format.js'
@@ -340,6 +340,70 @@ describe('states and words', () => {
     expect(diskShareLine({ share: { available: true, on: false } })).toEqual({ text: 'sharing: off · ', link: 'share this bridge’s list' })
     expect(diskShareLine({ share: { available: true, on: true, links: 2 } })).toEqual({ text: 'sharing: on · 2 links · ', link: 'manage' })
     expect(diskShareLine({ share: { available: true, on: true } }).text).toBe('sharing: on · 0 links · ')
+  })
+
+  it('a read that failed says so and is asked again, never that the bridge has no data directory', () => {
+    const none = shareUnread(null, 500)
+    expect(shareLine(none)).toBe(TEXT.shareUnread)
+    expect(shareState(none)).toBe('off')
+    expect(shareDue(none, { now: 2000, at: 0 })).toBe(true)
+    expect(shareDue(none, { now: 1999, at: 0 })).toBe(false)
+    expect(shareDue(none, { now: 9000, at: 0, visible: false })).toBe(false)
+    expect(shareUnread({ available: true, on: true }, undefined)).toEqual(none) // 0.9: what it said may no longer hold
+    const wish = { available: true, on: false, wanted: true, waiting: 'port' }
+    expect(shareUnread(wish, 500)).toBe(wish) // the way to take it back stays
+    expect(shareLine(shareUnread(null, 404))).toBe(TEXT.noData) // a bridge without sharing: not asked again
+    expect(shareDue(shareUnread(null, 404), { now: 1e6, at: 0 })).toBe(false)
+  })
+
+  // GET /share of a 0.10 bridge
+  const W = { available: true, on: false, wanted: true, waiting: 'network', port: 6683, addr: null, tailscale: null, links: [] }
+  it('tells a wish that waits from sharing that is off or on', () => {
+    expect(shareState(null)).toBe('off')
+    expect(shareState({ on: true })).toBe('on') // 0.9
+    expect(shareState({ on: false })).toBe('off')
+    expect(shareState(W)).toBe('waiting')
+    expect(shareState({ ...W, waiting: null })).toBe('waiting') // wanted, the first try still to come
+    expect(shareState({ ...W, on: true })).toBe('waiting') // the network went away while it runs
+    expect(shareState({ ...W, on: true, waiting: null })).toBe('on')
+    expect(shareState({ ...W, wanted: false, waiting: null })).toBe('off')
+  })
+
+  it('says what sharing waits for', () => {
+    expect(shareLine(W)).toBe('On, but this computer is on no network now. Sharing starts once this computer is on a network.')
+    expect(shareLine({ ...W, on: true })).toBe(shareLine(W))
+    expect(shareLine({ ...W, waiting: 'port' })).toBe('On, but another program uses its port (6683). Sharing starts once that port is free.')
+    expect(shareLine({ ...W, waiting: 'port', port: null })).toContain('uses its port. Sharing')
+    expect(shareLine({ ...W, waiting: 'save' })).toContain('could not write its sharing file')
+    expect(shareLine({ ...W, waiting: null })).toBe('On, but not started yet. The bridge keeps trying.')
+    expect(shareLine({ ...W, waiting: 'constructor' })).toBe('On, but not started yet. The bridge keeps trying.')
+    expect(shareLine({ ...W, wanted: false })).toBe(TEXT.shareOff)
+    expect(shareDone(W)).toBe(TEXT.sharingLater)
+    expect(shareDone({ ...W, waiting: 'port' })).toBe(TEXT.sharingWaits)
+    expect(shareDone({ on: true })).toBe(TEXT.sharingOn)
+    const state = { share: { available: true, on: false } }
+    expect(diskShareLine(state, W)).toEqual({ text: 'sharing: on, waiting for a network · ', link: 'manage' })
+    expect(diskShareLine(state, { ...W, waiting: 'port' }).text).toBe('sharing: on, waiting for its port · ')
+    expect(diskShareLine(state, { ...W, waiting: null }).text).toBe('sharing: on, waiting · ')
+    expect(diskShareLine(state, { on: false }).text).toBe('sharing: off · ')
+  })
+
+  it('asks for a wish that waits only of a bridge that says how it stands', () => {
+    expect(shareChange(true, { available: true, on: false })).toEqual({ on: true }) // 0.9: the same request as ever
+    expect(shareChange(true, null)).toEqual({ on: true })
+    expect(shareChange(true, { ...W, wanted: false, waiting: null })).toEqual({ on: true, wait: true })
+    expect(shareChange(false, W)).toEqual({ on: false })
+  })
+
+  it('reads GET /share again while the pane is open, never on a bridge before 0.10', () => {
+    expect(shareDue(null, { now: 1e6, at: 0 })).toBe(false)
+    expect(shareDue({ available: true, on: true }, { now: 1e6, at: 0 })).toBe(false)
+    expect(shareDue(W, { now: 2000, at: 0 })).toBe(true)
+    expect(shareDue(W, { now: 1999, at: 0 })).toBe(false)
+    expect(shareDue(W, { now: 9000, at: 0, visible: false })).toBe(false)
+    const on = { ...W, on: true, waiting: null }
+    expect(shareDue(on, { now: 4999, at: 0 })).toBe(false)
+    expect(shareDue(on, { now: 5000, at: 0 })).toBe(true)
   })
 
   it('words a link\'s use', () => {

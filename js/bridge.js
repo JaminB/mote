@@ -327,7 +327,8 @@ export const remotes = {
 }
 export const share = {
   get: () => pcall('/share'),
-  set: on => pcall('/share', jbody('PUT', { on: !!on })),
+  // wait (0.10): keep the wish when sharing cannot start now. Only for a page that shows it and can take it back (js/remotes.js shareChange).
+  set: change => pcall('/share', jbody('PUT', change)),
   newLink: () => pcall('/share/links', { method: 'POST' }),
   revoke: id => call('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
 }
