@@ -54,7 +54,7 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
 
 // Matroska's names of the codecs browsers mostly cannot play, and what each is called in a MIME type
 const CODECS = [[/^A_EAC3$/, ['ec-3']], [/^A_AC3(?:\/|$)/, ['ac-3']], [/^A_DTS(?:\/|$)/, ['dtsc', 'dtse', 'dtsh', 'dtsl']], [/^A_(?:TRUEHD|MLP)$/, ['mlpa']]]
-const HEADER_WAIT = 20000 // ms a film's header has to come; the probe waits for the same first bytes anyway
+const HEADER_WAIT = 3000 // ms a header still has to answer once the probe could not tell
 const BOXES = ['audio/mp4', 'video/mp4', 'video/x-matroska']
 
 /**
@@ -69,23 +69,28 @@ export function headerVerdict (codecs, can) {
 }
 
 /**
- * Whether a film's sound plays: first by its header, header(signal) -> 'silent' | null, then, when that gives no
- * answer, fails or takes longer than `wait` ms, by playing a little of it, probe(signal) -> 'ok' | 'silent' |
- * 'unknown'. Never both at once: each holds one of the browser's six connections to the bridge, and a film whose
- * data does not come would keep the next window waiting. 'unknown' once signal aborts (the player closed).
+ * Whether a film's sound plays, by the first way that knows: its header, header(signal) -> 'silent' | null, or
+ * playing a little of it, probe(signal) -> 'ok' | 'silent' | 'unknown'. The header is asked first. The probe starts
+ * once that gives no answer, or once `ready` settles (the film is there: a header read that hangs must not hold it
+ * up). Before that it would only hold one more of the browser's six connections to the bridge, and a film whose data
+ * does not come would keep the next window waiting. A probe that cannot tell gives the header `wait` ms more. What is
+ * not needed is stopped, both when signal aborts (the player closed): 'unknown' then.
  */
-export async function soundVerdict ({ header, probe, signal = null, wait = HEADER_WAIT }) {
+export async function soundVerdict ({ header, probe, ready, signal = null, wait = HEADER_WAIT }) {
   if (signal?.aborted) return 'unknown'
-  const all = new AbortController(); const head = new AbortController()
+  const stop = new AbortController()
+  const never = new Promise(() => {})
   let timer; let leave
   const left = new Promise(resolve => { leave = () => resolve('unknown') })
   signal?.addEventListener('abort', leave)
   try {
-    const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), wait) })
-    const told = await Promise.race([left, late, header(head.signal).catch(() => null)])
-    head.abort()
-    return told ?? await Promise.race([left, probe(all.signal)])
-  } finally { clearTimeout(timer); signal?.removeEventListener('abort', leave); head.abort(); all.abort() }
+    const head = header(stop.signal).catch(() => null)
+    const known = head.then(v => v || never)
+    const start = Promise.race([ready, head.then(v => v ? never : null)])
+    const played = start.then(() => stop.signal.aborted ? never : probe(stop.signal))
+    const late = () => new Promise(resolve => { timer = setTimeout(() => resolve('unknown'), wait) })
+    return await Promise.race([left, known, played.then(v => v !== 'unknown' ? v : Promise.race([head.then(h => h || v), late()]))])
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', leave); stop.abort() }
 }
 
 /**

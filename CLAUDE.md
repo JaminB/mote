@@ -980,11 +980,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   The failed run damages the converter (later runs crash with "memory access out of bounds" or hang), so the next run gets a
   fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
 * Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read first, and the hidden player
-  probes only when that gives no answer, fails or takes longer than 20 s. It settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
+  probes only once that gave no answer or the video knows its metadata: a header read that hangs must not hold up a film
+  that is there. The header settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
   them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
-  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Never both at
-  once: each holds one of the browser's six connections to the bridge, and with both a window whose film does not arrive
-  kept the film of a second window waiting. Checked
+  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Never both
+  while nothing of the film comes: each holds one of the browser's six connections to the bridge, and with both a window
+  whose film does not arrive kept the film of a second window waiting. Checked
   in headless Chrome: on 19 real and 14 made files, no "silent" the probe did not also give, in about 10 ms instead of
   1.6 s; on five of them at 200 KB/s with nothing cached, no later than the probe alone; and in the page with a stand-in bridge. Not run: other
   browsers, a real swarm. A Matroska film with no audio track still goes through the probe, which calls it silent.

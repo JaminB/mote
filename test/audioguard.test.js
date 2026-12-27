@@ -105,36 +105,55 @@ describe('headerVerdict: what the header says about the sound', () => {
   })
 })
 
-describe('soundVerdict: the header first, the probe when it gives no answer', () => {
+describe('soundVerdict: the header first, the probe when that gives no answer or the film is there', () => {
   const stuck = () => new Promise(() => {})
+  const later = (v, ms) => new Promise(resolve => setTimeout(() => resolve(v), ms))
   it('takes the header\'s "silent" and never probes', async () => {
     const probe = vi.fn()
-    expect(await soundVerdict({ header: async () => 'silent', probe })).toBe('silent')
+    expect(await soundVerdict({ header: async () => 'silent', probe, ready: stuck() })).toBe('silent')
+    await later(null, 5)
     expect(probe).not.toHaveBeenCalled()
   })
-  it('never has both reading at once: the probe starts after the header\'s end, or once its time is up and it is stopped', async () => {
-    let open = 0; let most = 0
-    const reads = (ms, v) => signal => new Promise(resolve => { most = Math.max(most, ++open); let ended = false; const end = () => { if (!ended) open--; ended = true; resolve(v) }; if (ms !== null) setTimeout(end, ms); signal.addEventListener('abort', end) })
-    expect(await soundVerdict({ header: reads(5, null), probe: reads(5, 'ok') })).toBe('ok')
-    expect(await soundVerdict({ header: reads(null, null), probe: reads(5, 'silent'), wait: 10 })).toBe('silent')
-    expect([open, most]).toEqual([0, 1])
+  it('does not probe while nothing of the film comes: only the header is read', async () => {
+    const player = new AbortController(); const probe = vi.fn()
+    const verdict = soundVerdict({ header: stuck, probe, ready: stuck(), signal: player.signal })
+    await later(null, 20)
+    expect(probe).not.toHaveBeenCalled()
+    player.abort()
+    expect(await verdict).toBe('unknown')
   })
-  it('leaves it to the probe when the header does not know, or cannot be read', async () => {
-    expect(await soundVerdict({ header: async () => null, probe: async () => 'unknown' })).toBe('unknown')
-    expect(await soundVerdict({ header: async () => { throw new Error('peers gone') }, probe: async () => 'silent' })).toBe('silent')
+  it('a header read that hangs costs nothing once the film is there, and is stopped', async () => {
+    let head
+    expect(await soundVerdict({ header: s => { head = s; return stuck() }, probe: async () => 'ok', ready: Promise.resolve(true) })).toBe('ok')
+    expect(head.aborted).toBe(true)
   })
-  it('ends, and stops what reads, when the player closes', async () => {
-    for (const header of [stuck, async () => null]) {
-      const player = new AbortController(); const seen = []
-      const verdict = soundVerdict({ header: s => { seen.push(s); return header() }, probe: s => { seen.push(s); return stuck() }, signal: player.signal })
-      await new Promise(resolve => setTimeout(resolve, 5))
-      player.abort()
-      expect(await verdict).toBe('unknown')
-      expect(seen.every(s => s.aborted)).toBe(true)
-      const asked = seen.length
-      expect(await soundVerdict({ header: s => seen.push(s), probe: stuck, signal: player.signal })).toBe('unknown')
-      expect(seen.length).toBe(asked) // closed already: nothing is asked
-    }
+  it('a header that comes while the probe runs is taken, and stops the probe', async () => {
+    let probe
+    expect(await soundVerdict({ header: () => later('silent', 10), probe: s => { probe = s; return stuck() }, ready: Promise.resolve(true) })).toBe('silent')
+    expect(probe.aborted).toBe(true)
+  })
+  it('leaves it to one probe when the header does not know, or cannot be read', async () => {
+    const probe = vi.fn(async () => 'silent')
+    expect(await soundVerdict({ header: async () => null, probe: async () => 'unknown', ready: stuck() })).toBe('unknown')
+    expect(await soundVerdict({ header: async () => { throw new Error('peers gone') }, probe, ready: later(true, 1) })).toBe('silent')
+    expect(probe).toHaveBeenCalledTimes(1)
+  })
+  it('a probe that cannot tell gives the header a little longer, not for ever', async () => {
+    const probe = async () => 'unknown'; const ready = Promise.resolve(true)
+    expect(await soundVerdict({ header: () => later('silent', 20), probe, ready })).toBe('silent')
+    expect(await soundVerdict({ header: () => later(null, 5), probe, ready })).toBe('unknown')
+    expect(await soundVerdict({ header: stuck, probe, ready, wait: 10 })).toBe('unknown')
+  })
+  it('ends, and stops both, when the player closes', async () => {
+    const player = new AbortController(); const seen = []
+    const stalled = s => { seen.push(s); return stuck() }
+    const verdict = soundVerdict({ header: stalled, probe: stalled, ready: Promise.resolve(true), signal: player.signal })
+    await later(null, 5)
+    player.abort()
+    expect(await verdict).toBe('unknown')
+    expect(seen.map(s => s.aborted)).toEqual([true, true])
+    expect(await soundVerdict({ header: stalled, probe: stalled, ready: stuck(), signal: player.signal })).toBe('unknown')
+    expect(seen.length).toBe(2) // closed already: nothing is asked
   })
 })
 
