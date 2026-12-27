@@ -25,6 +25,12 @@ describe('lint', () => {
     expect(says("const list = () => []\nawait draw()\nfunction draw () { return list() }")).toEqual([])
     expect(says('await 0\nlet n = 0\nclass A {}\nexport function f () { n++; return new A() }')).toEqual(['names/ready-before-start', 'names/ready-before-start'])
   })
+  it('the wait may be a loop, or the value of the const itself', () => {
+    expect(says('for await (const x of []) console.log(x)\nconst a = 1\nexport function f () { return a }')).toEqual(['names/ready-before-start'])
+    expect(says('const a = await 0\nexport function f () { return a }')).toEqual(['names/ready-before-start'])
+    expect(says('const a = await 0\nconsole.log(a)')).toEqual([])
+    expect(says('let a = null\na = await 0\nexport function f () { return a }')).toEqual([])
+  })
   it('not one used only where the module itself runs, nor in a module that never waits', () => {
     expect(says('await 0\nconst a = 1\nconsole.log(a)')).toEqual([])
     expect(says('export async function g () { await 0; return a }\nconst a = 1')).toEqual([])

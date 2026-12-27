@@ -235,6 +235,13 @@ describe('the phone record', () => {
     expect(readPhone(null).tvs).toEqual([])
     for (const bad of ['', '{"v":1,', '7', '{"v":2}', '{"v":1,"inst":3}', '[]']) expect(readPhone(bad), bad).toBeNull()
   })
+  it('readPhone: a damaged install id is replaced, and the pairings and the name stay', () => {
+    const r = addTv({ v: 1, inst: INST, name: 'me' }, { room: ROOM, ...PAD }, 1)
+    for (const inst of [undefined, 3, 'x']) {
+      const got = readPhone(JSON.stringify({ ...r, inst }))
+      expect(got).toEqual({ ...r, inst: got.inst }); expect(isInst(got.inst)).toBe(true)
+    }
+  })
   it('moves a used page first, and forgets one', () => {
     const other = newRoom(counter(33))
     let r = addTv(addTv({ v: 1, inst: INST }, { room: ROOM, ...PAD }, 1), { room: other, ...PAD }, 2)

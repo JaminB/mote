@@ -129,6 +129,9 @@ export function turns ({ now = Date.now, id = () => crypto.randomUUID() } = {}) 
 
 /* ---- the layer inside Mote (app.js) ---- */
 
+/** Can this browser be a remote? env: its window. Being controlled needs more (Web Locks: app.js padOk). */
+export const remoteAble = env => !!env.isSecureContext && typeof env.RTCPeerConnection === 'function' && !!env.crypto?.subtle
+
 /**
  * The Motes this device controls, for the page around the layer: rec's (checkPhone), the one used last first, never this
  * one. now: { room, live }, the Mote the open remote is on. -> [{ room, id, name, live, used }]

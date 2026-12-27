@@ -50,8 +50,8 @@ import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, s
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
-import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME, checkPhone, forgetTv, parsePair } from './pad-pair.js'
-import { overPage, layerExit, putAddress, controlled, controlMark, rowFocus } from './pad-mount.js'
+import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME, checkPhone, readPhone, forgetTv, parsePair } from './pad-pair.js'
+import { overPage, layerExit, putAddress, controlled, controlMark, rowFocus, remoteAble } from './pad-mount.js'
 import { createPadHost } from './pad-host.js'
 import { padAction, padMayPress, padPastLayer, padMayType, padMaySubmit, padBack, padNope, movedFocus, mayTell, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId, controlLine } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
@@ -165,7 +165,7 @@ const NAV = { depth: 0, seen: false, fresh: false } // this history entry's dept
 
 // This device as another Mote's remote: remote/remote.js, drawn in a layer over the page at #/remote (openRemote,
 // near the end). Its address is not the page's: whatever asks which page this is asks pageRoute().
-const RM = { at: overPage(hash => parseRoute(hash).view === 'remote'), mounted: null, opener: null, fresh: false, turn: 0, css: null, watch: null, want: {}, now: {}, list: null }
+const RM = { at: overPage(hash => parseRoute(hash).view === 'remote'), mounted: null, opener: null, fresh: false, turn: 0, css: null, watch: null, want: {}, now: {}, list: null, form: null }
 const rlayer = $('#remote-layer')
 const REMOTE_FULL = matchMedia('(max-width: 640px), (max-height: 560px)') // it covers the page (style.css .rlayer)
 const REMOTE_LOW = matchMedia('(max-height: 560px)') // and the dock
@@ -1632,7 +1632,7 @@ async function route () {
 async function openLink ({ kind, value }) {
   switch (kind) {
     case 'join': return askJoin(value)
-    case 'remote': return padOk() ? remoteWith({ pair: value }) : toast(PAD_TEXT.insecure, 'bad')
+    case 'remote': return remoteAble(window) ? remoteWith({ pair: value }) : toast(PAD_TEXT.insecure, 'bad')
     case 'bridge': return handlePairing(value)
     case 'share': location.hash = value; return
     default: toast(BAD_LINK, 'bad')
@@ -8653,7 +8653,8 @@ if ('launchQueue' in window) {
 // what a press does here, what the remotes are told. The page hosts only while a remote is paired (or a
 // pairing link waits), in one tab at a time (a Web Lock), and only in a secure context.
 
-function padOk () { return window.isSecureContext && typeof RTCPeerConnection === 'function' && !!crypto?.subtle && !!navigator.locks }
+// Can phones control this Mote? To be a remote itself takes less (remoteAble).
+function padOk () { return remoteAble(window) && !!navigator.locks }
 
 function padLoad () {
   let r = null
@@ -9283,7 +9284,8 @@ function padSays () {
 function padSayBox () { const el = h('div', { class: 'notice padsay', role: 'status' }); PAD.says.add(el); padAge.arm(); return padSay(el) }
 
 function remotesPane () {
-  if (!padOk()) return [h('p', { class: 'quietline' }, PAD_TEXT.insecure)]
+  if (!remoteAble(window)) return [h('p', { class: 'quietline' }, PAD_TEXT.insecure)]
+  if (!padOk()) return [h('section', { class: 'dsec', data: { pad: 'no' } }, h('h2', {}, PAD_TEXT.title), controlsBox(), h('h3', {}, PAD_TEXT.paired), h('p', {}, PAD_TEXT.noHost))]
   padLoad()
   const pads = PAD.rec?.pads || []
   const live = new Set((PAD.host?.sessions() || []).map(s => s.id))
@@ -9308,9 +9310,9 @@ function remotesPane () {
 
 /* the Motes this device is a remote of: in the pane, and in the header's mark */
 
-// Read each time: the remote, here or in another window, writes it (pad-pair.js checkPhone).
-function phoneRec () { try { return checkPhone(JSON.parse(localStorage.getItem(PHONE_STORE))) } catch { return checkPhone(null) } }
-function motesControlled () { return padOk() ? controlled({ rec: phoneRec(), own: ownRooms(), now: RM.now }) : [] }
+// Read each time: the remote, here or in another window, writes it (pad-pair.js readPhone).
+function phoneRec () { try { return readPhone(localStorage.getItem(PHONE_STORE)) || checkPhone(null) } catch { return checkPhone(null) } }
+function motesControlled () { return remoteAble(window) ? controlled({ rec: phoneRec(), own: ownRooms(), now: RM.now }) : [] }
 function drawControls () {
   header({ control: controlMark(motesControlled()) })
   if (RM.list?.isConnected) drawControlList()
@@ -9318,10 +9320,13 @@ function drawControls () {
 function controlsBox () {
   RM.list = h('div', { class: 'list' })
   drawControlList()
-  return h('div', {}, h('h3', { tabindex: '-1', data: { k: 'controls' } }, PAD_TEXT.controls), RM.list, h('p', {}, PAD_TEXT.control),
-    h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.l; const pair = parsePair(i.value); if (!pair) { toast(PAD_TEXT.linkBad, 'bad'); return } i.value = ''; remoteWith({ pair }) } },
-      h('input', { type: 'text', name: 'l', placeholder: PAD_TEXT.linkField, 'aria-label': PAD_TEXT.linkField, autocomplete: 'off', spellcheck: 'false', data: { k: 'remote-link' } }),
-      h('button', { class: 'btn', type: 'submit' }, PAD_TEXT.linkPair)))
+  if (!RM.form?.isConnected) RM.form = controlsForm() // a redraw keeps the form as it stands: a link being typed, its caret
+  return h('div', {}, h('h3', { tabindex: '-1', data: { k: 'controls' } }, PAD_TEXT.controls), RM.list, h('p', {}, PAD_TEXT.control), RM.form)
+}
+function controlsForm () {
+  return h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.l; const pair = parsePair(i.value); if (!pair) { toast(PAD_TEXT.linkBad, 'bad'); return } i.value = ''; remoteWith({ pair }) } },
+    h('input', { type: 'text', name: 'l', placeholder: PAD_TEXT.linkField, 'aria-label': PAD_TEXT.linkField, autocomplete: 'off', spellcheck: 'false', data: { k: 'remote-link' } }),
+    h('button', { class: 'btn', type: 'submit' }, PAD_TEXT.linkPair))
 }
 // Drawn in place, so that a link being typed below it stays. A row that went hands the focus on (rowFocus).
 function drawControlList () {

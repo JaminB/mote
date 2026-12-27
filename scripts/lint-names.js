@@ -29,20 +29,22 @@ const calledNotCompared = {
   }
 }
 
-// A const, let or class of the module below its first top-level await, used inside a function: what runs while the
+// A const, let or class of the module that is not ready at its first top-level await, used inside a function: what runs while the
 // module still waits there (the first page drawn, an event) would read it too early. A function may stand anywhere.
 const readyBeforeStart = {
   meta: { type: 'problem', schema: [], messages: { late: "'{{name}}' is used by a function that may run before the module gets here: make it a function, or put it above the start" } },
   create (context) {
     let start = null
+    const begin = node => { if (!start && !inFunction(node)) start = node }
     const inFunction = node => { for (let p = node.parent; p; p = p.parent) if (/Function/.test(p.type)) return true; return false }
     return {
-      AwaitExpression (node) { if (!start && !inFunction(node)) start = node },
+      AwaitExpression: begin,
+      'ForOfStatement[await=true]': begin,
       'Program:exit' (program) {
         const scope = start && context.sourceCode.getScope(program).childScopes.find(s => s.type === 'module')
         for (const v of scope?.variables || []) {
           const d = v.defs[0]
-          if (!d || !(d.type === 'ClassName' || (d.type === 'Variable' && d.parent.kind !== 'var')) || d.node.range[0] < start.range[0]) continue
+          if (!d || !(d.type === 'ClassName' || (d.type === 'Variable' && d.parent.kind !== 'var')) || d.node.range[1] < start.range[0]) continue // ready before it waits
           if (v.references.some(r => r.from.variableScope !== scope)) context.report({ node: d.name, messageId: 'late', data: { name: v.name } })
         }
       }

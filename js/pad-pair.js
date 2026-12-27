@@ -185,11 +185,16 @@ export function checkPhone (raw, fill = defaultFill) {
   return { v: 1, inst: ok && isInst(raw.inst) ? raw.inst : newInst(fill), name: ok ? cleanName(raw.name) : '', buzz: !ok || raw.buzz !== false, ...(surf && { surf }), tvs }
 }
 
-/** The stored text of that record -> the record, or null when it cannot be read (nothing stored is a new record). */
+/**
+ * The stored text of that record -> the record, or null when it cannot be read (nothing stored is a new record). The one
+ * rule for the remote and the page around it. A damaged install id takes no pairing with it: the Motes stay listed under
+ * a new one (they ask to be paired again, admit), and only without any of them is there nothing to read.
+ */
 export function readPhone (text) {
   let raw
   try { raw = JSON.parse(text ?? 'null') } catch { return null }
-  return raw === null || (raw.v === 1 && isInst(raw.inst)) ? checkPhone(raw) : null
+  const rec = checkPhone(raw)
+  return raw === null || (raw.v === 1 && (isInst(raw.inst) || rec.tvs.length > 0)) ? rec : null
 }
 
 /**

@@ -291,6 +291,7 @@ export const PAD_TEXT = {
   qr: 'Scan with the phone’s camera. The link works once, for 10 minutes.',
   full: n => `${n} remotes at most. Remove one first.`,
   insecure: 'Remotes need Mote opened over https.',
+  noHost: 'A phone cannot control Mote in this browser.',
   controls: 'Motes this device controls',
   control: 'This device can be the remote of another Mote. On that Mote, open devices, then remotes, press “pair a remote” and copy the link. Paste it here.',
   linkField: 'link from that Mote',

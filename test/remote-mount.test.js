@@ -45,6 +45,7 @@ Object.assign(El.prototype, {
 })
 
 const STORE = 'mote:pad'
+class Peer {}
 const settle = () => vi.advanceTimersByTimeAsync(0)
 let store, layer, document, window, said, channel, link, other, mounted
 const S = () => window.__remote.S
@@ -57,14 +58,14 @@ beforeEach(async () => {
   layer = make('section'); layer.clientWidth = 400; layer.clientHeight = 700
   document = doc(layer, make('div', { id: 'modal', hidden: true })); document.visibilityState = 'visible'
   document.getElementById = id => document.querySelector('#' + id); document.activeElement = layer
-  window = make('window'); window.isSecureContext = true
+  window = make('window'); Object.assign(window, { isSecureContext: true, RTCPeerConnection: Peer, crypto: globalThis.crypto })
   for (const [k, v] of Object.entries({
     document,
     window,
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
     navigator: { webdriver: true, onLine: true, userAgent: '', maxTouchPoints: 0 },
     location: { href: 'https://mote.test/', origin: 'https://mote.test', hash: '' },
-    RTCPeerConnection: class {},
+    RTCPeerConnection: Peer,
     WebSocket: class {},
     matchMedia: () => ({ matches: false }),
     BroadcastChannel: class { constructor () { channel = this } postMessage (m) { said.push(m) } close () { this.shut = true } }
@@ -187,6 +188,12 @@ describe('mounted again, with the pairing not connected yet', () => {
     expect(tries[1].sess.close).toHaveBeenCalledTimes(1); expect(now).toHaveBeenLastCalledWith({ room: '', live: false })
     document.dispatch('visibilitychange'); window.dispatch('online'); await settle(); expect(tries).toHaveLength(2)
   })
+})
+
+it('a damaged install id: the Motes stay in the record, under a new one', async () => {
+  mounted.close(); const { inst, tvs } = saved(); store.set(STORE, JSON.stringify({ ...saved(), inst: 'x' }))
+  mounted = (await import('../remote/remote.js')).mountRemote(layer); await settle()
+  expect(saved().tvs).toEqual(tvs); expect(saved().inst).not.toBe(inst); expect(S().tv.name).toBe('Den')
 })
 
 describe('forgetting a Mote', () => {

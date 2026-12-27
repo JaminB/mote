@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit, controlled, controlMark, rowFocus } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit, controlled, controlMark, rowFocus, remoteAble } from '../js/pad-mount.js'
 import { checkPhone } from '../js/pad-pair.js'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
@@ -270,6 +270,12 @@ describe('the page under the layer', () => {
   it('closes by going back over its own entry, else by giving the entry to the page', () => {
     expect([layerExit({ fresh: true }), layerExit({ fresh: false })]).toEqual(['back', 'replace'])
   })
+})
+
+it('a browser can be a remote over https with WebRTC and Web Crypto; it needs no Web Locks for that', () => {
+  const env = { isSecureContext: true, RTCPeerConnection: class {}, crypto: { subtle: {} }, navigator: {} }
+  expect(remoteAble(env)).toBe(true)
+  for (const less of [{ isSecureContext: false }, { RTCPeerConnection: undefined }, { crypto: {} }, { crypto: undefined }]) expect(remoteAble({ ...env, ...less })).toBe(false)
 })
 
 describe('the Motes this device controls', () => {

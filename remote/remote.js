@@ -13,7 +13,7 @@ import { h, icon, toast, modal as openModal } from '../js/ui.js'
 import { KNOWN_TRACKERS } from '../js/codec.js'
 import { parsePair, checkPhone, readPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
 import { connectPad } from '../js/pad-client.js'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns, remoteAble } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, askTwice, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
   spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
@@ -966,7 +966,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     return p
   }
   function start () {
-    if (!window.isSecureContext || typeof RTCPeerConnection !== 'function' || !crypto?.subtle) {
+    if (!remoteAble(window)) {
       put(h('section', { class: 'pair' }, closer(), h('h1', {}, TEXT.title), h('p', {}, TEXT.insecure)))
       return
     }
