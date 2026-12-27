@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { PAD_TARGETS, PAD_SKIPS, PAD_GROUPS, PAD_UNDER, PAD_RINGS, PAD_SELECT, classify, enterOf, itemKey, routeMemory, afterDraw, landing } from '../js/pad-focus.js'
+import { readFileSync } from 'node:fs'
 import { parseDocument, selectAll } from '../js/source-dom.js'
 
 // Mote's markup in miniature, each control marked with what a TV remote should make of it (data-want).
@@ -7,8 +8,10 @@ const PAGE = `
 <header class="top"><div class="bar1">
   <a class="brand" href="#/" data-want="skip">mote</a>
   <input id="q" type="search" data-want="skip">
-  <button id="btn-open" class="textbtn" data-pad="no" data-want="skip">open</button>
-  <a id="settings-link" class="textbtn" href="#/settings" data-want="skip">settings</a>
+  <div class="stat"><button class="textbtn" data-want="skip">updated</button><a class="textbtn fetchword" href="#/settings/bridge" data-want="skip">fetching 2</a>
+    <button class="textbtn mark" data-want="skip">bridge</button><a class="textbtn mark" href="#/devices/remotes" data-want="skip">remote</a></div>
+  <div class="words"><button id="btn-open" class="textbtn" data-pad="no" data-want="skip">open</button>
+    <a id="settings-link" class="textbtn" href="#/settings" data-want="skip">settings</a></div>
 </div>
 <nav id="tabs" class="pivots"><a href="#/" data-want="target">home</a><a href="#/movies" aria-current="page" data-want="target">movies</a></nav>
 <nav id="subnav"><div class="stabs"><a href="#/movies?f=all" data-want="target">all</a></div><select data-want="skip"><option>a</option></select></nav>
@@ -89,6 +92,14 @@ describe('the target table', () => {
   it('reaches what a TV remote should, and nothing a pointer is for', () => {
     const wrong = verdicts(PAGE + FULL).filter(([, got, want]) => got !== want).map(([n, got]) => `${n.tag}.${attr(n, 'class') || ''} "${attr(n, 'data-want')}" got ${got}`)
     expect(wrong).toEqual([])
+  })
+  it('has nothing of the real header\'s first line: a remote\'s arrows start at the pivots', () => {
+    const doc = parseDocument(readFileSync(new URL('../index.html', import.meta.url), 'utf8'))
+    const els = selectAll(doc, '.bar1 a, .bar1 button, .bar1 input')
+    expect(els.map(n => attr(n, 'id'))).toEqual([undefined, 'scope', 'q', 'update', 'fetching', 'mode', 'remote-mark', 'btn-open', 'settings-link', 'help-link', 'install'])
+    for (const n of els) expect(classify(facts(doc, n))).toBe('skip')
+    // what a remote may not press at all stays marked so
+    expect(els.filter(n => facts(doc, n).no).map(n => attr(n, 'id'))).toEqual(['btn-open', 'help-link'])
   })
   it('is one valid selector each, joined for the page', () => {
     const doc = parseDocument('<p></p>')

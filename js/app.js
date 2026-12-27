@@ -17,7 +17,7 @@ import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT 
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
@@ -63,8 +63,9 @@ import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoW
 import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
+import { headerModel, bridgeMark, NARROW } from './topbar.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
-import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
+import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
 import { createPluginStore } from './plugin-store.js'
@@ -528,8 +529,7 @@ function lineFocus (L, { at, onLine = false }) {
 
 function drawDisk () {
   sayEnds()
-  setText(fetchWord, engine.mode === 'bridge' ? fetchingWord(dlSnap()) : '')
-  fetchWord.hidden = !fetchWord.textContent
+  header({ fetching: engine.mode === 'bridge' ? fetchingWord(dlSnap()) : '' })
   if (DISK.line?.el.isConnected) drawDiskLine()
   for (const r of DISK.rows) if (r.el.isConnected) drawDiskWord(r)
   drawCorners()
@@ -703,9 +703,40 @@ async function resumeFiles (refs) {
   afterCacheChange()
 }
 
-// The header's word while something is fetched to be kept or warmed: it leads to "fetching now".
-const fetchWord = h('a', { class: 'textbtn fetchword', href: href.bridge(), title: 'What the bridge is fetching to warm or keep', hidden: true })
-$('#mode').before(fetchWord)
+/* ---- the header's marks and words (js/topbar.js says what and where, this draws it) ---- */
+const narrowBar = matchMedia(`(max-width: ${NARROW}px)`)
+const HEAD = { narrow: narrowBar.matches }
+narrowBar.addEventListener('change', () => header({ narrow: narrowBar.matches }))
+// what: the facts that changed. Called on every tick of a download, so it writes only what differs.
+function header (what) {
+  Object.assign(HEAD, what)
+  const m = headerModel(HEAD)
+  const had = document.activeElement
+  inOrder($('.bar1'), m.order.map(id => $('#' + id)))
+  for (const [box, items] of Object.entries(m.groups)) {
+    inOrder($('#' + box), items.map(x => $('#' + x.id)))
+    for (const x of items) {
+      const el = $('#' + x.id)
+      if (el.hidden === x.shown) el.hidden = !x.shown
+      if (x.text != null) setText(el.querySelector('.mtext') || el, x.text)
+      if (x.title != null && el.title !== x.title) el.title = x.title
+      if (x.href && el.tagName === 'A' && el.getAttribute('href') !== x.href) el.setAttribute('href', x.href)
+      if (x.live != null) el.querySelector('.dot, .mring').classList.toggle('live', x.live)
+    }
+  }
+  const late = $('#late'); const none = !m.groups.late.some(x => x.shown)
+  if (late.hidden !== none) late.hidden = none
+  // an element moved to its other line loses the keyboard: give it back
+  if (had !== document.activeElement && had?.closest?.('.bar1')) had.focus({ preventScroll: true })
+}
+// Puts els last in box, in this order; one that already stands right is not touched.
+function inOrder (box, els) {
+  let next = null
+  for (const el of els.toReversed()) {
+    if (el.parentNode !== box || el.nextElementSibling !== next) box.insertBefore(el, next)
+    next = el
+  }
+}
 
 /* ---- the disk corner of tiles and rows, and the choice it opens (js/disk.js words and places both) ---- */
 // A library may hold thousands of tiles, so a tile at rest costs nothing: its corner is made when it has something to
@@ -1543,12 +1574,9 @@ async function handlePairing (str) {
 }
 
 function renderMode () {
-  const b = engine.mode === 'bridge'
-  const pill = $('#mode')
-  pill.replaceChildren(h('span', { class: 'dot ' + (b ? 'live' : '') }), b ? 'bridge' : 'webrtc')
-  pill.title = b ? pillTitle(BR.info) : 'WebRTC peers only. Select for bridge setup.'
-  pill.onclick = b ? () => { location.hash = href.bridge() } : () => bridgeHelp()
+  header({ bridge: engine.mode === 'bridge', info: BR.info })
 }
+$('#mode').onclick = () => { const m = bridgeMark(HEAD); if (m.guide) bridgeHelp(); else location.hash = m.href }
 const BRIDGE_ABOUT = 'The bridge is a small local program that finds BitTorrent peers through trackers and the DHT and connects to them over TCP, for this page. What it fetches is cached on disk, up to a limit (20 GB by default), so playing again needs no peers; files you keep stay in Downloads/Mote. Run it with --no-cache to delete everything on exit.'
 const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 // A link into the documentation (docs/). A new tab, so playback and the page's state stay; never a remote's
@@ -8054,8 +8082,8 @@ function renderUpdate () {
   const busy = !!(S.video || S.play || S.dl.size)
   const btn = $('#update')
   const show = updateNotice({ ...SW, busy }) === 'show'
-  if (show && !btn.onclick) { btn.textContent = UPDATE_TEXT.button; btn.title = UPDATE_TEXT.title; btn.onclick = () => location.reload() }
-  btn.hidden = !show
+  if (show && !btn.onclick) btn.onclick = () => location.reload()
+  header({ update: show })
 }
 setInterval(() => { if (SW.changed) renderUpdate() }, 2000) // hidden while playing or saving, back when idle
 
@@ -8064,9 +8092,8 @@ setInterval(() => { if (SW.changed) renderUpdate() }, 2000) // hidden while play
 function renderInstall () {
   const btn = $('#install')
   const on = installState() === 'button'
-  btn.hidden = !on
+  header({ install: on })
   if (!on) return
-  btn.textContent = INSTALL_TEXT.button; btn.title = INSTALL_TEXT.title
   btn.onclick = async () => {
     const p = INST.prompt; INST.prompt = null
     p.prompt()
@@ -8223,14 +8250,8 @@ function padEnd (s) {
   padDrawLive()
 }
 
-// The glyph in the header while a remote is connected: its title names them, it opens the remotes pane.
-const padBadge = h('a', { class: 'textbtn padlive', href: href.devices('remotes'), hidden: true }, h('span', { class: 'dot live', 'aria-hidden': 'true' }), ' remote')
-$('#settings-link').before(padBadge)
 function padDrawLive () {
-  const names = (PAD.host?.sessions() || []).map(padName)
-  padBadge.hidden = !names.length
-  padBadge.title = names.join(', ') + (names.length === 1 ? ' is connected' : ' are connected')
-  padBadge.lastChild.textContent = names.length > 1 ? ` ${names.length} remotes` : ' remote'
+  header({ remotes: (PAD.host?.sessions() || []).map(padName) })
   if (parseRoute(location.hash).view === 'bridges' && parseRoute(location.hash).tab === 'remotes') showBridges({ quiet: true })
 }
 
@@ -8788,3 +8809,4 @@ if (navigator.webdriver) window.__mote.PL = PL // the plugin host only for autom
 if (navigator.webdriver) window.__mote.sources = { list: librarySources, filter: setLibraryFilter, ask: askListing } // likewise
 if (navigator.webdriver) window.__mote.offerNext = () => tv && offerNext(tv) // the up-next card without a video that ends
 if (navigator.webdriver) window.__mote.dock = () => ({ audio, conv: dc }) // the dock's element and its converter
+if (navigator.webdriver) window.__mote.header = header // the header's states, without a bridge or a phone
