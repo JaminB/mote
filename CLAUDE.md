@@ -101,7 +101,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    from the four-digit knocks'), the reveal's MAC covers both public keys, both ids and both nonces, and nothing is kept before it is right. The
    first right reveal uses the link up for good within its 10 minutes; it never replaces a pair, whatever `bid` it claims, and the owner is shown the new pair
    until they acknowledge it. Write order: used, then the pair, then the answer; to revoke, the pair, then the link: a crash between two writes leaves less access, never
-   more. Turning `stream` off, removing a pair or stopping sharing also cuts answers under way (`Lender::forget` / `only`).
+   more. Turning `stream` off, removing a pair or stopping sharing also cuts answers under way (`Lender::forget` / `only`), once it is saved: a change that failed or took nothing away cuts nothing (`pair_changed`).
    The same port answers one other message, the **meeting point** (`meet.rs`, setting `meet`, off by default, applied at
    once; sharing never turns it on, and it never makes a search answered): a STUN Binding request of exactly 20 bytes (no
    attributes) gets 32 bytes that hold only the sender's own address and port, so a phone's and this computer's browser
@@ -1534,7 +1534,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and the owner learns it from the new pair only. Someone on the network can end nothing without the key, but can keep the two from
   reaching each other. The asking bridge keeps an older entry of the same bridge beside the new one. A 0.9 bridge drops play links and
   a pair's `via` and `new` on its next save, but keeps the pair. A bridge claimed at its Tailscale address only keeps that one: its
-  home address is not followed (`learn_home` fills no empty place).
+  home address is not followed (`learn_home` fills no empty place). An unclaimed code ends when the bridge stops, and ten minutes are counted by
+  this run's clock as well as the computer's (`Play::stands`, `settle`).
   **Sharing that waits** (0.10, `steady.rs`; the page: `shareState`, `shareChange`, `shareDue` in `js/remotes.js`): only the decisions are tested,
   and the page in headless Chrome against a stand-in. The page sends `wait: true` only to a bridge that says `wanted`, always shows a way to
   take a waiting wish back, and reads `GET /share` again every 5 s (2 s while it waits) while the sharing pane is open; a 0.9 bridge gets none of it. Never run: a start before Wi-Fi is up, a port that
