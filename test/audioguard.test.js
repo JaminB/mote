@@ -54,16 +54,17 @@ describe('createChunkPlan', () => {
     const p = createChunkPlan({ chunk: 10, until: 45 })
     expect(p.converted(2, 0)).toEqual({ pad: true, last: Infinity })
     expect(p.converted(3, 4)).toEqual({ pad: true, last: Infinity })
-    expect(p.converted(4, 0)).toEqual({ pad: false, last: 3 })
+    expect(p.converted(4, 0)).toEqual({ pad: true, last: Infinity }) // the last index entry, at 45 s, is in it
+    expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
   })
   it('a run of several chunks across what the film surely has ends no earlier than that', () => {
-    const p = createChunkPlan({ chunk: 2, until: 25 }) // chunk 11 ends at 24 s
+    const p = createChunkPlan({ chunk: 2, until: 25 }) // in chunk 12
     expect(p.converted(5, 0, 5)).toEqual({ pad: true, last: Infinity })
-    expect(p.converted(10, 0, 5)).toEqual({ pad: true, last: 11 })
-    expect(p.converted(10, 1, 5)).toEqual({ pad: true, last: 11 })
+    expect(p.converted(10, 0, 5)).toEqual({ pad: true, last: 12 })
+    expect(p.converted(10, 1, 5)).toEqual({ pad: true, last: 12 })
     expect(p.converted(10, 7, 5)).toEqual({ pad: false, last: 13 })
     expect(p.converted(10, 10, 5)).toEqual({ pad: false, last: Infinity })
-    expect(p.converted(12, 0, 5)).toEqual({ pad: false, last: 11 })
+    expect(p.converted(13, 0, 5)).toEqual({ pad: false, last: 12 })
   })
   it('a crash is retried in a fresh converter, then costs one chunk of silence', () => {
     const p = createChunkPlan({ chunk: 10, duration: 300 })

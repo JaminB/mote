@@ -19,7 +19,7 @@ const known = d => Number.isFinite(d) && d > 0
  */
 export function createChunkPlan ({ chunk, duration = null, until = 0, used: before = 0 }) {
   const last = known(duration) ? Math.max(0, Math.ceil((duration - SLACK) / chunk) - 1) : Infinity
-  const sure = Math.floor((until || 0) / chunk) - 1 // the last chunk that is surely not after the end
+  const sure = Math.ceil((until || 0) / chunk) - 1 // the last chunk that is surely not after the end: until is in it
   const tries = new Map() // chunk -> conversions that failed
   const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
   let used = before; let good = 0; let lost = 0 // before: runs a converter kept from an earlier player made
