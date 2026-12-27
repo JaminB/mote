@@ -26,7 +26,10 @@ export const HINT_TEXT = {
   again: 'try again',
   // the answer of a Mote that keeps it to itself, of an older bridge and of one without plugins look the same from here
   silent: 'None of them names its plugins. Each does once “tell your other Motes your plugins” is on there, under settings, then network (bridge 0.10.1).',
-  nothing: 'They name no plugin that you do not have here.',
+  gone: id => `${id}: your other Motes no longer name it.`,
+  here: id => `${id} is installed here by now.`,
+  nothing: 'You have every plugin they name.',
+  none: 'They have no plugins.',
   looking: 'looking…',
   see: 'see them'
 }
@@ -77,13 +80,22 @@ export function hintRow (hint, { repos = 0, looking = null } = {}) {
   }
 }
 
+/**
+ * Look again at what a hint stands on, before its package is offered: fetching takes a while. -> { stop } the words when
+ * the plugin is installed by now (a hint never updates or replaces one), else { motes } that still say so, or null.
+ */
+export function hintNow (id, hints, installed) {
+  if (installed.includes(id)) return { stop: HINT_TEXT.here(id), motes: null }
+  return { stop: null, motes: hints.find(x => x.id === id)?.motes ?? null }
+}
+
 /** Changes when what the rows say changes. */
 export const hintsSig = hints => JSON.stringify(hints.map(h => [h.id, h.motes, h.found?.r.address, h.found?.e.manifest?.version, h.also.map(f => [f.r.address, f.e.manifest.version]), h.unread, h.failed]))
 
 /** The section's line when it lists nothing: '' without linked Motes, or before one has answered. */
 export function hintsEmpty (remotes, listings) {
   const read = remotes.map(x => listings.get(x.id)).filter(Boolean)
-  return !read.length ? '' : read.some(l => l.plugins) ? HINT_TEXT.nothing : HINT_TEXT.silent
+  return !read.length ? '' : read.some(l => l.plugins?.length) ? HINT_TEXT.nothing : read.some(l => l.plugins) ? HINT_TEXT.none : HINT_TEXT.silent
 }
 
 /** The quiet line on a linked library's page, '' when that Mote has nothing this browser lacks. */

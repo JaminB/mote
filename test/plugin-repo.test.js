@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { borrowed, readPinned, parseRepo, checkIndex, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED, INDEX_FILE } from '../js/plugin-repo.js'
+import { fromFiles } from '../js/plugin-package.js'
 
 const te = new TextEncoder()
 
@@ -94,6 +95,11 @@ describe('plugin-repo: listing and assembling', () => {
     const r = await assemble(repo, { id: 'org.a.one', path: 'plugins/one' }, fetcher)
     expect(r.ok).toBe(true)
     expect(r.pkg.manifest.id).toBe('org.a.one')
+    // the checksum another Mote names is that of the same files' zip, whichever way they came
+    const own = { 'plugin.json': te.encode(JSON.stringify(files['plugins/one/plugin.json'])), 'main.js': te.encode(files['plugins/one/main.js']) }
+    expect(r.pkg.sha256).toBe((await fromFiles(new Map(Object.entries(own)))).pkg.sha256)
+    const other = served({ ...files, 'plugins/one/main.js': 'module.exports = { }' })
+    expect((await assemble(repo, { id: 'org.a.one', path: 'plugins/one' }, other.fetcher)).pkg.sha256).not.toBe(r.pkg.sha256)
     expect(seen.map(s => s[0])).toEqual(['https://r.example/plugins/one/plugin.json', 'https://r.example/plugins/one/main.js'])
     expect((await assemble(repo, { id: 'org.a.two', path: 'plugins/two' }, fetcher)).errors[0]).toMatch('the index says org.a.two')
     expect((await assemble(repo, { id: 'org.a.three', path: 'plugins/three' }, fetcher)).errors).toEqual(['plugin.json is not valid JSON'])
@@ -164,7 +170,7 @@ describe('plugin-repo: one commit for the listing, the package and the consent',
 describe('borrowed: an address whose code may not be the owner’s', () => {
   it('names commits and pull requests, not branches, tags or plain addresses', () => {
     const sha = '0123456789abcdef0123456789abcdef01234567'
-    for (const a of ['github.com/a/b@refs/pull/9/head', 'github.com/a/b@' + sha, 'github.com/a/b@0123abc', 'gitlab.com/a/b@refs/merge-requests/3/head', `https://raw.githubusercontent.com/a/b/${sha}/`, 'https://raw.githubusercontent.com/a/b/refs/pull/9/head/', `https://cdn.jsdelivr.net/gh/a/b@${sha}/`]) expect([a, borrowed(a)]).toEqual([a, true])
+    for (const a of ['github.com/a/b@refs/pull/9/head', 'github.com/a/b@' + sha, 'github.com/a/b@0123abc', 'github.com/a/b@AAAAAAA', 'github.com/a/b@abcdefabcdefabcdefabcdefabcdefabcdefabcd', 'gitlab.com/a/b@refs/merge-requests/3/head', `https://raw.githubusercontent.com/a/b/${sha}/`, 'https://raw.githubusercontent.com/a/b/refs/pull/9/head/', `https://cdn.jsdelivr.net/gh/a/b@${sha}/`]) expect([a, borrowed(a)]).toEqual([a, true])
     for (const a of ['github.com/a/b', 'github.com/a/b@main', 'github.com/a/b@v1.2.0', 'github.com/a/b@refs/heads/main', 'https://raw.githubusercontent.com/a/b/refs/tags/v1/', 'https://plugins.example.org/x/', 'nonsense', null]) expect([a, borrowed(a)]).toEqual([a, false])
   })
   it('a GitLab separator or dots are no part of a project', () => {

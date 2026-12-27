@@ -83,7 +83,7 @@ import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
-import { hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
+import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
 import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
@@ -6555,11 +6555,14 @@ async function removeRepo (r) {
   await saveMeta('repos', PL.repos.map(x => x.address))
   showPlugins({ quiet: true })
 }
-async function installFromRepo (r, entry, motes = null) {
+// hinted: the way here was a hint of another Mote (reviewHint).
+async function installFromRepo (r, entry, hinted = false) {
   try {
     const res = await assemble(r.commit ? pinnedRepo(r.repo, r.commit) : r.repo, entry, repoFetch) // the listing's commit
     if (!res.ok) return refused(entry.id, res.errors)
-    offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null }, { motes })
+    const now = hinted ? hintNow(entry.id, hintsNow(), PL.host.list().map(p => p.id)) : { stop: null, motes: null }
+    if (now.stop) return toast(now.stop)
+    offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null }, { motes: now.motes })
   } catch (err) { toast(`${entry.id}: ${err.message}`, 'bad') }
 }
 // What your other Motes say they run and this browser lacks (plugin-hints.js). Drawing it asks nobody anything:
@@ -6577,9 +6580,10 @@ async function reviewHint (id, address = null) {
     x = find()
     showPlugins({ quiet: true })
   }
-  if (!x || parseRoute(location.hash).view !== 'plugins') return // no longer said, installed meanwhile, or the user left
+  if (parseRoute(location.hash).view !== 'plugins') return // the user left
+  if (!x) { toast(PL.host.get(id) ? HINT_TEXT.here(id) : HINT_TEXT.gone(id)); drawHints(); return }
   const f = x.also.find(o => o.r.address === address) || x.found
-  if (f) return installFromRepo(f.r, f.e, x.motes)
+  if (f) return installFromRepo(f.r, f.e, true)
   const failed = PL.repos.filter(r => r.error).length
   toast(failed ? `${id}: not found. ${plural(failed, 'repository', 'repositories')} could not be read.` : `${id} is not in your repositories.`, 'bad')
 }
@@ -6587,11 +6591,11 @@ function hintsBlock () {
   const hints = hintsNow()
   const none = hints.length ? '' : hintsEmpty(R.list, R.listings)
   PL.hinted = hintsSig(hints) + none
-  if (!hints.length && !none) return null
+  if (!hints.length && !none) return h('section', { id: 'pmotes', hidden: true })
   const own = !PL.repos.some(x => canonRepo(x.repo.address) === canonRepo(SUGGESTED_REPO))
-  return h('section', { class: 'shelf', id: 'pmotes', tabindex: '-1', 'aria-label': HINT_TEXT.title }, heading(HINT_TEXT.title, hints.length),
+  return h('section', { class: 'shelf', id: 'pmotes', tabindex: '-1', data: { k: 'pmotes' }, 'aria-label': HINT_TEXT.title }, heading(HINT_TEXT.title, hints.length),
     h('p', { class: 'small' }, none || HINT_TEXT.lead),
-    hints.length > 0 && own && h('p', {}, HINT_TEXT.own, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ph-own' }, 'aria-label': 'Add Mote’s own repository', onclick: () => addRepo(SUGGESTED_REPO) }, HINT_TEXT.addOwn)),
+    hints.length > 0 && own && h('p', {}, HINT_TEXT.own, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ph-own' }, 'aria-label': 'Add Mote’s own repository', onclick: async () => { await addRepo(SUGGESTED_REPO); $('#pmotes')?.focus({ preventScroll: true }) } }, HINT_TEXT.addOwn)),
     hints.length > 0 && h('div', { class: 'list' }, hints.map(x => {
       const row = hintRow(x, { repos: PL.repos.length, looking: PL.looking })
       return h('div', { class: 'row' }, h('div', { class: 'ficon' }, icon('plug')),
@@ -6601,10 +6605,23 @@ function hintsBlock () {
     })))
 }
 const hintsState = () => { const x = hintsNow(); return hintsSig(x) + (x.length ? '' : hintsEmpty(R.list, R.listings)) }
-// A list arrived, changed or left: the rows follow, unless the user is busy there.
+// A list arrived, changed or left: the rows follow, and only they, since a form on this page may hold something unsaved. An
+// open dialog gives the focus back to the button it came from, so they wait until it is closed.
 function hintsMoved () {
-  const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
-  if (parseRoute(location.hash).view === 'plugins' && calm && hintsState() !== PL.hinted) showPlugins({ quiet: true })
+  if (parseRoute(location.hash).view === 'plugins' && PL.host && hintsState() !== PL.hinted) drawHints()
+}
+function drawHints () {
+  const box = $('#pmotes')
+  if (!box) return
+  const dlg = !$('#modal').hidden && $('#modal').firstElementChild
+  if (dlg) {
+    if (PL.hintsWait !== dlg) { PL.hintsWait = dlg; dlg.addEventListener('closed', () => { PL.hintsWait = null; setTimeout(hintsMoved) }, { once: true }) }
+    return
+  }
+  const fk = box.contains(document.activeElement) && focusKeyOf(document.activeElement)
+  const block = hintsBlock()
+  box.replaceWith(block)
+  if (fk) (byFocusKey(fk) || block).focus({ preventScroll: true })
 }
 // The repository a library file named for a plugin: offered, never added by itself.
 function claimLine (rec) {

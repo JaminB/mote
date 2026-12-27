@@ -1993,7 +1993,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Plugins on your other Motes (`plugins` in a paired bridge's list, bridge 0.10.1): a stranger's claim (`checkPlugins`: the first 64
   entries, id pattern, `parseVersion`, 64 hex, each id once), kept in memory with the listing, never stored. It is a hint only:
   drawing it asks nobody; **review** reads the user's own repositories and goes through the consent dialog, which compares
-  the checksum (`hintWords`) and never calls the plugin safe. Never fetch a package, an address or an update from the other Mote.
+  the checksum (`hintWords`) and never calls the plugin safe. `hintNow` looks again after the fetch: an id installed meanwhile stops there. A changed list redraws `#pmotes` only, never the page's forms. Never fetch a package, an address or an update from the other Mote.
   The repository a library file names (`claimedRepo`) is offered on the plugin's row, by a press with its own dialog, and never
   one on this computer or the home network, nor a ref, or a web address into a forge (a stranger's pull request is served under the owner's
   name; `borrowed` in `plugin-repo.js` warns when the user types one). Run in headless Chrome against a stand-in bridge only.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from '../js/plugin-hints.js'
+import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from '../js/plugin-hints.js'
 
 const A = 'a'.repeat(64); const B = 'b'.repeat(64)
 const p = (id, version = '1.0.0', sha256 = A) => ({ id, version, sha256 })
@@ -47,12 +47,19 @@ describe('plugins on your other Motes', () => {
     const ok = hints({ repos: [{ address: 'github.com/a/b', list: null, error: 'offline' }, repo('github.com/a/c', entry('org.example.one', '1.2.0'))] })[0]
     expect(hintRow(ok, { repos: 2 })).toMatchObject({ where: 'github.com/a/c has 1.2.0', review: 'review' })
   })
+  it('is looked at again once the package is there', () => {
+    const id = 'org.example.two'
+    expect(hintNow(id, hints(), [])).toEqual({ stop: null, motes: [{ name: 'Den', version: '1.0.0', sha256: A }] })
+    expect(hintNow(id, [], [])).toEqual({ stop: null, motes: null }) // no longer said: no line in the dialog
+    expect(hintNow(id, hints(), [id])).toEqual({ stop: HINT_TEXT.here(id), motes: null }) // never an update from a hint
+  })
   it('says one line when there is nothing to list', () => {
     const l = plugins => new Map([['r1', { plugins }]])
     expect(hintsEmpty([], new Map())).toBe('')
     expect(hintsEmpty([den], new Map())).toBe('') // it has not answered yet
     expect(hintsEmpty([den], l(null))).toBe(HINT_TEXT.silent)
-    expect(hintsEmpty([den], l([]))).toBe(HINT_TEXT.nothing)
+    expect(hintsEmpty([den], l([]))).toBe(HINT_TEXT.none)
+    expect(hintsEmpty([den], l([p('org.example.one')]))).toBe(HINT_TEXT.nothing)
     expect(HINT_TEXT.silent).toContain('tell your other Motes your plugins')
   })
   it('says in the row what can be done', () => {
@@ -117,7 +124,7 @@ describe('the repository a library file names', () => {
     }
   })
   it('is never one on this computer or the home network', () => {
-    for (const a of ['http://127.0.0.1:8000/', 'http://localhost/', 'https://localhost/', 'https://127.0.0.1/', 'https://192.168.1.1/', 'https://2130706433/', 'https://[::1]/', 'https://router/', 'https://nas.local/', 'https://x.lan/', 'https://nas.local./', 'https://example.org:8443/', 'https://box.tail1234.ts.net/', 'https://ts.net/', 'https://192.168.1.1.nip.io/', 'https://git.corp/', 'https://git.intranet/']) {
+    for (const a of ['http://127.0.0.1:8000/', 'http://localhost/', 'https://localhost/', 'https://127.0.0.1/', 'https://192.168.1.1/', 'https://2130706433/', 'https://[::1]/', 'https://router/', 'https://nas.local/', 'https://x.lan/', 'https://nas.local./', 'https://example.org:8443/', 'https://box.tail1234.ts.net/', 'https://ts.net/', 'https://192.168.1.1.nip.io/', 'https://git.corp/', 'https://git.intranet/', 'https://nas.localdomain/', 'https://localhost.localdomain/']) {
       expect([a, claimedRepo(rec(a), [])]).toEqual([a, null])
     }
   })

@@ -75,7 +75,7 @@ export function borrowed (address) {
   const repo = parseRepo(address)
   if (!repo) return false
   const at = (repo.kind === 'web' ? new URL(repo.base).pathname.slice(1).replace(/@/g, '/') : repo.ref || '') + '/'
-  return /(^|\/)(refs\/(?!heads\/|tags\/)|pull\/|merge-requests\/|commit\/|(?=[a-f]*\d)[0-9a-f]{7,64}\/)/i.test(at)
+  return /(^|\/)(refs\/(?!heads\/|tags\/)|pull\/|merge-requests\/|commit\/|[0-9a-f]{7,64}\/)/i.test(at)
 }
 export const BORROWED = 'This address names one commit or a pull request: its code may be somebody else’s, not the owner’s.'
 
