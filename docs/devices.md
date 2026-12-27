@@ -84,4 +84,5 @@ The list goes over plain HTTP, only to private addresses: your home network or T
 ## Your phone, and sharing one torrent
 
 - A phone can be a remote for Mote, without the bridge: see [Remotes](remotes.md).
+- This device can control another Mote in the same way, from inside Mote: see [In the Mote app](remotes.md#in-the-mote-app).
 - To send one torrent to someone, use **share** on an item: it makes a short link (see [Privacy](privacy.md#share-links)).

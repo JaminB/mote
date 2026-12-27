@@ -37,10 +37,12 @@ let current = null // the one mount of this page: two would take the connection 
 /**
  * The remote, drawn into box, whose size its layout follows (remote.css .rmt-box). shell: 'page' (remote/) | 'app'
  * (a layer inside Mote). own: the rooms of the Mote it is open in, which it never controls. onClose: the user closed
- * it from inside; it is not called for close().
- * -> { close }: ends the connection and takes back all the mount started; box is empty again.
+ * it from inside; it is not called for close(). room: the Mote to start with (else the one used last); pair: a pairing link
+ * to ask about first. onChange({ room, live }): the record or the connection changed, and which Mote this is on.
+ * -> { close, use, ask, forget }. close: ends the connection and takes back all the mount started; box is empty again.
+ * use(room), ask(pair), forget(room): as from inside.
  */
-export function mountRemote (box, { shell = 'app', own = () => [], onClose = () => {} } = {}) {
+export function mountRemote (box, { shell = 'app', own = () => [], onClose = () => {}, onChange = () => {}, room = '', pair = null } = {}) {
   current?.close()
   const { TEXT, w } = wordsFor(shell)
   const life = lifetime()
@@ -61,7 +63,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   const wide = () => sideBySide({ w: box.clientWidth, h: box.clientHeight })
 
   // -> saved? A pairing is used only once saved (pairWith): the TV binds it to this install id at once.
-  function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)); return true } catch { return false } }
+  function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)) } catch { return false } onChange(onNow()); return true }
 
   const S = {
     rec: load(),
@@ -96,11 +98,13 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   // this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
   const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
   const live = () => S.state === 'live' && !!S.sess
+  const onNow = () => ({ room: S.tv?.room || '', live: live() })
 
   /* ---- what differs inside Mote ---- */
   const mine = t => isOwn(t, own())
   const first = () => firstMote(S.rec.tvs, own())
-  const home = () => { const t = first(); if (t) switchTo(t); else pairScreen() }
+  const known = id => S.rec.tvs.find(t => t.room === id && !mine(t))
+  const home = () => { const t = known(room) || first(); room = ''; if (t) switchTo(t); else pairScreen() }
   const useWord = t => mine(t) ? TEXT.itself : 'use'
 
   // A dialog in the page's own #modal, marked as the remote's so that its styles reach it.
@@ -126,6 +130,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     if (st !== 'connecting') clearTimeout(S.slowT)
     if (st !== 'live') releaseLock()
     drawStatus()
+    onChange(onNow())
   }
 
   // Ends the connection, or the try to make one: a try that went on would, once through, push out the window that has it.
@@ -795,6 +800,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       forget: () => h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
       install: () => h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
       'install-ios': () => h('p', {}, TEXT.iosInstall),
+      phones: () => h('a', { href: '#/devices/remotes' }, TEXT.phones),
       'own-app': () => h('a', { href: at('./'), target: '_blank', rel: 'noopener' }, TEXT.ownApp),
       help: () => h('a', { href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)
     }
@@ -958,6 +964,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const p = shell === 'page' ? bootPage() : null
     if (p) return askPair(p)
     home()
+    if (pair) ask(pair)
   }
   // The installed remote focused by another pairing link (launch_handler focus-existing): it asks about that
   // one here. The visit's first entry repeats the address start() already read (bootUrl).
@@ -969,9 +976,13 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       if (life.over()) return
       const p = what.url && launchPair(what.url, location.origin)
       if (!p) return
-      drop()
-      askPair(p)
+      ask(p)
     })
+  }
+  // A pairing link while the remote is open. One with this very Mote is refused, and nothing else changes.
+  function ask (p) {
+    if (!mine(p)) drop()
+    askPair(p)
   }
 
   // Everything back as it was before the mount: the connection and one still being made, timers, listeners, the
@@ -992,7 +1003,12 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   // the headless check reaches the state here, never in a real browser
   if (navigator.webdriver) window.__remote = { S, setState, life }
-  const me = { close }
+  const me = {
+    close,
+    ask,
+    use: id => { const t = known(id); if (t && (t.room !== S.tv?.room || !live() || !S.el.pad)) switchTo(t) },
+    forget: id => { const t = known(id); if (t) forget(t) }
+  }
   current = me
   save() // a first visit keeps its new install id
   start()

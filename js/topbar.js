@@ -23,9 +23,27 @@ export function bridgeMark ({ bridge = false, looking = false, info = null } = {
     : { id: 'mode', shown: true, live: false, text: looking ? LOOK_TEXT.pill : 'webrtc', title: looking ? LOOK_TEXT.title : NO_BRIDGE, href: null, guide: true }
 }
 
-/** The remote mark: a ring with a dot. remotes: the names of the phones connected to this Mote now. */
-export function remoteMark ({ remotes = [] } = {}) {
+const MARK_NAME = 12 // characters of a Mote's name in the mark
+const short = name => [...name].length > MARK_NAME ? [...name].slice(0, MARK_NAME - 1).join('').trimEnd() + '…' : name
+
+/**
+ * The remote mark: a ring with a dot, teal while anything is connected. remotes: the names of the phones connected to
+ * this Mote now. control: the Mote this device is a remote of ({ name, live }: the one connected, else the one used
+ * last), or null. With one, a press always opens the remote, whose menu leads on to the phones.
+ */
+export function remoteMark ({ remotes = [], control = null } = {}) {
   const n = remotes.length
+  if (control) {
+    const who = control.name || 'another Mote'
+    return {
+      id: 'remote-mark',
+      shown: true,
+      live: control.live || n > 0,
+      text: control.live && control.name ? short(control.name) : n > 1 ? n + ' remotes' : 'remote',
+      title: [control.live ? `This device controls ${who}` : `Open the remote for ${who}`, n && `${remotes.join(', ')} ${n > 1 ? 'are' : 'is'} connected`].filter(Boolean).join('. '),
+      href: href.remote()
+    }
+  }
   return {
     id: 'remote-mark',
     shown: n > 0,
@@ -42,6 +60,7 @@ export function remoteMark ({ remotes = [] } = {}) {
  *   looking:       a paired page without its bridge is looking for it
  *   fetching:      fetchingWord() of disk.js, '' when nothing is fetched
  *   remotes:       names of the phones connected to this Mote
+ *   control:       the Mote this device is a remote of, { name, live }, or null
  *   update:        a new version waits for a reload and may say so
  *   install:       the browser offers to install the page
  *   narrow:        the window is at most NARROW wide

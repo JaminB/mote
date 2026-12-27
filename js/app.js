@@ -50,10 +50,10 @@ import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, s
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
-import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
-import { overPage, layerExit, putAddress } from './pad-mount.js'
+import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME, checkPhone, forgetTv, parsePair } from './pad-pair.js'
+import { overPage, layerExit, putAddress, controlled, controlMark } from './pad-mount.js'
 import { createPadHost } from './pad-host.js'
-import { padAction, padMayPress, padPastLayer, padMayType, padMaySubmit, padBack, padNope, movedFocus, mayTell, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
+import { padAction, padMayPress, padPastLayer, padMayType, padMaySubmit, padBack, padNope, movedFocus, mayTell, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId, controlLine } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
 import { stateMessage, artOk, artParts } from './pad-wire.js'
 import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
@@ -94,6 +94,7 @@ import { createHealthCache, createHealthQueue, createSightings, checkFacts, mark
 
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
+const PHONE_STORE = 'mote:pad' // the remote's own record: the Motes this device controls (remote/remote.js STORE)
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const MEET = { word: null, none: 0, busy: false } // meetHint's memory, and when a bridge last had no meeting point
 const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
@@ -117,7 +118,7 @@ const NAV = { depth: 0, seen: false, fresh: false } // this history entry's dept
 
 // This device as another Mote's remote: remote/remote.js, drawn in a layer over the page at #/remote (openRemote,
 // near the end). Its address is not the page's: whatever asks which page this is asks pageRoute().
-const RM = { at: overPage(hash => parseRoute(hash).view === 'remote'), mounted: null, opener: null, fresh: false, turn: 0, css: null, watch: null }
+const RM = { at: overPage(hash => parseRoute(hash).view === 'remote'), mounted: null, opener: null, fresh: false, turn: 0, css: null, watch: null, want: {}, now: {}, list: null }
 const rlayer = $('#remote-layer')
 const REMOTE_FULL = matchMedia('(max-width: 640px), (max-height: 560px)') // it covers the page (style.css .rlayer)
 const REMOTE_LOW = matchMedia('(max-height: 560px)') // and the dock
@@ -1582,7 +1583,7 @@ async function route () {
 async function openLink ({ kind, value }) {
   switch (kind) {
     case 'join': return askJoin(value)
-    case 'remote': location.href = pairLink(remoteBase(location.href), value); return // it belongs in the remote app
+    case 'remote': return padOk() ? remoteWith({ pair: value }) : toast(PAD_TEXT.insecure, 'bad')
     case 'bridge': return handlePairing(value)
     case 'share': location.hash = value; return
     default: toast(BAD_LINK, 'bad')
@@ -9216,7 +9217,14 @@ async function openRemote () {
     return
   }
   if (mine !== RM.turn) return // closed, or closed and opened again, while it loaded
-  RM.mounted = mountRemote(rlayer, { shell: 'app', own: ownRooms, onClose: leaveRemote })
+  const want = RM.want; RM.want = {}
+  RM.mounted = mountRemote(rlayer, { shell: 'app', own: ownRooms, onClose: leaveRemote, onChange: now => { if (mine === RM.turn) { RM.now = now; drawControls() } }, ...want })
+}
+// Opens the remote on one Mote ({ room }), or asking about a pairing link ({ pair }); one that is open goes there.
+function remoteWith (want) {
+  if (RM.mounted) { if (want.pair) RM.mounted.ask(want.pair); else RM.mounted.use(want.room); return }
+  RM.want = want
+  location.hash = href.remote()
 }
 // The room this Mote hosts, which it never controls itself.
 function ownRooms () { if (!PAD.rec) padLoad(); return PAD.rec ? [PAD.rec.room] : [] }
@@ -9224,7 +9232,8 @@ function ownRooms () { if (!PAD.rec) padLoad(); return PAD.rec ? [PAD.rec.room] 
 function shutRemote () {
   if (rlayer.hidden) return
   RM.turn++
-  RM.mounted?.close(); RM.mounted = null
+  RM.mounted?.close(); RM.mounted = null; RM.want = {}; RM.now = {}
+  drawControls()
   const inside = rlayer.contains(document.activeElement) || document.activeElement === document.body
   rlayer.hidden = true; rlayer.replaceChildren()
   RM.watch.disconnect()
@@ -9271,9 +9280,11 @@ function remotesPane () {
   const live = new Set((PAD.host?.sessions() || []).map(s => s.id))
   const now = Date.now()
   return [h('section', { class: 'dsec', data: { pad: 'no' } }, h('h2', {}, PAD_TEXT.title),
+    controlsBox(),
+    h('h3', {}, PAD_TEXT.paired),
     h('p', {}, pads.length ? PAD_TEXT.intro : [PAD_TEXT.off, ' ', PAD_TEXT.intro]),
     padSayBox(),
-    pads.length > 0 && [h('h3', {}, PAD_TEXT.paired), h('div', { class: 'list' }, pads.map(p => {
+    pads.length > 0 && h('div', { class: 'list' }, pads.map(p => {
       const line = padLine(p, live.has(p.id), now); const name = p.name || PAD_TEXT.unnamed
       return h('div', { class: 'row' },
         h('div', { class: 'ficon' }, icon('device')),
@@ -9281,10 +9292,53 @@ function remotesPane () {
         h('div', { class: 'ract' },
           p.inst && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pr:' + p.id }, 'aria-label': `Rename ${name}`, onclick: () => askRenamePad(p) }, 'rename'),
           h('button', { class: 'link danger', type: 'button', data: { k: 'pd:' + p.id }, 'aria-label': `Remove ${name}`, onclick: () => askRemovePad(p) }, 'remove')))
-    }))],
+    })),
     meetRow(),
-    h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'pad-new' }, onclick: pairPad }, PAD_TEXT.pair)),
-    h('p', {}, PAD_TEXT.control, ' ', h('a', { class: 'link', href: href.remote(), data: { k: 'remote-open' } }, PAD_TEXT.openRemote)))]
+    h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'pad-new' }, onclick: pairPad }, PAD_TEXT.pair)))]
+}
+
+/* the Motes this device is a remote of: in the pane, and in the header's mark */
+
+// Read each time: the remote, here or in another window, writes it (pad-pair.js checkPhone).
+function phoneRec () { try { return checkPhone(JSON.parse(localStorage.getItem(PHONE_STORE))) } catch { return checkPhone(null) } }
+const motesControlled = () => padOk() ? controlled({ rec: phoneRec(), own: ownRooms(), now: RM.now }) : []
+function drawControls () {
+  header({ control: controlMark(motesControlled()) })
+  if (RM.list?.isConnected) drawControlList()
+}
+function controlsBox () {
+  RM.list = h('div', { class: 'list' })
+  drawControlList()
+  return h('div', {}, h('h3', {}, PAD_TEXT.controls), RM.list, h('p', {}, PAD_TEXT.control),
+    h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.l; const pair = parsePair(i.value); if (!pair) { toast(PAD_TEXT.linkBad, 'bad'); return } i.value = ''; remoteWith({ pair }) } },
+      h('input', { type: 'text', name: 'l', placeholder: PAD_TEXT.linkField, 'aria-label': PAD_TEXT.linkField, autocomplete: 'off', spellcheck: 'false', data: { k: 'remote-link' } }),
+      h('button', { class: 'btn', type: 'submit' }, PAD_TEXT.linkPair)))
+}
+// Drawn in place, so that a link being typed below it stays.
+function drawControlList () {
+  const box = RM.list; const list = motesControlled(); const had = box.contains(document.activeElement) && focusKeyOf(document.activeElement)
+  box.hidden = !list.length
+  box.replaceChildren(...list.map(t => {
+    const line = controlLine(t, Date.now()); const name = t.name || 'Mote'
+    return h('div', { class: 'row' },
+      h('div', { class: 'ficon' }, icon('device')),
+      h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), h('div', { class: 'rs' }, h('span', {}, h('span', { class: 'dot ' + line.dot, 'aria-hidden': 'true' }), ' ', line.text))),
+      h('div', { class: 'ract' },
+        h('button', { class: 'btn sec sm', type: 'button', data: { k: 'co:' + t.id }, 'aria-label': `Open the remote for ${name}`, onclick: () => remoteWith({ room: t.room }) }, PAD_TEXT.openRemote),
+        h('button', { class: 'link danger', type: 'button', data: { k: 'cf:' + t.id }, 'aria-label': `Forget ${name}`, onclick: () => askForgetMote(t) }, PAD_TEXT.forget)))
+  }))
+  if (had) byFocusKey(had)?.focus({ preventScroll: true })
+}
+function askForgetMote (t) {
+  confirmBox(PAD_TEXT.forgetAsk(t.name || 'this Mote'), [h('p', {}, PAD_TEXT.forgetBody)], [{
+    label: PAD_TEXT.forget,
+    danger: true,
+    run: () => {
+      if (RM.mounted) { RM.mounted.forget(t.room); return }
+      try { localStorage.setItem(PHONE_STORE, JSON.stringify(forgetTv(phoneRec(), t.room))) } catch { toast(PAD_TEXT.unsaved, 'bad') }
+      drawControls()
+    }
+  }])
 }
 
 async function pairPad () {
@@ -9338,6 +9392,8 @@ function askRenamePad (p) {
 
 padLoad()
 padHostSync()
+drawControls()
+addEventListener('storage', e => { if (e.key === PHONE_STORE || e.key === null) drawControls() }) // paired, renamed or forgotten in the remote's own window
 // another tab paired or removed a remote: this one follows (and may be the one holding the lock)
 if (pageRoute().tab === 'remotes') showBridges({ quiet: true }) // drawn at boot before the badge existed
 addEventListener('storage', e => { if (e.key === PAD_STORE) { padLoad(); for (const s of PAD.host?.sessions() || []) if (!PAD.rec?.pads.some(p => p.id === s.id)) PAD.host.kick(s.id); padHostSync() } })

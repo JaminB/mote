@@ -59,7 +59,7 @@ export const headAction = ({ shell, used, offer }) => shell === 'app' ? 'close' 
  */
 export function menuRows ({ shell, offer, vibrate, paired }) {
   const install = shell === 'app' ? 'own-app' : offer === 'button' ? 'install' : offer === 'ios' ? 'install-ios' : null
-  return ['surf', vibrate && 'vibrate', 'name', paired && 'forget', install, 'help'].filter(Boolean)
+  return ['surf', vibrate && 'vibrate', 'name', paired && 'forget', shell === 'app' && 'phones', install, 'help'].filter(Boolean)
 }
 
 /** Is this pairing one with the very Mote the remote is open in? own: the rooms that Mote hosts ([] at remote/). */
@@ -128,6 +128,15 @@ export function turns ({ now = Date.now, id = () => crypto.randomUUID() } = {}) 
 }
 
 /* ---- the layer inside Mote (app.js) ---- */
+
+/**
+ * The Motes this device controls, for the page around the layer: rec's (checkPhone), the one used last first, never this
+ * one. now: { room, live }, the Mote the open remote is on. -> [{ room, id, name, live, used }]
+ */
+export const controlled = ({ rec, own = [], now = {} }) => rec.tvs.filter(t => !isOwn(t, own)).sort((a, b) => b.used - a.used)
+  .map(t => ({ room: t.room, id: t.id, name: t.name, live: !!now.live && now.room === t.room, used: t.used }))
+/** The one of them the header names: the connected one, else the one used last; null: none. */
+export const controlMark = list => { const t = list.find(x => x.live) || list[0]; return t ? { name: t.name, live: t.live } : null }
 
 const HOME = '#/'
 /**

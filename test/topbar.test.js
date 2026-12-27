@@ -65,6 +65,23 @@ describe('the marks', () => {
     expect(remoteMark({ remotes: ['Phone'] })).toEqual({ id: 'remote-mark', shown: true, live: true, text: 'remote', title: 'Phone is connected', href: '#/devices/remotes' })
     expect(remoteMark({ remotes: ['Phone', 'Tablet'] })).toMatchObject({ shown: true, text: '2 remotes', title: 'Phone, Tablet are connected' })
   })
+  it('remote: a Mote this device controls keeps it there, and a press opens the remote', () => {
+    const at = { id: 'remote-mark', shown: true, href: '#/remote' }
+    expect(remoteMark({ control: { name: 'Den', live: false } })).toEqual({ ...at, live: false, text: 'remote', title: 'Open the remote for Den' })
+    expect(remoteMark({ control: { name: '', live: false } }).title).toBe('Open the remote for another Mote')
+    expect(remoteMark({ control: { name: 'Den', live: true } })).toEqual({ ...at, live: true, text: 'Den', title: 'This device controls Den' })
+    expect(remoteMark({ control: { name: '', live: true } }).text).toBe('remote')
+  })
+  it('remote: both ways at once, the title names both', () => {
+    expect(remoteMark({ control: { name: 'Den', live: true }, remotes: ['Phone'] })).toMatchObject({ live: true, text: 'Den', title: 'This device controls Den. Phone is connected', href: '#/remote' })
+    expect(remoteMark({ control: { name: 'Den', live: false }, remotes: ['Phone', 'Tablet'] })).toMatchObject({ live: true, text: '2 remotes', title: 'Open the remote for Den. Phone, Tablet are connected', href: '#/remote' })
+  })
+  it('remote: a long name is cut at 12 characters, never inside one', () => {
+    const text = n => remoteMark({ control: { name: n, live: true } }).text
+    expect(text('Twelve chars')).toBe('Twelve chars')
+    expect(text('The living room')).toBe('The living…')
+    expect([...text('\u{1F4FA}'.repeat(13))].length).toBe(12)
+  })
 })
 
 describe('index.html and style.css', () => {

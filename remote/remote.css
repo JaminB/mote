@@ -217,7 +217,10 @@
 .rmt .big { position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%); font: var(--w-light) 56px/1 var(--font-display); font-variant-numeric: tabular-nums; pointer-events: none; text-shadow: 0 2px 12px var(--bg); }
 
 /* the Mote does not answer: a card of its own, and the other Motes */
-.rmt .offline { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--s3); padding-bottom: var(--s4); }
+/* at the bottom, by the thumb; in a low window it scrolls, which justify-content: flex-end would not let it */
+.rmt .offline { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s3); padding-bottom: var(--s4); }
+.rmt .offline > * { flex: none; }
+.rmt .offline > :first-child { margin-top: auto; }
 .rmt .downcard { display: grid; gap: var(--s4); padding: var(--s5) var(--s4); background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--ctl); border-radius: var(--r); }
 .rmt .downcard h2 { margin: 0; font: var(--w-light) var(--t-title)/1.25 var(--font-display); }
 .rmt .downcard p { margin: 0; color: var(--dim); }
@@ -281,7 +284,7 @@
   .rmt .pane.remote .mini { display: none; }
   .rmt .card .r-art.lg { width: min(100%, 30cqh); }
   .rmt .card .r-art.lg[data-shape="poster"] { height: min(34cqh, 100%); }
-  .rmt .ring { --ring: min(42cqw, 60cqh, 320px); }
+  .rmt .ring { --ring: min(42cqw, 60cqh, 100cqh - 196px - var(--safe-t) - var(--safe-b), 320px); /* 196px: what stands above and below it */ }
 }
 @container rmt (orientation: landscape) and (max-height: 560px) {
   .rmt.app { padding-top: calc(var(--safe-t) + var(--s1)); padding-bottom: calc(var(--safe-b) + var(--s2)); gap: var(--s1); }

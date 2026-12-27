@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit, controlled, controlMark } from '../js/pad-mount.js'
+import { checkPhone } from '../js/pad-pair.js'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 
@@ -85,7 +86,7 @@ describe('what differs between the two shells', () => {
     expect(menuRows({ shell: 'page', offer: null, vibrate: false, paired: true })).toEqual(['surf', 'name', 'forget', 'help'])
   })
   it('the menu inside Mote never installs, it leads to the page that does', () => {
-    for (const offer of ['button', 'ios', null]) expect(menuRows({ shell: 'app', offer, vibrate: true, paired: true })).toEqual(['surf', 'vibrate', 'name', 'forget', 'own-app', 'help'])
+    for (const offer of ['button', 'ios', null]) expect(menuRows({ shell: 'app', offer, vibrate: true, paired: true })).toEqual(['surf', 'vibrate', 'name', 'forget', 'phones', 'own-app', 'help'])
   })
   it('a Mote never controls itself', () => {
     const tvs = [{ room: 'here' }, { room: 'there' }]
@@ -264,5 +265,25 @@ describe('the page under the layer', () => {
   })
   it('closes by going back over its own entry, else by giving the entry to the page', () => {
     expect([layerExit({ fresh: true }), layerExit({ fresh: false })]).toEqual(['back', 'replace'])
+  })
+})
+
+describe('the Motes this device controls', () => {
+  const tvs = [{ room: 'a', id: '1', key: 'k', name: 'Den', used: 5 }, { room: 'me', id: '2', key: 'k', name: 'This', used: 9 }, { room: 'b', id: '3', key: 'k', name: '', used: 7 }]
+  it('the last used first, never this one, and no key among what the page draws', () => {
+    expect(controlled({ rec: { tvs }, own: ['me'] })).toEqual([{ room: 'b', id: '3', name: '', live: false, used: 7 }, { room: 'a', id: '1', name: 'Den', live: false, used: 5 }])
+  })
+  it('the connected one is marked, and is the one the header names', () => {
+    const list = controlled({ rec: { tvs }, own: ['me'], now: { room: 'a', live: true } })
+    expect(list.map(t => t.live)).toEqual([false, true])
+    expect(controlMark(list)).toEqual({ name: 'Den', live: true })
+    expect(controlled({ rec: { tvs }, now: { room: 'a', live: false } }).some(t => t.live)).toBe(false)
+  })
+  it('else the last used; none: no mark', () => {
+    expect(controlMark(controlled({ rec: { tvs }, own: ['me'] }))).toEqual({ name: '', live: false })
+    expect(controlMark([])).toBeNull()
+  })
+  it('a damaged record shows nothing', () => {
+    for (const raw of [null, 7, {}, { v: 2, tvs }, { v: 1, tvs: 'x' }, { v: 1, tvs }]) expect(controlMark(controlled({ rec: checkPhone(raw) }))).toBeNull()
   })
 })

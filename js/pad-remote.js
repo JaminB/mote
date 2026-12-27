@@ -369,6 +369,7 @@ export const REMOTE_TEXT = {
   itself: 'this Mote',
   ownLink: 'That link is for this Mote. Open it on the device that should control it.',
   ownApp: 'open as its own app',
+  phones: 'remotes of this Mote',
   check: 'what to check',
   title: 'mote remote',
   pairHead: 'pair a mote',
