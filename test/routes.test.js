@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { parseRoute, href, pivotOf, PIVOTS, DEVICE_TABS, sharedHash, launchHash, SHARED_MAX, pluginPathOk, canonicalHash, docsHref } from '../js/routes.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -423,6 +424,10 @@ describe('this device as a remote (#/remote)', () => {
     expect(parseRoute(href.remote())).toEqual({ view: 'remote', query: {} })
     expect(parseRoute('#/remote/')).toEqual({ view: 'remote', query: {} })
     expect(pivotOf(parseRoute('#/remote'))).toBeNull()
+  })
+  it('the installed Mote offers it as a shortcut', () => {
+    const m = JSON.parse(readFileSync(new URL('../manifest.webmanifest', import.meta.url), 'utf8'))
+    expect(m.shortcuts).toEqual([{ name: 'Remote', url: './' + href.remote() }])
   })
   it('has nothing under it', () => expect(parseRoute('#/remote/x').view).toBe('home'))
 })

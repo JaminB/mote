@@ -1519,7 +1519,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   hint stored at most once a second (`hintKeeper`). A phone that controls this page is told nothing of a focus inside
   `[data-pad="no"]` (`mayTell`). Its keys are its own (`keyAction`'s
   `remote`), and a phone's presses are refused while it is open, but for the player's (`padPastLayer`). The layout asks its
-  box by container queries, never the window; a class that style.css has too is written `r-…` in remote.css (a test compares them).
+  box by container queries, never the window. The ways in (the header's ring, devices › remotes, a pasted link) all go
+  through `remoteWith`; the page reads `mote:pad` itself (`controlled`) and a mounted remote tells it of changes (`onChange`); a class that style.css has too is written `r-…` in remote.css (a test compares them).
   **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
   back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
   transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's

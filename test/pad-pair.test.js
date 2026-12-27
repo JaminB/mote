@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   newRoom, newPad, newInst, newHost, pairLink, parsePair, remoteBase, roomHash, cleanName, isRoom, isId, isKey, isInst,
-  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, surfOf, cleanLine,
+  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, readPhone, surfOf, cleanLine,
   MAX_PADS, MAX_TVS, MAX_NAME, CLAIM_MS
 } from '../js/pad-pair.js'
 import { encodeHint } from '../js/pad-meet.js'
@@ -183,7 +183,9 @@ describe('the phone record', () => {
     r = usedTv(r, ROOM, 'Living room', 2)
     const fresh = newPad(counter(170))
     r = addTv(r, { room: ROOM, ...fresh }, 3)
-    expect(r.tvs).toEqual([{ room: ROOM, ...fresh, name: 'Living room', used: 3 }])
+    expect(r.tvs).toEqual([{ room: ROOM, ...fresh, name: 'Living room', used: 3, was: { ...PAD, name: 'Living room', used: 2 } }])
+    expect(checkPhone(JSON.parse(JSON.stringify(r)))).toEqual(r)
+    expect(usedTv(r, ROOM, '', 4).tvs).toEqual([{ room: ROOM, ...fresh, name: 'Living room', used: 4 }]) // it connected
     for (let i = 0; i < MAX_TVS + 2; i++) r = addTv(r, { room: newRoom(counter(i * 20 + 5)), ...PAD }, 10 + i)
     expect(r.tvs).toHaveLength(MAX_TVS)
     expect(r.tvs.some(t => t.room === ROOM)).toBe(false) // the least recently used made room
@@ -210,11 +212,35 @@ describe('the phone record', () => {
       if (!rooms(taken).includes(A)) taken.tvs[0] = r.tvs[0]
       const back = withoutAdded(taken, was); expect(back.tvs.length).toBeLessThanOrEqual(MAX_TVS); expect(rooms(back)).toContain(B)
     })
+    it('the pairing that worked, however two windows that both paired with it are refused', () => {
+      const old = list([A, 1, 'Den']); const one = { room: A, ...newPad(counter(200)) }; const two = { room: A, ...newPad(counter(210)) }
+      const r1 = addTv(old, one, 5); const r2 = addTv(r1, two, 6); const w1 = addedTv(old, r1, one); const w2 = addedTv(r1, r2, two)
+      for (const order of [[w1, w2], [w2, w1]]) expect(order.reduce(withoutAdded, r2)).toEqual(old)
+      const same = addTv(r1, one, 6) // the same link in both
+      expect(withoutAdded(withoutAdded(same, w1), addedTv(r1, same, one))).toEqual(old)
+    })
+    it('none that never connected', () => {
+      const r1 = addTv(null, { room: A, ...PAD }, 1); const p = { room: A, ...newPad(counter(200)) }; const r2 = addTv(r1, p, 2)
+      expect(rooms(withoutAdded(r2, addedTv(r1, r2, p)))).toEqual([])
+    })
     it('nothing, when that Mote was forgotten or paired anew elsewhere', () => {
       const [r, was] = add(list([A, 1]), A, 5)
       expect(rooms(withoutAdded(forgetTv(r, A), was))).toEqual([])
       const anew = addTv(r, { room: A, ...newPad(counter(90)) }, 7); expect(withoutAdded(anew, was)).toEqual(anew)
     })
+  })
+  it('readPhone: a new record when nothing is stored, null when it cannot be read', () => {
+    const r = addTv({ v: 1, inst: INST }, { room: ROOM, ...PAD }, 1)
+    expect(readPhone(JSON.stringify(r))).toEqual(r)
+    expect(readPhone(null).tvs).toEqual([])
+    for (const bad of ['', '{"v":1,', '7', '{"v":2}', '{"v":1,"inst":3}', '[]']) expect(readPhone(bad), bad).toBeNull()
+  })
+  it('readPhone: a damaged install id is replaced, and the pairings and the name stay', () => {
+    const r = addTv({ v: 1, inst: INST, name: 'me' }, { room: ROOM, ...PAD }, 1)
+    for (const inst of [undefined, 3, 'x']) {
+      const got = readPhone(JSON.stringify({ ...r, inst }))
+      expect(got).toEqual({ ...r, inst: got.inst }); expect(isInst(got.inst)).toBe(true)
+    }
   })
   it('moves a used page first, and forgets one', () => {
     const other = newRoom(counter(33))

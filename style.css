@@ -612,10 +612,6 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
    full-screen dock and the player. app.js REMOTE_FULL is the same rule */
 .rlayer { position: fixed; z-index: calc(var(--z-top) - 2); top: var(--top-h, 0px); right: 0; bottom: 0; width: 420px; background: var(--bg); border-left: 1px solid var(--line); outline: none; overflow: hidden; }
 .rlayer .rl-wait { display: flex; justify-content: space-between; align-items: center; margin: 0; padding: var(--s3) var(--s4); color: var(--dim); }
-/* "not answering" and the other Motes: a panel can be too low for them, so they scroll (from the top: flex-end cannot) */
-.rlayer .rmt .offline { min-height: 0; overflow-y: auto; justify-content: flex-start; }
-.rlayer .rmt .offline > * { flex: none; }
-.rlayer .rmt .offline > :first-child { margin-top: auto; }
 body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 /* a lower window: the panel takes the header's height too */
 @media (max-height: 699px) { .rlayer { top: 0; z-index: calc(var(--z-dock) + 3); } }
