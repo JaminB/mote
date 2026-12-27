@@ -89,6 +89,22 @@ import { createHealthCache, createHealthQueue, createSightings, checkFacts, mark
 const PAD_STORE = 'mote:pads'
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
+// Up here because a page opened at the remotes pane draws it at boot (padSay, near the end of the file).
+// Only the time in it moves, once a minute: written in place, so a link in it keeps the focus, and not read
+// out again. Past its 10 minutes it goes.
+const padAge = ageing({
+  next: () => troubleNext({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() }),
+  draw: () => {
+    const t = hostTrouble({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() })
+    if (!t) return padSays()
+    let shown = false
+    for (const el of PAD.says) {
+      if (!el.isConnected) { PAD.says.delete(el); continue }
+      el.setAttribute('aria-live', 'off'); el.querySelector('p').firstChild.data = t.text; shown = true
+    }
+    return shown
+  }
+})
 const NAV = { depth: 0, seen: false } // this history entry's depth among Mote's own (navStamp, at boot)
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -8630,21 +8646,6 @@ function padSays () {
   if (shown) padAge.arm()
   return shown
 }
-// Only the time in it moves, once a minute: written in place, so a link in it keeps the focus, and not read
-// out again. Past its 10 minutes it goes.
-const padAge = ageing({
-  next: () => troubleNext({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() }),
-  draw: () => {
-    const t = hostTrouble({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() })
-    if (!t) return padSays()
-    let shown = false
-    for (const el of PAD.says) {
-      if (!el.isConnected) { PAD.says.delete(el); continue }
-      el.setAttribute('aria-live', 'off'); el.querySelector('p').firstChild.data = t.text; shown = true
-    }
-    return shown
-  }
-})
 function padSayBox () { const el = h('div', { class: 'notice padsay', role: 'status' }); PAD.says.add(el); padAge.arm(); return padSay(el) }
 
 function remotesPane () {
