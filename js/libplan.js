@@ -8,8 +8,8 @@
 import { wins, canon } from './docs.js'
 import { select, countParts } from './libfile.js'
 import { plural, fmtBytes } from './format.js'
-import { compareVersions, splitSettings, settingsToTake, keysMissing } from './plugin-manifest.js'
-import { plainName, sourceText, keyWords } from './plugin-page.js'
+import { compareVersions, splitSettings, settingsToTake, keysMissing, carrySettings } from './plugin-manifest.js'
+import { plainName, sourceText, againWords } from './plugin-page.js'
 
 export const TRACKER_CAP = 50
 export const LIST_MAX = 50
@@ -396,8 +396,9 @@ export function pluginRows (filePlugins, installed, checks) {
     const from = sourceText(e.source)
     if (from !== 'unknown source') base.from = 'the file says it came from: ' + from
     const cur = installed.find(p => p.id === e.id)?.rec
-    const missing = keysMissing(c.manifest, e.settings, cur)
-    if (missing) base.keys = keyWords(missing)
+    // another package of an installed plugin does not get the keys typed in here (carrySettings)
+    const again = !cur ? keysMissing(m, e.settings, e.left) : cur.sha256 === e.sha256 ? cur.retype || [] : m ? carrySettings(cur, m, { kind: 'library' }).lost : []
+    if (again.length) base.keys = againWords(again.length)
     if (!cur) return { ...base, text: 'not installed here', action: 'review' }
     if (cur.sha256 === e.sha256) {
       const differ = !!m && Object.keys(settingsToTake(m, e.settings, cur)).length > 0

@@ -206,15 +206,18 @@ const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind
 /** How a host pattern reads in the dialog: a wildcard is every site under the name. */
 export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice(2) : p
 
-/** keys: keysMissing() of a plugin that comes back from a file or the bridge's copy. */
-export const keyWords = keys => keys === 1 ? 'needs its key again' : 'needs its keys again'
+/** n keys that were typed in once and did not come along: left out of a file, or left behind by an update. */
+export const againWords = n => n === 1 ? 'needs its key again' : 'needs its keys again'
 
 /**
  * The consent dialog: what is being installed and everything it may do, in plain words.
  * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
+ * keys: { lost, kept } of carrySettings() and `absent`, the keysMissing() of a file, each a count.
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = 0 } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {} } = {}) {
+  const { lost = 0, kept = 0, absent = 0 } = keys
+  const newHosts = replaces && update ? update.hosts.length : 0
   const { permissions, hosts } = consentLines(manifest)
   const isNew = p => !update || update.permissions.includes(p)
   const newHost = hst => !update || update.hosts.includes(hst)
@@ -231,7 +234,9 @@ export function consentModel (manifest, source, { update = null, replaces = null
     warnings: replaces
       ? [
           compareVersions(manifest.version, replaces.version) < 0 && `This is an older version (${manifest.version}) than the one installed (${replaces.version}).`,
-          !sameSource(source, replaces.source) && 'This copy comes from a different source than the installed one.'
+          !sameSource(source, replaces.source) && 'This copy comes from a different source than the installed one.',
+          lost > 0 && `The ${lost === 1 ? 'key' : 'keys'} you typed in ${lost === 1 ? 'is' : 'are'} not handed to this copy: type ${lost === 1 ? 'it' : 'them'} in again under its settings if you trust it.`,
+          kept > 0 && newHosts > 0 && `It keeps the ${kept === 1 ? 'key' : 'keys'} you typed in and may send ${kept === 1 ? 'it' : 'them'} to the new ${newHosts === 1 ? 'site' : 'sites'}.`
         ].filter(Boolean)
       : [],
     description: manifest.description,
@@ -247,7 +252,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
     settingsChoice: settings && replaces ? 'replace my settings with the ones in the file' : null,
     settingsNote: [
       settings && !replaces && 'Its settings from the file are applied after it is installed.',
-      keys > 0 && `It ${keyWords(keys)}: type ${keys === 1 ? 'it' : 'them'} in under its settings once it is installed.`
+      absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is installed.`
     ].filter(Boolean).join(' ') || null,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
@@ -284,6 +289,7 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     annotated,
     added,
     settings: m.contributes.settings,
+    retype: (n => n ? `${againWords(n)}: type ${n === 1 ? 'it' : 'them'} in under settings` : null)((p.rec.retype || []).filter(k => m.contributes.settings.some(s => s.key === k)).length),
     update: repo && repo.status === 'update' ? repo.version : null
   }
 }

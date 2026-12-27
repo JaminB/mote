@@ -175,8 +175,12 @@ installed one. Nothing is ever installed or updated automatically.
 **A setting that holds a key.** Mark an API key, a token or a password `"secret": true`, with `"api": 4` in the
 manifest (an older page then says it needs a newer Mote). Only a `text` setting can be secret, and it has no
 `default`: a package is not a place for a key. Mote then hides it while it is typed, and leaves it out of library files
-unless the user ticks **with keys** for that one file. A file never replaces or empties a key typed in here, and a
-plugin that comes back without its key says so. It is never in the bridge's copy, which holds packages only.
+unless the user ticks **with keys** for that one file. The file then names the
+setting, never its value, so that an import can ask for it. A file never replaces or empties a key typed in here. An
+update gets the key only from the same repository (or the bridge's copy, when the installed one came from there) and
+only while the setting stays marked; otherwise it is blank and the user is asked to type it in again. Keep the setting's
+`key` and its mark between versions. A `text` setting holds at most 200 characters, a secret one 1,000; a longer value
+is refused, never cut. It is never in the bridge's copy, which holds packages only.
 `settings.get()` gives your code the value as before: do not put it in a view, a notice, an item's notes or an error's
 text. `npm run plugins` notes a text setting that reads like a key and is not marked.
 

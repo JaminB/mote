@@ -76,7 +76,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems, restores, settingsToTake, keysMissing, secretKeys } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, carrySettings, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
@@ -6398,22 +6398,24 @@ function refused (title, errors) {
 }
 
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
-// that came with it (a library file): applied to a new install, and to an installed plugin only when chosen.
-function offerPackage (pkg, source, { settings = null } = {}) {
+// that came with it (a library file; left: the names of keys that file left out): applied to a new install, and to an installed plugin only when chosen.
+function offerPackage (pkg, source, { settings = null, left = null } = {}) {
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
   const taken = cur ? [] : newNameProblems(m, source)
   if (taken.length) return refused(m.name, taken)
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
-  const keys = restores(source) ? keysMissing(m, settings, cur?.rec) : 0
-  const brings = settingsToTake(m, settings, cur?.rec)
+  const carry = cur ? carrySettings(cur.rec, m, source) : null
+  const after = carry && { manifest: m, settings: carry.settings } // the plugin as the update leaves it
+  const absent = cur ? [] : keysMissing(m, settings, left)
+  const brings = settingsToTake(m, settings, after)
   const withSettings = Object.keys(brings).length > 0
   const model = consentModel(m, source, {
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings,
-    keys
+    keys: { lost: carry?.lost.length || 0, kept: carry?.kept.length || 0, absent: absent.length }
   })
   const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
   const go = async () => {
@@ -6421,7 +6423,7 @@ function offerPackage (pkg, source, { settings = null } = {}) {
     try {
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
       if (cur) await PL.host.update(pkg, { source, granted })
-      else await PL.host.install(pkg, { source, granted })
+      else await PL.host.install(pkg, { source, granted, retype: absent })
       const saved = !take || await savePluginSettings(m.id, brings, { quiet: true })
       PL.failed = null
       await diskQueue(async () => {
@@ -6646,6 +6648,7 @@ function pluginRow (p) {
         h('p', { class: 'rs' }, h('span', {}, 'by ' + row.author), h('span', {}, row.source), h('span', {}, 'stores ' + sizeWords(row.storage)), h('span', { class: row.problem ? 'pstate bad' : 'pstate' }, row.state))),
       h('label', { class: 'opt ptoggle', for: tid },
         h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked) }), 'on')),
+    row.retype && h('p', { class: 'notice' }, `${row.name} ${row.retype}.`),
     row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart')),
     (p.errors || []).length > 1 && h('ul', { class: 'perrs' }, p.errors.map(e => h('li', {}, e))),
     h('details', {}, h('summary', {}, 'access'),
@@ -7944,6 +7947,7 @@ function updateSave () {
   btn.textContent = saveLabel(b == null ? null : b.length)
   btn.disabled = b == null || big
   btn.setAttribute('aria-busy', b == null ? 'true' : 'false')
+  if (IO.ex.refocus && !btn.disabled) { IO.ex.refocus = false; if (document.activeElement === document.body) btn.focus({ preventScroll: true }) }
   const n = $('#io-big'); if (n) n.hidden = !big
   const st = $('#io-exstatus'); if (st) { st.textContent = IO.ex.status; st.setAttribute('role', IO.ex.alert ? 'alert' : 'status') }
 }
@@ -7990,7 +7994,8 @@ function exportColumn () {
         downloadBytes(IO.ex.bytes, name)
         IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
         // the keys were asked for in that file only
-        if (parts.keys) { parts.keys = false; showBackup({ quiet: true }); repack() }
+        // (the button is off while the next file is made: the focus comes back to it then)
+        if (parts.keys) { parts.keys = false; IO.ex.refocus = true; showBackup({ quiet: true }); repack() }
         updateSave()
       } }, saveLabel(null)),
       h('span', { class: 'mono' }, name)),
@@ -8176,7 +8181,7 @@ function pluginsBlock () {
     const r = await fromZip(e.zip)
     const c = zipCheck(e, r)
     if (!c.ok) { toast(`${e.name}: failed the checks: ${c.error}`, 'bad'); return }
-    offerPackage(r.pkg, librarySource(IO.file.name, e.source), { settings: e.settings })
+    offerPackage(r.pkg, librarySource(IO.file.name, e.source), { settings: e.settings, left: e.left })
   }
   const useSettings = (e, name) => confirmBox(IO_TEXT.settingsTitle, [h('p', {}, IO_TEXT.settingsBody(name, secretKeys(PL.host.get(e.id)?.rec.manifest).length > 0))], [{
     label: 'use them',

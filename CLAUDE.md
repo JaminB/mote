@@ -1946,8 +1946,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A plugin's settings are written only when **their settings** is ticked (off by default; the backup before a replace
   always holds them and says so). A setting marked `secret` in the manifest (text only, API level 4, `splitSettings`)
   is a password field, and is in a file only with **with keys** ticked, which goes off after each save and is never on for
-  the backup; a file never replaces or empties a key typed in here (`importSettings`), and a row or the consent dialog says
-  "needs its key again" (`keysMissing`). A plugin that marks none gets the warning on **their settings** instead.
+  the backup; a file never replaces or empties a key typed in here (`importSettings`), the file names the marked keys it left out
+  (`left`, names only, a stranger's list when read: `keysMissing`), and the row, the dialog and then the plugin's line say
+  "needs its key again" for those until one is typed in or its field is saved empty (`retype` in the record, names only).
+  An update hands a key on only to the same repository or bridge copy, never from zip to zip or file to file, and only
+  while it stays marked (`carrySettings`; from another source also text that reads like a key, `unmarkedKeys`, whole words),
+  in the same stored write as the new package. Every write of a plugin's record goes through `change` in `plugin-host.js`,
+  one at a time. A plugin's own data (`pdata`) does go along to another copy under the same id. A plugin that marks none, or
+  leaves out a field that reads like a key, gets the warning on **their settings**.
   An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
   settings that would change something are offered (`changedSettings`), and two library files are never one source (`sameSource`): the
   file's word for where a plugin came from proves nothing. The envelope is unchanged (`v: 2`, `f: 1`, no new part). A plugin named or labelled

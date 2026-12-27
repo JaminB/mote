@@ -4,6 +4,9 @@
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
 export const API_LEVEL = 4
+// characters a text setting holds; a key may be a long token
+export const TEXT_MAX = 200
+export const SECRET_MAX = 1000
 const SECRET_API = 4 // the level that added "secret" settings
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
@@ -334,7 +337,7 @@ function contrib (c, P, errors, files, api) {
       }
     } else if (s.options != null) errors.push('only a "select" setting has options')
     const okDefault = s.default == null ||
-      (s.type === 'text' && typeof s.default === 'string' && s.default.length <= 200) ||
+      (s.type === 'text' && typeof s.default === 'string' && s.default.length <= TEXT_MAX) ||
       (s.type === 'number' && Number.isFinite(s.default)) ||
       (s.type === 'toggle' && typeof s.default === 'boolean') ||
       (s.type === 'select' && opts.some(o => o.value === s.default))
@@ -376,7 +379,14 @@ export function defaults (m) {
   for (const s of m.contributes.settings) out[s.key] = s.default
   return out
 }
-// Only declared settings, each of its declared type.
+const longest = s => s.secret ? SECRET_MAX : TEXT_MAX
+const tooLong = (s, v) => s.type === 'text' && typeof v === 'string' && v.length > longest(s)
+/** Why these values cannot be saved: a text is never cut without a word. '' when they can. */
+export function settingsProblem (values, m) {
+  const s = m.contributes.settings.find(x => tooLong(x, values?.[x.key]))
+  return s ? `"${s.label}" is longer than ${longest(s).toLocaleString('en-US')} characters` : ''
+}
+// Only declared settings, each of its declared type and within its length.
 export function pick (values, m) {
   const out = {}
   for (const s of m.contributes.settings) {
@@ -384,7 +394,7 @@ export function pick (values, m) {
     if (v === undefined) continue
     if (s.type === 'toggle' && typeof v === 'boolean') out[s.key] = v
     else if (s.type === 'number' && v !== '' && v !== null && Number.isFinite(+v)) out[s.key] = +v
-    else if (s.type === 'text' && typeof v === 'string') out[s.key] = v.slice(0, 200)
+    else if (s.type === 'text' && typeof v === 'string' && !tooLong(s, v)) out[s.key] = v
     else if (s.type === 'select' && s.options.some(o => o.value === v)) out[s.key] = v
   }
   return out
@@ -395,12 +405,13 @@ export const changedSettings = (values, m, current) => Object.fromEntries(Object
 /* Secret settings: keys the user typed in. They stay in this browser unless the user says otherwise for one file. */
 
 const declared = m => m?.contributes?.settings || []
+const filled = v => typeof v === 'string' && v.trim() !== ''
 export const secretKeys = m => declared(m).filter(s => s.secret).map(s => s.key)
 /** An installed plugin's settings, the keys apart (only those filled in). rec: a host record. */
 export function splitSettings (rec) {
   const secret = secretKeys(rec.manifest)
   const all = Object.entries(rec.settings || {})
-  return { open: Object.fromEntries(all.filter(([k]) => !secret.includes(k))), keys: Object.fromEntries(all.filter(([k, v]) => secret.includes(k) && v)) }
+  return { open: Object.fromEntries(all.filter(([k]) => !secret.includes(k))), keys: Object.fromEntries(all.filter(([k, v]) => secret.includes(k) && filled(v))) }
 }
 /**
  * What of a file's settings an import applies: a key typed in here is never replaced, or emptied, by a file.
@@ -408,12 +419,51 @@ export function splitSettings (rec) {
  */
 export function importSettings (m, settings, rec = null) {
   const secret = new Set([...secretKeys(m), ...secretKeys(rec?.manifest)])
-  return Object.fromEntries(Object.entries(settings || {}).filter(([k, v]) => !secret.has(k) || (v && !rec?.settings?.[k])))
+  return Object.fromEntries(Object.entries(settings || {}).filter(([k, v]) => !secret.has(k) || (filled(v) && !filled(rec?.settings?.[k]))))
 }
-/** How many of its keys neither the file nor this browser has. */
-export const keysMissing = (m, settings, rec = null) => secretKeys(m).filter(k => !settings?.[k] && !rec?.settings?.[k]).length
-/** Text settings that read like a key and are not marked secret: a note for the author, never an error. */
-export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(v => /(key(?!word|board)|token|passw|secret)/i.test(v))).map(s => s.key)
+/**
+ * The keys a new install from a file has to be given again. left: the names the file says it left out, a stranger's
+ * word: only names the manifest marks count. Without such a list nothing is said, for a key may be optional.
+ */
+export function keysMissing (m, settings, left) {
+  if (!m || !Array.isArray(left)) return []
+  const brought = pick(settings, m)
+  return secretKeys(m).filter(k => left.includes(k) && !filled(brought[k]))
+}
+// Whole words, so that "Monkey" and "Hotkey" are none; the joined ones are how field names are often written.
+const KEY_WORDS = new Set(['key', 'keys', 'apikey', 'authkey', 'accesskey', 'passkey', 'token', 'tokens', 'apitoken', 'authtoken', 'accesstoken',
+  'password', 'passwords', 'passwd', 'pwd', 'passphrase', 'passcode', 'pin', 'secret', 'secrets', 'credential', 'credentials'])
+const wordsOf = v => String(v).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)
+/** Text settings that read like a key and are not marked secret: warned about in an export, not handed to another source. */
+export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(v => wordsOf(v).some(w => KEY_WORDS.has(w)))).map(s => s.key)
+// Who may be handed a key typed in for the installed copy: only the same repository, or the bridge's own copy of it.
+// Two zips or two library files are anyone's, whatever they are called.
+const sameKeeper = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === 'disk' || (a.kind === 'repo' && !!a.address && a.address === b.address))
+/**
+ * The settings an installed plugin (rec) takes along when the package m from `source` replaces it. A key goes along
+ * only to the same source, and one marked secret only while it stays marked: another package under the same id may
+ * name other hosts, and one without the mark would hand the key to files and remotes. From another source, text
+ * settings that merely read like a key stay behind too.
+ * -> { settings, lost: keys left behind, kept: keys that go along }
+ */
+export function carrySettings (rec, m, source) {
+  const settings = { ...defaults(m), ...pick(rec.settings, m) }
+  const same = sameKeeper(source, rec.source)
+  const secret = secretKeys(rec.manifest)
+  const still = secretKeys(m)
+  const alike = new Set([...unmarkedKeys(rec.manifest), ...unmarkedKeys(m), ...still])
+  const lost = []; const kept = []
+  for (const [k, v] of Object.entries(rec.settings || {})) {
+    if (!secret.includes(k) && !alike.has(k)) continue
+    const goes = same && (!secret.includes(k) || still.includes(k))
+    if (!goes && k in settings) settings[k] = defaults(m)[k]
+    if (filled(v)) (goes ? kept : lost).push(k)
+  }
+  return { settings, lost, kept: kept.filter(k => k in settings) }
+}
+/** The keys left behind and not typed in since. Names only, kept in the record for the plugin's row. */
+export const retypeOf = (rec, lost, settings) => [...new Set([...(rec.retype || []), ...lost])].filter(k => !filled(settings[k]))
+
 /** What an import may offer of a file's settings: only what would change something, and never over a key typed in here. */
 export const settingsToTake = (m, settings, rec = null) => changedSettings(importSettings(m, settings, rec), m, rec ? rec.settings : defaults(m))
 

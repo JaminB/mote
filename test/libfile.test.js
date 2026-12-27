@@ -233,6 +233,14 @@ describe('clean', () => {
     expect(select(p, { edits: false }).items[0].ov).toBeUndefined()
   })
 
+  it('reads the names of left out keys as a stranger’s list', () => {
+    const p = { id: 'io.example.a', name: 'A', version: '1.0.0', sha256: 'b'.repeat(64), bytes: 22, zip: b64uEncode(ZIP), source: {}, enabled: true }
+    const left = v => run([{ h: H(1) }], { plugins: [{ ...p, left: v }] }).plugins[0].left
+    expect(left(['k', 5, null, { a: 1 }, 'x'.repeat(65), 'j'])).toEqual(['k', 'j'])
+    expect(left(Array.from({ length: 90 }, (_, i) => 'k' + i))).toHaveLength(16)
+    expect(left('k')).toBe(undefined)
+    expect(run([{ h: H(1) }], { plugins: [p] }).plugins[0]).not.toHaveProperty('left')
+  })
   it('keeps plugin entries that are well formed, without extra keys', () => {
     const good = { id: 'io.example.a', name: 'A', version: '1.0.0', sha256: 'b'.repeat(64), bytes: 22, zip: b64uEncode(ZIP), source: { kind: 'zip', name: 'a.zip', evil: 1 }, enabled: true, settings: { k: 'v', n: 2, t: true, o: { x: 1 } }, granted: { permissions: ['net'] } }
     const huge = { ...good, id: 'io.example.huge', zip: 'A'.repeat(Math.ceil(ZIP_LIMITS.bytes * 4 / 3) + 8) }
@@ -341,7 +349,7 @@ describe('what a file may hold', () => {
     await lib.load()
     await lib.applyImport({ put: [{ h: H(1), n: 'Sintel', u: 5 }] })
     const store = createPluginStore(null)
-    await store.put({ ...hostRow.rec, granted: { permissions: ['MARK-grant'], hosts: ['MARK-host'] }, settings: { key: 'MARK-settings', k: 'MARK-key' }, manifest: { contributes: { settings: [{ key: 'key', type: 'text' }, { key: 'k', type: 'text', secret: true }] } } })
+    await store.put({ ...hostRow.rec, granted: { permissions: ['MARK-grant'], hosts: ['MARK-host'] }, settings: { tone: 'MARK-settings', k: 'MARK-key' }, manifest: { contributes: { settings: [{ key: 'tone', label: 'tone', type: 'text' }, { key: 'k', type: 'text', secret: true }] } } })
     await store.kv('io.example.p').set('k', 'MARK-pdata')
     const list = (await store.list()).map(rec => ({ id: rec.id, rec }))
     const snap = await lib.snapshot()
@@ -354,6 +362,16 @@ describe('what a file may hold', () => {
     expect(await marks({ plugins: false, settings: true, keys: true })).toBe(null)
     const m = await measure(snap, list)
     expect([m.settings.n, m.settings.unmarked, m.keys.n]).toEqual([1, 0, 1])
+    // one marked field does not vouch for another that reads like a key
+    const rec = list[0].rec
+    const both = { contributes: { settings: [...rec.manifest.contributes.settings, { key: 'token', label: 'token', type: 'text' }] } }
+    expect((await measure(snap, [{ rec: { ...rec, manifest: both } }])).settings.unmarked).toBe(1)
+    // the file names the keys it left out, and only those that were typed in here
+    const left = async (parts, settings = rec.settings) => (await choosePlugins([{ rec: { ...rec, settings } }], { plugins: true, ...parts }))[0].left
+    expect(await left({})).toEqual(['k'])
+    expect(await left({ settings: true })).toEqual(['k'])
+    expect(await left({ keys: true })).toBe(undefined)
+    expect(await left({}, { tone: 'x', k: '' })).toBe(undefined)
   })
 
   it('keeps the envelope earlier versions read, and opens a file they wrote', async () => {

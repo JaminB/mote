@@ -12,7 +12,7 @@
 // remote address in a file would make every tile that shows it fetch from that address.
 import { b64uEncode, b64uDecode } from './codec.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
-import { splitSettings, secretKeys } from './plugin-manifest.js'
+import { splitSettings, secretKeys, unmarkedKeys } from './plugin-manifest.js'
 import { cleanMarks } from './mp4.js'
 
 export const LIMITS = {
@@ -122,7 +122,8 @@ function partsPresent (payload, plug) {
 
 /**
  * Installed plugins (host.list() rows) -> the file's `plugins` array. Never what was granted. Their
- * settings are written only when asked for, and those marked secret only when the keys are asked for too.
+ * settings are written only when asked for, and those marked secret only when the keys are asked for too. `left` names
+ * the keys typed in here that are not in the file (names only), so that an import can ask for them.
  */
 export async function pluginSection (hostList, { settings = false, keys = false } = {}) {
   return (hostList || []).map(({ rec }) => ({
@@ -135,7 +136,8 @@ export async function pluginSection (hostList, { settings = false, keys = false 
     // the name of the file it was imported from says nothing elsewhere; the repository that file named goes on, as a claim
     source: rec.source?.kind === 'library' ? { kind: 'library', ...(rec.source.address ? { address: rec.source.address } : {}) } : rec.source,
     enabled: !!rec.enabled,
-    ...(settings || keys ? { settings: { ...(settings ? splitSettings(rec).open : {}), ...(keys ? splitSettings(rec).keys : {}) } } : {})
+    ...(settings || keys ? { settings: { ...(settings ? splitSettings(rec).open : {}), ...(keys ? splitSettings(rec).keys : {}) } } : {}),
+    ...(!keys && Object.keys(splitSettings(rec).keys).length ? { left: Object.keys(splitSettings(rec).keys) } : {})
   }))
 }
 /** The section the export's ticks (parts) ask for, or null. */
@@ -203,7 +205,7 @@ export async function measure (payload, hostList) {
   const bare = select(payload, { progress: false, edits: false, art: false }).items
   const packages = await pluginSection(hostList)
   const filled = o => Object.keys(o).length > 0
-  const split = (hostList || []).map(({ rec }) => ({ ...splitSettings(rec), marked: secretKeys(rec.manifest).length > 0 }))
+  const split = (hostList || []).map(({ rec }) => ({ ...splitSettings(rec), sure: secretKeys(rec.manifest).length > 0 && !unmarkedKeys(rec.manifest).length }))
   const open = split.filter(s => filled(s.open))
   const keys = split.filter(s => filled(s.keys))
   const pics = items.map(e => [e.th || null, ...(Array.isArray(e.files) ? e.files.map(f => f?.th || f?.tr || null) : [])])
@@ -213,8 +215,8 @@ export async function measure (payload, hostList) {
     edits: { n: c.edits, bytes: c.edits || payload.cols?.length ? await size([items.map(e => e.ov), payload.cols]) : 0 },
     art: { n: c.art, bytes: c.art ? await size(pics) : 0 },
     plugins: { n: packages.length, bytes: packages.length ? await size(packages) : 0 },
-    // unmarked: plugins that mark no setting as secret, so nothing tells whether one of them is a key
-    settings: { n: open.length, bytes: open.length ? await size(open.map(s => s.open)) : 0, unmarked: open.filter(s => !s.marked).length },
+    // unmarked: plugins that mark nothing as secret, or leave out a field that reads like a key
+    settings: { n: open.length, bytes: open.length ? await size(open.map(s => s.open)) : 0, unmarked: open.filter(s => !s.sure).length },
     keys: { n: keys.length, bytes: keys.length ? await size(keys.map(s => s.keys)) : 0 }
   }
 }
@@ -250,7 +252,8 @@ function cleanPluginEntry (p) {
     error: zip ? null : `the package is larger than ${ZIP_LIMITS.bytes / 1048576} MiB`,
     source,
     enabled: p.enabled === true,
-    settings
+    settings,
+    ...(Array.isArray(p.left) ? { left: p.left.slice(0, 16).filter(k => typeof k === 'string' && k.length <= 64) } : {})
   }
 }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, unmarkedKeys, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -264,13 +264,58 @@ describe('plugin-manifest: secret settings', () => {
     expect(settingsToTake(manifest, { k: 'THEIRS', lang: '' })).toEqual({ k: 'THEIRS' })
     // an older copy without the mark does not get round it
     expect(importSettings(m({}).manifest, { k: 'THEIRS' }, rec('MINE'))).toEqual({})
-    expect([keysMissing(manifest, {}), keysMissing(manifest, { k: 'x' }), keysMissing(manifest, null, rec('MINE')), keysMissing(manifest, {}, rec(''))]).toEqual([1, 0, 0, 1])
+    expect([keysMissing(manifest, {}, ['k']), keysMissing(manifest, { k: 'x' }, ['k']), keysMissing(manifest, {}, null), keysMissing(manifest, {}, ['lang', 'z']), keysMissing(undefined, {}, ['k'])]).toEqual([['k'], [], [], [], []])
+    // only text that says something is a key: a file is a stranger's
+    for (const k of [true, 5, '', '  ', null, {}]) {
+      expect(keysMissing(manifest, { k }, ['k'])).toEqual(['k'])
+      expect(importSettings(manifest, { k })).toEqual({})
+    }
+  })
+  it('hands a key on only to the same source, and only while it stays marked', () => {
+    const marked = m({ secret: true }).manifest; const plain = m({}).manifest
+    const repo = address => ({ kind: 'repo', address }); const A = repo('github.com/a/b')
+    const rec = (manifest, source) => ({ manifest, source, settings: { k: 'MINE', lang: 'en' } })
+    const go = (from, to, src) => { const r = carrySettings(from, to, src); return [r.settings.k, r.settings.lang, r.lost, r.kept] }
+    expect(go(rec(marked, A), marked, A)).toEqual(['MINE', 'en', [], ['k']])
+    expect(go(rec(marked, { kind: 'disk' }), marked, { kind: 'disk' })[0]).toBe('MINE')
+    expect(go(rec(marked, A), plain, A)).toEqual(['', 'en', ['k'], []]) // the mark dropped
+    // another source: also what only reads like a key, which is every plugin from before the mark
+    for (const src of [repo('github.com/c/d'), { kind: 'library', address: 'github.com/a/b' }, { kind: 'zip' }, { kind: 'disk' }, null]) {
+      expect(go(rec(marked, A), marked, src)).toEqual(['', 'en', ['k'], []])
+      expect(go(rec(plain, A), plain, src)).toEqual(['', 'en', ['k'], []])
+    }
+    // two zips, or two library files, are anyone's
+    for (const kind of ['zip', 'library']) expect(go(rec(marked, { kind, name: 'x' }), marked, { kind, name: 'x' })[0]).toBe('')
+    expect(go(rec(plain, A), plain, A)).toEqual(['MINE', 'en', [], ['k']])
+    expect(go(rec(plain, A), marked, A)[0]).toBe('MINE') // the author marks it now
+    expect(carrySettings({ ...rec(marked, A), settings: { k: '', lang: 'en' } }, marked, null).lost).toEqual([])
+    // a field the new package renames: the value is gone all the same
+    expect(carrySettings(rec(marked, A), m({ secret: true, key: 'other' }).manifest, null).settings).toEqual({ other: '', lang: 'en' })
+  })
+  it('remembers which keys were left behind until they are typed in again', () => {
+    expect(retypeOf({}, ['k'], { k: '' })).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, [], { k: '' })).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, ['j'], { k: 'x' })).toEqual(['j'])
+  })
+  it('refuses a text that is too long, in words, and never cuts one', () => {
+    const { manifest } = m({ secret: true })
+    const at = n => 'x'.repeat(n)
+    expect([TEXT_MAX, SECRET_MAX]).toEqual([200, 1000])
+    expect(settingsProblem({ k: at(SECRET_MAX), lang: at(TEXT_MAX) }, manifest)).toBe('')
+    expect(settingsProblem({ k: at(SECRET_MAX + 1) }, manifest)).toBe('"key" is longer than 1,000 characters')
+    expect(settingsProblem({ lang: at(TEXT_MAX + 1) }, manifest)).toBe('"language" is longer than 200 characters')
+    expect(settingsProblem(null, manifest)).toBe('')
+    expect(pick({ k: at(SECRET_MAX), lang: at(TEXT_MAX + 1) }, manifest)).toEqual({ k: at(SECRET_MAX) }) // from a file
+    expect(m({ default: at(TEXT_MAX) }).errors).toEqual([])
+    expect(m({ default: at(TEXT_MAX + 1) }).errors.join()).toMatch('does not fit its type')
   })
   it('notes a text setting that reads like a key and is not marked', () => {
     expect(unmarkedKeys(m({}).manifest)).toEqual(['k'])
     expect(unmarkedKeys(m({ secret: true }).manifest)).toEqual([])
-    expect(unmarkedKeys(m({ label: 'keywords' }).manifest)).toEqual([])
-    expect(unmarkedKeys(m({ key: 'apiToken', label: 'code' }).manifest)).toEqual(['apiToken'])
+    const reads = (key, label) => unmarkedKeys(m({ key, label }).manifest).length > 0
+    for (const w of ['API key', 'PIN', 'Your PIN code', 'passphrase', 'Credentials', 'access token', 'Password', 'client-secret', 'passcode']) expect([w, reads('v', w)]).toEqual([w, true])
+    for (const w of ['apiKey', 'APIKey', 'api_key', 'apikey', 'authToken', 'userPin', 'PASSWD']) expect([w, reads(w, 'code')]).toEqual([w, true])
+    for (const w of ['Monkey', 'Hotkey', 'keywords', 'keyboard', 'Spinner', 'pinned', 'tokenizer', 'secretary', 'opinion', 'passage', 'Turkey']) expect([w, reads('v', w), reads(w, 'code')]).toEqual([w, false, false])
   })
 })
 

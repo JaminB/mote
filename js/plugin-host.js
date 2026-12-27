@@ -11,7 +11,7 @@
 // opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
-import { grantDiff, retired, newNameProblems, defaults, pick } from './plugin-manifest.js'
+import { grantDiff, retired, newNameProblems, defaults, pick, settingsProblem, carrySettings, retypeOf } from './plugin-manifest.js'
 import { providerInput } from './plugin-sources.js'
 
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
@@ -78,7 +78,7 @@ export function createPluginHost (opts) {
     if (p.removing) return // a removal is under way: never write the record back
     set(p, 'crashed', reason)
     p.rec = { ...p.rec, ended: { reason: String(reason).slice(0, 300), at: now() } }
-    store.put(p.rec).catch(() => {})
+    change(p).catch(() => {})
   }
   // the user turned it back on, restarted or updated it: forget how it ended
   const fresh = rec => { const r = { ...rec }; delete r.ended; return r }
@@ -214,12 +214,32 @@ export function createPluginHost (opts) {
   }
   function emitTo (id, name, data) { if (subs.get(id)?.has(name)) plugins.get(id)?.run?.channel?.notify(name, data) }
 
-  async function save (p) { await store.put(p.rec); changed() }
+  // One change of a plugin's record at a time, stored before it shows: a save under way cannot put back the package or
+  // the keys an update has just replaced. fn makes the next record from the one that stands; it is asked again when
+  // that one changed meanwhile (turned off, crashed), and may throw to give up. done runs at once with the change.
+  function change (p, fn = rec => rec, done) {
+    const turn = (p.turn || Promise.resolve()).then(async () => {
+      let was, next
+      do {
+        notRemoving(p)
+        was = p.rec
+        next = fn(was)
+        await store.put(next)
+      } while (p.rec !== was)
+      notRemoving(p)
+      p.rec = next
+      done?.()
+      changed()
+      return next
+    })
+    p.turn = turn.catch(() => {})
+    return turn
+  }
   // nothing but a repeated removal touches a plugin being removed (a write would bring its record back)
   const notRemoving = p => { if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`) }
 
-  /** pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }). */
-  async function install (pkg, { source, granted }) {
+  /** pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }); retype: keysMissing() of a file. */
+  async function install (pkg, { source, granted, retype = [] }) {
     const m = pkg.manifest
     if (plugins.has(m.id)) throw new PluginError('exists', `${m.name} is already installed`)
     const taken = newNameProblems(m, source)
@@ -239,11 +259,12 @@ export function createPluginHost (opts) {
       enabled: true,
       installed: t,
       updated: t,
-      settings: defaults(m)
+      settings: defaults(m),
+      retype
     }
     const p = { rec, state: 'idle', reason: null, errors: [], pkg, run: null, local: null }
     plugins.set(m.id, p) // reserved while the write is awaited: a second install sees it
-    try { await save(p) } catch (err) { plugins.delete(m.id); changed(); throw err }
+    try { await change(p) } catch (err) { plugins.delete(m.id); changed(); throw err }
     return rec
   }
 
@@ -254,27 +275,30 @@ export function createPluginHost (opts) {
     notRemoving(p)
     if (grantDiff(granted || p.rec.granted, pkg.manifest).consent) throw new PluginError('consent', 'this update asks for more than was agreed to')
     const m = pkg.manifest
-    // stored first: memory changes only once the new record is durable
-    const next = {
-      ...fresh(p.rec),
-      name: m.name,
-      version: m.version,
-      manifest: m,
-      zip: pkg.zip,
-      sha256: pkg.sha256,
-      bytes: pkg.bytes,
-      source,
-      granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
-      updated: now(),
-      settings: { ...defaults(m), ...pick(p.rec.settings, m) }
-    }
-    await store.put(next)
-    stop(p.rec.id, 'updated')
-    p.rec = next
-    p.pkg = pkg
-    p.errors = []
-    rest(p)
-    return p.rec
+    // stored first: memory changes only once the new record is durable. The keys that may not go along are gone in
+    // that same write, before any of the new code runs (carrySettings)
+    return change(p, was => {
+      const { settings, lost } = carrySettings(was, m, source)
+      return {
+        ...fresh(was),
+        name: m.name,
+        version: m.version,
+        manifest: m,
+        zip: pkg.zip,
+        sha256: pkg.sha256,
+        bytes: pkg.bytes,
+        source,
+        granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
+        updated: now(),
+        settings,
+        retype: retypeOf(was, lost, settings)
+      }
+    }, () => {
+      stop(p.rec.id, 'updated')
+      p.pkg = pkg
+      p.errors = []
+      rest(p)
+    })
   }
 
   async function remove (id) {
@@ -299,7 +323,7 @@ export function createPluginHost (opts) {
     if (!on) stop(id, 'turned off')
     p.rec = { ...fresh(p.rec), enabled: !!on }
     if (p.state !== 'invalid' || retired(id)) { p.state = initial(p.rec); p.reason = on ? retired(id) : null }
-    await save(p)
+    await change(p)
   }
 
   /** After a crash: let it start again (on next use, or now). */
@@ -311,7 +335,7 @@ export function createPluginHost (opts) {
     p.pkg = null // check the stored package again
     p.errors = []
     held = false // the user acted
-    if (p.rec.ended) { p.rec = fresh(p.rec); await store.put(p.rec) }
+    if (p.rec.ended) { p.rec = fresh(p.rec); await change(p) }
     rest(p)
     if (p.rec.enabled) await start(id).catch(() => {})
   }
@@ -320,16 +344,16 @@ export function createPluginHost (opts) {
     const p = plugins.get(id)
     if (!p) return
     notRemoving(p)
-    // stored first, as an update is: a store that is full must not leave settings that look saved until the reload.
-    // Written again on top of whatever changed the record meanwhile (turned off, updated)
-    let was, next
-    do {
-      was = p.rec
-      next = { ...was, settings: { ...was.settings, ...pick(values, was.manifest) } }
-      await store.put(next)
-    } while (p.rec !== was)
-    p.rec = next
-    changed()
+    const problem = settingsProblem(values, p.rec.manifest)
+    if (problem) throw new PluginError('limit', problem)
+    // typed in for the package installed now: one that replaces it meanwhile must not get them
+    const { sha256 } = p.rec
+    const next = await change(p, was => {
+      if (was.sha256 !== sha256) throw new PluginError('stopped', `${was.name} was updated meanwhile. Look at its settings and save them again`)
+      const settings = { ...was.settings, ...pick(values, was.manifest) }
+      // a key typed in, or its field saved empty on purpose, needs no more asking
+      return { ...was, settings, retype: retypeOf(was, [], settings).filter(k => !Object.hasOwn(values || {}, k)) }
+    })
     emitTo(id, 'settings', next.settings)
   }
 

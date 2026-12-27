@@ -318,12 +318,19 @@ describe('keys', () => {
   it('an import row says when a key is missing, and a file’s key is no reason to replace the one here', () => {
     const e = { id: 'io.x.a', name: 'A', version: '1.0.0', sha256: 'a'.repeat(64), settings: {} }
     const checks = new Map([['io.x.a', { ok: true, error: null, manifest: { permissions: [], hosts: [], ...manifest } }]])
-    const row = (settings, cur) => pluginRows([{ ...e, settings }], cur ? [{ id: e.id, rec: { sha256: e.sha256, version: '1.0.0', manifest, settings: cur } }] : [], checks)[0]
-    expect(row({}).keys).toBe('needs its key again')
+    const row = (settings, cur, left, retype) => pluginRows([{ ...e, settings, left }], cur ? [{ id: e.id, rec: { sha256: e.sha256, version: '1.0.0', manifest, settings: cur, retype } }] : [], checks)[0]
+    expect(row({}, null, ['k']).keys).toBe('needs its key again')
+    expect(row({}, null, ['l', 'nope'])).not.toHaveProperty('keys') // names the package does not mark
+    expect(row({})).not.toHaveProperty('keys') // no list: the key may be optional
+    expect(row({}, { k: '' }, ['k'])).not.toHaveProperty('keys') // cleared here on purpose
+    expect(row({}, { k: '' }, ['k'], ['k']).keys).toBe('needs its key again')
     expect(row({ k: 'x' })).not.toHaveProperty('keys')
     expect(row({ k: 'theirs' }, { k: 'mine' })).toMatchObject({ action: null })
     expect(row({ k: 'theirs' }, { k: 'mine' })).not.toHaveProperty('keys')
     expect(row({ k: 'theirs' }, { k: '' })).toMatchObject({ action: 'settings' })
+    // another package of it does not get the key typed in here, and the row says so before the dialog does
+    const other = pluginRows([{ ...e, sha256: 'b'.repeat(64) }], [{ id: e.id, rec: { sha256: e.sha256, version: '1.0.0', manifest, settings: { k: 'mine' } } }], checks)[0]
+    expect(other).toMatchObject({ keys: 'needs its key again', action: 'review' })
     expect(IO_TEXT.settingsBody('radio', true)).toMatch('A key you typed in here stays.')
   })
 })
