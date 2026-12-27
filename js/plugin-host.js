@@ -320,9 +320,17 @@ export function createPluginHost (opts) {
     const p = plugins.get(id)
     if (!p) return
     notRemoving(p)
-    p.rec = { ...p.rec, settings: { ...p.rec.settings, ...pick(values, p.rec.manifest) } }
-    await save(p)
-    emitTo(id, 'settings', p.rec.settings)
+    // stored first, as an update is: a store that is full must not leave settings that look saved until the reload.
+    // Written again on top of whatever changed the record meanwhile (turned off, updated)
+    let was, next
+    do {
+      was = p.rec
+      next = { ...was, settings: { ...was.settings, ...pick(values, was.manifest) } }
+      await store.put(next)
+    } while (p.rec !== was)
+    p.rec = next
+    changed()
+    emitTo(id, 'settings', next.settings)
   }
 
   /** Stop every search, list or detail the interpreter is still running (the user left the screen). */

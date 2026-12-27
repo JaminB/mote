@@ -477,6 +477,25 @@ describe('plugin host: lifecycle', () => {
   })
 })
 
+describe('plugin host: saving settings', () => {
+  it('changes nothing when the store refuses them, and keeps what changed meanwhile', async () => {
+    const store = createPluginStore(null)
+    const pkg = await packageOf(files())
+    const id = pkg.manifest.id
+    const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await host.load()
+    await host.install(pkg, { source: { kind: 'zip' }, granted: { permissions: pkg.manifest.permissions, hosts: pkg.manifest.hosts } })
+    const put = store.put
+    store.put = async () => { throw new Error('the browser storage is full') }
+    await expect(host.setSettings(id, { speed: 3 })).rejects.toThrow('full')
+    expect(host.settings(id)).toEqual({ speed: 1 })
+    store.put = put
+    await Promise.all([host.setSettings(id, { speed: 2 }), host.setEnabled(id, false)])
+    expect(host.get(id).rec).toMatchObject({ enabled: false, settings: { speed: 2 } })
+    expect((await store.list())[0]).toMatchObject({ enabled: false, settings: { speed: 2 } })
+  })
+})
+
 describe('plugin host: settings values', () => {
   const m = validateManifest({
     ...manifest(),

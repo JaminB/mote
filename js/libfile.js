@@ -131,7 +131,8 @@ export async function pluginSection (hostList, { settings = false } = {}) {
     sha256: rec.sha256,
     bytes: rec.bytes,
     zip: b64uEncode(rec.zip),
-    source: rec.source,
+    // the name of the file it was imported from says nothing elsewhere; the repository that file named goes on, as a claim
+    source: rec.source?.kind === 'library' ? { kind: 'library', ...(rec.source.address ? { address: rec.source.address } : {}) } : rec.source,
     enabled: !!rec.enabled,
     ...(settings ? { settings: rec.settings || {} } : {})
   }))

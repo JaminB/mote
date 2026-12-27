@@ -2,6 +2,7 @@
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
 import { consentLines, hostAllowed, compareVersions, retired } from './plugin-manifest.js'
+import { parseRepo } from './plugin-repo.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
 import { resultOf, checkedFields } from './plugin-sources.js'
@@ -188,8 +189,16 @@ export function sourceText (source) {
   if (source.kind === 'repo') return 'repository ' + t(source.address) + (source.commit ? ' @ ' + t(source.commit).slice(0, 7) : '')
   if (source.kind === 'disk') return 'the bridge’s disk'
   if (source.kind === 'dir') return 'folder ' + t(source.name)
-  if (source.kind === 'library') return 'library file' + (source.name ? ' ' + t(source.name) : '')
+  if (source.kind === 'library') return 'library file' + (source.name ? ' ' + t(source.name) : '') + (source.address ? ', said to be from repository ' + t(source.address) : '')
   return 'unknown source'
+}
+/**
+ * The source of a plugin installed from a library file. The repository the file names is kept, also through a
+ * second file, but only as that file's claim: the kind stays `library`, so nothing takes it for the repository.
+ */
+export function librarySource (name, claimed) {
+  const repo = claimed?.kind === 'repo' || claimed?.kind === 'library' ? parseRepo(claimed.address) : null
+  return { kind: 'library', name, ...(repo ? { address: repo.address } : {}) }
 }
 // A library file is anyone's, and what it says of where a plugin came from is its word only: another package from
 // one never counts as the same source (the same package is never offered as an update).
