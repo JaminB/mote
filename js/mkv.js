@@ -208,11 +208,12 @@ export function largestRange (index, chunk) {
 // What a library tile can show without playing the file: running time, picture size, title and an
 // attached cover (mkvmerge's cover.jpg / small_cover.jpg). Attachments are often fonts of tens of MB,
 // so only their small leading fields are read, and the data of the one picture chosen.
-const P = { TRACKS: 0x1654ae6b, ATTACH: 0x1941a469, TITLE: 0x7ba9, ENTRY: 0xae, TYPE: 0x83, VIDEO: 0xe0, PW: 0xb0, PH: 0xba, FILE: 0x61a7, FNAME: 0x466e, FMIME: 0x4660, FDATA: 0x465c }
+const P = { TRACKS: 0x1654ae6b, ATTACH: 0x1941a469, TITLE: 0x7ba9, ENTRY: 0xae, TYPE: 0x83, VIDEO: 0xe0, PW: 0xb0, PH: 0xba, CODEC: 0x86, FILE: 0x61a7, FNAME: 0x466e, FMIME: 0x4660, FDATA: 0x465c }
+export const MAX_TRACKS = 4 << 20 // most bytes of track descriptions worth reading for their codecs
 export const PEEK_LIMITS = { level1: 64, info: 64 * 1024, tracks: 256 * 1024, files: 64, fileHead: 4096, picture: 4 << 20 }
 const COVER_RANK = ['cover', 'poster', 'folder', 'cover_land', 'small_cover']
 const IMAGE_NAME = /\.(?:jpe?g|png|webp)$/i
-const utf8 = b => new TextDecoder().decode(b).replace(/\0+$/, '').trim()
+const utf8 = b => new TextDecoder().decode(Uint8Array.from(b)).replace(/\0+$/, '').trim()
 
 // Headers of the children in a buffer that may end inside the last one: [{ id, at (body offset), size }].
 function headers (b) {
@@ -225,6 +226,46 @@ function headers (b) {
     o += h.len + h.size
   }
   return out
+}
+
+/**
+ * The codec of every audio track, from the header alone: ['A_EAC3', ...], [] for a file without sound. null when
+ * the header does not say it for certain (not Matroska, tracks after the clusters, anything missing or cut off).
+ * Throws whatever read throws.
+ */
+export async function audioCodecs (read, size) {
+  const top = await read(0, Math.min(64, size))
+  const ebml = readHeader(top, 0)
+  if (!ebml || ebml.id !== ID.EBML || ebml.size < 0) return null
+  let off = ebml.len + ebml.size
+  const seg = readHeader(await read(off, 12), 0)
+  if (!seg || seg.id !== ID.SEGMENT) return null
+  off += seg.len
+  for (let i = 0; i < PEEK_LIMITS.level1 && off < size; i++) {
+    const h = readHeader(await read(off, 12), 0)
+    if (!h || h.size < 0 || h.id === ID.CLUSTER) return null
+    if (h.id !== P.TRACKS) { off += h.len + h.size; continue }
+    if (h.size > MAX_TRACKS) return null
+    const body = await read(off + h.len, h.size)
+    const tracks = wholeChildren(body)
+    if (body.length !== h.size || !tracks) return null
+    const out = []
+    for (const t of tracks) {
+      if (t.id !== P.ENTRY) continue
+      const kids = wholeChildren(t.data)
+      const type = kids?.find(x => x.id === P.TYPE)
+      if (!type) return null
+      if (readUint(type.data) === 2) out.push(utf8(kids.find(x => x.id === P.CODEC)?.data || []))
+    }
+    return out
+  }
+  return null
+}
+// children(), or null when a malformed one hides what follows it
+function wholeChildren (body) {
+  const list = children(body)
+  const end = list.length ? list[list.length - 1].data : null
+  return (end ? end.byteOffset + end.length : body.byteOffset) === body.byteOffset + body.length ? list : null
 }
 
 /** Which of an MKV's attachments to show: an image, cover names first. [{ name, mime }] -> index or -1 */

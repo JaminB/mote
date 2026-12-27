@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange, largestRange, MAX_SLICE, mkvPeek, pickCover, PEEK_LIMITS, mkvSlicer } from '../js/mkv.js'
+import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange, largestRange, MAX_SLICE, mkvPeek, pickCover, PEEK_LIMITS, mkvSlicer, audioCodecs, MAX_TRACKS } from '../js/mkv.js'
 
 // --- a tiny EBML writer, so fixtures are built here instead of committing sample media ---
 const cat = parts => Uint8Array.from(parts.flatMap(p => [...p]))
@@ -242,6 +242,43 @@ describe('largestRange', () => {
     const late = { head: 100, dataEnd: 700, duration: null, start: 50, cues: [50, 60, 70].map((t, i) => ({ t, pos: 100 + i * 200 })) }
     expect(largestRange(late, 10)).toBe(600)
     expect(largestRange({ ...late, start: undefined }, 10)).toBe(600)
+  })
+})
+
+describe('audioCodecs', () => {
+  const TRACKS = 0x1654ae6b
+  const track = (type, codec) => el(0xae, cat([el(0xd7, [1]), type ? el(0x83, [type]) : [], codec ? el(0x86, new TextEncoder().encode(codec)) : []]))
+  const mk = (...level1) => { const body = cat([...level1, el(CLUSTER, new Uint8Array(200))]); return cat([el(EBML, [1, 2, 3]), idBytes(SEG), sizeBytes(body.length, 8), body]) }
+  const info = el(INFO, new Uint8Array(30))
+  const ask = b => audioCodecs(reader(b), b.length)
+  it('names every audio track\'s codec, in order', async () => {
+    const b = mk(info, el(TRACKS, cat([track(1, 'V_AV1'), track(2, 'A_EAC3'), track(17, 'S_TEXT/UTF8'), track(2, 'A_AAC\0')])))
+    const read = reader(b)
+    expect(await audioCodecs(read, b.length)).toEqual(['A_EAC3', 'A_AAC'])
+    expect(read.calls.filter(([, n]) => n > 64)).toHaveLength(1) // the tracks: nothing else is read
+  })
+  it('is empty for a film without sound, and keeps a track that does not name its codec', async () => {
+    expect(await ask(mk(el(TRACKS, track(1, 'V_VP9'))))).toEqual([])
+    expect(await ask(mk(el(TRACKS, cat([track(2, 'A_AC3'), track(2)]))))).toEqual(['A_AC3', ''])
+  })
+  it('is null rather than half an answer', async () => {
+    const good = track(2, 'A_AC3')
+    expect(await ask(mk(info)), 'tracks after the clusters').toBeNull()
+    expect(await ask(mk(el(TRACKS, cat([good, [0xae, 0x99, 1]])))), 'a cut-off track').toBeNull()
+    expect(await ask(mk(el(TRACKS, cat([good, track(0, 'A_AAC')])))), 'a track of no type').toBeNull()
+    expect(await ask(mk(el(TRACKS, cat([good, el(0xae, cat([el(0x83, [2]), [0x86, 0x89, 1]]))])))), 'a cut-off codec').toBeNull()
+    expect(await ask(new TextEncoder().encode('ftypisom '.repeat(20)))).toBeNull()
+    expect(await ask(cat([el(EBML, [1]), el(TAGS, new Uint8Array(40))]))).toBeNull()
+    const whole = mk(el(TRACKS, good))
+    const short = async (o, n) => { const x = await reader(whole)(o, n); return n > 12 && o > 0 ? x.subarray(0, n - 1) : x }
+    expect(await audioCodecs(short, whole.length)).toBeNull()
+    expect(await ask(mk(...Array.from({ length: PEEK_LIMITS.level1 }, () => info), el(TRACKS, good)))).toBeNull()
+  })
+  it('does not read track descriptions of an absurd size', async () => {
+    const b = cat([el(EBML, [1, 2, 3]), idBytes(SEG), sizeBytes(MAX_TRACKS + 100, 8), idBytes(TRACKS), sizeBytes(MAX_TRACKS + 1)])
+    const read = reader(b)
+    expect(await audioCodecs(read, MAX_TRACKS + 200)).toBeNull()
+    expect(read.calls.every(([, n]) => n <= 64)).toBe(true)
   })
 })
 

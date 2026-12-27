@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST, exactReader } from '../js/audioguard.js'
+import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST, exactReader, headerVerdict, soundVerdict } from '../js/audioguard.js'
 
 describe('createChunkPlan', () => {
   it('counts the runs of a converter an earlier player left loaded, and restarts in time', () => {
@@ -72,6 +72,48 @@ describe('createChunkPlan', () => {
     p.converted(0, 10)
     for (let i = 0; i < RETRIES; i++) expect(p.failed(3, 'convert').act).toBe('retry')
     expect(p.failed(3, 'convert').act).toBe('silence')
+  })
+})
+
+describe('headerVerdict: what the header says about the sound', () => {
+  const none = () => false
+  it.each([[['A_EAC3']], [['A_AC3']], [['A_AC3/BSID9']], [['A_DTS']], [['A_DTS/LOSSLESS']], [['A_TRUEHD']], [['A_MLP']], [['A_AC3', 'A_EAC3', 'A_DTS']]])('%j: silent where the browser plays none of them', codecs => {
+    expect(headerVerdict(codecs, none)).toBe('silent')
+  })
+  it('one track that may play is enough to ask by playing: the browser skips to it', () => {
+    for (const c of [['A_AC3', 'A_AAC'], ['A_AAC', 'A_AC3'], ['A_OPUS'], ['A_EAC3', 'A_NEW'], ['A_AC3', ''], ['A_AC3X']]) expect(headerVerdict(c, none), c.join()).toBeNull()
+  })
+  it('no audio track, or a header that does not say, is not "silent"', () => {
+    expect(headerVerdict([], none)).toBeNull()
+    expect(headerVerdict(null, none)).toBeNull()
+  })
+  it('believes a browser that says it plays the codec, in any container', () => {
+    const asked = []
+    const can = mime => { asked.push(mime); return mime === 'video/mp4; codecs="ec-3"' }
+    expect(headerVerdict(['A_EAC3'], can)).toBeNull()
+    expect(headerVerdict(['A_AC3'], can)).toBe('silent')
+    expect(headerVerdict(['A_AC3', 'A_EAC3'], can)).toBeNull()
+    expect(asked).toContain('audio/mp4; codecs="ac-3"')
+    expect(headerVerdict(['A_DTS'], m => m.includes('dtse'))).toBeNull()
+  })
+})
+
+describe('soundVerdict: the header or the probe, whichever knows first', () => {
+  const later = (v, ms) => new Promise(resolve => setTimeout(() => resolve(v), ms))
+  it('takes the header\'s "silent" and stops the probe', async () => {
+    let probe
+    expect(await soundVerdict({ header: async () => 'silent', probe: s => { probe = s; return new Promise(() => {}) } })).toBe('silent')
+    expect(probe.aborted).toBe(true)
+  })
+  it('starts both at once, and a header still on its way does not hold up the probe', async () => {
+    const begun = []; let header
+    expect(await soundVerdict({ header: s => { begun.push('header'); header = s; return new Promise(() => {}) }, probe: async () => { begun.push('probe'); return 'ok' } })).toBe('ok')
+    expect(begun).toEqual(['header', 'probe'])
+    expect(header.aborted).toBe(true)
+  })
+  it('leaves it to the probe when the header does not know, or cannot be read', async () => {
+    expect(await soundVerdict({ header: async () => null, probe: () => later('unknown', 5) })).toBe('unknown')
+    expect(await soundVerdict({ header: async () => { throw new Error('peers gone') }, probe: () => later('silent', 5) })).toBe('silent')
   })
 })
 

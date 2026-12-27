@@ -23,7 +23,7 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
-import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
+import { createStreamGuard, createSoundWatch, exactReader, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -4150,29 +4150,42 @@ async function fillTheater (t, idx, kind) {
   loadSubtitles(t, idx, v)
 
   // Decide BEFORE anything plays whether the browser can decode this file's audio.
-  const verdict = await probeAudio(url, () => tv !== mine)
+  const verdict = await soundVerdict({
+    header: signal => MKV.test(f.path) ? headerAudio(f, signal) : Promise.resolve(null),
+    probe: signal => probeAudio(url, signal, () => tv !== mine)
+  })
   if (tv !== mine) return
   mine.verdict = verdict
   if (verdict === 'silent' || (verdict === 'unknown' && hintsUndecodableAudio(f.path))) fixAudio(mine, true)
   tickTheater(mine)
 }
 
+const MKV = /\.(mkv|mka|webm)$/i
+const canPlay = mime => !!document.createElement('video').canPlayType(mime) || !!globalThis.MediaSource?.isTypeSupported(mime)
+// A Matroska file names its codecs in its first bytes: no need to play it to know (audioguard.js).
+async function headerAudio (f, signal) {
+  const { audioCodecs } = await import('./mkv.js')
+  return headerVerdict(await audioCodecs((start, n) => readRange(f, start, start + n - 1, 120000, signal), f.length), canPlay)
+}
+
 // Play the file muted in a hidden element and see whether any audio gets decoded.
 // Chromium: webkitAudioDecodedByteCount; Firefox: mozHasAudio. 'unknown' elsewhere. The 9 s budget
 // starts once the element has data: with slow peers the first frame can take far longer than that.
-async function probeAudio (url, gone = () => false, maxMs = 9000) {
+async function probeAudio (url, signal, gone, maxMs = 9000) {
   const p = document.createElement('video')
   const moz = 'mozHasAudio' in p
   if (p.webkitAudioDecodedByteCount === undefined && !moz) return 'unknown'
   p.muted = true; p.preload = 'auto'; p.crossOrigin = 'anonymous'; p.playsInline = true
   p.style.cssText = 'position:fixed;left:-9999px;width:2px;height:2px;opacity:0;pointer-events:none'
   document.body.append(p)
+  const end = () => { p.pause(); p.removeAttribute('src'); p.load(); p.remove() } // also ends a play() still waiting for data
+  signal.addEventListener('abort', end, { once: true })
   try {
     p.src = url
     await p.play().catch(() => {})
     const begun = Date.now()
     let t0 = begun
-    while (!gone() && Date.now() - begun < 300000) {
+    while (!signal.aborted && !gone() && Date.now() - begun < 300000) {
       await sleep(250)
       if (p.error) return 'unknown'
       if (moz) { if (p.readyState >= 1) return p.mozHasAudio ? 'ok' : 'silent'; continue }
@@ -4182,7 +4195,7 @@ async function probeAudio (url, gone = () => false, maxMs = 9000) {
       if (Date.now() - t0 > maxMs) return 'unknown'
     }
     return 'unknown'
-  } finally { p.pause(); p.removeAttribute('src'); p.load(); p.remove() }
+  } finally { signal.removeEventListener('abort', end); end() }
 }
 
 // Mid-playback safety net (probe inconclusive, or the audio vanished later).
@@ -4276,7 +4289,7 @@ async function fixAudio (mine, auto = false) {
     const fx = await import('./fixaudio.js')
     mine.abort = new AbortController()
     yieldDockConverter() // one converter at a time: ffmpeg.wasm is shared
-    const kind = /\.(mkv|mka|webm)$/i.test(f.path) ? 'mkv' : 'copy'
+    const kind = MKV.test(f.path) ? 'mkv' : 'copy'
     mine.opfsName = newTemp(hash, idx) // known before the copy starts, so a cancelled one is removed
     const source = await convertSource(f, { kind, signal: mine.abort.signal, set, name: mine.opfsName, still: () => tv === mine })
     if (tv !== mine || mine.abort.signal.aborted) return

@@ -51,6 +51,37 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
   }
 }
 
+// Matroska's names of the codecs browsers mostly cannot play, and what each is called in a MIME type
+const CODECS = [[/^A_EAC3$/, ['ec-3']], [/^A_AC3(?:\/|$)/, ['ac-3']], [/^A_DTS(?:\/|$)/, ['dtsc', 'dtse', 'dtsh', 'dtsl']], [/^A_(?:TRUEHD|MLP)$/, ['mlpa']]]
+const BOXES = ['audio/mp4', 'video/mp4', 'video/x-matroska']
+
+/**
+ * What a film's header says about its sound (mkv.js audioCodecs). can(mime): the browser says it may play that.
+ * -> 'silent': every audio track is one this browser cannot play. A browser skips such a track for one it can
+ * play, so one other track is enough for null: ask by playing (also with no audio track, or codecs unknown).
+ */
+export function headerVerdict (codecs, can) {
+  if (!codecs?.length) return null
+  const dead = c => { const names = CODECS.find(([re]) => re.test(c))?.[1]; return !!names && !names.some(n => BOXES.some(b => can(`${b}; codecs="${n}"`))) }
+  return codecs.every(dead) ? 'silent' : null
+}
+
+/**
+ * Whether a film's sound plays, by the first way that knows. header(signal) -> 'silent' | null; probe(signal)
+ * -> 'ok' | 'silent' | 'unknown' (it plays a little of the film). Both start at once, so a header that is slow
+ * to come, or fails, never holds up the probe. The one not needed is stopped.
+ */
+export async function soundVerdict ({ header, probe }) {
+  const stop = new AbortController()
+  const never = new Promise(() => {})
+  try {
+    return await Promise.race([
+      header(stop.signal).then(v => v === 'silent' ? v : never, () => never),
+      probe(stop.signal)
+    ])
+  } finally { stop.abort() }
+}
+
 /**
  * read(start, length) that never hands back fewer bytes than asked for. A short read (a stalled download cut
  * off by a timeout) must never reach the converter: it would look like the end of the audio. Tries again, then

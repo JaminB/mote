@@ -106,7 +106,7 @@ A plugin can add subtitles too: the Subtitles plugin in this repository finds th
 
 ## Audio the browser cannot play
 
-Browsers cannot decode AC3, E-AC3, DTS or TrueHD sound, common in `.mkv` files. Before a video starts, Mote checks whether its sound decodes. If not, the loader shows **preparing audio**: the sound is converted on this device by a converter that runs in the page (ffmpeg, about 32 MB, loaded the first time it is needed and then kept). The video itself is never converted.
+Browsers cannot decode AC3, E-AC3, DTS or TrueHD sound, common in `.mkv` files. Before a video starts, Mote checks whether its sound decodes: a Matroska file names its sound in its first bytes, and when the browser can play none of its tracks that settles it at once; otherwise a second or so of the file is tried out of sight. If it does not decode, the loader shows **preparing audio**: the sound is converted on this device by a converter that runs in the page (ffmpeg, about 32 MB, loaded the first time it is needed and then kept). The video itself is never converted.
 
 - For a Matroska file it reads the file's index and converts pieces around where you are; other files are first copied whole into the browser's temporary storage, so they start only once fully fetched.
 - Only the first audio track, mixed down to stereo.
