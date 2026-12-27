@@ -331,6 +331,10 @@ describe('keys', () => {
     // another package of it does not get the key typed in here, and the row says so before the dialog does
     const other = pluginRows([{ ...e, sha256: 'b'.repeat(64) }], [{ id: e.id, rec: { sha256: e.sha256, version: '1.0.0', manifest, settings: { k: 'mine' } } }], checks)[0]
     expect(other).toMatchObject({ keys: 'needs its key again', action: 'review' })
+    // an installed version without that field, and a file that says it left the key out
+    const older = { id: e.id, rec: { sha256: e.sha256, version: '0.9.0', manifest: { contributes: { settings: [] } }, settings: {} } }
+    expect(pluginRows([{ ...e, sha256: 'b'.repeat(64), left: ['k'] }], [older], checks)[0].keys).toBe('needs its key again')
+    expect(pluginRows([{ ...e, sha256: 'b'.repeat(64) }], [older], checks)[0]).not.toHaveProperty('keys')
     expect(IO_TEXT.settingsBody('radio', true)).toMatch('A key you typed in here stays.')
   })
 })

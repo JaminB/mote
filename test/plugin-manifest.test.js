@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -277,15 +277,14 @@ describe('plugin-manifest: secret settings', () => {
     const rec = (manifest, source) => ({ manifest, source, settings: { k: 'MINE', lang: 'en' } })
     const go = (from, to, src) => { const r = carrySettings(from, to, src); return [r.settings.k, r.settings.lang, r.lost, r.kept] }
     expect(go(rec(marked, A), marked, A)).toEqual(['MINE', 'en', [], ['k']])
-    expect(go(rec(marked, { kind: 'disk' }), marked, { kind: 'disk' })[0]).toBe('MINE')
     expect(go(rec(marked, A), plain, A)).toEqual(['', 'en', ['k'], []]) // the mark dropped
     // another source: also what only reads like a key, which is every plugin from before the mark
     for (const src of [repo('github.com/c/d'), { kind: 'library', address: 'github.com/a/b' }, { kind: 'zip' }, { kind: 'disk' }, null]) {
       expect(go(rec(marked, A), marked, src)).toEqual(['', 'en', ['k'], []])
       expect(go(rec(plain, A), plain, src)).toEqual(['', 'en', ['k'], []])
     }
-    // two zips, or two library files, are anyone's
-    for (const kind of ['zip', 'library']) expect(go(rec(marked, { kind, name: 'x' }), marked, { kind, name: 'x' })[0]).toBe('')
+    // two zips, or two library files, are anyone's; the bridge's copy is what any paired browser installed last
+    for (const kind of ['zip', 'library', 'disk']) expect(go(rec(marked, { kind, name: 'x' }), marked, { kind, name: 'x' })[0]).toBe('')
     expect(go(rec(plain, A), plain, A)).toEqual(['MINE', 'en', [], ['k']])
     expect(go(rec(plain, A), marked, A)[0]).toBe('MINE') // the author marks it now
     expect(carrySettings({ ...rec(marked, A), settings: { k: '', lang: 'en' } }, marked, null).lost).toEqual([])
@@ -293,9 +292,36 @@ describe('plugin-manifest: secret settings', () => {
     expect(carrySettings(rec(marked, A), m({ secret: true, key: 'other' }).manifest, null).settings).toEqual({ other: '', lang: 'en' })
   })
   it('remembers which keys were left behind until they are typed in again', () => {
-    expect(retypeOf({}, ['k'], { k: '' })).toEqual(['k'])
-    expect(retypeOf({ retype: ['k'] }, [], { k: '' })).toEqual(['k'])
-    expect(retypeOf({ retype: ['k'] }, ['j'], { k: 'x' })).toEqual(['j'])
+    const { manifest } = m({ secret: true })
+    expect(retypeOf({}, ['k'], { k: '' }, manifest)).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, [], { k: '' }, manifest)).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, ['lang', 'gone'], { k: 'x' }, manifest)).toEqual(['lang'])
+  })
+  it('asks for no key where the new package takes no text', () => {
+    const rec = { manifest: m({ secret: true }).manifest, source: null, settings: { k: '12345', lang: 'en' }, retype: ['k'] }
+    for (const [over, value] of [[{ type: 'number' }, 0], [{ type: 'toggle' }, false]]) {
+      const next = m(over)
+      expect(next.errors).toEqual([])
+      expect(updatePlan(rec, next.manifest, null)).toMatchObject({ settings: { k: value }, lost: [], absent: [] })
+      expect(retypeOf(rec, [], { k: value }, next.manifest)).toEqual([])
+    }
+  })
+  it('plans a replacement: a key typed in here is asked for, never filled from the file', () => {
+    const { manifest } = m({ secret: true })
+    const file = { settings: { k: 'THEIRS', lang: 'fr' } }
+    const rec = (k, more) => ({ manifest, source: { kind: 'library' }, settings: { k, lang: 'en' }, ...more })
+    const plan = (r, f = file) => { const p = updatePlan(r, manifest, { kind: 'library' }, f); return [p.brings, p.lost, p.absent] }
+    expect(plan(rec('MINE'))).toEqual([{ lang: 'fr' }, ['k'], []])
+    expect(plan(rec('', { retype: ['k'] }))).toEqual([{ lang: 'fr' }, [], ['k']]) // blanked by the update before
+    expect(plan(rec(''))).toEqual([{ k: 'THEIRS', lang: 'fr' }, [], []]) // none was typed in
+    // the installed version never had the field, and the file says it left that key out
+    const old = { manifest: { contributes: { settings: [] } }, source: null, settings: {} }
+    expect(plan(old, { left: ['k', 'lang', 'nope'] })).toEqual([{}, [], ['k']])
+    expect(plan(old, {})).toEqual([{}, [], []])
+    expect(plan(rec('MINE'), { left: ['k'] })).toEqual([{}, ['k'], []]) // asked for once
+    // the same repository keeps the key, so nothing is asked
+    const A = { kind: 'repo', address: 'github.com/a/b' }
+    expect(updatePlan(rec('MINE', { source: A }), manifest, A, { left: ['k'] })).toMatchObject({ settings: { k: 'MINE' }, lost: [], absent: [], kept: ['k'] })
   })
   it('refuses a text that is too long, in words, and never cuts one', () => {
     const { manifest } = m({ secret: true })
@@ -313,9 +339,9 @@ describe('plugin-manifest: secret settings', () => {
     expect(unmarkedKeys(m({}).manifest)).toEqual(['k'])
     expect(unmarkedKeys(m({ secret: true }).manifest)).toEqual([])
     const reads = (key, label) => unmarkedKeys(m({ key, label }).manifest).length > 0
-    for (const w of ['API key', 'PIN', 'Your PIN code', 'passphrase', 'Credentials', 'access token', 'Password', 'client-secret', 'passcode']) expect([w, reads('v', w)]).toEqual([w, true])
-    for (const w of ['apiKey', 'APIKey', 'api_key', 'apikey', 'authToken', 'userPin', 'PASSWD']) expect([w, reads(w, 'code')]).toEqual([w, true])
-    for (const w of ['Monkey', 'Hotkey', 'keywords', 'keyboard', 'Spinner', 'pinned', 'tokenizer', 'secretary', 'opinion', 'passage', 'Turkey']) expect([w, reads('v', w), reads(w, 'code')]).toEqual([w, false, false])
+    for (const w of ['API key', 'PIN', 'Your PIN code', 'passphrase', 'Credentials', 'access token', 'Password', 'client-secret', 'passcode', 'Bearer', 'pass', 'pw', 'auth', 'Authorization', 'cookie', 'session', 'JWT', 'Passwort', 'API-Schlüssel', 'contraseña', 'contrasen\u0303a', 'Clave', 'senha', 'mot de passe', 'clé', 'ключ']) expect([w, reads('v', w)]).toEqual([w, true])
+    for (const w of ['apiKey', 'APIKey', 'api_key', 'apikey', 'authToken', 'userPin', 'PASSWD', 'key1', 'token2', 'usertoken', 'clientsecret', 'secretkey', 'privatekey', 'mypassword']) expect([w, reads(w, 'code')]).toEqual([w, true])
+    for (const w of ['Monkey', 'Hotkey', 'keywords', 'keyboard', 'Spinner', 'pinned', 'opinion', 'compass', 'author', 'clever', 'passage', 'Turkey']) expect([w, reads('v', w), reads(w, 'code')]).toEqual([w, false, false])
   })
 })
 

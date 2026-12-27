@@ -1964,13 +1964,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A plugin's settings are written only when **their settings** is ticked (off by default; the backup before a replace
   always holds them and says so). A setting marked `secret` in the manifest (text only, API level 4, `splitSettings`)
   is a password field, and is in a file only with **with keys** ticked, which goes off after each save and is never on for
-  the backup; a file never replaces or empties a key typed in here (`importSettings`), the file names the marked keys it left out
+  the backup; a file never fills or overwrites a key typed in here (`importSettings`, `updatePlan`), but replacing the plugin with a copy from
+  another source deletes that key, and the dialog says so before; the file names the marked keys it left out
   (`left`, names only, a stranger's list when read: `keysMissing`), and the row, the dialog and then the plugin's line say
   "needs its key again" for those until one is typed in or its field is saved empty (`retype` in the record, names only).
-  An update hands a key on only to the same repository or bridge copy, never from zip to zip or file to file, and only
+  An update hands a key on only to the same repository, never from zip to zip, file to file or bridge copy to bridge copy (any
+  paired browser may have replaced that one), and only
   while it stays marked (`carrySettings`; from another source also text that reads like a key, `unmarkedKeys`, whole words),
   in the same stored write as the new package. Every write of a plugin's record goes through `change` in `plugin-host.js`,
-  one at a time. A plugin's own data (`pdata`) does go along to another copy under the same id. A plugin that marks none, or
+  one at a time. A plugin's own data (`pdata`) and the host's notes on it stay with the same
+  repository; for any other source the dialog asks (**hand over what the old one stored**, off), and otherwise `store.replace`
+  deletes it in the one IndexedDB transaction (`all` in `idb.js`) that stores the new record with its settings. The old copy's
+  writes are refused meanwhile. Its notes on library items stay. Another open tab still runs the old copy until it is reloaded. A plugin that marks none, or
   leaves out a field that reads like a key, gets the warning on **their settings**.
   An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
   settings that would change something are offered (`changedSettings`), and two library files are never one source (`sameSource`): the

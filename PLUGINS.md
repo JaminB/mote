@@ -176,8 +176,9 @@ installed one. Nothing is ever installed or updated automatically.
 manifest (an older page then says it needs a newer Mote). Only a `text` setting can be secret, and it has no
 `default`: a package is not a place for a key. Mote then hides it while it is typed, and leaves it out of library files
 unless the user ticks **with keys** for that one file. The file then names the
-setting, never its value, so that an import can ask for it. A file never replaces or empties a key typed in here. An
-update gets the key only from the same repository (or the bridge's copy, when the installed one came from there) and
+setting, never its value, so that an import can ask for it. A file never fills or overwrites a key typed in
+here, but replacing the plugin with a copy from another source deletes that key, and the dialog says so before. An
+update gets the key only from the same repository and
 only while the setting stays marked; otherwise it is blank and the user is asked to type it in again. Keep the setting's
 `key` and its mark between versions. A `text` setting holds at most 200 characters, a secret one 1,000; a longer value
 is refused, never cut. It is never in the bridge's copy, which holds packages only.
@@ -359,6 +360,11 @@ Notes a media type leaves on library items (`data` from `classify`, and `library
 the library (≤ 4 KiB per plugin per item) and sync with it. Removing a plugin deletes its package,
 settings, data, tabs and search sections, and its copy on the bridge's disk; you choose whether its notes
 on library items stay.
+
+An update from the same repository keeps the data. A package from any other source, a new zip or the bridge's copy
+included, starts without it unless the user ticks **hand over what the old one stored**: the old data is deleted in the
+same step that stores the new package. So do not count on data being there, and check its shape when you read it: with
+the tick, another author's version may have written it.
 
 ## Disk copies (bridge)
 

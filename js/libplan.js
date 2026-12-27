@@ -8,7 +8,7 @@
 import { wins, canon } from './docs.js'
 import { select, countParts } from './libfile.js'
 import { plural, fmtBytes } from './format.js'
-import { compareVersions, splitSettings, settingsToTake, keysMissing, carrySettings } from './plugin-manifest.js'
+import { compareVersions, splitSettings, settingsToTake, keysMissing, updatePlan, retypeOf } from './plugin-manifest.js'
 import { plainName, sourceText, againWords } from './plugin-page.js'
 
 export const TRACKER_CAP = 50
@@ -382,7 +382,7 @@ export function askWords (manifest) {
 
 /**
  * The rows of "plugins in this file". installed: host.list() rows; checks: Map(id -> entryCheck()).
- * keys: said when a secret setting is neither in the file nor here; asks: what it may do; from: where the file says it came from (its word only, so it is worded so).
+ * keys: said when a key has to be typed in again after this; asks: what it may do; from: where the file says it came from (its word only, so it is worded so).
  * action: 'review' (the consent dialog), 'settings' (use the file's settings) or null.
  */
 export function pluginRows (filePlugins, installed, checks) {
@@ -397,7 +397,8 @@ export function pluginRows (filePlugins, installed, checks) {
     if (from !== 'unknown source') base.from = 'the file says it came from: ' + from
     const cur = installed.find(p => p.id === e.id)?.rec
     // another package of an installed plugin does not get the keys typed in here (carrySettings)
-    const again = !cur ? keysMissing(m, e.settings, e.left) : cur.sha256 === e.sha256 ? cur.retype || [] : m ? carrySettings(cur, m, { kind: 'library' }).lost : []
+    const plan = m && cur && cur.sha256 !== e.sha256 ? updatePlan(cur, m, { kind: 'library' }, e) : null
+    const again = plan ? [...plan.lost, ...plan.absent] : cur ? retypeOf(cur, [], cur.settings || {}, m) : keysMissing(m, e.settings, e.left)
     if (again.length) base.keys = againWords(again.length)
     if (!cur) return { ...base, text: 'not installed here', action: 'review' }
     if (cur.sha256 === e.sha256) {

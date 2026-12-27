@@ -71,6 +71,15 @@ describe('plugin-page: words', () => {
     expect(say({ kept: 1 })).toEqual([])
     expect(say({ kept: 1 }, ['archive.org'])).toEqual(['It keeps the key you typed in and may send it to the new site.'])
     expect(say({ kept: 2 }, ['a.org', 'b.org'])).toEqual(['It keeps the keys you typed in and may send them to the new sites.'])
+    // what the old one stored: asked about only when there is some, and off is the deletion
+    expect(consentModel(M, { kind: 'zip' }, { replaces: rep })).toMatchObject({ dataChoice: null, dataNote: null })
+    expect(consentModel(M, { kind: 'zip' }, { replaces: rep, data: { bytes: 2048 } })).toMatchObject({
+      dataChoice: 'hand over what the old one stored (2.0 KB)',
+      dataNote: 'Without it that data is deleted and cannot be brought back.'
+    })
+    expect(consentModel(M, { kind: 'zip' }, { replaces: rep, data: { bytes: null } }).dataChoice).toBe('hand over what the old one stored')
+    // the bridge's copy may have been replaced from any paired browser: never taken for the same one
+    expect(consentModel(M, { kind: 'disk' }, { replaces: { ...rep, source: { kind: 'disk' } } }).warnings.join()).toMatch('different source')
     // two library files are two sources, whatever they are called
     expect(up.warnings.join()).toMatch('different source')
     expect(consentModel(M, rep.source, { replaces: rep }).warnings.join()).toMatch('different source')
@@ -88,7 +97,9 @@ describe('plugin-page: words', () => {
     expect(ok).toMatchObject({ state: 'weird', problem: null, canRestart: false, enabled: false, storage: 0, package: 0, update: null })
     expect(rowModel({ ...p, state: 'idle' }, { repo: { status: 'installed' } }).update).toBeNull()
     expect(r.retype).toBe(null)
-    expect(rowModel({ ...p, rec: { ...p.rec, retype: ['n', 'gone'] } }).retype).toBe('needs its key again: type it in under settings')
+    const asks = type => rowModel({ ...p, rec: { ...p.rec, retype: ['n', 'gone'], manifest: { ...M, contributes: { ...M.contributes, settings: [{ key: 'n', label: 'n', type }] } } } }).retype
+    expect(asks('text')).toBe('needs its key again: type it in under settings')
+    expect([asks('number'), asks('toggle')]).toEqual([null, null])
   })
   it('sizes and the remove dialog', () => {
     expect(sizeWords(0)).toBe('0 B')

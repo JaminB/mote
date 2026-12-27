@@ -522,6 +522,13 @@ describe('plugin host: keys and updates', () => {
     await host.setSettings(id, { apiKey: 'x' }); await host.setSettings(id, { apiKey: '' })
     expect(host.get(id).rec.retype).toEqual([])
   })
+  it('an update asks for a key the file left out and the old version never had', async () => {
+    const { host, id, stored } = await installed()
+    const b = await pack({ version: '1.1.0', contributes: { settings: [...settings, { key: 'pin', label: 'PIN', type: 'text', secret: true }] } })
+    await host.update(b, { source: repo, granted: grant(b), retype: ['pin', 'nope'] })
+    expect((await stored()).retype).toEqual(['pin'])
+    expect(host.settings(id).apiKey).toBe('MINE')
+  })
   it('the same repository keeps it, but not once the mark is gone', async () => {
     const { host, id, update } = await installed()
     await update(await pack({ version: '1.1.0' }), repo)
@@ -542,9 +549,9 @@ describe('plugin host: keys and updates', () => {
   })
   it('turned off while an update is being stored: the old package is not written back', async () => {
     const { host, id, store, stored, update } = await installed()
-    const put = store.put
+    const put = store.replace
     let off = null
-    store.put = async rec => { off ??= host.setEnabled(id, false); await put.call(store, rec) }
+    store.replace = async rec => { off ??= host.setEnabled(id, false); await put.call(store, rec) }
     await update(await pack({ version: '1.1.0' }), stranger)
     await off
     const want = { version: '1.1.0', enabled: false, settings: { apiKey: '', lang: 'en' } }
@@ -554,9 +561,9 @@ describe('plugin host: keys and updates', () => {
   it('the old copy crashing while an update is being stored does not bring it back', async () => {
     const { host, id, store, stored, update, kill } = await installed()
     await host.call(id, 'settings')
-    const put = store.put
+    const put = store.replace
     let hit = false
-    store.put = async rec => {
+    store.replace = async rec => {
       if (!hit) { hit = true; kill[0](); expect(host.get(id)).toMatchObject({ state: 'crashed', rec: { version: '1.0.0' } }) }
       await put.call(store, rec)
     }
@@ -566,11 +573,59 @@ describe('plugin host: keys and updates', () => {
     expect(await stored()).not.toHaveProperty('ended')
     expect(host.get(id).state).toBe('idle')
   })
+  it('what the old one stored goes along to the same repository only, or when handed over', async () => {
+    for (const [src, keepData, want] of [[repo, false, 'OLD'], [stranger, false, null], [{ kind: 'zip', name: 'k.zip' }, undefined, null], [{ kind: 'disk' }, false, null], [stranger, true, 'OLD']]) {
+      const { host, store, id, a, update } = await installed()
+      await store.kv(id).set('v', 'OLD')
+      await store.host(id).set('n', 1)
+      const b = await pack({ version: '1.1.0' })
+      await host.update(b, { source: src, granted: grant(b), keepData, settings: { lang: 'theirs' } })
+      expect([src.kind, keepData, await store.kv(id).get('v')]).toEqual([src.kind, keepData, want])
+      expect(await store.host(id).get('n')).toBe(want && 1)
+      expect((await store.kv(id).usage()).keys).toBe(want ? 1 : 0)
+      expect(host.settings(id).lang).toBe('theirs')
+      await update(a, repo) // going back brings nothing back
+      expect(await store.kv(id).get('v')).toBe(src === repo ? 'OLD' : null)
+    }
+  })
+  it('the old copy cannot leave anything behind for the new one while it is replaced', async () => {
+    const { store, id, update } = await installed()
+    const early = store.kv(id).set('early', 1)
+    const b = await pack({ version: '1.1.0' })
+    const replace = store.replace
+    let late
+    store.replace = rec => { const r = replace(rec); late = store.kv(id).set('late', 1).catch(e => e.message); return r }
+    const done = update(b, stranger)
+    await early; await done
+    expect(await late).toMatch('being replaced')
+    expect(await store.kv(id).keys()).toEqual([])
+    expect(await store.kv(id).set('new', 1)).toBe(true)
+  })
+  it('a second write that fails after the new package is stored does not leave the old one in charge', async () => {
+    const { host, id, store, stored, update } = await installed()
+    const replace = store.replace
+    let n = 0; let off
+    store.replace = async rec => { if (n++) throw new Error('full'); off = host.setEnabled(id, false); await replace(rec) }
+    await update(await pack({ version: '1.1.0' }), stranger)
+    await off
+    expect(n).toBe(2)
+    expect(host.get(id).rec).toMatchObject({ version: '1.1.0', enabled: false, settings: { apiKey: '' } })
+    expect(await stored()).toMatchObject({ version: '1.1.0', enabled: false })
+  })
+  it('a replacement that fails leaves package, settings and data', async () => {
+    const { host, id, store, stored, update } = await installed()
+    await store.kv(id).set('v', 'OLD')
+    store.replace = async () => { throw new Error('full') }
+    await expect(update(await pack({ version: '1.1.0' }), stranger)).rejects.toThrow('full')
+    expect(host.get(id).rec).toMatchObject({ version: '1.0.0', settings: { apiKey: 'MINE' } })
+    expect(await stored()).toMatchObject({ version: '1.0.0', settings: { apiKey: 'MINE' } })
+    expect(await store.kv(id).get('v')).toBe('OLD')
+  })
   it('a failed update, and a value that is too long, leave the installed one and its key as they were', async () => {
     const { host, id, store, update } = await installed()
     await expect(host.setSettings(id, { apiKey: 'x'.repeat(1001) })).rejects.toThrow('"API key" is longer than 1,000 characters')
     store.put = async () => { throw new Error('full') }
-    await expect(update(await pack({ version: '1.1.0' }), stranger)).rejects.toThrow('full')
+    await expect(update(await pack({ version: '1.1.0' }), repo)).rejects.toThrow('full')
     expect(host.get(id).rec).toMatchObject({ version: '1.0.0', settings: { apiKey: 'MINE' } })
   })
 })
@@ -829,7 +884,7 @@ describe('plugin host: memory follows what was stored', () => {
     const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())
     await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
-    store.put = async () => { throw new Error('disk full') }
+    store.put = store.replace = async () => { throw new Error('disk full') }
     const next = await packageOf(files({ version: '1.1.0' }))
     await expect(host.update(next, { source: {} })).rejects.toThrow('disk full')
     expect(host.get(pkg.manifest.id).rec.version).toBe(pkg.manifest.version)

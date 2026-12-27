@@ -76,7 +76,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, carrySettings, sameKeeper, secretKeys } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
@@ -6406,32 +6406,32 @@ async function offerPackage (pkg, source, { settings = null, left = null } = {})
   const taken = cur ? [] : newNameProblems(m, source)
   if (taken.length) return refused(m.name, taken)
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
-  const carry = cur ? carrySettings(cur.rec, m, source) : null
-  const after = carry && { manifest: m, settings: carry.settings } // the plugin as the update leaves it
-  const absent = cur ? [] : keysMissing(m, settings, left)
-  const brings = settingsToTake(m, settings, after)
+  const { lost, kept, absent, brings } = cur
+    ? updatePlan(cur.rec, m, source, { settings, left })
+    : { lost: [], kept: [], absent: keysMissing(m, settings, left), brings: settingsToTake(m, settings) }
   const withSettings = Object.keys(brings).length > 0
-  const kept = async () => cur && !sameKeeper(source, cur.rec.source)
+  // what the installed one stored for itself, when this copy is from another source: handed over only if the user says so
+  const stored = async () => cur && !sameKeeper(source, cur.rec.source)
     ? PL.store.kv(m.id).usage().then(u => u.keys ? { bytes: u.bytes } : null, () => ({ bytes: null }))
     : null
-  const data = await kept()
+  const data = await stored()
   if (PL.host.get(m.id)?.rec !== cur?.rec) return offerPackage(pkg, source, { settings, left }) // changed while that was read
   const model = consentModel(m, source, {
     data,
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings,
-    keys: { lost: carry?.lost.length || 0, kept: carry?.kept.length || 0, absent: absent.length }
+    keys: { lost: lost.length, kept: kept.length, absent: absent.length }
   })
   const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
-  const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data' })
+  const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data', 'aria-describedby': 'pin-data-note' })
   const go = async () => {
     const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
       // it stored something since the dialog opened, which did not ask about it: ask now
-      if (!hand && await kept()) return offerPackage(pkg, source, { settings, left })
+      if (!hand && await stored()) return offerPackage(pkg, source, { settings, left })
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
-      if (cur) await PL.host.update(pkg, { source, granted, settings: take, keepData: !!hand?.checked })
+      if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked })
       else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
       await diskQueue(async () => {
@@ -6456,7 +6456,8 @@ async function offerPackage (pkg, source, { settings = null, left = null } = {})
     h('p', { class: 'small' }, model.note),
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
-    hand && h('label', { class: 'opt', for: 'pin-data' }, hand, h('span', {}, model.dataChoice, h('small', { class: 'small' }, model.dataNote)))
+    hand && h('label', { class: 'opt', for: 'pin-data' }, hand, model.dataChoice),
+    hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
   ].filter(Boolean), [{ label: model.confirm, run: go }])
 }
 

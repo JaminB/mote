@@ -314,3 +314,77 @@ describe('plugin-store: storage accounting under overlapping calls', () => {
     expect(await kv.keys()).toEqual(['k'])
   })
 })
+
+describe('several changes in one step', () => {
+  // an IndexedDB with real transactions: changes are seen only after commit; one that throws or is aborted leaves nothing
+  function txIdb ({ failPut = null } = {}) {
+    const stores = new Map(STORES.map(s => [s, new Map()]))
+    const db = {
+      version: 1,
+      objectStoreNames: { contains: n => stores.has(n) },
+      close () {},
+      transaction (names) {
+        const own = new Map([].concat(names).map(n => [n, new Map(stores.get(n))]))
+        const tx = { error: null }
+        let open = 0; let over = false
+        const settle = () => queueMicrotask(() => { if (!open && !over) { over = true; for (const [n, m] of own) stores.set(n, m); tx.oncomplete?.() } })
+        const fail = err => { if (over) return; over = true; tx.error = err; tx.onabort?.() }
+        tx.abort = () => fail(new Error('aborted'))
+        const req = fn => {
+          const r = {}; open++
+          queueMicrotask(() => {
+            if (over) return
+            try { r.result = fn() } catch (err) { return fail(err) }
+            r.onsuccess?.(); open--; settle()
+          })
+          return r
+        }
+        tx.objectStore = n => ({
+          get: k => req(() => own.get(n).get(k)),
+          put: (v, k) => { if (v?.uncloneable) throw new Error('DataCloneError'); return req(() => { if (failPut?.(n, k)) throw new Error('QuotaExceededError'); own.get(n).set(k, v) }) },
+          delete: k => req(() => own.get(n).delete(k)),
+          getAllKeys: () => req(() => [...own.get(n).keys()])
+        })
+        return tx
+      }
+    }
+    return { stores, open () { const r = {}; queueMicrotask(() => { r.result = db; r.onsuccess() }); return r } }
+  }
+  const rec = (v, more) => ({ id: 'org.x.y', version: v, ...more })
+  async function filled (opts) {
+    const f = txIdb(opts)
+    const store = createPluginStore(await openIdb(f))
+    await store.kv('org.x.y').set('a', 1)
+    await store.host('org.x.y').set('n', 1)
+    await store.kv('org.x.yz').set('a', 2)
+    await store.kv('org.x.y').usage()
+    return { f, store }
+  }
+  it('stores the record and deletes what is under its id, nobody else’s', async () => {
+    const { f, store } = await filled()
+    await store.put(rec('1'))
+    await store.replace(rec('2'))
+    expect((await store.get('org.x.y')).version).toBe('2')
+    expect([...f.stores.get('pdata').keys()]).toEqual(['org.x.yz\na'])
+    expect(await store.kv('org.x.y').usage()).toMatchObject({ bytes: 0, keys: 0 })
+  })
+  it('leaves everything when the store is full or refuses the record, and works again after', async () => {
+    let full = false
+    const { f, store } = await filled({ failPut: s => full && s === 'plugins' })
+    await store.put(rec('1'))
+    full = true
+    await expect(store.replace(rec('2'))).rejects.toThrow('QuotaExceededError')
+    full = false
+    await expect(store.replace(rec('2', { uncloneable: true }))).rejects.toThrow('DataCloneError')
+    expect((await store.get('org.x.y')).version).toBe('1')
+    expect([...f.stores.get('pdata').keys()]).toHaveLength(3)
+    expect(await store.kv('org.x.y').get('a')).toBe(1)
+    expect(await store.kv('org.x.y').set('b', 1)).toBe(true) // no longer refused
+  })
+  it('for this visit only: the same', async () => {
+    const store = createPluginStore(null)
+    await store.kv('org.x.y').set('a', 1); await store.kv('org.x.yz').set('a', 2)
+    await store.replace(rec('2'))
+    expect([(await store.get('org.x.y')).version, await store.kv('org.x.y').get('a'), await store.kv('org.x.yz').get('a')]).toEqual(['2', null, 2])
+  })
+})

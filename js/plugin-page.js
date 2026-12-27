@@ -202,7 +202,7 @@ export function librarySource (name, claimed) {
 }
 // A library file is anyone's, and what it says of where a plugin came from is its word only: another package from
 // one never counts as the same source (the same package is never offered as an update).
-const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && (a.kind !== 'repo' || a.address === b.address)
+const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && a.kind !== 'disk' && (a.kind !== 'repo' || a.address === b.address)
 /** How a host pattern reads in the dialog: a wildcard is every site under the name. */
 export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice(2) : p
 
@@ -256,7 +256,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
     dataNote: data ? 'Without it that data is deleted and cannot be brought back.' : null,
     settingsNote: [
       settings && !replaces && 'Its settings from the file are applied after it is installed.',
-      absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is installed.`
+      absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is ${replaces ? 'updated' : 'installed'}.`
     ].filter(Boolean).join(' ') || null,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
@@ -293,7 +293,7 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     annotated,
     added,
     settings: m.contributes.settings,
-    retype: (n => n ? `${againWords(n)}: type ${n === 1 ? 'it' : 'them'} in under settings` : null)((p.rec.retype || []).filter(k => m.contributes.settings.some(s => s.key === k)).length),
+    retype: (n => n ? `${againWords(n)}: type ${n === 1 ? 'it' : 'them'} in under settings` : null)((p.rec.retype || []).filter(k => m.contributes.settings.some(s => s.key === k && s.type === 'text')).length),
     update: repo && repo.status === 'update' ? repo.version : null
   }
 }

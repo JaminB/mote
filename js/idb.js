@@ -90,7 +90,7 @@ function wrap (first, reconnect) {
           const r = o.getAllKeys()
           r.onsuccess = () => { for (const key of r.result) if (typeof key === 'string' && key.startsWith(k)) o.delete(key) }
         }
-      } catch (err) { try { tx?.abort() } catch { /* over already */ } reject(err) }
+      } catch (err) { reject(err); try { tx?.abort() } catch { /* over already */ } }
     })),
     keys: s => run(s, 'readonly', o => o.getAllKeys())
   }
