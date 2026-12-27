@@ -297,6 +297,9 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .notice.bridgebar { margin: 0 0 var(--s4); }
 .notice { margin-top: var(--s3); padding-left: var(--s3); border-left: 2px solid var(--warn); color: var(--text); font-size: var(--t-small); line-height: 1.4; max-width: 72ch; }
 
+.padsay p { margin: 0; }
+.padsay p + p { margin-top: var(--s2); }
+
 .files { margin-top: var(--s6); border-top: 1px solid var(--line); }
 .files details > summary { list-style: none; cursor: pointer; padding: var(--s2) 0; color: var(--dim); font-size: var(--t-small); border-bottom: 1px solid var(--line); display: flex; gap: var(--s2); align-items: center; overflow-wrap: anywhere; }
 .files details > summary::-webkit-details-marker { display: none; }
