@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { holdsStream, bounded, waitWords, soon, createLooker, handOvers, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
+import { whenFree, holdsStream, bounded, waitWords, soon, createLooker, handOvers, IDLE_SAVE_MS, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules() })
@@ -39,13 +39,20 @@ describe('nothing waits for ever', () => {
 })
 
 describe('a file handed to the browser\'s download manager', () => {
-  it('counts until the bridge has all of it; without a lasting cache, for as long as the page is open', () => {
-    const H = 'a'.repeat(40); const h = handOvers(); const have = {}
-    expect(h.waits(x => have[x], true)).toBe(false)
-    h.add(H, 1, 100); h.add(H, 0, 50)
-    expect(h.waits(x => have[x], true)).toBe(true); have[H] = [50, 99]; expect(h.waits(x => have[x], true)).toBe(true)
-    have[H] = [50, 100]; expect(h.waits(x => have[x], false)).toBe(true); expect(h.waits(x => have[x], true)).toBe(false)
-    delete have[H]; expect(h.waits(x => have[x], true)).toBe(false)
+  const H = 'a'.repeat(40); const have = {}; const of = x => have[x]
+  it('counts until the bridge has all of it', () => {
+    const h = handOvers(); expect(h.waits(of, true, 0)).toBe(false)
+    h.add(H, 1, 100, 0); h.add(H, 0, 50, 0); expect(h.waits(of, true, 1)).toBe(true)
+    have[H] = [50, 99]; expect(h.waits(of, true, 2)).toBe(true); have[H] = [50, 100]
+    expect(h.waits(of, false, 3)).toBe(true) // --no-cache: gone without a page, so the rest of the save still counts
+    expect(h.waits(of, true, 4)).toBe(false); expect(h.waits(of, true, 5)).toBe(false)
+  })
+  it('one that gets nothing new for 10 minutes counts no more; one that crawls does', () => {
+    const h = handOvers(); have[H] = [0]; h.add(H, 0, 100, 0)
+    for (let t = 1; t < 30; t++) { have[H] = [t]; expect(h.waits(of, true, t * (IDLE_SAVE_MS - 1))).toBe(true) }
+    const last = 29 * (IDLE_SAVE_MS - 1)
+    expect(h.waits(of, true, last + IDLE_SAVE_MS - 1)).toBe(true); expect(h.waits(of, true, last + IDLE_SAVE_MS)).toBe(false)
+    h.add('b', 0, 1, 0); expect(h.waits(() => null, false, IDLE_SAVE_MS)).toBe(false) // the bridge never said anything of it
   })
 })
 
@@ -83,7 +90,7 @@ describe('looking for a paired bridge', () => {
     await vi.advanceTimersByTimeAsync(60000); expect(at.looks).toHaveLength(2); expect(L.on).toBe(false)
   })
   it('the words', () => {
-    expect(lookWords()).toBe(LOOK_TEXT.line); expect(lookWords({ waited: 60000 })).toBe(LOOK_TEXT.silent); expect(lookWords({ held: true })).toBe(LOOK_TEXT.held)
+    expect(lookWords()).toBe(LOOK_TEXT.line); expect(lookWords({ waited: 19999 })).toBe(LOOK_TEXT.line); expect(lookWords({ waited: 20000 })).toBe(LOOK_TEXT.line + LOOK_TEXT.tabs); expect(lookWords({ waited: 60000 })).toBe(LOOK_TEXT.silent + LOOK_TEXT.tabs); expect(lookWords({ held: true })).toBe(LOOK_TEXT.held)
     expect(Object.values(LOOK_TEXT).join()).not.toMatch(/no bridge/i)
   })
 })
@@ -151,14 +158,20 @@ describe('the bridge\'s connections', () => {
   })
   it('out of sight it says that it is there, once for all tabs, and holds nothing', async () => {
     const { bridge, made, doc } = await open()
-    const chans = []; vi.stubGlobal('BroadcastChannel', class { constructor () { chans.push(this) } postMessage () { this.sent = (this.sent || 0) + 1 } close () { this.closed = true } })
+    const B = 'http://127.0.0.1:1/' + 'a'.repeat(32)
+    const chans = []; vi.stubGlobal('BroadcastChannel', class { constructor () { chans.push(this) } postMessage (m) { this.last = m; this.sent = (this.sent || 0) + 1 } close () { this.closed = true } })
     const sent = []; const body = { cancel: vi.fn(async () => {}) }
     vi.stubGlobal('fetch', async (url, init) => { sent.push([url, init.signal]); return { ok: true, body } })
     expect(await bridge.touch()).toBe(false) // in sight: the stream says it
     doc.hidden = true; bridge.settle(); expect(chans).toHaveLength(1) // it hears the others from then on
     expect(await bridge.touch()).toBe(true)
     expect(sent[0][0]).toMatch(/\/downloads$/); expect(sent[0][1]).toBeInstanceOf(AbortSignal); expect(body.cancel).toHaveBeenCalled(); expect(chans[0].sent).toBe(1)
-    chans[0].onmessage(); await vi.advanceTimersByTimeAsync(19000); expect(await bridge.touch()).toBe(false)
+    chans[0].onmessage({ data: { base: B, ok: true } }); expect(await bridge.touch()).toBe(false)
+    chans[0].onmessage({ data: { base: B, ok: false } }); expect(await bridge.touch()).toBe(true) // that one failed
+    chans[0].onmessage({ data: { base: 'http://127.0.0.1:1/old', ok: true } }); expect(await bridge.touch()).toBe(true) // an old pairing
+    vi.stubGlobal('fetch', async () => ({ ok: false, body })); expect(await bridge.touch()).toBe(false); expect(chans[0].last).toEqual({ base: B, ok: false })
+    vi.stubGlobal('fetch', async (url, init) => { sent.push([url, init.signal]); return { ok: true, body } })
+    chans[0].onmessage({ data: { base: B, ok: true } }); await vi.advanceTimersByTimeAsync(19000); expect(await bridge.touch()).toBe(false)
     await vi.advanceTimersByTimeAsync(2000); expect(await bridge.touch()).toBe(true)
     vi.stubGlobal('fetch', async () => { throw new Error('x') }); expect(await bridge.touch()).toBe(false)
     bridge.putAway(); expect(await bridge.touch()).toBe(false); expect(chans[0].closed).toBe(true)
@@ -179,6 +192,19 @@ describe('the bridge\'s connections', () => {
       const q = get().catch(e => e.message); await vi.advanceTimersByTimeAsync(5000); part.enqueue(new Uint8Array([123])); await vi.advanceTimersByTimeAsync(0)
       await vi.advanceTimersByTimeAsync(READ_MS + 1); expect(await q).toBe(waitWords(false))
     }
+  })
+  it('a page put aside keeps the stream while the browser saves a file from the bridge', async () => {
+    const { bridge, streams } = await open()
+    expect(bridge.putAway(true)).toBe(0); expect(streams()).toBe(1); bridge.comeBack(); expect(streams()).toBe(1)
+    bridge.putAway(); expect(streams()).toBe(0)
+  })
+  it('the view is drawn again only when nothing was begun meanwhile', async () => {
+    let free = false; let same = true; const got = []
+    whenFree(() => free, () => same).then(x => got.push(x))
+    await vi.advanceTimersByTimeAsync(6000); expect(got).toEqual([])
+    free = true; await vi.advanceTimersByTimeAsync(500); expect(got).toEqual([true])
+    free = false; whenFree(() => free, () => same).then(x => got.push(x)); same = false; free = true
+    await vi.advanceTimersByTimeAsync(500); expect(got).toEqual([true, false])
   })
   it('a read without an answer ends', async () => {
     const { bridge } = await open()

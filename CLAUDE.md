@@ -372,7 +372,7 @@ Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then
 ## Layout
 
 ```
-index.html, style.css   the page; manifest.webmanifest + icons/ make it an installable app
+index.html, style.css   the page (an inline script, the same in remote/, watches whether the app started); manifest.webmanifest + icons/ make it an installable app
 sw.js           the one service worker: importScripts WebTorrent's sw.min.js (streams, vendored, never
                 edited) + js/swpolicy.js, and keeps the app shell for offline use (thin glue)
 js/swpolicy.js  the worker's decisions: which requests it handles, cache or network, what to store (tested;
@@ -456,7 +456,6 @@ js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
-js/bootwatch.js  a classic script before the app in index.html and remote/: a file of the app that did not arrive (tested)
 js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS in the theater and WMA/APE in the dock (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
@@ -1971,10 +1970,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   when it comes back if it was reading or playing. Every request ends: after 20 s of
   silence for a read, 60 s for a write (a large answer that keeps coming is not cut off), 100 s for file details; the first
   view waits 3 s at most. A page without a stream still tells the bridge that it is there (`touch`: `GET /downloads` every 30 s,
-  once for all tabs; hidden timers run once a minute at worst): the bridge forgets a page after 90 s (`page_alive`), then
+  about once for all tabs; hidden timers run once a minute at worst): the bridge forgets a page after 90 s (`page_alive`), then
   fetches nothing for a read without a viewing lease (a save by the browser's download manager, a player outside Mote), lets
   that file be evicted and, with `--no-cache`, drops everything. A frozen tab says nothing, so a tab that handed a file to the
-  download manager keeps its stream until the bridge has the whole file (`handOvers`; with `--no-cache` until it is closed). A tab
+  download manager keeps its stream until the bridge has the whole file, or got nothing new of it for 10 minutes (`handOvers`). A tab
   the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while

@@ -1,82 +1,60 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-// a classic script, a side-effect module here (as swpolicy.js)
-import '../js/bootwatch.js'
 
-const { AGAIN, SLOW, QUIET, KEY, TEXT, watch, draw, standing } = globalThis.MoteBootWatch
+const PAGES = [['index.html', 'js/app.js'], ['remote/index.html', 'remote.js']]
+const code = file => /<script>\n([\s\S]*?)<\/script>/.exec(readFileSync(file, 'utf8'))[1]
+const KEY = 'mote:boot'
+const APP = { tagName: 'SCRIPT', src: 'https://example.org/mote/js/app.js' }
 
-function page (kept = new Map(), broken = false, stands = undefined) {
-  const timers = new Map(); let id = 0; const on = {}; const clock = { now: 0, last: 0 }
-  const win = {
+function page (file, { kept = new Map(), storage = true } = {}) {
+  const timers = new Map(); let id = 0; const on = {}; let drawn = null; const lines = []
+  const main = { firstElementChild: null, before: el => lines.push(el) }
+  const el = () => ({ style: {}, setAttribute () {}, append (text, b) { this.firstChild = { data: text }; this.button = b }, remove () { lines.splice(lines.indexOf(this), 1) } })
+  const reload = vi.fn()
+  const need = f => (...a) => { if (!storage) throw new Error('no storage'); return f(...a) }
+  const env = {
+    document: { querySelector: () => main, createElement: el },
+    sessionStorage: { getItem: need(k => kept.get(k) ?? null), setItem: need((k, v) => kept.set(k, String(v))), removeItem: need(k => kept.delete(k)) },
+    location: { origin: 'https://example.org', reload },
     setTimeout: (f, ms) => { timers.set(++id, [f, ms]); return id },
     clearTimeout: i => timers.delete(i),
     addEventListener: (t, f, capture) => { if (capture) on[t] = f },
     removeEventListener: t => { delete on[t] },
-    location: { reload: vi.fn() },
-    performance: { now: () => clock.now, getEntriesByType: () => [{ responseEnd: clock.last }] },
-    get sessionStorage () { if (broken) throw new Error('no storage'); return { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: k => kept.delete(k) } }
+    MutationObserver: class { constructor (f) { drawn = f } observe () {} disconnect () {} }
   }
-  const say = vi.fn()
-  const w = watch(win, say, stands)
+  new Function(...Object.keys(env), code(file))(...Object.values(env))
   const pass = ms => { for (const [i, [f, at]] of [...timers]) if (at <= ms) { timers.delete(i); f() } }
-  const wait = (ms, arriving) => { for (let t = 0; t < ms; t += 5000) { clock.now += 5000; if (arriving) clock.last = clock.now; pass(5000) } }
-  return { wait, win, say, w, pass, fail: (target = { tagName: 'SCRIPT', type: 'module' }) => on.error?.({ target }), kept }
+  return { reload, lines, kept, pass, fail: (target = APP) => on.error?.({ target }), start: () => { main.firstElementChild = {}; drawn() } }
 }
 
-describe('a page whose files did not all arrive', () => {
-  it('loads again by itself three times, then says so with a button', () => {
+describe.each(PAGES)('did the app start? %s', (file, app) => {
+  it('stands inline before the app, so that nothing is waited for', () => {
+    const t = readFileSync(file, 'utf8')
+    expect(t.match(/<script[^>]*>/g)).toEqual(['<script>', `<script type="module" src="${app}">`])
+    expect(t).toMatch(/<main [^>]*><\/main>/); expect(t).not.toMatch(/content-security-policy/i)
+    expect(code(file)).toBe(code(PAGES[0][0]))
+  })
+  it('a file of the app that failed: loaded again twice at most, then a line', () => {
     const kept = new Map()
-    for (const ms of AGAIN) {
-      const p = page(kept); p.fail(); p.fail()
-      p.pass(ms - 1); expect(p.win.location.reload).not.toHaveBeenCalled()
-      p.pass(ms); expect(p.win.location.reload).toHaveBeenCalledTimes(1); expect(p.say).not.toHaveBeenCalled()
-    }
-    const p = page(kept); p.fail(); p.pass(SLOW)
-    expect(p.win.location.reload).not.toHaveBeenCalled()
-    expect(p.say).toHaveBeenCalledTimes(1); expect(p.say.mock.calls[0][0]).toBe(TEXT.failed)
-    p.say.mock.calls[0][1](); expect(p.win.location.reload).toHaveBeenCalledTimes(1); expect(kept.has(KEY)).toBe(false)
+    for (const ms of [500, 2000]) { const p = page(file, { kept }); p.fail(); p.fail(); p.pass(ms - 1); expect(p.reload).not.toHaveBeenCalled(); p.pass(ms); expect(p.reload).toHaveBeenCalledTimes(1); expect(p.lines).toHaveLength(0) }
+    const p = page(file, { kept }); p.fail(); p.pass(5000); expect(p.reload).not.toHaveBeenCalled(); expect(p.lines[0].firstChild.data).toContain('could not load')
+    p.lines[0].button.onclick(); expect(p.reload).toHaveBeenCalledTimes(1); expect(kept.has(KEY)).toBe(false)
   })
-  it('says so when it takes long, and nothing once it started', () => {
-    const p = page(); p.wait(SLOW, true); expect(p.say.mock.calls[0][0]).toBe(TEXT.slow); expect(p.win.location.reload).not.toHaveBeenCalled()
-    const q = page(new Map([[KEY, '2']])); q.w.started(); q.pass(SLOW); q.fail()
-    expect(q.say).not.toHaveBeenCalled(); expect(q.kept.has(KEY)).toBe(false); expect(q.win.location.reload).not.toHaveBeenCalled()
+  it('silence never loads it again: a line after 20 s, gone when the app starts', () => {
+    const p = page(file); p.pass(19999); expect(p.lines).toHaveLength(0); p.pass(20000)
+    expect(p.lines).toHaveLength(1); expect(p.reload).not.toHaveBeenCalled()
+    p.start(); expect(p.lines).toHaveLength(0)
   })
-  it('requests the browser lost: nothing arrives for 8 s, and it loads again, three times at most', () => {
-    const kept = new Map(); expect(QUIET).toBe(8000)
-    for (let i = 0; i < AGAIN.length; i++) {
-      const p = page(kept); p.wait(5000); expect(p.win.location.reload).not.toHaveBeenCalled()
-      p.wait(5000); p.pass(0); expect(p.win.location.reload).toHaveBeenCalledTimes(1); expect(p.say).not.toHaveBeenCalled()
-    }
-    const p = page(kept); p.wait(SLOW); expect(p.win.location.reload).not.toHaveBeenCalled(); expect(p.say).toHaveBeenCalledTimes(1)
+  it('its own line is not the app: a file that fails after it still counts', () => {
+    const p = page(file); p.pass(20000); p.fail(); p.pass(500); expect(p.reload).toHaveBeenCalledTimes(1)
   })
-  it('a page that shows a view started, also when its saved app.js never says so', () => {
-    const main = { firstElementChild: null }; const doc = { querySelector: () => main }
-    for (const quiet of [true, false]) {
-      main.firstElementChild = null
-      const p = page(new Map([[KEY, '1']]), false, standing(doc)); main.firstElementChild = {}
-      p.wait(SLOW * 2, !quiet); p.fail(); p.pass(SLOW)
-      expect(p.say).not.toHaveBeenCalled(); expect(p.win.location.reload).not.toHaveBeenCalled(); expect(p.kept.has(KEY)).toBe(false)
-    }
-    main.firstElementChild = null
-    const q = page(new Map(), false, standing(doc)); q.wait(SLOW, true); expect(q.say).toHaveBeenCalled()
-    for (const f of ['index.html', 'remote/index.html']) expect(readFileSync(f, 'utf8')).toMatch(/<main [^>]*><\/main>/)
+  it('never once the app has started, also when a load was due', () => {
+    const p = page(file, { kept: new Map([[KEY, '1']]) }); p.fail(); p.start(); p.fail(); p.pass(60000)
+    expect(p.reload).not.toHaveBeenCalled(); expect(p.lines).toHaveLength(0); expect(p.kept.has(KEY)).toBe(false)
   })
-  it('a picture or a classic script that fails is no matter; without storage it never loads by itself', () => {
-    const p = page(); p.fail({ tagName: 'IMG' }); p.fail({ tagName: 'SCRIPT', type: '' }); p.pass(AGAIN[2]); expect(p.win.location.reload).not.toHaveBeenCalled()
-    const q = page(new Map(), true); q.fail(); q.pass(AGAIN[2]); expect(q.win.location.reload).not.toHaveBeenCalled(); expect(q.say).toHaveBeenCalled()
-  })
-  it('puts the words where the first view goes', () => {
-    const el = () => ({ kids: [], setAttribute () {}, append (x) { this.kids.push(x) }, replaceChildren (x) { this.kids = [x] } })
-    const main = el(); const again = vi.fn()
-    draw({ querySelector: () => main, createElement: el })('words', again)
-    expect(main.kids[0].textContent).toBe('words'); main.kids[0].kids[0].onclick(); expect(again).toHaveBeenCalled()
-    draw({ querySelector: () => null })('words', again)
-  })
-  it('both pages load it before their app, which says when it stands', () => {
-    for (const [html, src, app] of [['index.html', 'js/bootwatch.js', 'js/app.js'], ['remote/index.html', '../js/bootwatch.js', 'remote/remote.js']]) {
-      const t = readFileSync(html, 'utf8'); const at = t.indexOf(`<script src="${src}"></script>`)
-      expect(at).toBeGreaterThan(0); expect(t.indexOf('<script type="module"')).toBeGreaterThan(at)
-      expect(readFileSync(app, 'utf8')).toContain('moteBoot?.started()')
-    }
+  it('only its own scripts count, and without storage it never loads by itself', () => {
+    const p = page(file); for (const t of [null, { tagName: 'IMG', src: APP.src }, { tagName: 'SCRIPT', src: 'chrome-extension://x/a.js' }, { tagName: 'SCRIPT', src: 'https://example.org.evil.test/a.js' }]) p.fail(t)
+    p.pass(5000); expect(p.reload).not.toHaveBeenCalled()
+    const q = page(file, { storage: false }); q.fail(); q.pass(5000); expect(q.reload).not.toHaveBeenCalled(); expect(q.lines).toHaveLength(1); q.start()
   })
 })

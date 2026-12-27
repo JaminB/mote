@@ -23,7 +23,7 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
-import { soon, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
+import { soon, whenFree, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
@@ -1614,12 +1614,15 @@ function recheckBridge (ms, may) {
     for (const [hash, t] of [...S.live]) {
       if (tv?.hash === hash || S.play?.hash === hash || S.saving.has(hash)) continue
       S.live.delete(hash)
+      if (handedHere.has(hash)) continue // the browser's download manager may still read it from this page
       try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
     }
     renderMode()
     healthReset() // another bridge, or this one again: ask what it checks
     toast(recheckMessage(true))
-    soon(refreshCache()).then(() => soon(loadRemotes())).then(route)
+    // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
+    const at = location.hash
+    soon(refreshCache()).then(() => soon(loadRemotes())).then(() => whenFree(may ?? (() => !tv), () => location.hash === at)).then(ok => { if (ok) route() })
     return true
   }, () => { if (rechecking === mine) rechecking = null; return false })
   mine.quiet = !!may
@@ -5181,14 +5184,15 @@ setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
 addEventListener('visibilitychange', () => updateViewing())
 // Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
-engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handed.waits(h => engine.liveStats(h)?.files, C.state?.cache?.persistent === true) || viewingPlayers().some(p => p.playing && !p.ended))
+engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handing() || viewingPlayers().some(p => p.playing && !p.ended))
 setInterval(engine.settle, 1000) // playing in a tab out of sight began or ended
 setInterval(engine.touch, TOUCH_MS) // one out of sight, without a connection, still says that it is there
 addEventListener('visibilitychange', () => { engine.settle(); if (!document.hidden && engine.mode === 'bridge') refreshCache() })
-// Kept aside by the browser to go back to: nothing may stay open. A page that played or was reading starts over when it
+// Kept aside by the browser to go back to: nothing may stay open, but the stream of a page whose file the browser still saves.
+// A page that played or was reading starts over when it
 // comes back, as it does where the browser keeps none (the place in a film or book is saved); any other goes on.
 let startOver = false
-addEventListener('pagehide', ev => { if (ev.persisted) startOver = !!(engine.putAway() || (engine.mode === 'bridge' && (tv || S.play))) })
+addEventListener('pagehide', ev => { if (ev.persisted) startOver = !!(engine.putAway(engine.mode === 'bridge' && handing()) || (engine.mode === 'bridge' && (tv || S.play))) })
 addEventListener('pageshow', ev => {
   if (!ev.persisted) return
   if (startOver) { location.reload(); return }
@@ -5258,6 +5262,8 @@ audio.addEventListener('timeupdate', () => {
 /* --------------------------------------------------------------- downloading */
 
 const handed = handOvers()
+const handedHere = new Set() // the same without the bridge: torrents of this page
+const handing = () => handed.waits(h => engine.liveStats(h)?.files, C.state?.cache?.persistent === true, Date.now())
 async function saveFile (hash, idx, dirHandle) {
   const k = key(hash, idx)
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
@@ -5278,7 +5284,7 @@ async function saveNow (hash, idx, dirHandle) {
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
-    if (engine.mode === 'bridge') handed.add(hash, idx, f.length)
+    if (engine.mode === 'bridge') handed.add(hash, idx, f.length, Date.now()); else handedHere.add(hash)
     toast('Download started.')
     return
   }
@@ -7038,21 +7044,25 @@ function askShare () {
   confirmBox(BTEXT.shareAsk, (nearbyOn() ? (N.data?.lends ? BTEXT.shareBodyLends : BTEXT.shareBodyNearby) : BTEXT.shareBody).map(p => h('p', {}, p)), [{
     label: 'share',
     run: async () => {
+      try { R.share = await engine.share.set(true) } catch (e) {
+        if (e.late) await loadShare() // it may have been done all the same
+        if (!e.late || !R.share?.on) { toast('Could not start sharing: ' + e.message, 'bad'); await refreshCache(); showBridges({ quiet: true }); return }
+      }
+      toast(BTEXT.sharingOn)
       try {
-        R.share = await engine.share.set(true); toast(BTEXT.sharingOn)
         // "can find this computer by name", as the dialog said. Refused without a home network (Tailscale only).
         if (nearbyOn()) N.data = checkNearby(await N.reads.after(engine.nearby.set({ here: true })).catch(() => N.reads.load()))
-      } catch (e) { toast('Could not start sharing: ' + e.message, 'bad') }
+      } catch (e) { toast(e.message, 'bad') }
       await refreshCache(); showBridges({ quiet: true })
     }
   }])
 }
 async function stopSharing () {
-  try { R.share = await engine.share.set(false); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad') }
+  try { R.share = await engine.share.set(false); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad'); if (e.late) await loadShare() }
   await refreshCache(); showBridges({ quiet: true })
 }
 async function newShareLink () {
-  try { R.share = await engine.share.newLink() } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad') }
+  try { R.share = await engine.share.newLink() } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad'); if (e.late) await loadShare() }
   showBridges({ quiet: true })
 }
 function askRevoke (l) {
@@ -7994,7 +8004,6 @@ await soon(refreshCache()) // what is on disk, so the first view already marks i
 platform = await currentPlatform()
 renderMode()
 await soon(loadRemotes()) // other bridges' pivots are there from the first view; their lists arrive later
-globalThis.moteBoot?.started() // js/bootwatch.js: every file is here and the first view is next
 connectSync(C.state)
 maybeSyncPluginsDisk()
 LOOK.start()

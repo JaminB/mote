@@ -17,15 +17,21 @@ export const holdsStream = ({ hidden = false, busy = false, away = false } = {})
 /**
  * Files this page handed to the browser's download manager, which never says when it is done. While one may still be
  * fetched the page keeps its stream: a tab the browser froze sends nothing, but the bridge still counts an open stream.
- * add(hash, idx, length); waits(bytesOf, keeps): is one still missing data? bytesOf(hash) -> the bridge's bytes per file,
- * or null (not known: it waits). keeps: the bridge holds what it has without a page (not --no-cache); if not, to the end.
+ * add(hash, idx, length, now); waits(bytesOf, keeps, now): is one still missing data? bytesOf(hash) -> the bridge's bytes per file,
+ * or null (not known: it waits). keeps: the bridge holds what it has without a page (not --no-cache); if not, a
+ * complete file counts too. One that got nothing new for 10 minutes was cancelled, or finds no peers: it counts no more.
  */
+export const IDLE_SAVE_MS = 10 * 60000
 export function handOvers () {
   const files = new Map()
   return {
-    add (hash, idx, length) { files.set(hash + ':' + idx, { hash, idx, length }) },
-    waits (bytesOf, keeps) {
-      if (keeps) for (const [k, f] of files) if (bytesOf(f.hash)?.[f.idx] >= f.length) files.delete(k)
+    add (hash, idx, length, now) { files.set(hash + ':' + idx, { hash, idx, length, had: -1, since: now }) },
+    waits (bytesOf, keeps, now) {
+      for (const [k, f] of files) {
+        const has = bytesOf(f.hash)?.[f.idx] ?? f.had
+        if (has !== f.had) { f.had = has; f.since = now }
+        if ((keeps && has >= f.length) || now - f.since >= IDLE_SAVE_MS) files.delete(k)
+      }
       return files.size > 0
     }
   }
@@ -54,6 +60,15 @@ export async function bounded (go, ms, { write = false, outer = null, timers = g
   } finally { timers.clearTimeout(t); outer?.removeEventListener('abort', stop) }
 }
 
+/** Looks every half second: true as soon as may() allows it, false once same() no longer holds (the page moved on). */
+export async function whenFree (may, same, timers = globalThis) {
+  for (;;) {
+    if (!same()) return false
+    if (may()) return true
+    await new Promise(resolve => timers.setTimeout(resolve, 500))
+  }
+}
+
 /** Resolves when p settles or after ms, whichever is first: what came later is drawn when it comes. */
 export const soon = (p, ms = BOOT_MS, timers = globalThis) => new Promise(resolve => {
   const t = timers.setTimeout(resolve, ms)
@@ -73,10 +88,11 @@ export const LOOK_TEXT = {
   title: 'Looking for the bridge. Select for bridge setup.',
   line: 'Looking for the bridge…',
   silent: 'The bridge has not answered yet. Mote keeps looking and switches to it by itself.',
+  tabs: ' Close other Mote tabs if this stays.',
   held: 'Mote looks for the bridge again when what plays or downloads here is over.'
 }
 /** The words while a paired page has no bridge. held: something plays or downloads in this page, which a switch would break. */
-export const lookWords = ({ waited = 0, held = false } = {}) => held ? LOOK_TEXT.held : waited < 60000 ? LOOK_TEXT.line : LOOK_TEXT.silent
+export const lookWords = ({ waited = 0, held = false } = {}) => held ? LOOK_TEXT.held : (waited < 60000 ? LOOK_TEXT.line : LOOK_TEXT.silent) + (waited < 20000 ? '' : LOOK_TEXT.tabs)
 
 /**
  * Looks for the paired bridge until it is there. io: { paired(), connected(), blocked() -> not now (out of sight, or

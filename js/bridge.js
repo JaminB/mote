@@ -42,29 +42,32 @@ export const busyWhen = fn => { busy = fn }
 // The bridge counts a page as in touch for 90 s after a request or a message of the stream (0.9.2 store/holds.rs
 // page_alive), and only then fetches for a read without a viewing lease: a file the browser's download manager saves, a
 // player outside Mote. Started with --no-cache it even drops everything after that. So a page that holds no stream says
-// that it is there: the bridge's smallest answer, for all tabs once (the others hear of it), never holding a connection.
+// that it is there: the bridge's smallest answer, for all tabs about once (the others hear of it), never holding a connection.
 let tabs = null; let heard = 0
 export async function touch () {
   if (!resting || away || !cfg) return false
   listen()
   if (toldLately(heard, Date.now())) return false
+  const base = cfg.base; const tell = ok => tabs?.postMessage({ base, ok })
   try {
-    const r = await fetch(cfg.base + '/downloads', { signal: AbortSignal.timeout(10000), cache: 'no-store' })
+    tell(true) // before the answer, so that the others need not ask too; taken back when it was not answered
+    const r = await fetch(base + '/downloads', { signal: AbortSignal.timeout(10000), cache: 'no-store' })
     r.body?.cancel().catch(() => {})
-    tabs?.postMessage(1)
-    return true
-  } catch { return false } // no answer: the next one tries again
+    if (!r.ok) tell(false)
+    return r.ok
+  } catch { tell(false); return false }
 }
 function listen () {
   if (tabs || away || !globalThis.BroadcastChannel) return
-  tabs = new BroadcastChannel('mote:touch'); tabs.onmessage = () => { heard = Date.now() }
+  tabs = new BroadcastChannel('mote:touch'); tabs.onmessage = ev => { if (ev.data?.base === cfg?.base) heard = ev.data.ok ? Date.now() : 0 } // an old pairing's tab does not count
 }
 const quietTabs = () => { tabs?.close(); tabs = null; heard = 0 }
 // Long requests of a page the browser keeps aside (pagehide, persisted) would hold connections the others need. They are
 // ended without a word: such a page starts over when it comes back (app.js), as one that was not kept does.
 const long = new Set() // what ends each long request under way
-export function putAway () {
-  away = true; settle(); quietTabs()
+// keep: the browser still saves a file from the bridge, which stops sending when no page is in touch: the stream stays.
+export function putAway (keep = false) {
+  away = true; if (!keep) settle(); quietTabs()
   const n = long.size
   for (const end of [...long]) end()
   return n

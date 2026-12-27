@@ -27,7 +27,7 @@ A magnet link carries no file list: it comes from peers. Wait a little; if it st
 
 The header says `looking…` or `webrtc` although the bridge runs.
 
-`looking…` means this browser is paired and the bridge has not answered yet. A busy disk can hold its first answer back. Mote keeps looking and switches to the bridge by itself, without a reload; while something plays or downloads in the page, it waits until that is over.
+`looking…` means this browser is paired and the bridge has not answered yet. A busy disk can hold its first answer back. Mote keeps looking and switches to the bridge by itself, without a reload. It waits while something plays or downloads in the page, also while a player is only paused, while a field you are in holds text, and while a dialog is open: close them, and it switches.
 
 1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link.
 2. Open that link in the browser you use Mote in. Each browser profile pairs once.
@@ -37,8 +37,8 @@ The header says `looking…` or `webrtc` although the bridge runs.
 
 ## The page stays empty, or the bridge does not answer
 
-- **"Mote could not load all of its files."** The page has already tried again by itself. A network that changes while the page loads, as when a VPN goes on or off, can cause it. Press **try again**.
-- **Mote open in many windows.** A browser opens only six connections to the bridge for all of them together. Each window in sight uses one all the time; tabs out of sight use none unless they play. With six or more windows side by side, new ones say that the bridge did not answer: close some.
+- **"Mote could not load all of its files"** or **"Mote has not started yet".** Press **load again**. A network that changes while the page loads, as when a VPN goes on or off, can cause it. After a file failed, the page may have loaded itself again already.
+- **Mote open in many windows.** A browser opens only six connections to the bridge for all of them together. Each window in sight uses one all the time; tabs out of sight use none unless they play, save a file or serve a phone as its remote. A tab from which the browser downloads a file keeps one until the bridge has the whole file, or got nothing new of it for 10 minutes. With six or more windows side by side, new ones say that the bridge did not answer, or "Looking for the bridge… Close other Mote tabs if this stays": close some.
 
 ## Firewall prompts
 

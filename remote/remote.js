@@ -833,7 +833,6 @@ function start () {
   pairScreen()
 }
 start()
-globalThis.moteBoot?.started() // js/bootwatch.js
 // The installed remote focused by another pairing link (launch_handler focus-existing): it asks about that
 // one here. The visit's first entry repeats the address start() already read (bootUrl).
 let firstLaunch = true
