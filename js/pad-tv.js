@@ -287,12 +287,20 @@ export const PAD_TEXT = {
   pair: 'pair a remote',
   off: 'No phone can control this Mote.',
   intro: 'A phone can be its remote: arrows, play and pause, typing. It works while Mote is open here.',
-  paired: 'paired',
+  paired: 'phones that control this Mote',
   qr: 'Scan with the phone’s camera. The link works once, for 10 minutes.',
   full: n => `${n} remotes at most. Remove one first.`,
   insecure: 'Remotes need Mote opened over https.',
-  control: 'Use this device as a remote for another Mote:',
-  openRemote: 'open the remote',
+  noHost: 'A phone cannot control Mote in this browser.',
+  controls: 'Motes this device controls',
+  control: 'This device can be the remote of another Mote. On that Mote, open devices, then remotes, press “pair a remote” and copy the link. Paste it here.',
+  linkField: 'link from that Mote',
+  linkPair: 'pair',
+  linkBad: 'That is not a remote link from Mote.',
+  openRemote: 'open remote',
+  forget: 'forget',
+  forgetAsk: name => `Forget ${name}?`,
+  forgetBody: 'This device stops being its remote. Remove it there too, under devices, remotes.',
   noRemote: 'The remote could not be loaded. Check the connection and try again.',
   removeAsk: name => `Remove ${name}?`,
   removeBody: 'It loses control at once. It can be paired again.',
@@ -352,6 +360,9 @@ export function padLine (pad, live, now) {
   if (!pad.seen) return { dot: '', text: 'paired' }
   return { dot: '', text: 'last here ' + ago(now - pad.seen) }
 }
+
+/** The line of a Mote this device controls (pad-mount.js controlled). */
+export const controlLine = (t, now) => t.live ? { dot: 'live', text: 'connected' } : { dot: '', text: t.name ? 'last used ' + ago(now - t.used) : 'not connected yet' }
 
 export function ago (ms) {
   const m = Math.floor(Math.max(0, ms) / 60e3)

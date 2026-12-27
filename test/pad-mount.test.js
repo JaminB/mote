@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit, controlled, controlMark, rowFocus, remoteAble } from '../js/pad-mount.js'
+import { checkPhone } from '../js/pad-pair.js'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 
@@ -85,7 +86,7 @@ describe('what differs between the two shells', () => {
     expect(menuRows({ shell: 'page', offer: null, vibrate: false, paired: true })).toEqual(['surf', 'name', 'forget', 'help'])
   })
   it('the menu inside Mote never installs, it leads to the page that does', () => {
-    for (const offer of ['button', 'ios', null]) expect(menuRows({ shell: 'app', offer, vibrate: true, paired: true })).toEqual(['surf', 'vibrate', 'name', 'forget', 'own-app', 'help'])
+    for (const offer of ['button', 'ios', null]) expect(menuRows({ shell: 'app', offer, vibrate: true, paired: true })).toEqual(['surf', 'vibrate', 'name', 'forget', 'phones', 'own-app', 'help'])
   })
   it('a Mote never controls itself', () => {
     const tvs = [{ room: 'here' }, { room: 'there' }]
@@ -229,9 +230,13 @@ describe('the page under the layer', () => {
     p.visit('#/search?q=a')
     const location = { pathname: '/m/', search: '?x', hash: '' }
     const history = { state: { d: 2 }, replaceState (s, _, url) { put.push([s, url]); location.hash = url.slice(url.indexOf('#')) } }
-    putAddress(p, '#/search?q=ab', { history, location })
+    const shut = vi.fn()
+    putAddress(p, '#/search?q=ab', shut, { history, location }); expect(shut).not.toHaveBeenCalled()
     expect(put).toEqual([[{ d: 2 }, '/m/?x#/search?q=ab']])
     p.visit('#/remote'); expect(p.under('#/remote')).toBe('#/search?q=ab')
+    // put there while the layer is open (a share link read meanwhile): it is closed
+    putAddress(p, '#/t/x', shut, { history, location }); expect([shut.mock.calls.length, p.open(), location.hash]).toEqual([1, false, '#/t/x'])
+    expect(read('js/app.js')).toContain('const putPage = hash => putAddress(RM.at, hash, shutRemote)')
   })
   const at = () => overPage(h => h === '#/remote')
   it('opens over the page, which is not drawn again, there or on the way back', () => {
@@ -264,5 +269,46 @@ describe('the page under the layer', () => {
   })
   it('closes by going back over its own entry, else by giving the entry to the page', () => {
     expect([layerExit({ fresh: true }), layerExit({ fresh: false })]).toEqual(['back', 'replace'])
+  })
+})
+
+it('a browser can be a remote over https with WebRTC and Web Crypto; it needs no Web Locks for that', () => {
+  const env = { isSecureContext: true, RTCPeerConnection: class {}, crypto: { subtle: {} }, navigator: {} }
+  expect(remoteAble(env)).toBe(true)
+  for (const less of [{ isSecureContext: false }, { RTCPeerConnection: undefined }, { crypto: {} }, { crypto: undefined }]) expect(remoteAble({ ...env, ...less })).toBe(false)
+})
+
+describe('the Motes this device controls', () => {
+  const tvs = [{ room: 'a', id: '1', key: 'k', name: 'Den', used: 5 }, { room: 'me', id: '2', key: 'k', name: 'This', used: 9 }, { room: 'b', id: '3', key: 'k', name: '', used: 7 }]
+  it('the last used first, never this one, and no key among what the page draws', () => {
+    expect(controlled({ rec: { tvs }, own: ['me'] })).toEqual([{ room: 'b', id: '3', name: '', live: false, used: 7 }, { room: 'a', id: '1', name: 'Den', live: false, used: 5 }])
+  })
+  it('the connected one is marked, and is the one the header names', () => {
+    const list = controlled({ rec: { tvs }, own: ['me'], now: { room: 'a', live: true } })
+    expect(list.map(t => t.live)).toEqual([false, true])
+    expect(controlMark(list)).toEqual({ name: 'Den', live: true })
+    expect(controlled({ rec: { tvs }, now: { room: 'a', live: false } }).some(t => t.live)).toBe(false)
+  })
+  it('else the last used; none: no mark', () => {
+    expect(controlMark(controlled({ rec: { tvs }, own: ['me'] }))).toEqual({ name: '', live: false })
+    expect(controlMark([])).toBeNull()
+  })
+  it('a damaged record shows nothing', () => {
+    for (const raw of [null, 7, {}, { v: 2, tvs }, { v: 1, tvs: 'x' }, { v: 1, tvs }]) expect(controlMark(controlled({ rec: checkPhone(raw) }))).toBeNull()
+  })
+})
+
+describe('the focus when that list is drawn again', () => {
+  it('stays on its button while the row is there, also when the order changed', () => {
+    expect(rowFocus('co:b', ['a', 'b'], ['b', 'a'])).toBe('co:b')
+  })
+  it('its row gone: the same button of the row that took its place, else of the last one', () => {
+    expect(rowFocus('cf:a', ['a', 'b', 'c'], ['b', 'c'])).toBe('cf:b')
+    expect(rowFocus('cf:a', ['a', 'b', 'c'], ['c'])).toBe('cf:c')
+    expect(rowFocus('co:c', ['a', 'b', 'c'], ['a', 'b'])).toBe('co:b')
+  })
+  it('no row left: the heading; another key is left alone', () => {
+    expect(rowFocus('cf:a', ['a'], [])).toBe('controls')
+    expect(rowFocus('remote-link', ['a'], [])).toBe('remote-link')
   })
 })
