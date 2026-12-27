@@ -2416,14 +2416,20 @@ fn play_link_new(app: &App, cell: &Mutex<crate::share::Shares>) -> Response {
         Ok(x) => x,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
+    // held until the link is saved (`nearby`, then `shares`): no pair comes or goes meanwhile
+    let n = match nearby(app) {
+        Ok(c) => c.lock().unwrap(),
+        Err(r) => return r,
+    };
+    let paired = |link: &str| n.data.pairs.iter().any(|p| p.via.as_deref() == Some(link));
     let added = crate::share::commit(
         &mut *cell.lock().unwrap(),
         |s| {
-            s.add_play(id, key, now()).map_err(|()| {
+            s.add_play(id, key, now(), paired).map_err(|()| {
                 jerr(
                     StatusCode::CONFLICT,
                     format!(
-                        "at most {} codes at a time; revoke one first",
+                        "at most {} codes, counting each whose device can still play from here; revoke one first",
                         crate::playlink::MAX_PLAYS
                     ),
                 )
@@ -2431,54 +2437,46 @@ fn play_link_new(app: &App, cell: &Mutex<crate::share::Shares>) -> Response {
         },
         |s| save_shares(app, s),
     );
+    drop(n);
     if let Err(r) = added {
         return r;
     }
     Json(share_json(app, true)).into_response()
 }
 
-/// A play link goes, and what it made: the pair first, so that whatever ends the bridge in between
-/// leaves a used link and no pair. Both locks are held (`nearby` first, as for a claim), so no device
-/// claims the link meanwhile.
-fn play_link_revoke(app: &App, cell: &Mutex<crate::share::Shares>, id: &str) -> Response {
-    let mut n = match nearby(app) {
-        Ok(c) => c.lock().unwrap(),
-        Err(r) => return r,
-    };
-    match n.unpair_link(id, |d| save_nearby(app, d)) {
-        Ok(gone) => gone.iter().for_each(|pid| app.lender.forget(pid)),
-        Err(r) => return r,
-    }
-    let done = crate::share::commit(
-        &mut *cell.lock().unwrap(),
-        |x| {
-            x.revoke(id);
-            Ok(())
-        },
-        |x| save_shares(app, x),
-    );
-    done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
-}
-
 /// Revoked: a guest's link stops at its next request, a play link takes its pair with it.
 async fn share_link_revoke(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
-    let Some(cell) = &app.shares else {
-        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
-    };
-    let play = cell.lock().unwrap().plays.iter().any(|p| p.id == id);
-    if play {
-        return play_link_revoke(&app, cell, &id);
+    match &app.shares {
+        Some(cell) => link_revoke(&app, cell, &id),
+        None => jerr(StatusCode::CONFLICT, NO_DATA_DIR),
+    }
+}
+
+/// The pair first, then the link: when the second save fails, asking again finishes it. `nearby` is held
+/// over both, so a claim comes before them or finds the link gone.
+fn link_revoke(app: &App, cell: &Mutex<crate::share::Shares>, id: &str) -> Response {
+    let mut pairs = app.nearby.as_ref().map(|n| n.lock().unwrap());
+    // whatever `plays` still holds: a pair this link made goes with it. An ordinary link made none.
+    if let Some(n) = &mut pairs {
+        match n.unpair_link(id, |d| save_nearby(app, d)) {
+            Ok(gone) => gone.iter().for_each(|pid| app.lender.forget(pid)),
+            Err(r) => return r,
+        }
     }
     let mut s = cell.lock().unwrap();
-    if s.links.iter().any(|l| l.id == id) {
+    let play = s.plays.iter().any(|p| p.id == id);
+    if play && pairs.is_none() {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    }
+    if play || s.links.iter().any(|l| l.id == id) {
         // saved first: a failed save leaves the key live in memory as it is on disk
         if let Err(r) = crate::share::commit(
             &mut *s,
             |x| {
-                x.revoke(&id);
+                x.revoke(id);
                 Ok(())
             },
-            |x| save_shares(&app, x),
+            |x| save_shares(app, x),
         ) {
             return r;
         }
@@ -4804,6 +4802,79 @@ mod tests {
         assert_eq!(put(r#"{"on":false}"#).await.status(), StatusCode::OK);
         assert_eq!(state(), (false, false));
         assert!(share_port(&app).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The page's requests, for real over the whole `App`, with no listener: eight used links whose pairs
+    /// play, a ninth, a revoke; then a pair whose link is no longer listed; then an ordinary link.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoking_a_play_link_always_takes_its_pair_and_what_it_is_sent() {
+        use crate::nearby::{Data, Nearby, Pair};
+        let d = std::env::temp_dir().join(format!("mote-play-revoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let mut shares = crate::share::Shares::default();
+        let mut data = Data::default();
+        let pair = |i: usize, link: String| Pair {
+            pid: format!("p000000{i}"),
+            secret: [i as u8; 32],
+            name: format!("phone {i}"),
+            bid: format!("{i:016x}"),
+            ip: Ipv4Addr::new(192, 168, 1, 9),
+            made: 1,
+            stream: true,
+            via: Some(link),
+            new: false,
+        };
+        for i in 0..crate::playlink::MAX_PLAYS {
+            let (link, key) = (format!("k000000{i}"), crate::playlink::new_key().unwrap());
+            let at = now();
+            shares.add_play(link.clone(), key, at, |_| false).unwrap();
+            assert!(shares.spend(&link, at));
+            data.pairs.push(pair(i, link));
+        }
+        // as 0.10's first builds left it: the link dropped, its pair still there
+        data.pairs.push(pair(8, "k0000008".into()));
+        let key = "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40";
+        shares.add_link("k00000aa".into(), key.into(), 1).unwrap();
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            a.shares = Some(Mutex::new(shares));
+            a.nearby = Some(Mutex::new(Nearby::new(data).unwrap().0));
+        }
+        let cell = app.shares.as_ref().unwrap();
+        let revoke = |id: &str| {
+            let at = Path((String::new(), id.to_string()));
+            share_link_revoke(State(app.clone()), at)
+        };
+        let pids = || -> Vec<String> {
+            let n = app.nearby.as_ref().unwrap().lock().unwrap();
+            n.data.pairs.iter().map(|p| p.pid.clone()).collect()
+        };
+        // a ninth: refused, and every link stays to be revoked
+        assert_eq!(play_link_new(&app, cell).status(), StatusCode::CONFLICT);
+        assert_eq!(cell.lock().unwrap().plays.len(), 8);
+        // the first one revoked: its pair is gone and what was under way to it is cut, no other's
+        let (first, second) = (app.lender.cut_of("p0000000"), app.lender.cut_of("p0000001"));
+        assert_eq!(revoke("k0000000").await.status(), StatusCode::NO_CONTENT);
+        assert!(!pids().contains(&"p0000000".to_string()));
+        assert!(first.is_cancelled() && !second.is_cancelled());
+        assert_eq!((pids().len(), cell.lock().unwrap().plays.len()), (8, 7));
+        // now there is room again
+        assert_eq!(play_link_new(&app, cell).status(), StatusCode::OK);
+        // a pair whose link `plays` no longer holds goes too
+        let cut = app.lender.cut_of("p0000008");
+        assert_eq!(revoke("k0000008").await.status(), StatusCode::NO_CONTENT);
+        assert!(cut.is_cancelled() && !pids().contains(&"p0000008".to_string()));
+        // an ordinary link: only that link; an unknown id: nothing
+        let before = pids();
+        assert_eq!(revoke("k00000aa").await.status(), StatusCode::NO_CONTENT);
+        assert!(cell.lock().unwrap().links.is_empty());
+        assert_eq!(revoke("k00000bb").await.status(), StatusCode::NO_CONTENT);
+        assert_eq!((pids(), cell.lock().unwrap().plays.len()), (before, 8));
+        assert!(!second.is_cancelled());
         let _ = std::fs::remove_dir_all(&d);
     }
 

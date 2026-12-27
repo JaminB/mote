@@ -1666,12 +1666,13 @@ turns the setting off, and never moves sharing to another port than the saved on
 #### `POST /{token}/share/links`
 
 Makes a link. Answers like `GET /share`; `409` at 8 links. No body or `{"play": false}`: an ordinary link. `{"play": true}`
-(0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 open ones (one that is over
-makes room). Any other body is `400`. An ordinary link is never changed into a play link.
+(0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 that are open or whose pair
+is still there (the oldest other one makes room: expired, void, or used and its pair removed; revoke one to get room). Any other body is `400`. An ordinary link is never changed into a play link.
 
 #### `DELETE /{token}/share/links/{id}`
 
-Revokes a link at once. `204`, also for an unknown id. For a play link the pair it made goes first, then the link, and pieces
+Revokes a link at once. `204`, also for an unknown id. For a play link the pair it made (`via`) goes first, then the link, also when
+`plays` no longer lists it, and pieces
 on their way to that device are cut. `500` when a file could not be written: ask again (the pair may be gone already).
 
 ### The share listener (guests)
