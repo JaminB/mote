@@ -54,7 +54,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 # commit, never a branch. librqbit's own sibling crates (librqbit-core, librqbit-dht, ...) come from the
 # same commit, their code as published. Drop this when a published librqbit has it.
 [patch.crates-io]
-librqbit = { git = "https://github.com/JaminB/rqbit", rev = "851ffa56a67f5bcced55c60d81a19eb7f6359330" }
+librqbit = { git = "https://github.com/JaminB/rqbit", rev = "74c806dce950254b336fc8af049f3af5e0bd9864" }
 
 [profile.release]
 opt-level = "z"

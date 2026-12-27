@@ -1978,7 +1978,7 @@ fn span_of(h: &ManagedTorrent, file: usize) -> Option<crate::stuck::Span> {
 /// torrent is not live.
 fn in_flight(h: &ManagedTorrent, piece: u32) -> Option<(u64, usize)> {
     let i = h.inflight_holder(piece)?;
-    Some((i.held.as_secs(), i.walkers.len()))
+    Some((i.in_flight.as_secs(), i.helping))
 }
 
 /// librqbit's own per-file counter (`TorrentStats::file_progress`): the one place the bridge reads
@@ -3335,7 +3335,7 @@ mod tests {
             assert_eq!(
                 body_of(&code, "fnin_flight("),
                 "fnin_flight(h:&ManagedTorrent,piece:u32)->Option<(u64,usize)>{\
-                 leti=h.inflight_holder(piece)?;Some((i.held.as_secs(),i.walkers.len()))}"
+                 leti=h.inflight_holder(piece)?;Some((i.in_flight.as_secs(),i.helping))}"
             );
             assert_eq!(
                 body_of(&code, "fnspan_of("),
