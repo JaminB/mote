@@ -97,7 +97,7 @@ export function playRow (p, pairs = [], since = 0, known = true) {
   if (p.state === 'open' && left > 0) return { state: 'open', text: `for one device, once · ${leftWords(left)}`, act: 'revoke', pair }
   if (p.state === 'used' && !known) return { state: 'used', text: 'used', act: 'revoke', pair, unsure: true }
   if (p.state === 'used') return { state: 'used', text: 'used · that device was removed', act: 'remove', pair }
-  if (p.state === 'void') return { state: 'void', text: 'ended: its key was sent over the network unprotected', act: 'remove', pair }
+  if (p.state === 'void') return { state: 'void', text: 'ended: the bridge was started again, or its key was sent over the network unprotected', act: 'remove', pair }
   return { state: 'expired', text: 'ran out before a device used it', act: 'remove', pair }
 }
 
@@ -134,14 +134,14 @@ export function codeError (status, why = '', error = '', addr = '') {
   switch (why) {
     case 'used': return 'That code was used already. It works for one device, once: make a new one on the other computer. If it was not you, remove the device that used it there, under sharing.'
     case 'expired': return 'That code ran out: it works for 10 minutes. Make a new one on the other computer.'
-    case 'void': return 'That code was ended, because its key was sent over the network unprotected. Make a new one on the other computer.'
+    case 'void': return 'That code was ended: the bridge there was started again, or its key was sent over the network unprotected. Make a new one on the other computer.'
     case 'full': return 'The other computer allows 16 devices already. Remove one there, then open this code again.'
     case 'no': return 'The other computer does not let this device in: it is blocked there, or this code is from this very device.'
     case 'refused': return 'The other computer does not know that code. It may have been revoked, or the bridge there is older than 0.10.'
     case 'busy': return 'Too many wrong codes came from here. Try again in a few minutes.'
     case 'unreachable': return `No answer${addr ? ` at ${addr}` : ''}. Check that sharing is on there and that both devices are on the same network, or both on Tailscale.`
     case 'bad': return 'What answered is not the bridge that made this code. Make a new one on the other computer.'
-    case 'lost': return 'The other computer stopped answering at the last step, so the code may be used up. Remove this device there, under sharing, and make a new code.'
+    case 'lost': return 'The last step did not finish, and the other computer may have let this device in. Look there, under sharing: remove this device if it is listed, then make a new code.'
   }
   const e = String(error || '')
   if (status === 0) return 'This needs the bridge on this device.'
@@ -151,7 +151,7 @@ export function codeError (status, why = '', error = '', addr = '') {
   if (status === 404 || status === 405) return TEXT.tooOld
   if (status === 409) return 'This bridge already remembers 8 others. Remove one first, then open this code again.'
   if (status === 400) return 'That is not a code from a bridge.'
-  return 'This bridge could not save the connection. The code may be used up: remove this device on the other computer, and make a new code.'
+  return 'This bridge could not begin to connect. The code was not used: open it again.'
 }
 
 /** The dialog for a play link: what the press agrees to. available, on: play from your other Motes on this device (null: not known). */
@@ -160,7 +160,7 @@ export function consentLines ({ available, on }) {
 }
 
 /** After connecting: entries this device had for the same computer already. names: theirs. */
-export const sameWords = names => `This device already knew that computer as ${names.map(n => `“${n}”`).join(' and ')}. ${names.length > 1 ? 'Those entries still show' : 'That entry still shows'} its list, but only the new one can play from it.`
+export const sameWords = names => `That computer says it is the one this device already knows as ${names.map(n => `“${n}”`).join(' and ')}. ${names.length > 1 ? 'Those entries still show' : 'That entry still shows'} its list, but only the new one can play from it. Remove nothing you are not sure about.`
 
 /**
  * Whose list names this torrent, from the listings the page already holds: null when nobody's does, its name when

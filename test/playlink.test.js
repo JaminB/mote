@@ -73,7 +73,8 @@ describe('opening a code', () => {
     for (const s of said) expect(s).not.toContain('raw')
     expect(codeError(502, 'unreachable', '', '192.168.1.20:6683')).toContain('No answer at 192.168.1.20:6683.')
     expect(codeError(502, 'unreachable')).toMatch(/^No answer\. /)
-    expect(codeError(502, 'lost')).toContain('Remove this device there')
+    for (const st of [502, 500]) expect(codeError(st, 'lost')).toContain('remove this device if it is listed') // also when this bridge could not store it
+    expect(codeError(409, 'void')).toContain('started again'); expect(playRow({ ...P, state: 'void', left: 0 }).text).toContain('started again')
   })
   it('says what this side refused', () => {
     expect(codeError(0)).toContain('needs the bridge')
@@ -83,7 +84,7 @@ describe('opening a code', () => {
     expect(codeError(404)).toBe(TEXT.tooOld)
     expect(codeError(409)).toContain('remembers 8 others')
     expect(codeError(400)).toBe('That is not a code from a bridge.')
-    expect(codeError(500)).toContain('could not save')
+    expect(codeError(500)).toContain('was not used')
   })
   it('says before the press what it agrees to, and the switch it turns on', () => {
     expect(consentLines({ available: true, on: true })).toEqual([TEXT.consent, TEXT.once])
