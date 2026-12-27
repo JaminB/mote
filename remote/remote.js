@@ -8,7 +8,7 @@
 // both show side by side. A Mote that does not answer gets a card of its own, with the other pairings.
 import { h, icon, toast, modal } from '../js/ui.js'
 import { KNOWN_TRACKERS } from '../js/codec.js'
-import { parsePair, checkPhone, addTv, usedTv, forgetTv, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
+import { parsePair, checkPhone, addTv, usedTv, hintTv, forgetTv, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
 import { connectPad } from '../js/pad-client.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
@@ -157,6 +157,8 @@ function heard (m) {
     if (r.url) { S.arts = keepArt(S.arts, m.id, r.url); drawArt() }
     return
   }
+  // where that Mote's bridge answers now (pad-meet.js): asked at the next connection
+  if (m.t === 'at') { S.rec = hintTv(S.rec, S.tv.room, m.h); save(); S.tv = S.rec.tvs.find(t => t.room === S.tv.room) || S.tv; return }
   if (m.t !== 'state') return
   const now = Date.now()
   if (m.play) S.skew = nextSkew(S.skew, m.play.at, now)

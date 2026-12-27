@@ -281,6 +281,8 @@ export const PAD_TEXT = {
   pairedToast: name => `${name} paired`,
   waiting: 'waiting for the phone',
   unnamed: 'phone',
+  meet: 'let phones find this computer on your network and over Tailscale',
+  meetWhat: 'The bridge then answers one question, “what is my address?”, for devices on this computer’s private networks.',
   renameAsk: 'Rename remote',
   unsaved: 'Could not save the remotes on this device. Nothing changed.',
   onDesktop: 'This link pairs a phone as a remote. Open it on the phone.'

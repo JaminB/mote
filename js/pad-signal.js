@@ -129,9 +129,10 @@ export function hostSignal ({ trackers, hash, peer, WebSocket, onOffer, onReach 
  * tracker hands a copy to that many peers of the room and one of them is the page), and resolve with the
  * first answer to any of them ({ answer, from }); only the page answers, and later answers are not read.
  * Reject after `timeoutMs` ('timeout'; 'offline' when no tracker is connected then), or once every tracker
- * failed or closed ('offline'): with none left no answer can come. Sockets close either way.
+ * failed or closed ('offline'): with none left no answer can come; or when `signal` (an AbortSignal) says the offer is
+ * no longer wanted ('closed'): one still reaching a tracker is then never sent. Sockets close either way.
  */
-export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, timers = globalThis, timeoutMs = 12000 }) {
+export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, timers = globalThis, timeoutMs = 12000, signal }) {
   const mine = new Set(offerIds)
   const offers = [...mine].map(id => ({ offer, offer_id: id }))
   return new Promise((resolve, reject) => {
@@ -144,14 +145,17 @@ export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, t
       for (const ws of socks) { try { ws.close() } catch { /* already gone */ } }
       err ? reject(err) : resolve(val)
     }
+    const stop = () => finish(Object.assign(new Error('not wanted'), { code: 'closed' }))
     const noTracker = () => Object.assign(new Error('no tracker'), { code: 'offline' })
     const timer = timers.setTimeout(() => finish(up.size ? Object.assign(new Error('not answering'), { code: 'timeout' }) : noTracker()), timeoutMs)
+    if (signal?.aborted) return stop()
+    signal?.addEventListener('abort', stop, { once: true })
     const fail = () => { if (++ended === trackers.length) finish(noTracker()) }
     for (const url of trackers) {
       let ws
       try { ws = new WebSocket(url) } catch { fail(); continue }
       socks.push(ws)
-      ws.onopen = () => { up.add(ws); try { ws.send(announce(hash, peer, { event: 'started', numwant: offers.length, offers })) } catch { /* already gone */ } }
+      ws.onopen = () => { if (done) return; up.add(ws); try { ws.send(announce(hash, peer, { event: 'started', numwant: offers.length, offers })) } catch { /* already gone */ } }
       ws.onmessage = ev => {
         const f = readFrame(ev.data, hash)
         if (f?.answer && mine.has(f.offerId)) finish(null, { answer: f.answer, from: f.from })

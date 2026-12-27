@@ -92,7 +92,7 @@ const rateWords = n => `${+(n / MB).toFixed(2)} MB/s`
 const GROUPS = [
   { id: 'storage', label: 'storage', fields: ['cacheLimit'] },
   { id: 'speed', label: 'speed', fields: ['downLimit', 'upLimit'] },
-  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'health', 'localDiscovery', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'] },
+  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'health', 'localDiscovery', 'meet', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'] },
   { id: 'motes', label: 'your other Motes', fields: ['fromMotes'] },
   { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] },
   { id: 'startup', label: 'startup', fields: ['autostart'] }
@@ -105,6 +105,7 @@ const FIELDS = {
   trackerList: { label: 'public tracker list', kind: 'toggle', help: 'Once a day the bridge fetches a list of public trackers from raw.githubusercontent.com (GitHub), which sees this computer’s address, so torrents find more peers. The trackers on it, chosen by the list’s maintainers, then get this computer’s address and the info-hashes of torrents that are not private, as any tracker does. Never for private torrents. Off: only the trackers built into the bridge.' },
   health: { label: 'stream health', kind: 'toggle', help: 'Shows how well each torrent would stream. The bridge asks a few public trackers from its own list how many share it, which tells them this computer’s address and the torrents asked about, also ones only looked at. Never for private torrents.' },
   localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Finds peers on this network. With incoming connections on, it also announces your running torrents to it.' },
+  meet: { label: 'meeting point', kind: 'toggle', help: 'Lets a phone used as a remote find this computer on your home network and over Tailscale: the bridge answers one question, “what is my address?”, for devices on this computer’s private networks. Windows may ask once to allow it.' },
   upload: { label: 'send to peers', kind: 'toggle', help: 'While a torrent is fetching, never after it is done. Off: fetch only; some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
   incoming: { label: 'incoming connections', kind: 'toggle', help: 'On: this computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach it. It helps only if that port is forwarded to this computer by the router or a VPN. Anyone who connects and names a torrent that is running learns this computer has it. Windows may ask once to allow it.' },
@@ -155,7 +156,7 @@ export function settingsModel (info) {
         restart: atStart.has(key),
         pending: pending.has(key),
         locked: locked.has(key),
-        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : (key === 'incoming' && incomingNote(info)) || (atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : key === 'health' ? healthNote(info) : '')
+        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : (key === 'incoming' && incomingNote(info)) || (key === 'meet' && meetNote(info)) || (atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : key === 'health' ? healthNote(info) : '')
       }
     })
   })).filter(g => g.fields.length)
@@ -228,6 +229,20 @@ export function incomingNote (info) {
   if (n) return `listening on port ${port} · ${plural(n, 'peer')} connected in`
   if (t.reached === true) return `listening on port ${port} · none connected in now`
   return `listening on port ${port} · no peer has connected in yet; the port may not be reachable`
+}
+
+/**
+ * How the meeting point stands (GET /bridge `meet`, 0.10: numbers, booleans and a fixed word), in words; '' when it
+ * is off or the bridge does not say (an older bridge).
+ */
+export function meetNote (info) {
+  const m = info?.meet
+  if (!m || typeof m !== 'object' || m.on !== true) return ''
+  if (m.waiting === 'port') return 'another program uses its port; the bridge keeps trying'
+  if (m.waiting === 'network') return 'waiting until this computer is on a network'
+  if (!Number.isInteger(m.port)) return 'starting'
+  const heard = Number.isInteger(m.heard) && m.heard >= 0 ? `a device last asked ${m.heard < 60 ? 'just now' : fmtUptime(m.heard) + ' ago'}` : 'no other device has asked yet'
+  return `answering on UDP port ${m.port} · ${heard}`
 }
 
 // A saved value as the text box shows it ('' = the default / no limit).

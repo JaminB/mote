@@ -8,6 +8,7 @@
 import { parseMagnet } from './codec.js'
 import { SHARED_MAX } from './routes.js'
 import { plural, fmtBytes } from './format.js'
+import { isPrivate } from './ip.js'
 
 export const MAX_NAME = 32
 export const NAME_SHOWN = 16 // characters of a bridge's name in its pivot (full in the title and on its page)
@@ -101,12 +102,7 @@ export function remoteAddr (x) {
   return { ip: String(x?.addr || '').split(':')[0], label: '' }
 }
 
-/** RFC 1918 or CGNAT/Tailscale (100.64.0.0/10). Only for the words: the bridge enforces what it may call. */
-export function isPrivate (ip) {
-  const o = String(ip).split('.').map(Number)
-  if (o.length !== 4 || o.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
-  return o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168) || (o[0] === 100 && o[1] >= 64 && o[1] <= 127)
-}
+export { isPrivate }
 
 // control characters, and those that draw nothing or turn the text around: with them one name can look like
 // another (the same set as clean_name in bridge/src/share.rs)
