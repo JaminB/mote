@@ -146,6 +146,39 @@ describe('a refused pairing', () => {
   })
 })
 
+describe('mounted again, with the pairing not connected yet', () => {
+  const mount = async (opts = {}) => { tries.length = said.length = 0; mounted = (await import('../remote/remote.js')).mountRemote(layer, opts); await settle() }
+  const pairing = async () => (await import('../js/pad-pair.js')).parsePair(link())
+  it('refused after a reload: the one that worked comes back and is used', async () => {
+    const before = saved().tvs[0]; store.set(STORE, JSON.stringify(addTv(saved(), await pairing(), Date.now())))
+    expect(saved().tvs[0].was.id).toBe(before.id)
+    await mount(); tries[0].no('used'); await settle()
+    expect(saved().tvs).toEqual([before]); expect(tries.at(-1).opts.tv.id).toBe(before.id); expect(toasts).toHaveLength(1)
+    tries.at(-1).no('gone'); await settle(); expect(S().state).toBe('gone') // that one refused too: said, not tried for ever
+  })
+  it('opened with a link: asks, and contacts nothing before "pair"', async () => {
+    await mount({ pair: await pairing() })
+    expect(layer.querySelector('form').attrs.id).toBe('r-pairing')
+    document.dispatch('visibilitychange'); await settle()
+    expect([tries.length, said.filter(m => !m.end)]).toEqual([0, []]) // the mount before this one says it ends
+  })
+  it('opened with this very Mote\'s link: refused, and the remote opens as usual', async () => {
+    const own = { room: newHost().room, ...newPad() }
+    await mount({ pair: own, own: () => [own.room] })
+    expect([tries.length, toasts.length, S().tv.name]).toEqual([1, 1, 'Den'])
+  })
+  it('a link while it tries: the try ends and says so; one while connected: it is no longer', async () => {
+    const now = vi.fn(); await mount({ onChange: now })
+    mounted.ask(await pairing())
+    expect([tries[0].opts.signal.aborted, said.at(-1).end, S().state]).toEqual([true, true, 'idle'])
+    layer.querySelectorAll('button').find(b => b.textContent === 'cancel').dispatch('click'); await settle()
+    expect(tries).toHaveLength(2); await connected(); expect(now).toHaveBeenLastCalledWith(expect.objectContaining({ live: true }))
+    mounted.ask(await pairing())
+    expect(tries[1].sess.close).toHaveBeenCalledTimes(1); expect(now).toHaveBeenLastCalledWith({ room: '', live: false })
+    document.dispatch('visibilitychange'); window.dispatch('online'); await settle(); expect(tries).toHaveLength(2)
+  })
+})
+
 describe('the keyboard inside Mote', () => {
   it('a held arrow steps as often as a held button; quick presses all count', async () => {
     const { sess } = await connected()

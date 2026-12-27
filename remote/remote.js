@@ -96,8 +96,8 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile, other: shell === 'app' ? 'computer' : 'phone' })
   const tvName = () => S.tv?.name || 'Mote'
-  // this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
-  const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
+  // this pairing never connected: a Mote gives its name when it does, and what a new link for a known one replaced is kept until then
+  const fresh = () => !!S.tv && (!S.tv.name || !!S.tv.was || S.undo?.room === S.tv.room)
   const live = () => S.state === 'live' && !!S.sess
   const onNow = () => ({ room: S.tv?.room || '', live: live() })
 
@@ -178,7 +178,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       S.saw = e.saw || null
       if (RETRIED.has(st) && S.wasLive) return lost(st)
       S.wasLive = false
-      if (undoPairing(st) && S.undo?.room === S.tv.room) return undoPair(st)
+      if (undoPairing(st) && (S.undo?.room === S.tv.room || S.tv.was)) return undoPair(st)
       giveUp()
       setState(st)
     } finally { one.stop() }
@@ -210,9 +210,10 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   listen(document, 'freeze', () => { if (!live()) giveUp() })
 
   // A new pairing failed for good: what it replaced comes back, in the list as every window has it now, and the phone
-  // says why on the Mote it had before.
+  // says why on the Mote it had before. After a reload only the entry knows what it replaced (pad-pair `was`).
   function undoPair (st) {
-    const was = S.undo; S.undo = null
+    const was = S.undo?.room === S.tv.room ? S.undo : { room: S.tv.room, id: S.tv.id, back: [], from: S.tv.room }
+    S.undo = null
     giveUp()
     S.rec = withoutAdded(load() || S.rec, was); save()
     toast(lineWords(statusLine(st, tvName(), { fresh: true }), w, tvName()).text, 'bad')
@@ -968,6 +969,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     }
     const p = shell === 'page' ? bootPage() : null
     if (p) return askPair(p)
+    if (pair && !mine(pair)) return ask(pair) // before anything is contacted
     home()
     if (pair) ask(pair)
   }
@@ -984,9 +986,10 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       ask(p)
     })
   }
-  // A pairing link while the remote is open. One with this very Mote is refused, and nothing else changes.
+  // A pairing link opened in the remote. One with this very Mote is refused, and nothing else changes. Else the
+  // connection ends, and none is made behind the question: "cancel" goes back to the Mote used last.
   function ask (p) {
-    if (!mine(p)) drop()
+    if (!mine(p)) { hints.stop(); drop(); giveUp(); S.tv = null; S.wasLive = false; setState('idle') }
     askPair(p)
   }
 

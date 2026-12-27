@@ -123,9 +123,8 @@ const rlayer = $('#remote-layer')
 const REMOTE_FULL = matchMedia('(max-width: 640px), (max-height: 560px)') // it covers the page (style.css .rlayer)
 const REMOTE_LOW = matchMedia('(max-height: 560px)') // and the dock
 const pageHash = () => RM.at.under(location.hash)
-// Puts hash in the address in place of the one there; the remote may have been opened meanwhile (a share link takes a
-// moment to read), and then it closes as it does when the user goes to another page.
-function putPage (hash) { if (putAddress(RM.at, hash).layer === 'close') shutRemote() }
+// Puts hash in the address in place of the one there; closes the remote if it was opened meanwhile.
+const putPage = hash => putAddress(RM.at, hash, shutRemote)
 const pageRoute = () => parseRoute(pageHash())
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in

@@ -171,11 +171,12 @@ export function overPage (isLayer) {
 
 /**
  * Puts hash in the address in place of the one there, and tells at (overPage) that this is the page now: replaceState
- * fires no hashchange, and a page not told of would be drawn as the one before it.
+ * fires no hashchange, and a page not told of would be drawn as the one before it. The layer may have been opened
+ * meanwhile (a share link takes a moment to read): then shut() closes it, as going to another page does.
  */
-export function putAddress (at, hash, { history, location } = globalThis) {
+export function putAddress (at, hash, shut, { history, location } = globalThis) {
   history.replaceState(history.state, '', location.pathname + location.search + hash)
-  return at.visit(location.hash)
+  if (at.visit(location.hash).layer === 'close') shut()
 }
 
 /**
