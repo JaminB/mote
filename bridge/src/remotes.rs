@@ -1560,7 +1560,11 @@ mod tests {
     #[test]
     fn a_list_over_tailscale_corrects_only_the_home_address() {
         let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
-        let (old, new, ts) = (ip("192.168.1.20"), ip("192.168.1.31"), ip("100.101.102.103"));
+        let (old, new, ts) = (
+            ip("192.168.1.20"),
+            ip("192.168.1.31"),
+            ip("100.101.102.103"),
+        );
         let ts2 = ip("100.64.9.9");
         // accepted: the stored home address replaced in its place, first or second, or an empty one filled
         assert_eq!(
@@ -1578,10 +1582,7 @@ mod tests {
         assert_eq!(learn_home(ts, Some(old), ts, Some(old)), None);
         // a list from the home address itself, also with a second home address the owner gave
         assert_eq!(learn_home(old, Some(ts), old, Some(new)), None);
-        assert_eq!(
-            learn_home(old, Some(ip("10.0.0.2")), old, Some(new)),
-            None
-        );
+        assert_eq!(learn_home(old, Some(ip("10.0.0.2")), old, Some(new)), None);
         // not from an address stored for it, and two Tailscale addresses keep their places
         assert_eq!(learn_home(old, Some(ts), ts2, Some(new)), None);
         assert_eq!(learn_home(ts, Some(ts2), ts, Some(new)), None);
@@ -1607,7 +1608,10 @@ mod tests {
         }
         assert_eq!(said_home(b"{}"), None);
         let bid = |b: &str| said_bid(format!(r#"{{"v":1,"bid":{b}}}"#).as_bytes());
-        assert_eq!(bid(r#""0123456789abcdef""#), Some("0123456789abcdef".into()));
+        assert_eq!(
+            bid(r#""0123456789abcdef""#),
+            Some("0123456789abcdef".into())
+        );
         for none in [r#""0123456789ABCDEF""#, r#""0123""#, "7", "null"] {
             assert_eq!(bid(none), None, "{none}");
         }
@@ -1640,7 +1644,11 @@ mod tests {
     async fn a_moved_home_address_is_kept_only_after_that_bridge_answered_there() {
         let p = server(hostile).await;
         let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
-        let (old, new, ts) = (ip("192.168.1.20"), ip("192.168.1.31"), ip("100.101.102.103"));
+        let (old, new, ts) = (
+            ip("192.168.1.20"),
+            ip("192.168.1.31"),
+            ip("100.101.102.103"),
+        );
         let me = ip("192.168.1.5");
         let r = Remote {
             ip: old,
@@ -1686,7 +1694,11 @@ mod tests {
     #[test]
     fn a_moved_address_and_an_id_are_stored_only_for_the_link_that_said_them() {
         let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
-        let (old, new, ts) = (ip("192.168.1.20"), ip("192.168.1.31"), ip("100.101.102.103"));
+        let (old, new, ts) = (
+            ip("192.168.1.20"),
+            ip("192.168.1.31"),
+            ip("100.101.102.103"),
+        );
         const BID: &str = "0123456789abcdef";
         let mut link = n("192.168.1.20", KEY);
         link.alt = Some(ts);
@@ -1696,7 +1708,10 @@ mod tests {
         assert!(!r.learn_home("a1b2c3d4", MOVED, was, next), "another key");
         assert!(!r.learn_home("ffffffff", KEY, was, next), "another bridge");
         let stale = (old, None);
-        assert!(!r.learn_home("a1b2c3d4", KEY, stale, next), "stale snapshot");
+        assert!(
+            !r.learn_home("a1b2c3d4", KEY, stale, next),
+            "stale snapshot"
+        );
         assert_eq!((r.list[0].ip, r.list[0].alt), was, "nothing changed");
         assert!(r.learn_home("a1b2c3d4", KEY, was, next));
         assert_eq!((r.list[0].ip, r.list[0].alt), next);

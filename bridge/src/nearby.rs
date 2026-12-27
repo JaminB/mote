@@ -2566,7 +2566,10 @@ mod tests {
         let to = |all: &[Found]| -> Vec<Ipv4Addr> {
             moved(all, &hosts).into_iter().map(|(_, a, _)| a).collect()
         };
-        assert_eq!(to(&[other.clone(), at("192.168.1.41")]), [ip("192.168.1.41")]);
+        assert_eq!(
+            to(&[other.clone(), at("192.168.1.41")]),
+            [ip("192.168.1.41")]
+        );
         assert_eq!(to(&[other]), [] as [Ipv4Addr; 0], "another bridge");
         // it still answers where it is stored: whoever else uses its id is not asked
         assert!(to(&[at("192.168.1.41"), at("192.168.1.33")]).is_empty());

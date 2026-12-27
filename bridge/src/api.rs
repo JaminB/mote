@@ -3302,9 +3302,7 @@ async fn learn_remote_home(
     let Some(next) = rm::confirm_home(&r, from, said, mine, ask).await else {
         return;
     };
-    change_link(&app, |x| {
-        x.learn_home(&r.id, &r.key, (r.ip, r.alt), next)
-    });
+    change_link(&app, |x| x.learn_home(&r.id, &r.key, (r.ip, r.alt), next));
 }
 
 /// A change this bridge makes to a link by itself: saved, or not made. `f` says whether it changed.
