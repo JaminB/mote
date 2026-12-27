@@ -443,6 +443,8 @@ js/viewing.js   the viewing lease: what this page's players watch, the open titl
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
+js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one with a key is never a search and leaves
+                the address before the bridge is asked (tested)
 js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)

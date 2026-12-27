@@ -305,6 +305,7 @@ async function pcall (path, init, bytes = false) {
     try { const w = JSON.parse(text)?.why; if (typeof w === 'string') why = w.slice(0, 32) } catch { /* not JSON: no reason word */ }
     throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why })
   }
+  if (r.status === 204) return null
   return bytes ? new Uint8Array(await r.arrayBuffer()) : r.json()
 }
 export const plugins = {
@@ -345,7 +346,7 @@ export const share = {
   // wait (0.10): keep the wish when sharing cannot start now. Only for a page that shows it and can take it back (js/remotes.js shareChange).
   set: change => pcall('/share', jbody('PUT', change)),
   newLink: ({ play = false } = {}) => pcall('/share/links', play ? jbody('POST', { play: true }) : { method: 'POST' }),
-  revoke: id => call('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
+  revoke: id => pcall('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
 }
 // Bridges on the same network (bridge/API.md, "Bridges nearby"): js/nearby.js reads and words the answers.
 export const nearby = {

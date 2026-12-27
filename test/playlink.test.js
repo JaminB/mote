@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, revokeWords, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT } from '../js/playlink.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT } from '../js/playlink.js'
 
 const KEY = 'p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40'
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -47,7 +47,8 @@ describe('a code\'s row', () => {
     expect(playRow({ ...P, state: 'void', left: 0 })).toMatchObject({ state: 'void', act: 'remove' })
   })
   it('says what revoking takes away', () => {
-    expect(revokeWords(playRow(P, [DEN]))).toMatch(/^Den loses access at once/)
+    const words = revokeWords(playRow(P, [DEN])); expect(words).toMatch(/^Den can no longer play from here/); expect(words).not.toContain('ordinary link')
+    expect(revokeWords(playRow(P, [DEN]), true)).toContain('If it also has an ordinary link, it still sees the list')
     expect(revokeWords(playRow(P))).toBe(TEXT.revokeOpen)
   })
 })
@@ -162,5 +163,42 @@ describe('the requests', () => {
     const off = bridge.onNew(n => heard.push(n))
     es.onmessage({ data: '{"_new":1}' }); off(); es.onmessage({ data: '{"_new":2}' })
     expect(heard).toEqual([1])
+  })
+})
+
+describe('answers that do not come', () => {
+  it('the notice of a new device is read for until the device is there', () => {
+    expect(pairsDue(1, undefined)).toBe(true); expect(pairsDue(1, [DEN])).toBe(!DEN.isNew)
+    expect(pairsDue(1, [{ ...DEN, isNew: false }])).toBe(true); expect(pairsDue(1, [{ ...DEN, isNew: true }])).toBe(false); expect(pairsDue(0, undefined)).toBe(false)
+  })
+  it('a used code says that its device was removed only after the devices were read since', () => {
+    const u = usedCodes(); const used = { ...P, state: 'used' }
+    u.read(900); u.seen([used], 1000); expect(u.knows(P.id)).toBe(false)
+    const row = playRow(used, undefined, 0, u.knows(P.id))
+    expect(row).toMatchObject({ text: 'used', act: 'revoke', pair: null }); expect(revokeWords(row)).toMatch(/^The device that used it can no longer play from here/)
+    u.seen([used], 5000); u.read(1500); expect(u.knows(P.id)).toBe(true); u.read(10); expect(u.knows(P.id)).toBe(true)
+    expect(playRow(used, [], 0, true)).toMatchObject({ act: 'remove' }); expect(playRow(used, [{ ...DEN, via: P.id }], 0, false).act).toBe('revoke')
+    u.seen(null, 1)
+  })
+  it('a shown code runs out by the clock from its last answer', () => {
+    expect(sinceRead(0, 5000)).toBe(0); expect(sinceRead(1000, 601900)).toBe(600); expect(sinceRead(9000, 1000)).toBe(0)
+    expect(playRow(P, [], sinceRead(1000, 602000)).state).toBe('expired')
+  })
+  it('a failed revoke is told in words', () => {
+    for (const s of [undefined, 0, 404, 500]) expect(revokeError(s)).not.toMatch(/[{}\d]/)
+    expect(revokeError(500)).toContain('may still work'); expect(revokeError(404)).toBe('It is gone already.')
+  })
+})
+describe('revoking through the bridge', () => {
+  it('an answer without a body is done; a refusal comes in words, not as JSON', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ port: '1', token: 'a'.repeat(32) }), setItem () {} })
+    vi.stubGlobal('location', { protocol: 'https:', hostname: 'example.org' })
+    let es; vi.stubGlobal('EventSource', class { constructor () { es = this } close () {} })
+    vi.resetModules()
+    const bridge = await import('../js/bridge.js'); const up = bridge.probe(); es.onopen(); await up
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 204 })); expect(await bridge.share.revoke('k0123456')).toBeNull()
+    vi.stubGlobal('fetch', async () => new Response('{"error":"in words"}', { status: 500 }))
+    await expect(bridge.share.revoke('k0123456')).rejects.toMatchObject({ message: 'in words', status: 500 })
+    vi.unstubAllGlobals()
   })
 })

@@ -63,21 +63,56 @@ export const madeNow = (before, after) => (playsOf(after) || []).find(p => p.sta
 export const leftWords = secs => secs >= 60 ? `${Math.ceil(secs / 60)} min left` : secs > 0 ? 'less than a minute left' : 'over'
 
 /**
- * A code's row. pairs: checkNearby's (a pair's `via` names the code that made it); since: seconds since the share
- * was read. -> { state, text, act: 'revoke' (it takes something away) | 'remove' (only the line), pair: the device or null }
+ * Must GET /nearby be read again for the notice of a new device? fresh: the events stream's count of them; pairs:
+ * checkNearby's, or none yet. A read that failed must not lose the notice.
  */
-export function playRow (p, pairs = [], since = 0) {
+export const pairsDue = (fresh, pairs) => fresh > 0 && !(pairs || []).some(p => p.isNew)
+
+/**
+ * When each code was first seen as used, and whether the devices were read since: only then does a used code without
+ * its device mean that the device was removed. seen(plays, now): after each read of the share; read(at): a read of the
+ * devices that began at `at` arrived; knows(id).
+ */
+export function usedCodes () {
+  const used = new Map(); let readAt = 0
+  return {
+    seen (plays, now) { for (const p of plays || []) if (p.state === 'used' && !used.has(p.id)) used.set(p.id, now) },
+    read (at) { if (at > readAt) readAt = at },
+    knows: id => used.has(id) && readAt > used.get(id)
+  }
+}
+
+/** Seconds since the answer that is shown was asked for; a failed read since then changes nothing. */
+export const sinceRead = (readAt, now) => readAt > 0 ? Math.max(0, Math.floor((now - readAt) / 1000)) : 0
+
+/**
+ * A code's row. pairs: checkNearby's (a pair's `via` names the code that made it); since: seconds since the share
+ * was read; known: the devices were read after the code was used (usedCodes). -> { state, text, act: 'revoke' (it takes something away) | 'remove' (only the line), pair: the device or null,
+ * unsure: used, by a device not known yet }
+ */
+export function playRow (p, pairs = [], since = 0, known = true) {
   const pair = pairs.find(x => x.via === p.id) || null
   if (pair) return { state: 'used', text: `used by ${pair.name}`, act: 'revoke', pair }
   const left = p.left - since
   if (p.state === 'open' && left > 0) return { state: 'open', text: `for one device, once · ${leftWords(left)}`, act: 'revoke', pair }
+  if (p.state === 'used' && !known) return { state: 'used', text: 'used', act: 'revoke', pair, unsure: true }
   if (p.state === 'used') return { state: 'used', text: 'used · that device was removed', act: 'remove', pair }
   if (p.state === 'void') return { state: 'void', text: 'ended: its key was sent over the network unprotected', act: 'remove', pair }
   return { state: 'expired', text: 'ran out before a device used it', act: 'remove', pair }
 }
 
-/** What the revoke dialog says. */
-export const revokeWords = row => row.pair ? `${row.pair.name} loses access at once: the list and what it plays from here.` : TEXT.revokeOpen
+/** What the revoke dialog says. links: this bridge has ordinary links too, and nobody knows which device holds one. */
+export function revokeWords (row, links = false) {
+  if (!row.pair && !row.unsure) return TEXT.revokeOpen
+  const who = row.pair ? row.pair.name : 'The device that used it'
+  return `${who} can no longer play from here, and the access this code gave it ends at once.${links ? ` If it also has an ordinary link, it still sees the list until you revoke that link.` : ''}`
+}
+
+/** Why a code or link could not be revoked. status: null when nothing answered. */
+export function revokeError (status) {
+  if (status === 404) return 'It is gone already.'
+  return `${status == null ? 'The bridge did not answer' : 'The bridge could not do it'}, so it may still work. Look at the list, and try again.`
+}
 
 /** The lasting notice of a device that came in with a code, or null. The oldest first; the asking card (promptOf) goes before it. */
 export function newPairNotice (n) {
