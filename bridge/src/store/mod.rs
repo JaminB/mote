@@ -39,7 +39,7 @@ mod retry;
 mod saves;
 mod session;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod tracking;
 
 pub use self::preroll::preroll_holders;
@@ -465,7 +465,7 @@ fn hex(id: Id20) -> String {
 
 impl Store {
     /// Has `pause_all` begun the exit?
-    fn exiting(&self) -> bool {
+    pub fn exiting(&self) -> bool {
         self.exiting.load(Ordering::SeqCst)
     }
 

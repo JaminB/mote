@@ -116,7 +116,7 @@ pub(super) fn test_store(d: &Path) -> Store {
 /// housekeeping task started, every directory in `d`; a test with it runs no torrent that has a
 /// tracker.
 #[cfg(not(windows))]
-pub(super) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
+pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
     use crate::*;
     let dirs = Dirs {
         data: d.join("index"),

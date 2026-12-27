@@ -1588,7 +1588,7 @@ the bridge opens a second listener, on every IPv4 interface, at the port saved i
 the OS picks (a saved port that is taken is an error, never silently changed: links already
 handed out name it). It is turned on again at the next start-up while `share.json` says `on`, and
 always with `--share` (the flag wins over the file; the page can still turn it off for that run).
-Turning it on needs a private IPv4 address or a Tailscale address on this machine (`409` otherwise).
+Turning it on needs a private IPv4 address or a Tailscale address on this machine (`409` otherwise, unless the request says `wait`).
 
 There are two ways in. A **link** (below) is approval by itself: whoever holds it can read the list.
 A bridge without a link has to **ask**, on the home network only, and the owner allows or denies
@@ -1639,12 +1639,20 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 
 #### `PUT /{token}/share`
 
-Body `{"on": true}` or `{"on": false}` (else `400`). Answers like `GET /share`. `on: true` while
-already on changes nothing. From 0.10 `on: true` is saved as the owner's wish even when it cannot start yet: the
-answer is then `200` with `"on": false, "wanted": true` and a `waiting` word (before, `409` and nothing
-saved). `500` when `share.json` cannot be written; nothing changed then.
+Body `{"on": true}` or `{"on": false}`, with an optional boolean `wait` (0.10; default `false`; another type is
+`400`, as is a body without a boolean `on`). Answers like `GET /share`. `on: true` while already on changes
+nothing. When it cannot start now:
 
-The bridge keeps trying by itself (0.10, `steady.rs`), also after a start with no network yet: after 2, 4, 8 and 16 s,
+- without `"wait": true`: `409` when this machine has no address to share at, `500` when the share port is taken,
+  each with an `error` text, and nothing is saved, as before 0.10. (A wish saved earlier stays as it was.)
+- `{"on": true, "wait": true}` (0.10): saved as the owner's wish first, and answered `200` with `"on": false,
+  "wanted": true` and a `waiting` word. Send it only from a page that shows `wanted` and `waiting` and can then send
+  `{"on": false}`, which takes the wish back (`wait` means nothing with it). A bridge before 0.10 ignores
+  the field and answers as in the first case.
+
+`500` when `share.json` cannot be written; nothing changed then.
+
+A bridge whose sharing is wanted keeps trying by itself (0.10, `steady.rs`), also after a start with no network yet: after 2, 4, 8 and 16 s,
 then every 30 s, for sharing and for the UDP port 6683. It logs the first failure and the success after it. It never
 turns the setting off, and never moves sharing to another port than the saved one, which links carry.
 

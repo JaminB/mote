@@ -69,7 +69,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    most 16. The one other exception is the **share listener** (`share.rs`, `share_router` in `api.rs`), for
    other Mote bridges: off until the user turns it on (`--share` at start-up, or `PUT /share` from the page;
    it then starts again at start-up while `<data>/share.json` says on; with no home or Tailscale address yet, or its saved
-   port taken, `api::keep_up` keeps trying, at most every 2 s and at least every 30 s, and a failure
+   port taken, `api::keep_up` keeps trying until the exit begins (`PUT /share` saves such a wish only with
+   `"wait": true`; without it, as an older page sends, it fails and saves nothing), at most every 2 s and at least every 30 s, and a failure
    never turns it off, `steady.rs`), a separate listener on its own port
    with exactly five routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
