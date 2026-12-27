@@ -6601,7 +6601,7 @@ function hintsBlock () {
       return h('div', { class: 'row' }, h('div', { class: 'ficon' }, icon('plug')),
         h('div', { class: 'rmain' }, h('span', { class: 'rt' }, row.id), h('div', { class: 'rs' }, h('span', {}, row.says), h('span', {}, row.where)),
           row.also.map(a => h('p', { class: 'small' }, a.label, ' ', h('button', { class: 'link', type: 'button', data: { k: row.key + ':' + a.address }, 'aria-label': `review ${row.id} from ${a.address}`, onclick: () => reviewHint(row.id, a.address) }, 'review that one')))),
-        h('div', { class: 'ract' }, row.review && h('button', { class: 'btn sm sec', type: 'button', disabled: row.busy || null, data: { k: row.key }, 'aria-label': `${row.review} ${row.id}`, onclick: () => reviewHint(row.id) }, row.review)))
+        h('div', { class: 'ract' }, row.review && h('button', { class: 'btn sm sec', type: 'button', 'aria-disabled': row.busy ? 'true' : null, data: { k: row.key }, 'aria-label': `${row.review} ${row.id}`, onclick: () => reviewHint(row.id) }, row.review)))
     })))
 }
 const hintsState = () => { const x = hintsNow(); return hintsSig(x) + (x.length ? '' : hintsEmpty(R.list, R.listings)) }
