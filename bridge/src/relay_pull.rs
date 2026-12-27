@@ -136,6 +136,14 @@ pub enum Outcome {
     Failed,
 }
 
+/// Time ran out on a request for a piece: whether that counts as failed. It had the piece's `whole`
+/// bound or, after another request for the piece, at least half of it (`Motes::piece` starts none with
+/// less), and `came` of its `len` bytes were here. A lender at the slowest pace taken (`SLOWEST_BPS`)
+/// brings half in that time, so one merely busy before is not counted, and a crumb is no excuse.
+pub fn late_counts(whole: bool, came: u64, len: u64) -> bool {
+    whole || came < len.div_ceil(2)
+}
+
 /// The status of an answer: what it means before its body is read.
 pub fn outcome_of(status: u16) -> Option<Outcome> {
     match status {
@@ -231,13 +239,15 @@ pub fn pick(c: &[Cand]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// The pace of the slowest that holds a piece none before it holds; `lent`: fastest first.
-pub fn slowest_needed(lent: &[(Option<LocalPace>, &[u8])]) -> Option<LocalPace> {
-    let mut seen = vec![0u8; lent.first()?.1.len()];
-    let mut out = None;
+/// The pace of the slowest that holds a piece none before it holds and that is not `here`; `lent`:
+/// fastest first, whose pace it is when nothing is needed.
+pub fn slowest_needed(lent: &[(Option<LocalPace>, Vec<u8>)], here: &[u8]) -> Option<LocalPace> {
+    let (mut out, first) = lent.first()?;
+    let mut seen = vec![0u8; first.len()];
+    seen.iter_mut().zip(here).for_each(|(s, h)| *s = *h);
     for (pace, bits) in lent {
         let mut needed = false;
-        for (s, b) in seen.iter_mut().zip(*bits) {
+        for (s, b) in seen.iter_mut().zip(bits) {
             needed |= b & !*s != 0;
             *s |= b;
         }
@@ -324,17 +334,33 @@ pub fn rate_of(len: u64, carried: u64, over: Duration, whole: Duration) -> u64 {
     per_sec(carried, over)
 }
 
-/// One GET on a connection of its own. `path`: the bytes that ever came from this lender; `begun`
-/// is set at the body's first byte.
+/// What came of the 200 to one request: `begun`, set at its first byte, and its bytes.
+struct Come<'a> {
+    begun: &'a AtomicBool,
+    bytes: AtomicU64,
+}
+
+impl Come<'_> {
+    fn new(begun: &AtomicBool) -> Come<'_> {
+        Come {
+            begun,
+            bytes: AtomicU64::new(0),
+        }
+    }
+}
+
+/// One GET on a connection of its own. `path`: the bytes that ever came from this lender.
 async fn get(
     url: String,
     cap: usize,
     headers: Duration,
     body: Duration,
     path: &AtomicU64,
-    begun: &AtomicBool,
+    come: &Come<'_>,
 ) -> Option<Got> {
     let asked = Instant::now();
+    // another address of the same lender starts again
+    come.bytes.store(0, Ordering::Relaxed);
     let c = crate::remotes::client().ok()?;
     let req = c.get(url).header(reqwest::header::CONNECTION, "close");
     let mut res = timeout(headers, req.send()).await.ok()?.ok()?;
@@ -353,7 +379,8 @@ async fn get(
             // what came with the first chunk was carried before the clock starts
             first.get_or_insert_with(|| (Instant::now(), before + ch.len() as u64));
             if status == 200 {
-                begun.store(true, Ordering::Relaxed);
+                come.begun.store(true, Ordering::Relaxed);
+                come.bytes.fetch_add(ch.len() as u64, Ordering::Relaxed);
             }
             if out.len() + ch.len() > cap {
                 return None;
@@ -496,6 +523,9 @@ impl Default for Waits {
     }
 }
 
+/// The pieces of one torrent this bridge has now (librqbit's own bitfield), `None` when not known.
+type Here = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
+
 /// The pieces other Motes lend this one, as the `PieceSource` of librqbit's local peer.
 pub struct Motes {
     me: Weak<Motes>,
@@ -508,6 +538,10 @@ pub struct Motes {
     /// One attach at a time per torrent: an entry per torrent attached and not yet detached
     /// (`detach` drops it), so no more entries than torrents attached.
     gates: Mutex<HashMap<Hash, Arc<tokio::sync::Mutex<()>>>>,
+    /// Of the torrents that have the lenders as a local peer (`Pull::give`).
+    here: Mutex<HashMap<Hash, Here>>,
+    /// Bridges left for their silence in this run (`nearby::Host::id`): how often, and when last.
+    absences: Mutex<HashMap<String, (u32, u64)>>,
     tx: watch::Sender<u64>,
     stats: Stats,
     /// The owner's `fromMotes` (as `Pull` sets it): off, nothing is attached or asked.
@@ -529,6 +563,8 @@ impl Motes {
             peers: Mutex::default(),
             torrents: Mutex::default(),
             gates: Mutex::default(),
+            here: Mutex::default(),
+            absences: Mutex::default(),
             tx: watch::channel(0).0,
             stats: Stats::default(),
             on: true.into(),
@@ -649,13 +685,31 @@ impl Motes {
         }
     }
 
-    /// Whether a bridge was left because its `have` went unanswered: only its list brings it back.
-    pub fn silenced(&self, host: &str) -> bool {
-        let peers = self.peers.lock().unwrap();
-        peers.values().any(|p| {
-            let s = p.standing();
-            p.host.id == host && s.silent >= MAX_FAILS && s.fails < MAX_FAILS
-        })
+    /// A bridge left because its `have` went unanswered, which only its list brings back: how often
+    /// that was so lately; 0: it is not left for that.
+    pub fn silenced(&self, host: &str) -> u32 {
+        let left = {
+            let peers = self.peers.lock().unwrap();
+            peers.values().any(|p| {
+                let s = p.standing();
+                p.host.id == host && s.silent >= MAX_FAILS && s.fails < MAX_FAILS
+            })
+        };
+        let n = self.absences.lock().unwrap().get(host).map_or(1, |a| a.0);
+        if left {
+            n
+        } else {
+            0
+        }
+    }
+
+    /// Left for its silence once more. Only time makes it a first absence again, so no answer between
+    /// two buys a lender its list being asked for once a minute for ever.
+    fn left_for_silence_at(&self, host: &str, now: u64) {
+        let mut all = self.absences.lock().unwrap();
+        let a = all.entry(host.to_string()).or_insert((0, now));
+        let n = if now >= a.1 + ABSENCE_MS { 0 } else { a.0 };
+        *a = (n.saturating_add(1), now);
     }
 
     /// The torrents attached that were asked of nobody for `for_ms`.
@@ -698,6 +752,7 @@ impl Motes {
             }
             keep
         });
+        self.absences.lock().unwrap().remove(host);
         self.bump();
     }
 
@@ -801,6 +856,15 @@ impl Motes {
         self.bump();
         self.refresh(hash, &pids, true).await;
         self.has_any(&hash)
+    }
+
+    /// Where `pace` reads which pieces of a torrent are here already; `None`: no more.
+    fn set_here(&self, hash: Hash, here: Option<Here>) {
+        let mut all = self.here.lock().unwrap();
+        match here {
+            Some(h) => all.insert(hash, h),
+            None => all.remove(&hash),
+        };
     }
 
     /// No more pieces of this torrent from other Motes.
@@ -954,7 +1018,8 @@ impl Motes {
     ) -> Result<Vec<u8>, Outcome> {
         let _place = peer.places.clone().acquire_owned().await;
         let begun = AtomicBool::new(false);
-        let (plain, epoch, _) = self.ask(peer, id, Ask::Have, g, &begun).await?;
+        let come = Come::new(&begun);
+        let (plain, epoch, _) = self.ask(peer, id, Ask::Have, g, &come).await?;
         let have = have_ok(&plain, g).ok_or(Outcome::Failed)?;
         // the epoch it was asked under: an answer of another run is none of this one's
         if have.epoch != epoch {
@@ -971,7 +1036,7 @@ impl Motes {
         id: [u8; 20],
         ask: Ask,
         g: &Geometry,
-        begun: &AtomicBool,
+        come: &Come<'_>,
     ) -> Result<(Vec<u8>, [u8; 8], LocalPace), Outcome> {
         let cap = cap_of(ask, g).ok_or(Outcome::Failed)?;
         let pid = Pid::parse(peer.pid()).ok_or(Outcome::Failed)?;
@@ -995,7 +1060,7 @@ impl Motes {
                 tid: id,
             };
             let path = path_of(&r, &peer.host.secret);
-            let (status, sealed, pace) = self.send(peer, &path, cap, body, begun).await?;
+            let (status, sealed, pace) = self.send(peer, &path, cap, body, come).await?;
             if let Some(o) = outcome_of(status) {
                 return Err(o);
             }
@@ -1023,12 +1088,12 @@ impl Motes {
         path: &str,
         cap: usize,
         body: Duration,
-        begun: &AtomicBool,
+        come: &Come<'_>,
     ) -> Result<Got, Outcome> {
         let reached = *peer.reached.lock().unwrap();
         for ip in addrs_of(self.scope, &peer.host, self.tailscale, reached) {
             let url = format!("http://{ip}:{}{path}", peer.host.port);
-            let got = get(url, cap, self.waits.headers, body, &peer.path, begun).await;
+            let got = get(url, cap, self.waits.headers, body, &peer.path, come).await;
             if let Some(got) = got {
                 *peer.reached.lock().unwrap() = Some(ip);
                 return Ok(got);
@@ -1079,6 +1144,9 @@ impl Motes {
         if before.shown() != after.shown() {
             self.bump();
         }
+        if before.silent < MAX_FAILS && after.silent >= MAX_FAILS {
+            self.left_for_silence_at(&peer.host.id, self.now());
+        }
         if matches!(o, Outcome::Failed | Outcome::Silent) {
             self.stats.failed.fetch_add(1, Ordering::Relaxed);
             let what = if o == Outcome::Failed {
@@ -1115,9 +1183,8 @@ impl Motes {
     /// `piece_bound`, counts against its lender (and librqbit's connection closes, so it gets the
     /// piece elsewhere at once). The bound starts with the first place a lender gives: before it the
     /// piece only waits its turn behind others that are bounded. A lender that refuses for now (429,
-    /// 503) is asked again after its wait when no other holds it, while a request still has room
-    /// before the bound; running out of time after a refusal is a failure of it only when the last
-    /// request itself got no answer.
+    /// 503) is asked again after its wait when no other holds it, while half the bound is left; what
+    /// running out of time then means: `late_counts`.
     async fn piece(&self, hash: Hash, index: u32, begun: &AtomicBool) -> Result<Vec<u8>, String> {
         let len = {
             let t = self.torrents.lock().unwrap();
@@ -1126,14 +1193,10 @@ impl Motes {
         };
         let bound = piece_bound(len);
         let mut deadline: Option<Instant> = None;
-        // the room a request is started with: a status line's own wait, at most a quarter of the
-        // bound (under 4 MiB the bound is shorter than `HEADERS_TIMEOUT`)
-        let margin = self.waits.headers.min(bound / 4);
+        // the room every request is started with (`late_counts`)
+        let room = bound / 2;
         let mut tried: Vec<Arc<Peer>> = Vec::new();
         let mut refused: Vec<Arc<Peer>> = Vec::new();
-        // a 429 or 503 for this piece: the request after one has less than the whole bound, so its
-        // bytes may still be on their way when time runs out
-        let mut busy = false;
         loop {
             let picked = {
                 let now = self.now();
@@ -1162,14 +1225,14 @@ impl Motes {
             };
             tried.push(peer.clone());
             let wait = Duration::from_millis(peer.standing().until.saturating_sub(self.now()));
-            if deadline.is_some_and(|d| Instant::now() + wait + margin > d) {
+            if deadline.is_some_and(|d| Instant::now() + wait + room > d) {
                 return Err("no Mote could give it in time".into());
             }
             sleep(wait).await;
             let place = peer.places.clone().acquire_owned();
             let _place = match deadline {
                 None => place.await,
-                Some(d) => match timeout_at(d, place).await {
+                Some(d) => match timeout_at(d - room, place).await {
                     Ok(p) => p,
                     Err(_) => return Err("no Mote could give it in time".into()),
                 },
@@ -1179,12 +1242,16 @@ impl Motes {
             if !stood.shown() {
                 continue;
             }
+            let whole = deadline.is_none();
             let until = *deadline.get_or_insert_with(|| Instant::now() + bound);
-            let ask = self.ask(&peer, id, Ask::Piece(index), &g, begun);
+            let come = Come::new(begun);
+            let ask = self.ask(&peer, id, Ask::Piece(index), &g, &come);
             // the one check a piece from another Mote passes before librqbit's peer sees it: here,
             // where a wrong one is known to be this lender's
             let got = match timeout_at(until, ask).await {
-                Err(_) if !busy || !begun.load(Ordering::Relaxed) => Err(Outcome::Failed),
+                Err(_) if late_counts(whole, come.bytes.load(Ordering::Relaxed), len) => {
+                    Err(Outcome::Failed)
+                }
                 Err(_) => return Err("no Mote could give it in time".into()),
                 Ok(Ok((b, _, pace))) if piece_ok(&b, index, &g) => {
                     let mut p = peer.pace.lock().unwrap();
@@ -1215,10 +1282,7 @@ impl Motes {
                 // its word no longer stands (the piece let go, or the pair no longer let play)
                 Err(Outcome::Missing) => self.gone_stale(hash, &peer),
                 // refused for now: another lender, if one holds it, else this one after its wait
-                Err(_) => {
-                    busy = true;
-                    refused.push(peer);
-                }
+                Err(_) => refused.push(peer),
             }
         }
     }
@@ -1242,18 +1306,18 @@ impl PieceSource for Motes {
         self.tx.subscribe()
     }
 
-    /// That of the slowest lender needed: one that holds a piece no faster one does (librqbit asks
-    /// without saying for which piece, and a piece later than declared rests all of them). One that
-    /// gave no piece yet names none; `None` before any did.
+    /// That of the slowest lender needed: one that holds a piece still missing here that no faster one
+    /// does (librqbit asks without saying for which piece, and a piece later than declared rests all of
+    /// them). One that gave no piece yet names none; `None` before any did.
     fn pace(&self, hash: &Hash) -> Option<LocalPace> {
-        let t = self.torrents.lock().unwrap();
-        let t = t.get(hash)?;
-        let mut lent: Vec<(Option<LocalPace>, &[u8])> = t
-            .lent
-            .iter()
-            .filter(|l| l.peer.standing().shown() && l.bits.iter().any(|&b| b != 0))
-            .map(|l| (l.peer.pace(), l.bits.as_slice()))
-            .collect();
+        let mut lent: Vec<(Option<LocalPace>, Vec<u8>)> = {
+            let t = self.torrents.lock().unwrap();
+            let shown = t.get(hash)?.lent.iter().filter(|l| {
+                let some = l.bits.iter().any(|&b| b != 0);
+                some && l.peer.standing().shown()
+            });
+            shown.map(|l| (l.peer.pace(), l.bits.clone())).collect()
+        };
         // as `pick` ranks them
         lent.sort_by_key(|(p, _)| {
             std::cmp::Reverse(p.as_ref().map_or(SLOWEST_BPS, |p| p.bytes_per_sec))
@@ -1261,7 +1325,11 @@ impl PieceSource for Motes {
         if let [(p, _)] = lent[..] {
             return p;
         }
-        slowest_needed(&lent)
+        // librqbit asks under no lock of its own (`LocalPeer::pace`), so it may be asked back, with
+        // none of these held
+        let here = self.here.lock().unwrap().get(hash).cloned();
+        let here = here.and_then(|h| h()).unwrap_or_default();
+        slowest_needed(&lent, &here)
     }
 
     fn fetch(
@@ -1294,20 +1362,33 @@ pub const IDLE_MS: u64 = 60_000;
 /// then 5, then 15 minutes.
 pub const LIST_BACKOFF_MS: [u64; 3] = [60_000, 5 * 60_000, 15 * 60_000];
 
+/// Lists of a bridge left for its silence that could not be had before `LIST_BACKOFF_MS` counts for
+/// it too.
+pub const LIST_QUICK: u32 = 5;
+/// An absence this long after the last one is a first one again.
+pub const ABSENCE_MS: u64 = 60 * 60_000;
+
 /// Whether a bridge's list is asked for before a load: not asked within `LIST_EVERY_MS` (`asked`:
 /// also one still under way), none had for `LIST_FRESH_MS` (`known`: when the last arrived) and past
-/// the wait after lists that could not be had (`until`). Only its list brings back a lender left for
-/// its silence (`silenced`): that one waits for neither.
+/// the wait after lists that could not be had (`failed`: how many in a row, and until when). Only its
+/// list brings back a lender left for its silence (`silenced`, how often lately; 0: not left): however
+/// new the last is, it is asked for again after a minute the first time, 5 the second, then 15, and
+/// the first `LIST_QUICK` that fail are not waited out. So a short absence ends soon, and a lender
+/// that keeps going silent has no list fetched (up to 16 MiB) every minute.
 pub fn list_due(
     known: Option<u64>,
     asked: Option<u64>,
-    until: Option<u64>,
-    silenced: bool,
+    failed: Option<(u32, u64)>,
+    silenced: u32,
     now: u64,
 ) -> bool {
-    asked.is_none_or(|t| now >= t + LIST_EVERY_MS)
-        && (silenced
-            || known.is_none_or(|k| now >= k + LIST_FRESH_MS) && until.is_none_or(|u| now >= u))
+    let waited = failed.is_none_or(|(_, until)| now >= until);
+    let since_asked = |ms: u64| asked.is_none_or(|t| now >= t + ms);
+    if silenced > 0 {
+        return since_asked(list_backoff(silenced))
+            && (waited || failed.is_some_and(|(n, _)| n < LIST_QUICK));
+    }
+    since_asked(LIST_EVERY_MS) && waited && known.is_none_or(|k| now >= k + LIST_FRESH_MS)
 }
 
 /// The wait after `fails` lists in a row could not be had from a bridge.
@@ -1632,7 +1713,7 @@ impl Pull {
                     list_due(
                         k.get(&h.id).map(|k| k.at),
                         a.get(&h.id).copied(),
-                        f.get(&h.id).map(|f| f.1),
+                        f.get(&h.id).copied(),
                         self.motes.silenced(&h.id),
                         now,
                     )
@@ -1726,10 +1807,15 @@ impl Pull {
     /// is loaded again for one. Never for a private torrent, with the setting off, or while no lender
     /// that answers holds a piece of it.
     ///
-    /// librqbit calls the lender back (`connect`, `pace`) from its own places, maybe with a lock of
-    /// its own held: those take only the locks of `Motes`, for a moment each, and none of these is ever
-    /// held while librqbit is called. `given` is, and no callback takes it.
-    pub fn give(&self, h: &Arc<ManagedTorrent>, private: impl FnOnce() -> bool) {
+    /// librqbit calls the lender back (`connect`, `pace`) from its own places: those take only the
+    /// locks of `Motes`, for a moment each, and none of these is ever held while librqbit is called
+    /// (`pace`, asked under no lock, asks it which pieces are here). `given` is, and no callback takes it.
+    pub fn give(
+        &self,
+        session: &Arc<librqbit::Session>,
+        h: &Arc<ManagedTorrent>,
+        private: impl FnOnce() -> bool,
+    ) {
         let hash = h.info_hash().0;
         let mut all = self.given.lock().unwrap();
         let holds = self.motes.has_any(&hash);
@@ -1745,6 +1831,7 @@ impl Pull {
             Step::Leave => return,
             Step::Clear => {
                 all.remove(&hash);
+                self.motes.set_here(hash, None);
                 h.set_local_peer(None)
             }
             Step::Set => {
@@ -1770,11 +1857,15 @@ impl Pull {
                     },
                 );
                 self.had.lock().unwrap().insert(hash);
+                let (of, id) = (Arc::downgrade(session), h.info_hash());
+                let here = move || crate::store::session_bits(&of.upgrade()?, id)?;
+                self.motes.set_here(hash, Some(Arc::new(here)));
                 h.set_local_peer(Some(peer as Arc<dyn LocalPeer>))
             }
         };
         if done.is_err() {
             all.remove(&hash);
+            self.motes.set_here(hash, None);
             elogln!("Motes: a torrent takes no lender");
         }
     }
@@ -1782,6 +1873,7 @@ impl Pull {
     /// A torrent deleted or no longer loaded: nothing of it is kept, and no bridge is asked about it.
     pub fn let_go(&self, hash: &Hash) {
         self.motes.detach(hash);
+        self.motes.set_here(*hash, None);
         self.given.lock().unwrap().remove(hash);
         self.had.lock().unwrap().remove(hash);
         self.used.lock().unwrap().remove(hash);
@@ -2371,6 +2463,8 @@ mod tests {
         PlainAfter(u64, u16),
         /// a good piece, sealed as a 200 at once, its second half this long after its first
         Trickle(u64, Vec<u8>),
+        /// the first so many bytes of a good piece, sealed as a 200, then nothing more
+        Crumb(usize, Vec<u8>),
         /// that answer, this long later
         Delayed(u64, Box<Reply>),
     }
@@ -2447,6 +2541,14 @@ mod tests {
                     Reply::PlainAfter(ms, s) => {
                         sleep(Duration::from_millis(ms)).await;
                         code(s).into_response()
+                    }
+                    Reply::Crumb(n, b) => {
+                        use tokio_stream::StreamExt;
+                        let mut sealed = seal(r.aad(200), b);
+                        sealed.truncate(n);
+                        let s = tokio_stream::iter([Ok::<_, std::io::Error>(sealed)]);
+                        axum::body::Body::from_stream(s.chain(tokio_stream::pending()))
+                            .into_response()
                     }
                     Reply::Trickle(ms, b) => {
                         let mut sealed = seal(r.aad(200), b);
@@ -3379,6 +3481,10 @@ mod tests {
             let g = (*geometry(t)).clone();
             pull.prepare(t.id.0, false, move || Some(g), vec![h.clone()])
         };
+        let silenced = |n: u32| {
+            assert_eq!(pull.motes().silenced(&h.id), n);
+            assert_eq!(pull.motes().silenced("another"), 0);
+        };
         for t in &ts {
             play(t).await;
             assert!(pull.lent(&t.id.0));
@@ -3397,7 +3503,7 @@ mod tests {
             sleep(ms(50)).await;
         }
         assert!(at.elapsed() > ms(14_000), "{:?}", at.elapsed());
-        assert!(m.silenced(&h.id) && !m.silenced("another"));
+        silenced(1);
         play(&ts[1]).await;
         assert_eq!(f.lists.load(Ordering::Relaxed), 1, "asked, and no answer");
         // here again: not asked a second time within the minute
@@ -3414,7 +3520,16 @@ mod tests {
             assert!(at.elapsed() < ms(10_000), "back for every torrent");
             sleep(ms(50)).await;
         }
-        assert!(!m.silenced(&h.id));
+        silenced(0);
+        // the next absence waits longer, whatever it answered between, and one an hour later does not
+        for (ago, n) in [(0, 2), (ABSENCE_MS - 60_000, 3), (ABSENCE_MS, 1)] {
+            m.absences.lock().unwrap().get_mut(&h.id).unwrap().1 = 0;
+            m.left_for_silence_at(&h.id, ago);
+            p.standing.lock().unwrap().silent = MAX_FAILS;
+            silenced(n);
+        }
+        m.forget(&h.id);
+        assert!(m.absences.lock().unwrap().is_empty());
     }
 
     /// What was used of the lenders stays counted when librqbit drops its count (it gave the connection
@@ -3475,6 +3590,33 @@ mod tests {
         assert!(!m.attached(&t.id.0));
     }
 
+    /// The bridge's own tick does that: a torrent attached and never loaded goes, one asked about just
+    /// now stays.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_tick_lets_go_of_a_torrent_never_loaded() {
+        use crate::store::{self, test_support as ts};
+        let d = testkit::dir("tick-lets-go");
+        std::fs::create_dir_all(d.0.join("index")).unwrap();
+        let t = three();
+        let (m, _f, h) = scripted(good(&t, |_, _| None), Waits::default()).await;
+        let mut app = ts::test_app(&d.0, u64::MAX).await;
+        Arc::get_mut(&mut app).unwrap().pull = Arc::new(Pull {
+            motes: m.clone(),
+            ..Pull::with(true, Scope::TestLoopback)
+        });
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        store::tick(&app).await;
+        assert!(m.attached(&t.id.0), "its load may be on its way");
+        {
+            let mut all = m.torrents.lock().unwrap();
+            all.get_mut(&t.id.0).unwrap().lent[0].asked = None;
+        }
+        store::tick(&app).await;
+        assert!(!m.attached(&t.id.0));
+        app.session.stop().await;
+    }
+
     /// Of several lenders the pace named is the slowest one's that alone holds something: one whose
     /// pieces a faster one holds too is not asked.
     #[test]
@@ -3487,27 +3629,81 @@ mod tests {
         };
         // fastest first: (rate, pieces) -> the rate named
         type L = Vec<(Option<u64>, u8)>;
-        let cases: [(L, Option<u64>); 6] = [
-            (vec![], None),
-            (vec![(Some(9), 0xe0), (Some(1), 0x40)], Some(9)),
-            (vec![(Some(9), 0xc0), (Some(1), 0x20)], Some(1)),
+        let two = || vec![(Some(9), 0xc0), (Some(1), 0x20)];
+        let cases: [(L, u8, Option<u64>); 10] = [
+            (vec![], 0, None),
+            (vec![(Some(9), 0xe0), (Some(1), 0x40)], 0, Some(9)),
+            (two(), 0, Some(1)),
             (
                 vec![(Some(9), 0x80), (Some(5), 0x40), (Some(1), 0xc0)],
+                0,
                 Some(5),
             ),
-            (vec![(Some(9), 0x80), (None, 0x40)], Some(9)),
-            (vec![(None, 0x80), (None, 0x40)], None),
+            (vec![(Some(9), 0x80), (None, 0x40)], 0, Some(9)),
+            (vec![(None, 0x80), (None, 0x40)], 0, None),
+            // the piece only the slow one holds is here
+            (two(), 0x20, Some(9)),
+            (two(), 0xc0, Some(1)),
+            // all of it, or what no lender holds
+            (two(), 0xe0, Some(9)),
+            (two(), 0x10, Some(1)),
         ];
-        for (lent, want) in cases {
-            let bits: Vec<[u8; 1]> = lent.iter().map(|l| [l.1]).collect();
-            let of: Vec<(Option<LocalPace>, &[u8])> = lent
-                .iter()
-                .zip(&bits)
-                .map(|(l, b)| (l.0.and_then(p), &b[..]))
-                .collect();
-            let got = slowest_needed(&of).map(|p| p.bytes_per_sec);
-            assert_eq!(got, want, "{lent:?}");
+        for (lent, here, want) in cases {
+            let of: Vec<(Option<LocalPace>, Vec<u8>)> =
+                lent.iter().map(|l| (l.0.and_then(p), vec![l.1])).collect();
+            let got = slowest_needed(&of, &[here]).map(|p| p.bytes_per_sec);
+            assert_eq!(got, want, "{lent:?} {here:#x}");
+            if here == 0 {
+                let got = slowest_needed(&of, &[]).map(|p| p.bytes_per_sec);
+                assert_eq!(got, want, "not known what is here: {lent:?}");
+            }
         }
+    }
+
+    /// The same through `Motes::pace`: once the piece only the slow lender holds is here, the fast
+    /// one's pace is named, and forgotten with the torrent.
+    #[tokio::test]
+    async fn a_piece_already_here_slows_no_pace() {
+        let t = three();
+        let only = |all: Vec<u32>| {
+            let have = have_json(&t, &all, E);
+            let s: Script = Box::new(move |r, _| match r.epoch == E {
+                false => conflict(r.c + 1),
+                true => Reply::Sealed(200, 200, have.clone()),
+            });
+            s
+        };
+        let (_, _f1, h1) = scripted(only(vec![4]), Waits::default()).await;
+        let (m, _f2, h2) = scripted(only(vec![0, 1, 2, 3]), Waits::default()).await;
+        let h2 = Host {
+            id: "b1b2c3d4".into(),
+            pid: "p7654321".into(),
+            ..h2
+        };
+        let (slow, fast) = (h1.pid.clone(), h2.pid.clone());
+        assert!(m.attach(t.id.0, geometry(&t), &[h1, h2]).await);
+        for (pid, bps) in [(&slow, 1_000), (&fast, 9_000_000)] {
+            *m.peers.lock().unwrap()[pid].pace.lock().unwrap() = Some(LocalPace {
+                bytes_per_sec: bps,
+                round_trip: ms(5),
+            });
+        }
+        let named = || m.pace(&t.id.0).unwrap().bytes_per_sec;
+        assert_eq!(named(), 1_000, "needed for the last piece");
+        let has = Arc::new(Mutex::new(Some(bits(5, &[0]))));
+        let h = has.clone();
+        m.set_here(t.id.0, Some(Arc::new(move || h.lock().unwrap().clone())));
+        assert_eq!(named(), 1_000, "the last piece is still missing");
+        *has.lock().unwrap() = Some(bits(5, &[4]));
+        assert_eq!(named(), 9_000_000);
+        *has.lock().unwrap() = None;
+        assert_eq!(named(), 1_000, "not known (checking)");
+        let pull = Pull {
+            motes: m.clone(),
+            ..Pull::with(true, Scope::TestLoopback)
+        };
+        pull.let_go(&t.id.0);
+        assert!(m.here.lock().unwrap().is_empty());
     }
 
     /// Against the real lender: a list that lends it, then what a play sets going; a private torrent,
@@ -3619,12 +3815,16 @@ mod tests {
         }
 
         /// As `store::follow_lenders`, for one handle.
-        fn follow(pull: &Arc<Pull>, h: &Arc<ManagedTorrent>) -> tokio::task::JoinHandle<()> {
-            let (pull, h) = (pull.clone(), h.clone());
+        fn follow(
+            pull: &Arc<Pull>,
+            session: &Arc<Session>,
+            h: &Arc<ManagedTorrent>,
+        ) -> tokio::task::JoinHandle<()> {
+            let (pull, session, h) = (pull.clone(), session.clone(), h.clone());
             tokio::spawn(async move {
                 let (mut changed, again) = (pull.changed(), pull.again());
                 loop {
-                    pull.give(&h, || false);
+                    pull.give(&session, &h, || false);
                     tokio::select! {
                         _ = changed.changed() => {}
                         () = again.notified() => {}
@@ -3654,7 +3854,7 @@ mod tests {
             pull.note_list(&h.id, lends(&t).as_bytes());
             let get = getter(&ad).await;
             let th = add(&get, &ad, &t, vec![]).await;
-            let task = follow(&pull, &th);
+            let task = follow(&pull, &get, &th);
             let ask = || {
                 let (g, h) = ((*geometry(&t)).clone(), h.clone());
                 pull.prepare(t.id.0, false, move || Some(g), vec![h])
@@ -3665,15 +3865,17 @@ mod tests {
             })
             .await;
             assert_eq!(joined(&pull), 1);
+            let here = pull.motes().here.lock().unwrap()[&t.id.0].clone();
+            assert_eq!(here(), Some(bits(64, &(0..8).collect::<Vec<_>>())));
             let (all, used) = crate::peers::lender_bytes(&th).unwrap();
             assert_eq!(used, 8 * 16384);
             assert!(all >= used);
-            pull.give(&th, || true);
+            pull.give(&get, &th, || true);
             until("private: taken off", Duration::from_secs(5), || {
                 joined(&pull) == 0
             })
             .await;
-            pull.give(&th, || false);
+            pull.give(&get, &th, || false);
             until("given again", Duration::from_secs(5), || joined(&pull) == 1).await;
             pull.set_on(false);
             until("off", Duration::from_secs(5), || joined(&pull) == 0).await;
@@ -3861,7 +4063,7 @@ mod tests {
                     pull.note_list(&h.id, lends(&t).as_bytes());
                     let get = getter(&ad).await;
                     let th = add(&get, &ad, &t, vec![seed_at]).await;
-                    let task = follow(&pull, &th);
+                    let task = follow(&pull, &get, &th);
                     // the player: the whole file in order, and its longest wait
                     let film = t.data[..len].to_vec();
                     let mut r = crate::store::preroll::open_stream(th.clone(), 0)
@@ -4022,39 +4224,33 @@ mod tests {
         assert_eq!(list_backoff(3), 15 * 60_000);
         assert_eq!(list_backoff(9), 15 * 60_000);
         assert_eq!(list_backoff(0), 60_000);
-        // Rule 9, `list_due`: each of its three waits alone
-        let now = 10_000_000;
-        assert!(list_due(None, None, None, false, now), "never asked");
-        assert!(
-            !list_due(Some(now - LIST_FRESH_MS + 1), None, None, false, now),
-            "fresh"
-        );
-        assert!(list_due(Some(now - LIST_FRESH_MS), None, None, false, now));
-        assert!(
-            !list_due(None, Some(now - LIST_EVERY_MS + 1), None, false, now),
-            "asked lately"
-        );
-        assert!(list_due(None, Some(now - LIST_EVERY_MS), None, false, now));
-        let after_two = now - LIST_EVERY_MS - 1 + list_backoff(2);
-        assert!(
-            !list_due(
-                None,
-                Some(now - LIST_EVERY_MS - 1),
-                Some(after_two),
-                false,
-                now
-            ),
-            "backoff"
-        );
-        assert!(list_due(None, None, Some(now), false, now));
-        // left for its silence: only its list brings it back, so only the minute counts
-        for (asked, want) in [
-            (1, false),
-            (LIST_EVERY_MS - 1, false),
-            (LIST_EVERY_MS, true),
+        // Rule 9, `list_due`: each of its three waits alone, then those of a lender left for its silence
+        let now = 100_000_000;
+        let (minute, fresh) = (LIST_EVERY_MS, LIST_FRESH_MS);
+        let ago = |ms: u64| Some(now - ms);
+        for (known, asked, failed, silenced, want, why) in [
+            (None, None, None, 0, true, "never asked"),
+            (ago(fresh - 1), None, None, 0, false, "fresh"),
+            (ago(fresh), None, None, 0, true, "old"),
+            (None, ago(minute - 1), None, 0, false, "asked lately"),
+            (None, ago(minute), None, 0, true, "a minute ago"),
+            (None, ago(minute), Some((1, now + 1)), 0, false, "failed"),
+            (None, None, Some((2, now)), 0, true, "its wait is over"),
+            // a first absence: only the minute counts, also while its list fails
+            (ago(1), ago(minute - 1), None, 1, false, "within it"),
+            (ago(1), ago(minute), None, 1, true, "after it"),
+            (ago(1), ago(minute), Some((4, now + 1)), 1, true, "not had"),
+            (None, ago(minute), Some((5, now + 1)), 1, false, "spoilt"),
+            (None, ago(minute), Some((5, now)), 1, true, "waited out"),
+            // repeated ones
+            (ago(1), ago(minute), None, 2, false, "a second"),
+            (ago(1), ago(5 * minute - 1), None, 2, false, "a second"),
+            (ago(1), ago(5 * minute), None, 2, true, "5 minutes"),
+            (ago(1), ago(15 * minute - 1), None, 3, false, "a third"),
+            (ago(1), ago(15 * minute), None, 9, true, "15 at most"),
         ] {
-            let got = list_due(Some(now), Some(now - asked), Some(now + 1), true, now);
-            assert_eq!(got, want, "{asked} ms ago");
+            let got = list_due(known, asked, failed, silenced, now);
+            assert_eq!(got, want, "{why}: {silenced}");
         }
         let t = three();
         let other = torrent(vec![f("o.bin", 20_000)], 16384, false);
@@ -4244,7 +4440,7 @@ mod tests {
         let at = Instant::now();
         assert!(m.want(t.id.0, 1).await.is_err());
         assert!(at.elapsed() <= bound);
-        assert!(asks_of(&f, 1) >= 3, "asked again after each wait");
+        assert!(asks_of(&f, 1) >= 2, "asked again after each wait");
         assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
     }
 
@@ -4281,7 +4477,8 @@ mod tests {
     async fn every_bound_on_a_body_holds_alone() {
         let (h, b) = (ms(2_000), ms(5_000));
         let (path, begun) = (AtomicU64::new(0), AtomicBool::new(false));
-        let get = |url, cap, h, b| get(url, cap, h, b, &path, &begun);
+        let come = Come::new(&begun);
+        let get = |url, cap, h, b| get(url, cap, h, b, &path, &come);
         let ok = body_server(vec![vec![1; 50], vec![2; 50]], false, None).await;
         assert_eq!(
             get(ok, 100, h, b).await.map(|(s, v, _)| (s, v.len())),
@@ -4392,14 +4589,14 @@ mod tests {
         let at = Instant::now();
         let r = timeout(piece_timeout(len), m.want(t.id.0, 1)).await;
         assert!(matches!(r, Ok(Err(_))), "given up: {r:?}");
-        // asked at 0, 1.45, 2.9 and 4.35 s; not at 5.8 s, too near the bound for a request
+        // asked at 0, 1.45 and 2.9 s; not at 4.35 s, with less than half the bound left
         assert!(
             at.elapsed() < piece_bound(len) - ms(500),
             "{:?}",
             at.elapsed()
         );
         assert!(
-            (3..=4).contains(&asks_of(&f, 1)),
+            (2..=3).contains(&asks_of(&f, 1)),
             "asked again after each wait"
         );
         assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
@@ -4409,43 +4606,109 @@ mod tests {
             "still shown"
         );
         assert!(m.want(t.id.0, 0).await.is_ok(), "and asked again");
-        // busy at once, then nothing more: a lender that did that for every piece would hold each up
-        // to its bound for ever, so it is a failure like any other silence
-        let n = Arc::new(AtomicU64::new(0));
-        let n2 = n.clone();
-        let (m, f, h) = scripted(
-            good(&t, move |_, i| {
-                (i == 1).then(|| match n2.fetch_add(1, Ordering::Relaxed) {
-                    0 => Reply::Plain(429, vec![]),
-                    _ => Reply::PlainAfter(20_000, 429),
+    }
+
+    /// What the last request for a piece got when time ran out -> counted or not. A lender that did
+    /// what counts for every piece would hold each up to its bound for ever; one merely busy or slow is
+    /// not left for it.
+    #[tokio::test]
+    async fn what_a_request_out_of_time_got_decides_whether_it_counts() {
+        let len = 16384u64;
+        for (whole, came, want) in [
+            // the piece's whole bound: nothing excuses it
+            (true, 0, true),
+            (true, len, true),
+            // after a 429 or 503
+            (false, 0, true),
+            (false, 1, true),
+            (false, len / 2 - 1, true),
+            (false, len / 2, false),
+            (false, len, false),
+        ] {
+            assert_eq!(late_counts(whole, came, len), want, "{whole} {came}");
+        }
+        assert!(late_counts(false, 0, 1) && !late_counts(false, 1, 1));
+        // over the wire: the first answer, the one after it, and that one's place in the table
+        let t = three();
+        let data = testkit::piece_of(&t, 1).to_vec();
+        let crumb = |n: usize| Reply::Crumb(n, data.clone());
+        type Case = (Option<u16>, Reply, u64, &'static str);
+        let cases: Vec<Case> = vec![
+            (None, crumb(16000), 1, "slow with the whole bound"),
+            (Some(503), Reply::Late(20_000), 1, "busy, then silence"),
+            (Some(429), Reply::PlainAfter(20_000, 429), 1, "the same"),
+            (Some(503), crumb(1), 1, "busy, then one byte"),
+            (Some(503), crumb(8000), 1, "less than half"),
+            (Some(503), crumb(8300), 0, "half"),
+            (Some(503), Reply::Plain(503, vec![]), 0, "refused again"),
+        ];
+        let mut runs = tokio::task::JoinSet::new();
+        for (first, then, failed, why) in cases {
+            let (g, id) = (geometry(&t), t.id.0);
+            let then = Mutex::new(Some(then));
+            let n = Arc::new(AtomicU64::new(0));
+            let n2 = n.clone();
+            let script = good(&t, move |_, i| {
+                (i == 1).then(|| match (n2.fetch_add(1, Ordering::Relaxed), first) {
+                    (0, Some(code)) => Reply::Plain(code, vec![]),
+                    _ => then
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .unwrap_or(Reply::Plain(503, vec![])),
                 })
-            }),
+            });
+            runs.spawn(async move {
+                let (m, _f, h) = scripted(script, Waits::default()).await;
+                assert!(m.attach(id, g, &[h]).await);
+                assert!(m.want(id, 1).await.is_err(), "{why}");
+                assert!(n.load(Ordering::Relaxed) > u64::from(first.is_some()));
+                assert_eq!(m.stats().failed.load(Ordering::Relaxed), failed, "{why}");
+                let shown = m.have(&id) == Some(bits(5, &[0, 1, 2, 3, 4]));
+                assert_eq!(shown, failed == 0, "{why}");
+            });
+        }
+        while let Some(r) = runs.join_next().await {
+            r.unwrap();
+        }
+    }
+
+    /// A lender busy until late has no second request started with little time left, which it could
+    /// only fail; nor has one whose places are taken until then.
+    #[tokio::test]
+    async fn no_request_starts_with_less_than_half_the_bound() {
+        let t = three();
+        // 503 after 1.5 s, and a wait of 2 s: 2.5 s of 6 left
+        let (m, f, h) = scripted(
+            good(&t, |_, i| (i == 1).then_some(Reply::PlainAfter(1_500, 503))),
             Waits::default(),
         )
         .await;
         assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        let at = Instant::now();
         assert!(m.want(t.id.0, 1).await.is_err());
-        assert_eq!(asks_of(&f, 1), 2);
-        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 1);
-        assert_eq!(m.have(&t.id.0), Some(bits(5, &[])), "hidden");
-        // busy at once, then its bytes on their way when time runs out: slow, not silent
-        let n = Arc::new(AtomicU64::new(0));
-        let (n2, data) = (n.clone(), testkit::piece_of(&t, 1).to_vec());
+        assert!(at.elapsed() < ms(3_000), "{:?}", at.elapsed());
+        assert_eq!(asks_of(&f, 1), 1);
+        // busy at once; the lender's places are taken when its wait is over
         let (m, f, h) = scripted(
-            good(&t, move |_, i| {
-                (i == 1).then(|| match n2.fetch_add(1, Ordering::Relaxed) {
-                    0 => Reply::Plain(429, vec![]),
-                    _ => Reply::Trickle(20_000, data.clone()),
-                })
-            }),
+            good(&t, |_, i| (i == 1).then_some(Reply::Plain(429, vec![]))),
             Waits::default(),
         )
         .await;
         assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
-        assert!(m.want(t.id.0, 1).await.is_err());
-        assert_eq!(asks_of(&f, 1), 2);
+        let p = m.peers.lock().unwrap().values().next().unwrap().clone();
+        let m2 = m.clone();
+        let at = Instant::now();
+        let want = tokio::spawn(async move { m2.want(t.id.0, 1).await });
+        while asks_of(&f, 1) == 0 || p.places.available_permits() < PER_PAIR {
+            assert!(at.elapsed() < ms(900));
+            sleep(ms(5)).await;
+        }
+        let _held = p.places.clone().acquire_many_owned(PER_PAIR as u32).await;
+        assert!(want.await.unwrap().is_err());
+        assert!(at.elapsed() < ms(4_500), "{:?}", at.elapsed());
+        assert_eq!(asks_of(&f, 1), 1);
         assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
-        assert_eq!(m.have(&t.id.0), Some(bits(5, &[0, 1, 2, 3, 4])));
     }
 
     /// A piece that waits for one of the lender's own `PER_PAIR` places, however long, has asked

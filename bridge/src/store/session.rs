@@ -1032,7 +1032,7 @@ async fn add_stored(
     }
     app.store.mark_dirty();
     // the paired bridges that hold pieces of it, when known already (else `follow_lenders`)
-    app.pull.give(&h, || private);
+    app.pull.give(&app.session, &h, || private);
     Ok(h)
 }
 

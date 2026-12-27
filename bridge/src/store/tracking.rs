@@ -194,7 +194,7 @@ pub async fn follow_lenders(app: Arc<App>) {
             .session
             .with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
         for h in all {
-            app.pull.give(&h, || handle_private(&h));
+            app.pull.give(&app.session, &h, || handle_private(&h));
         }
     }
 }
@@ -634,7 +634,7 @@ mod tests {
             "prepare_motes(app,hx,id);ifapp.session.get(",
             "letsince=app.pull.generation();lethosts=app",
             "letg=move||crate::relay_pull::geometry_of(&std::fs::read(info).ok()?,id);let_=app.pull.prepare_since(id.0,private,g,hosts,since);}",
-            "forhinall{app.pull.give(&h,||handle_private(&h));}",
+            "forhinall{app.pull.give(&app.session,&h,||handle_private(&h));}",
         ] {
             assert_eq!(sq.matches(want).count(), 1, "{want}");
         }
@@ -643,7 +643,8 @@ mod tests {
             .filter(|c| !c.is_whitespace())
             .collect();
         assert_eq!(
-            load.matches("app.pull.give(&h,||private);Ok(h)}").count(),
+            load.matches("app.pull.give(&app.session,&h,||private);Ok(h)}")
+                .count(),
             1
         );
     }
