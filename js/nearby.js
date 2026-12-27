@@ -85,6 +85,7 @@ export const TEXT = {
   noOne: 'No one yet.',
   looking: 'Looking on this network…',
   nothing: 'No bridges found on this network. On the other computer, open devices, then sharing, and choose “share this bridge’s list”.',
+  onlyBridges: 'Only computers running the bridge appear here. A phone is paired under',
   off: 'Looking for bridges is turned off in this bridge’s settings.',
   tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
   held: 'More requests are waiting.',
@@ -105,8 +106,7 @@ export const TEXT = {
   streamOff: name => `${name} no longer plays from here`,
   blockedToast: name => `${name} is blocked`,
   connected: name => `Connected to ${name}`,
-  qr: 'Scan to open the link on another device. Connecting needs a bridge on that device: a computer, or Android with Termux. iPhone and iPad cannot run one.',
-  ios: 'iPhone and iPad cannot run a bridge, so this device cannot connect. Open the link on a computer with a bridge.'
+  qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it under devices, then remotes.'
 }
 
 /** Can other bridges here find this one? -> { text, act: { label, change } | null }; change: a PUT /nearby body. */

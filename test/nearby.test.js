@@ -155,6 +155,8 @@ describe('nearbyRows', () => {
     expect(emptyLine(0, 1)).toBe(TEXT.looking)
     expect(emptyLine(0, 2)).toBe(TEXT.nothing)
     expect(emptyLine(1, 2)).toBe('')
+    expect(TEXT.onlyBridges).toBe('Only computers running the bridge appear here. A phone is paired under') // app.js adds the link: remotes
+    expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: pair it under devices, then remotes.')
   })
 })
 

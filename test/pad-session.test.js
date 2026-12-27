@@ -26,7 +26,7 @@ async function until (cond, ms = 4000) {
 // --- a tracker: sockets announce into rooms; as a real one, it hands offer i to the i-th of the room's other
 // peers it picks (here the latest to arrive first, the page last), at most numwant of them; answers go to
 // their asker, and a socket that closes leaves the room
-function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } = {}) {
+function fakeNet ({ dropAnswers = false, noChannel = false, seedersApart = false } = {}) {
   const rooms = new Map() // info_hash -> Map(peer_id -> ws)
   const byFp = new Map()
   let n = 0
@@ -37,8 +37,9 @@ function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } 
       const room = rooms.get(m.info_hash) || new Map(); rooms.set(m.info_hash, room)
       if (m.offers?.length) net.offered++ // a remote's announce: its room hash is done
       if (m.event === 'stopped') { room.delete(m.peer_id); return }
-      room.set(m.peer_id, this)
-      const others = [...room].filter(([id]) => id !== m.peer_id).reverse().slice(0, m.numwant ?? 0)
+      room.set(m.peer_id, this); this.left = m.left
+      // tracker.openwebtorrent.com, seen 2026-12-26: two peers that both have everything are never introduced
+      const others = [...room].filter(([id, ws]) => id !== m.peer_id && !(seedersApart && ws.left === 0 && m.left === 0)).reverse().slice(0, m.numwant ?? 0)
       others.forEach(([, ws], i) => {
         const o = (m.offers || [])[i]
         if (o) queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify({ info_hash: m.info_hash, peer_id: m.peer_id, offer_id: o.offer_id, offer: o.offer }) }))
@@ -77,7 +78,6 @@ function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } 
       theirs.peer = this.dc; this.dc.peer = theirs
       queueMicrotask(() => {
         for (const f of other.ls.datachannel || []) f({ channel: theirs })
-        if (neverOpen) return
         theirs.readyState = this.dc.readyState = 'open'
         this.dc.emit('open'); theirs.emit('open')
       })
@@ -95,10 +95,11 @@ async function setup (net = fakeNet(), { claimed = false } = {}) {
   const pad = newPad(); const inst = newInst()
   let rec = addPad(newHost(), pad, Date.now())
   if (claimed) rec = seenPad(rec, pad.id, inst, 'Pixel', Date.now())
-  const ev = { live: [], end: [], msg: [] }
+  const ev = { live: [], end: [], msg: [], reach: [], trouble: [] }
   const host = createPadHost({
     trackers: T, hash: await roomHash(rec.room), host: () => rec, tvName: () => 'Living room', RTC: net.RTC, WebSocket: net.WS,
-    onLive: s => ev.live.push(s), onEnd: s => ev.end.push(s), onMessage: (s, m) => ev.msg.push(m)
+    onLive: s => ev.live.push(s), onEnd: s => ev.end.push(s), onMessage: (s, m) => ev.msg.push(m),
+    onReach: ok => ev.reach.push(ok), onTrouble: saw => ev.trouble.push(saw)
   })
   await settle()
   const tv = { room: rec.room, ...pad }
@@ -130,6 +131,22 @@ describe('a remote and the page', () => {
     expect(closed).not.toHaveBeenCalled() // closed by the phone itself
     expect(ev.end).toHaveLength(1)
     expect(host.sessions()).toHaveLength(0)
+    host.stop()
+  })
+
+  it('meet through a tracker that never introduces two peers with nothing left to fetch', async () => {
+    const { host, connect } = await setup(fakeNet({ seedersApart: true }))
+    expect((await connect({ timeoutMs: 500 })).name).toBe('Living room')
+    host.stop()
+  })
+
+  it('a browser that cannot set a connection up is not a TV that does not answer', async () => {
+    const net = fakeNet()
+    const { host, connect } = await setup(net)
+    class NoOffer extends net.RTC { async createOffer () { throw Object.assign(new Error('no'), { code: 11 }) } }
+    await expect(connect({ RTC: NoOffer })).rejects.toMatchObject({ code: 'failed' })
+    class BadAnswer extends net.RTC { async setRemoteDescription () { throw Object.assign(new Error('no'), { code: 11 }) } }
+    await expect(connect({ RTC: BadAnswer })).rejects.toMatchObject({ code: 'failed' })
     host.stop()
   })
 
@@ -280,18 +297,23 @@ describe('a remote and the page', () => {
   it('give up when the channel never opens', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     try {
-      const net = fakeNet({ neverOpen: true })
-      const { host, connect } = await setup(net)
+      const net = fakeNet({ noChannel: true })
+      const { host, ev, connect } = await setup(net)
       let out = null
       connect().then(() => { out = 'connected' }, e => { out = e })
       await until(() => net.offered === 1)
-      await settle() // the answer comes back; the channel is made and never opens
+      await settle() // the answer comes back; no channel follows
       await vi.advanceTimersByTimeAsync(OPEN_MS - 1)
       expect(out).toBe(null) // still waiting for it
       await vi.advanceTimersByTimeAsync(1)
       await settle()
       expect(out?.code).toBe('unreachable')
-      await vi.advanceTimersByTimeAsync(CHANNEL_MS) // the page gives its half up too
+      expect(out.saw).toMatchObject({ tried: 0, heard: false }) // what ICE saw comes with it
+      expect(ev.trouble).toEqual([])
+      await vi.advanceTimersByTimeAsync(CHANNEL_MS) // the page gives its half up too, and says so
+      await settle()
+      expect(ev.trouble).toHaveLength(1)
+      expect(ev.reach).toEqual([true])
       host.stop()
     } finally { vi.useRealTimers() }
   })

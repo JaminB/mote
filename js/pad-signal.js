@@ -1,7 +1,9 @@
 // Finding the other device: the WebSocket BitTorrent trackers Mote already uses carry one WebRTC offer
 // from the remote to the page and one answer back, the way WebTorrent's peers meet. The "torrent" is the
 // room's hash (pad-pair.js roomHash), which no real torrent has; the trackers relay SDP and see nothing
-// else. Every tracker is tried at once and the first answer wins: on 2026-12-23 one of the five answered.
+// else. Every tracker is tried at once and the first answer wins: on 2026-12-26 two of the five answered.
+// Both sides announce `left: 1` (still fetching): tracker.openwebtorrent.com relays nothing between two
+// peers that both say they have everything (`left: 0`), and one side saying 1 is enough for it.
 //
 // The page (TV) stays announced in its room while it hosts remotes; a remote announces once with its
 // offer and stops listening when an answer arrives. While it waits, a remote is in the room too, and a
@@ -16,6 +18,7 @@ export const MAX_SDP = 16384
 export const ANNOUNCE_MIN_S = 60
 export const ANNOUNCE_MAX_S = 300
 export const ANNOUNCE_DEFAULT_S = 120
+export const REACH_MS = 12000 // no tracker connected for this long: said to be out of reach
 export const RETRY_MS = [2000, 5000, 15000, 30000, 60000] // a lost tracker is tried again after these, then every minute
 
 /** 20 bytes as the "binary string" trackers use for info_hash, peer_id and offer_id. */
@@ -50,30 +53,40 @@ export function readFrame (text, hash) {
   return null
 }
 
-const announce = (hash, peer, extra) => JSON.stringify({ action: 'announce', info_hash: hash, peer_id: peer, uploaded: 0, downloaded: 0, left: 0, ...extra })
+const announce = (hash, peer, extra) => JSON.stringify({ action: 'announce', info_hash: hash, peer_id: peer, uploaded: 0, downloaded: 0, left: 1, ...extra })
 
 /**
  * The page's side: stay announced in the room on every tracker; call onOffer({ offer, from, offerId,
  * reply }) once per offer (the remote sends one offer through every tracker, under several ids, so an
  * offer is handed on only the first time its id or its sender is seen). reply(answer) sends the answer
- * back through the tracker it came by. -> { stop(), live() } live: how many trackers are connected now.
+ * back through the tracker it came by. onReach(true) when a tracker connects, onReach(false) once every one
+ * failed or none connected for REACH_MS; only changes are said. -> { stop(), live() } live: how many
+ * trackers are connected now.
  */
-export function hostSignal ({ trackers, hash, peer, WebSocket, onOffer, timers = globalThis, now = () => Date.now() }) {
+export function hostSignal ({ trackers, hash, peer, WebSocket, onOffer, onReach = () => {}, timers = globalThis, now = () => Date.now() }) {
   const seen = new Map() // 'o' + offer id, 'p' + sender -> when (ms); forgotten after 2 minutes
   const socks = new Set() // every socket from the moment it is made, so stop() also ends one still connecting
   const up = new Set() // the ones open now
-  let stopped = false
+  const failed = new Set() // trackers that could not be reached since one last was
+  let stopped = false; let told = null; let quiet = null
+  const reach = v => { timers.clearTimeout(quiet); quiet = null; if (v !== told && !stopped) { told = v; onReach(v) } }
+  const none = url => { // no tracker is connected: every one failed, or it has lasted
+    if (stopped || up.size) return
+    if (url) failed.add(url)
+    if (failed.size >= trackers.length) reach(false)
+    else quiet ??= timers.setTimeout(() => reach(false), REACH_MS)
+  }
   const open = (url, attempt = 0) => {
     if (stopped) return
     let ws
-    try { ws = new WebSocket(url) } catch { return retry(url, attempt) }
+    try { ws = new WebSocket(url) } catch { none(url); return retry(url, attempt) }
     socks.add(ws)
     let tick = null; let was = false
     const send = extra => { try { ws.send(announce(hash, peer, extra)) } catch { /* already gone */ } }
     const again = s => { timers.clearTimeout(tick); tick = timers.setTimeout(() => { send({ numwant: 0, offers: [] }); again(s) }, s * 1000) }
     ws.onopen = () => {
       if (stopped) { try { ws.close() } catch { /* already gone */ } return }
-      was = true; up.add(ws); send({ event: 'started', numwant: 0, offers: [] }); again(ANNOUNCE_DEFAULT_S)
+      was = true; up.add(ws); failed.clear(); reach(true); send({ event: 'started', numwant: 0, offers: [] }); again(ANNOUNCE_DEFAULT_S)
     }
     ws.onmessage = ev => {
       if (stopped) return
@@ -89,6 +102,7 @@ export function hostSignal ({ trackers, hash, peer, WebSocket, onOffer, timers =
     }
     ws.onclose = () => {
       timers.clearTimeout(tick); socks.delete(ws); up.delete(ws)
+      none(was ? null : url)
       if (!stopped) retry(url, was ? 0 : attempt)
     }
     ws.onerror = () => {}
@@ -96,9 +110,10 @@ export function hostSignal ({ trackers, hash, peer, WebSocket, onOffer, timers =
   // attempt: failures in a row so far; each waits longer, and a connection that was up starts over
   const retry = (url, attempt) => timers.setTimeout(() => open(url, attempt + 1), RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)])
   for (const url of trackers) open(url)
+  none()
   return {
     stop () {
-      stopped = true
+      stopped = true; timers.clearTimeout(quiet)
       for (const ws of socks) {
         try { if (up.has(ws)) ws.send(announce(hash, peer, { event: 'stopped', numwant: 0 })) } catch { /* already gone */ }
         try { ws.close() } catch { /* already gone */ }
@@ -113,14 +128,15 @@ export function hostSignal ({ trackers, hash, peer, WebSocket, onOffer, timers =
  * The remote's side: announce one offer on every tracker, under each of `offerIds` (distinct ids, so a
  * tracker hands a copy to that many peers of the room and one of them is the page), and resolve with the
  * first answer to any of them ({ answer, from }); only the page answers, and later answers are not read.
- * Reject after `timeoutMs`, or once every tracker failed. Sockets close either way.
+ * Reject after `timeoutMs` ('timeout'; 'offline' when no tracker connected in that time), or once every
+ * tracker failed ('offline'). Sockets close either way.
  */
 export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, timers = globalThis, timeoutMs = 12000 }) {
   const mine = new Set(offerIds)
   const offers = [...mine].map(id => ({ offer, offer_id: id }))
   return new Promise((resolve, reject) => {
     const socks = []
-    let failed = 0; let done = false
+    let failed = 0; let done = false; let met = false
     const finish = (err, val) => {
       if (done) return
       done = true
@@ -128,14 +144,15 @@ export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, t
       for (const ws of socks) { try { ws.close() } catch { /* already gone */ } }
       err ? reject(err) : resolve(val)
     }
-    const timer = timers.setTimeout(() => finish(Object.assign(new Error('not answering'), { code: 'timeout' })), timeoutMs)
-    const fail = () => { if (++failed === trackers.length) finish(Object.assign(new Error('no tracker'), { code: 'offline' })) }
+    const noTracker = () => Object.assign(new Error('no tracker'), { code: 'offline' })
+    const timer = timers.setTimeout(() => finish(met ? Object.assign(new Error('not answering'), { code: 'timeout' }) : noTracker()), timeoutMs)
+    const fail = () => { if (++failed === trackers.length) finish(noTracker()) }
     for (const url of trackers) {
       let ws
       try { ws = new WebSocket(url) } catch { fail(); continue }
       socks.push(ws)
       let up = false
-      ws.onopen = () => { up = true; try { ws.send(announce(hash, peer, { event: 'started', numwant: offers.length, offers })) } catch { /* already gone */ } }
+      ws.onopen = () => { up = met = true; try { ws.send(announce(hash, peer, { event: 'started', numwant: offers.length, offers })) } catch { /* already gone */ } }
       ws.onmessage = ev => {
         const f = readFrame(ev.data, hash)
         if (f?.answer && mine.has(f.offerId)) finish(null, { answer: f.answer, from: f.from })
@@ -143,6 +160,6 @@ export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, t
       ws.onclose = () => { if (!up) fail() }
       ws.onerror = () => {}
     }
-    if (!trackers.length) finish(Object.assign(new Error('no tracker'), { code: 'offline' }))
+    if (!trackers.length) finish(noTracker())
   })
 }

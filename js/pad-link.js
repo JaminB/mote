@@ -57,6 +57,45 @@ export async function makeAnswer ({ RTC, offer, timers = globalThis }) {
   } catch (e) { closeQuietly(pc); throw e }
 }
 
+/**
+ * What one side's SDP offered to be reached at, by kind only, never an address: near (its own address on a
+ * network it is on, or the name that hides it), far (the address the internet sees). -> { near, far }
+ */
+export function offered (sdp) {
+  const kinds = new Set([...String(sdp ?? '').matchAll(/^a=candidate:.* typ (\w+)/gm)].map(m => m[1]))
+  return { near: kinds.has('host'), far: kinds.has('srflx') || kinds.has('prflx') }
+}
+
+/**
+ * What a connection that never opened saw, for the words that say why (sawWords): what each side offered,
+ * how many ways were tried, and whether anything of the other end's arrived here. Kinds and counts only.
+ * Ask before closing pc; statistics that fail or hang count as nothing seen.
+ */
+export async function iceSaw (pc, timers = globalThis) {
+  let tried = 0; let heard = false; let t
+  try {
+    const stats = await Promise.race([pc.getStats(), new Promise(resolve => { t = timers.setTimeout(() => resolve([]), 1000) })])
+    stats.forEach(s => {
+      if (s.type !== 'candidate-pair') return
+      if (s.requestsSent > 0) tried++
+      if (s.requestsReceived > 0 || s.responsesReceived > 0) heard = true
+    })
+  } catch { /* no statistics here */ } finally { timers.clearTimeout(t) }
+  return { mine: offered(pc.localDescription?.sdp), theirs: offered(pc.remoteDescription?.sdp), tried, heard }
+}
+
+/** Why two devices may not reach each other: nothing here was seen, so it is all "may". */
+export const APART = 'They may be on different networks, or on a guest Wi-Fi that keeps devices apart, or a VPN or firewall on either of them may be in the way.'
+
+/** What was seen (iceSaw), in one line. me / other: the two devices' names, as in "this phone". */
+export function sawWords (saw, me, other) {
+  if (!saw) return ''
+  const has = o => o.near && o.far ? 'a local and an internet address' : o.near ? 'a local address only' : o.far ? 'an internet address only' : 'no address'
+  // none counted says nothing: a browser forgets the ways it tried once it has given up on them
+  const tried = saw.tried ? `${saw.tried} ${saw.tried === 1 ? 'way' : 'ways'} tried. ` : ''
+  return `${tried}Offered by ${me}: ${has(saw.mine)}; by ${other}: ${has(saw.theirs)}.${saw.heard ? ` Something from ${other} did arrive.` : ''}`
+}
+
 /** Both ends' fingerprints as this end saw them: offer (the remote's) and answer (the page's), or null. */
 export function fingerprints (pc) {
   const loc = fingerprint(pc.localDescription?.sdp); const rem = fingerprint(pc.remoteDescription?.sdp)

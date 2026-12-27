@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { hostSignal, padSignal, readFrame, checkSdp, bin, MAX_FRAME, MAX_SDP, ANNOUNCE_MIN_S, ANNOUNCE_MAX_S, RETRY_MS } from '../js/pad-signal.js'
+import { hostSignal, padSignal, readFrame, checkSdp, bin, MAX_FRAME, MAX_SDP, ANNOUNCE_MIN_S, ANNOUNCE_MAX_S, RETRY_MS, REACH_MS } from '../js/pad-signal.js'
 
 const HASH = bin(new Uint8Array(20).fill(7))
 const OTHER = bin(new Uint8Array(20).fill(8))
@@ -64,7 +64,7 @@ describe('hostSignal', () => {
     const h = hostSignal({ trackers: ['wss://a', 'wss://b'], hash: HASH, peer: PEER, WebSocket: WS, onOffer: o => offers.push(o) })
     all.forEach(w => w.open())
     expect(h.live()).toBe(2)
-    expect(all[0].sent[0]).toMatchObject({ action: 'announce', info_hash: HASH, peer_id: PEER, event: 'started', numwant: 0, offers: [] })
+    expect(all[0].sent[0]).toMatchObject({ action: 'announce', info_hash: HASH, peer_id: PEER, event: 'started', left: 1, numwant: 0, offers: [] })
     const frame = { info_hash: HASH, peer_id: FROM, offer_id: OID, offer: OFFER }
     all[1].feed(frame); all[0].feed(frame)
     expect(offers).toHaveLength(1)
@@ -146,6 +146,33 @@ describe('hostSignal', () => {
     h.stop(); all[3].drop()
     vi.advanceTimersByTime(600e3); expect(all).toHaveLength(4)
   })
+
+  it('says when no tracker can be reached, and when one can again', () => {
+    const { WS, all } = fakeWs({ throwFor: ['wss://bad'] })
+    const said = []
+    const h = hostSignal({ trackers: ['wss://a', 'wss://bad'], hash: HASH, peer: PEER, WebSocket: WS, onOffer: () => {}, onReach: ok => said.push(ok) })
+    expect(said).toEqual([]) // one failed, the other is still connecting
+    all[0].drop()
+    expect(said).toEqual([false])
+    vi.advanceTimersByTime(RETRY_MS[0]); all.at(-1).open()
+    expect(said).toEqual([false, true])
+    all.at(-1).drop() // lost: said only once trying again failed, or it lasted
+    expect(said).toEqual([false, true])
+    vi.advanceTimersByTime(REACH_MS)
+    expect(said).toEqual([false, true, false])
+    h.stop()
+  })
+  it('says so for trackers that neither open nor fail, and nothing after stop', () => {
+    const { WS } = fakeWs()
+    const said = []
+    const make = () => hostSignal({ trackers: ['wss://a'], hash: HASH, peer: PEER, WebSocket: WS, onOffer: () => {}, onReach: ok => said.push(ok) })
+    make().stop()
+    vi.advanceTimersByTime(REACH_MS); expect(said).toEqual([])
+    const h = make()
+    vi.advanceTimersByTime(REACH_MS - 1); expect(said).toEqual([])
+    vi.advanceTimersByTime(1); expect(said).toEqual([false])
+    h.stop()
+  })
 })
 
 describe('padSignal', () => {
@@ -157,7 +184,7 @@ describe('padSignal', () => {
     const { WS, all } = fakeWs()
     const p = go(WS)
     all.forEach(w => w.open())
-    expect(all[0].sent[0]).toMatchObject({ event: 'started', numwant: 2, offers: [{ offer: OFFER, offer_id: OID }, { offer: OFFER, offer_id: OID2 }] })
+    expect(all[0].sent[0]).toMatchObject({ event: 'started', left: 1, numwant: 2, offers: [{ offer: OFFER, offer_id: OID }, { offer: OFFER, offer_id: OID2 }] })
     all[0].feed({ info_hash: HASH, peer_id: FROM, offer_id: bin(new Uint8Array(20).fill(9)), answer: ANSWER }) // another offer's
     all[1].feed({ info_hash: HASH, peer_id: FROM, offer_id: OID2, answer: ANSWER })
     all[0].feed({ info_hash: HASH, peer_id: PEER, offer_id: OID, answer: { type: 'answer', sdp: 'late' } }) // not read
@@ -177,6 +204,12 @@ describe('padSignal', () => {
     all[0].drop()
     await expect(p).rejects.toMatchObject({ code: 'offline' })
     await expect(padSignal({ trackers: [], hash: HASH, peer: PEER, offerIds: [OID], offer: OFFER, WebSocket: WS })).rejects.toMatchObject({ code: 'offline' })
+  })
+  it('does not say the page is silent when no tracker ever connected', async () => {
+    const { WS } = fakeWs() // each hangs: neither open nor closed
+    const p = go(WS, { timeoutMs: 5000 })
+    vi.advanceTimersByTime(5000)
+    await expect(p).rejects.toMatchObject({ code: 'offline' })
   })
   it('does not count a tracker that was up and closed as a failure', async () => {
     const { WS, all } = fakeWs()

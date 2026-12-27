@@ -8,6 +8,7 @@
 // controls marked data-pad="no" (pairing, sharing, joining another bridge, the open field), and it never
 // reads a secret field.
 import { parsePair } from './pad-pair.js'
+import { APART, sawWords } from './pad-link.js'
 
 export const VOL_STEP = 0.05
 export const REFUSED_VIEWS = new Set(['plugins', 'bridge', 'backup'])
@@ -284,6 +285,23 @@ export const PAD_TEXT = {
   unsaved: 'Could not save the remotes on this device. Nothing changed.',
   onDesktop: 'This link pairs a phone as a remote. Open it on the phone.'
 }
+
+export const TROUBLE_MS = 10 * 60e3 // a failed try is told this long
+
+/**
+ * Why a phone may not get through to this page, or null. reach: hostSignal's last word (null: none yet);
+ * trouble: { at, saw } of the last phone that was answered and never got a channel, or null.
+ * -> { text, note, detail }
+ */
+export function hostTrouble ({ reach = null, trouble = null, now = 0 } = {}) {
+  if (reach === false) return { text: 'This Mote cannot reach the service that introduces a phone to it.', note: 'Check this device’s internet connection. Some networks block that service.', detail: '' }
+  if (!trouble || now - trouble.at > TROUBLE_MS) return null
+  const { saw } = trouble
+  const text = `A phone asked to connect ${ago(now - trouble.at)}, but no connection came about.`
+  const none = who => `The browser on ${who} gave no address to connect to. A setting or an extension there may have turned WebRTC off.`
+  return { text, note: saw && !hasAny(saw.mine) ? none('this device') : saw && !hasAny(saw.theirs) ? none('the phone') : APART, detail: sawWords(saw, 'this device', 'the phone') }
+}
+const hasAny = o => o.near || o.far
 
 /** One remote's line in the list. pad: checkHost's entry; live: connected now; now: ms. */
 export function padLine (pad, live, now) {
