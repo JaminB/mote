@@ -7,7 +7,7 @@ Plugins add to Mote: places to search for torrents, tabs to browse, subtitles fo
 
 ## Install a plugin
 
-Open **settings**, then **plugins**. There are three ways to add one.
+Open **settings**, then **plugins**. There are three ways to add one, under **add a plugin** and **repositories**.
 
 - **From Mote's own repository.** Under **repositories**, press **add it** beside "Mote’s own repository: github.com/JaminB/mote". Its plugins are listed, each with **install**.
 - **From another repository.** Type its address, such as `github.com/owner/repo`, into the field under **repositories** and press **add**. GitHub, GitLab and plain https addresses work.
