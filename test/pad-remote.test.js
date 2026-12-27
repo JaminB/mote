@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
+  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
   screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
   STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES
@@ -100,7 +100,41 @@ describe('statusLine / failState', () => {
     expect(statusLine('idle', 'TV')).toEqual({ dot: 'off', text: '' })
   })
   it('turns failures into states', () => {
-    expect(['gone', 'used', 'fake', 'offline', 'bad', 'timeout', 'slow', 'closed'].map(failState)).toEqual(['gone', 'used', 'fake', 'offline', 'fake', 'asleep', 'asleep', 'asleep'])
+    expect(['gone', 'used', 'fake', 'offline', 'bad', 'timeout', 'unreachable', 'slow', 'closed', 'failed', 'busy'].map(failState)).toEqual(['gone', 'used', 'fake', 'unmet', 'fake', 'asleep', 'apart', 'cut', 'cut', 'cut', 'cut'])
+    for (const s of RETRIED) expect(statusLine(s, 'TV')).toMatchObject({ retry: true, check: true })
+    expect(REMOTE_CHECK.startsWith(REMOTE_HELP + '/')).toBe(true)
+  })
+  const saw = { mine: { near: true, far: true }, theirs: { near: true, far: false }, tried: 3, heard: false }
+  it('names the stage a try ended at, and what to do', () => {
+    expect(statusLine('offline', 'Den').text).toBe('This phone is offline.')
+    expect(statusLine('unmet', 'Den').text).toBe('This phone cannot reach the service that introduces it to Den.')
+    expect(statusLine('asleep', 'Den').text).toBe('Den is not answering. Mote must be open on it, in a tab you can see.')
+    expect(statusLine('cut', 'Den').text).toBe('The connection to Den broke off while it was being set up.')
+    expect(statusLine('apart', 'Den', { saw })).toMatchObject({ text: 'Den answered, but this phone cannot reach it directly.', detail: '3 ways tried. Offered by this phone: an address of its own and the one the internet sees; by Den: only an address of its own.' })
+  })
+  it('blames a VPN or a firewall only as something that may be so', () => {
+    for (const s of STATES) {
+      const l = statusLine(s, 'Den', { saw })
+      const words = `${l.text} ${l.note || ''}`
+      if (/VPN|firewall/i.test(words)) expect(words).toMatch(/a VPN or firewall on either of them may be in the way/)
+    }
+    expect(statusLine('apart', 'Den').note).toContain('may be on different networks')
+  })
+  it('says what was seen when that explains it', () => {
+    const none = { near: false, far: false }
+    expect(statusLine('apart', 'Den', { saw: { ...saw, mine: none } }).text).toBe('This phone’s browser gave no address to connect to.')
+    expect(statusLine('apart', 'Den', { saw: { ...saw, theirs: none } }).text).toBe('The browser on Den gave no address to connect to.')
+    expect(statusLine('apart', 'Den', { saw, mobile: true })).toMatchObject({ text: 'This phone is on mobile data, and could not reach Den from there.', note: 'Connect it to the same Wi-Fi as Den.' })
+  })
+  it('says a link may have run out only while it never connected', () => {
+    expect(statusLine('asleep', '', { fresh: true }).note).toBe('The link may also have run out: it works for 10 minutes. For a new one, open devices, then remotes on the TV, and press “pair a remote”.')
+    expect(statusLine('asleep', 'Den').note).not.toContain('run out')
+    expect(statusLine('gone', '', { fresh: true })).toMatchObject({ text: 'That link no longer works: it ran out or was removed. Make a new one on the TV.', forget: true })
+    expect(statusLine('gone', 'Den').text).toBe('Removed on Den.')
+  })
+  it('calls a page without a name the TV', () => {
+    expect(statusLine('asleep', '').text).toBe('The TV is not answering. Mote must be open on it, in a tab you can see.')
+    expect(statusLine('unmet', 'Mote').text).toContain('introduces it to the TV.')
   })
 })
 
@@ -210,7 +244,7 @@ describe('level 2: liveKeys and transport', () => {
 describe('level 2: screens', () => {
   it('shows pairing with nothing paired, the card when the Mote is not answering or the pairing ended, else the pivots', () => {
     expect(screenOf({ state: 'live', paired: false })).toBe('pair')
-    for (const s of ['asleep', 'offline', 'gone', 'used', 'fake']) expect(screenOf({ state: s, paired: true })).toBe('down')
+    for (const s of ['asleep', 'unmet', 'apart', 'cut', 'offline', 'gone', 'used', 'fake']) expect(screenOf({ state: s, paired: true })).toBe('down')
     for (const s of ['idle', 'connecting', 'slow', 'live', 'lost']) expect(screenOf({ state: s, paired: true })).toBe('pad')
     for (const s of STATES) expect(['pair', 'down', 'pad']).toContain(screenOf({ state: s, paired: true }))
   })

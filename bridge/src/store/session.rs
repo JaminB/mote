@@ -106,7 +106,6 @@ async fn pause_only(app: &App, h: &Handle) -> bool {
 /// `--no-cache`). One whose data stays is taken out by `take_out`.
 pub(super) async fn drop_from_session(app: &App, id: Id20) {
     app.store.drop_prerolls(id);
-    app.store.drop_watch(id);
     if let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) {
         let f = app.store.fetched(&h);
         app.store.set_fetched_base(id, f);
@@ -153,7 +152,6 @@ pub(super) async fn take_out(
 ) -> Removed {
     // a pre-roll's stream holds the old handle: let go before it leaves the session
     store.drop_prerolls(id);
-    store.drop_watch(id);
     let resume = match resume {
         Resume::Keep => {
             let dump = resume_data(session, id);

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId } from '../js/pad-tv.js'
+import { describe, it, expect, vi } from 'vitest'
+import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, troubleNext, ageing, TROUBLE_MS } from '../js/pad-tv.js'
 import { checkPlay, GO_TO, ART_ID } from '../js/pad-wire.js'
 import { parseRoute, pivotOf, PIVOTS } from '../js/routes.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
@@ -359,5 +359,58 @@ describe('level 2: the playing item', () => {
     expect(a).toBe(artId('data:image/jpeg;base64,AAAA'))
     expect(a).not.toBe(b)
     for (const id of [a, b, artId(''), artId('x'.repeat(70000))]) expect(ART_ID.test(id)).toBe(true)
+  })
+})
+describe('hostTrouble: why a phone may not get through, said on the TV', () => {
+  const saw = { mine: { near: true, far: true }, theirs: { near: true, far: false }, tried: 2, heard: false }
+  const none = { near: false, far: false }
+  it('says nothing while nothing is known', () => {
+    expect(hostTrouble()).toBeNull()
+    expect(hostTrouble({ reach: true })).toBeNull()
+  })
+  it('says when no tracker is reached, first', () => {
+    expect(hostTrouble({ reach: false, trouble: { at: 0, saw }, now: 0 }).text).toBe('This Mote cannot reach the service that introduces a phone to it.')
+  })
+  it('says when a phone was answered and never connected, for a while', () => {
+    const t = hostTrouble({ reach: true, trouble: { at: 0, saw }, now: 2 * 60e3 })
+    expect(t.text).toBe('A phone asked to connect 2 min ago, but no connection came about.')
+    expect(t.note).toMatch(/a VPN or firewall on either of them may be in the way/)
+    expect(t.detail).toBe('2 ways tried. Offered by this device: an address of its own and the one the internet sees; by the phone: only an address of its own.')
+    expect(hostTrouble({ reach: true, trouble: { at: 0, saw }, now: TROUBLE_MS + 1 })).toBeNull()
+  })
+  it('names a browser that gave no address', () => {
+    expect(hostTrouble({ trouble: { at: 0, saw: { ...saw, mine: none } } }).note).toContain('on this device gave no address')
+    expect(hostTrouble({ trouble: { at: 0, saw: { ...saw, theirs: none } } }).note).toContain('on the phone gave no address')
+  })
+})
+
+describe('troubleNext / ageing: the words get older by themselves and go', () => {
+  it('is due every minute, then just past the 10 minutes', () => {
+    const trouble = { at: 1000, saw: null }
+    expect(troubleNext({ trouble, now: 1000 })).toBe(60e3)
+    expect(troubleNext({ trouble, now: 1000 + 90e3 })).toBe(30e3)
+    expect(troubleNext({ trouble, now: 1000 + TROUBLE_MS })).toBe(1)
+    expect(troubleNext({ trouble, now: 1000 + TROUBLE_MS + 1 })).toBeNull()
+    expect(troubleNext()).toBeNull()
+    expect(troubleNext({ reach: false, trouble, now: 1000 })).toBeNull()
+  })
+  it('redraws with one timer until it is gone, and keeps none after', () => {
+    vi.useFakeTimers()
+    try {
+      const trouble = { at: Date.now(), saw: null }; const said = []; let screen = true
+      const state = () => ({ trouble, now: Date.now() })
+      const a = ageing({ next: () => troubleNext(state()), draw: () => { said.push(hostTrouble(state())?.text ?? null); return screen && !!said.at(-1) } })
+      a.arm(); a.arm()
+      expect(vi.getTimerCount()).toBe(1)
+      vi.advanceTimersByTime(60e3)
+      expect(said).toEqual(['A phone asked to connect 1 min ago, but no connection came about.'])
+      vi.advanceTimersByTime(TROUBLE_MS)
+      expect(said.at(-1)).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      a.arm(); expect(vi.getTimerCount()).toBe(0) // nothing to say
+      trouble.at = Date.now(); screen = false; a.arm()
+      vi.advanceTimersByTime(60e3)
+      expect(vi.getTimerCount()).toBe(0) // not on screen
+    } finally { vi.useRealTimers() }
   })
 })

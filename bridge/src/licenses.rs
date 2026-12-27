@@ -9,8 +9,11 @@ pub const TEXT: &str = concat!(
     include_str!("../../LICENSE"),
     "\n----------------------------------------------------------------------\n\n",
     "This program contains librqbit and its sibling crates (https://github.com/ikatson/rqbit),\n",
-    "librqbit-utp and librqbit-dualstack-sockets. When a version is built with a modified copy,\n",
-    "https://github.com/JaminB/mote#readme says so and links the changes.\n\n",
+    "librqbit-utp and librqbit-dualstack-sockets.\n\n",
+    // the commit is `rev` in Cargo.toml (tested)
+    "It contains a modified copy of librqbit. The modified source and a list of the changes\n",
+    "(MOTE-CHANGES.md):\n",
+    "https://github.com/JaminB/rqbit/tree/74c806dce950254b336fc8af049f3af5e0bd9864\n\n",
     "Copyright 2021 Igor Katson\n",
     "Copyright 2025 Igor Katson (librqbit-dualstack-sockets)\n\n",
     "Licensed under the Apache License, Version 2.0; its full text follows.\n\n",
@@ -47,6 +50,18 @@ mod tests {
             sum,
             "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         );
+        // the modified librqbit is said to be one, at the very commit the bridge is built from
+        let cargo = include_str!("../Cargo.toml");
+        let patch = cargo.split("[patch.crates-io]").nth(1).unwrap();
+        let quoted = |key: &str| {
+            let from = patch.split(key).nth(1).unwrap();
+            from.split('"').nth(1).unwrap()
+        };
+        let (git, rev) = (quoted("git = "), quoted("rev = "));
+        assert_eq!(rev.len(), 40, "a full commit");
+        assert!(TEXT.contains("contains a modified copy of librqbit"));
+        assert!(TEXT.contains(&format!("{git}/tree/{rev}\n")), "{rev}");
+        assert_eq!(TEXT.matches(git).count(), 1, "no other commit named");
         // plain text any console can show
         assert!(TEXT.is_ascii() && !TEXT.contains('\r'));
     }
