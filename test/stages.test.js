@@ -574,8 +574,13 @@ describe('mediaFacts', () => {
     // not while the element cannot play there, or is still on its way there
     expect(mediaFacts(el({ readyState: 2 }, late)).ahead).toBe(0)
     expect(mediaFacts(el({ seeking: true }, [[500, 600]])).ahead).toBe(0)
-    // a gap in the middle is still a gap
-    expect(mediaFacts(el({ currentTime: 30 }, [[0, 4], [31, 60]])).ahead).toBe(0)
+    // a seek or a resume just before the next picture: the same, with the start still buffered
+    const mid = [[0, 3.1], [30.125, 32.5]]
+    expect(mediaFacts(el({ currentTime: 30 }, mid)).ahead).toBeCloseTo(2.375)
+    expect(pipeline({ ...base, seek: { at: 30 }, media: mediaFacts(el({ currentTime: 30 }, mid)) }).done).toBe(true)
+    // a real hole is still one: the element cannot play there
+    expect(mediaFacts(el({ currentTime: 30, readyState: 1 }, mid)).ahead).toBe(0)
+    expect(mediaFacts(el({ currentTime: 30, seeking: true }, mid)).ahead).toBe(0)
   })
   it('says so when no ranges are reported at all, and has no end for a stream of unknown length', () => {
     expect(mediaFacts(el({ currentTime: 5 }))).toEqual({ loaded: true, ready: true, enough: true, ahead: 0, left: 95, blind: true })
