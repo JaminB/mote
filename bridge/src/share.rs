@@ -1575,6 +1575,8 @@ pub(crate) mod tests {
                 site: "https://jaminb.github.io/mote".into(),
                 name: "DESK-PC".into(),
                 torrents: 4,
+                now: 1010,
+                own: true,
             },
             &u,
         );

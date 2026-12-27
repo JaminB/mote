@@ -45,6 +45,11 @@ pub fn key_in_path(path: &str) -> Option<&str> {
     path.split('/').find(|s| key_ok(s))
 }
 
+/// A new key: `p` and 16 bytes from the OS RNG.
+pub fn new_key() -> Result<String, String> {
+    Ok(format!("p{}", hex(&random::<16>()?)))
+}
+
 /// `POST /share/links`: no body or `{"play": false}` is an ordinary link, `{"play": true}` a play link.
 pub fn parse_new(b: &[u8]) -> Option<bool> {
     if b.is_empty() {
@@ -672,6 +677,8 @@ pub mod tests {
     #[test]
     fn a_play_key_is_its_own_kind() {
         assert!(key_ok(KEY));
+        let (a, b) = (new_key().unwrap(), new_key().unwrap());
+        assert!(key_ok(&a) && key_ok(&b) && a != b);
         assert!(!key_ok(&KEY[1..]), "an ordinary key");
         assert!(!key_ok(&KEY.to_uppercase()));
         assert!(!key_ok(&format!("{KEY}0")));
