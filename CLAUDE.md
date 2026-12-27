@@ -639,7 +639,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   never send multicast or broadcast. Do not construct the whole `App` in a test, with one exception: `test_app` in
   `store/test_support.rs` (Linux and macOS, never Windows), for what only the tick or a whole request can show. It binds
   no listener, has no DHT and no discovery, starts no background task and keeps every directory in a temp dir; a test
-  with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume).
+  with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume),
+  except a play of a torrent with no tracker that `test_register` has loaded and that stays loaded: its
+  `prepare_load` checks nothing, and the test ends with `assert_no_tracker_asked`.
 * **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
   elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
   page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep

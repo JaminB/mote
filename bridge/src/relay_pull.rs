@@ -1276,15 +1276,18 @@ impl Motes {
             // the one check a piece from another Mote passes before librqbit's peer sees it: here,
             // where a wrong one is known to be this lender's
             let got = match timeout_at(until, ask).await {
-                Err(_)
-                    if stood.nearly
-                        || late_counts(whole, come.bytes.load(Ordering::Relaxed), len) =>
-                {
+                Err(_) if late_counts(whole, come.bytes.load(Ordering::Relaxed), len) => {
                     Err(Outcome::Failed)
                 }
                 Err(_) => {
-                    peer.standing.lock().unwrap().nearly = true;
-                    return Err("no Mote could give it in time".into());
+                    // the second in a row: excused before this was asked, and no piece came since. One
+                    // excused only meanwhile is the same stall
+                    let mut now = peer.standing.lock().unwrap();
+                    if !(stood.nearly && now.nearly) {
+                        now.nearly = true;
+                        return Err("no Mote could give it in time".into());
+                    }
+                    Err(Outcome::Failed)
                 }
                 Ok(Ok((b, _, pace))) if piece_ok(&b, index, &g) => {
                     let mut p = peer.pace.lock().unwrap();
@@ -1860,16 +1863,33 @@ impl Pull {
             }
             let me = self.clone();
             tokio::spawn(async move {
-                let last = me.asked.lock().unwrap().get(&h.id).copied();
-                let wait = last.map_or(0, |a| (a + LIST_EVERY_MS).saturating_sub(me.now()));
-                sleep(Duration::from_millis(wait)).await;
-                let now = me.generation();
-                // a play or the page read it meanwhile, or nothing is to be asked of it any more
-                if me.tried_since(&h.id, at) || !me.on() || me.motes.forgotten_since(&h.id, since) {
-                    me.relisting.lock().unwrap().remove(&h.id);
-                    return me.relist();
-                }
-                me.asked.lock().unwrap().insert(h.id.clone(), me.now());
+                let now = loop {
+                    let wait = {
+                        // looked at and taken in one step, as by a load (`prepare_now`): never two at once
+                        let mut asked = me.asked.lock().unwrap();
+                        let gen = me.generation();
+                        // a play or the page read it meanwhile, or nothing is to be asked of it any more
+                        if me.tried_since(&h.id, at)
+                            || !me.on()
+                            || me.motes.forgotten_since(&h.id, since)
+                        {
+                            None
+                        } else {
+                            let now = me.now();
+                            let due = asked.get(&h.id).map_or(0, |a| a + LIST_EVERY_MS);
+                            if now >= due {
+                                asked.insert(h.id.clone(), now);
+                                break gen;
+                            }
+                            Some(due - now)
+                        }
+                    };
+                    let Some(wait) = wait else {
+                        me.relisting.lock().unwrap().remove(&h.id);
+                        return me.relist();
+                    };
+                    sleep(Duration::from_millis(wait)).await;
+                };
                 let (id, got) = list_of(me.motes.scope, h).await;
                 me.listed(id.clone(), got, now);
                 me.relisting.lock().unwrap().remove(&id);
@@ -4343,6 +4363,7 @@ mod tests {
             let run = (th.is_paused(), th.only_files());
             let got = got.unwrap_or_else(|_| panic!("nothing came: paused, selected {run:?}"));
             assert!(got.unwrap() == t.data);
+            ts::assert_no_tracker_asked(&app);
             ticks.abort();
             app.session.stop().await;
         }
@@ -4394,6 +4415,7 @@ mod tests {
             }
             let selected = th.only_files().expect("never every file");
             assert!(!selected.contains(&2), "the look selected nothing");
+            ts::assert_no_tracker_asked(&app);
             app.session.stop().await;
         }
 
@@ -5141,6 +5163,48 @@ mod tests {
         assert!(m.want(t.id.0, 1).await.is_err());
         assert_eq!(failed(), 1, "the second in a row");
         assert_ne!(m.have(&t.id.0), Some(bits(5, &[0, 1, 2, 3, 4])), "hidden");
+    }
+
+    /// In a row is what it says: a piece that comes while one is late ends the row, and two late in one
+    /// stall are one, excused or counted.
+    #[tokio::test]
+    async fn late_in_a_row_goes_by_what_came_meanwhile() {
+        let t = three();
+        let id = t.id.0;
+        let data = [1, 2].map(|i| testkit::piece_of(&t, i).to_vec());
+        let n = [1, 2].map(|_| AtomicU64::new(0));
+        let script = good(&t, move |_, i| {
+            let k = (i as usize).checked_sub(1).filter(|k| *k < 2)?;
+            Some(match n[k].fetch_add(1, Ordering::Relaxed) % 2 {
+                0 => Reply::Plain(503, vec![]),
+                _ => Reply::Crumb(8300, data[k].clone()),
+            })
+        });
+        let (m, _f, h) = scripted(script, Waits::default()).await;
+        assert!(m.attach(id, geometry(&t), &[h]).await);
+        let failed = || m.stats().failed.load(Ordering::Relaxed);
+        let nearly = || {
+            let p = m.peers.lock().unwrap().values().next().unwrap().clone();
+            p.standing().nearly
+        };
+        assert!(m.want(id, 1).await.is_err());
+        assert_eq!((failed(), nearly()), (0, true));
+        // a good piece while the second is late
+        let good = async {
+            sleep(ms(3_500)).await;
+            assert!(m.want(id, 0).await.is_ok());
+            assert!(!nearly(), "the row ended");
+        };
+        let (late, ()) = tokio::join!(m.want(id, 1), good);
+        assert!(late.is_err());
+        assert_eq!((failed(), nearly()), (0, true), "the first after a piece");
+        assert!(m.want(id, 0).await.is_ok());
+        let (a, b) = tokio::join!(m.want(id, 1), m.want(id, 2));
+        assert!(a.is_err() && b.is_err());
+        assert_eq!((failed(), nearly()), (0, true), "one stall, excused");
+        let (a, b) = tokio::join!(m.want(id, 1), m.want(id, 2));
+        assert!(a.is_err() && b.is_err());
+        assert_eq!(failed(), 1, "one stall, one failure");
     }
 
     /// A lender busy until late has no second request started with little time left, which it could
