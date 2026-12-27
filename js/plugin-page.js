@@ -195,12 +195,15 @@ const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && (a.kin
 /** How a host pattern reads in the dialog: a wildcard is every site under the name. */
 export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice(2) : p
 
+/** keys: keysMissing() of a plugin that comes back from a file or the bridge's copy. */
+export const keyWords = keys => keys === 1 ? 'needs its key again' : 'needs its keys again'
+
 /**
  * The consent dialog: what is being installed and everything it may do, in plain words.
  * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null, settings = false } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = 0 } = {}) {
   const { permissions, hosts } = consentLines(manifest)
   const isNew = p => !update || update.permissions.includes(p)
   const newHost = hst => !update || update.hosts.includes(hst)
@@ -229,7 +232,10 @@ export function consentModel (manifest, source, { update = null, replaces = null
       : 'This plugin contains no code: it is a description of ' + (manifest.contributes.sources.length === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer.',
     dataOnly: !manifest.main,
     // a plugin from a library file can bring the settings it had there (applied after the install)
-    settingsNote: settings ? 'Its settings from the file are applied after it is installed.' : null,
+    settingsNote: [
+      settings && 'Its settings from the file are applied after it is installed.',
+      keys > 0 && `It ${keyWords(keys)}: type ${keys === 1 ? 'it' : 'them'} in under its settings once it is installed.`
+    ].filter(Boolean).join(' ') || null,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
 }
@@ -415,8 +421,13 @@ export function thumbPicture (k, cached) {
   return v === undefined ? { url: null, cold: key } : { url: v || null, cold: null }
 }
 
-/** The input type for a text or number setting. A number input's default step (1) would refuse 1.5. */
+/**
+ * The input type for a text or number setting. A number input's default step (1) would refuse 1.5. A secret
+ * is hidden while typed, and a remote reads no password field (pad-tv.js); 'new-password' keeps the
+ * browser from filling in a login of its own.
+ */
 export function settingInput (s) {
+  if (s.secret) return { type: 'password', step: null, autocomplete: 'new-password' }
   return s.type === 'number' ? { type: 'number', step: 'any' } : { type: 'text', step: null }
 }
 

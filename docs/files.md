@@ -8,7 +8,7 @@ Open **settings**, then **backup** (also **backup** beside **torrents** under **
 
 Under **export**, tick what goes in the file: **torrents and file lists** always, and if you like **progress and watched**, **edits**, **thumbnails**, **plugins** and **their settings**. Everything but **their settings** is ticked at first. Each line shows how much it adds. Press **save file**: a file named like `mote-library-2026-12-25.mote` goes to your downloads.
 
-A library file holds your torrents, where you stopped, your edits, small pictures and plugins. It never holds the pairings with a bridge or a remote, what you allowed a plugin, the data a plugin keeps for itself, this browser's settings, the details looked up online (they are looked up again), or anything on disk: no film, song or book is ever in it. Plugin settings can hold keys you typed in, so they are in the file only when you tick **their settings**: leave that out of a file you give to someone else.
+A library file holds your torrents, where you stopped, your edits, small pictures and plugins. It never holds the pairings with a bridge or a remote, what you allowed a plugin, the data a plugin keeps for itself, this browser's settings, the details looked up online (they are looked up again), or anything on disk: no film, song or book is ever in it. Plugin settings can hold keys you typed in, so they are in the file only when you tick **their settings**: leave that out of a file you give to someone else. Keys that a plugin marks as secret stay out even then. When a plugin holds one, there is also **with keys**: tick it to write the keys into this one file, where whoever has the file can use them. It is off again after you save.
 
 A file can be at most 64 MB. If yours would be larger, leave out thumbnails.
 
@@ -21,11 +21,11 @@ On **backup**, drop the file on **import**, or press **choose file**. Mote reads
 Then choose one:
 
 - **add to this library**: nothing here is removed. Where both have a torrent, the newer copy is kept, and progress from both is combined.
-- **replace this library**: this library becomes the file. Torrents here that are not in the file are removed. **save a backup of this library first** is ticked for you: it saves your current library to a file before anything is replaced. That file includes your plugins and their settings, so keep it to yourself. If that file would be over 64 MB, it is saved without thumbnails.
+- **replace this library**: this library becomes the file. Torrents here that are not in the file are removed. **save a backup of this library first** is ticked for you: it saves your current library to a file before anything is replaced. That file includes your plugins and their settings, without the keys marked as secret, so keep it to yourself. If that file would be over 64 MB, it is saved without thumbnails.
 
 Under "take from the file" you can leave out progress, edits or thumbnails. Press **import** (or **replace library**). Afterwards, **undo** stays on the page until you reload or leave Mote.
 
-Plugins in a file are never installed by importing. Under **plugins in this file** each one says whether it is installed here and is the same package, what it asks for in a few words, and where the file says it came from. Press **review** to see everything it asks for in the usual [dialog](plugins.md#the-dialog-before-installing) and install it. When the same package is installed and the file holds other settings for it, **use its settings** takes them.
+Plugins in a file are never installed by importing. Under **plugins in this file** each one says whether it is installed here and is the same package, what it asks for in a few words, and where the file says it came from. Press **review** to see everything it asks for in the usual [dialog](plugins.md#the-dialog-before-installing) and install it. When the same package is installed and the file holds other settings for it, **use its settings** takes them. A key you typed in here is never replaced by one in a file. A plugin whose key is not in the file says **needs its key again**: type it in under its **settings** after installing.
 
 When the browser has no room for the whole file, nothing is changed, and the page says so. A file made by a newer version of Mote either opens with a warning that what this version does not know is left out, or, when this version cannot read it at all, asks you to reload the page first. A damaged file says so, and nothing is read from it.
 

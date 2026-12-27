@@ -3,7 +3,8 @@
 // returns plain-language errors and never throws.
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 3
+export const API_LEVEL = 4
+const SECRET_API = 4 // the level that added "secret" settings
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -213,7 +214,7 @@ export function validateManifest (json) {
     if (P.has('trackers') && !hosts.length) errors.push('the "trackers" permission needs at least one host in "hosts"')
   }
 
-  const contributes = contrib(json.contributes, P, errors, files || [])
+  const contributes = contrib(json.contributes, P, errors, files || [], json.api)
   if (json.main == null && hasSources) {
     for (const p of P) if (!DATA_ONLY_PERMISSIONS.includes(p)) errors.push(`permission "${p}" needs code: a plugin without "main" can ask only for ${DATA_ONLY_PERMISSIONS.join(', ')}`)
     if (!P.has('net')) errors.push('a plugin made of source definitions needs the "net" permission and its sites in "hosts"')
@@ -250,7 +251,7 @@ function list (errors, v, name, max) {
 }
 
 const SOURCE_FILE = /^[\w.-]+(\/[\w.-]+)*\.json$/
-function contrib (c, P, errors, files) {
+function contrib (c, P, errors, files, api) {
   const out = { search: [], tabs: [], media: [], settings: [], actions: [], sources: [] }
   if (c == null) return out
   if (!isObj(c)) { errors.push('"contributes" must be an object'); return out }
@@ -317,7 +318,7 @@ function contrib (c, P, errors, files) {
   if (out.media.length) need('media', 'media')
   for (const s of list(errors, c.settings, 'settings', 16)) {
     if (!isObj(s)) { errors.push('each "contributes.settings" entry must be an object'); continue }
-    for (const k of Object.keys(s)) if (!['key', 'label', 'type', 'default', 'options', 'hint'].includes(k)) errors.push(`unknown field "${k}" in "contributes.settings"`)
+    for (const k of Object.keys(s)) if (!['key', 'label', 'type', 'default', 'options', 'hint', 'secret'].includes(k)) errors.push(`unknown field "${k}" in "contributes.settings"`)
     if (typeof s.key !== 'string' || !SETTING_KEY.test(s.key)) errors.push('"contributes.settings" keys must be short names such as "language"')
     else if (out.settings.some(x => x.key === s.key)) errors.push(`"contributes.settings" has the key "${s.key}" twice`)
     text(errors, s.label, 'contributes.settings.label', 60)
@@ -338,8 +339,15 @@ function contrib (c, P, errors, files) {
       (s.type === 'toggle' && typeof s.default === 'boolean') ||
       (s.type === 'select' && opts.some(o => o.value === s.default))
     if (!okDefault) errors.push(`the default of setting "${typeof s.key === 'string' ? s.key.slice(0, 40) : '?'}" does not fit its type`)
+    if (s.secret != null) {
+      if (typeof s.secret !== 'boolean') errors.push('"contributes.settings.secret" must be true or false')
+      // an older page refuses the field as unknown: the level makes it say "needs a newer Mote" instead
+      if (!(api >= SECRET_API)) errors.push(`"secret" settings need "api": ${SECRET_API}`)
+      if (s.secret === true && s.type !== 'text') errors.push('only a "text" setting can be secret')
+      if (s.secret === true && s.default) errors.push('a secret setting has no default: a package is not a place for a key')
+    }
     const d = s.default ?? (s.type === 'toggle' ? false : s.type === 'number' ? 0 : s.type === 'select' ? opts[0]?.value ?? '' : '')
-    out.settings.push({ key: s.key, label: s.label, type: s.type, default: d, ...(opts.length ? { options: opts } : {}), ...(s.hint ? { hint: s.hint } : {}) })
+    out.settings.push({ key: s.key, label: s.label, type: s.type, default: d, ...(opts.length ? { options: opts } : {}), ...(s.hint ? { hint: s.hint } : {}), ...(s.secret === true ? { secret: true } : {}) })
   }
   if (out.settings.length) need('settings', 'ui')
   for (const e of list(errors, c.actions, 'actions', 4)) {
@@ -361,6 +369,29 @@ export function consentLines (manifest) {
     hosts: [...manifest.hosts]
   }
 }
+
+/* Secret settings: keys the user typed in. They stay in this browser unless the user says otherwise for one file. */
+
+const declared = m => m?.contributes?.settings || []
+export const secretKeys = m => declared(m).filter(s => s.secret).map(s => s.key)
+/** An installed plugin's settings, the keys apart (only those filled in). rec: a host record. */
+export function splitSettings (rec) {
+  const secret = secretKeys(rec.manifest)
+  const all = Object.entries(rec.settings || {})
+  return { open: Object.fromEntries(all.filter(([k]) => !secret.includes(k))), keys: Object.fromEntries(all.filter(([k, v]) => secret.includes(k) && v)) }
+}
+/**
+ * What of a file's settings an import applies: a key typed in here is never replaced, or emptied, by a file.
+ * m: the manifest they are for; rec: the installed plugin's record, or null.
+ */
+export function importSettings (m, settings, rec = null) {
+  const secret = new Set([...secretKeys(m), ...secretKeys(rec?.manifest)])
+  return Object.fromEntries(Object.entries(settings || {}).filter(([k, v]) => !secret.has(k) || (v && !rec?.settings?.[k])))
+}
+/** How many of its keys neither the file nor this browser has. */
+export const keysMissing = (m, settings, rec = null) => secretKeys(m).filter(k => !settings?.[k] && !rec?.settings?.[k]).length
+/** Text settings that read like a key and are not marked secret: a note for the author, never an error. */
+export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(v => /(key(?!word|board)|token|passw|secret)/i.test(v))).map(s => s.key)
 
 /**
  * An update against what was granted: new permissions or hosts need the user's consent again.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, secretKeys, splitSettings, importSettings, keysMissing, unmarkedKeys, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -233,6 +233,45 @@ describe('plugin-manifest: the trackers permission', () => {
   })
 })
 
+describe('plugin-manifest: secret settings', () => {
+  const m = (s, over = {}) => validateManifest({ mote: 1, id: 'org.example.t', name: 'Keyed', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], permissions: ['ui'], api: 4, contributes: { settings: [{ key: 'k', label: 'key', type: 'text', ...s }, { key: 'lang', label: 'language', type: 'text' }] }, ...over })
+  it('takes the mark on a text setting at API level 4', () => {
+    const r = m({ secret: true })
+    expect(r.errors).toEqual([])
+    expect(r.manifest.contributes.settings).toEqual([{ key: 'k', label: 'key', type: 'text', default: '', secret: true }, { key: 'lang', label: 'language', type: 'text', default: '' }])
+    expect(m({ secret: false }).manifest.contributes.settings[0]).not.toHaveProperty('secret')
+    expect(m({}, { api: undefined }).errors).toEqual([])
+  })
+  it('refuses it without the level, on another type, as another value and with a default', () => {
+    for (const api of [undefined, 3]) expect(m({ secret: true }, { api }).errors.join()).toMatch('"secret" settings need "api": 4')
+    expect(m({ secret: true, type: 'toggle' }).errors.join()).toMatch('only a "text" setting can be secret')
+    expect(m({ secret: 'yes' }).errors.join()).toMatch('must be true or false')
+    expect(m({ secret: true, default: 'abc' }).errors.join()).toMatch('a secret setting has no default')
+  })
+  it('keeps the keys apart, and never lets a file replace or empty one typed in here', () => {
+    const { manifest } = m({ secret: true })
+    const rec = k => ({ manifest, settings: { k, lang: 'en' } })
+    expect(secretKeys(manifest)).toEqual(['k'])
+    expect(secretKeys(undefined)).toEqual([])
+    expect(splitSettings(rec('MINE'))).toEqual({ open: { lang: 'en' }, keys: { k: 'MINE' } })
+    expect(splitSettings(rec(''))).toEqual({ open: { lang: 'en' }, keys: {} })
+    expect(importSettings(manifest, { k: 'THEIRS', lang: 'de' }, rec('MINE'))).toEqual({ lang: 'de' })
+    expect(importSettings(manifest, { k: '', lang: 'de' }, rec('MINE'))).toEqual({ lang: 'de' })
+    expect(importSettings(manifest, { k: 'THEIRS' }, rec(''))).toEqual({ k: 'THEIRS' })
+    expect(importSettings(manifest, { k: 'THEIRS' })).toEqual({ k: 'THEIRS' })
+    expect(importSettings(manifest, null)).toEqual({})
+    // an older copy without the mark does not get round it
+    expect(importSettings(m({}).manifest, { k: 'THEIRS' }, rec('MINE'))).toEqual({})
+    expect([keysMissing(manifest, {}), keysMissing(manifest, { k: 'x' }), keysMissing(manifest, null, rec('MINE')), keysMissing(manifest, {}, rec(''))]).toEqual([1, 0, 0, 1])
+  })
+  it('notes a text setting that reads like a key and is not marked', () => {
+    expect(unmarkedKeys(m({}).manifest)).toEqual(['k'])
+    expect(unmarkedKeys(m({ secret: true }).manifest)).toEqual([])
+    expect(unmarkedKeys(m({ label: 'keywords' }).manifest)).toEqual([])
+    expect(unmarkedKeys(m({ key: 'apiToken', label: 'code' }).manifest)).toEqual(['apiToken'])
+  })
+})
+
 describe('plugin-manifest: the health permission', () => {
   const base = { mote: 1, id: 'org.example.t', name: 'Health', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], contributes: {} }
   it('says what it sends where, needs code, and an update that adds it asks again', () => {
@@ -245,10 +284,10 @@ describe('plugin-manifest: the health permission', () => {
     const dataOnly = { ...base, main: undefined, files: ['s.json'], permissions: ['net', 'search', 'health'], hosts: ['archive.org'], contributes: { sources: ['s.json'], search: [{ id: 's', label: 'S' }] } }
     expect(validateManifest(dataOnly).errors.join()).toMatch('permission "health" needs code')
   })
-  it('is host API level 3: a plugin needing 3 installs, one needing 4 does not', () => {
-    expect(API_LEVEL).toBe(3)
+  it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
+    expect(API_LEVEL).toBe(4)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 4 }).errors.join()).toMatch('needs a newer Mote (host API 4; this page has 3)')
+    expect(validateManifest({ ...base, api: 5 }).errors.join()).toMatch('needs a newer Mote (host API 5; this page has 4)')
   })
 })
 

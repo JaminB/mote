@@ -44,6 +44,8 @@ describe('plugin-page: words', () => {
     expect(c.nothing).toBe(false)
     expect(c.settingsNote).toBe(null)
     expect(consentModel(M, { kind: 'library', name: 'a.mote' }, { settings: true }).settingsNote).toBe('Its settings from the file are applied after it is installed.')
+    expect(consentModel(M, { kind: 'disk' }, { keys: 1 }).settingsNote).toBe('It needs its key again: type it in under its settings once it is installed.')
+    expect(consentModel(M, { kind: 'library' }, { settings: true, keys: 2 }).settingsNote).toBe('Its settings from the file are applied after it is installed. It needs its keys again: type them in under its settings once it is installed.')
     expect(consentModel(M, { kind: 'library', name: 'a.mote' }).facts).toContainEqual(['from', 'library file a.mote'])
     const u = consentModel(M, { kind: 'zip' }, { update: { permissions: ['net'], hosts: ['archive.org'] } })
     expect(u.title).toBe('update Finder to 1.2.0?')
@@ -403,6 +405,7 @@ describe('plugin-page: a setting\'s input', () => {
   it('a number setting takes any number (the host accepts 1.5), a text setting is text', () => {
     expect(settingInput({ type: 'number' })).toEqual({ type: 'number', step: 'any' })
     expect(settingInput({ type: 'text' })).toEqual({ type: 'text', step: null })
+    expect(settingInput({ type: 'text', secret: true })).toEqual({ type: 'password', step: null, autocomplete: 'new-password' })
   })
 })
 

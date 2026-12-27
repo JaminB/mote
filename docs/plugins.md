@@ -55,7 +55,7 @@ At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox:
 Each installed plugin has a row under **installed**:
 
 - **on** turns it on or off. Turned off, it does not run, and its tabs and results are gone until you turn it on again.
-- **access** lists what it may do. **settings** holds its own settings, with **save**.
+- **access** lists what it may do. **settings** holds its own settings, with **save**. A key that the plugin marks as secret is hidden while you type it, and stays out of library files unless you tick **with keys** for one.
 - **update to** a newer version appears when one of your repositories has one. Nothing updates by itself. An update shows the dialog again, and anything it asks for that the old version did not is marked **new**.
 - **remove** deletes it, its settings and its own data from this browser, and its copy on the bridge's disk (at once, or the next time the bridge can be reached). You can also remove the torrents it added that you never played or kept.
 - **restart** appears when a plugin stopped after an error. A plugin that stopped is not started again by itself, not even when you reload the page.

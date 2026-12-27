@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeEntry, whatDiffers, plan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, askWords, ASK_WORDS, EXPORT_DEFAULTS, exportRows, exportTick, saveLabel, hasPictures, IO_TEXT, TRACKER_CAP } from '../js/libplan.js'
+import { mergeEntry, whatDiffers, plan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, askWords, ASK_WORDS, EXPORT_DEFAULTS, exportRows, exportTick, backupNotes, saveLabel, hasPictures, IO_TEXT, TRACKER_CAP } from '../js/libplan.js'
 import { PERMISSIONS } from '../js/plugin-manifest.js'
 
 const H = n => String(n).padStart(40, '0')
@@ -193,7 +193,7 @@ describe('kinds, fits, words', () => {
   })
 
   it('words the export rows and the button', () => {
-    const rows = exportRows({ torrents: { n: 214, bytes: 412 * 1024 }, progress: { n: 1203, bytes: 9000 }, edits: { n: 0, bytes: 0 }, art: { n: 388, bytes: 6.1 * 1048576 }, plugins: { n: 3, bytes: 212 * 1024 }, settings: { n: 2, bytes: 300 } })
+    const rows = exportRows({ torrents: { n: 214, bytes: 412 * 1024 }, progress: { n: 1203, bytes: 9000 }, edits: { n: 0, bytes: 0 }, art: { n: 388, bytes: 6.1 * 1048576 }, plugins: { n: 3, bytes: 212 * 1024 }, settings: { n: 2, bytes: 300, unmarked: 1 } })
     expect(rows.map(r => [r.label, r.count, r.size, r.off, r.fixed])).toEqual([
       ['torrents and file lists', '214', '412 KB', false, true],
       ['progress and watched', '1,203', '8.8 KB', false, false],
@@ -203,7 +203,7 @@ describe('kinds, fits, words', () => {
       ['their settings', '2', '300 B', false, false]
     ])
     expect(rows[5]).toMatchObject({ hint: IO_TEXT.settingsHint, needs: 'plugins' })
-    expect(EXPORT_DEFAULTS).toEqual({ progress: true, edits: true, art: true, plugins: true, settings: false })
+    expect(EXPORT_DEFAULTS).toEqual({ progress: true, edits: true, art: true, plugins: true, settings: false, keys: false })
     for (const w of ['pairings', 'allowed a plugin', 'data a plugin keeps']) expect(IO_TEXT.never).toContain(w)
     expect(IO_TEXT.backupSettings).toMatch(/includes your plugins’ settings/)
     expect(saveLabel(null)).toBe('preparing…')
@@ -293,6 +293,35 @@ describe('resultModel', () => {
     expect(undoneText(0)).toBe('Undone. The library is as it was.')
     expect(undoneText(2)).toBe('Undone, except 2 torrents that changed since the import.')
     expect(undoneText(1)).toBe('Undone, except 1 torrent that changed since the import.')
+  })
+})
+
+describe('keys', () => {
+  const manifest = { contributes: { settings: [{ key: 'k', type: 'text', secret: true }, { key: 'l', type: 'text' }] } }
+  it('has a row only when there is one, off and with its warning; the settings warn only where nothing is marked', () => {
+    const none = { n: 0 }
+    const m = { torrents: none, progress: none, edits: none, art: none, plugins: { n: 1, bytes: 1 }, settings: { n: 1, bytes: 1, unmarked: 0 }, keys: { n: 1, bytes: 9 } }
+    const rows = exportRows(m)
+    expect(rows.slice(5).map(r => [r.id, r.label, r.hint])).toEqual([['settings', 'their settings', null], ['keys', 'with keys', IO_TEXT.keysHint]])
+    expect(exportTick(rows[6], EXPORT_DEFAULTS)).toEqual({ off: false, on: false })
+    expect(exportTick(rows[6], { plugins: false, keys: true })).toEqual({ off: true, on: false })
+    expect(exportRows({ ...m, keys: none })).toHaveLength(6)
+  })
+  it('the backup says what it holds and what it leaves out', () => {
+    expect(backupNotes([])).toEqual([])
+    expect(backupNotes([{ rec: { manifest, settings: { k: 'x', l: 'y' } } }])).toEqual([IO_TEXT.backupSettings, IO_TEXT.backupKeys])
+    expect(backupNotes([{ rec: { manifest, settings: { k: '' } } }])).toEqual([])
+  })
+  it('an import row says when a key is missing, and a file’s key is no reason to replace the one here', () => {
+    const e = { id: 'io.x.a', name: 'A', version: '1.0.0', sha256: 'a'.repeat(64), settings: {} }
+    const checks = new Map([['io.x.a', { ok: true, error: null, manifest: { permissions: [], hosts: [], ...manifest } }]])
+    const row = (settings, cur) => pluginRows([{ ...e, settings }], cur ? [{ id: e.id, rec: { sha256: e.sha256, version: '1.0.0', manifest, settings: cur } }] : [], checks)[0]
+    expect(row({}).keys).toBe('needs its key again')
+    expect(row({ k: 'x' })).not.toHaveProperty('keys')
+    expect(row({ k: 'theirs' }, { k: 'mine' })).toMatchObject({ action: null })
+    expect(row({ k: 'theirs' }, { k: 'mine' })).not.toHaveProperty('keys')
+    expect(row({ k: 'theirs' }, { k: '' })).toMatchObject({ action: 'settings' })
+    expect(IO_TEXT.settingsBody('radio', true)).toMatch('A key you typed in here stays.')
   })
 })
 

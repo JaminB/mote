@@ -12,6 +12,7 @@
 // remote address in a file would make every tile that shows it fetch from that address.
 import { b64uEncode, b64uDecode } from './codec.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
+import { splitSettings, secretKeys } from './plugin-manifest.js'
 import { cleanMarks } from './mp4.js'
 
 export const LIMITS = {
@@ -121,9 +122,9 @@ function partsPresent (payload, plug) {
 
 /**
  * Installed plugins (host.list() rows) -> the file's `plugins` array. Never what was granted. Their
- * settings can hold keys the user typed in, so they are written only when asked for.
+ * settings are written only when asked for, and those marked secret only when the keys are asked for too.
  */
-export async function pluginSection (hostList, { settings = false } = {}) {
+export async function pluginSection (hostList, { settings = false, keys = false } = {}) {
   return (hostList || []).map(({ rec }) => ({
     id: rec.id,
     name: rec.name,
@@ -133,13 +134,11 @@ export async function pluginSection (hostList, { settings = false } = {}) {
     zip: b64uEncode(rec.zip),
     source: rec.source,
     enabled: !!rec.enabled,
-    ...(settings ? { settings: rec.settings || {} } : {})
+    ...(settings || keys ? { settings: { ...(settings ? splitSettings(rec).open : {}), ...(keys ? splitSettings(rec).keys : {}) } } : {})
   }))
 }
-const hasSettings = p => isObj(p.settings) && Object.keys(p.settings).length > 0
-const withoutSettings = p => { const r = { ...p }; delete r.settings; return r }
-/** What of a section made with its settings goes in the file. parts: the export's ticks. -> array or null */
-export const choosePlugins = (plug, parts) => !parts.plugins || !plug ? null : parts.settings ? plug : plug.map(withoutSettings)
+/** The section the export's ticks (parts) ask for, or null. */
+export const choosePlugins = async (hostList, parts) => parts.plugins && hostList ? pluginSection(hostList, { settings: !!parts.settings, keys: !!parts.keys }) : null
 
 /* -------------------------------------------------------------------- gzip */
 
@@ -195,14 +194,17 @@ export async function packBackup (payload, plug, { limits = LIMITS, now = Date.n
   throw new LibFileError('too-large')
 }
 
-/** The size of each part, gzipped on its own, and how much of it there is. plug: pluginSection() with its settings. */
-export async function measure (payload, plug) {
+/** The size of each part, gzipped on its own, and how much of it there is. hostList: host.list() rows. */
+export async function measure (payload, hostList) {
   const c = countParts(payload)
   const items = payload.items || []
   const size = async v => (await gzip(JSON.stringify(v))).length
   const bare = select(payload, { progress: false, edits: false, art: false }).items
-  const packages = (plug || []).map(withoutSettings)
-  const kept = (plug || []).filter(hasSettings)
+  const packages = await pluginSection(hostList)
+  const filled = o => Object.keys(o).length > 0
+  const split = (hostList || []).map(({ rec }) => ({ ...splitSettings(rec), marked: secretKeys(rec.manifest).length > 0 }))
+  const open = split.filter(s => filled(s.open))
+  const keys = split.filter(s => filled(s.keys))
   const pics = items.map(e => [e.th || null, ...(Array.isArray(e.files) ? e.files.map(f => f?.th || f?.tr || null) : [])])
   return {
     torrents: { n: c.torrents, bytes: await size(bare) },
@@ -210,7 +212,9 @@ export async function measure (payload, plug) {
     edits: { n: c.edits, bytes: c.edits || payload.cols?.length ? await size([items.map(e => e.ov), payload.cols]) : 0 },
     art: { n: c.art, bytes: c.art ? await size(pics) : 0 },
     plugins: { n: packages.length, bytes: packages.length ? await size(packages) : 0 },
-    settings: { n: kept.length, bytes: kept.length ? await size(kept.map(p => p.settings)) : 0 }
+    // unmarked: plugins that mark no setting as secret, so nothing tells whether one of them is a key
+    settings: { n: open.length, bytes: open.length ? await size(open.map(s => s.open)) : 0, unmarked: open.filter(s => !s.marked).length },
+    keys: { n: keys.length, bytes: keys.length ? await size(keys.map(s => s.keys)) : 0 }
   }
 }
 
