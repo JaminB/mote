@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readPinned, parseRepo, checkIndex, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED, INDEX_FILE } from '../js/plugin-repo.js'
+import { borrowed, readPinned, parseRepo, checkIndex, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED, INDEX_FILE } from '../js/plugin-repo.js'
 
 const te = new TextEncoder()
 
@@ -158,5 +158,16 @@ describe('plugin-repo: one commit for the listing, the package and the consent',
     const web = parseRepo('https://example.org/plugins/')
     const r = await readPinned(web, site({ [web.base + INDEX_FILE]: enc({ mote: 1, name: 'W', plugins: [] }) }, []))
     expect(r).toMatchObject({ commit: null, repo: web })
+  })
+})
+
+describe('borrowed: an address whose code may not be the owner’s', () => {
+  it('names commits and pull requests, not branches, tags or plain addresses', () => {
+    const sha = '0123456789abcdef0123456789abcdef01234567'
+    for (const a of ['github.com/a/b@refs/pull/9/head', 'github.com/a/b@' + sha, 'github.com/a/b@0123abc', 'gitlab.com/a/b@refs/merge-requests/3/head', `https://raw.githubusercontent.com/a/b/${sha}/`, 'https://raw.githubusercontent.com/a/b/refs/pull/9/head/', `https://cdn.jsdelivr.net/gh/a/b@${sha}/`]) expect([a, borrowed(a)]).toEqual([a, true])
+    for (const a of ['github.com/a/b', 'github.com/a/b@main', 'github.com/a/b@v1.2.0', 'github.com/a/b@refs/heads/main', 'https://raw.githubusercontent.com/a/b/refs/tags/v1/', 'https://plugins.example.org/x/', 'nonsense', null]) expect([a, borrowed(a)]).toEqual([a, false])
+  })
+  it('a GitLab separator or dots are no part of a project', () => {
+    for (const a of ['gitlab.com/g/p/-/raw/x/y', 'gitlab.com/g/../h/p', 'github.com/../b', 'github.com/a/..']) expect([a, parseRepo(a)]).toEqual([a, null])
   })
 })

@@ -81,6 +81,11 @@ describe('plugin-page: words', () => {
     })
     // the long label is cut to fit a small screen
     expect(consentModel({ ...M, version: '0.0.1' }, { kind: 'zip' }, { replaces: { ...rep, version: '9.0.0' }, data: { bytes: 1 } })).toMatchObject({ confirm: 'replace with the older version', confirmDrop: 'replace and delete its data' })
+    // a commit or a pull request under somebody's address
+    for (const replaces of [null, rep]) {
+      expect(consentModel(M, { kind: 'repo', address: 'github.com/a/b@refs/pull/9/head' }, { replaces }).warnings[0]).toMatch('may be somebody else’s, not the owner’s')
+      expect(consentModel(M, { kind: 'repo', address: 'github.com/a/b@v1' }, { replaces }).warnings.join()).not.toMatch('somebody else')
+    }
     // two zips are two sources, and are called that
     const zip = { ...rep, source: { kind: 'zip', name: 'a.zip' } }
     expect(consentModel(M, { kind: 'zip', name: 'a.zip' }, { replaces: zip }).warnings.join()).toMatch('different source')

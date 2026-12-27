@@ -2,7 +2,7 @@
 // of a paired bridge's list, bridge 0.10.1, remotes.js checkPlugins) and the repository a library file names for a
 // plugin. Both are hints and nothing more: a plugin comes only from a repository the user added, through the
 // consent dialog, and never from the other Mote. Pure: app.js draws the rows and does the fetching.
-import { retired, canonRepo } from './plugin-manifest.js'
+import { retired, canonRepo, hostProblem } from './plugin-manifest.js'
 import { parseRepo } from './plugin-repo.js'
 import { cleanName } from './remotes.js'
 import { plural } from './format.js'
@@ -12,12 +12,21 @@ const VERSION_SHOWN = 32
 const short = v => v.length > VERSION_SHOWN ? v.slice(0, VERSION_SHOWN - 1) + '…' : v
 const listed = names => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]
 
+// a Mote's name is its owner's: in quotes it cannot pass for a sentence of this page
+const quoted = name => `“${name.replace(/[“”"]/g, '’')}”`
+
 export const HINT_TEXT = {
   title: 'on your other Motes',
-  lead: 'They say they run these; it is not checked. Nothing comes from them: a plugin is only fetched from a repository you added, and you see what it asks for first.',
-  notHere: 'Not in your repositories. Add the repository it comes from below, or save it there in a library file and import that here.',
-  noRepos: 'You have no repository yet. Add the one it comes from below, or save it there in a library file and import that here.',
+  lead: 'They say they run these; it is not checked. Nothing comes from them: a plugin is only fetched from a repository you added, and you see what it asks for first. One that is in no repository: save it there in a library file and import that here.',
+  own: 'Many come from Mote’s own repository.',
+  addOwn: 'add it',
+  notHere: 'Not in your repositories.',
+  noRepos: 'You have no repository yet.',
   unread: 'Not looked for yet: review reads your repositories.',
+  again: 'try again',
+  // the answer of a Mote that keeps it to itself, of an older bridge and of one without plugins look the same from here
+  silent: 'None of them names its plugins. Each does once “tell your other Motes your plugins” is on there, under settings, then network (bridge 0.10.1).',
+  nothing: 'They name no plugin that you do not have here.',
   looking: 'looking…',
   see: 'see them'
 }
@@ -25,8 +34,9 @@ export const HINT_TEXT = {
 /**
  * The plugins your other Motes run and this browser does not have. remotes: GET /remotes; listings: id ->
  * checkListing(); status: id -> its state; installed: ids; repos: [{ address, list, error }] as added here.
- * -> [{ id, motes: [{ name, version, sha256 }], found: { r, e } | null, unread }] by id. found: the entry of one of the
- * user's repositories, one with the version a Mote runs first. unread: some repository has not been read yet.
+ * -> [{ id, motes: [{ name, version, sha256 }], found: { r, e } | null, also: [{ r, e }], unread }] by id. found: the entry
+ * of the first of the user's repositories that has it, whatever version a Mote claims; also: the others'. unread: some
+ * repository has not been read yet; failed: the address of the first that could not be.
  */
 export function pluginHints ({ remotes = [], listings = new Map(), status = new Map(), installed = [], repos = [] }) {
   const have = new Set(installed)
@@ -42,15 +52,15 @@ export function pluginHints ({ remotes = [], listings = new Map(), status = new 
   return [...byId.keys()].sort().map(id => {
     const motes = byId.get(id)
     const at = repos.flatMap(r => (r.list?.plugins || []).filter(e => e.id === id).map(e => ({ r, e })))
-    const found = at.find(f => motes.some(m => m.version === f.e.manifest?.version)) || at.find(f => f.e.manifest) || at[0] || null
-    return { id, motes, found, unread: repos.some(r => !r.list) }
+    const found = at.find(f => f.e.manifest) || at[0] || null
+    return { id, motes, found, also: at.filter(f => f !== found && f.e.manifest), unread: repos.some(r => !r.list && !r.error), failed: repos.find(r => !r.list && r.error)?.address ?? null }
   })
 }
 
 /** One hint as a row. looking: the id a review is looking for now. */
 export function hintRow (hint, { repos = 0, looking = null } = {}) {
-  const { id, motes, found, unread } = hint
-  const says = motes.slice(0, NAMED).map(m => `${m.name} has ${short(m.version)}`)
+  const { id, motes, found, also = [], unread, failed = null } = hint
+  const says = motes.slice(0, NAMED).map(m => `${quoted(m.name)} has ${short(m.version)}`)
   if (motes.length > NAMED) says.push(`and ${motes.length - NAMED} more`)
   const busy = looking === id
   return {
@@ -59,14 +69,22 @@ export function hintRow (hint, { repos = 0, looking = null } = {}) {
     says: says.join(' · '),
     where: found
       ? found.r.address + (found.e.manifest ? ' has ' + short(found.e.manifest.version) : ' lists it')
-      : !repos ? HINT_TEXT.noRepos : unread ? HINT_TEXT.unread : HINT_TEXT.notHere,
-    review: found || (repos && unread) ? (busy ? HINT_TEXT.looking : 'review') : null,
+      : !repos ? HINT_TEXT.noRepos : unread ? HINT_TEXT.unread : failed ? `${failed} could not be read.` : HINT_TEXT.notHere,
+    review: busy ? HINT_TEXT.looking : found || (repos && unread) ? 'review' : repos && failed ? HINT_TEXT.again : null,
+    // the same id in another repository of the user's: a second choice
+    also: also.map(f => ({ address: f.r.address, label: `${f.r.address} has ${short(f.e.manifest.version)}` })),
     busy
   }
 }
 
 /** Changes when what the rows say changes. */
-export const hintsSig = hints => JSON.stringify(hints.map(h => [h.id, h.motes, h.found?.r.address, h.found?.e.manifest?.version, h.unread]))
+export const hintsSig = hints => JSON.stringify(hints.map(h => [h.id, h.motes, h.found?.r.address, h.found?.e.manifest?.version, h.also.map(f => [f.r.address, f.e.manifest.version]), h.unread, h.failed]))
+
+/** The section's line when it lists nothing: '' without linked Motes, or before one has answered. */
+export function hintsEmpty (remotes, listings) {
+  const read = remotes.map(x => listings.get(x.id)).filter(Boolean)
+  return !read.length ? '' : read.some(l => l.plugins) ? HINT_TEXT.nothing : HINT_TEXT.silent
+}
 
 /** The quiet line on a linked library's page, '' when that Mote has nothing this browser lacks. */
 export function hintLine (hints) {
@@ -80,7 +98,7 @@ export function hintLine (hints) {
 export function hintWords (motes, pkg) {
   if (!motes?.length) return null
   const { version } = pkg.manifest
-  const names = list => listed([...list.slice(0, NAMED).map(m => m.name), ...(list.length > NAMED ? [`${list.length - NAMED} more`] : [])])
+  const names = list => listed([...list.slice(0, NAMED).map(m => quoted(m.name)), ...(list.length > NAMED ? [`${list.length - NAMED} more`] : [])])
   const same = motes.filter(m => m.sha256 === pkg.sha256)
   const other = motes.filter(m => m.sha256 !== pkg.sha256)
   const twin = other.filter(m => m.version === version)
@@ -89,22 +107,25 @@ export function hintWords (motes, pkg) {
   return [
     same.length && `${names(same)} ${say(same.length)} this same package.`,
     twin.length && `${names(twin)} ${say(twin.length)} ${short(version)} too, but its checksum differs: it was changed, or only packed another way.`,
-    rest.length && rest.map(m => `${m.name} says it runs ${short(m.version)}.`).join(' '),
+    rest.length && rest.map(m => `${quoted(m.name)} says it runs ${short(m.version)}.`).join(' '),
     'That does not mean the plugin is safe.'
   ].filter(Boolean).join(' ')
 }
 
 /**
  * The repository a library file named for an installed plugin, when it can be offered: not yet added, and an address on
- * the internet (a file is a stranger's: it must not make this page ask this computer or the home network).
+ * the internet (a file is a stranger's: it must not make this page ask this computer or the home network). Never a
+ * branch, commit or pull request: a forge serves a stranger's code under the owner's name there, so only the
+ * project itself is offered, and no web address that reaches into a forge or a mirror of one.
  */
 export function claimedRepo (rec, repos) {
   if (rec?.source?.kind !== 'library') return null
-  const repo = parseRepo(rec.source.address)
+  const repo = parseRepo(String(rec.source.address ?? '').replace(/^((?:https?:\/\/)?(?:www\.)?git(?:hub|lab)\.com\/[^@]*)@.*$/is, '$1'))
   if (!repo || repos.some(r => canonRepo(r.address) === canonRepo(repo.address))) return null
   if (repo.kind === 'web') {
     const u = new URL(repo.base)
-    if (u.protocol !== 'https:' || u.port || !/\.[a-z][a-z0-9-]*[a-z0-9]$/.test(u.hostname) || /\.(local|localhost|internal|lan|home|arpa)$/.test(u.hostname)) return null
+    if (u.protocol !== 'https:' || u.port || hostProblem(u.hostname) || /(^|\.)(ts\.net|github\.com|gitlab\.com|githubusercontent\.com)$/.test(u.hostname)) return null
+    if (/[%@]|\/(-|raw|refs|commit|pull|[0-9a-f]{7,64})\//i.test(u.pathname)) return null
   }
   return repo.address
 }

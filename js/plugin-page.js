@@ -2,7 +2,7 @@
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
 import { consentLines, hostAllowed, compareVersions, retired, sameKeeper } from './plugin-manifest.js'
-import { parseRepo } from './plugin-repo.js'
+import { parseRepo, borrowed, BORROWED } from './plugin-repo.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
 import { resultOf, checkedFields } from './plugin-sources.js'
@@ -224,6 +224,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
   const isNew = p => !update || update.permissions.includes(p)
   const newHost = hst => !update || update.hosts.includes(hst)
   const confirm = replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
+  const loan = source?.kind === 'repo' && borrowed(source.address) && BORROWED
   return {
     title: update ? `update ${manifest.name} to ${manifest.version}?` : `install ${manifest.name}?`,
     facts: [
@@ -236,13 +237,14 @@ export function consentModel (manifest, source, { update = null, replaces = null
     ].filter(Boolean),
     warnings: replaces
       ? [
+          loan,
           again && data && 'This asks again: the plugin stored something meanwhile.',
           compareVersions(manifest.version, replaces.version) < 0 && `This is an older version (${manifest.version}) than the one installed (${replaces.version}).`,
           !sameKeeper(source, replaces.source) && 'This copy comes from a different source than the installed one.',
           lost > 0 && `The ${lost === 1 ? 'key' : 'keys'} you typed in ${lost === 1 ? 'is' : 'are'} not handed to this copy: type ${lost === 1 ? 'it' : 'them'} in again under its settings if you trust it.` + keeps(lost === 1 ? 'it' : 'them'),
           kept > 0 && newHosts > 0 && `It keeps the ${kept === 1 ? 'key' : 'keys'} you typed in and may send ${kept === 1 ? 'it' : 'them'} to the new ${newHosts === 1 ? 'site' : 'sites'}.`
         ].filter(Boolean)
-      : [],
+      : [loan].filter(Boolean),
     description: manifest.description,
     hint,
     permissions: permissions.map(p => ({ ...p, added: !!update && isNew(p.id) })),

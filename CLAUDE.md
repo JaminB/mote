@@ -1995,7 +1995,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   drawing it asks nobody; **review** reads the user's own repositories and goes through the consent dialog, which compares
   the checksum (`hintWords`) and never calls the plugin safe. Never fetch a package, an address or an update from the other Mote.
   The repository a library file names (`claimedRepo`) is offered on the plugin's row, by a press with its own dialog, and never
-  one on this computer or the home network. Run in headless Chrome against a stand-in bridge only.
+  one on this computer or the home network, nor a ref, or a web address into a forge (a stranger's pull request is served under the owner's
+  name; `borrowed` in `plugin-repo.js` warns when the user types one). Run in headless Chrome against a stand-in bridge only.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).

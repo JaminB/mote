@@ -76,14 +76,14 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
+import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
-import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
+import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
-import { pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
+import { hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
 import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
@@ -6544,7 +6544,7 @@ async function loadRepo (r) {
 async function addRepo (text) {
   const repo = parseRepo(text)
   if (!repo) { toast('Not a repository address. Use github.com/owner/repo, gitlab.com/group/project or an https address.', 'bad'); return }
-  if (PL.repos.some(r => r.repo.address === repo.address)) { toast('That repository is already added.'); return }
+  if (PL.repos.some(r => canonRepo(r.repo.address) === canonRepo(repo.address))) { toast('That repository is already added.'); return }
   const r = { address: repo.address, repo, list: null, error: null }
   PL.repos.push(r)
   await saveMeta('repos', PL.repos.map(x => x.address))
@@ -6565,7 +6565,8 @@ async function installFromRepo (r, entry, motes = null) {
 // What your other Motes say they run and this browser lacks (plugin-hints.js). Drawing it asks nobody anything:
 // only review reads the repositories, and only the user's own.
 const hintsNow = (remotes = R.list) => pluginHints({ remotes, listings: R.listings, status: R.status, installed: PL.host?.list().map(p => p.id) || [], repos: PL.repos })
-async function reviewHint (id) {
+// address: another of the user's repositories that has it, instead of the first.
+async function reviewHint (id, address = null) {
   if (PL.looking) return
   const find = () => hintsNow().find(x => x.id === id)
   let x = find()
@@ -6577,27 +6578,33 @@ async function reviewHint (id) {
     showPlugins({ quiet: true })
   }
   if (!x || parseRoute(location.hash).view !== 'plugins') return // no longer said, installed meanwhile, or the user left
-  if (x.found) return installFromRepo(x.found.r, x.found.e, x.motes)
+  const f = x.also.find(o => o.r.address === address) || x.found
+  if (f) return installFromRepo(f.r, f.e, x.motes)
   const failed = PL.repos.filter(r => r.error).length
   toast(failed ? `${id}: not found. ${plural(failed, 'repository', 'repositories')} could not be read.` : `${id} is not in your repositories.`, 'bad')
 }
 function hintsBlock () {
   const hints = hintsNow()
-  PL.hinted = hintsSig(hints)
-  if (!hints.length) return null
-  return h('section', { class: 'shelf' }, heading(HINT_TEXT.title, hints.length),
-    h('p', { class: 'small' }, HINT_TEXT.lead),
-    h('div', { class: 'list' }, hints.map(x => {
+  const none = hints.length ? '' : hintsEmpty(R.list, R.listings)
+  PL.hinted = hintsSig(hints) + none
+  if (!hints.length && !none) return null
+  const own = !PL.repos.some(x => canonRepo(x.repo.address) === canonRepo(SUGGESTED_REPO))
+  return h('section', { class: 'shelf', id: 'pmotes', tabindex: '-1', 'aria-label': HINT_TEXT.title }, heading(HINT_TEXT.title, hints.length),
+    h('p', { class: 'small' }, none || HINT_TEXT.lead),
+    hints.length > 0 && own && h('p', {}, HINT_TEXT.own, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ph-own' }, 'aria-label': 'Add Mote’s own repository', onclick: () => addRepo(SUGGESTED_REPO) }, HINT_TEXT.addOwn)),
+    hints.length > 0 && h('div', { class: 'list' }, hints.map(x => {
       const row = hintRow(x, { repos: PL.repos.length, looking: PL.looking })
       return h('div', { class: 'row' }, h('div', { class: 'ficon' }, icon('plug')),
-        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, row.id), h('div', { class: 'rs' }, h('span', {}, row.says), h('span', {}, row.where))),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, row.id), h('div', { class: 'rs' }, h('span', {}, row.says), h('span', {}, row.where)),
+          row.also.map(a => h('p', { class: 'small' }, a.label, ' ', h('button', { class: 'link', type: 'button', data: { k: row.key + ':' + a.address }, 'aria-label': `review ${row.id} from ${a.address}`, onclick: () => reviewHint(row.id, a.address) }, 'review that one')))),
         h('div', { class: 'ract' }, row.review && h('button', { class: 'btn sm sec', type: 'button', disabled: row.busy || null, data: { k: row.key }, 'aria-label': `${row.review} ${row.id}`, onclick: () => reviewHint(row.id) }, row.review)))
     })))
 }
+const hintsState = () => { const x = hintsNow(); return hintsSig(x) + (x.length ? '' : hintsEmpty(R.list, R.listings)) }
 // A list arrived, changed or left: the rows follow, unless the user is busy there.
 function hintsMoved () {
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
-  if (parseRoute(location.hash).view === 'plugins' && calm && hintsSig(hintsNow()) !== PL.hinted) showPlugins({ quiet: true })
+  if (parseRoute(location.hash).view === 'plugins' && calm && hintsState() !== PL.hinted) showPlugins({ quiet: true })
 }
 // The repository a library file named for a plugin: offered, never added by itself.
 function claimLine (rec) {
@@ -6736,6 +6743,7 @@ function repoBlock (r) {
       h('span', { class: 'acts' },
         h('button', { class: 'link', type: 'button', disabled: r.loading || null, onclick: () => loadRepo(r) }, r.loading ? 'loading…' : 'refresh'), ' ',
         h('button', { class: 'link', type: 'button', onclick: () => removeRepo(r) }, 'remove'))),
+    borrowed(r.address) && h('p', { class: 'notice' }, BORROWED),
     r.error && h('p', { class: 'notice' }, 'Could not read this repository: ' + r.error),
     !r.list && !r.error && !r.loading && h('p', { class: 'quietline' }, h('button', { class: 'link', type: 'button', onclick: () => loadRepo(r) }, 'list its plugins')),
     items.length > 0 && h('div', { class: 'list' }, items.map(e => {
@@ -7810,7 +7818,7 @@ function showRemote ({ quiet = false } = {}) {
         h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')
       ]))
   const hinted = hintLine(hintsNow([x]))
-  const body = hinted ? [h('p', { class: 'quietline' }, hinted, ' ', h('a', { class: 'link', href: href.plugins(), data: { k: 'on-plugins' } }, HINT_TEXT.see))] : []
+  const body = hinted ? [h('p', { class: 'quietline' }, hinted, ' ', h('a', { class: 'link', href: href.plugins(), data: { k: 'on-plugins' }, onclick: () => { PL.toMotes = true } }, HINT_TEXT.see))] : []
   if (st !== 'online' && st !== 'asking') {
     body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',
       st === 'offline' && h('button', { class: 'link', type: 'button', data: { k: 'retry' }, onclick: () => askListing(x.id) }, 'try again'),
@@ -7886,7 +7894,7 @@ function showPlugins ({ quiet = false } = {}) {
   const repoForm = h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const v = ev.target.repo.value; ev.target.repo.value = ''; addRepo(v) } },
     h('input', { name: 'repo', id: 'repo-q', placeholder: 'github.com/owner/repo', 'aria-label': 'Repository address', autocomplete: 'off', spellcheck: 'false' }),
     h('button', { class: 'btn', type: 'submit' }, 'add'))
-  const suggested = !PL.repos.some(x => x.repo.address === SUGGESTED_REPO) &&
+  const suggested = !PL.repos.some(x => canonRepo(x.repo.address) === canonRepo(SUGGESTED_REPO)) &&
     h('p', { class: 'quietline' }, 'Mote’s own repository: ', h('span', { class: 'mono' }, SUGGESTED_REPO), ' ', h('button', { class: 'link', type: 'button', onclick: () => addRepo(SUGGESTED_REPO) }, 'add it'))
   const failed = PL.failed && h('div', { class: 'notice pfail', role: 'alert' },
     h('p', {}, `${PL.failed.title} was not installed. It failed these checks:`),
@@ -7925,6 +7933,7 @@ function showPlugins ({ quiet = false } = {}) {
   if (engine.mode === 'bridge' && (!quiet || !BR.info && !BR.asked)) { BR.asked = true; loadBridgeInfo().then(drawThrough).catch(() => {}) }
   if (quiet) scrollTo(0, y)
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  if (PL.toMotes) { PL.toMotes = false; const at = $('#pmotes'); at?.scrollIntoView(); at?.focus({ preventScroll: true }) }
   // storage used: read after drawing, so the list never waits on IndexedDB
   for (const p of list) {
     PL.store.kv(p.id, p.rec.data).usage().then(u => {
