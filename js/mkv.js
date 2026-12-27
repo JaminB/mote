@@ -178,6 +178,7 @@ export function mkvSlicer (index, read) {
     head: index.head,
     start: index.start || 0,
     duration: index.duration,
+    until: index.cues[index.cues.length - 1].t - (index.start || 0), // the film goes on at least this long
     header: options => read(0, index.head, options),
     reach (t, tail = 1) {
       let a = 0; let b = until.length

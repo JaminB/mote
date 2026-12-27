@@ -977,7 +977,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   vendored converter in headless Chrome: made AC3 and DTS files (length, gaps, the tone's place) and nine real films
   against native ffmpeg; 48 kHz output is unchanged byte for byte. Not checked by ear.
   A slice in a gap of a DTS track makes ffmpeg fail; `soundless` (`pcm.js`) knows it by its words and it counts as silence,
-  in a film of unknown length too (there an empty chunk is otherwise the end). Only for DTS: a TrueHD track whose every
+  in a film of unknown length too. There an empty or short chunk is otherwise the end, unless the index has a cue after
+  it (`until`), as for a gap in AC3, which gives nothing without an error. Only for DTS: a TrueHD track whose every
   packet is broken gives the same words, and that is a failure.
   The failed run damages the converter (later runs crash with "memory access out of bounds" or hang), so the next run gets a
   fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
@@ -1009,11 +1010,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   neither is explained, and the times above leave these four out. Never run: the real bridge, a swarm, in-page WebTorrent, other browsers, a slow
   device (where converting counts), a real failing converter with cells, by ear.
 * Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read first, and the hidden player
-  probes only when that gives no answer, fails or takes longer than 20 s. It settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
+  probes only once that gave no answer or the video knows its metadata: a header read that hangs must not hold up a film
+  that is there. The header settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
   them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
-  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Never both at
-  once: each holds one of the browser's six connections to the bridge, and with both a window whose film does not arrive
-  kept the film of a second window waiting. Checked
+  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Never both
+  while nothing of the film comes: each holds one of the browser's six connections to the bridge, and with both a window
+  whose film does not arrive kept the film of a second window waiting. Checked
   in headless Chrome: on 19 real and 14 made files, no "silent" the probe did not also give, in about 10 ms instead of
   1.6 s; on five of them at 200 KB/s with nothing cached, no later than the probe alone; and in the page with a stand-in bridge. Not run: other
   browsers, a real swarm. A Matroska film with no audio track still goes through the probe, which calls it silent.

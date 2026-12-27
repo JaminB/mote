@@ -4311,6 +4311,7 @@ async function fillTheater (t, idx, kind) {
   const verdict = await soundVerdict({
     header: signal => MKV.test(f.path) ? headerAudio(f, signal) : Promise.resolve(null),
     probe: signal => probeAudio(url, signal, () => tv !== mine),
+    ready: hasMetadata(v, mine.gone.signal),
     signal: mine.gone.signal
   })
   if (tv !== mine) return
