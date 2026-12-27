@@ -255,8 +255,26 @@ fn port_in_range(p: u64) -> Option<u16> {
         .filter(|p| port_ok(*p))
 }
 
-/// `{ "ip", "port", "key", "name", "alt" }`: each field parsed, nothing else accepted.
+/// `{ "ip", "port", "key", "name", "alt" }`: each field parsed, nothing else accepted. Never a play
+/// link's key: this one is sent in request paths.
 pub fn parse_remote(body: &[u8]) -> Result<NewRemote, String> {
+    parse_link(
+        body,
+        crate::share::key_ok,
+        "key must be 32 lowercase hex characters",
+    )
+}
+
+/// The same body for a play link (`POST /remotes/play`), and only for one.
+pub fn parse_play(body: &[u8]) -> Result<NewRemote, String> {
+    parse_link(
+        body,
+        crate::playlink::key_ok,
+        "key must be p and 32 lowercase hex characters",
+    )
+}
+
+fn parse_link(body: &[u8], key_ok: fn(&str) -> bool, not_a_key: &str) -> Result<NewRemote, String> {
     let v: Value = serde_json::from_slice(body).map_err(|_| "body must be JSON")?;
     let Value::Object(m) = v else {
         return Err("body must be a JSON object".into());
@@ -279,8 +297,8 @@ pub fn parse_remote(body: &[u8]) -> Result<NewRemote, String> {
     let key = m
         .get("key")
         .and_then(Value::as_str)
-        .filter(|k| crate::share::key_ok(k))
-        .ok_or("key must be 32 lowercase hex characters")?;
+        .filter(|k| key_ok(k))
+        .ok_or(not_a_key)?;
     let name = match m.get("name") {
         None | Some(Value::Null) => "",
         Some(Value::String(s)) if name_ok(s) => s.as_str(),
@@ -620,7 +638,7 @@ pub fn client() -> Result<reqwest::Client, RelayErr> {
 /// The same client with its connections bound to `from`, one of this machine's own addresses: the OS then
 /// sends from that address or not at all (a bind to an address this machine does not hold fails, and so
 /// does the request).
-fn client_from(from: Option<Ipv4Addr>) -> Result<reqwest::Client, RelayErr> {
+pub(crate) fn client_from(from: Option<Ipv4Addr>) -> Result<reqwest::Client, RelayErr> {
     reqwest::Client::builder()
         .local_address(from.map(IpAddr::V4))
         .no_proxy()

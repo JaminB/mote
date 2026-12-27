@@ -20,6 +20,7 @@ mod netguard;
 mod pairing;
 mod paths;
 mod peers;
+mod playlink;
 mod plugins;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
 mod relay;
