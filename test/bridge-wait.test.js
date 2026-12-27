@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { whenFree, holdsStream, bounded, waitWords, soon, createLooker, handOvers, IDLE_SAVE_MS, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
+import { whenFree, mayLook, holdsStream, bounded, waitWords, soon, createLooker, handOvers, IDLE_SAVE_MS, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules() })
@@ -197,6 +197,10 @@ describe('the bridge\'s connections', () => {
     const { bridge, streams } = await open()
     expect(bridge.putAway(true)).toBe(0); expect(streams()).toBe(1); bridge.comeBack(); expect(streams()).toBe(1)
     bridge.putAway(); expect(streams()).toBe(0)
+  })
+  it('looks while nothing is under way, and under a dialog only when that waits for the bridge', () => {
+    expect(mayLook({})).toBe(true); expect(mayLook({ dialog: true })).toBe(false); expect(mayLook({ dialog: true, waits: true })).toBe(true)
+    expect(mayLook({ busy: true, dialog: true, waits: true })).toBe(false); expect(mayLook({ typing: true })).toBe(false)
   })
   it('the view is drawn again only when nothing was begun meanwhile', async () => {
     let free = false; let same = true; const got = []

@@ -19,7 +19,7 @@ While sharing is on, **sharing** shows this computer's addresses, the bridges ne
 
 There are two ways to connect another Mote: a link, for any of your computers, or **nearby**, for one on the same home network.
 
-**What each gives you.** A link shares the list only: names, file lists and magnet links. Playing from what the other Mote has downloaded needs that Mote to allow yours under **nearby** first, and asking there works on the same home network only, not over Tailscale. Once allowed, it goes on working over Tailscale too. A bridge on Android or macOS cannot play from another Mote yet.
+**What each gives you.** A link shares the list only: names, file lists and magnet links. Playing from what the other Mote has downloaded needs its owner's yes, in one of two ways: [a code that may also play from here](#a-code-that-may-also-play-from-here) (bridge 0.10 on both), at home or over Tailscale, or allowing yours under **nearby**, where asking works on the same home network only. Once allowed there, it goes on working over Tailscale too. A bridge on Android or macOS cannot play from another Mote yet.
 
 ### With a link
 
@@ -41,6 +41,16 @@ Comparing the codes is what keeps a stranger on the same network from pretending
 
 Bridges you allowed are listed under **allowed** in **sharing**, each with **remove**; blocked ones under **blocked**, with **unblock**. Up to 16 can be allowed, and one computer remembers up to 8 other libraries.
 
+### A code that may also play from here
+
+With bridge 0.10 or newer, **new link** (under **sharing**) asks what the link is for. Tick **can play from here** for a device of yours that should also play what this computer has already downloaded. The tick is off unless you set it, and only Mote opened on the computer that shares can make such a code.
+
+1. Press **new link**, tick **can play from here**, and press **make the link**. The code appears with the time it has left.
+2. Within 10 minutes, open it on the other device, which needs bridge 0.10 or newer too. It says what you agree to: that device can see which parts of which films this computer has, and this computer can see which parts that device fetches. Press **connect**. This also turns on **play from your other Motes** there.
+3. The computer that shares shows that a device used your code. Press **it is mine**, or **remove** if it is not. The notice stays until you do.
+
+The code works for one device, once: the first that opens it gets in, so show it only to your own. You can also paste its link into Mote's search box or the open box; it opens the same question and is never searched for. It works on your home network and over Tailscale. The device keeps the one address that answered: connected over Tailscale, it goes on using Tailscale, also at home. Under **sharing** each code says how long it has left, which device used it, or that it ran out. **revoke** ends an open code, or takes the access of the device that used it away at once. With 8 codes open or in use, revoke one to make room. An ordinary link never becomes such a code.
+
 ## What a linked library shows
 
 Under **devices**, then **libraries**, each linked library has a tile beside this device's. Its page shows how many torrents it has, its address, and its films, shows, music and audiobooks, sorted as your own library is. Items you already have say **in your library**. **rename** gives it another name here, and **remove** forgets it; what you opened from it stays in your library.
@@ -55,6 +65,7 @@ When the other Mote cannot be reached, its page says it is not answering, with *
 
 A bridge can also give another of your bridges the parts of a torrent it has already downloaded, so playing there needs fewer strangers. It takes a switch on each side, and it is off on both until you turn it on.
 
+- **With a code** (bridge 0.10): [one code](#a-code-that-may-also-play-from-here) does both sides at once.
 - **On the computer that has the files:** under **sharing**, then **allowed**, tick **can play from here** beside the other bridge. You can also tick "also let … play what this computer has downloaded" on the card when you allow it.
 - **On the computer that plays:** open **settings**, then **network**, and turn on **play from your other Motes** (under **other devices**).
 

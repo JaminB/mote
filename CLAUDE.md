@@ -450,6 +450,9 @@ js/viewing.js   the viewing lease: what this page's players watch, the open titl
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
+js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one with a key is never a search and leaves
+                the address before the bridge is asked (tested)
+js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
@@ -1563,7 +1566,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   between two bridges or across a real address change. A link without a Tailscale address stays dead after one. The proof sends a
   link's key in clear to the named address, so on a foreign network with the same subnet a stranger's machine there can receive it.
   **Play links** (0.10, `playlink.rs`): the bridge's half only, both sides in process without a socket; the wiring in `api.rs` is
-  checked as source text. The page neither makes nor opens one yet. Never run: a claim between two bridges, over a home network or
+  checked as source text. **The page's half** (`js/playlink.js`): only with a bridge whose `GET /share`
+  has `plays` does **new link** open a dialog with the box **can play from here** (off; not offered to a page that is not on this computer), and an
+  opened play link goes to `POST /remotes/play` once, never to `POST /remotes` (`bridge.js` refuses it) and never again by itself. The press also turns `fromMotes` on, as the
+  dialog says. A pair that is `new` keeps its notice (`#askbar`, after a question, not over the theater) until **it is mine** or **remove**.
+  `whyNot` draws one line on an item's page from `/state` `fromMotes.why`, which no bridge sends yet. Run in headless Chrome with a stand-in bridge only. Never run: a claim between two bridges, over a home network or
   Tailscale, and the local address each system reports for a Tailscale connection. What it leaves open: whoever sees the code first within its 10 minutes gets the pair,
   and the owner learns it from the new pair only. Someone on the network can end nothing without the key, but can keep the two from
   reaching each other. The asking bridge keeps an older entry of the same bridge beside the new one. A 0.9 bridge drops play links and
@@ -2041,7 +2048,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
-  something plays, downloads, is typed or a dialog is open. An unpaired page never looks. Checked headless against a
+  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`). An unpaired page never looks. Checked headless against a
   stand-in bridge, not a real one; the wait while something plays in the page only through its unit test. The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
   in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any

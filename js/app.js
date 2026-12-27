@@ -17,13 +17,13 @@ import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT 
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
-import { soon, whenFree, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
+import { soon, whenFree, mayLook, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
@@ -46,9 +46,11 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
 } from './nearby.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
-import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
+import { linkIn, addressLink, BAD_LINK } from './motelink.js'
+import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
 import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
@@ -115,9 +117,17 @@ const NAV = { depth: 0, seen: false } // this history entry's depth among Mote's
 // the query string. Move it into the fragment before anything else runs, so it never lingers in the
 // URL, history or a later request (rule 7). bootUrl is kept for launchQueue (see launchEntry).
 const bootUrl = location.href
+let held = null // a Mote link with a key (motelink.js), taken out of the address at once; route opens its dialog
+function holdLink () {
+  const at = addressLink(location.hash)
+  if (!at) return
+  held = at.link
+  history.replaceState(history.state, '', location.pathname + location.search + at.hash)
+}
 {
   const moved = launchHash(location.search)
   if (moved) history.replaceState(history.state, '', location.pathname + moved.search + (moved.hash || location.hash))
+  holdLink()
 }
 
 const DEMO = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
@@ -1086,7 +1096,7 @@ function confirmBox (title, body, buttons) {
   const close = modal(h('h3', {}, title), ...body,
     h('div', { class: 'foot' }, h('span', {}),
       h('span', { class: 'acts' },
-        h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'cancel'),
+        h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? 'cancel' : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
         ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
 }
@@ -1462,6 +1472,29 @@ function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } 
   observeHealth(el)
   return el
 }
+// Why a torrent another Mote lists is not played from it (a bridge that says so: `/state` `fromMotes.why`), kept up by
+// updateLive's tick. Empty and hidden otherwise.
+function whyNotLine (hh) {
+  const el = h('p', { class: 'small whynot', data: { wn: hh }, hidden: true })
+  paintWhyNot(el)
+  return el
+}
+function paintWhyNot (el) {
+  const hh = el.dataset.wn
+  const w = engine.mode === 'bridge' ? whyNot(cacheTorrent(hh)?.fromMotes, listerOf(R.list, R.listings, hh)) : null
+  const sig = JSON.stringify(w)
+  if (el.dataset.sig === sig) return
+  el.dataset.sig = sig; el.hidden = !w
+  el.replaceChildren(...(w ? [w.text, w.act && ' ', w.act && h('button', { class: 'link', type: 'button', data: { k: 'wn', pad: 'no' }, onclick: () => whyNotAct(w.act.id, hh) }, w.act.label)].filter(Boolean) : []))
+}
+async function whyNotAct (id, hh) {
+  if (id === 'how') { confirmBox(LTEXT.howAsk, howLines(listerOf(R.list, R.listings, hh)).map(t => h('p', {}, t)), []); return }
+  if (id === 'on') try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info) } catch (e) { toast(e.message || 'not saved', 'bad') }
+  if (id === 'again') await Promise.all(R.list.filter(x => R.listings.get(x.id)?.torrents.some(t => t.infoHash === hh)).map(x => askListing(x.id)))
+  await refreshCache(); paintWhyNots()
+}
+const paintWhyNots = () => { for (const el of view.querySelectorAll('[data-wn]')) paintWhyNot(el) }
+setInterval(paintWhyNots, 1000)
 const lineOf = d => lineView({ bridge: engine.mode === 'bridge', on: HL.on, local: d.local === '1', entry: HL.cache.get(d.hh), me: HL.me, need: +d.need, checking: healthQueue.has(d.hh) })
 const glyphOf = v => h('span', { class: 'hm ' + v.g.state + (v.g.tone ? ' t-' + v.g.tone : '') + (v.g.bars === 0 ? ' none' : ''), 'aria-hidden': 'true' }, healthBars(v.g.bars ?? 0, v.g.bars === 0))
 function paintLine (el) {
@@ -1529,6 +1562,22 @@ async function applyTags (t, i) {
 
 let lastRoute = null
 async function route () {
+  holdLink()
+  const link = held; held = null
+  if (link?.kind !== 'bridge') await drawRoute() // a new pairing draws the page itself, once the bridge answered
+  if (link) await openLink(link)
+}
+// Each link has its own dialog or page; none is ever a search.
+async function openLink ({ kind, value }) {
+  switch (kind) {
+    case 'join': return askJoin(value)
+    case 'remote': location.href = pairLink(remoteBase(location.href), value); return // it belongs in the remote app
+    case 'bridge': return handlePairing(value)
+    case 'share': location.hash = value; return
+    default: toast(BAD_LINK, 'bad')
+  }
+}
+async function drawRoute () {
   // an old form (#/plugins, #/bridges, #/on/<id>…) opens the same view under its new address; replaceState
   // fires no second hashchange
   const canon = canonicalHash(location.hash)
@@ -1544,14 +1593,12 @@ async function route () {
   }
   try {
     switch (r.view) {
-      case 'pair': return await handlePairing(r.value)
       case 'share': return await handleShare(r.value, r.v)
       case 'magnet': return await openMagnet(r.uri)
       case 'torrent': return showTorrent(r.hash, r.idx)
       case 'search': return showSearch(r)
       case 'plugins': return showPlugins()
       case 'bridge': case 'network': return showBridge()
-      case 'join': return handleJoin(r.value)
       case 'bridges': return showBridges()
       case 'on': return showRemote()
       case 'apps': return showApps()
@@ -1650,6 +1697,8 @@ function recheckBridge (ms, may) {
     renderMode()
     healthReset() // another bridge, or this one again: ask what it checks
     toast(recheckMessage(true))
+    const j = joinHere(); joinWaits = null
+    if (j) askJoin(j)
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
     const at = location.hash
     soon(refreshCache()).then(() => soon(loadRemotes())).then(() => whenFree(may ?? (() => !tv), () => location.hash === at)).then(ok => { if (ok) route() })
@@ -1663,7 +1712,9 @@ function recheckBridge (ms, may) {
 // used from then on. Never while something plays, downloads or is being typed here: a switch lets go of the in-page torrents.
 const inPage = () => !!(tv || S.play || S.video || S.opening || S.saving.size || S.dl.size)
 const typing = () => { const a = document.activeElement; return !!a?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea') && a.value !== '' }
-const mayUse = () => !inPage() && !typing() && $('#modal').hidden
+let joinWaits = null // { j, el }: a scanned link whose dialog waits for the bridge. The search goes on under it.
+const joinHere = () => joinWaits?.el.isConnected ? joinWaits.j : null
+const mayUse = () => mayLook({ busy: inPage(), typing: typing(), dialog: !$('#modal').hidden, waits: !!joinHere() })
 const lookText = () => lookWords({ waited: LOOK.waited(), held: inPage() })
 const LOOK = createLooker({
   paired: engine.paired,
@@ -1750,12 +1801,8 @@ async function openInput (text) {
   if (/^magnet:/i.test(text)) return openMagnet(text)
   if (/^[0-9a-f]{40}$/i.test(text)) return openMagnet('magnet:?xt=urn:btih:' + text)
   if (/#m=/.test(text)) { const u = text.slice(text.indexOf('#m=')); location.hash = u; return }
-  const link = /^https?:\/\/\S+#([A-Za-z0-9_-]{27,})$/.exec(text) // a pasted share link in the current format
-  if (link) { location.hash = '#' + link[1]; return }
-  const pair = parsePair(text) // a remote's pairing link: it belongs in the remote app
-  if (pair) { location.href = pairLink(remoteBase(location.href), pair); return }
-  const join = parseJoin(text) // a link from another bridge: only ever opens the connect dialog
-  if (join) return askJoin(join)
+  const link = linkIn(text)
+  if (link) return openLink(link)
   toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
 }
 
@@ -2396,8 +2443,15 @@ function deckTile (x, { sq = false } = {}) {
 // each keystroke is not a history entry); Enter on a magnet link or info-hash opens it instead.
 const qInput = $('#q')
 let searchTimer = null
-qInput.addEventListener('input', () => {
+qInput.addEventListener('input', ev => {
   clearTimeout(searchTimer)
+  const link = linkIn(qInput.value)
+  if (link) {
+    // pasted: opened at once. Typed: Enter opens it, since more of it may follow
+    const typed = !ev.inputType || (ev.inputType === 'insertText' && !(ev.data?.length > 1)) || ev.inputType.startsWith('delete')
+    if (!typed) { qInput.value = ''; openLink(link) }
+    return
+  }
   searchTimer = setTimeout(() => {
     const v = qInput.value
     const target = href.search(v.trim() ? v : '')
@@ -2407,6 +2461,8 @@ qInput.addEventListener('input', () => {
 qInput.addEventListener('keydown', ev => {
   if (ev.key === 'Enter') {
     const v = qInput.value.trim()
+    const link = linkIn(v)
+    if (link) { ev.preventDefault(); clearTimeout(searchTimer); qInput.value = ''; openLink(link); return }
     if (/^magnet:/i.test(v) || /^[0-9a-f]{40}$/i.test(v) || /^[a-z2-7]{32}$/i.test(v)) {
       ev.preventDefault(); clearTimeout(searchTimer); qInput.value = ''
       // openInput takes a hex hash bare; a base32 one goes through the magnet parser
@@ -2427,6 +2483,7 @@ qInput.addEventListener('keydown', ev => {
 })
 // Enter's search, without the magnet and info-hash shortcut (a remote's Enter in the box comes here only)
 function searchNow (v) {
+  if (linkIn(v)) { qInput.value = ''; toast('That is a Mote link, not a search. Open it on this device.', 'bad'); return }
   clearTimeout(searchTimer); qInput.dispatchEvent(new Event('input')); clearTimeout(searchTimer)
   const target = href.search(v)
   if (location.hash !== target) location.hash = target; else showSearch(parseRoute(target))
@@ -2763,6 +2820,7 @@ function movieView (c, id) {
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(lineItem(mv))),
         healthLine(first.h, { need: versionNeed(v), local: !!refMark(first.h, first.i) }),
+        whyNotLine(first.h),
         mediaAbout('movie', mv),
         ...movieState(mv),
         // a source's words, unless what was looked up goes first (mediaAbout shows them then, after its own)
@@ -2992,6 +3050,7 @@ function albumView (c, id) {
         h('h1', { class: 'display' }, al.title),
         h('p', { class: 'small' }, albumLine(lineItem(al))),
         first && healthLine(first.h, { local: !!refMark(first.h, first.i) }),
+        first && whyNotLine(first.h),
         mediaAbout('album', al),
         h('div', { class: 'actions' },
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
@@ -3309,6 +3368,7 @@ function renderTorrent () {
     h('h1', { class: 'display' }, name),
     h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono', title: e.h }, e.h.slice(0, 12))),
     healthLine(e.h, { local: e.files ? defaultRef(e) != null && !!refMark(e.h, defaultRef(e)) : false }),
+    whyNotLine(e.h),
     actions)
 
   // metadata a source supplied when this item was added from it (SOURCES.md): shown with where it came from
@@ -5397,7 +5457,9 @@ addEventListener('paste', ev => {
   const libs = [...(ev.clipboardData?.files || [])].filter(f => fileKind(f.name) === 'library')
   if (libs.length) { ev.preventDefault(); openLibraryFiles(libs); return }
   const text = ev.clipboardData?.getData('text') || ''
-  if (/^magnet:/i.test(text.trim())) { ev.preventDefault(); openInput(text) }
+  if (/^magnet:/i.test(text.trim())) { ev.preventDefault(); openInput(text); return }
+  const link = linkIn(text)
+  if (link && link.kind !== 'bad') { ev.preventDefault(); openLink(link) }
 })
 let dragDepth = 0
 addEventListener('dragenter', ev => { ev.preventDefault(); dragDepth++; $('#drop').hidden = false })
@@ -6937,7 +6999,8 @@ async function checkBridgeUpdate () {
 // lives in memory only (rule 5: the page stores nothing about other bridges), also where the lists are
 // merged into the library's views (js/sources.js, SRC): only what the user opens or adds is stored. A name, address or file
 // name from another bridge is always text (h() children), never markup.
-const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAt: 0, shareDrawn: '', shares: newest(() => engine.share.get()) }
+const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAt: 0, readAt: 0, used: usedCodes(), // shareAt: the last try; readAt: when the answer in `share` was asked for
+  shareDrawn: '', shares: newest(() => engine.share.get()) }
 const remotesKnown = () => engine.mode === 'bridge' && !!C.state && 'remotes' in C.state
 const remotesOn = () => remotesKnown() && !!C.state.remotes.available
 
@@ -6997,11 +7060,13 @@ setInterval(() => {
   }
 }, 3000)
 
-const shareSig = () => JSON.stringify(R.share && { ...R.share, plays: undefined }) // plays: not drawn yet, and their time left changes each second
+// the codes as their rows say them: their seconds left change with every read, the minutes on screen do not
+const shareSig = () => JSON.stringify(R.share && { ...R.share, plays: playsNow().map(p => [p.id, p.row.text]) })
+const playsNow = () => (playsOf(R.share) || []).map(p => ({ ...p, row: playRow(p, N.data?.pairs, sinceRead(R.readAt, Date.now()), R.used.knows(p.id)) }))
 // changed: redraw only when the answer differs from what is on screen (the timer's reads)
 async function loadShare ({ changed = false } = {}) {
-  R.shareAt = Date.now()
-  try { R.share = await R.shares.load() } catch (e) { R.share = shareUnread(R.share, e.status) }
+  const asked = R.shareAt = Date.now()
+  try { R.share = await R.shares.load(); R.readAt = asked; R.used.seen(playsOf(R.share), Date.now()) } catch (e) { R.share = shareUnread(R.share, e.status) }
   R.shareAt = Date.now()
   if (parseRoute(location.hash).view === 'bridges' && $('#modal').hidden && !(changed && R.shareDrawn === shareSig())) showBridges({ quiet: true })
 }
@@ -7132,8 +7197,9 @@ function sharingPane () {
       h('h3', {}, NTEXT.links),
       s.links?.length > 0 && h('div', { class: 'list' }, s.links.map((l, i) => linkRow(s, l, i))),
       st === 'on' && h('p', { class: 'small' }, linkNote(s)),
+      playsNow().length > 0 && [h('h3', {}, LTEXT.codes), h('div', { class: 'list' }, playsNow().map((p, i) => codeRow(p, i)))],
       h('div', { class: 'actions' },
-        h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: newShareLink }, 'new link'),
+        h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: askNewLink }, 'new link'),
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, 'stop sharing'))
     ])]
 }
@@ -7147,6 +7213,44 @@ function linkRow (s, l, i) {
       link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'cp:' + l.id }, onclick: () => copyText(link, BTEXT.linkCopied) }, 'copy link'),
       link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'qr:' + l.id }, 'aria-label': `QR code of link ${i + 1}`, onclick: () => qrOfLink(l, link, 'link ' + (i + 1)) }, 'qr'),
       h('button', { class: 'link danger', type: 'button', data: { k: 'rv:' + l.id }, 'aria-label': `Revoke link ${i + 1}`, onclick: () => askRevoke(l) }, 'revoke')))
+}
+
+// One code that may also play from here (0.10): its time, or who used it.
+function codeRow (p, i) {
+  const n = 'code ' + (i + 1)
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon' }, icon('link')),
+    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, n), h('div', { class: 'rs' }, h('span', {}, p.row.text))),
+    h('div', { class: 'ract' },
+      p.row.state === 'open' && p.key && shareLink('', R.share, p.key) && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'cq:' + p.id }, 'aria-label': `Show ${n}`, onclick: () => showCode(p) }, 'show the code'),
+      h('button', { class: 'link danger', type: 'button', data: { k: 'cr:' + p.id }, 'aria-label': `${p.row.act === 'revoke' ? 'Revoke' : 'Remove'} ${n}`, onclick: () => p.row.act === 'revoke' ? askRevokeCode(p) : revokeCode(p) }, p.row.act)))
+}
+async function revokeCode (p) {
+  try { await R.shares.after(N.reads.after(engine.share.revoke(p.id))); if (p.row.act === 'revoke') toast(LTEXT.revoked) } catch (e) { toast(revokeError(e.status), 'bad') }
+  await Promise.all([refreshCache(), loadNearby()]); loadShare()
+}
+function askRevokeCode (p) {
+  confirmBox(p.row.pair ? NTEXT.removeAsk(p.row.pair.name) : 'revoke this code?', [h('p', {}, revokeWords(p.row, R.share?.links?.length > 0))], [{ label: 'revoke', danger: true, padNo: true, run: () => revokeCode(p) }])
+}
+// The code on screen, with its time; it goes as soon as a device used it or it is over.
+async function showCode (p) {
+  await loadShare({ changed: true })
+  const now = () => playsNow().find(x => x.id === p.id)
+  const link = now()?.row.state === 'open' && now().key && shareLink(linkBase(location, R.share.site), R.share, now().key)
+  if (!link) { toast(shareLink('', R.share, p.key) ? LTEXT.gone : BTEXT.noAddress, 'bad'); return }
+  const left = h('p', { class: 'codeleft' })
+  const tick = () => {
+    if (!left.isConnected && close) { clearInterval(t); return }
+    const c = now()
+    if (c?.row.state !== 'open') { clearInterval(t); close(); toast(c?.row.pair ? `${c.row.pair.name} used your code` : c?.row.state === 'used' ? 'Your code was used' : LTEXT.gone); return }
+    const text = `For one device, once. ${leftWords(c.left - sinceRead(R.readAt, Date.now()))}.`
+    if (left.textContent !== text) left.textContent = text
+  }
+  let close = null
+  const t = setInterval(tick, 1000)
+  tick()
+  close = showQr(link, LTEXT.box, [left, h('p', { class: 'small' }, LTEXT.qr)])
+  if (!close) clearInterval(t)
 }
 
 // The computer's address can change while the pane is open (0.10): read it again before the code is shown.
@@ -7181,30 +7285,46 @@ async function stopSharing () {
   try { R.share = await R.shares.after(engine.share.set(shareChange(false))); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad'); if (e.late) await loadShare() }
   await refreshCache(); showBridges({ quiet: true })
 }
-async function newShareLink () {
-  try { R.share = await R.shares.after(engine.share.newLink()) } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad'); if (e.late) await loadShare() }
+async function newShareLink ({ play = false } = {}) {
+  const was = R.share
+  try { R.share = await R.shares.after(engine.share.newLink({ play })); R.shareAt = R.readAt = Date.now() } catch (e) {
+    if (play && e.status === 409) { codesFull(); return }
+    if (e.late) await loadShare() // it may have been made all the same: a new code is then shown below
+    if (!e.late || !(play && madeNow(was, R.share))) toast(e.status === 409 ? BTEXT.linksFull : play && e.status === 403 ? LTEXT.notHere : e.message, 'bad')
+  }
   showBridges({ quiet: true })
+  const made = play && madeNow(was, R.share)
+  if (made) showCode(made)
+}
+// With a bridge that makes play links (0.10) the owner first says which kind; without, a press makes a link, as before.
+function askNewLink () {
+  if (!playsOf(R.share)) return newShareLink()
+  const box = h('input', { type: 'checkbox', data: { k: 'nl-play' }, 'aria-describedby': 'nl-note' })
+  confirmBox(LTEXT.newLink, [h('p', {}, LTEXT.listOnly),
+    overLan(location)
+      ? h('p', { class: 'small' }, LTEXT.notHere)
+      : h('label', { class: 'opt playbox', data: { pad: 'no' } }, box, h('span', {}, LTEXT.box, h('small', { id: 'nl-note' }, LTEXT.boxNote)))
+  ], [{ label: LTEXT.make, padNo: true, run: () => newShareLink({ play: box.checked }) }])
+}
+// All 8 places taken: the codes themselves, each with its revoke.
+async function codesFull () {
+  await Promise.all([loadShare({ changed: true }), loadNearby()])
+  confirmBox(LTEXT.newLink, [h('p', {}, LTEXT.full), h('ul', { class: 'codelist' }, playsNow().map((p, i) => p.row.act === 'revoke' && h('li', {},
+    h('span', {}, `code ${i + 1}`, h('small', {}, p.row.text)),
+    h('button', { class: 'link danger', type: 'button', data: { pad: 'no' }, 'aria-label': `Revoke code ${i + 1}`, onclick: () => askRevokeCode(p) }, 'revoke'))))], [])
 }
 function askRevoke (l) {
   confirmBox(BTEXT.revokeAsk, [h('p', {}, BTEXT.revokeBody)], [{
     label: 'revoke',
     danger: true,
     run: async () => {
-      try { await R.shares.after(engine.share.revoke(l.id)); toast(BTEXT.linkRevoked) } catch (e) { toast(e.message, 'bad') }
+      try { await R.shares.after(engine.share.revoke(l.id)); toast(BTEXT.linkRevoked) } catch (e) { toast(revokeError(e.status), 'bad') }
       await refreshCache(); loadShare()
     }
   }])
 }
 
 // #j=…: the fragment leaves the URL at once; nothing is contacted before "connect" is pressed.
-function handleJoin (value) {
-  history.replaceState(history.state, '', location.pathname + location.search + href.bridges())
-  const j = parseJoin('#j=' + value)
-  showBridges()
-  if (!j) { toast(joinError(400).text, 'bad'); return }
-  askJoin(j)
-}
-
 function askJoin (j) {
   const addr = `${j.ip}:${j.port}`
   if (engine.mode !== 'bridge') {
@@ -7212,13 +7332,16 @@ function askJoin (j) {
     const send = navigator.share && { label: 'send link', run: () => navigator.share({ url }).catch(() => {}) }
     const copy = { label: 'copy link', run: () => copyText(url, BTEXT.linkCopied) }
     const phone = joinOnPhone(detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }))
-    if (phone) {
+    if (phone && !LOOK.on) {
       confirmBox(phone.title, [phone.lines.map(t => h('p', {}, t)), h('p', {}, docsLink('how to pair a phone', 'remotes', 'pair-a-phone'))].flat(), send ? [{ ...copy, quiet: true }, send] : [copy])
       return
     }
-    confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), h('p', {}, LOOK.on ? `${lookText()} Open this link again when it is there.` : BTEXT.needsBridge)], [{ ...copy, quiet: true }, { label: 'get the bridge', run: () => bridgeHelp() }])
+    const el = LOOK.on ? h('p', {}, h('span', { class: 'looking', role: 'status' }, lookText()), ' ', LOOK_TEXT.join) : h('p', {}, BTEXT.needsBridge)
+    if (LOOK.on) joinWaits = { j, el }
+    confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), el], [{ ...copy, quiet: true }, { label: LOOK.on ? 'bridge setup' : 'get the bridge', run: () => bridgeHelp() }])
     return
   }
+  if (isPlayKey(j.key)) return askPlay(j)
   const name = h('input', { id: 'join-name', type: 'text', placeholder: BTEXT.namePlaceholder, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false', data: { pad: 'no' } })
   confirmBox(BTEXT.connectAsk, [
     h('p', { class: 'mono' }, joinAddrs(j).flatMap((t, i) => i ? [h('br'), t] : [t])),
@@ -7226,6 +7349,58 @@ function askJoin (j) {
     h('label', { class: 'field', for: 'join-name' }, 'name ', name)
   ], [{ label: 'connect', padNo: true, run: () => doJoin(j, cleanName(name.value)) }])
   name.focus()
+}
+
+// A play link (0.10): what the press agrees to, then one request, which is never repeated by the page.
+async function askPlay (j) {
+  const [share, info] = await Promise.all([engine.share.get().catch(() => null), engine.bridgeInfo().catch(() => null)])
+  if (share && !playsOf(share)) {
+    confirmBox(BTEXT.connectAsk, [h('p', {}, LTEXT.tooOld)], [{ label: 'the bridge’s page', run: () => { location.hash = href.bridge() } }])
+    return
+  }
+  if (overLan(location)) { confirmBox(BTEXT.connectAsk, [h('p', {}, LTEXT.notOwn)], []); return }
+  const available = motesAvailable(info); const on = info?.settings?.fromMotes ?? null
+  const name = h('input', { id: 'join-name', type: 'text', placeholder: BTEXT.namePlaceholder, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false', data: { pad: 'no' } })
+  confirmBox(LTEXT.connectAsk, [
+    h('p', { class: 'mono' }, joinAddrs(j).flatMap((t, i) => i ? [h('br'), t] : [t])),
+    ...consentLines({ available, on }).map((t, i) => h('p', { class: i ? 'small' : null }, t)),
+    h('label', { class: 'field', for: 'join-name' }, 'name ', name)
+  ], [{ label: 'connect', padNo: true, run: () => doPlay(j, cleanName(name.value), available === true && on === false) }])
+  name.focus()
+}
+async function doPlay (j, name, turnOn) {
+  const said = h('p', { role: 'status' }, LTEXT.busy)
+  const close = modal(h('h3', {}, 'connect'), said, h('div', { class: 'foot' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'))))
+  let r
+  // First the setting the dialog named: a page reloaded during the claim would leave the bridge connected without it.
+  // A claim that fails does not take it back: another one, here or in another tab, may count on it by then.
+  let turned = null
+  if (turnOn) try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info); turned = true } catch { turned = false }
+  try { r = await engine.remotes.play({ ...j, name }) } catch (e) {
+    const text = codeError(e.status, e.why, e.message, joinAddrs(j).join(' or ')) + (turned ? ' ' + LTEXT.staysOn : '')
+    if (said.isConnected) said.textContent = text; else toast(text, 'bad')
+    loadRemotes(); return
+  }
+  const here = said.isConnected
+  if (here) close()
+  toast(joinDone(r))
+  if (turned === false) toast(LTEXT.unsaved, 'bad')
+  const old = (Array.isArray(r.same) ? r.same : []).map(id => R.list.find(x => x.id === id)).filter(Boolean)
+  await refreshCache(); await loadRemotes()
+  R.last.delete(r.id); R.listings.delete(r.id); R.status.delete(r.id)
+  if (here) location.hash = href.on(r.id)
+  askListing(r.id)
+  if (old.length) {
+    confirmBox(LTEXT.sameAsk, [h('p', {}, sameWords(old.map(x => x.name)))], [{
+      label: 'remove',
+      danger: true,
+      padNo: true,
+      run: async () => {
+        for (const x of old) try { await engine.remotes.remove(x.id); R.listings.delete(x.id); R.status.delete(x.id); R.last.delete(x.id) } catch (e) { toast(e.message, 'bad') }
+        await refreshCache(); await loadRemotes(); route()
+      }
+    }])
+  }
 }
 
 async function doJoin (j, name) {
@@ -7271,7 +7446,7 @@ function askRemove (x) {
 
 /* ---- bridges nearby: finding them, asking, and the owner's allow or deny (js/nearby.js decides and words) ---- */
 const N = {
-  data: null, asking: 0, loading: null, at: 0, // GET /nearby
+  data: null, asking: 0, fresh: 0, loading: null, at: 0, // GET /nearby; fresh: the devices a code let in, not acknowledged (_new)
   reads: newest(() => engine.nearby.get()), // every change goes through reads.after, so an older read cannot undo it on screen
   found: [], searches: 0, opened: 0, last: 0, busy: false, off: false, // searches, while the bridges view is open
   starting: null, mine: new Set(), // the asks this page started: it says so when one is allowed
@@ -7287,7 +7462,7 @@ const nearbyModel = () => nearbyRows({
   revoked: new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
 })
 // what the view shows of it: redrawn only when that changes, so a press never lands on a replaced button
-const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream]), N.data.lends, N.data.blocked]])
+const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew]), N.data.lends, N.data.blocked]])
 function drawNearby () {
   drawAsk()
   const typing = view.contains(document.activeElement) && document.activeElement.matches('input')
@@ -7295,8 +7470,8 @@ function drawNearby () {
 }
 
 function loadNearby () {
-  N.at = Date.now()
-  N.loading ||= N.reads.load().then(j => { N.data = checkNearby(j) }, () => {}).finally(() => {
+  const asked = N.at = Date.now()
+  N.loading ||= N.reads.load().then(j => { N.data = checkNearby(j); R.used.read(asked) }, () => {}).finally(() => {
     N.loading = null
     for (const o of N.data?.out || []) if (N.mine.has(o.id) && o.state !== 'wait') { N.mine.delete(o.id); if (o.state === 'yes') askAllowed(o) }
     drawNearby()
@@ -7311,6 +7486,13 @@ engine.onAsk(n => {
   if (!n && N.data) N.data.asking = []
   loadNearby()
 })
+// a device came in with a play link (0.10): its notice stays until the owner says it is theirs or removes it
+engine.onNew(n => {
+  if (n === N.fresh) return
+  N.fresh = n
+  N.reads.changed()
+  loadNearby()
+})
 document.addEventListener('fullscreenchange', () => drawAsk())
 
 setInterval(() => {
@@ -7321,7 +7503,7 @@ setInterval(() => {
   const reading = here || (r.view === 'bridges' && r.tab === 'sharing')
   if (here && nearbyOn() && searchDue({ now: Date.now(), opened: N.opened, last: N.last, visible: !document.hidden, busy: N.busy, off: N.off })) searchNearby()
   if (r.view === 'bridges' && r.tab === 'sharing' && shareDue(R.share, { now: Date.now(), at: R.shareAt, visible: !document.hidden })) loadShare({ changed: true })
-  const wait = N.asking > 0 || N.mine.size > 0 ? 2000 : reading && nearbyOn() ? 5000 : 0
+  const wait = N.asking > 0 || N.mine.size > 0 ? 2000 : reading && nearbyOn() ? 5000 : pairsDue(N.fresh, N.data?.pairs) ? 3000 : 0
   if (wait && (!document.hidden || N.mine.size) && Date.now() - N.at >= wait) loadNearby()
 }, 500)
 
@@ -7399,9 +7581,9 @@ const stopAsksLine = () => h('p', { class: 'small' }, NTEXT.held, ' ', h('button
 // The owner's side: can this computer be found here, and who was let in.
 function allowParts (n) {
   const line = nearbyLine(n)
-  const person = (name, words, k, label, run, aria, extra) => h('div', { class: 'row' },
+  const person = (name, words, k, label, run, aria, extra, tag) => h('div', { class: 'row' },
     h('div', { class: 'ficon' }, h('span', { class: 'dot', 'aria-hidden': 'true' })),
-    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), h('div', { class: 'rs' }, h('span', {}, words))),
+    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), tag && h('span', { class: 'tag new' }, LTEXT.isNew), h('div', { class: 'rs' }, h('span', {}, words))),
     h('div', { class: 'ract' }, extra, h('button', { class: 'link' + (label === 'remove' ? ' danger' : ''), type: 'button', data: { k }, 'aria-label': aria, onclick: run }, label)))
   // 0.9: whether this allowed bridge may play what this computer has downloaded (data-pad="no": the owner's own press)
   const streams = p => n.lends && h('label', { class: 'opt pstream', data: { pad: 'no' } },
@@ -7412,13 +7594,35 @@ function allowParts (n) {
     n.held > 0 && stopAsksLine(),
     h('h3', {}, NTEXT.allowed),
     n.pairs.length
-      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, streams(p))))
+      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, [streams(p), p.isNew && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pn:' + p.pid }, 'aria-label': `${p.name} is mine`, onclick: () => sawPair(p) }, LTEXT.mine)], p.isNew)))
       : h('p', { class: 'quietline' }, NTEXT.noOne),
     n.blocked.length > 0 && [h('h3', {}, NTEXT.blocked),
       h('div', { class: 'list' }, n.blocked.map(b => person(b.name, blockedLine(b), 'bl:' + b.bid, 'unblock', () => afterNearby(engine.nearby.unblock(b.bid)), 'Unblock ' + b.name)))]
   ]
 }
 const afterNearby = p => N.reads.after(p).catch(e => toast(e.message, 'bad')).then(loadNearby)
+// The notice of a device that used a code, in the asking card's place.
+function drawNewPair (n) {
+  const sig = 'new' + JSON.stringify(n)
+  if (sig === N.prompt) return
+  N.prompt = sig
+  if (n.pid !== N.rid) { N.rid = n.pid; N.shownAt = performance.now(); $('#asksay').textContent = `${n.title}. ${n.text}` }
+  const had = askbar.querySelector('.askcard')
+  const fk = had?.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  had?.remove()
+  const press = f => () => { if (pressOk(N.shownAt, performance.now())) f() }
+  askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': LTEXT.region, data: { pad: 'no' } },
+    h('p', { class: 'askt' }, n.title, n.count && h('span', { class: 'askn' }, n.count)),
+    h('p', { class: 'askc' }, h('span', {}, h('span', { class: 'mono addr' }, n.ip), h('br'), n.text)),
+    h('div', { class: 'askacts' },
+      h('button', { class: 'btn', type: 'button', data: { k: 'new-mine' }, 'aria-label': `${n.name} is mine`, onclick: press(() => sawPair(n)) }, LTEXT.mine),
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'new-remove' }, 'aria-label': 'Remove ' + n.name, onclick: press(() => askUnpair(n)) }, LTEXT.remove))))
+  if (fk) askbar.querySelector(`[data-k="${fk}"]`)?.focus({ preventScroll: true })
+}
+async function sawPair (p) {
+  try { N.data = checkNearby(await N.reads.after(engine.nearby.seen(p.pid))) } catch (e) { toast(e.message, 'bad'); await loadNearby() }
+  drawNearby()
+}
 async function setStream (p, on) {
   try {
     N.data = checkNearby(await N.reads.after(engine.nearby.stream(p.pid, on)))
@@ -7433,9 +7637,11 @@ function askUnpair (p) {
 // The question itself, over any view, the theater and any dialog: a child of the body, since inside the
 // theater it would lie under a dialog. It never takes the focus and never pauses anything; Tab reaches
 // it from a dialog and from the theater (ui.js trapFocus).
-const placeAsk = () => askbar.classList.toggle('over', !theater.hidden)
+const placeAsk = () => { askbar.classList.toggle('over', !theater.hidden); drawAsk() }
 function drawAsk () {
   const p = promptOf(N.data, { fullscreen: !!document.fullscreenElement })
+  // a new device's notice waits for a question, and for a film: it stays until it is answered, so it must not lie over one
+  if (!p && theater.hidden) { const n = newPairNotice(N.data); if (n) return drawNewPair(n) }
   const sig = JSON.stringify(p)
   if (sig === N.prompt) return
   N.prompt = sig
@@ -7474,7 +7680,8 @@ async function answerAsk (p, allow, block) {
 }
 
 // A link as a picture for another device's camera: dark on white, whatever the page's colours are.
-function showQr (link, title) {
+// extra: what stands under the code in place of the usual note. -> close(), or nothing when it does not fit a code
+function showQr (link, title, extra) {
   const qr = encodeQr(link)
   if (!qr) { toast('This link is too long for a QR code.', 'bad'); return }
   const w = qr.size + 8 // four modules of margin on each side: readers need them
@@ -7484,10 +7691,11 @@ function showQr (link, title) {
   svg.style.width = `${w * 5}px`
   const path = document.createElementNS(ns, 'path')
   path.setAttribute('d', svgPath(qr)); svg.append(path)
-  const close = modal(h('h3', {}, title), svg, h('p', { class: 'mono qrlink' }, link), h('p', {}, NTEXT.qr),
+  const close = modal(h('h3', {}, title), svg, h('p', { class: 'mono qrlink' }, link), ...(extra || [h('p', {}, NTEXT.qr)]),
     h('div', { class: 'foot' }, h('span', {}), h('span', { class: 'acts' },
       h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'),
       h('button', { class: 'btn sm', type: 'button', onclick: () => copyText(link, BTEXT.linkCopied) }, 'copy link'))))
+  return close
 }
 
 const SHELF_LABEL = { movies: 'movies', shows: 'shows', music: 'music', audiobooks: 'audiobooks', other: 'other' }
@@ -7549,7 +7757,7 @@ function showRemote ({ quiet = false } = {}) {
     if (l.truncated) body.push(h('p', { class: 'small' }, BTEXT.shown(l.torrents.length)))
   }
   const fk = focusKeyOf(document.activeElement); const y = scrollY
-  view.replaceChildren(back, head, ...body, h('footer', { class: 'fine' }, BTEXT.footer(x.name)))
+  view.replaceChildren(back, head, ...body, h('footer', { class: 'fine' }, (R.listings.get(x.id)?.relay === true ? BTEXT.footerLends : BTEXT.footer)(x.name)))
   followChoice()
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)
@@ -8141,10 +8349,11 @@ maybeSyncPluginsDisk()
 LOOK.start()
 // the search index is built when the page is idle, so the first search does not pay for it
 ;(window.requestIdleCallback || setTimeout)(() => lib.warmSearch())
-if (!engine.supported() && !location.hash.startsWith('#b=')) {
+if (!engine.supported() && held?.kind !== 'bridge') {
   // no in-page streaming here (plain http): the bridge is the only way, so that is all this shows
   renderTabs(parseRoute(''))
   view.replaceChildren(...homeView(cat(), lib.all()))
+  if (held) { const link = held; held = null; openLink(link) }
 } else {
   await route()
 }
@@ -8250,6 +8459,8 @@ if ('launchQueue' in window) {
     if (!what.url) return
     const u = new URL(what.url)
     const target = launchHash(u.search)?.hash || u.hash
+    const at = addressLink(target) // its key never enters the address
+    if (at) return openLink(at.link)
     if (target && target !== location.hash) location.hash = target
   })
 }
