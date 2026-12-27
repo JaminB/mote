@@ -40,7 +40,7 @@ import {
 import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
-  TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
+  TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
@@ -2505,7 +2505,7 @@ function diskView () {
   const u = o.usage
   const shares = diskShareLine(C.state, R.share)
   // GET /state says only whether sharing runs; a wish that waits (0.10) is in GET /share. Asked of a 0.9 bridge once.
-  if (C.state.share?.available && (!R.share || keepsWish(R.share)) && Date.now() - R.shareAt > 10e3) {
+  if (C.state.share?.available && (!R.share || R.share.unread || keepsWish(R.share)) && Date.now() - R.shareAt > 10e3) {
     const was = shareSig()
     loadShare().then(() => { if (shareSig() !== was && parseRoute(location.hash).view !== 'bridges') refreshSection(true) })
   }
@@ -6866,7 +6866,7 @@ const shareSig = () => JSON.stringify(R.share && { ...R.share, plays: undefined 
 // changed: redraw only when the answer differs from what is on screen (the timer's reads)
 async function loadShare ({ changed = false } = {}) {
   R.shareAt = Date.now()
-  try { R.share = await R.shares.load() } catch (e) { if (!keepsWish(R.share)) R.share = { available: false, error: e.message } }
+  try { R.share = await R.shares.load() } catch (e) { R.share = shareUnread(R.share, e.status) }
   R.shareAt = Date.now()
   if (parseRoute(location.hash).view === 'bridges' && $('#modal').hidden && !(changed && R.shareDrawn === shareSig())) showBridges({ quiet: true })
 }
