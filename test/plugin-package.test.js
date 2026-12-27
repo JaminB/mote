@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { randomBytes } from 'node:crypto'
 import { checkPackage, fromZip, fromFiles, assetUrl, workerSource, sha256hex, encodeText } from '../js/plugin-package.js'
 import { writeZip, ZIP_LIMITS } from '../js/plugin-zip.js'
 
@@ -77,9 +78,7 @@ describe('plugin-package: from a zip and from files', () => {
     expect((await fromFiles(huge)).errors[0]).toMatch('larger than 8 MiB unpacked')
     expect((await fromFiles(entries({ 'plugin.json': '{' }))).errors).toEqual(['plugin.json is not valid JSON'])
     // incompressible text over 2 MiB packed
-    const rnd = new Uint8Array(3 * 1024 * 1024)
-    for (let i = 0; i < rnd.length; i += 65536) crypto.getRandomValues(rnd.subarray(i, i + 65536))
-    const s = Array.from(rnd, b => String.fromCharCode(33 + b % 90)).join('')
+    const s = randomBytes(2.5 * 1024 * 1024).toString('base64') // deflate gets back what base64 added, no more
     const big = await fromFiles(entries({ 'plugin.json': manifest(['main.js', 'big.txt']), 'main.js': 'x', 'big.txt': s }))
     expect(big.errors[0]).toMatch('larger than 2 MiB packed')
   })
