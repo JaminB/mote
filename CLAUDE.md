@@ -454,6 +454,9 @@ docs/           the user documentation: Markdown files that read on GitHub and a
                 The app's help links (header, bridge panel, empty home, bridge page) go here
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
+js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
+                looking for a paired bridge that has not answered (tested)
+js/bootwatch.js  a classic script before the app in index.html and remote/: a file of the app that did not arrive (tested)
 js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS in the theater and WMA/APE in the dock (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
@@ -1962,7 +1965,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   torrent's `POST /t` is aborted. The theater checks four times a second, before its file is shown, that its torrent is
   not closed, deferred, replaced or dropped, and that the bridge, which lists the torrent, sent its file details within
   20 s; otherwise it opens it again (`reopenWhy`, 3 times a file). An events stream that the browser closed for good is
-  opened again (1 s doubling to 30 s). The theater's reopen and the events reopen are browser-bound and were never run.
+  opened again (1 s doubling to 30 s). A browser gives all pages of Mote together six connections to one bridge
+  (HTTP/1.1), pages kept to go back to (bfcache) included, so only a page in sight, one that plays or one a phone controls
+  holds the events stream (`holdsStream`); a page put aside ends its stream and long requests (`putAway`), and starts over
+  when it comes back if it was reading or playing. Every request ends: 20 s a read, 60 s a write, 100 s file details, and
+  the first view waits 3 s at most. Six windows in sight still use all six: the next one says that the bridge did not
+  answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
+  waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
+  something plays, downloads, is typed or a dialog is open. An unpaired page never looks. Checked headless against a
+  stand-in bridge, not a real one; the wait while something plays in the page only through its unit test. The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
   in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any
   (`fallback` or `publicTrackers`); librqbit opens no uTP socket (with incoming connections on it listens on TCP only). A video that fails

@@ -1,0 +1,89 @@
+// Six connections: a browser gives all of Mote's pages together six to one bridge (HTTP/1.1), counting the tabs out of
+// sight and the pages it keeps to go back to. An events stream holds one for as long as it is open, so six of them
+// leave none for a request, and every page then waits for ever. Two rules here, pure: which page holds a stream, and
+// how long anything waits. bridge.js carries both out.
+
+export const READ_MS = 20000 // the bridge answers a read at once
+export const WRITE_MS = 60000 // a change may wait for the disk or for another bridge
+export const FIND_MS = 100000 // file details from peers: the bridge itself gives up after 60 s
+export const BOOT_MS = 3000 // the first view is drawn after this, with or without the bridge's answer
+
+/** Does this page hold the events stream? away: the browser put it aside (bfcache); busy: it plays, or a phone controls it. */
+export const holdsStream = ({ hidden = false, busy = false, away = false } = {}) => !away && (!hidden || busy)
+
+/** The words for a request that got no answer. write: it may have been done all the same. */
+export const waitWords = write => write
+  ? 'The bridge did not answer. It may have done it all the same: look before you try again.'
+  : 'The bridge did not answer. Try again; if Mote is open in many windows, close some.'
+
+/**
+ * go(signal) -> a request, given up after ms with waitWords. outer: the caller's own AbortSignal, whose reason is
+ * passed on as it is.
+ */
+export async function bounded (go, ms, { write = false, outer = null, timers = globalThis } = {}) {
+  const ctl = new AbortController()
+  let late = false
+  const stop = () => ctl.abort(outer.reason)
+  if (outer?.aborted) stop(); else outer?.addEventListener('abort', stop, { once: true })
+  const t = timers.setTimeout(() => { late = true; ctl.abort() }, ms)
+  try { return await go(ctl.signal) } catch (e) {
+    throw late ? Object.assign(new Error(waitWords(write)), { late: true }) : e
+  } finally { timers.clearTimeout(t); outer?.removeEventListener('abort', stop) }
+}
+
+/** Resolves when p settles or after ms, whichever is first: what came later is drawn when it comes. */
+export const soon = (p, ms = BOOT_MS, timers = globalThis) => new Promise(resolve => {
+  const t = timers.setTimeout(resolve, ms)
+  const done = () => { timers.clearTimeout(t); resolve() }
+  p.then(done, done)
+})
+
+/* ---- looking for a paired bridge that has not answered ---- */
+
+export const FIRST_MS = 1500 // the page opens after this without the bridge
+export const LOOK_MS = 30000 // a look afterwards waits this long: a busy disk can hold the first answer back for many seconds
+const GAPS = [0, 1000, 2000, 4000, 8000]
+/** ms before look number n (from 0): soon at first, then every 15 s for as long as the page is in sight. */
+export const lookGap = n => GAPS[n] ?? 15000
+export const LOOK_TEXT = {
+  pill: 'looking…',
+  title: 'Looking for the bridge. Select for bridge setup.',
+  line: 'Looking for the bridge…',
+  silent: 'The bridge has not answered yet. Mote keeps looking and switches to it by itself.',
+  held: 'Mote looks for the bridge again when what plays or downloads here is over.'
+}
+/** The words while a paired page has no bridge. held: something plays or downloads in this page, which a switch would break. */
+export const lookWords = ({ waited = 0, held = false } = {}) => held ? LOOK_TEXT.held : waited < 60000 ? LOOK_TEXT.line : LOOK_TEXT.silent
+
+/**
+ * Looks for the paired bridge until it is there. io: { paired(), connected(), blocked() -> not now (out of sight, or
+ * something is going on here), look() -> Promise<found>, changed() (say it again) }. An unpaired page never looks.
+ */
+export function createLooker (io, timers = globalThis) {
+  let on = false; let since = 0; let n = 0; let wake = null
+  const pause = ms => new Promise(resolve => {
+    const t = timers.setTimeout(done, ms)
+    function done () { timers.clearTimeout(t); wake = null; resolve() }
+    wake = done
+  })
+  const wanted = () => !io.connected() && io.paired()
+  return {
+    get on () { return on },
+    waited: () => on ? Date.now() - since : 0,
+    /** At once: the tab is in sight again, the browser is online again, or what played is over. */
+    wake () { n = 0; wake?.() },
+    async start () {
+      if (on || !wanted()) return
+      on = true; since = Date.now(); n = 0
+      io.changed()
+      while (wanted()) {
+        await pause(io.blocked() ? 1000 : lookGap(n))
+        if (!wanted()) break
+        if (io.blocked()) n = 0; else { n++; await io.look() } // over: looked for at once
+        io.changed()
+      }
+      on = false
+      io.changed()
+    }
+  }
+}
