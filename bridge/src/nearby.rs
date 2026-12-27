@@ -486,8 +486,8 @@ pub fn one_each(all: Vec<Found>, hosts: &[Host]) -> Vec<Found> {
 }
 
 /// Where paired bridges may be now: the answers of a search with a stored id at another address than
-/// the stored one. None for a bridge that also answered where it is stored; at most 3 places each, since
-/// anyone who heard an id can answer with it. Each is proven before it is kept (`api::follow_host`).
+/// the stored one. None for a bridge that also answered where it is stored; at most 3 places each, one for
+/// an address (the first), since anyone who heard an id can answer with it, as often as it likes. Each is proven before it is kept (`api::follow_host`).
 pub fn moved(all: &[Found], hosts: &[Host]) -> Vec<(Host, Ipv4Addr, u16)> {
     let mut out = Vec::new();
     for h in hosts {
@@ -499,8 +499,13 @@ pub fn moved(all: &[Found], hosts: &[Host]) -> Vec<(Host, Ipv4Addr, u16)> {
         {
             continue;
         }
-        let places = all.iter().filter(here).take(3);
-        out.extend(places.map(|f| (h.clone(), f.ip, f.port)));
+        let mut places: Vec<&Found> = Vec::new();
+        for f in all.iter().filter(here) {
+            if places.len() < 3 && places.iter().all(|p| p.ip != f.ip) {
+                places.push(f);
+            }
+        }
+        out.extend(places.iter().map(|f| (h.clone(), f.ip, f.port)));
     }
     out
 }
@@ -2795,6 +2800,15 @@ mod tests {
         assert_eq!(moved(&[port], &hosts)[0].2, 40000, "another port");
         let many: Vec<Found> = (50..60).map(|i| at(&format!("192.168.1.{i}"))).collect();
         assert_eq!(to(&many).len(), 3);
+        // one device answering many times does not crowd out the real one
+        let mut loud: Vec<Found> = (0..9)
+            .map(|i| Found {
+                port: 40000 + i,
+                ..at("192.168.1.66")
+            })
+            .collect();
+        loud.push(at("192.168.1.41"));
+        assert_eq!(to(&loud), [ip("192.168.1.66"), ip("192.168.1.41")]);
         assert!(moved(&many, &[]).is_empty());
     }
 

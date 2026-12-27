@@ -40,7 +40,7 @@ import {
 import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
-  TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
+  TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
@@ -48,7 +48,7 @@ import {
 import { encode as encodeQr, svgPath } from './qr.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
-import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
+import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
 import { stateMessage, artOk, artParts } from './pad-wire.js'
 import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
@@ -88,7 +88,7 @@ import { createHealthCache, createHealthQueue, createSightings, checkFacts, mark
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
-const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
+const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
 const NAV = { depth: 0, seen: false } // this history entry's depth among Mote's own (navStamp, at boot)
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -7026,8 +7026,9 @@ function askJoin (j) {
     const url = joinLink(linkBase(location), j)
     const send = navigator.share && { label: 'send link', run: () => navigator.share({ url }).catch(() => {}) }
     const copy = { label: 'copy link', run: () => copyText(url, BTEXT.linkCopied) }
-    if (detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }) === 'ios') {
-      confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), h('p', {}, NTEXT.ios)], send ? [{ ...copy, quiet: true }, send] : [copy])
+    const phone = joinOnPhone(detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }))
+    if (phone) {
+      confirmBox(phone.title, [phone.lines.map(t => h('p', {}, t)), h('p', {}, docsLink('how to pair a phone', 'remotes', 'pair-a-phone'))].flat(), send ? [{ ...copy, quiet: true }, send] : [copy])
       return
     }
     confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), h('p', {}, BTEXT.needsBridge)], [{ ...copy, quiet: true }, { label: 'get the bridge', run: () => bridgeHelp() }])
@@ -7191,7 +7192,7 @@ function nearbyList () {
   if (N.off) return [h('p', { class: 'quietline' }, NTEXT.off, ' ', h('a', { class: 'link', href: href.bridge() }, 'settings'))]
   const rows = nearbyModel()
   const none = emptyLine(rows.length, N.searches)
-  if (none) return [h('p', { class: 'quietline', role: 'status' }, none)]
+  if (none) return [h('p', { class: 'quietline', role: 'status' }, none), h('p', { class: 'quietline' }, NTEXT.onlyBridges, ' ', h('a', { class: 'link', href: href.devices('remotes') }, 'remotes'), '.')]
   return [h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row', data: { near: x.state } },
     h('div', { class: 'ficon' }, h('span', { class: 'dot ' + (x.state === 'wait' ? 'wait' : x.state === 'known' ? 'live' : ''), 'aria-hidden': 'true' })),
     h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name),
@@ -8093,10 +8094,11 @@ function padHostSync () {
       if (!PAD.rec?.pads.length) return
       PAD.host = createPadHost({
         trackers: PAD_TRACKERS, hash: await roomHash(PAD.rec.room), host: () => PAD.rec, tvName: padTvName,
-        RTC: RTCPeerConnection, WebSocket, onLive: padLive, onEnd: padEnd, onMessage: padDo
+        RTC: RTCPeerConnection, WebSocket, onLive: padLive, onEnd: padEnd, onMessage: padDo,
+        onReach: ok => { PAD.reach = ok; padSays() }, onTrouble: saw => { PAD.trouble = { at: Date.now(), saw }; padSays() }
       })
       await new Promise(resolve => { PAD.release = resolve })
-      PAD.host.stop(); PAD.host = null; PAD.release = null
+      PAD.host.stop(); PAD.host = null; PAD.release = null; PAD.reach = PAD.trouble = null; padSays()
       padDrawLive()
     }).catch(() => { PAD.asking = false })
   } else if (!want && PAD.release) PAD.release()
@@ -8108,6 +8110,7 @@ async function padLive (s) {
   const saved = await padUpdate(r => seenPad(r, s.id, s.inst, s.name, Date.now()))
   // a claim this page could not keep is no claim: the phone may try again
   if (!saved && s.claim) { s.send({ t: 'no', why: 'busy' }); PAD.host?.kick(s.id); return }
+  PAD.trouble = null; padSays()
   const name = padName(s)
   toast(s.claim ? PAD_TEXT.pairedToast(name) : PAD_TEXT.connected(name))
   if (s.claim) PAD.waitClose?.()
@@ -8589,6 +8592,38 @@ for (const ev of ['pointermove', 'keydown']) addEventListener(ev, e => { if (e.i
 
 /* the remotes pane (#/devices/remotes) */
 
+// Why a phone may not get through (pad-tv hostTrouble), in the pane and in the open pairing dialog. Drawn in
+// place: a redraw of the pane would take the focus with it.
+function padSay (el) {
+  const t = hostTrouble({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() })
+  el.hidden = !t; el.removeAttribute('aria-live')
+  el.replaceChildren(...(t ? [h('p', {}, t.text, ' ', t.note, ' ', docsLink('what to check', 'remotes', 'when-it-will-not-connect')), t.detail && h('p', { class: 'small' }, t.detail)].filter(Boolean) : []))
+  return el
+}
+// -> is anything of it on screen?
+function padSays () {
+  let shown = false
+  for (const el of PAD.says) if (el.isConnected) { padSay(el); shown ||= !el.hidden } else PAD.says.delete(el)
+  if (shown) padAge.arm()
+  return shown
+}
+// Only the time in it moves, once a minute: written in place, so a link in it keeps the focus, and not read
+// out again. Past its 10 minutes it goes.
+const padAge = ageing({
+  next: () => troubleNext({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() }),
+  draw: () => {
+    const t = hostTrouble({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() })
+    if (!t) return padSays()
+    let shown = false
+    for (const el of PAD.says) {
+      if (!el.isConnected) { PAD.says.delete(el); continue }
+      el.setAttribute('aria-live', 'off'); el.querySelector('p').firstChild.data = t.text; shown = true
+    }
+    return shown
+  }
+})
+function padSayBox () { const el = h('div', { class: 'notice padsay', role: 'status' }); PAD.says.add(el); padAge.arm(); return padSay(el) }
+
 function remotesPane () {
   if (!padOk()) return [h('p', { class: 'quietline' }, PAD_TEXT.insecure)]
   padLoad()
@@ -8597,6 +8632,7 @@ function remotesPane () {
   const now = Date.now()
   return [h('section', { class: 'dsec', data: { pad: 'no' } }, h('h2', {}, PAD_TEXT.title),
     h('p', {}, pads.length ? PAD_TEXT.intro : [PAD_TEXT.off, ' ', PAD_TEXT.intro]),
+    padSayBox(),
     pads.length > 0 && [h('h3', {}, PAD_TEXT.paired), h('div', { class: 'list' }, pads.map(p => {
       const line = padLine(p, live.has(p.id), now); const name = p.name || PAD_TEXT.unnamed
       return h('div', { class: 'row' },
@@ -8625,7 +8661,7 @@ async function pairPad () {
   const path = document.createElementNS(ns, 'path')
   path.setAttribute('d', svgPath(qr)); svg.append(path)
   const send = navigator.share && h('button', { class: 'btn sm sec', type: 'button', onclick: () => navigator.share({ url: link }).catch(() => {}) }, 'send link')
-  const close = modal(h('h3', {}, PAD_TEXT.pair), svg, h('p', { class: 'mono qrlink' }, link), h('p', {}, PAD_TEXT.qr),
+  const close = modal(h('h3', {}, PAD_TEXT.pair), svg, h('p', { class: 'mono qrlink' }, link), h('p', {}, PAD_TEXT.qr), padSayBox(),
     h('div', { class: 'foot', data: { pad: 'no' } }, h('span', {}), h('span', { class: 'acts' },
       h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'),
       send,

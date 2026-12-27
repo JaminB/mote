@@ -739,7 +739,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `state` | `checking`, `paused`, `live`, `error`. |
 | `onDisk` | Verified bytes of the torrent on disk (cache): the sum of `files`. |
 | `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart, and from 0.8.0 when the torrent is forgotten). |
-| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_MS` in `stuck.rs`). While it waits on one piece that does not come though others do (12 s and more, at least 4 others and three times their mean time, 2 live peers or more; from 0.8.1 the 12 s keep counting while no read waits for up to 8 s since one last waited there, as between a player's two requests), and that piece has at most one missing piece ahead of it in librqbit's order once the file is selected again, the bridge deselects and at once reselects the file: every missing piece of it is queued again, the other in-flight ones too, their received chunks dropped. At most twice a piece, a minute apart, and 4 times a torrent in 10 minutes. Nothing about it is in this answer; the log says each one, numbers only. |
+| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_SECS` in `stuck.rs`). From 0.9.2 other peers, at most 6 at a time, help fetch the piece a read waits on, from the start of the wait (the bridge's patched librqbit; 0.8.0 to 0.9.1 instead asked for the file's missing pieces again after 12 s). Nothing about that is in this answer. While a read has waited 12 s or more on a piece that has been asked for, the log has one `Held:` line a minute at most per torrent: the piece's number, the seconds and how many other peers are asked for what it still misses, never an address. |
 | `swarm` | From 0.9.1, and only for a torrent of which a viewing lease watches a file (`PUT /viewing`) while it runs: its peers one by one, for the picture in the page's loader. Missing otherwise and on older bridges: use `peers`. See below. |
 
 `swarm`, once a second (about 5 KB with 256 peers):
@@ -1589,7 +1589,7 @@ the bridge opens a second listener, on every IPv4 interface, at the port saved i
 the OS picks (a saved port that is taken is an error, never silently changed: links already
 handed out name it). It is turned on again at the next start-up while `share.json` says `on`, and
 always with `--share` (the flag wins over the file; the page can still turn it off for that run).
-Turning it on needs a private IPv4 address or a Tailscale address on this machine (`409` otherwise).
+Turning it on needs a private IPv4 address or a Tailscale address on this machine (`409` otherwise, unless the request says `wait`).
 
 There are two ways in. A **link** (below) is approval by itself: whoever holds it can read the list.
 A bridge without a link has to **ask**, on the home network only, and the owner allows or denies
@@ -1646,12 +1646,20 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 
 #### `PUT /{token}/share`
 
-Body `{"on": true}` or `{"on": false}` (else `400`). Answers like `GET /share`. `on: true` while
-already on changes nothing. From 0.10 `on: true` is saved as the owner's wish even when it cannot start yet: the
-answer is then `200` with `"on": false, "wanted": true` and a `waiting` word (before, `409` and nothing
-saved). `500` when `share.json` cannot be written; nothing changed then.
+Body `{"on": true}` or `{"on": false}`, with an optional boolean `wait` (0.10; default `false`; another type is
+`400`, as is a body without a boolean `on`). Answers like `GET /share`. `on: true` while already on changes
+nothing. When it cannot start now:
 
-The bridge keeps trying by itself (0.10, `steady.rs`), also after a start with no network yet: after 2, 4, 8 and 16 s,
+- without `"wait": true`: `409` when this machine has no address to share at, `500` when the share port is taken,
+  each with an `error` text, and nothing is saved, as before 0.10. (A wish saved earlier stays as it was.)
+- `{"on": true, "wait": true}` (0.10): saved as the owner's wish first, and answered `200` with `"on": false,
+  "wanted": true` and a `waiting` word. Send it only from a page that shows `wanted` and `waiting` and can then send
+  `{"on": false}`, which takes the wish back (`wait` means nothing with it). A bridge before 0.10 ignores
+  the field and answers as in the first case.
+
+`500` when `share.json` cannot be written; nothing changed then.
+
+A bridge whose sharing is wanted keeps trying by itself (0.10, `steady.rs`), also after a start with no network yet: after 2, 4, 8 and 16 s,
 then every 30 s, for sharing and for the UDP port 6683. It logs the first failure and the success after it. It never
 turns the setting off, and never moves sharing to another port than the saved one, which links carry.
 
@@ -1790,17 +1798,20 @@ it had when the list was asked for. So a link made before Tailscale ran there ke
 A bridge that allowed this one keeps the address from its sealed list, as in 0.7.
 
 From 0.10 a list that came over the other bridge's **Tailscale** address also corrects its **home** address (DHCP gave it
-another one): the RFC 1918 address in its `addrs` takes the place of the stored home address, first or second, or an
-empty second one, in the background and only when all of these hold: it is on a home network this machine shares and
+another one): the RFC 1918 address in its `addrs` takes the place of the stored home address, first or second,
+in the background and only when all of these hold: it is on a home network this machine shares and
 the OS reaches it from there (the request is bound to this machine's address on it); one list request there with
 the same key answers as a bridge; the entry has not changed meanwhile. For a bridge that allowed this one the request
-carries the pair's MAC and the answer must open under its key. Each address is asked at most once in 10 minutes. The
+carries the pair's MAC and the answer must open under its key. Each address is asked at most once in 10 minutes; one that did not answer
+as the link's bridge is not asked again with that link's key until this bridge restarts, and after 8 such addresses no other is.
+An entry with only a Tailscale address never gets a home address this way: the key would go in clear to a
+network the owner never named. The
 Tailscale address that answered is never touched by this, and a list from a home address corrects no home address.
 A link's bridge's `bid` is stored too (`remotes.json`), and never sent to the page.
 
 When a bridge that allowed this one answers at none of its addresses, this bridge searches the home networks
 once by itself (0.10; while `discover` is on, at most once in 5 minutes, none while another search runs), tries at most
-3 answers with that bridge's `bid`, and keeps the address where its sealed list opened. The request that found it
+3 answers with that bridge's `bid` (one from an address), and keeps the address where its sealed list opened. The request that found it
 missing still answers `502`; the next one finds it. For a link nothing is searched: its key is never sent to an address a search found.
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
@@ -2163,7 +2174,8 @@ A subset of STUN (RFC 8489) over IPv4 UDP, on the port searches use (6683, never
   adds no attribute, and Firefox (nICEr's `nr_stun_build_req_no_auth`) none either. Read in their sources on 2026-12-26; seen
   on the wire from desktop Chrome only.
 - Answered: this computer (loopback, or one of its own private or `100.64.0.0/10` addresses), another device on-link on a home network
-  (as [above](#bridges-nearby)), and any `100.64.0.0/10` address while this computer has a Tailscale address. Never a public
+  (as [above](#bridges-nearby): any adapter with a private address and a /16 to /30 mask, so also a VPN's shared subnet, whose
+  hosts then learn their own address), and any `100.64.0.0/10` address while this computer has a Tailscale address. Never a public
   address, IPv6, or a source port below 1024.
 - At most 4 answers a second to one address and 40 in all. Both browsers ask again when an answer does not
   come (after 100 to 250 ms, then ever later).
