@@ -20,10 +20,18 @@ describe('a Mote link in a text', () => {
   it('cut short, still being typed or encoded: never null, since it holds the key or a part of it', () => {
     const at = P.indexOf('#j=') + 3
     for (let n = at; n <= P.length; n++) expect(linkIn(P.slice(0, n))).not.toBeNull()
-    for (const t of ['p' + HEX, 'P' + HEX.toUpperCase(), P.toUpperCase(), encodeURIComponent(P), '192.168.1.20.6683.p0123', '#p=abc', '#b=1']) expect(linkIn(t)?.kind).toBe('bad')
+    for (const t of ['p' + HEX, 'P' + HEX.toUpperCase(), P.toUpperCase(), '192.168.1.20.6683.p0123', '#p=abc', '#b=1']) expect(linkIn(t)?.kind).toBe('bad')
+  })
+  it('encoded once or twice it is the same link, and deeper still never a search', () => {
+    const enc = encodeURIComponent; const all = t => [...t].map(c => '%' + c.charCodeAt(0).toString(16)).join('')
+    for (const t of [J, P, R, B]) {
+      for (const x of [enc(t), enc(enc(t)), enc(t).replace(/%3D/g, '%3d'), all(t), 'look: ' + enc(t) + ' 100% %zz']) expect(linkIn(x)).toEqual(linkIn(t))
+      expect(linkIn(enc(enc(enc(t))))?.kind).toBe('bad'); expect(linkIn(enc(t.slice(0, t.indexOf('=') + 9)))?.kind).toBe('bad')
+      expect(addressLink(href.search(enc(t))).link).toEqual(linkIn(t))
+    }
   })
   it('a search stays a search', () => {
-    for (const t of ['', null, 'sintel', 'c# in 21 days', 'version 1.2.3.4', 'peers:>3 #1', 'magnet:?xt=urn:btih:' + 'a'.repeat(40), 'a'.repeat(40), 'https://example.org/page#top', HEX]) expect(linkIn(t)).toBeNull()
+    for (const t of ['', null, 'sintel', 'c# in 21 days', '100% wolf', '%zz %', 'a%20b', 'version 1.2.3.4', 'peers:>3 #1', 'magnet:?xt=urn:btih:' + 'a'.repeat(40), 'a'.repeat(40), 'https://example.org/page#top', HEX]) expect(linkIn(t)).toBeNull()
   })
 })
 describe('an address that holds one', () => {
