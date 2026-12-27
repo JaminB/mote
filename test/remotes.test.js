@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import './intl.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
   stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import './intl.js'
 import { mergeEntry, whatDiffers, plan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, askWords, ASK_WORDS, EXPORT_DEFAULTS, exportRows, exportTick, backupNotes, saveLabel, hasPictures, IO_TEXT, TRACKER_CAP } from '../js/libplan.js'
 import { PERMISSIONS } from '../js/plugin-manifest.js'
 

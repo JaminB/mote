@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, truncateSync, rmSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import './intl.js'
 import { parseBudget, compare, verdict, table, withSlack, BUDGET_FILE } from '../scripts/bridge-size.mjs'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
@@ -71,7 +72,8 @@ describe('the real budget', () => {
   })
 })
 
-describe('run as a program', () => {
+// Starting a program is the slow part, seconds each on a busy PC, and nothing here can make it faster.
+describe('run as a program', { timeout: 60_000 }, () => {
   const scratch = mkdtempSync(join(tmpdir(), 'mote-bridge-size-'))
   afterAll(() => rmSync(scratch, { recursive: true, force: true }))
   const tool = fileURLToPath(new URL('../scripts/bridge-size.mjs', import.meta.url))

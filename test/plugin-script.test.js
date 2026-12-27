@@ -19,7 +19,9 @@ function pluginDir (name) {
   return dir
 }
 
-describe('scripts/plugin.mjs pack', () => {
+// Starting a program is the slow part, seconds each on a busy PC, and nothing here can make it faster.
+const SLOW = { timeout: 60_000 }
+describe('scripts/plugin.mjs pack', SLOW, () => {
   // the directory name becomes part of a file: URL; # and % must not be read as a fragment or an escape
   for (const name of ['my#plugin', 'p%41x', 'plain']) {
     it(`packs a plugin in a directory named ${name}`, () => {
@@ -32,7 +34,7 @@ describe('scripts/plugin.mjs pack', () => {
 })
 
 // Security review #7: a symbolic link in a plugin directory is never followed (where the OS lets us make one)
-describe('scripts/plugin.mjs and symbolic links', () => {
+describe('scripts/plugin.mjs and symbolic links', SLOW, () => {
   it('refuses to pack a plugin whose listed file is a link', () => {
     const dir = pluginDir('linked')
     const secret = join(scratch, 'secret.txt')
@@ -49,7 +51,7 @@ describe('scripts/plugin.mjs and symbolic links', () => {
 
 // CodeRabbit on 572b795: a fixtures/ that is itself a link was followed, and a refused fixture read was
 // retried without the check
-describe('scripts/plugin.mjs: fixtures are read only through the plugin directory', () => {
+describe('scripts/plugin.mjs: fixtures are read only through the plugin directory', SLOW, () => {
   const run = args => { try { execFileSync(process.execPath, [tool, ...args], { stdio: 'pipe' }); return '' } catch (e) { return String(e.stdout) + String(e.stderr) } }
   it('refuses a fixtures/ directory that is a link, when listing and when running one', () => {
     const dir = pluginDir('linkedfixtures')
