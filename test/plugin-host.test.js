@@ -84,6 +84,18 @@ describe('names Mote took later', () => {
       expect(host.list()).toEqual([])
       expect(await store.list()).toEqual([])
     })
+    it(`${what}: restored from a library file or the bridge's copy, still only as agreed to`, async () => {
+      for (const kind of ['library', 'disk']) {
+        const host = await open(createPluginStore(null)); const pkg = await packageOf(files(over))
+        const granted = { permissions: pkg.manifest.permissions, hosts: [] }
+        expect(newNameProblems(pkg.manifest, { kind })).toEqual([])
+        await expect(host.install(pkg, { source: { kind }, granted: { permissions: [], hosts: [] } })).rejects.toThrow('did not agree')
+        await host.install(pkg, { source: { kind }, granted })
+        expect(host.list()).toHaveLength(1)
+        host.stop(pkg.manifest.id)
+      }
+      for (const kind of ['zip', 'repo', 'dir', undefined]) expect(newNameProblems((await packageOf(files(over))).manifest, { kind })).not.toEqual([])
+    })
     it(`${what}: already installed, it starts, and updates itself`, async () => {
       const store = createPluginStore(null); const old = await packageOf(files(over))
       const first = await open(store)

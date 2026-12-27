@@ -222,7 +222,7 @@ export function createPluginHost (opts) {
   async function install (pkg, { source, granted }) {
     const m = pkg.manifest
     if (plugins.has(m.id)) throw new PluginError('exists', `${m.name} is already installed`)
-    const taken = newNameProblems(m)
+    const taken = newNameProblems(m, source)
     if (taken.length) throw new PluginError('invalid', taken[0])
     if (grantDiff(granted, m).consent) throw new PluginError('consent', 'the user did not agree to everything this plugin asks for')
     const t = now()

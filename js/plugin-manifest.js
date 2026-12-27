@@ -50,15 +50,21 @@ export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 's
   // the navigation's own words (nav.js): its pivots, sub-pivots and the scope switch's built-in choices
   'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice']
 // Names Mote took once plugins could already have them: refused only where the plugin is not installed yet
-// (newNameProblems), so one that has such a name goes on working and updating.
+// (newNameProblems), so one that has such a name goes on working and updating, and can be restored.
 export const LATER_NAMES = ['network', 'backup']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
 export const RETIRED = { 'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed' }
 export const retired = id => Object.hasOwn(RETIRED, id) ? RETIRED[id] : null
 const among = (names, v) => names.includes(v.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ''))
 const imitates = v => among(RESERVED_NAMES, v)
-/** Why a checked manifest may not be installed anew: a name of LATER_NAMES. [] when it may. */
-export function newNameProblems (m) {
+/**
+ * Whether an install from there brings back what was already had: a library file and the bridge's copy hold
+ * only what was once installed. Neither proves it, so the consent dialog stands as for any install.
+ */
+export const restores = source => source?.kind === 'library' || source?.kind === 'disk'
+/** Why a checked manifest may not be installed anew from this source: a name of LATER_NAMES. [] when it may. */
+export function newNameProblems (m, source = null) {
+  if (restores(source)) return []
   const c = m.contributes || {}
   return [
     among(LATER_NAMES, m.name) && `"name" must not be "${m.name.trim().slice(0, 40)}": that is one of Mote's own names`,

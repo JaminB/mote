@@ -934,7 +934,6 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 @media (max-width: 640px) {
   .iomosaic { grid-template-columns: repeat(4, minmax(0, 1fr)); } .iomosaic i:nth-child(n+5) { display: none; }
   .ioparts .opt { grid-template-columns: 16px 1fr auto; } .ioparts .n { display: none; }
-  .ioparts .opt small { display: none; }
   .ioout > *, .ioout summary { grid-template-columns: 1fr; gap: 0; }
   .ioout ul { padding-left: var(--s4); }
   .iometa .link { margin-left: 0; flex-basis: 100%; text-align: left; }
