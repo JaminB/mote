@@ -507,6 +507,7 @@ js/plugin-host.js      install, update, remove, enable, start, crash, restart (t
 js/plugin-registry.js  contributions, media-type claims, what to classify (tested)
 js/plugin-repo.js      repositories: addresses, mote-plugins.json, assembling a package (tested)
 js/plugin-disksync.js  copies on the bridge's disk: reconcile, offers, removals (tested against a fake)
+js/plugin-hints.js     hints of where a plugin could come from: what your other Motes say they run, the repository a library file names (tested)
 js/plugin-page.js      the plugins section's decisions: consent, rows, results, classify pass (tested)
 js/plugin-sources.js   a plugin's source definitions as providers, shelves tabs, resolve (tested in the host)
 js/source-def.js       source definitions: the format, validation with plain-language errors (tested)
@@ -1989,6 +1990,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   file's word for where a plugin came from proves nothing. The envelope is unchanged (`v: 2`, `f: 1`, no new part). A plugin named or labelled
   `network` or `backup` (`LATER_NAMES`) installs only from a library file or the bridge's copy (`restores`): neither proves
   it was installed before, so a stranger's file can bring one too, and the consent dialog is what stands before it.
+* Plugins on your other Motes (`plugins` in a paired bridge's list, bridge 0.10.1): a stranger's claim (`checkPlugins`: the first 64
+  entries, id pattern, `parseVersion`, 64 hex, each id once), kept in memory with the listing, never stored. It is a hint only:
+  drawing it asks nobody; **review** reads the user's own repositories and goes through the consent dialog, which compares
+  the checksum (`hintWords`) and never calls the plugin safe. `hintNow` looks again after the fetch: an id installed meanwhile stops there. A changed list redraws `#pmotes` only, never the page's forms. Never fetch a package, an address or an update from the other Mote.
+  The repository a library file names (`claimedRepo`) is offered on the plugin's row, by a press with its own dialog, and never
+  one on this computer or the home network, nor a ref, or a web address into a forge (a stranger's pull request is served under the owner's
+  name; `borrowed` in `plugin-repo.js` warns when the user types one). Run in headless Chrome against a stand-in bridge only.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).
