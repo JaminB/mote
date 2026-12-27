@@ -43,7 +43,7 @@ const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions', 'sources']
 // A plugin made only of source definitions (SOURCES.md) has no code: Mote reads its definitions itself.
 // It can ask only for what reading a site and showing the results needs.
 export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui', 'trackers']
-const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
+export const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const LOCAL_ID = /^[a-z][a-z0-9-]{0,31}$/
 const SETTING_KEY = /^[a-zA-Z][\w-]{0,31}$/
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/

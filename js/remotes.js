@@ -9,6 +9,7 @@ import { parseMagnet } from './codec.js'
 import { SHARED_MAX } from './routes.js'
 import { plural, fmtBytes } from './format.js'
 import { isPrivate } from './ip.js'
+import { ID as PLUGIN_ID, parseVersion } from './plugin-manifest.js'
 
 export const MAX_NAME = 32
 export const NAME_SHOWN = 16 // characters of a bridge's name in its pivot (full in the title and on its page)
@@ -122,7 +123,7 @@ export function shortName (s) {
 
 // files: read and checked in all; kept/perTorrent: what is kept for the tiles, since every kept file
 // goes through the library's classifier on each list (a stranger's list must not stall the page)
-export const LIST_LIMITS = { torrents: 20000, files: 200000, kept: 20000, perTorrent: 1000, path: 1024, name: 255 }
+export const LIST_LIMITS = { torrents: 20000, files: 200000, kept: 20000, perTorrent: 1000, path: 1024, name: 255, plugins: 64 }
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -136,7 +137,8 @@ const count = v => Number.isSafeInteger(v) && v >= 0
  * properties are read; caps on torrents, files read in all, path and name lengths. A torrent keeps at
  * most `perTorrent` files (`cut: true` past that, its size still counts them all) and the list at most
  * `kept` files: past either cap the list says `truncated`. `relay` (0.9): that bridge lets this one play from it
- * (`"relay": 1`, exactly; a `same` answer says it too).
+ * (`"relay": 1`, exactly; a `same` answer says it too). `plugins` (0.10.1): what that Mote says it runs, checkPlugins();
+ * null while it does not say.
  */
 export function checkListing (json) {
   if (!plain(json) || !own(json, 'v') || json.v !== 1) return null
@@ -157,7 +159,23 @@ export function checkListing (json) {
     seen.add(c.infoHash); kept += c.files.length; out.push(c)
   }
   if (json.torrents.length > LIST_LIMITS.torrents) truncated = true
-  return { same: false, name, etag, relay, truncated, torrents: out, dropped }
+  return { same: false, name, etag, relay, truncated, torrents: out, dropped, plugins: checkPlugins(own(json, 'plugins') ? json.plugins : null) }
+}
+
+/**
+ * `plugins` of another bridge's list -> [{ id, version, sha256 }], the first 64 read and each id once, or null when it is
+ * no list. Kept in memory with the listing only; anything not exactly right is dropped without a word.
+ */
+export function checkPlugins (v) {
+  if (!Array.isArray(v)) return null
+  const out = new Map()
+  for (const p of v.slice(0, LIST_LIMITS.plugins)) {
+    if (!plain(p) || !['id', 'version', 'sha256'].every(k => own(p, k) && typeof p[k] === 'string')) continue
+    const { id, version, sha256 } = p
+    if (id.length > 64 || !PLUGIN_ID.test(id) || out.has(id) || !parseVersion(version) || !/^[0-9a-f]{64}$/.test(sha256)) continue
+    out.set(id, { id, version, sha256 })
+  }
+  return [...out.values()]
 }
 
 /**

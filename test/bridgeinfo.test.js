@@ -408,13 +408,13 @@ describe('settingFields: every field the form can show (docs/bridge.md names eac
     expect(settingFields()).toEqual(model.flatMap(g => g.fields.map(f => ({ key: f.key, tab: g.tab, group: g.label, label: f.label, more: f.more ?? null }))))
     expect(settingFields().map(f => f.key)).toEqual(expect.arrayContaining(['cacheLimit', 'trackerList', 'incoming', 'peerPort', 'autostart']))
   })
-  it('each of the seventeen is on exactly one settings tab', () => {
+  it('each of the eighteen is on exactly one settings tab', () => {
     const on = tab => settingFields().filter(f => f.tab === tab).map(f => f.key)
     expect(on('bridge')).toEqual(['cacheLimit', 'autostart'])
-    expect(on('network')).toEqual(['downLimit', 'upLimit', 'discover', 'meet', 'lan', 'fromMotes', 'dht', 'trackerList', 'health', 'localDiscovery', 'peerLimit', 'upload', 'incoming', 'peerPort'])
+    expect(on('network')).toEqual(['downLimit', 'upLimit', 'discover', 'meet', 'lan', 'fromMotes', 'sharePlugins', 'dht', 'trackerList', 'health', 'localDiscovery', 'peerLimit', 'upload', 'incoming', 'peerPort'])
     expect(on('plugins')).toEqual(['fetch'])
     const keys = settingFields().map(f => f.key)
-    expect([keys.length, new Set(keys).size]).toEqual([17, 17])
+    expect([keys.length, new Set(keys).size]).toEqual([18, 18])
     for (const f of settingFields()) expect(fieldTab(f.key), f.key).toBe(f.tab)
     expect(fieldTab('nope')).toBeNull()
   })

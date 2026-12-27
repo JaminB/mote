@@ -234,7 +234,7 @@ export function createPluginHost (opts) {
   // write(next, was, base) stores it in one step, when the stored record is still base's package (plugin-store.js).
   function change (p, fn = rec => rec, done, write = (next, was, base) => store.put(next, base)) {
     const turn = (p.turn || Promise.resolve()).then(async () => {
-      p.changing = true
+      p.changing = (p.changing || 0) + 1
       try {
         let was, next, base
         let stored = false
@@ -256,7 +256,7 @@ export function createPluginHost (opts) {
         done?.()
         changed()
         return next
-      } finally { p.changing = false }
+      } finally { p.changing-- }
     })
     p.turn = turn.catch(() => {})
     return turn

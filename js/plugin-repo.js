@@ -20,6 +20,8 @@ const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const DIR = /^[\w.-]+(\/[\w.-]+)*$/
 const REF = /^[\w./-]{1,100}$/
 const PART = /^[A-Za-z0-9_.-]{1,100}$/
+// "-" is GitLab's own separator (group/project/-/raw/<commit>/...), and dots alone climb to another owner's path
+const part = p => PART.test(p) && !/^(-|\.+)$/.test(p)
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const td = new TextDecoder()
 
@@ -40,7 +42,7 @@ export function parseRepo (input) {
   const gh = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(s)
   if (gh) {
     const [, owner, repo] = gh
-    if (!PART.test(owner) || !PART.test(repo)) return null
+    if (!part(owner) || !part(repo)) return null
     const r = ref || 'HEAD'
     return {
       kind: 'github',
@@ -53,7 +55,7 @@ export function parseRepo (input) {
   const gl = /^(?:https?:\/\/)?gitlab\.com\/((?:[^/]+\/)+?[^/]+?)(?:\.git)?\/?$/i.exec(s)
   if (gl) {
     const path = gl[1]
-    if (!path.split('/').every(p => PART.test(p))) return null
+    if (!path.split('/').every(part)) return null
     return { kind: 'gitlab', address: `gitlab.com/${path}` + (ref ? '@' + ref : ''), base: `https://gitlab.com/${path}/-/raw/${encodeURI(ref || 'HEAD')}/`, ref, commitUrl: null }
   }
   let u
@@ -64,6 +66,18 @@ export function parseRepo (input) {
   const base = u.href.endsWith('/') ? u.href : u.href + '/'
   return { kind: 'web', address: base, base, ref: null, commitUrl: null }
 }
+
+/**
+ * Does an address name one commit or a pull request? A forge serves those under the project's own path whoever wrote
+ * them: a fork's commits, a stranger's pull request. (A branch or a tag is the owner's.)
+ */
+export function borrowed (address) {
+  const repo = parseRepo(address)
+  if (!repo) return false
+  const at = (repo.kind === 'web' ? new URL(repo.base).pathname.slice(1).replace(/@/g, '/') : repo.ref || '') + '/'
+  return /(^|\/)(refs\/(?!heads\/|tags\/)|pull\/|merge-requests\/|commit\/|[0-9a-f]{7,64}\/)/i.test(at)
+}
+export const BORROWED = 'This address names one commit or a pull request: its code may be somebody else’s, not the owner’s.'
 
 /** mote-plugins.json -> { name, plugins: [{ id, path }] } or throws with a plain reason. */
 export function checkIndex (json) {

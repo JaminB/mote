@@ -132,7 +132,7 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .btn.danger:hover { background: var(--bad-hi); border-color: var(--bad-hi); }
 .btn.danger:active { background: var(--bad-lo); border-color: var(--bad-lo); }
 .btn.sm { height: var(--ctl-h-sm); padding: 0 var(--s3); font-size: var(--t-small); }
-.btn:disabled { opacity: .5; cursor: default; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
 .ib { width: var(--ctl-h); height: var(--ctl-h); border: 0; border-radius: var(--r); background: transparent; display: inline-grid; place-items: center; color: var(--dim); flex: none; transition: color var(--ease), background-color var(--ease); }
 .ib:hover { color: var(--text); background: var(--raised); }
 .ib.go { color: var(--accent); }
