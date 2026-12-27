@@ -1,18 +1,24 @@
 //! What this bridge's librqbit hears of the paired bridges that lend a torrent: one `LocalPeer` per
 //! torrent, a seeder inside this process at the other end of a pipe (`tokio::io::duplex`), beside the
 //! ordinary peers and never instead of them (librqbit picks who brings what, by the pace declared
-//! here). It answers with pieces a `PieceSource` fetched (`relay_pull::Motes`), each checked against
-//! the torrent's own info dict before a byte of it is sent. Nothing here binds, dials or is reached
+//! here). It answers with pieces a `PieceSource` fetched and checked against the torrent's own info
+//! dict (`relay_pull::Motes::piece`: there a wrong one is known to be its lender's). Nothing here binds, dials or is reached
 //! from outside: the pipe has no address.
 //!
 //! What librqbit cancels makes way (`Asks`): a cancelled block is never sent; a piece with no block
 //! left is dropped at once unless its bytes are on their way, and then given up as soon as another
-//! piece is to be fetched; the last piece fetched is kept, so asked again it is not fetched again.
+//! piece is to be fetched; the last piece fetched is kept for `KEEP_LAST`, so asked again it is not
+//! fetched again.
+//!
+//! A piece given up before its first byte is no failure of its lender: another peer may just have been
+//! faster. A lender that never brings one is librqbit's to judge: a piece late against the pace declared
+//! is taken over and the local peer rests, 10 s and twice as long each time in a row (to 320 s).
 //!
 //! Memory: at most `FETCHES` pieces under way in all; per connection the pieces librqbit has asked
-//! for (its window: one and at most three more) and the last one, each at most `relay::MAX_PIECE`.
+//! for (its window: one and at most three more) and, for `KEEP_LAST`, the last one, each at most
+//! `relay::MAX_PIECE`.
 
-use crate::relay::{bit, bitfield_ok, piece_ok, Geometry};
+use crate::relay::{bit, bitfield_ok, Geometry};
 use librqbit::{LocalPace, LocalPeer};
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -29,6 +35,9 @@ pub type Hash = [u8; 20];
 
 /// librqbit drops a peer it has heard nothing from for 10 s (its read timeout).
 pub const KEEPALIVE: Duration = Duration::from_secs(3);
+/// The last piece fetched, once nothing of it is wanted, is let go after this long (looked at every
+/// `KEEPALIVE`): idle connections of many torrents would hold 16 MiB each.
+pub const KEEP_LAST: Duration = Duration::from_secs(6);
 /// librqbit reads and writes its end at once: longer than this and it is gone.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// What the pipe holds each way (a write past it waits for the reader).
@@ -66,8 +75,8 @@ pub trait PieceSource: Send + Sync + 'static {
     fn changed(&self) -> watch::Receiver<u64>;
     /// How soon a piece asked now would come; at once, never waiting on a request.
     fn pace(&self, hash: &Hash) -> Option<LocalPace>;
-    /// One whole piece, unverified (checked here), within a time the source bounds itself. `begun`
-    /// is set once its bytes are on their way.
+    /// One whole piece whose SHA-1 is the info dict's (the source checks it; librqbit does again),
+    /// within a time the source bounds itself. `begun` is set once its bytes are on their way.
     fn fetch(
         &self,
         hash: Hash,
@@ -354,6 +363,8 @@ enum Close {
     /// The lenders were: `fromMotes` off, the last one taken away or failing.
     LetGo,
     Protocol,
+    /// librqbit asked for a piece just as its last holder let it go: it gets it elsewhere at once.
+    Crossed,
     /// A piece librqbit was promised did not come.
     Failed,
 }
@@ -364,6 +375,7 @@ impl Close {
             Close::Gone => "librqbit needs it no more",
             Close::LetGo => "none is left that holds a piece",
             Close::Protocol => "a message it cannot take",
+            Close::Crossed => "a piece was asked just as it was let go",
             Close::Failed => "a piece did not come",
         }
     }
@@ -436,7 +448,7 @@ impl Out {
     }
 }
 
-/// A piece being fetched in its own task, verified there; given up when dropped.
+/// A piece being fetched in its own task; given up when dropped.
 struct Fetch {
     index: u32,
     begun: Arc<AtomicBool>,
@@ -456,8 +468,9 @@ struct Asks {
     asked: Vec<(u32, VecDeque<Block>)>,
     fetching: Vec<Fetch>,
     here: Vec<(u32, Vec<u8>)>,
-    /// The last piece fetched: kept though nothing of it is wanted.
-    last: Option<u32>,
+    /// The last piece fetched, and when it was last of use: kept for `KEEP_LAST` though nothing of it
+    /// is wanted.
+    last: Option<(u32, Instant)>,
 }
 
 impl Asks {
@@ -499,6 +512,9 @@ impl Asks {
         let b = blocks.pop_front()?;
         let at = b.begin as usize;
         let m = piece_msg(&b, &data[at..at + b.length as usize]);
+        if let Some(l) = self.last.as_mut().filter(|l| l.0 == b.index) {
+            l.1 = Instant::now();
+        }
         self.settle();
         Some(m)
     }
@@ -517,7 +533,7 @@ impl Asks {
         match got {
             Some(d) => {
                 self.here.push((index, d));
-                self.last = Some(index);
+                self.last = Some((index, Instant::now()));
                 self.settle();
                 Ok(true)
             }
@@ -526,12 +542,21 @@ impl Asks {
         }
     }
 
+    /// The last piece let go once it was of no use for `KEEP_LAST`.
+    fn idle(&mut self) {
+        if self.last.is_some_and(|l| l.1.elapsed() >= KEEP_LAST) {
+            self.last = None;
+            self.settle();
+        }
+    }
+
     /// What nothing is wanted of any more makes way (the rule at the top of this file).
     fn settle(&mut self) {
         self.asked.retain(|a| !a.1.is_empty());
         let asked = &self.asked;
         let wanted = |p: u32| asked.iter().any(|a| a.0 == p);
-        self.here.retain(|h| wanted(h.0) || self.last == Some(h.0));
+        self.here
+            .retain(|h| wanted(h.0) || self.last.is_some_and(|l| l.0 == h.0));
         let another = self.fetching.iter().any(|f| wanted(f.index));
         self.fetching
             .retain(|f| wanted(f.index) || (!another && f.begun.load(Ordering::Relaxed)));
@@ -542,13 +567,11 @@ impl Asks {
 /// given in the order asked).
 fn fetch<S: PieceSource>(ctx: &Ctx<S>, tasks: &mut JoinSet<Option<Vec<u8>>>, index: u32) -> Fetch {
     let begun = Arc::new(AtomicBool::new(false));
-    let (source, g, hash) = (ctx.source.clone(), ctx.g.clone(), ctx.hash);
+    let (source, hash) = (ctx.source.clone(), ctx.hash);
     let (places, b) = (ctx.shared.fetches.clone(), begun.clone());
     let task = tasks.spawn(async move {
         let _place = places.acquire_owned().await.ok()?;
-        let d = source.fetch(hash, index, b).await.ok()?;
-        // the one check every piece passes before any of it is sent
-        piece_ok(&d, index, &g).then_some(d)
+        source.fetch(hash, index, b).await.ok()
     });
     Fetch { index, begun, task }
 }
@@ -568,6 +591,8 @@ async fn talk<S: PieceSource>(
     let mut told = held(ctx.source.have(&ctx.hash), &ctx.g);
     out.send(&message(BITFIELD, &told)).await?;
     out.send(&message(UNCHOKE, &[])).await?;
+    // every piece ever told here: one of these asked after it was taken back is no wrong message
+    let mut ever = told.clone();
     let mut asks = Asks::default();
     let mut tasks = JoinSet::new();
     loop {
@@ -576,8 +601,11 @@ async fn talk<S: PieceSource>(
             biased;
             m = rx.recv() => match m.ok_or(Close::Gone)? {
                 Msg::Request(b) => {
-                    if !bit(&told, b.index) || asks.blocks() >= QUEUE {
+                    if !bit(&ever, b.index) || asks.blocks() >= QUEUE {
                         return Err(Close::Protocol);
+                    }
+                    if !bit(&told, b.index) {
+                        return Err(Close::Crossed);
                     }
                     if asks.ask(b) {
                         asks.fetching.push(fetch(ctx, &mut tasks, b.index));
@@ -587,10 +615,14 @@ async fn talk<S: PieceSource>(
                 Msg::Cancel(b) => asks.cancel(&b),
                 _ => {}
             },
-            _ = tick.tick() => out.send(&KEEPALIVE_MSG).await?,
+            _ = tick.tick() => {
+                asks.idle();
+                out.send(&KEEPALIVE_MSG).await?;
+            }
             r = changed.changed() => {
                 r.map_err(|_| Close::LetGo)?;
                 sync(&mut out, &mut told, ctx).await?;
+                ever.iter_mut().zip(&told).for_each(|(e, t)| *e |= t);
             }
             Some(r) = tasks.join_next_with_id() => {
                 let (id, got) = match r {
@@ -646,7 +678,6 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Mode {
         Good,
-        Corrupt,
         Fail,
         /// Never answers; its bytes are on their way or not.
         Hang {
@@ -775,7 +806,7 @@ mod tests {
             };
             let p = self.g.piece_len() as usize;
             let at = index as usize * p;
-            let mut d = self.data[at..(at + p).min(self.data.len())].to_vec();
+            let d = self.data[at..(at + p).min(self.data.len())].to_vec();
             let n = self.inflight.fetch_add(1, Ordering::SeqCst) + 1;
             self.inflight_max.fetch_max(n, Ordering::SeqCst);
             let running = Running(self.inflight.clone());
@@ -785,10 +816,6 @@ mod tests {
                 begun.store(on_way, Ordering::SeqCst);
                 match mode {
                     Mode::Good => Ok(d),
-                    Mode::Corrupt => {
-                        d[0] ^= 0xff;
-                        Ok(d)
-                    }
                     Mode::Fail => Err("gone".into()),
                     Mode::Hang { .. } => std::future::pending().await,
                     Mode::Slow(ms) => {
@@ -1097,7 +1124,11 @@ mod tests {
         }
         let code = include_str!("relay_peer.rs");
         let code = &code[..code.find("#[cfg(test)]\nmod tests").unwrap()];
-        assert!(code.contains("piece_ok(&d, index, &g).then_some(d)"));
+        // the source's check, before any piece leaves it
+        let pull = include_str!("relay_pull.rs");
+        let pull = &pull[..pull.find("#[cfg(test)]\nmod tests").unwrap()];
+        assert_eq!(pull.matches("piece_ok(&b, index, &g) =>").count(), 1);
+        assert_eq!(pull.matches("return Ok(b);").count(), 1);
         assert_eq!(
             code.matches("piece_msg(&b,").count(),
             1,
@@ -1146,7 +1177,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_piece_that_fails_is_never_sent_and_closes() {
-        for mode in [Mode::Corrupt, Mode::Fail, Mode::Panic] {
+        for mode in [Mode::Fail, Mode::Panic] {
             let (l, fake) = small(true);
             fake.mode(1, mode);
             let mut s = opened(&l, 0xe0).await;
@@ -1243,6 +1274,49 @@ mod tests {
         s.write_all(&request(0, 0, 16384)).await.unwrap();
         assert_eq!(brings(&not_keepalive(&mut s).await.unwrap()), (0, 0));
         assert_eq!(fake.fetched(), [0, 1, 0]);
+    }
+
+    /// The last piece, nothing of it wanted, does not stay for the life of an idle connection.
+    #[tokio::test(start_paused = true)]
+    async fn the_last_piece_is_let_go_after_a_while() {
+        let (l, fake) = small(true);
+        let mut s = opened(&l, 0xe0).await;
+        for (after, want) in [
+            (Duration::ZERO, vec![0]),
+            (KEEP_LAST - KEEPALIVE, vec![0]),
+            (KEEP_LAST + KEEPALIVE + Duration::from_secs(1), vec![0, 0]),
+        ] {
+            tokio::time::sleep(after).await;
+            s.write_all(&request(0, 0, 16384)).await.unwrap();
+            assert_eq!(brings(&not_keepalive(&mut s).await.unwrap()), (0, 0));
+            assert_eq!(fake.fetched(), want, "{after:?} later");
+        }
+    }
+
+    /// A request on its way while its piece is taken back is librqbit's good right: said so, unlike
+    /// one for a piece never told.
+    #[tokio::test]
+    async fn a_request_that_crosses_a_lost_piece_is_no_wrong_message() {
+        for (all, why) in [(true, Close::Crossed), (false, Close::Protocol)] {
+            let (l, fake) = small(all);
+            fake.set([1]);
+            let (ours, mut s) = tokio::io::duplex(PIPE);
+            let ctx = l.0.clone();
+            let ends = tokio::spawn(async move { serve(ours, &ctx).await });
+            s.write_all(&handshake(&H, &OWN)).await.unwrap();
+            let mut hs = [0u8; HANDSHAKE_LEN];
+            s.read_exact(&mut hs).await.unwrap();
+            let told = if all { 0xe0 } else { 0x40 };
+            assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![BITFIELD, told]);
+            assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![UNCHOKE]);
+            if all {
+                fake.holds(Some(vec![0x40]));
+                assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![BITFIELD, 0x40]);
+            }
+            s.write_all(&request(0, 0, 16384)).await.unwrap();
+            assert_eq!(ends.await.unwrap(), why);
+            assert!(fake.fetched().is_empty());
+        }
     }
 
     /// A piece cancelled that then fails is nobody's loss: the connection stays.
@@ -1404,9 +1478,11 @@ mod tests {
         assert_eq!(n(&fake.inflight_max), FETCHES as u64);
     }
 
-    // ---- the proofs: a real librqbit session. Those with a real seed not on Windows: it listens
-    // on 127.0.0.1, and the firewall there asks the user about every new test program. Each prints
-    // what it measured (CI runs them with --nocapture). ----
+    // ---- the proofs: a real librqbit session. Those with a real seed not on Windows, like the
+    // store's whole `App`: librqbit's own sockets are its business, and the firewall there asks the
+    // user about a program that listens past 127.0.0.1 (one on 127.0.0.1 alone, as the tests of
+    // `relay_pull` and `relay_host` are, is not asked about). Each prints what it measured (CI runs
+    // them with --nocapture). ----
 
     mod proofs {
         use super::*;

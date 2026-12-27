@@ -2046,11 +2046,13 @@ be a 0.9 bridge.
 When a request loads or starts a torrent (`/stream`, a mode, a resume), the bridge looks at the paired bridges whose
 sealed list said `"relay": 1` (the list the page asks for through `/remotes`, or one the bridge asks itself: at most once
 a minute a bridge, not while the last is younger than 15 minutes, and after a list that could not be had not for 1, 5,
-then 15 minutes) and named the torrent, and asks them `have` (again at most every 20 s). **No request waits for any of
+then 15 minutes; the list of a lender left for its silence, below, is due again after the minute alone) and named the torrent, and asks them `have` (again at most every 20 s). **No request waits for any of
 this.** Once one holds a piece, the lenders of that torrent join its peers as one more, running or not, with no reload:
 librqbit's local peer (`ManagedTorrent::set_local_peer`), a pipe inside the process with no address or port. The ordinary
 peers, the trackers and the DHT go on as without it. librqbit asks each peer, this one too, for what it brings soonest:
-the bridge tells it the lenders' pace, measured on their last pieces (none before the first).
+the bridge tells it the lenders' pace, measured on their last pieces (none before the first; of several lenders that of
+the slowest one needed, which holds a piece no faster one holds). A torrent deleted here, or out of the session for a
+minute with no play, is let go, and no bridge is asked about it again.
 
 The lenders leave the torrent, which plays on from its peers, when none holds a piece any more, one stalls or fails, or
 the setting goes off; they join again when a `have` says one holds pieces. A bridge removed here (`DELETE /remotes/{id}`,
@@ -2069,7 +2071,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   that waits out a refusal last; each piece of one lender at a time.
 - Time limits: 3 s to connect, 12 s for the answer's headers, and for one piece, from the first of a lender's 2 places it
   gets, everything included: 6 s, or 3/4 of the piece at 256 KiB/s when that is longer (48 s at 16 MiB). A lender sent the
-  request that says nothing more within it, with no `429`/`503` for that piece, counts as failed. Bodies over what was
+  request that brings no piece within it counts as failed; after a `429`/`503` for that piece only when the last request
+  got no answer at all. Bodies over what was
   asked (the piece's length, or 128 bytes for a refusal, plus the seal) are refused, by their `Content-Length` before a
   byte is read and as they come.
 - What librqbit cancels, because another peer brought it, is not sent on; a piece none of which is wanted any more is
@@ -2080,10 +2083,10 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   what it holds: asked at once (one `have` a second), then 2, 4 … 70 s later while it gives no piece between.
   `429` and `503` wait 1 s and 2 s (another lender that holds the piece and is not waiting is
   asked first) and, when no other lender holds the piece, the same lender is asked again while a request has room
-  before the piece's bound (12 s, at most a quarter of it); never counted as a failure. Anything else (no answer in time,
+  before the piece's bound (12 s, at most a quarter of it); neither is counted as a failure. Anything else (no answer in time,
   a bad seal, a wrong piece) hides that lender until a `have` answers, after 2 s, doubling to 2 minutes; after 4 pieces
   in a row that failed, whatever its `have` answered between them, it is left for this run. One that leaves 4 `have` in a
-  row unanswered is left until its list is had again.
+  row unanswered is left until its list is had again; one absence counts once each try, however many torrents it lends.
 - Log lines (`Motes: …`) say when lenders join a torrent, refuse, leave and why, in numbers and words only, never a
   title, a hash, a key, or a pair's name or address.
 

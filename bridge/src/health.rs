@@ -687,7 +687,7 @@ pub struct Observed {
 }
 
 /// The bytes other Motes brought a torrent in this run (`peers::lender_bytes`, a counter that starts
-/// at 0 each time the torrent does), kept so that what the swarm fetched is the rest: bytes a Mote
+/// at 0 each time the torrent does, or once librqbit gave the lenders' connection up), kept so that what the swarm fetched is the rest: bytes a Mote
 /// brought never count as the swarm's, before or after it goes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MoteBytes {

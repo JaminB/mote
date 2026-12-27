@@ -121,7 +121,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and its `have` said it holds a piece; never stored with a torrent, shared or put in a magnet. No request ever waits
    for a lender (`prepare_load` starts the asking, `follow_lenders` and `add_stored` set the peer).
    It hands librqbit only a piece whose SHA-1 matched the torrent's own info dict,
-   checked by `relay_pull.rs` and again by `relay_peer.rs`; librqbit checks it again and writes it.
+   checked in `relay_pull.rs` (`Motes::piece`, where a wrong one is known to be its lender's); librqbit checks it again and writes it.
    The log says a lender's join, refusal and leaving with `logln!`, never a title, hash, key, name or address.
    Nothing from another bridge is trusted: every answer opens only for its own request and status under the pair's key. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
    the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
@@ -1618,11 +1618,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
-  again for 1, then 5, then 15 minutes) said `"relay": 1` and named the torrent what it holds (`have`, at most every
+  again for 1, then 5, then 15 minutes; that of a lender left for its silence only for the minute, `silenced`) said `"relay": 1` and named the torrent what it holds (`have`, at most every
   20 s; one too busy to say, 429 or 503, again by itself 4 times, `ask_again`; one that answers 404 for
   a piece it said it holds gives none more before it said again what it holds, `gone_stale`). Nothing waits for it. Once one holds a piece its lenders are librqbit's local peer of that torrent, running or not,
   no reload; librqbit picks who brings each piece by the pace the bridge declares (`Motes::pace`, measured on the last
-  pieces). Pieces that lender lacks come from the
+  pieces; of several lenders the slowest needed, `slowest_needed`: librqbit does not say for which piece it asks). A torrent
+  deleted or no longer loaded is let go (`Pull::let_go`, `let_go_unloaded` in the tick). Pieces that lender lacks come from the
   swarm as before: librqbit still announces to trackers and the DHT. A bridge taken away here (removed, a yes taken
   back) is sent nothing more at once (`Pull::forget_host`: `Motes::forget` bumps a generation that an attach, a list
   under way and every send of a request already holding that bridge check after each wait); one at another address or
@@ -1632,8 +1633,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   before it is counted as failed, unless librqbit asked another peer for it meanwhile; at most 4 times in a run (2, 4, 8 s apart), and answering its
   `have` between them does not start that count again (it did in 0.9); one busy (429, 503) is waited for (1 s, 2 s)
   within the same bound while a request still has room (12 s, at most
-  a quarter of the bound), another lender not waiting asked first, and never counted as a failure, also when the bound
-  runs out after a refusal. Unit-tested, against `relay_host`'s own routes and a scripted lender on
+  a quarter of the bound), another lender not waiting asked first, and not counted as a failure unless the
+  request after the refusal gets no answer at all. Unit-tested, against `relay_host`'s own routes and a scripted lender on
   127.0.0.1, and against real librqbit sessions (`relay_proof_*`; the ones with a real seed not on Windows).
   Never run between two real bridges, on a real network or over Tailscale. A wrong piece from one lender ends the
   torrent's connection to all its lenders for a moment (they are one peer). **A bridge before 0.10**

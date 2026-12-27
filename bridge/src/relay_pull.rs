@@ -16,6 +16,7 @@
 //! pieces in a row that failed not for the rest of the run: the swarm never waits on it, since the
 //! lenders are only one more peer to librqbit.
 
+use crate::health::MoteBytes;
 use crate::nearby::{hex, open_for, random, Host, SEAL_EXTRA};
 use crate::relay::{
     bit, have_cap, have_ok, piece_ok, piece_timeout, tid, Ask, Geometry, Pid, Request, SLOWEST_BPS,
@@ -230,6 +231,23 @@ pub fn pick(c: &[Cand]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// The pace of the slowest that holds a piece none before it holds; `lent`: fastest first.
+pub fn slowest_needed(lent: &[(Option<LocalPace>, &[u8])]) -> Option<LocalPace> {
+    let mut seen = vec![0u8; lent.first()?.1.len()];
+    let mut out = None;
+    for (pace, bits) in lent {
+        let mut needed = false;
+        for (s, b) in seen.iter_mut().zip(*bits) {
+            needed |= b & !*s != 0;
+            *s |= b;
+        }
+        if needed && pace.is_some() {
+            out = *pace;
+        }
+    }
+    out
+}
+
 /// The path and query of one request, its MAC over the torrent id as sent.
 pub fn path_of(r: &Request, secret: &[u8; 32]) -> String {
     let index = match r.ask {
@@ -334,7 +352,9 @@ async fn get(
             let before = path.fetch_add(ch.len() as u64, Ordering::Relaxed);
             // what came with the first chunk was carried before the clock starts
             first.get_or_insert_with(|| (Instant::now(), before + ch.len() as u64));
-            begun.store(true, Ordering::Relaxed);
+            if status == 200 {
+                begun.store(true, Ordering::Relaxed);
+            }
             if out.len() + ch.len() > cap {
                 return None;
             }
@@ -629,6 +649,23 @@ impl Motes {
         }
     }
 
+    /// Whether a bridge was left because its `have` went unanswered: only its list brings it back.
+    pub fn silenced(&self, host: &str) -> bool {
+        let peers = self.peers.lock().unwrap();
+        peers.values().any(|p| {
+            let s = p.standing();
+            p.host.id == host && s.silent >= MAX_FAILS && s.fails < MAX_FAILS
+        })
+    }
+
+    /// The torrents attached that were asked of nobody for `for_ms`.
+    pub fn idle(&self, for_ms: u64) -> Vec<Hash> {
+        let all: Vec<Hash> = self.torrents.lock().unwrap().keys().copied().collect();
+        all.into_iter()
+            .filter(|h| self.asked_ago(h).is_none_or(|a| a >= for_ms))
+            .collect()
+    }
+
     /// Now, as `forget` counts: what a caller read its bridges under (`attach_since`).
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
@@ -802,15 +839,17 @@ impl Motes {
         for (peer, id, g) in asks {
             let Some(me) = self.me.upgrade() else { return };
             jobs.spawn(async move {
+                let stood = peer.standing().silent;
                 let got = me.have_of(&peer, id, &g).await;
-                me.noted(
-                    &peer,
-                    match &got {
-                        Ok(_) => Outcome::Answered,
-                        Err(Outcome::Failed) => Outcome::Silent,
-                        Err(o) => *o,
-                    },
-                );
+                let o = match &got {
+                    Ok(_) => Outcome::Answered,
+                    Err(Outcome::Failed) => Outcome::Silent,
+                    Err(o) => *o,
+                };
+                // several torrents asked into one silence are one
+                if o != Outcome::Silent || peer.standing().silent == stood {
+                    me.noted(&peer, o);
+                }
                 if matches!(got, Err(Outcome::Missing)) {
                     logln!("Motes: a bridge refused a torrent its list lends");
                 }
@@ -998,8 +1037,9 @@ impl Motes {
         Err(Outcome::Failed)
     }
 
-    /// Every torrent one lender lends, asked again (boxed: a `have` asked here can learn of a new
-    /// epoch, which asks again).
+    /// Every torrent one lender lends, asked again, up to the first it does not answer: one absence is
+    /// one silence, however many torrents it lends, and the next try is after its wait (boxed: a
+    /// `have` asked here can learn of a new epoch, which asks again).
     fn refresh_peer(
         self: Arc<Self>,
         pid: String,
@@ -1012,8 +1052,17 @@ impl Motes {
                     .map(|(h, _)| *h)
                     .collect()
             };
+            let silent = || {
+                let p = self.peers.lock().unwrap();
+                p.get(&pid).map(|p| p.standing().silent)
+            };
+            let before = silent();
             for h in hashes {
                 self.refresh(h, std::slice::from_ref(&pid), true).await;
+                let now = silent();
+                if now.is_none() || now > before {
+                    return;
+                }
             }
         })
     }
@@ -1067,7 +1116,8 @@ impl Motes {
     /// piece elsewhere at once). The bound starts with the first place a lender gives: before it the
     /// piece only waits its turn behind others that are bounded. A lender that refuses for now (429,
     /// 503) is asked again after its wait when no other holds it, while a request still has room
-    /// before the bound; running out of time after a refusal is no failure of it.
+    /// before the bound; running out of time after a refusal is a failure of it only when the last
+    /// request itself got no answer.
     async fn piece(&self, hash: Hash, index: u32, begun: &AtomicBool) -> Result<Vec<u8>, String> {
         let len = {
             let t = self.torrents.lock().unwrap();
@@ -1081,7 +1131,8 @@ impl Motes {
         let margin = self.waits.headers.min(bound / 4);
         let mut tried: Vec<Arc<Peer>> = Vec::new();
         let mut refused: Vec<Arc<Peer>> = Vec::new();
-        // a 429 or 503 for this piece: time running out after one is a refusal, not a failure
+        // a 429 or 503 for this piece: the request after one has less than the whole bound, so its
+        // bytes may still be on their way when time runs out
         let mut busy = false;
         loop {
             let picked = {
@@ -1130,9 +1181,10 @@ impl Motes {
             }
             let until = *deadline.get_or_insert_with(|| Instant::now() + bound);
             let ask = self.ask(&peer, id, Ask::Piece(index), &g, begun);
-            // the one check a piece from another Mote passes before librqbit's peer sees it
+            // the one check a piece from another Mote passes before librqbit's peer sees it: here,
+            // where a wrong one is known to be this lender's
             let got = match timeout_at(until, ask).await {
-                Err(_) if !busy => Err(Outcome::Failed),
+                Err(_) if !busy || !begun.load(Ordering::Relaxed) => Err(Outcome::Failed),
                 Err(_) => return Err("no Mote could give it in time".into()),
                 Ok(Ok((b, _, pace))) if piece_ok(&b, index, &g) => {
                     let mut p = peer.pace.lock().unwrap();
@@ -1190,16 +1242,26 @@ impl PieceSource for Motes {
         self.tx.subscribe()
     }
 
-    /// That of the lender the next piece would be asked of; `None` before it gave one.
+    /// That of the slowest lender needed: one that holds a piece no faster one does (librqbit asks
+    /// without saying for which piece, and a piece later than declared rests all of them). One that
+    /// gave no piece yet names none; `None` before any did.
     fn pace(&self, hash: &Hash) -> Option<LocalPace> {
-        let now = self.now();
         let t = self.torrents.lock().unwrap();
-        let lent = &t.get(hash)?.lent;
-        let cands: Vec<Cand> = lent
+        let t = t.get(hash)?;
+        let mut lent: Vec<(Option<LocalPace>, &[u8])> = t
+            .lent
             .iter()
-            .map(|l| l.peer.cand(l.bits.iter().any(|&b| b != 0), now))
+            .filter(|l| l.peer.standing().shown() && l.bits.iter().any(|&b| b != 0))
+            .map(|l| (l.peer.pace(), l.bits.as_slice()))
             .collect();
-        lent[pick(&cands)?].peer.pace()
+        // as `pick` ranks them
+        lent.sort_by_key(|(p, _)| {
+            std::cmp::Reverse(p.as_ref().map_or(SLOWEST_BPS, |p| p.bytes_per_sec))
+        });
+        if let [(p, _)] = lent[..] {
+            return p;
+        }
+        slowest_needed(&lent)
     }
 
     fn fetch(
@@ -1226,17 +1288,26 @@ pub const LIST_EVERY_MS: u64 = 60_000;
 pub const LIST_FRESH_MS: u64 = 15 * 60_000;
 /// What a torrent attached is asked again at most this often, when a load prepares it.
 pub const HAVE_AGAIN_MS: u64 = 20_000;
+/// A torrent attached and not loaded is let go after this long without a `have` for it.
+pub const IDLE_MS: u64 = 60_000;
 /// A list that could not be had (no answer, a bad one) is not asked again of that bridge for 1,
 /// then 5, then 15 minutes.
 pub const LIST_BACKOFF_MS: [u64; 3] = [60_000, 5 * 60_000, 15 * 60_000];
 
-/// Whether a bridge's list is asked for before a load: none had for `LIST_FRESH_MS` (`known`:
-/// when the last arrived), not asked within `LIST_EVERY_MS` (`asked`: also one still under way),
-/// and past the wait after lists that could not be had (`until`).
-pub fn list_due(known: Option<u64>, asked: Option<u64>, until: Option<u64>, now: u64) -> bool {
-    known.is_none_or(|k| now >= k + LIST_FRESH_MS)
-        && asked.is_none_or(|t| now >= t + LIST_EVERY_MS)
-        && until.is_none_or(|u| now >= u)
+/// Whether a bridge's list is asked for before a load: not asked within `LIST_EVERY_MS` (`asked`:
+/// also one still under way), none had for `LIST_FRESH_MS` (`known`: when the last arrived) and past
+/// the wait after lists that could not be had (`until`). Only its list brings back a lender left for
+/// its silence (`silenced`): that one waits for neither.
+pub fn list_due(
+    known: Option<u64>,
+    asked: Option<u64>,
+    until: Option<u64>,
+    silenced: bool,
+    now: u64,
+) -> bool {
+    asked.is_none_or(|t| now >= t + LIST_EVERY_MS)
+        && (silenced
+            || known.is_none_or(|k| now >= k + LIST_FRESH_MS) && until.is_none_or(|u| now >= u))
 }
 
 /// The wait after `fails` lists in a row could not be had from a bridge.
@@ -1390,6 +1461,9 @@ pub struct Pull {
     given: Mutex<HashMap<Hash, Given>>,
     /// Torrents that ever had a lender in this run: librqbit still counts its bytes.
     had: Mutex<HashSet<Hash>>,
+    /// What was used of the lenders' bytes since each torrent last started (`used_of`), and all bytes
+    /// it had taken then.
+    used: Mutex<HashMap<Hash, (MoteBytes, u64)>>,
     known: Mutex<HashMap<String, Known>>,
     asked: Mutex<HashMap<String, u64>>,
     /// Lists that could not be had: in a row, and not asked again before.
@@ -1415,6 +1489,7 @@ impl Pull {
             shared: Shared::default(),
             given: Mutex::default(),
             had: Mutex::default(),
+            used: Mutex::default(),
             known: Mutex::default(),
             asked: Mutex::default(),
             list_fails: Mutex::default(),
@@ -1558,6 +1633,7 @@ impl Pull {
                         k.get(&h.id).map(|k| k.at),
                         a.get(&h.id).copied(),
                         f.get(&h.id).map(|f| f.1),
+                        self.motes.silenced(&h.id),
                         now,
                     )
                 })
@@ -1703,14 +1779,43 @@ impl Pull {
         }
     }
 
+    /// A torrent deleted or no longer loaded: nothing of it is kept, and no bridge is asked about it.
+    pub fn let_go(&self, hash: &Hash) {
+        self.motes.detach(hash);
+        self.given.lock().unwrap().remove(hash);
+        self.had.lock().unwrap().remove(hash);
+        self.used.lock().unwrap().remove(hash);
+    }
+
+    /// `let_go` of those not `loaded` and asked about by no play for `IDLE_MS` (from the tick: a play
+    /// asks before its torrent is loaded, and a reload has it out of the session for a moment).
+    pub fn let_go_unloaded(&self, loaded: impl Fn(&Hash) -> bool) {
+        for h in self.motes.idle(IDLE_MS).iter().filter(|h| !loaded(h)) {
+            self.let_go(h);
+        }
+    }
+
+    /// Of `all` bytes this torrent took since it last started, those from other Motes: librqbit's
+    /// count of them (`now`) is gone, then starts at 0, once it gave the lenders' connection up.
+    fn used_of(&self, hash: &Hash, now: Option<u64>, all: u64) -> u64 {
+        let mut used = self.used.lock().unwrap();
+        let (m, before) = used.entry(*hash).or_default();
+        if all < *before {
+            *m = MoteBytes::default();
+        }
+        *before = all;
+        m.swarm(all, now);
+        m.taken().min(all)
+    }
+
     /// `/state`'s `fromMotes` for one torrent: numbers and words only, never a pair's name.
     /// `used`: of the bytes this torrent took since it last started, those that came from other
-    /// Motes, and all of them (`peers::lender_bytes`).
+    /// Motes as librqbit counts them now (`peers::lender_bytes`), and all of them.
     pub fn torrent_json(
         &self,
         hash: &Hash,
         private: impl FnOnce() -> bool,
-        used: impl FnOnce() -> Option<(u64, u64)>,
+        used: impl FnOnce() -> Option<(Option<u64>, u64)>,
     ) -> serde_json::Value {
         let (pieces, bytes) = self.motes.counts(hash).unwrap_or((0, 0));
         let stand = self.motes.stand(hash);
@@ -1724,7 +1829,10 @@ impl Pull {
             why(names, private, self.on(), stand, failed)
         };
         let attached = stand == Some(Stand::Holds);
-        let (used, of) = attached.then(used).flatten().unwrap_or((0, 0));
+        let (used, of) = attached
+            .then(used)
+            .flatten()
+            .map_or((0, 0), |(now, all)| (self.used_of(hash, now, all), all));
         serde_json::json!({
             "attached": attached,
             "pieces": pieces,
@@ -2271,6 +2379,11 @@ mod tests {
         secret: [u8; 32],
         script: Script,
         seen: Mutex<Vec<(Request, bool)>>,
+        /// away: pieces and `have` get no answer, its list an error
+        away: AtomicBool,
+        /// what its list says, and how often it was asked
+        list: Mutex<String>,
+        lists: AtomicU64,
     }
 
     async fn fake(f: Arc<Fake>) -> u16 {
@@ -2283,6 +2396,18 @@ mod tests {
             let f = f.clone();
             async move {
                 let seg: Vec<&str> = uri.path().split('/').collect();
+                if seg.last() == Some(&"list") {
+                    f.lists.fetch_add(1, Ordering::Relaxed);
+                    if f.away.load(Ordering::Relaxed) {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    let n = uri.query().unwrap_or("").split('&');
+                    let n = n.filter_map(|kv| kv.strip_prefix("n=")).next().unwrap();
+                    let b = f.list.lock().unwrap().clone().into_bytes();
+                    return crate::nearby::seal(&f.secret, seg[2], n, b)
+                        .unwrap()
+                        .into_response();
+                }
                 let [e, c, n, m] = query(uri.query()).unwrap();
                 let r =
                     Request::parse(seg[3], seg[2], e, c, n, seg[4], seg.get(5).copied()).unwrap();
@@ -2295,6 +2420,9 @@ mod tests {
                 let code = |c: u16| StatusCode::from_u16(c).unwrap();
                 let seal =
                     |aad: Vec<u8>, b: Vec<u8>| crate::nearby::seal_for(&f.secret, &aad, b).unwrap();
+                if f.away.load(Ordering::Relaxed) {
+                    sleep(ms(60_000)).await;
+                }
                 let mut reply = (f.script)(&r, k);
                 if let Reply::Delayed(ms, inner) = reply {
                     sleep(Duration::from_millis(ms)).await;
@@ -2384,6 +2512,9 @@ mod tests {
             secret,
             script,
             seen: Mutex::default(),
+            away: Default::default(),
+            list: Mutex::default(),
+            lists: Default::default(),
         });
         let port = fake(f.clone()).await;
         let h = host("127.0.0.1", None, port, "p1234567", secret);
@@ -2964,7 +3095,7 @@ mod tests {
     async fn the_state_says_why_from_what_was_heard() {
         let t = three();
         let word = |p: &Pull| {
-            let v = p.torrent_json(&t.id.0, || false, || Some((3, 9)));
+            let v = p.torrent_json(&t.id.0, || false, || Some((Some(3), 9)));
             let v2 = v["why"].as_str().unwrap_or("-").to_string();
             assert_eq!(v["attached"] == true, v["used"] == 3, "{v}");
             v2
@@ -3222,6 +3353,163 @@ mod tests {
         assert_eq!(p.standing().fails, 1, "its failed piece still counts");
     }
 
+    /// A lender of four torrents out of reach for a while: one silence a try, not one for each torrent;
+    /// once it is left for that a play asks its list again though the last is new (once a minute), and
+    /// that brings it back for all four.
+    #[tokio::test]
+    async fn a_lender_of_four_torrents_comes_back_after_a_short_absence() {
+        let ts: Vec<T> = ["0.bin", "1.bin", "2.bin", "3.bin"]
+            .into_iter()
+            .map(|n| torrent(vec![f(n, 30_000)], 16384, false))
+            .collect();
+        let waits = Waits {
+            headers: ms(400),
+            body: None,
+        };
+        let (_m, f, h) = scripted(good(&ts[0], |_, _| None), waits).await;
+        let items: Vec<String> = ts
+            .iter()
+            .map(|t| format!(r#"{{"infoHash":"{}"}}"#, hex(&t.id.0)))
+            .collect();
+        let list = format!(r#"{{"v":1,"relay":1,"torrents":[{}]}}"#, items.join(","));
+        *f.list.lock().unwrap() = list.clone();
+        let pull = Arc::new(Pull::with_limits(true, Scope::TestLoopback, waits));
+        pull.note_list(&h.id, list.as_bytes());
+        let play = |t: &T| {
+            let g = (*geometry(t)).clone();
+            pull.prepare(t.id.0, false, move || Some(g), vec![h.clone()])
+        };
+        for t in &ts {
+            play(t).await;
+            assert!(pull.lent(&t.id.0));
+        }
+        assert_eq!(f.lists.load(Ordering::Relaxed), 0, "its list is new");
+        let (m, pid) = (pull.motes().clone(), h.pid.clone());
+        let p = m.peers.lock().unwrap().values().next().unwrap().clone();
+        f.away.store(true, Ordering::Relaxed);
+        sleep(ms(HAVE_EVERY_MS)).await;
+        let at = Instant::now();
+        m.clone().refresh_peer(pid).await;
+        assert_eq!(p.standing().silent, 1, "one absence, one silence");
+        // asked again by itself after 2, 4 and 8 s
+        while !p.standing().dropped() {
+            assert!(at.elapsed() < ms(40_000));
+            sleep(ms(50)).await;
+        }
+        assert!(at.elapsed() > ms(14_000), "{:?}", at.elapsed());
+        assert!(m.silenced(&h.id) && !m.silenced("another"));
+        play(&ts[1]).await;
+        assert_eq!(f.lists.load(Ordering::Relaxed), 1, "asked, and no answer");
+        // here again: not asked a second time within the minute
+        f.away.store(false, Ordering::Relaxed);
+        play(&ts[1]).await;
+        assert_eq!(f.lists.load(Ordering::Relaxed), 1);
+        assert!(!pull.lent(&ts[1].id.0));
+        // the minute over
+        pull.asked.lock().unwrap().clear();
+        play(&ts[1]).await;
+        assert_eq!(f.lists.load(Ordering::Relaxed), 2);
+        let at = Instant::now();
+        while !ts.iter().all(|t| pull.lent(&t.id.0)) {
+            assert!(at.elapsed() < ms(10_000), "back for every torrent");
+            sleep(ms(50)).await;
+        }
+        assert!(!m.silenced(&h.id));
+    }
+
+    /// What was used of the lenders stays counted when librqbit drops its count (it gave the connection
+    /// up) and starts it again at 0; it starts again with the torrent, and is never above all bytes.
+    #[test]
+    fn bytes_used_outlive_librqbits_count_of_them() {
+        let p = Pull::with(true, Scope::TestLoopback);
+        for (now, all, want) in [
+            (None, 100, 0),
+            (Some(50), 200, 50),
+            (None, 220, 50),
+            (None, 230, 50),
+            (Some(10), 300, 60),
+            (Some(40), 330, 90),
+            (Some(5), 400, 95),
+            // paused and started again
+            (Some(7), 20, 7),
+            (Some(30), 25, 25),
+        ] {
+            assert_eq!(p.used_of(&[1; 20], now, all), want, "{now:?} {all}");
+        }
+    }
+
+    /// A torrent deleted, or out of the session with no play for a minute, is let go: nothing of it
+    /// is kept and its lender is not asked about it any more.
+    #[tokio::test]
+    async fn a_torrent_gone_is_asked_about_no_more() {
+        let t = three();
+        let (m, f, h) = scripted(good(&t, |_, _| None), Waits::default()).await;
+        let pull = Pull {
+            motes: m.clone(),
+            ..Pull::with(true, Scope::TestLoopback)
+        };
+        let attach = || m.attach(t.id.0, geometry(&t), std::slice::from_ref(&h));
+        assert!(attach().await);
+        pull.had.lock().unwrap().insert(t.id.0);
+        pull.let_go_unloaded(|_| false);
+        assert!(
+            m.attached(&t.id.0),
+            "asked lately: its load may be on its way"
+        );
+        let long_ago = || {
+            let mut all = m.torrents.lock().unwrap();
+            all.get_mut(&t.id.0).unwrap().lent[0].asked = None;
+        };
+        long_ago();
+        pull.let_go_unloaded(|h| *h == t.id.0);
+        assert!(m.attached(&t.id.0), "loaded");
+        pull.let_go_unloaded(|_| false);
+        assert!(!m.attached(&t.id.0) && !pull.had_lender(&t.id.0));
+        let asked = seen(&f).len();
+        sleep(ms(HAVE_EVERY_MS)).await;
+        m.clone().refresh_peer(h.pid.clone()).await;
+        assert_eq!(seen(&f).len(), asked, "nothing asked");
+        // added again: as new
+        assert!(attach().await);
+        pull.let_go(&t.id.0);
+        assert!(!m.attached(&t.id.0));
+    }
+
+    /// Of several lenders the pace named is the slowest one's that alone holds something: one whose
+    /// pieces a faster one holds too is not asked.
+    #[test]
+    fn the_pace_named_is_that_of_the_slowest_needed() {
+        let p = |bps: u64| {
+            Some(LocalPace {
+                bytes_per_sec: bps,
+                round_trip: ms(5),
+            })
+        };
+        // fastest first: (rate, pieces) -> the rate named
+        type L = Vec<(Option<u64>, u8)>;
+        let cases: [(L, Option<u64>); 6] = [
+            (vec![], None),
+            (vec![(Some(9), 0xe0), (Some(1), 0x40)], Some(9)),
+            (vec![(Some(9), 0xc0), (Some(1), 0x20)], Some(1)),
+            (
+                vec![(Some(9), 0x80), (Some(5), 0x40), (Some(1), 0xc0)],
+                Some(5),
+            ),
+            (vec![(Some(9), 0x80), (None, 0x40)], Some(9)),
+            (vec![(None, 0x80), (None, 0x40)], None),
+        ];
+        for (lent, want) in cases {
+            let bits: Vec<[u8; 1]> = lent.iter().map(|l| [l.1]).collect();
+            let of: Vec<(Option<LocalPace>, &[u8])> = lent
+                .iter()
+                .zip(&bits)
+                .map(|(l, b)| (l.0.and_then(p), &b[..]))
+                .collect();
+            let got = slowest_needed(&of).map(|p| p.bytes_per_sec);
+            assert_eq!(got, want, "{lent:?}");
+        }
+    }
+
     /// Against the real lender: a list that lends it, then what a play sets going; a private torrent,
     /// the setting off and a torrent no list names are never asked.
     #[tokio::test]
@@ -3260,7 +3548,7 @@ mod tests {
     }
 
     // ---- the proofs: a real librqbit session and a real lender (`relay_host`'s own routes, on
-    // 127.0.0.1); the one with a real seed not on Windows, where it raises the firewall prompt ----
+    // 127.0.0.1); those with a real seed or a whole `App` not on Windows (`relay_peer`'s proofs) ----
 
     mod proofs {
         use super::*;
@@ -3405,6 +3693,62 @@ mod tests {
             );
             task.abort();
             get.stop().await;
+        }
+
+        /// (l) Through the bridge's own `add_stored`, `follow_lenders` and delete: a lender known
+        /// before the load is set by the load itself, a deleted torrent is let go, and added again
+        /// it gets the lender once that is known.
+        #[cfg(not(windows))]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn relay_proof_l_the_bridges_own_load_follow_and_delete() {
+            use crate::store::{self, test_support as ts};
+            use tokio::io::AsyncReadExt;
+            let root = testkit::dir("proof-l");
+            let t = torrent(vec![f("a.bin", 24 * 16384)], 16384, false);
+            let (bd, ad) = (root.0.join("b"), root.0.join("a"));
+            std::fs::create_dir_all(&bd).unwrap();
+            std::fs::create_dir_all(ad.join("index")).unwrap();
+            let (h, _b) = lender(&bd, &t, &(0..24).collect::<Vec<_>>(), true).await;
+            let pull = patient();
+            pull.note_list(&h.id, lends(&t).as_bytes());
+            let mut app = ts::test_app(&ad, u64::MAX).await;
+            Arc::get_mut(&mut app).unwrap().pull = pull.clone();
+            let ask = || {
+                let (g, h) = ((*geometry(&t)).clone(), h.clone());
+                pull.prepare(t.id.0, false, move || Some(g), vec![h])
+            };
+            let film = |th: Arc<ManagedTorrent>| async move {
+                let mut r = store::preroll::open_stream(th, 0).await.unwrap();
+                let mut out = Vec::new();
+                timeout(Duration::from_secs(60), r.read_to_end(&mut out))
+                    .await
+                    .expect("the film from the lender alone")
+                    .unwrap();
+                out
+            };
+            ask().await;
+            // nothing follows the lenders yet: only the load can have set it
+            let th = ts::test_register(&app, &t.info).await;
+            assert!(pull.given.lock().unwrap().contains_key(&t.id.0));
+            assert!(film(th).await == t.data);
+            let follows = tokio::spawn(store::follow_lenders(app.clone()));
+            let hx = hex(&t.id.0);
+            let gone = store::forget(&app, &hx, None).await;
+            assert!(gone.is_ok());
+            assert!(!pull.motes().attached(&t.id.0) && !pull.had_lender(&t.id.0));
+            assert!(pull.given.lock().unwrap().is_empty());
+            until("left", Duration::from_secs(5), || joined(&pull) == 0).await;
+            let th = ts::test_register(&app, &t.info).await;
+            assert!(!pull.had_lender(&t.id.0), "none known now");
+            ask().await;
+            until("followed", Duration::from_secs(5), || {
+                pull.had_lender(&t.id.0)
+            })
+            .await;
+            assert!(film(th).await == t.data);
+            eprintln!("relay_proof l: set by the load, let go by the delete, followed after");
+            follows.abort();
+            app.session.stop().await;
         }
 
         #[cfg(not(windows))]
@@ -3680,23 +4024,38 @@ mod tests {
         assert_eq!(list_backoff(0), 60_000);
         // Rule 9, `list_due`: each of its three waits alone
         let now = 10_000_000;
-        assert!(list_due(None, None, None, now), "never asked");
+        assert!(list_due(None, None, None, false, now), "never asked");
         assert!(
-            !list_due(Some(now - LIST_FRESH_MS + 1), None, None, now),
+            !list_due(Some(now - LIST_FRESH_MS + 1), None, None, false, now),
             "fresh"
         );
-        assert!(list_due(Some(now - LIST_FRESH_MS), None, None, now));
+        assert!(list_due(Some(now - LIST_FRESH_MS), None, None, false, now));
         assert!(
-            !list_due(None, Some(now - LIST_EVERY_MS + 1), None, now),
+            !list_due(None, Some(now - LIST_EVERY_MS + 1), None, false, now),
             "asked lately"
         );
-        assert!(list_due(None, Some(now - LIST_EVERY_MS), None, now));
+        assert!(list_due(None, Some(now - LIST_EVERY_MS), None, false, now));
         let after_two = now - LIST_EVERY_MS - 1 + list_backoff(2);
         assert!(
-            !list_due(None, Some(now - LIST_EVERY_MS - 1), Some(after_two), now),
+            !list_due(
+                None,
+                Some(now - LIST_EVERY_MS - 1),
+                Some(after_two),
+                false,
+                now
+            ),
             "backoff"
         );
-        assert!(list_due(None, None, Some(now), now));
+        assert!(list_due(None, None, Some(now), false, now));
+        // left for its silence: only its list brings it back, so only the minute counts
+        for (asked, want) in [
+            (1, false),
+            (LIST_EVERY_MS - 1, false),
+            (LIST_EVERY_MS, true),
+        ] {
+            let got = list_due(Some(now), Some(now - asked), Some(now + 1), true, now);
+            assert_eq!(got, want, "{asked} ms ago");
+        }
         let t = three();
         let other = torrent(vec![f("o.bin", 20_000)], 16384, false);
         // a bridge that holds the connection without a word
@@ -4050,7 +4409,8 @@ mod tests {
             "still shown"
         );
         assert!(m.want(t.id.0, 0).await.is_ok(), "and asked again");
-        // busy at once, then cut at the bound on its next answer: still a refusal
+        // busy at once, then nothing more: a lender that did that for every piece would hold each up
+        // to its bound for ever, so it is a failure like any other silence
         let n = Arc::new(AtomicU64::new(0));
         let n2 = n.clone();
         let (m, f, h) = scripted(
@@ -4058,6 +4418,24 @@ mod tests {
                 (i == 1).then(|| match n2.fetch_add(1, Ordering::Relaxed) {
                     0 => Reply::Plain(429, vec![]),
                     _ => Reply::PlainAfter(20_000, 429),
+                })
+            }),
+            Waits::default(),
+        )
+        .await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        assert!(m.want(t.id.0, 1).await.is_err());
+        assert_eq!(asks_of(&f, 1), 2);
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 1);
+        assert_eq!(m.have(&t.id.0), Some(bits(5, &[])), "hidden");
+        // busy at once, then its bytes on their way when time runs out: slow, not silent
+        let n = Arc::new(AtomicU64::new(0));
+        let (n2, data) = (n.clone(), testkit::piece_of(&t, 1).to_vec());
+        let (m, f, h) = scripted(
+            good(&t, move |_, i| {
+                (i == 1).then(|| match n2.fetch_add(1, Ordering::Relaxed) {
+                    0 => Reply::Plain(429, vec![]),
+                    _ => Reply::Trickle(20_000, data.clone()),
                 })
             }),
             Waits::default(),

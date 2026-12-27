@@ -111,6 +111,16 @@ pub(super) fn test_store(d: &Path) -> Store {
     )
 }
 
+/// Its info dict in the index and the torrent loaded, as `add` does once it has both. No name is
+/// looked up (a load only notes what `tracker_upkeep` should ask).
+#[cfg(not(windows))]
+pub(crate) async fn test_register(app: &App, info: &[u8]) -> Handle {
+    let hx = register(app, info.to_vec(), vec![], vec![]).await;
+    let hx = hx.unwrap_or_else(|e| panic!("{}", e.logged()));
+    let id = Id20::from_str(&hx).unwrap();
+    app.session.get(TorrentIdOrHash::Hash(id)).unwrap()
+}
+
 /// The whole `App` over `test_session`, for what only it can show (the tick, a request beside
 /// another). It must stay off the network: no listener is bound, no DHT, no discovery, no upkeep or
 /// housekeeping task started, every directory in `d`; a test with it runs no torrent that has a

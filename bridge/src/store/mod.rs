@@ -1628,7 +1628,7 @@ fn torrent_json_of(
             };
             let used = || {
                 let all = h?.live()?.stats_snapshot().accepted_bytes;
-                Some((crate::peers::lender_bytes(h?).map_or(0, |b| b.1), all))
+                Some((crate::peers::lender_bytes(h?).map(|b| b.1), all))
             };
             app.pull.torrent_json(&id.0, private, used)
         }),
@@ -1853,6 +1853,8 @@ pub async fn tick(app: &App) {
         app.store.activity.lock().unwrap().clear();
         return;
     }
+    app.pull
+        .let_go_unloaded(|h| ids.iter().any(|id| id.0 == *h));
     *app.store.tick_pick.lock().unwrap() = Some(preroll::pick_now(app));
     for &id in &ids {
         apply(app, id).await;

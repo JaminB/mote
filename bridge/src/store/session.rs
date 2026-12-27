@@ -106,6 +106,7 @@ async fn pause_only(app: &App, h: &Handle) -> bool {
 /// `--no-cache`). One whose data stays is taken out by `take_out`.
 pub(super) async fn drop_from_session(app: &App, id: Id20) {
     app.store.drop_prerolls(id);
+    app.pull.let_go(&id.0);
     if let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) {
         let f = app.store.fetched(&h);
         app.store.set_fetched_base(id, f);

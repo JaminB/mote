@@ -330,12 +330,11 @@ pub fn swarm(
 }
 
 /// What other Motes brought a running torrent since it last started: all of it (as librqbit's own
-/// `fetched_bytes` counts it) and what was used of it. `None`: not running, or never a lender.
+/// `fetched_bytes` counts it) and what was used of it. `None`: not running, no lender yet, or librqbit gave
+/// its connection up: it counts from 0 when the lender is back (`MoteBytes`, `Pull::used_of`).
 pub fn lender_bytes(h: &librqbit::ManagedTorrent) -> Option<(u64, u64)> {
-    // in every state: one that left has given what it gave
-    let all = h.live()?.per_peer_stats_snapshot(all_states());
-    let c = &all.peers.get(&LOCAL_PEER.to_string())?.counters;
-    Some((c.fetched_bytes, c.accepted_bytes))
+    // one look-up: strangers can make the table of peers long
+    h.live()?.local_peer_bytes()
 }
 
 #[cfg(test)]
