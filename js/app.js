@@ -51,7 +51,7 @@ import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
-import { overPage, layerExit } from './pad-mount.js'
+import { overPage, layerExit, putAddress } from './pad-mount.js'
 import { createPadHost } from './pad-host.js'
 import { padAction, padMayPress, padPastLayer, padMayType, padMaySubmit, padBack, padNope, movedFocus, mayTell, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
@@ -70,7 +70,7 @@ import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeA
 import { headerModel, bridgeMark, NARROW } from './topbar.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT } from './pwa.js'
-import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
+import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, afterAskFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
 import { createPluginStore } from './plugin-store.js'
 import { createPluginHost } from './plugin-host.js'
@@ -1626,7 +1626,7 @@ async function drawRoute () {
 
 async function handlePairing (str) {
   const [port, token] = str.split('.')
-  history.replaceState(history.state, '', location.pathname + location.search) // the token never lingers in the URL
+  putAddress(RM.at, '') // the token never lingers in the URL
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
   await engine.init()
   await refreshCache()
@@ -1778,12 +1778,12 @@ function codeBlock (code) {
 
 async function handleShare (str, v) {
   let s
-  try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(history.state, '', location.pathname); return showSection(parseRoute('')) }
+  try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); putAddress(RM.at, ''); return showSection(parseRoute('')) }
   const cur = lib.get(s.hash)
   lib.upsert(s.hash, { n: cur?.n || s.name, tr: libraryTrackers(cur?.tr, s.trackers) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
   if (s.play) S.autoplay = { hash: s.hash, idx: s.file }
-  history.replaceState(history.state, '', location.pathname + location.search + '#/t/' + s.hash)
+  putAddress(RM.at, '#/t/' + s.hash)
   return showTorrent(s.hash, null)
 }
 
@@ -2471,7 +2471,7 @@ qInput.addEventListener('input', ev => {
   searchTimer = setTimeout(() => {
     const v = qInput.value
     const target = href.search(v.trim() ? v : '')
-    if (parseRoute(location.hash).view === 'search') { history.replaceState(history.state, '', target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
+    if (parseRoute(location.hash).view === 'search') { putAddress(RM.at, target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
   }, 120)
 })
 qInput.addEventListener('keydown', ev => {
@@ -6114,7 +6114,7 @@ function showApps () {
   const one = appsLanding(PL.contrib.tabs)
   if (one && !RM.at.open()) {
     // replaceState fires no hashchange: plugins hear of the tab here, as they would from a link
-    history.replaceState(history.state, '', location.pathname + location.search + one)
+    putAddress(RM.at, one)
     const t = parseRoute(one)
     PL.host?.emit('route', { view: 'plugin', pid: t.pid, tab: t.tab })
     return route()
@@ -7736,7 +7736,7 @@ function drawNewPair (n) {
     h('div', { class: 'askacts' },
       h('button', { class: 'btn', type: 'button', data: { k: 'new-mine' }, 'aria-label': `${n.name} is mine`, onclick: press(() => sawPair(n)) }, LTEXT.mine),
       h('button', { class: 'btn sec', type: 'button', data: { k: 'new-remove' }, 'aria-label': 'Remove ' + n.name, onclick: press(() => askUnpair(n)) }, LTEXT.remove))))
-  if (fk) askbar.querySelector(`[data-k="${fk}"]`)?.focus({ preventScroll: true })
+  if (fk) { const b = askbar.querySelector(`[data-k="${fk}"]`); if (b) b.focus({ preventScroll: true }); else askedFocus() }
 }
 async function sawPair (p) {
   try { N.data = checkNearby(await N.reads.after(engine.nearby.seen(p.pid))) } catch (e) { toast(e.message, 'bad'); await loadNearby() }
@@ -7757,6 +7757,10 @@ function askUnpair (p) {
 // theater it would lie under a dialog. It never takes the focus and never pauses anything; Tab reaches
 // it from a dialog and from the theater (ui.js trapFocus).
 const placeAsk = () => { askbar.classList.toggle('over', !theater.hidden); drawAsk() }
+function askedFocus () {
+  const to = afterAskFocus({ dialog: !!$('#modal .dlg'), remote: !rlayer.hidden, theater: !theater.hidden })
+  ;({ dialog: $('#modal .dlg'), theater, remote: rlayer, view })[to].focus({ preventScroll: true })
+}
 function drawAsk () {
   const p = promptOf(N.data, { fullscreen: !!document.fullscreenElement })
   // a new device's notice waits for a question, and for a film: it stays until it is answered, so it must not lie over one
@@ -7769,7 +7773,7 @@ function drawAsk () {
   const had = askbar.querySelector('.askcard')
   const fk = had?.contains(document.activeElement) ? document.activeElement.dataset.k : null
   had?.remove()
-  if (!p) { if (fk) ($('#modal .dlg') || (theater.hidden ? view : theater)).focus({ preventScroll: true }); return }
+  if (!p) { if (fk) askedFocus(); return }
   const say = (allow, block) => () => answerAsk(p, allow, block)
   // data-pad="no": letting another bridge in is the owner's own press, never a remote's
   askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': NTEXT.region, data: { pad: 'no' } },

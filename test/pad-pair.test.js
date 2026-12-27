@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   newRoom, newPad, newInst, newHost, pairLink, parsePair, remoteBase, roomHash, cleanName, isRoom, isId, isKey, isInst,
-  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, hintTv, forgetTv, surfOf, cleanLine,
+  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, surfOf, cleanLine,
   MAX_PADS, MAX_TVS, MAX_NAME, CLAIM_MS
 } from '../js/pad-pair.js'
 import { encodeHint } from '../js/pad-meet.js'
@@ -187,6 +187,34 @@ describe('the phone record', () => {
     for (let i = 0; i < MAX_TVS + 2; i++) r = addTv(r, { room: newRoom(counter(i * 20 + 5)), ...PAD }, 10 + i)
     expect(r.tvs).toHaveLength(MAX_TVS)
     expect(r.tvs.some(t => t.room === ROOM)).toBe(false) // the least recently used made room
+  })
+  describe('a pairing taken back', () => {
+    const room = i => newRoom(counter(i * 20 + 7)); const [A, B, C] = [1, 2, 3].map(room)
+    const list = (...x) => x.reduce((r, [room, used, name = '']) => usedTv(addTv(r, { room, ...PAD }, used), room, name, used), checkPhone({ v: 1, inst: INST }))
+    const add = (r, room, used) => { const p = { room, ...newPad(counter(200)) }; const n = addTv(r, p, used); return [n, addedTv(r, n, p)] }
+    const rooms = r => r.tvs.map(t => t.room)
+    it('leaves what another window paired and renamed meanwhile', () => {
+      const [r, was] = add(list([C, 1, 'Den']), A, 5)
+      const now = usedTv(addTv(r, { room: B, ...PAD }, 6), C, 'Attic', 2)
+      const back = withoutAdded(now, was)
+      expect(rooms(back)).toEqual([B, C]); expect(back.tvs[1].name).toBe('Attic')
+    })
+    it('gives back the older pairing with the same Mote', () => {
+      const old = list([A, 1, 'Den'], [B, 2]); const [r, was] = add(old, A, 5)
+      expect(withoutAdded(r, was)).toEqual(old)
+    })
+    it('and one it pushed out, unless its place was taken since', () => {
+      const full = list(...Array.from({ length: MAX_TVS }, (_, i) => [room(10 + i), i + 1])); const [r, was] = add(full, A, 50)
+      expect(rooms(r)).not.toContain(room(10)); expect(withoutAdded(r, was)).toEqual(full)
+      const taken = { ...r, tvs: [...r.tvs, addTv(null, { room: B, ...PAD }, 60).tvs[0]].slice(-MAX_TVS) }
+      if (!rooms(taken).includes(A)) taken.tvs[0] = r.tvs[0]
+      const back = withoutAdded(taken, was); expect(back.tvs.length).toBeLessThanOrEqual(MAX_TVS); expect(rooms(back)).toContain(B)
+    })
+    it('nothing, when that Mote was forgotten or paired anew elsewhere', () => {
+      const [r, was] = add(list([A, 1]), A, 5)
+      expect(rooms(withoutAdded(forgetTv(r, A), was))).toEqual([])
+      const anew = addTv(r, { room: A, ...newPad(counter(90)) }, 7); expect(withoutAdded(anew, was)).toEqual(anew)
+    })
   })
   it('moves a used page first, and forgets one', () => {
     const other = newRoom(counter(33))

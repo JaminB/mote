@@ -1,9 +1,18 @@
 import { describe, it, expect } from 'vitest'
-import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, trapMove, rowToRefocus } from '../js/keys.js'
+import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, afterAskFocus, trapMove, rowToRefocus } from '../js/keys.js'
 import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut, SHORTCUT_KEYS } from '../js/keys.js'
 import { backdropCloses, BACKDROP, onBackdrop, pressHeld, pressStarts } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
+
+describe('afterAskFocus: the card of another bridge is answered', () => {
+  it('the dialog above, the film, the open remote, else the page', () => {
+    expect(afterAskFocus({ dialog: true, remote: true })).toBe('dialog')
+    expect(afterAskFocus({ theater: true })).toBe('theater')
+    expect(afterAskFocus({ remote: true })).toBe('remote')
+    expect(afterAskFocus({})).toBe('view')
+  })
+})
 
 describe('keyAction', () => {
   it('ignores empty events', () => {

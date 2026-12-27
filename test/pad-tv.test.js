@@ -430,11 +430,11 @@ describe('the page opened at its remotes pane', () => {
 
 describe('padPastLayer: a phone while this page is another Mote\'s remote', () => {
   it('still works the player', () => {
-    for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next']) expect(padPastLayer({ t: 'key', k }), k).toBe(true)
+    for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next']) expect(padPastLayer({ t: 'key', k }), k).toBe(true)
     for (const t of ['seek', 'vol', 'sub', 'rate']) expect(padPastLayer({ t }), t).toBe(true)
   })
-  it('moves, opens and types nothing', () => {
-    for (const k of ['up', 'down', 'left', 'right', 'ok', 'back', 'home']) expect(padPastLayer({ t: 'key', k }), k).toBe(false)
+  it('moves, opens, fills the screen and types nothing', () => {
+    for (const k of ['fill', 'up', 'down', 'left', 'right', 'ok', 'back', 'home']) expect(padPastLayer({ t: 'key', k }), k).toBe(false)
     for (const t of ['go', 'text', 'search', 'submit']) expect(padPastLayer({ t }), t).toBe(false)
     expect(padPastLayer(null)).toBe(false)
   })

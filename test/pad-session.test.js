@@ -2,7 +2,7 @@
 // connections that join their data channels when the answer is taken.
 import { describe, it, expect, vi } from 'vitest'
 import { createPadHost, MAX_PENDING, CHANNEL_MS } from '../js/pad-host.js'
-import { connectPad, OPEN_MS, HEAL_MS, MESSAGES } from '../js/pad-client.js'
+import { connectPad, OPEN_MS, HEAL_MS, MESSAGES, PICTURES } from '../js/pad-client.js'
 import { newHost, newPad, addPad, newInst, seenPad } from '../js/pad-pair.js'
 import { roomHash } from '../js/pad-pair.js'
 import { QUIET_MS, PING_MS } from '../js/pad-link.js'
@@ -464,6 +464,34 @@ describe('a remote and the page', () => {
     }
     await settle(40)
     expect(got.length).toBe(80 + 4 * 19)
+    host.stop()
+  })
+
+  it('a picture arrives whole after a flood of answers; one of pictures is bounded too', async () => {
+    const { host, ev, connect } = await setup()
+    const now = Date.now(); const got = []
+    await connect({ onMessage: m => got.push(m), now: () => now })
+    await settle()
+    const tv = ev.live[0]; const parts = artParts('p1', 'data:image/png;base64,iVBORw0KGgoAAAAN' + 'A'.repeat(64996))
+    for (let i = 0; i < 500; i++) tv.send({ t: 'nope', k: 'up' })
+    for (const x of parts) tv.send(x)
+    await settle(60)
+    expect(got.filter(m => m.t === 'art')).toHaveLength(parts.length)
+    for (let i = 0; i < 500; i++) tv.send(parts[i % 19])
+    await settle(60)
+    expect(got.filter(m => m.t === 'art')).toHaveLength(PICTURES.burst)
+    expect(got.length).toBeLessThanOrEqual(MESSAGES.burst + PICTURES.burst)
+    host.stop()
+  })
+
+  it('a try given up in one window does not push out the window that connected', async () => {
+    const net = fakeNet(); const { host, connect } = await setup(net)
+    const one = lifetime().attempt(); const closed = vi.fn()
+    const lost = connect({ signal: one.signal }).catch(e => e.code)
+    one.stop()
+    await connect({ onClose: closed })
+    await settle(40)
+    expect([await lost, closed.mock.calls.length, host.sessions().length]).toEqual(['closed', 0, 1])
     host.stop()
   })
 

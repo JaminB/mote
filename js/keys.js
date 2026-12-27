@@ -58,6 +58,9 @@ export const afterTheaterFocus = (openerAlive, rowFound) => openerAlive ? 'opene
 export const afterModalFocus = (theaterOpen, openerInTheater, openerAlive) =>
   theaterOpen && !openerInTheater ? 'theater' : openerAlive ? 'opener' : 'none'
 
+// Where focus goes when the question of another bridge is answered and its card goes.
+export const afterAskFocus = ({ dialog, remote, theater }) => dialog ? 'dialog' : theater ? 'theater' : remote ? 'remote' : 'view'
+
 // Tab inside an open dialog: which control focus is sent to instead of the browser's default, or null to
 // leave the key alone. The question from another bridge (#askbar) is reachable from every dialog but stands
 // apart from it in the document: `bar` controls there and `own` in the dialog make one ring, the bar's

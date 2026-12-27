@@ -45,9 +45,9 @@ A device with Mote open can itself be the remote of another Mote, without leavin
 - **×**, Esc, the browser's back button, or going to another page of Mote closes it. **Closing it ends the connection.** Open it again and it connects to the Mote used last.
 - **⋯** has **open as its own app**, which leads to the remote's own page, where it can be installed.
 - A Mote is never its own remote: in the list it is called "this Mote".
-- While the remote is open here, a phone that controls this Mote can still play, pause, seek and change the volume. Anything else it presses is refused.
+- While the remote is open here, a phone that controls this Mote still has the player: play, pause, seek, previous and next, chapters, speed, subtitles and volume. Anything that moves, opens or types here is refused, and so is full screen.
 
-One window at a time controls a Mote. When you open the remote in a second window of the same browser, or in the installed remote, that one takes over, and the first says "The remote for Living room is used in another window." Press **use it here** to take it back.
+One window at a time controls a Mote. When you open the remote in a second window of the same browser, or in the installed remote, that one takes over once it is connected, and the first says "The remote for Living room is used in another window." Press **use it here** to take it back.
 
 This was run only in headless Chrome, between tabs of one browser.
 

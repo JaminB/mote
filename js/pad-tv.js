@@ -139,10 +139,11 @@ export function artId (url) {
 export const padMayPress = ({ view = '', danger = false, padNo = false, link = false, frame = false } = {}) =>
   !danger && !padNo && (REFUSED_VIEWS.has(view) ? link && frame : link || view !== 'bridges')
 
-const PLAYS = new Set(['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
+const PLAYS = new Set(['toggle', 'rew', 'ffw', 'prev', 'next', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
 /**
  * While this page itself is open as another Mote's remote: is a phone's message still carried out? Only what works
- * the player (it goes on beside the layer). Nothing that moves, opens or types: a phone must not steer a third Mote
+ * the player (it goes on beside the layer). Nothing that moves, opens or types, nor changes what is on screen ('fill'
+ * lays the dock's full screen over the layer): a phone must not steer a third Mote
  * through this one, nor a page its user cannot see.
  */
 export const padPastLayer = m => m?.t === 'key' ? PLAYS.has(m.k) : ['seek', 'vol', 'sub', 'rate'].includes(m?.t)

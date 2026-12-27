@@ -11,9 +11,9 @@
 // this file, and a layer inside Mote. Nothing runs before mountRemote, and close() takes back all it started.
 import { h, icon, toast, modal as openModal } from '../js/ui.js'
 import { KNOWN_TRACKERS } from '../js/codec.js'
-import { parsePair, checkPhone, addTv, usedTv, hintTv, forgetTv, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
+import { parsePair, checkPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
 import { connectPad } from '../js/pad-client.js'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, askTwice, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
   spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
@@ -86,8 +86,8 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     drag: false, dragUntil: 0,
     installEv: null, used: false,
     lock: null, locking: false,
-    claim: null, // this window's last claim to the connection (pad-mount yieldsTo)
-    undo: null, // { room, tvs }: the pairings a new one replaced, until it connects (undoPairing)
+    trying: null, // the try to connect under way (pad-mount attempt)
+    undo: null, // what a new pairing replaced (pad-pair addedTv) and the Mote used before it, until it connects (undoPairing)
     el: {}
   }
 
@@ -128,22 +128,30 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     drawStatus()
   }
 
+  // Ends the connection, or the try to make one: a try that went on would, once through, push out the window that has it.
+  function drop () {
+    S.gen++
+    S.trying?.stop(); S.trying = null
+    S.sess?.close(); S.sess = null
+    clearTimeout(S.retryT)
+  }
+
   // again: the second offer to a Mote used just now (pad-remote.js askTwice)
   async function connect (again = false) {
     if (!S.tv) return
-    clearTimeout(S.retryT)
-    const g = ++S.gen
-    S.sess?.close(); S.sess = null
+    drop()
+    const g = S.gen
     if (!navigator.onLine) return setState('offline')
     setState(S.wasLive ? 'lost' : 'connecting')
     clearTimeout(S.slowT)
     const soon = S.wasLive || again ? null : askTwice(S.tv.used, Date.now())
     if (!S.wasLive && !soon) S.slowT = setTimeout(() => { if (g === S.gen && S.state === 'connecting') setState('slow') }, SLOW_MS)
+    const one = S.trying = life.attempt()
     try {
       const sess = await connectPad({
-        tv: S.tv, inst: S.rec.inst, name: myName(), trackers: TRACKERS, RTC: RTCPeerConnection, WebSocket, timers: life, signal: life.signal, ...(soon && { timeoutMs: soon }),
+        tv: S.tv, inst: S.rec.inst, name: myName(), trackers: TRACKERS, RTC: RTCPeerConnection, WebSocket, timers: life, signal: one.signal, ...(soon && { timeoutMs: soon }),
         onMessage: m => { if (g === S.gen) heard(m) },
-        onClose: () => { if (g === S.gen) lost() }
+        onClose: () => { if (g === S.gen) turn.taken() ? yieldNow() : lost() }
       })
       if (g !== S.gen) { sess.close(); return }
       S.sess = sess; S.f = sess.f; S.attempt = 0; S.wasLive = true
@@ -151,6 +159,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       if (S.undo?.room === S.tv.room) S.undo = null // the new pairing works: what it replaced is gone for good
       S.rec = usedTv(S.rec, S.tv.room, sess.name, Date.now()); save()
       S.tv = S.rec.tvs[0]
+      windows?.postMessage(turn.have())
       setState('live')
       drawHead()
       buzz(15)
@@ -164,15 +173,16 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       if (RETRIED.has(st) && S.wasLive) return lost(st)
       S.wasLive = false
       if (undoPairing(st) && S.undo?.room === S.tv.room) return undoPair(st)
+      giveUp()
       setState(st)
-    }
+    } finally { one.stop() }
   }
 
   // The channel ended, or a try to get it back did (st: where): try again a few times, quickly, before saying so.
   function lost (st = 'asleep') {
     S.sess = null
     const d = retryDelay(S.attempt++)
-    if (d == null) { S.wasLive = false; S.attempt = 0; return setState(st) }
+    if (d == null) { S.wasLive = false; S.attempt = 0; giveUp(); return setState(st) }
     setState('lost')
     const g = S.gen
     S.retryT = setTimeout(() => { if (g === S.gen) connect() }, d)
@@ -180,30 +190,29 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   function retryNow () { S.attempt = 0; connect() }
 
-  // The user asked for the connection here: any other window that has it lets go (pad-mount yieldsTo).
+  // The user asked for the connection here: any other window that has it lets go once it stands here (pad-mount turns).
   const windows = typeof BroadcastChannel === 'function' ? new BroadcastChannel(STORE) : null
-  function claim () { S.claim = { room: S.tv.room, at: Date.now(), id: crypto.randomUUID() }; windows?.postMessage(S.claim) }
+  const turn = turns()
+  const claim = () => { giveUp(); windows?.postMessage(turn.claim(S.tv.room)) } // what it claimed before is no longer wanted
+  const giveUp = () => { const m = turn.giveUp(); if (m) windows?.postMessage(m) }
   function askNow () { claim(); retryNow() }
-  if (windows) {
-    windows.onmessage = e => {
-      if (!S.tv || S.tv.room !== S.claim?.room || S.state === 'elsewhere' || !yieldsTo(S.claim, e.data)) return
-      S.gen++; S.sess?.close(); S.sess = null; S.wasLive = false; clearTimeout(S.retryT)
-      setState('elsewhere')
-    }
-  }
+  function yieldNow () { drop(); S.wasLive = false; setState('elsewhere') }
+  if (windows) windows.onmessage = e => { if (S.tv && S.tv.room === turn.room() && S.state !== 'elsewhere' && turn.hear(e.data, live())) yieldNow() }
 
-  // A new pairing failed for good: the pairings it replaced come back, and the phone says why on the one it had.
+  // A new pairing failed for good: what it replaced comes back, in the list as every window has it now, and the phone
+  // says why on the Mote it had before.
   function undoPair (st) {
-    const back = S.undo; S.undo = null
-    S.rec = checkPhone({ ...S.rec, tvs: back.tvs }); save()
+    const was = S.undo; S.undo = null
+    giveUp()
+    S.rec = withoutAdded(load(), was); save()
     toast(lineWords(statusLine(st, tvName(), { fresh: true }), w, tvName()).text, 'bad')
-    const t = first()
+    const t = S.rec.tvs.find(x => x.room === was.from && !mine(x)) || first()
     if (t) switchTo(t); else { S.tv = null; setState('idle'); pairScreen() }
   }
 
   function switchTo (t) {
     hints.stop()
-    S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
+    drop()
     // the skew is this page's clock against the phone's: another page starts from its own first state
     S.tv = t; S.wasLive = false; S.play = null; S.tvPlay = null; S.skew = null; S.typing = null; S.others = []; S.gesture = false
     S.f = 1; S.tvPivot = ''; S.layer = 'page'; S.arts = []; S.held = null; S.pivot = 'remote'
@@ -222,7 +231,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }, 1000, life)
   function heard (m) {
     // removed on the TV while connected: it says so before it closes the channel
-    if (m.t === 'no') { S.gen++; S.sess?.close(); S.sess = null; S.wasLive = false; clearTimeout(S.retryT); setState(failState(m.why)); return }
+    if (m.t === 'no') { drop(); S.wasLive = false; setState(failState(m.why)); return }
     // an arrow at the edge only ticks; a refusal buzzes and says so
     if (m.t === 'nope') { const say = nopeSays(m); const t = Date.now(); if (buzzDue(t)) buzz(say.buzz); if (say.toast && toastDue(t)) toast(w(say.toast), 'bad'); return }
     // a part of the playing item's picture: joined, checked whole, kept in memory only (pad-remote artJoin)
@@ -814,7 +823,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function forget (t) {
     S.rec = forgetTv(S.rec, t.room); save(); S.undo = null
     if (S.tv?.room !== t.room) { if (S.el.down && !S.el.down.hidden) drawStatus(); return }
-    S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
+    drop()
     S.tv = null; S.wasLive = false; setState('idle')
     home()
   }
@@ -858,7 +867,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const before = S.rec
     S.rec = addTv({ ...S.rec, name: cleanName(name) }, p, Date.now())
     if (!save()) { S.rec = before; toast(TEXT.unsaved, 'bad'); return }
-    S.undo = { room: p.room, tvs: before.tvs }
+    S.undo = { ...addedTv(before, S.rec, p), from: firstMote(before.tvs, own())?.room }
     switchTo(S.rec.tvs[0])
   }
 
@@ -901,7 +910,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     if (e.key !== STORE && e.key !== null) return
     const next = otherWindow({ rec: load(), tv: S.tv })
     S.rec = next.rec
-    if (next.gone) { S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT); S.tv = null; S.wasLive = false; setState('idle'); shut(); return home() }
+    if (next.gone) { drop(); S.undo = null; S.tv = null; S.wasLive = false; setState('idle'); shut(); return home() }
     if (S.tv) { S.tv = next.tv; drawHead() }
     const field = root.querySelector('.pair [name="l"]')
     if (field && !field.value) pairScreen() // the list of paired Motes; never over a link being typed
@@ -909,13 +918,15 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   })
 
   // Inside Mote there may be a keyboard: the arrows and Enter are the touchpad's own steps. At remote/ nothing changes.
+  // A held key steps as often as a held button, not as often as the keyboard repeats.
   if (shell === 'app') {
+    const stepDue = pace(REPEAT_MS)
     listen(box, 'keydown', e => {
       const at = e.target
       const k = S.el.panes && !S.el.pad.hidden && stepKey(e, { field: at.matches('input, textarea'), control: at.matches('button, a[href]') })
       if (!k) return
       e.preventDefault()
-      press(k, e.repeat)
+      if (stepDue(Date.now()) || !e.repeat) press(k, e.repeat)
     })
   }
 
@@ -958,7 +969,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       if (life.over()) return
       const p = what.url && launchPair(what.url, location.origin)
       if (!p) return
-      S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
+      drop()
       askPair(p)
     })
   }
@@ -967,8 +978,8 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   // screen lock, an open dialog of the remote's own.
   function close () {
     if (life.over()) return
-    S.gen++ // whatever still answers is no longer asked
-    S.sess?.close(); S.sess = null
+    drop()
+    giveUp()
     windows?.close()
     if (current === me) current = null
     releaseLock()

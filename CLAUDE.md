@@ -1518,9 +1518,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   **Inside Mote** (`#/remote`, `openRemote` in app.js): a layer over the page, imported on first use. The page under it is not
   drawn again: `overPage` (`pad-mount.js`) keeps its address, and app.js asks `pageRoute()`, never `parseRoute(location.hash)`,
   which page this is (the search field alone reads the real address). Closing the layer, or going anywhere, ends the
-  connection. One mount per page; between windows the later claim wins (`yieldsTo`, a BroadcastChannel) and the other shows
+  connection. One mount per page; between windows the later claim wins once it is connected (`turns`, a BroadcastChannel) and the other shows
   `elsewhere` and never retries by itself, or the two would evict each other at the Mote for ever. What the
-  controlled Mote sends is a stranger's: a message budget (`pad-client.js` MESSAGES), one refusal on screen at a time, its
+  controlled Mote sends is a stranger's: a message budget (`pad-client.js` MESSAGES, PICTURES), one refusal on screen at a time, its
   hint stored at most once a second (`hintKeeper`). A phone that controls this page is told nothing of a focus inside
   `[data-pad="no"]` (`mayTell`). Its keys are its own (`keyAction`'s
   `remote`), and a phone's presses are refused while it is open, but for the player's (`padPastLayer`). The layout asks its

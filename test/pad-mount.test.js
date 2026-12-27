@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, overPage, layerExit } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit } from '../js/pad-mount.js'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 
@@ -18,6 +18,12 @@ function clock () {
 }
 
 describe('lifetime: what one mount started', () => {
+  it('a try ends alone, or with the mount', () => {
+    const l = lifetime(clock()); const a = l.attempt(); const b = l.attempt()
+    a.stop(); expect([a.signal.aborted, b.signal.aborted, l.over()]).toEqual([true, false, false])
+    l.end(); expect(b.signal.aborted).toBe(true)
+    expect(l.attempt().signal.aborted).toBe(true)
+  })
   it('runs timers as the browser does and forgets one that ran or was cleared', () => {
     const env = clock(); const life = lifetime(env); const fn = vi.fn()
     const a = life.setTimeout(fn, 10); const b = life.setTimeout(fn, 20); const c = life.setInterval(fn, 5)
@@ -185,7 +191,48 @@ describe('two windows of one browser', () => {
   })
 })
 
+describe('turns: two windows, one connection', () => {
+  // two windows that hear each other; live: whether it has the connection
+  function two () {
+    let t = 1000; let n = 0; const w = {}
+    for (const k of ['a', 'b']) w[k] = { ...turns({ now: () => t, id: () => 'id' + n++ }), live: false, gone: false }
+    const say = (from, m) => { const o = from === 'a' ? w.b : w.a; if (o.hear(structuredClone(m), o.live)) { o.live = false; o.gone = true } }
+    w.a.claim('r'); w.a.live = true
+    return { ...w, say, later: ms => { t += ms } }
+  }
+  it('the one that has it keeps it until the other is connected', () => {
+    const { a, b, say, later } = two(); later(10)
+    say('b', b.claim('r')); expect([a.live, a.taken()]).toEqual([true, true])
+    say('b', b.have()); expect([a.live, a.gone]).toEqual([false, true])
+  })
+  it('and keeps it for good when the other never connects', () => {
+    const { a, b, say, later } = two(); later(10)
+    say('b', b.claim('r')); say('b', b.giveUp())
+    expect([a.live, a.taken()]).toEqual([true, false]) // a break now is a break: it tries again by itself
+    later(10); say('b', b.claim('r')); expect(a.taken()).toBe(true)
+    later(60000); expect(a.taken()).toBe(false) // closed without a word
+  })
+  it('one that is still trying gives way at once, and an older or foreign word changes nothing', () => {
+    const { a, b, say, later } = two(); const old = b.claim('r'); later(10)
+    a.claim('r'); say('b', { ...old, got: true }); say('b', b.claim('other')); say('b', null)
+    expect([a.live, a.taken()]).toEqual([true, false])
+    a.live = false; later(10); say('b', b.claim('r')); expect(a.gone).toBe(true)
+  })
+  it('says nothing before its first claim', () => {
+    const t = turns(); expect([t.room(), t.have(), t.giveUp(), t.taken()]).toEqual([null, null, null, false])
+  })
+})
+
 describe('the page under the layer', () => {
+  it('an address put in place of another is the page the layer lies over', () => {
+    const p = overPage(h => h === '#/remote'); const put = []
+    p.visit('#/search?q=a')
+    const location = { pathname: '/m/', search: '?x', hash: '' }
+    const history = { state: { d: 2 }, replaceState (s, _, url) { put.push([s, url]); location.hash = url.slice(url.indexOf('#')) } }
+    putAddress(p, '#/search?q=ab', { history, location })
+    expect(put).toEqual([[{ d: 2 }, '/m/?x#/search?q=ab']])
+    p.visit('#/remote'); expect(p.under('#/remote')).toBe('#/search?q=ab')
+  })
   const at = () => overPage(h => h === '#/remote')
   it('opens over the page, which is not drawn again, there or on the way back', () => {
     const p = at()

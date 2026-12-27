@@ -26,6 +26,13 @@ export function lifetime (env = globalThis) {
       return t
     },
     clearInterval (t) { every.delete(t); env.clearInterval(t) },
+    /** A try of its own: { signal, stop() }. Its signal ends with stop() and with the mount. */
+    attempt () {
+      const one = new AbortController()
+      const stop = () => { ctl.signal.removeEventListener('abort', stop); one.abort() }
+      if (over()) one.abort(); else ctl.signal.addEventListener('abort', stop)
+      return { signal: one.signal, stop }
+    },
     listen (target, type, fn) {
       if (over()) return
       target.addEventListener(type, fn)
@@ -95,6 +102,31 @@ export function otherWindow ({ rec, tv }) {
 export const yieldsTo = (mine, theirs) => !!mine && !!theirs && mine.room === theirs.room && mine.id !== theirs.id &&
   Number.isFinite(theirs.at) && (theirs.at > mine.at || (theirs.at === mine.at && String(theirs.id) > mine.id))
 
+const TAKING_MS = 60000 // longer than the slowest try to connect takes (pad-client.js)
+/**
+ * This window's part in that. A window that has the connection keeps it while another only tries for it, so that a try
+ * that fails leaves someone in control; the Mote itself closes the older connection once the newer one stands.
+ * claim(room), have(), giveUp() -> the message for the other windows, or null; hear(msg, live) -> does this window let
+ * go now; taken() -> asked when the connection was closed: did another window take it (or did it break)?
+ */
+export function turns ({ now = Date.now, id = () => crypto.randomUUID() } = {}) {
+  let mine = null; let rival = null
+  return {
+    room: () => mine?.room ?? null,
+    claim (room) { mine = { room, at: now(), id: id() }; rival = null; return mine },
+    have: () => mine && { ...mine, got: true },
+    giveUp: () => mine && { ...mine, end: true },
+    hear (msg, live) {
+      if (msg?.end) { if (rival?.id === msg.id) rival = null; return false }
+      if (!yieldsTo(mine, msg)) return false
+      if (msg.got || !live) return true
+      rival = { id: msg.id, at: now() }
+      return false
+    },
+    taken: () => !!rival && now() - rival.at < TAKING_MS
+  }
+}
+
 /* ---- the layer inside Mote (app.js) ---- */
 
 const HOME = '#/'
@@ -126,6 +158,15 @@ export function overPage (isLayer) {
       return { layer, draw }
     }
   }
+}
+
+/**
+ * Puts hash in the address in place of the one there, and tells at (overPage) that this is the page now: replaceState
+ * fires no hashchange, and a page not told of would be drawn as the one before it.
+ */
+export function putAddress (at, hash, { history, location } = globalThis) {
+  history.replaceState(history.state, '', location.pathname + location.search + hash)
+  return at.visit(location.hash)
 }
 
 /**

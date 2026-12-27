@@ -15,8 +15,11 @@ export const HEAL_MS = 2500 // the page's bridge has moved: this long for the wa
 export const OFFER_COPIES = MAX_PADS + 1
 
 // Messages of the page read per second, as the page does with a phone's (pad-host.js MESSAGES): a state for each press
-// and change, and a picture in up to 19 parts at once. What is over it is dropped unread; the next state says it all.
+// and change, and a refusal. What is over it is dropped unread; the next state says it all.
 export const MESSAGES = { rate: 40, burst: 80 }
+// The parts of pictures are counted apart: each is sent once, so one lost to a burst of answers never comes again.
+export const PICTURES = { rate: 40, burst: 80 } // four pictures at once, two a second
+const isPart = text => typeof text === 'string' && text.startsWith('{"t":"art"') // as encode writes it: told before it is read
 
 const err = (code, msg = code) => Object.assign(new Error(msg), { code })
 
@@ -91,7 +94,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     if (!fps) throw err('fake')
     const hello = await padHandshake({ ch, fps, tv, inst, name, fill, level })
     const alive = keepAlive({ ch, lost: () => end(), timers, now })
-    const msgs = bucket(MESSAGES)
+    const msgs = bucket(MESSAGES); const parts = bucket(PICTURES)
     let ended = false
     function end () {
       if (ended) return
@@ -103,9 +106,10 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     dc.addEventListener('close', end)
     ch.onMessage(text => {
       alive.heard()
-      if (!msgs.take(now())) return
+      const part = isPart(text)
+      if (!(part ? parts : msgs).take(now())) return
       const m = fromTv(decode(text))
-      if (m && m.t !== 'ping') onMessage(m)
+      if (m && m.t !== 'ping' && (m.t === 'art') === part) onMessage(m)
     })
     return { name: hello.name, f: hello.f, send: m => ch.send(m), close () { closing = true; end() } }
   } catch (e) {
