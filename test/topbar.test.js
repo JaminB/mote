@@ -1,0 +1,86 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { headerModel, bridgeMark, remoteMark, NARROW } from '../js/topbar.js'
+import { parseDocument, selectAll } from '../js/source-dom.js'
+
+const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8')
+const ids = items => items.map(x => x.id)
+const shown = items => ids(items.filter(x => x.shown))
+const item = (m, id) => Object.values(m.groups).flat().find(x => x.id === id)
+const ALL_ON = { bridge: true, fetching: 'fetching 2', remotes: ['Phone'], update: true, install: true }
+
+describe('headerModel', () => {
+  it('with nothing connected: search, the webrtc mark, the words', () => {
+    const m = headerModel({ bridge: false })
+    expect(m.order).toEqual(['search', 'status', 'words', 'late'])
+    expect(shown(m.groups.status)).toEqual(['mode'])
+    expect(shown(m.groups.words)).toEqual(['btn-open', 'settings-link', 'help-link'])
+    expect(m.groups.late).toEqual([])
+  })
+  it('says nothing about the bridge until the page has asked for it', () => {
+    expect(item(headerModel({ fetching: 'fetching 1' }), 'mode').shown).toBe(false)
+    expect(item(headerModel({ fetching: 'fetching 1', bridge: true }), 'mode')).toMatchObject({ shown: true, live: true, text: 'bridge' })
+  })
+  it('keeps the marks together, before every word', () => {
+    const m = headerModel(ALL_ON)
+    expect(shown(m.groups.status)).toEqual(['update', 'fetching', 'mode', 'remote-mark'])
+    expect(shown(m.groups.words)).toEqual(['btn-open', 'settings-link', 'help-link', 'install'])
+  })
+  it('narrow: the marks and words on the first line, what comes and goes beside the search field below', () => {
+    const m = headerModel({ ...ALL_ON, narrow: true })
+    expect(m.order).toEqual(['status', 'words', 'search', 'late'])
+    expect(shown(m.groups.status)).toEqual(['mode', 'remote-mark'])
+    expect(shown(m.groups.words)).toEqual(['btn-open', 'settings-link', 'help-link'])
+    expect(shown(m.groups.late)).toEqual(['fetching', 'update', 'install'])
+    expect(shown(headerModel({ narrow: true }).groups.late)).toEqual([])
+  })
+  it('wide or narrow, holds the same items saying the same things', () => {
+    for (const facts of [{}, ALL_ON]) {
+      const all = narrow => Object.values(headerModel({ ...facts, narrow }).groups).flat().sort((a, b) => a.id < b.id ? -1 : 1)
+      expect(all(true)).toEqual(all(false))
+    }
+  })
+  it('says what is fetched and leads to the bridge page, and is gone when nothing is', () => {
+    expect(item(headerModel({ fetching: '3 waiting' }), 'fetching')).toEqual({ id: 'fetching', shown: true, text: '3 waiting', title: 'What the bridge is fetching to warm or keep', href: '#/settings/bridge' })
+    expect(item(headerModel(), 'fetching').shown).toBe(false)
+  })
+  it('says a new version and an install offer only when there is one', () => {
+    const on = headerModel({ update: true, install: true })
+    expect(item(on, 'update')).toMatchObject({ shown: true, text: 'updated · reload', title: 'A new version of Mote is ready. Reload to use it.' })
+    expect(item(on, 'install')).toMatchObject({ shown: true, text: 'install', title: 'Install Mote as an app' })
+    expect(item(headerModel(), 'update').shown).toBe(false)
+    expect(item(headerModel(), 'install').shown).toBe(false)
+  })
+})
+
+describe('the marks', () => {
+  it('bridge: live and leads to its page, or leads to how to get one', () => {
+    expect(bridgeMark({ bridge: true })).toEqual({ id: 'mode', shown: true, live: true, text: 'bridge', title: 'Bridge: TCP peers, trackers and the DHT', href: '#/settings/bridge', guide: false })
+    expect(bridgeMark()).toEqual({ id: 'mode', shown: true, live: false, text: 'webrtc', title: 'WebRTC peers only. Select for bridge setup.', href: null, guide: true })
+    expect(bridgeMark({ looking: true })).toEqual({ id: 'mode', shown: true, live: false, text: 'looking…', title: 'Looking for the bridge. Select for bridge setup.', href: null, guide: true })
+    expect(bridgeMark({ bridge: true, looking: true }).text).toBe('bridge')
+  })
+  it('remote: only while a phone is connected, naming each', () => {
+    expect(remoteMark()).toMatchObject({ shown: false, live: false, title: '' })
+    expect(remoteMark({ remotes: ['Phone'] })).toEqual({ id: 'remote-mark', shown: true, live: true, text: 'remote', title: 'Phone is connected', href: '#/devices/remotes' })
+    expect(remoteMark({ remotes: ['Phone', 'Tablet'] })).toMatchObject({ shown: true, text: '2 remotes', title: 'Phone, Tablet are connected' })
+  })
+})
+
+describe('index.html and style.css', () => {
+  const doc = parseDocument(read('index.html'))
+  it('the page is written in the wide order, so nothing moves on a desktop', () => {
+    const m = headerModel(ALL_ON)
+    const want = m.order.flatMap(id => m.groups[id] ? [id, ...ids(m.groups[id])] : [id])
+    const have = selectAll(doc, '.bar1 [id]').map(n => n.attrs.id).filter(id => want.includes(id))
+    expect(have).toEqual(want)
+  })
+  it('where the bridge mark has no word, webrtc is a hollow dot, not only another colour', () => {
+    const css = read('style.css')
+    const narrow = css.slice(css.indexOf(`@media (max-width: ${NARROW}px) {\n  .bar1 { flex-wrap`))
+    expect(narrow.slice(0, narrow.indexOf('\n}'))).toMatch(/\.mark \.dot:not\(\.live\) \{ background: none; border: /)
+  })
+  it('style.css breaks the header into two lines at the same width', () => {
+    expect(read('style.css')).toMatch(new RegExp(`@media \\(max-width: ${NARROW}px\\) \\{\\s*\\.bar1 \\{ flex-wrap: wrap`))
+  })
+})

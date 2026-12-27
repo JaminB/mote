@@ -58,8 +58,16 @@ svg.i { width: 1.1em; height: 1.1em; fill: currentColor; vertical-align: -.15em;
 .spacer { flex: 1; }
 .textbtn { background: none; border: 0; padding: var(--s1) 0; color: var(--dim); font-size: var(--t-small); text-transform: lowercase; transition: color var(--ease); }
 .textbtn:hover { color: var(--text); }
-.mode { display: inline-flex; align-items: center; }
-.mode .dot { margin-right: var(--s2); }
+/* the marks (what this Mote is doing and connected to), a hairline, then the words (what you can do): js/topbar.js.
+   The bridge is a dot, a remote is the remote app's ring with a dot in it; teal while connected */
+.stat, .words, .late { display: flex; align-items: center; gap: var(--s4); flex: none; white-space: nowrap; }
+.words { padding-left: var(--s4); border-left: 1px solid var(--line); }
+.mark { display: inline-flex; align-items: center; gap: var(--s2); }
+.mark .dot { margin: 0; }
+.mring { width: 12px; height: 12px; border: 2px solid var(--faint); border-radius: 50%; display: inline-grid; place-items: center; flex: none; }
+.mring::after { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--faint); }
+.mring.live { border-color: var(--accent); }
+.mring.live::after { background: var(--accent); }
 
 /* pivots: Zune's big lowercase words. Quiet when not chosen; the chosen one is white with a teal bar
    that draws in from the left */
@@ -709,9 +717,6 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .dock { grid-template-columns: auto 1fr; }  .dock .ctl { grid-column: 1 / -1; justify-content: center; }
   body:has(.dock.book:not([hidden])) { --tap: 44px; }
   .dock .rate { padding: 0 15px 0 var(--s1); background-position: right 7px center, right 2px center; }
-  /* the header row: the search field takes the room left, the mode is its dot (its title says which) */
-  .bar1 { gap: var(--s3); }
-  .bar1 .spacer { display: none; }
   /* dialogs rise from the bottom edge as a sheet */
   .modal { place-items: end stretch; padding: var(--safe-t) 0 0; }
   .dlg { width: 100%; max-height: 88dvh; border-width: 1px 0 0; padding-bottom: calc(var(--s5) + var(--safe-b)); animation-name: sheet; }
@@ -736,6 +741,8 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 @media (forced-colors: active) {
   .tile .unw, .dot { forced-color-adjust: none; background: CanvasText; }
   .dot.live, .tile .unw { background: Highlight; }
+  .mring::after { forced-color-adjust: none; background: CanvasText; }
+  .mring.live { border-color: Highlight; } .mring.live::after { background: Highlight; }
   .dk { border: 1px solid; } .dk::after { forced-color-adjust: none; }
   .di:focus { outline: 2px solid Highlight; outline-offset: -2px; }
   .prog i, .meter i, .bar i, .lline i { forced-color-adjust: none; background: Highlight; }
@@ -751,13 +758,6 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 /* search: one field in the header, results grouped as the catalog groups them */
 .qbox { margin: 0; flex: 0 1 260px; min-width: 120px; }
 .qbox input { width: 100%; }
-/* phones (after the rule above, which it overrides): the field takes the room left; the mode is a dot in
-   a ring, a full-size target whose title and label still say which mode */
-@media (max-width: 640px) {
-  .qbox { flex: 1 1 0; min-width: 0; margin-left: auto; }
-  .mode { font-size: 0; min-width: var(--tap); min-height: var(--tap); justify-content: center; }
-  .mode .dot { margin-right: 0; box-shadow: 0 0 0 4px var(--bg), 0 0 0 5px var(--ctl); }
-}
 .qhint { margin: var(--s5) 0; color: var(--faint); font: var(--t-small)/1.6 var(--mono); white-space: pre-wrap; word-spacing: .2em; }
 .why { margin-top: 2px; color: var(--faint); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .why { padding: 0 2px; }
@@ -851,6 +851,13 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .bpending { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin: 0 0 var(--s6); border-left-color: var(--accent); }
 .bpending p { margin: 0; }
 .bset { display: grid; gap: var(--s6); max-width: 720px; margin-bottom: var(--s7); }
+/* one or two fields under a section's own heading */
+.bset.bone { margin: var(--s4) 0; gap: var(--s3); }
+/* network: two columns where there is room, read down the first and then the second */
+.bset.bcols { max-width: 1100px; margin-top: var(--s5); align-items: start; }
+.bcol { display: grid; gap: var(--s6); min-width: 0; }
+@media (min-width: 1000px) { .bset.bcols { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--s7); } }
+.bgroup > .small { margin: 0; }
 .bgroup { margin: 0; padding: 0; border: 0; display: grid; gap: var(--s3); }
 .bgroup legend { padding: 0; margin-bottom: var(--s2); }
 .bfield { display: grid; gap: 2px; padding-bottom: var(--s3); border-bottom: 1px solid var(--line); }
@@ -858,7 +865,9 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .bfield .opt { padding: var(--s1) 0; }
 .bfield small { color: var(--faint); font-size: var(--t-small); line-height: 1.4; }
 .bfield small + .quietline { margin: var(--s1) 0 0; }
-.bfield small.bpend { color: var(--accent); }
+.bfield .bnote { display: block; }
+.bfield .bpend { color: var(--accent); }
+.bfield > p { margin: var(--s1) 0 0; }
 .bin { display: inline-flex; align-items: center; gap: var(--s2); }
 .bin input { width: 18ch; }
 .bin .unit { color: var(--faint); font-size: var(--t-small); text-transform: none; }
@@ -925,7 +934,6 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 @media (max-width: 640px) {
   .iomosaic { grid-template-columns: repeat(4, minmax(0, 1fr)); } .iomosaic i:nth-child(n+5) { display: none; }
   .ioparts .opt { grid-template-columns: 16px 1fr auto; } .ioparts .n { display: none; }
-  .ioparts .opt small { display: none; }
   .ioout > *, .ioout summary { grid-template-columns: 1fr; gap: 0; }
   .ioout ul { padding-left: var(--s4); }
   .iometa .link { margin-left: 0; flex-basis: 100%; text-align: left; }
@@ -950,6 +958,47 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 
 /* ==== navigation: apps and devices pivots, the library scope switch, settings in the corner (js/nav.js) ==== */
 .bar1 #settings-link[aria-current="page"] { color: var(--text); }
+/* a middling window: one line still, so the search field gives way first, then a long library name is cut, and the
+   marks lose their words while a rarer word needs the room */
+@media (max-width: 1080px) {
+  .bar1, .bar1 :is(.stat, .words, .late) { gap: var(--s3); }
+  .bar1 .words { padding-left: var(--s3); }
+  .bar1 .spacer { display: none; }
+  .bar1 .scope-wrap { flex: 0 1 auto; min-width: 0; }
+  .bar1 .qbox { flex: 1 1 100px; min-width: 100px; max-width: 260px; margin-left: auto; }
+  .scope { min-width: 0; max-width: 100%; }
+  .scope .scope-name { min-width: 24px; } /* never cut to nothing: it says the library is filtered */
+  /* taller than the search field, but the line does not grow for it */
+  .bar1:has(:is(#update, #install):not([hidden])) .mark { font-size: 0; gap: 0; min-width: var(--tap); min-height: var(--tap); margin-block: calc((var(--ctl-h-sm) - var(--tap)) / 2); justify-content: center; }
+  .bar1:has(:is(#update, #install):not([hidden])) .mark .dot:not(.live) { background: none; border: 2px solid var(--faint); }
+}
+/* narrow (NARROW in js/topbar.js): "mote · everywhere ▾   ● ◉ | open settings help" on one line, the marks without
+   their words in 44 px targets (title and label still say them), the search field and what comes and goes below it */
+@media (max-width: 760px) {
+  .bar1 { flex-wrap: wrap; row-gap: 0; }
+  .bar1::after { content: ""; order: 5; flex: 0 0 100%; } /* the line ends here */
+  .bar1 .scope-wrap { flex: 1 1 0; } /* what is left of the line, so a long name never breaks it */
+  .bar1 .scope { gap: var(--s1); }
+  .bar1 .qbox { order: 10; flex: 1 1 0; min-width: 80px; max-width: none; margin: var(--s2) 0 0; }
+  /* 44 px targets beside a lower field: the line stays as high as the field, so it does not move when one comes */
+  .bar1 .late { order: 11; margin: calc(var(--s2) + (var(--ctl-h-sm) - 44px) / 2) 0 calc((var(--ctl-h-sm) - 44px) / 2); }
+  /* the glyphs stand in the middle of their targets, so the targets touch what is beside them */
+  .bar1 .stat { gap: 0; margin: 0 calc(-1 * var(--s3)); }
+  .bar1 .stat .mark { font-size: 0; gap: 0; width: 44px; height: 44px; margin-block: 0; justify-content: center; }
+  .bar1 .mark .dot { width: 10px; height: 10px; }
+  .bar1 .mark .dot:not(.live) { background: none; border: 2px solid var(--faint); } /* no word beside it: not by colour alone */
+  .bar1 .mark .mring { width: 14px; height: 14px; }
+  .bar1 .textbtn { min-height: 44px; display: inline-flex; align-items: center; }
+}
+/* the smallest phones: the gaps give way, so the library's name keeps its room */
+@media (max-width: 359px) {
+  .bar1, .bar1 :is(.words, .late) { column-gap: var(--s2); }
+  .bar1 .qbox { min-width: 48px; }
+  .bar1 .words { padding-left: var(--s1); }
+  .bar1 .stat { margin: 0 calc(-1 * var(--s2)); }
+  .bar1 .scope { padding-inline: var(--s1) 0; }
+  .bar1 .scope-sep { display: none; }
+}
 /* a section's tabs (and apps', devices' and settings' sub-pivots) scroll sideways on a narrow screen, the sort
    select staying put beside them; snapped to a tab's start, no scrollbar, the side with more fades out
    (markTabEdges in app.js). The 4 px of padding, taken back by the margin, keep a focus ring from being clipped. */
@@ -1026,19 +1075,11 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .apptabs a:hover, .apptabs a:focus-visible { color: var(--text); border-bottom-color: var(--accent); }
 
 @media (max-width: 640px) {
-  /* "mote · everywhere ▾   ● open settings" on one line, the search field on its own below it */
-  .bar1 { position: relative; flex-wrap: wrap; row-gap: var(--s2); }
-  .bar1 .qbox { order: 10; flex: 1 0 100%; }
-  /* "fetching 3" stands beside the search field: on the first line it would push settings onto a line of its own */
-  .bar1 .fetchword { order: 11; min-height: 44px; display: inline-flex; align-items: center; }
-  .bar1:has(.fetchword:not([hidden])) .qbox { flex: 1 0 calc(100% - 120px); }
-  .bar1 .mode { font-size: 0; } .bar1 .mode .dot { margin: 0; }
+  .bar1 { position: relative; }
   .scope-wrap { position: static; }
   .scope { min-height: 44px; }
-  .scope .scope-name { max-width: 12ch; }
   .scope-menu { position: absolute; top: 100%; left: calc(-1 * var(--gutter)); right: calc(-1 * var(--gutter)); max-width: none; min-width: 0; border-width: 1px 0; border-radius: 0; }
   .scope-item { min-height: 48px; }
-  #settings-link, #help-link, .bar1 .mode { min-height: 44px; display: inline-flex; align-items: center; }
   .places { grid-template-columns: 1fr; gap: 0; }
   .place { flex-direction: row; flex-wrap: wrap; align-items: center; border-width: 0 0 1px; border-radius: 0; }
   .place:first-child { border-top-width: 1px; }
@@ -1125,7 +1166,6 @@ body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 .theater.fill { grid-template-rows: 0 1fr 0; }
 .theater.fill:has(> .cstrip) { grid-template-rows: 0 1fr 0 0; }
 .theater.fill > header, .theater.fill > footer, .theater.fill > .cstrip { visibility: hidden; overflow: hidden; padding: 0; }
-.padlive .dot { display: inline-block; vertical-align: middle; }
 .qr.padqr { width: min(40vh, 360px) !important; height: auto; }
 
 /* stream health (js/health.js glyph): four rising bars, 15 x 13. The band is the bar count, colour comes second:

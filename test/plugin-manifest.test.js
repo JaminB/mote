@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -230,6 +230,16 @@ describe('plugin-manifest: the trackers permission', () => {
     const m = validateManifest({ ...base, permissions: ['net', 'trackers'], hosts: ['*.archive.org'] }).manifest
     expect(grantDiff({ permissions: ['net'], hosts: ['*.archive.org'] }, m)).toMatchObject({ consent: true, permissions: ['trackers'] })
     expect(consentLines(m).permissions.map(p => p.id)).toContain('trackers')
+  })
+})
+
+describe('plugin-manifest: settings a file brings', () => {
+  const m = { contributes: { settings: [{ key: 'a', type: 'text', default: '' }, { key: 'n', type: 'number', default: 1 }] } }
+  it('are only those declared, of their type, that change something', () => {
+    expect(changedSettings({ a: 'x', n: '2', z: 1 }, m, { a: 'x', n: 1 })).toEqual({ n: 2 })
+    expect(changedSettings({ n: 'two', z: 1 }, m, { a: 'x', n: 1 })).toEqual({})
+    expect(changedSettings({ a: '', n: 1 }, m, defaults(m))).toEqual({})
+    expect(changedSettings(null, m, null)).toEqual({})
   })
 })
 

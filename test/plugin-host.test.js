@@ -5,7 +5,7 @@ import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
-import { validateManifest } from '../js/plugin-manifest.js'
+import { validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
 import { rowModel } from '../js/plugin-page.js'
 import { SUB_LIMITS } from '../js/subtitles.js'
@@ -69,6 +69,52 @@ const files = (over = {}, main = MAIN) => ({
 
 let run
 afterEach(() => run?.close())
+
+// "network" and "backup" became Mote's own words in 0.10.1: a plugin that already had one keeps it
+describe('names Mote took later', () => {
+  const tab = (id, label) => ({ contributes: { tabs: [{ id, label }] } })
+  const cases = { 'a plugin named Network': { name: 'Network' }, 'a plugin named net-work': { name: 'net-work' }, 'a tab labelled Backup': tab('backup', 'Backup') }
+  const open = async store => { const h = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) }); await h.load(); return h }
+  const put = (host, pkg) => host.install(pkg, { source: { kind: 'zip' }, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+  for (const [what, over] of Object.entries(cases)) {
+    it(`${what}: not installed anew`, async () => {
+      const store = createPluginStore(null); const host = await open(store); const pkg = await packageOf(files(over))
+      expect(newNameProblems(pkg.manifest).join()).toMatch('own names')
+      await expect(put(host, pkg)).rejects.toThrow('own names')
+      expect(host.list()).toEqual([])
+      expect(await store.list()).toEqual([])
+    })
+    it(`${what}: restored from a library file or the bridge's copy, still only as agreed to`, async () => {
+      for (const kind of ['library', 'disk']) {
+        const host = await open(createPluginStore(null)); const pkg = await packageOf(files(over))
+        const granted = { permissions: pkg.manifest.permissions, hosts: [] }
+        expect(newNameProblems(pkg.manifest, { kind })).toEqual([])
+        await expect(host.install(pkg, { source: { kind }, granted: { permissions: [], hosts: [] } })).rejects.toThrow('did not agree')
+        await host.install(pkg, { source: { kind }, granted })
+        expect(host.list()).toHaveLength(1)
+        host.stop(pkg.manifest.id)
+      }
+      for (const kind of ['zip', 'repo', 'dir', undefined]) expect(newNameProblems((await packageOf(files(over))).manifest, { kind })).not.toEqual([])
+    })
+    it(`${what}: already installed, it starts, and updates itself`, async () => {
+      const store = createPluginStore(null); const old = await packageOf(files(over))
+      const first = await open(store)
+      const rec = await put(first, await packageOf(files()))
+      await store.put({ ...rec, name: old.manifest.name, manifest: old.manifest, zip: old.zip, sha256: old.sha256 }) // as an earlier Mote stored it
+      const host = await open(store)
+      expect(await host.call(rec.id, 'hello', ['you'])).toBe('hi you!')
+      await host.update(await packageOf(files({ ...over, version: '1.1.0' })), { source: { kind: 'repo' } })
+      expect(await host.call(rec.id, 'hello', ['me'])).toBe('hi me!')
+      expect(host.list()[0]).toMatchObject({ state: 'running', errors: [], rec: { version: '1.1.0' } })
+      host.stop(rec.id)
+    })
+  }
+  it('any other name is no problem, and an older reserved one is refused as ever', async () => {
+    expect(newNameProblems(manifest())).toEqual([])
+    expect(validateManifest(manifest({ name: 'Bridge' })).errors.join()).toMatch('own names')
+    expect(validateManifest(manifest({ name: 'Network' })).errors).toEqual([])
+  })
+})
 
 describe('plugin host: a plugin end to end', () => {
   it('loads its modules and answers calls', async () => {
@@ -428,6 +474,25 @@ describe('plugin host: lifecycle', () => {
     await run.host.setSettings(run.id, { speed: 3 })
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(await run.call('events')).toEqual([{ speed: 3 }])
+  })
+})
+
+describe('plugin host: saving settings', () => {
+  it('changes nothing when the store refuses them, and keeps what changed meanwhile', async () => {
+    const store = createPluginStore(null)
+    const pkg = await packageOf(files())
+    const id = pkg.manifest.id
+    const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await host.load()
+    await host.install(pkg, { source: { kind: 'zip' }, granted: { permissions: pkg.manifest.permissions, hosts: pkg.manifest.hosts } })
+    const put = store.put
+    store.put = async () => { throw new Error('the browser storage is full') }
+    await expect(host.setSettings(id, { speed: 3 })).rejects.toThrow('full')
+    expect(host.settings(id)).toEqual({ speed: 1 })
+    store.put = put
+    await Promise.all([host.setSettings(id, { speed: 2 }), host.setEnabled(id, false)])
+    expect(host.get(id).rec).toMatchObject({ enabled: false, settings: { speed: 2 } })
+    expect((await store.list())[0]).toMatchObject({ enabled: false, settings: { speed: 2 } })
   })
 })
 

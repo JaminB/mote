@@ -1927,7 +1927,7 @@ and from 0.9 `"relay": 1` when the owner lets this pair stream (beside `addrs`, 
   carries it: what was read with that `etag` still stands. A full answer without the field means the names read before are to be forgotten.
 - It counts towards the 16 MiB.
 - The asking bridge does not look at it: `GET /remotes/{id}/list` passes the object through as it came, also in versions before 0.10.1. A page
-  must treat it as hostile (an id by the plugin id's pattern, 64 hex, at most 64 entries, each id once) and as a hint only: it says what the other bridge
+  must treat it as hostile (an id by the plugin id's pattern, a `version` of at most 64 bytes that may hold any character, checked with `parseVersion`, 64 hex, at most 64 entries, each id once) and as a hint only: it says what the other bridge
   claims to run, never that it is safe or where to get it.
 `404` for an unknown `pid` or a wrong `m`; `429` above one request a second per pair or 16 lists in flight.
 

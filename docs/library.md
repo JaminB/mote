@@ -17,7 +17,7 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **shows**: all, unwatched, then each show by season and episode.
 - **music**: artists and albums.
 - **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
-- **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and the library's backup.
+- **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 

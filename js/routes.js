@@ -33,7 +33,6 @@ const PIVOT_OF = {
   files: 'files',
   disk: 'files',
   torrent: 'files',
-  backup: 'files',
   search: null, // results span every pivot, so none is underlined
   // apps (plugin tabs) and devices (this one and linked libraries) are one pivot each, however many
   // there are; settings is a link in the corner, not a pivot
@@ -42,7 +41,9 @@ const PIVOT_OF = {
   bridges: 'devices',
   on: 'devices',
   plugins: null,
-  bridge: null
+  bridge: null,
+  network: null,
+  backup: null
 }
 export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
 
@@ -160,10 +161,11 @@ export function parseRoute (hash = '') {
     case undefined: return { view: 'home', query }
     case 'videos': return n === 1 ? { view: 'movies', query } : home()
     case 'search': return n === 1 ? { view: 'search', query } : home()
-    // settings: plugins (#/settings, #/settings/plugins) and the running bridge (#/settings/bridge)
+    // settings: plugins (#/settings, #/settings/plugins), the running bridge, how it connects, the library file
     case 'settings':
       if (n === 1 || (n === 2 && a === 'plugins')) return { view: 'plugins', query }
-      if (n === 2 && a === 'bridge') return { view: 'bridge', query }
+      if (n === 2 && (a === 'bridge' || a === 'network')) return { view: a, query }
+      if (n === 2 && a === 'backup') return { view: 'backup', query: {} } // export and import the library
       return home()
     case 'apps': return n === 1 ? { view: 'apps', query: {} } : home() // every plugin tab, by plugin
     // devices: this one and the libraries linked to it, bridges nearby, sharing this one's list
@@ -177,7 +179,7 @@ export function parseRoute (hash = '') {
     case 'bridge': return n === 1 ? { view: 'bridge', query } : home()
     case 'bridges': return n === 1 ? { view: 'bridges', tab: 'libraries', query: {} } : home()
     case 'on': return n === 2 && /^[0-9a-f]{8}$/.test(a) ? { view: 'on', id: a, query: {} } : home()
-    case 'backup': return n === 1 ? { view: 'backup', query: {} } : home() // export and import the library
+    case 'backup': return n === 1 ? { view: 'backup', query: {} } : home()
     // a plugin's tab: #/x/<plugin id>/<tab id>[/<the plugin's own path>]
     case 'x': {
       if (n < 3 || !PLUGIN_ID.test(a) || !/^[a-z][a-z0-9-]{0,31}$/.test(b)) return home()
@@ -218,7 +220,7 @@ export function parseRoute (hash = '') {
 }
 
 /**
- * The current form of an old route (#/plugins, #/bridge, #/bridges, #/on/<id>), its query kept, or null
+ * The current form of an old route (#/plugins, #/bridge, #/backup, #/bridges, #/on/<id>), its query kept, or null
  * when the hash is not one. The router swaps it in with history.replaceState, so the old form opens
  * the same view and the address bar then shows the new one.
  */
@@ -231,6 +233,7 @@ export function canonicalHash (hash) {
   const q = qi < 0 ? '' : body.slice(qi)
   if (path === 'plugins') return '#/settings/plugins' + q
   if (path === 'bridge') return '#/settings/bridge' + q
+  if (path === 'backup') return '#/settings/backup' + q
   if (path === 'bridges') return '#/devices' + q
   const on = /^on\/([0-9a-f]{8})$/.exec(path)
   return on ? '#/devices/' + on[1] + q : null
@@ -271,10 +274,11 @@ export const href = {
   settings: () => '#/settings',
   plugins: () => '#/settings/plugins',
   bridge: () => '#/settings/bridge',
+  network: () => '#/settings/network',
   apps: () => '#/apps',
   devices: (tab = 'libraries') => '#/devices' + (tab === 'libraries' ? '' : '/' + tab),
   bridges: () => '#/devices',
   on: id => '#/devices/' + id,
-  backup: () => '#/backup',
+  backup: () => '#/settings/backup',
   plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
 }

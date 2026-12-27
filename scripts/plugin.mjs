@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join, resolve, basename, relative, sep } from 'node:path'
 import { readZip } from '../js/plugin-zip.js'
 import { fromZip } from '../js/plugin-package.js'
+import { newNameProblems } from '../js/plugin-manifest.js'
 import { listRepo, assemble, INDEX_FILE } from '../js/plugin-repo.js'
 import { checkFixture, runFixture } from '../js/source-fixture.js'
 import { createSource } from '../js/source-run.js'
@@ -123,6 +124,7 @@ async function validateDir (dir) {
   if (!r.ok) return { problems: [`${dir}: ${r.errors.join('; ')}`] }
   const n = Object.keys(r.pkg.sources || {}).length
   console.log(`ok  ${r.pkg.manifest.id} ${r.pkg.manifest.version}  ${relative(process.cwd(), dir) || '.'}  ${r.pkg.zip.length} bytes packed${n ? `, ${n} source definition${n === 1 ? '' : 's'}` : ''}${r.pkg.manifest.main ? '' : ', no code'}`)
+  for (const p of newNameProblems(r.pkg.manifest)) console.log(`    note: ${p}; Mote refuses it from a zip or a repository where it is not installed yet`)
   return { problems: (await runFixtures(dir, r.pkg)).map(p => `${r.pkg.manifest.id}: ${p}`), pkg: r.pkg }
 }
 

@@ -7,7 +7,7 @@ Start with what the player or the torrent's page says: its words name the step t
 The loader stays on **finding peers**, or says "No WebRTC peers yet" or "No peers yet".
 
 - **Without the bridge**, only WebRTC peers can be reached, and most swarms have none. Get the bridge: see [The bridge](bridge.md#get-it).
-- **With the bridge**, a swarm found only through the DHT can take a minute; the loader says "still looking" meanwhile. If it never finds anyone, the torrent may have no one sharing it now. Check that **dht** is on, on the bridge's page.
+- **With the bridge**, a swarm found only through the DHT can take a minute; the loader says "still looking" meanwhile. If it never finds anyone, the torrent may have no one sharing it now. Check that **dht** is on, under **settings**, then **network**.
 - Offline, the page says "No network connection". The library still works, and the bridge still plays what it has on disk.
 
 ## Buffering
@@ -79,13 +79,13 @@ An installed bridge never replaces itself with an older version: an older one yo
 > [!WARNING]
 > A 0.7 bridge cannot read a 0.8.0 settings file that holds **public tracker list** off, **incoming connections** on or an **incoming port**, a 0.8.0 or older bridge cannot read one that holds **stream health** off, and a bridge before 0.10 cannot read one that holds **meeting point** on. It then sets the whole file aside and starts with every setting at its default, not only the one it could not read: **send to peers** is on again, the **download** and **upload** limits are gone, **lan mode** is off, **plugin requests** and **find devices** are on, **dht**, **local peer discovery**, **peers per torrent** and **start at login** are back to their defaults, and the **cache limit** is 20 GB again, so cached data above that is deleted (kept files never are).
 
-1. On the bridge's page, set **stream health** on, **public tracker list** on, **incoming connections** off, **meeting point** off and **incoming port** empty, and save. The file then holds nothing a 0.7 bridge cannot read, and your other settings carry over.
+1. Under **settings**, then **network**, set **stream health** on, **public tracker list** on, **incoming connections** off, **meeting point** off and **incoming port** empty, and save. The file then holds nothing a 0.7 bridge cannot read, and your other settings carry over.
 2. Quit the bridge (**quit the bridge** on its page).
 3. Run the 0.8.0 program with `--uninstall` (see [Uninstalling](bridge.md#uninstalling)).
 4. Run the older release without flags. It installs itself. (Any flag but `--no-open` would make it run where it is instead.)
-5. Open the bridge's page and check the settings are as you left them.
+5. Open **settings**, then **bridge** and **network**, and check the settings are as you left them.
 
-From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** in the bridge's settings. A bridge before 0.10.1 does the same with a file in which `sharePlugins` was turned on.
+From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** under **settings**, then **network**. A bridge before 0.10.1 does the same with a file in which `sharePlugins` was turned on.
 
 Or run the older one with `--no-install`: it runs from where it is and leaves the installed one in place (which still starts at the next login while **start at login** is on). A 0.5 bridge refuses a settings file that holds **start at login** in the same way.
 
