@@ -12,6 +12,11 @@ const CODE = '192.168.1.20.6683.' + KEY
 const J = { ip: '192.168.1.20', port: 6683, key: KEY }
 
 describe('parseJoin', () => {
+  it('reads a play link: its key keeps the p, with either address', () => {
+    expect(parseJoin('#j=192.168.1.20.6683.p' + KEY)).toEqual({ ...J, key: 'p' + KEY })
+    expect(parseJoin(joinLink('https://example.org/mote/', { ...J, key: 'p' + KEY, alt: '100.101.102.103' }))).toEqual({ ...J, key: 'p' + KEY, alt: '100.101.102.103' })
+    for (const bad of ['q' + KEY, 'pp' + KEY, 'p' + KEY + '0', 'P' + KEY]) expect(parseJoin('#j=192.168.1.20.6683.' + bad)).toBe(null)
+  })
   it.each([
     'https://example.org/mote/#j=' + CODE,
     '#j=' + CODE,
@@ -413,6 +418,7 @@ describe('states and words', () => {
     expect(linkLine({ made, used: made }, made + 5)).toBe('made 12 Dec · last used just now')
     expect(linkLine({ made, used: made }, made + 7200)).toContain('2 hours ago')
     expect(linkLine({ made, used: made }, made + 86400 * 3)).toContain('3 days ago')
+    expect(TEXT.footerLends('desk-pc')).toContain('What desk-pc has downloaded can come from there')
     expect(TEXT.footer('desk-pc')).toBe('Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from desk-pc.')
     expect(TEXT.removeAsk('attic')).toBe('remove attic?')
     expect(TEXT.shown(5)).toBe('Showing 5 torrents of a longer list.')

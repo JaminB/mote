@@ -11,6 +11,7 @@ const num = v => Number.isSafeInteger(v) && v >= 0 ? v : 0
 const like = re => v => typeof v === 'string' && re.test(v) ? v : null
 const ID = like(/^[0-9a-f]{8}$/)
 const PID = like(/^p[0-9a-f]{7}$/)
+const VIA = like(/^k[0-9a-f]{7}$/) // the play link that made a pair (0.10)
 const BID = like(/^[0-9a-f]{16}$/)
 const CODE = like(/^\d{4}$/)
 const ip = v => typeof v === 'string' && v.length <= 15 && isPrivate(v) ? v : null
@@ -44,7 +45,7 @@ export function checkNearby (json) {
     lends: own(json, 'lends') === true,
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
-      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true }
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true }
     }),
     blocked: each(json, 'blocked', 32, get => {
       const bid = BID(get('bid'))
@@ -122,7 +123,7 @@ export function nearbyLine (n) {
 /** An allowed bridge's line. now: Unix seconds. */
 export function pairLine (p, now) {
   const used = p.used ? `last asked ${ago(Math.max(0, now - p.used))}${p.from && p.from !== p.ip ? ' from ' + p.from : ''}` : ''
-  return [p.ip, `allowed ${day(p.made)}`, used].filter(Boolean).join(' · ')
+  return [p.ip, `${p.via ? 'came with a code' : 'allowed'} ${day(p.made)}`, used].filter(Boolean).join(' · ')
 }
 export const blockedLine = b => `blocked ${day(b.at)}`
 

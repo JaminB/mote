@@ -24,6 +24,13 @@ const answer = (over = {}) => ({
 const model = over => checkNearby(answer(over))
 
 describe('checkNearby', () => {
+  it('reads which play link made a pair, and whether it was acknowledged (0.10)', () => {
+    const pair = over => checkNearby({ available: true, pairs: [{ pid: 'p3f9c0a6', name: 'Den', ip: '100.101.102.103', made: 5, used: null, stream: true, ...over }] }).pairs[0]
+    expect(pair({ via: 'k0123abc', new: true })).toMatchObject({ via: 'k0123abc', isNew: true, ip: '100.101.102.103' })
+    expect(pair({ via: null, new: false })).toMatchObject({ via: null, isNew: false })
+    expect(pair({ via: '<b>', new: 1 })).toMatchObject({ via: null, isNew: false })
+    expect(pairLine({ ...pair({ via: 'k0123abc' }), made: 1797616100 }, 1797616200)).toMatch(/^100\.101\.102\.103 · came with a code /)
+  })
   it('reads what the bridge says', () => {
     expect(model()).toEqual({
       name: 'DESK-PC',
@@ -34,7 +41,7 @@ describe('checkNearby', () => {
       port: true,
       held: 0,
       lends: false,
-      pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103', stream: false }],
+      pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103', stream: false, via: null, isNew: false }],
       blocked: [{ bid: B, name: 'x', at: 7 }],
       asking: [{ rid: 'a1b2c3d4', name: 'anna-laptop', ip: '192.168.1.33', code: '4827', clash: false }],
       out: [{ id: '00000001', bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', code: '4827', state: 'wait', remote: null }]
