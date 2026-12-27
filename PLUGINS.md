@@ -361,6 +361,11 @@ the library (≤ 4 KiB per plugin per item) and sync with it. Removing a plugin 
 settings, data, tabs and search sections, and its copy on the bridge's disk; you choose whether its notes
 on library items stay.
 
+An update from the same repository keeps the data. A package from any other source, a new zip or the bridge's copy
+included, starts without it unless the user ticks **hand over what the old one stored**: the old data is deleted in the
+same step that stores the new package. So do not count on data being there, and check its shape when you read it: with
+the tick, another author's version may have written it.
+
 ## Disk copies (bridge)
 
 With a bridge that offers a plugin store, every install and removal is copied to the bridge's disk

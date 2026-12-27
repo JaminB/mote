@@ -1972,7 +1972,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   paired browser may have replaced that one), and only
   while it stays marked (`carrySettings`; from another source also text that reads like a key, `unmarkedKeys`, whole words),
   in the same stored write as the new package. Every write of a plugin's record goes through `change` in `plugin-host.js`,
-  one at a time. A plugin's own data (`pdata`) does go along to another copy under the same id. A plugin that marks none, or
+  one at a time. A plugin's own data (`pdata`) and the host's notes on it stay with the same
+  repository; for any other source the dialog asks (**hand over what the old one stored**, off), and otherwise `store.replace`
+  deletes it in the one IndexedDB transaction (`tx` in `idb.js`) that stores the new record with its settings. The old copy's
+  writes are refused meanwhile. Its notes on library items stay. Tabs share the store: a record names its data by a random id (`data`; new
+  on an install and a replacement without hand-over), and every read, write and delete of a plugin's data, and every write of its
+  record (which also compares sha256 and source), checks the stored record in the same transaction. A mismatch is `changed`:
+  that tab's copy stops until a reload. An update that keeps the data id does not stop the old copy in other tabs: it goes on with that data until reloaded
+  or until its record is changed there. `onChanged` is ignored while the tab's own change of that plugin runs. Never reach `pdata` or `plugins` around `plugin-store.js`. Records from before have no id: `adopt`
+  gives one at load, first tab wins, data kept. A page from before this checks nothing: it can still write into `pdata`, and write its own record
+  back without the id; the new tabs then stop, and the next load goes by the mark kept with the data (the same package or
+  repository keeps it, any other finds none). That lasts until the old tab is reloaded. A plugin that marks none, or
   leaves out a field that reads like a key, gets the warning on **their settings**.
   An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
   settings that would change something are offered (`changedSettings`), and two library files are never one source (`sameSource`): the
