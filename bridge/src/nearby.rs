@@ -483,6 +483,26 @@ pub fn one_each(all: Vec<Found>, hosts: &[Host]) -> Vec<Found> {
     out
 }
 
+/// Where paired bridges may be now: the answers of a search with a stored id at another address than
+/// the stored one. None for a bridge that also answered where it is stored; at most 3 places each, since
+/// anyone who heard an id can answer with it. Each is proven before it is kept (`api::follow_host`).
+pub fn moved(all: &[Found], hosts: &[Host]) -> Vec<(Host, Ipv4Addr, u16)> {
+    let mut out = Vec::new();
+    for h in hosts {
+        let here = |f: &&Found| f.bid == h.bid;
+        if all
+            .iter()
+            .filter(here)
+            .any(|f| (f.ip, f.port) == (h.ip, h.port))
+        {
+            continue;
+        }
+        let places = all.iter().filter(here).take(3);
+        out.extend(places.map(|f| (h.clone(), f.ip, f.port)));
+    }
+    out
+}
+
 /// Ask on every home network at once and gather what answers.
 pub async fn search(nets: &[Net], own_bid: &str) -> Result<Vec<Found>, String> {
     let nonce = hex(&random::<8>()?);
@@ -2534,6 +2554,30 @@ mod tests {
             })
             .collect();
         assert_eq!(one_each(many, &[]).len(), MAX_FOUND);
+    }
+
+    #[test]
+    fn a_paired_bridge_is_looked_for_only_where_its_id_answered() {
+        let hosts = [stored("192.168.1.33")];
+        let other = Found {
+            bid: "bbbbbbbbbbbbbbbb".into(),
+            ..at("192.168.1.40")
+        };
+        let to = |all: &[Found]| -> Vec<Ipv4Addr> {
+            moved(all, &hosts).into_iter().map(|(_, a, _)| a).collect()
+        };
+        assert_eq!(to(&[other.clone(), at("192.168.1.41")]), [ip("192.168.1.41")]);
+        assert_eq!(to(&[other]), [] as [Ipv4Addr; 0], "another bridge");
+        // it still answers where it is stored: whoever else uses its id is not asked
+        assert!(to(&[at("192.168.1.41"), at("192.168.1.33")]).is_empty());
+        let port = Found {
+            port: 40000,
+            ..at("192.168.1.33")
+        };
+        assert_eq!(moved(&[port], &hosts)[0].2, 40000, "another port");
+        let many: Vec<Found> = (50..60).map(|i| at(&format!("192.168.1.{i}"))).collect();
+        assert_eq!(to(&many).len(), 3);
+        assert!(moved(&many, &[]).is_empty());
     }
 
     #[tokio::test]

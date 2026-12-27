@@ -1686,6 +1686,8 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 - `magnet`: the magnet link with the shareable trackers only (0.7.3; see **Shareable** under
   `POST /t`). The trackers as stored (`original`) never leave the owner: a private tracker's passkey,
   credentials or an address on the owner's network are not in this list.
+- `addrs`: this machine's addresses now, Tailscale first; `bid` (0.10): its install id, the one its answer to a search
+  gives. Both are outside the etag and also on the short `same` answer.
 - `etag`: 16 hex characters of the SHA-256 of the list and its `truncated` flag. With `?etag=` equal to it the answer is
   `{"v": 1, "same": true, "etag": "…"}`.
 - The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.
@@ -1747,6 +1749,20 @@ second home-network address from the link is never replaced); one list request t
 answers as a bridge (`"v": 1` and a `torrents` array); and the entry still holds that key and the addresses
 it had when the list was asked for. So a link made before Tailscale ran there keeps working from elsewhere.
 A bridge that allowed this one keeps the address from its sealed list, as in 0.7.
+
+From 0.10 a list that came over the other bridge's **Tailscale** address also corrects its **home** address (DHCP gave it
+another one): the RFC 1918 address in its `addrs` takes the place of the stored home address, first or second, or an
+empty second one, in the background and only when all of these hold: it is on a home network this machine shares and
+the OS reaches it from there (the request is bound to this machine's address on it); one list request there with
+the same key answers as a bridge; the entry has not changed meanwhile. For a bridge that allowed this one the request
+carries the pair's MAC and the answer must open under its key. Each address is asked at most once in 10 minutes. The
+Tailscale address that answered is never touched by this, and a list from a home address corrects no home address.
+A link's bridge's `bid` is stored too (`remotes.json`), and never sent to the page.
+
+When a bridge that allowed this one answers at none of its addresses, this bridge searches the home networks
+once by itself (0.10; while `discover` is on, at most once in 5 minutes, none while another search runs), tries at most
+3 answers with that bridge's `bid`, and keeps the address where its sealed list opened. The request that found it
+missing still answers `502`; the next one finds it. For a link nothing is searched: its key is never sent to an address a search found.
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 
@@ -1990,7 +2006,9 @@ After an update from 0.6 a bridge is not visible until its owner says so.
 
 #### `POST /{token}/nearby/search`
 
-No body. `{"found": [{"bid", "name", "addr", "known"}]}`; `known` is the id of a bridge already connected. One at a time
+No body. `{"found": [{"bid", "name", "addr", "known", "moved"}]}`; `known` is the id of a bridge already connected. `moved` (0.10): the
+id of a link whose bridge has this `bid` but another address stored, else `null`: it says it has a new address, which anyone who
+heard the id can say, so nothing is asked there and nothing changes; offer to ask it, or a new link. One at a time
 (`429`); `409` while `discover` is off. A bridge that allowed this one and answers from a new address is asked for its
 sealed list there; only when that opens is the new address stored. A link is never sent to an address found this way.
 

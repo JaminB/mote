@@ -140,6 +140,8 @@ pub struct App {
     pub meet: Mutex<meet::Meet>,
     /// How keeping sharing and the UDP port open goes (`steady.rs`, `api::keep_up`).
     pub keep: Mutex<steady::Keep>,
+    /// How often this bridge looks for another one's new address by itself.
+    pub follow: Mutex<remotes::Follow>,
     /// Answers searches while sharing is on, and the meeting point's question while `meet` is on;
     /// `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -678,6 +680,7 @@ async fn run(
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
         meet: Mutex::new(meet::Meet::new(s.meet)),
         keep: Mutex::default(),
+        follow: Mutex::default(),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),

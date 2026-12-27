@@ -24,7 +24,7 @@ There are two ways to connect another Mote: a link, for any of your computers, o
 1. On the computer that shares, under **sharing**, a link is made for you when you turn sharing on. Press **copy link**, or **qr** to show it as a code. **new link** makes another one (up to 8).
 2. Open the link in Mote on the other computer, or open **devices**, then **libraries**, and paste it into **with a link**, then press **connect**. Nothing is contacted until you press it. You can give that library a name.
 
-A link works without asking, for as long as sharing is on, until you **revoke** it. Anyone on your network who has it can see the list, so give it only to your own computers. Each link shows when it was made and when it was last used, and from which address. The link holds the sharing computer's address: when that address changes (a router can hand out a new one), make a new link there.
+A link works without asking, for as long as sharing is on, until you **revoke** it. Anyone on your network who has it can see the list, so give it only to your own computers. Each link shows when it was made and when it was last used, and from which address. The link holds the sharing computer's address, and a router can hand out a new one. When the link also has a Tailscale address and Tailscale runs on both computers, the bridge (0.10) learns the new home address by itself. Without Tailscale, make a new link there. A bridge nearby that allowed this one is looked for again by itself while **find devices** is on. None of this has been run between two computers yet.
 
 ### Nearby
 

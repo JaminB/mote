@@ -10,6 +10,7 @@
 //! object of at most 16 MiB. Loopback is reachable only through `Scope::TestLoopback`, which exists
 //! under `cfg(test)`.
 
+use crate::nearby::{bid_ok, on_link, Net, Window};
 use crate::netguard::{port_ok, v4_private};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
@@ -37,6 +38,9 @@ pub struct Remote {
     pub added: u64,
     /// The link's second address, usually the other machine's Tailscale address.
     pub alt: Option<Ipv4Addr>,
+    /// Its install id, as its own list says (0.10): a search then tells that it moved. Never a reason
+    /// to send the key anywhere: whoever hears the id can repeat it.
+    pub bid: Option<String>,
 }
 
 impl Remote {
@@ -102,6 +106,84 @@ where
     }
     let list = ask(a, m).await.ok()?;
     list_envelope_ok(&list).then_some(a)
+}
+
+/// How often this bridge follows another one's address by itself, whatever a list or a page says.
+#[derive(Debug)]
+pub struct Follow {
+    homes: Window,
+    searches: Window,
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        Follow {
+            homes: Window::new(1, 600_000, 16, 600_000),
+            searches: Window::new(1, 300_000, 1, 300_000),
+        }
+    }
+}
+
+impl Follow {
+    /// May a home address a list named be asked now? Once in 10 minutes for each, 16 in all.
+    pub fn home(&mut self, now: u64, a: Ipv4Addr) -> bool {
+        self.homes.take(now, a)
+    }
+
+    /// May a paired bridge that does not answer be searched for now? Once in 5 minutes; one search
+    /// looks for every one of them.
+    pub fn search(&mut self, now: u64) -> bool {
+        self.searches.take(now, Ipv4Addr::UNSPECIFIED)
+    }
+}
+
+/// The addresses to keep after a list that came over Tailscale (`from`) named the home address `said`
+/// (`said_home`): it takes the place of the stored home address, or an empty second one. The address
+/// that just answered is never touched. `None` when nothing would change, and for a list that came from a
+/// home address: that one is right as it is.
+pub fn learn_home(
+    ip: Ipv4Addr,
+    alt: Option<Ipv4Addr>,
+    from: Ipv4Addr,
+    said: Option<Ipv4Addr>,
+) -> Option<(Ipv4Addr, Option<Ipv4Addr>)> {
+    let s = said.filter(|s| v4_private(*s))?;
+    if !crate::share::v4_cgnat(from) || s == ip || alt == Some(s) {
+        return None;
+    }
+    if from == ip {
+        alt.is_none_or(v4_private).then_some((ip, Some(s)))
+    } else {
+        (alt == Some(from) && v4_private(ip)).then_some((s, alt))
+    }
+}
+
+/// This machine's address on the home network it shares with `to`, when the OS would reach `to` from it
+/// (`route`: `local_ip_toward(to)`). A home address elsewhere is not asked: behind a VPN or a gateway the
+/// same numbers are other people's machines.
+pub fn via_home(route: Option<IpAddr>, nets: &[Net], to: Ipv4Addr) -> Option<Ipv4Addr> {
+    let mine = on_link(nets, to)?.ip;
+    (route == Some(IpAddr::V4(mine))).then_some(mine)
+}
+
+/// The addresses `r` should keep after its list, which came from `from`, named the home address `said`,
+/// once proven: `learn_home` picks them, `via_home` must hold (`mine`), and `ask(a, mine)` (one list request there with the
+/// same key, sent from `mine`) must answer as a bridge. `None`: keep what is stored.
+pub async fn confirm_home<F>(
+    r: &Remote,
+    from: Ipv4Addr,
+    said: Option<Ipv4Addr>,
+    mine: impl FnOnce(Ipv4Addr) -> Option<Ipv4Addr>,
+    ask: impl FnOnce(Ipv4Addr, Ipv4Addr) -> F,
+) -> Option<(Ipv4Addr, Option<Ipv4Addr>)>
+where
+    F: std::future::Future<Output = Result<Vec<u8>, RelayErr>>,
+{
+    let next = learn_home(r.ip, r.alt, from, said)?;
+    let a = said?;
+    let m = mine(a)?;
+    let list = ask(a, m).await.ok()?;
+    list_envelope_ok(&list).then_some(next)
 }
 
 /// A `POST /remotes` body, checked.
@@ -289,6 +371,7 @@ impl Remotes {
             name: name.to_string(),
             added: now,
             alt: n.alt,
+            bid: None,
         };
         self.list.push(r.clone());
         Ok((r, false))
@@ -336,6 +419,37 @@ impl Remotes {
         true
     }
 
+    /// Store the addresses from `confirm_home`, under the same condition as `learn`.
+    pub fn learn_home(
+        &mut self,
+        id: &str,
+        key: &str,
+        was: (Ipv4Addr, Option<Ipv4Addr>),
+        next: (Ipv4Addr, Option<Ipv4Addr>),
+    ) -> bool {
+        let Some(r) = self
+            .list
+            .iter_mut()
+            .find(|r| r.id == id && r.key == key && (r.ip, r.alt) == was)
+        else {
+            return false;
+        };
+        (r.ip, r.alt) = next;
+        was != next
+    }
+
+    /// Store the install id the bridge named in its own list. True when it changed.
+    pub fn learn_bid(&mut self, id: &str, key: &str, bid: &str) -> bool {
+        let Some(r) = self.list.iter_mut().find(|r| r.id == id && r.key == key) else {
+            return false;
+        };
+        if !bid_ok(bid) || r.bid.as_deref() == Some(bid) {
+            return false;
+        }
+        r.bid = Some(bid.to_string());
+        true
+    }
+
     pub fn file_bytes(&self) -> Vec<u8> {
         let list: Vec<Value> = self
             .list
@@ -343,7 +457,7 @@ impl Remotes {
             .map(|r| {
                 json!({ "id": r.id, "ip": r.ip.to_string(), "port": r.port, "key": r.key,
                              "name": r.name, "added": r.added,
-                             "alt": r.alt.map(|a| a.to_string()) })
+                             "alt": r.alt.map(|a| a.to_string()), "bid": r.bid })
             })
             .collect();
         serde_json::to_vec_pretty(&json!({ "v": VERSION, "remotes": list })).unwrap_or_default()
@@ -366,12 +480,19 @@ impl Remotes {
             let body = json!({ "ip": e.get("ip"), "port": e.get("port"), "key": e.get("key"),
                                "name": e.get("name"), "alt": e.get("alt") });
             let n = parse_remote(body.to_string().as_bytes())?;
+            let bid = match e.get("bid") {
+                None | Some(Value::Null) => None,
+                Some(b) => Some(b.as_str().filter(|b| bid_ok(b)).ok_or("bad entry")?),
+            };
             if !id_ok(id) || out.list.iter().any(|r| r.id == id || r.key == n.key) {
                 return Err("bad entry".into());
             }
             let name = n.name.clone();
             out.put(&n, &name, id.into(), added)
                 .map_err(|_| "too many entries")?;
+            if let Some(b) = bid {
+                out.learn_bid(id, &n.key, b);
+            }
         }
         Ok(out)
     }
@@ -662,15 +783,34 @@ async fn sealed_once(
     Ok(plain)
 }
 
-/// The Tailscale address a paired bridge gives for itself (`addrs` in its sealed list).
-pub fn said_alt(list: &[u8]) -> Option<Ipv4Addr> {
+/// The first address of a kind a bridge gives for itself (`addrs` in its list, the first 4).
+fn said(list: &[u8], kind: impl Fn(Ipv4Addr) -> bool) -> Option<Ipv4Addr> {
     let v: Value = serde_json::from_slice(list).ok()?;
     v.get("addrs")?
         .as_array()?
         .iter()
         .take(4)
         .filter_map(|a| a.as_str().and_then(ipv4_strict))
-        .find(|a| crate::share::v4_cgnat(*a))
+        .find(|a| kind(*a))
+}
+
+/// The Tailscale address a bridge gives for itself.
+pub fn said_alt(list: &[u8]) -> Option<Ipv4Addr> {
+    said(list, crate::share::v4_cgnat)
+}
+
+/// The home address a bridge gives for itself (RFC 1918 only).
+pub fn said_home(list: &[u8]) -> Option<Ipv4Addr> {
+    said(list, v4_private)
+}
+
+/// The install id a bridge gives for itself (`bid` in its list, 0.10).
+pub fn said_bid(list: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(list).ok()?;
+    v.get("bid")?
+        .as_str()
+        .filter(|b| bid_ok(b))
+        .map(str::to_string)
 }
 
 fn base(r: &Remote) -> String {
@@ -1050,6 +1190,7 @@ mod tests {
             name: "t".into(),
             added: 0,
             alt: None,
+            bid: None,
         }
     }
 
@@ -1414,6 +1555,177 @@ mod tests {
             assert_eq!(learn_alt(lan, None, Some(ip(not))), None, "{not}");
         }
         assert_eq!(learn_alt(lan, Some(ip("10.0.0.2")), Some(ts)), None);
+    }
+
+    #[test]
+    fn a_list_over_tailscale_corrects_only_the_home_address() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let (old, new, ts) = (ip("192.168.1.20"), ip("192.168.1.31"), ip("100.101.102.103"));
+        let ts2 = ip("100.64.9.9");
+        // accepted: the stored home address replaced in its place, first or second, or an empty one filled
+        assert_eq!(
+            learn_home(old, Some(ts), ts, Some(new)),
+            Some((new, Some(ts)))
+        );
+        assert_eq!(
+            learn_home(ts, Some(old), ts, Some(new)),
+            Some((ts, Some(new)))
+        );
+        assert_eq!(learn_home(ts, None, ts, Some(new)), Some((ts, Some(new))));
+        // refused: nothing said, nothing new
+        assert_eq!(learn_home(old, Some(ts), ts, None), None);
+        assert_eq!(learn_home(old, Some(ts), ts, Some(old)), None);
+        assert_eq!(learn_home(ts, Some(old), ts, Some(old)), None);
+        // a list from the home address itself, also with a second home address the owner gave
+        assert_eq!(learn_home(old, Some(ts), old, Some(new)), None);
+        assert_eq!(
+            learn_home(old, Some(ip("10.0.0.2")), old, Some(new)),
+            None
+        );
+        // not from an address stored for it, and two Tailscale addresses keep their places
+        assert_eq!(learn_home(old, Some(ts), ts2, Some(new)), None);
+        assert_eq!(learn_home(ts, Some(ts2), ts, Some(new)), None);
+        assert_eq!(learn_home(ts2, Some(ts), ts, Some(new)), None);
+        for not in ["100.64.0.7", "203.0.113.7", "127.0.0.1", "169.254.1.1"] {
+            assert_eq!(learn_home(old, Some(ts), ts, Some(ip(not))), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn what_a_list_says_about_its_bridge() {
+        let home: Ipv4Addr = "192.168.1.20".parse().unwrap();
+        let of = |a: &str| said_home(format!(r#"{{"v":1,"addrs":{a}}}"#).as_bytes());
+        assert_eq!(of(r#"["100.101.102.103","192.168.1.20"]"#), Some(home));
+        for none in [
+            "[]",
+            r#"["100.101.102.103"]"#,
+            r#"["203.0.113.7","127.0.0.1"]"#,
+            r#"["desk.example"]"#,
+            r#"["1","2","3","4","192.168.1.20"]"#,
+        ] {
+            assert_eq!(of(none), None, "{none}");
+        }
+        assert_eq!(said_home(b"{}"), None);
+        let bid = |b: &str| said_bid(format!(r#"{{"v":1,"bid":{b}}}"#).as_bytes());
+        assert_eq!(bid(r#""0123456789abcdef""#), Some("0123456789abcdef".into()));
+        for none in [r#""0123456789ABCDEF""#, r#""0123""#, "7", "null"] {
+            assert_eq!(bid(none), None, "{none}");
+        }
+        assert_eq!(said_bid(b"nope"), None);
+    }
+
+    #[test]
+    fn a_home_address_is_asked_only_on_a_network_this_machine_shares() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let mine = ip("192.168.1.5");
+        let nets = [Net {
+            ip: mine,
+            mask: ip("255.255.255.0"),
+        }];
+        let from = |s: &str| Some(IpAddr::V4(ip(s)));
+        let to = ip("192.168.1.31");
+        assert_eq!(via_home(from("192.168.1.5"), &nets, to), Some(mine));
+        assert_eq!(via_home(from("10.13.7.9"), &nets, to), None, "a VPN's way");
+        assert_eq!(via_home(None, &nets, to), None);
+        assert_eq!(
+            via_home(from("192.168.1.5"), &nets, ip("192.168.2.31")),
+            None,
+            "another network, through a gateway"
+        );
+        assert_eq!(via_home(from("192.168.1.5"), &nets, mine), None, "itself");
+        assert_eq!(via_home(from("192.168.1.5"), &[], to), None);
+    }
+
+    #[tokio::test]
+    async fn a_moved_home_address_is_kept_only_after_that_bridge_answered_there() {
+        let p = server(hostile).await;
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let (old, new, ts) = (ip("192.168.1.20"), ip("192.168.1.31"), ip("100.101.102.103"));
+        let me = ip("192.168.1.5");
+        let r = Remote {
+            ip: old,
+            alt: Some(ts),
+            ..at(p, KEY)
+        };
+        let shared = |_| Some(me);
+        // the new address stands in for the in-process server (TestLoopback reaches only 127.0.0.1)
+        let at_port = |port: u16, key: &'static str| {
+            move |a: Ipv4Addr, from: Ipv4Addr| async move {
+                assert_eq!((a, from), (new, me), "only there, from the home network");
+                fetch_list(Scope::TestLoopback, &at(port, key), None, LIST_TIMEOUT).await
+            }
+        };
+        assert_eq!(
+            confirm_home(&r, ts, Some(new), shared, at_port(p, KEY)).await,
+            Some((new, Some(ts)))
+        );
+        let other = "00000000000000000000000000000000";
+        for (key, why) in [
+            (other, "a bridge that refuses the key"),
+            (MOVED, "an answer that is not a list"),
+        ] {
+            let got = confirm_home(&r, ts, Some(new), shared, at_port(p, key)).await;
+            assert_eq!(got, None, "{why}");
+        }
+        let asked = std::cell::Cell::new(0);
+        let count = |_: Ipv4Addr, _: Ipv4Addr| {
+            asked.set(asked.get() + 1);
+            async { Ok(br#"{"v":1,"torrents":[]}"#.to_vec()) }
+        };
+        // not on a shared network, or nothing new: nothing is even asked
+        let elsewhere = |_| None;
+        assert_eq!(
+            confirm_home(&r, ts, Some(new), elsewhere, count).await,
+            None
+        );
+        assert_eq!(confirm_home(&r, ts, Some(old), shared, count).await, None);
+        assert_eq!(confirm_home(&r, old, Some(new), shared, count).await, None);
+        assert_eq!(asked.get(), 0);
+    }
+
+    #[test]
+    fn a_moved_address_and_an_id_are_stored_only_for_the_link_that_said_them() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let (old, new, ts) = (ip("192.168.1.20"), ip("192.168.1.31"), ip("100.101.102.103"));
+        const BID: &str = "0123456789abcdef";
+        let mut link = n("192.168.1.20", KEY);
+        link.alt = Some(ts);
+        let mut r = Remotes::default();
+        r.put(&link, "desk-pc", "a1b2c3d4".into(), 9).unwrap();
+        let (was, next) = ((old, Some(ts)), (new, Some(ts)));
+        assert!(!r.learn_home("a1b2c3d4", MOVED, was, next), "another key");
+        assert!(!r.learn_home("ffffffff", KEY, was, next), "another bridge");
+        let stale = (old, None);
+        assert!(!r.learn_home("a1b2c3d4", KEY, stale, next), "stale snapshot");
+        assert_eq!((r.list[0].ip, r.list[0].alt), was, "nothing changed");
+        assert!(r.learn_home("a1b2c3d4", KEY, was, next));
+        assert_eq!((r.list[0].ip, r.list[0].alt), next);
+
+        assert!(!r.learn_bid("a1b2c3d4", MOVED, BID), "another key");
+        assert!(!r.learn_bid("a1b2c3d4", KEY, "nope"));
+        assert!(r.learn_bid("a1b2c3d4", KEY, BID));
+        assert!(!r.learn_bid("a1b2c3d4", KEY, BID), "already known");
+        assert_eq!(Remotes::parse_file(&r.file_bytes()).unwrap(), r);
+        // the page is not told, and a file with a bad one is refused
+        assert!(!r.to_json(|_| None).to_string().contains(BID));
+        let file = String::from_utf8(r.file_bytes()).unwrap();
+        assert!(Remotes::parse_file(file.replace(BID, "nope").as_bytes()).is_err());
+        // the same link again keeps the id
+        r.put(&link, "desk-pc", "x".into(), 10).unwrap();
+        assert_eq!(r.list[0].bid.as_deref(), Some(BID));
+    }
+
+    #[test]
+    fn following_an_address_is_rare() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let mut f = Follow::default();
+        let (a, b) = (ip("192.168.1.31"), ip("192.168.1.32"));
+        assert!(f.home(0, a) && f.home(0, b));
+        assert!(!f.home(599_999, a));
+        assert!(f.home(600_000, a));
+        let many = (0..40u8).filter(|i| f.home(700_000, Ipv4Addr::new(10, 0, 0, *i)));
+        assert_eq!(many.count(), 15, "16 in ten minutes, one just before");
+        assert!(f.search(0) && !f.search(299_999) && f.search(300_000));
     }
 
     #[test]
