@@ -15,7 +15,7 @@ The loader stays on **finding peers**, or says "No WebRTC peers yet" or "No peer
 The loader stays on **buffering video**, or a playing video stops to buffer.
 
 - Look at the speed and the peers it shows. A few slow peers cannot keep up with a large video; with the bridge, press **warm** on the film's or season's page so it is fetched whole before you watch.
-- "waiting for one piece": one slow peer holds the piece playback needs. The bridge asks another peer for it after a while. It usually resolves by itself.
+- "waiting for one piece": playback needs a piece that is slow to come, although other data arrives. From version 0.9.2 the bridge asks several peers for that piece at once. With large pieces it can still take half a minute. If it stays, few peers have that piece: wait, or press **warm** and watch later. Once that piece has been asked for, the bridge's log says so in a line that starts with `Held:`, at most once a minute for each torrent.
 - "No data for a while": peers stopped sending. Wait, or try again later.
 - Check the bridge's **download** limit and **peers per torrent** on its page.
 
@@ -41,7 +41,21 @@ Another prompt is likely when you first turn on **incoming connections**, sharin
 
 ## A phone remote does not connect
 
-The phone and the TV must be able to reach each other directly, and Mote must be open on the TV. [When it will not connect](remotes.md#when-it-will-not-connect) lists what the phone says and what to do.
+The phone and the TV must be able to reach each other directly, and Mote must be open on the TV. [When it will not connect](remotes.md#when-it-will-not-connect) lists what the phone and the TV say and what to do.
+
+## VPNs, kill switches and Tailscale
+
+Remotes, links between bridges and bridges nearby all need your devices to reach each other directly. A VPN on either one can prevent that. Mote cannot see whether one does, so it only says that it may be the reason.
+
+- **A VPN hides the computer's home address from the browser.** While a VPN carries all traffic, the browser may offer a phone only the VPN's own addresses, which nothing at home can reach. Seen in Chrome on one Windows computer, with the kill switch on and off. A remote then connects only if the computer can reach the phone first.
+- **Let the VPN use your home network.** Many VPN apps have a setting for it, often called "allow LAN" or "local network". Without it nothing at home may reach the computer.
+- **A kill switch** stops traffic that does not go through the VPN. It can also stop Tailscale, which then shows as offline or signed out. If your VPN has split tunneling, let Tailscale's programs bypass the VPN, then sign in to Tailscale again. This was not tried.
+- **Tailscale** must be on and signed in on both devices. It helps links between bridges: a link holds the computer's Tailscale address too, if it had one when the link was made. Bridges nearby are never found over it.
+
+To find out whether the VPN is the reason, you can turn it off on both devices for a minute and try again.
+
+> [!WARNING]
+> While a VPN is off, sites and torrent peers see your home address. Pause what is downloading and quit the bridge before you turn it off (**quit the bridge** on its page), and turn the VPN on again before you start it. A remote does not need the bridge.
 
 ## A file will not play
 

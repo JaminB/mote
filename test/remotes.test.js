@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
-  stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
+  stateWords, joinError, joinDone, joinOnPhone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
 import { fmtBytes } from '../js/format.js'
@@ -441,5 +441,23 @@ describe('lenders: which of your other Motes gives a torrent (0.9)', async () =>
     expect(lenderName(null, null, A)).toBe('')
     expect(lenderName([{ id: 'x1', name: 7 }], L({ x1: lends([A]) }), A), 'a name that is not text').toBe('')
     expect(lenderName(remotes, L({ x1: { relay: true } }), A), 'no torrents').toBe('')
+  })
+})
+
+describe('a join link where no bridge runs', () => {
+  it('tells a phone what the code is for, and which one it needs', () => {
+    for (const p of ['ios', 'android']) {
+      const { title, lines } = joinOnPhone(p)
+      expect(title).toBe('this code is for another device')
+      expect(lines[0]).toMatch(/for another device that runs the bridge.*open devices, then remotes/)
+      expect(lines.join(' ').includes('Termux')).toBe(p === 'android')
+    }
+  })
+  it('leaves a computer to the bridge', () => {
+    for (const p of ['windows', 'macos', 'linux-x64', null]) expect(joinOnPhone(p)).toBeNull()
+  })
+  it('names a changed address as a possible reason for a dead link', () => {
+    expect(joinError(502, 'unreachable', '192.168.1.20:6683').text).toContain('If its address changed since the link was made, make a new link there.')
+    expect(stateWords('offline', { name: 'attic', addr: 'x' }).hint).toBe('If its address changed, make a new link there under devices, then sharing, and open it here.')
   })
 })

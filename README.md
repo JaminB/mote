@@ -32,4 +32,4 @@ The rules for changes (tests and coverage are gates; every user-visible change u
 
 To publish a bridge release: set `version` in `bridge/Cargo.toml`, merge, then push a tag `bridge-v<version>`; `.github/workflows/bridge-release.yml` builds every target and attaches the files. Forks set the repository variable `MOTE_SITE` to their own page address and change `RELEASES` in `js/platform.js`.
 
-License: MIT. Vendored: WebTorrent and ffmpeg.wasm (`vendor/`).
+License: MIT. Vendored: WebTorrent and ffmpeg.wasm (`vendor/`). The bridge is built with a modified copy of [librqbit](https://github.com/ikatson/rqbit) (Copyright 2021 Igor Katson, [Apache License 2.0](https://github.com/JaminB/rqbit/blob/mote-helpers/LICENSE)); the changes are in [our fork](https://github.com/JaminB/rqbit/tree/mote-helpers).

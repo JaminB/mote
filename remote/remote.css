@@ -209,7 +209,10 @@ body.searching .panes .pane { transform: none; opacity: 1; pointer-events: auto;
 .offline { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--s3); padding-bottom: var(--s4); }
 .downcard { display: grid; gap: var(--s4); padding: var(--s5) var(--s4); background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--ctl); border-radius: var(--r); }
 .downcard h2 { margin: 0; font: var(--w-light) var(--t-title)/1.25 var(--font-display); }
-.downcard .acts { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.downcard p { margin: 0; color: var(--dim); }
+.downcard .saw { font-size: var(--t-small); }
+.downcard .help { color: var(--accent); padding: var(--s3) 0; }
+.downcard .acts { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .downcard .btn { min-height: 48px; padding: 0 var(--s5); }
 .offline h3 { margin: var(--s3) 0 0; font: var(--w-bold) var(--t-small)/1.2 var(--font); color: var(--dim); letter-spacing: .04em; }
 
