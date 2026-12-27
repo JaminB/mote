@@ -1071,9 +1071,9 @@ async fn events(
             });
             // the peers one by one only for a torrent a page plays now
             if watched.contains(&id.as_string()) {
-                let lent = app.pull.given_by(&id.0);
+                let lent = app.pull.lent(&id.0);
                 let mut last = before.remove(&id.0).unwrap_or_default();
-                if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids, &mut last) {
+                if let Some(v) = crate::peers::swarm(&h, lent, &app.peer_ids, &mut last) {
                     t["swarm"] = v;
                     told.insert(id.0, last);
                 }
@@ -1486,7 +1486,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.tracker_list = s.tracker_list;
     r.health = s.health;
     r.meet = s.meet;
-    r.from_motes = crate::relay_pull::usable(s.from_motes, crate::relay_pull::AVAILABLE);
+    r.from_motes = s.from_motes;
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
@@ -3573,6 +3573,8 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
     } else {
         Ok(())
     };
+    // what it listed is no reason any more why a torrent is not played from it
+    app.pull.forget_host(&id);
     forget_reached_if_gone(done, &app.reached, &id)
         .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
@@ -3723,6 +3725,8 @@ async fn remotes_relay_list(
         };
         let got = fetch_any(Scope::Lan, &r, ts, etag, LIST_TIMEOUT).await;
         if let Ok((b, from)) = &got {
+            // what it lists: a link never lends, and the page says why
+            app.pull.note_link(&r.id, b, since);
             // its install id and its home address, in its own words (0.10)
             if let Some(bid) = said_bid(b).filter(|x| r.bid.as_ref() != Some(x)) {
                 change_link(&app, |x| x.learn_bid(&r.id, &r.key, &bid));
@@ -3969,7 +3973,8 @@ mod tests {
             "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
             "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
-            "r.from_motes=crate::relay_pull::usable(s.from_motes,crate::relay_pull::AVAILABLE);",
+            "app.pull.note_link(&r.id,b,since);",
+            "app.pull.set_on(s.from_motes);",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
             "{app.pull.forget_host(gone);}drop(n);",
             // a play key in any path ends its link before anything else is looked at
@@ -4702,9 +4707,9 @@ mod tests {
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
             "letwatched=app.viewers.lock().unwrap().watched(now());",
-            "ifwatched.contains(&id.as_string()){letlent=app.pull.given_by(&id.0);",
+            "ifwatched.contains(&id.as_string()){letlent=app.pull.lent(&id.0);",
             "letmutlast=before.remove(&id.0).unwrap_or_default();",
-            "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
+            "crate::peers::swarm(&h,lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }

@@ -69,7 +69,7 @@ A bridge can also give another of your bridges the parts of a torrent it has alr
 - **On the computer that has the files:** under **sharing**, then **allowed**, tick **can play from here** beside the other bridge. You can also tick "also let … play what this computer has downloaded" on the card when you allow it.
 - **On the computer that plays:** open **settings**, then **network**, and turn on **play from your other Motes** (under **other devices**).
 
-While pieces come from your other Mote, the player says so where it names peers: "from Desk", or "from Desk and 3 peers". This works with a bridge 0.9 or newer, on Windows and Linux only: on macOS and Android the setting is replaced by a line saying it is not available on that computer. It is never used for a private torrent. [Streaming between your Motes](motes.md) says exactly what happens, and when it falls back to the swarm.
+While pieces come from your other Mote, the player says so where it names peers: "from Desk", or "from Desk and 3 peers". This works with a bridge 0.9 or newer; with 0.9 on Windows and Linux only, where on macOS and Android a line says it is not available on that computer. It is never used for a private torrent. [Streaming between your Motes](motes.md) says exactly what happens, and when it falls back to the swarm.
 
 ## What each side learns
 
