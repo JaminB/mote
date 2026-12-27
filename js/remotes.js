@@ -312,6 +312,7 @@ export const TEXT = {
   shareUnread: 'The bridge did not say how sharing stands. Asking again…',
   noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
   unknown: 'That bridge is not connected here.',
+  footerLends: name => `Opening one adds it to your library, and this computer fetches it. What ${name} has downloaded can come from there while “play from your other Motes” is on; the rest comes from peers.`,
   footer: name => `Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from ${name}.`,
   removeAsk: name => `remove ${name}?`,
   removeBody: 'This computer forgets the link. Things you opened from it stay in your library.',

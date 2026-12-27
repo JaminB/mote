@@ -7128,15 +7128,15 @@ function askNewLink () {
   confirmBox(LTEXT.newLink, [h('p', {}, LTEXT.listOnly),
     overLan(location)
       ? h('p', { class: 'small' }, LTEXT.notHere)
-      : h('label', { class: 'opt askstream', data: { pad: 'no' } }, box, h('span', {}, LTEXT.box, h('small', { id: 'nl-note' }, LTEXT.boxNote)))
+      : h('label', { class: 'opt playbox', data: { pad: 'no' } }, box, h('span', {}, LTEXT.box, h('small', { id: 'nl-note' }, LTEXT.boxNote)))
   ], [{ label: LTEXT.make, padNo: true, run: () => newShareLink({ play: box.checked }) }])
 }
 // All 8 places taken: the codes themselves, each with its revoke.
 async function codesFull () {
   await Promise.all([loadShare({ changed: true }), loadNearby()])
-  confirmBox(LTEXT.newLink, [h('p', {}, LTEXT.full), h('div', { class: 'list' }, playsNow().filter(p => p.row.act === 'revoke').map(p =>
-    h('div', { class: 'row' }, h('div', { class: 'rmain' }, h('span', { class: 'rt' }, p.row.text)),
-      h('div', { class: 'ract' }, h('button', { class: 'link danger', type: 'button', data: { pad: 'no' }, 'aria-label': 'Revoke the code ' + p.row.text, onclick: () => askRevokeCode(p) }, 'revoke')))))], [])
+  confirmBox(LTEXT.newLink, [h('p', {}, LTEXT.full), h('ul', { class: 'codelist' }, playsNow().map((p, i) => p.row.act === 'revoke' && h('li', {},
+    h('span', {}, `code ${i + 1}`, h('small', {}, p.row.text)),
+    h('button', { class: 'link danger', type: 'button', data: { pad: 'no' }, 'aria-label': `Revoke code ${i + 1}`, onclick: () => askRevokeCode(p) }, 'revoke'))))], [])
 }
 function askRevoke (l) {
   confirmBox(BTEXT.revokeAsk, [h('p', {}, BTEXT.revokeBody)], [{
@@ -7584,7 +7584,7 @@ function showRemote ({ quiet = false } = {}) {
     if (l.truncated) body.push(h('p', { class: 'small' }, BTEXT.shown(l.torrents.length)))
   }
   const fk = focusKeyOf(document.activeElement); const y = scrollY
-  view.replaceChildren(back, head, ...body, h('footer', { class: 'fine' }, BTEXT.footer(x.name)))
+  view.replaceChildren(back, head, ...body, h('footer', { class: 'fine' }, (R.listings.get(x.id)?.relay === true ? BTEXT.footerLends : BTEXT.footer)(x.name)))
   followChoice()
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)

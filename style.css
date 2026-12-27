@@ -670,8 +670,12 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
 .ract .pstream { margin-right: var(--s3); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
+.playbox { display: flex; align-items: flex-start; gap: var(--s2); line-height: 1.4; }
+.playbox small, .codelist small { display: block; color: var(--dim); font-size: var(--t-small); }
+.codelist { list-style: none; margin: var(--s3) 0 0; padding: 0; }
+.codelist li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s2) 0; border-top: 1px solid var(--line); }
 .codeleft { font-variant-numeric: tabular-nums; }
-.tag.new { margin-left: var(--s2); color: var(--accent); font-size: var(--t-small); }
+.tag.new { color: var(--accent); font-size: var(--t-small); }
 .whynot { margin: var(--s2) 0 0; }
 .askacts { display: flex; align-items: center; gap: var(--s2); }
 .askacts .link { margin-left: auto; font-size: var(--t-small); }
