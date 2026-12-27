@@ -6,9 +6,11 @@
 //
 // read(start, length) -> Promise<Uint8Array> is the only I/O; everything else is pure.
 
-const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEKID: 0x53ab, SEEKPOS: 0x53ac, INFO: 0x1549a966, SCALE: 0x2ad7b1, DURATION: 0x4489, CLUSTER: 0x1f43b675, CUES: 0x1c53bb6b, CUEPOINT: 0xbb, CUETIME: 0xb3, CUETRACKPOS: 0xb7, CUECLUSTERPOS: 0xf1 }
+const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEKID: 0x53ab, SEEKPOS: 0x53ac, INFO: 0x1549a966, SCALE: 0x2ad7b1, DURATION: 0x4489, CLUSTER: 0x1f43b675, CLUSTERTIME: 0xe7, CUES: 0x1c53bb6b, CUEPOINT: 0xbb, CUETIME: 0xb3, CUETRACKPOS: 0xb7, CUECLUSTERPOS: 0xf1 }
 const MAX_LEVEL1 = 400 // level-1 elements to step over before the first cluster (attachments, tags...)
 export const MAX_SLICE = 256 * 1024 * 1024 // most bytes worth fetching for one chunk of audio
+const PEEK_CLUSTER = 64 // bytes that hold a cluster's own time (first in it, or after a checksum)
+const END_MARGIN = 0.25 // s past the wanted end the next cluster must begin at
 const MAX_BODY = 48 * 1024 * 1024 // refuse absurd SeekHead / Info / Cues sizes
 
 /** Element header at offset o: { id, size (-1 = unknown), len (header bytes) }, or null if bytes run out. */
@@ -71,7 +73,7 @@ export function parseCues (body, segStart, scale) {
 /**
  * Index a Matroska file. Returns null when it is not Matroska or has no usable Cues (the caller
  * then falls back to another way of feeding ffmpeg).
- * -> { head, dataEnd, cues: [{ t seconds, pos bytes }], duration seconds | null, start seconds }
+ * -> { head, dataEnd, scale (ns per tick), cues: [{ t seconds, pos bytes }], duration seconds | null, start seconds }
  *    start = timestamp of the first cluster. Players show the film from 0, so add it to player time
  *    to get a timestamp in the file.
  *    head = offset of the first cluster: bytes [0, head) are the header ffmpeg needs.
@@ -121,6 +123,7 @@ export async function indexMkv (read, size) {
   return {
     head,
     dataEnd: cuesAt > head ? cuesAt : size, // Cues written after the clusters mark where they end
+    scale,
     cues,
     start: cues[0].pos === head ? cues[0].t : 0,
     duration: Number.isFinite(duration) && duration > 0 ? duration * scale / 1e9 : null
@@ -142,9 +145,25 @@ export function clusterRange (index, t0, t1, lead = 0.5, tail = 1) {
   return { start, end }
 }
 
+function joined (parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let o = 0
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
+}
+
+/** When the cluster at the start of b begins, in seconds of the file: null when that cannot be read there. */
+function clusterTime (b, scale) {
+  const h = readHeader(b, 0)
+  if (h?.id !== ID.CLUSTER) return null
+  const t = children(b.subarray(h.len)).find(c => c.id === ID.CLUSTERTIME)
+  return t ? readUint(t.data) * scale / 1e9 : null
+}
+
 /**
  * Cuts the file for the converter (fixaudio.js), like asfSlicer: `header()` and `body(t0, t1)` -> the
- * clusters around t0..t1. read(start, length) must return exactly that many bytes (audioguard.js exactReader).
+ * clusters around t0..t1. A cue is a keyframe's time and its cluster may begin seconds before it, so the cluster
+ * after the slice is asked when it begins, and while that is too early the slice goes on to the next cue. read(start, length) must return exactly that many bytes (audioguard.js exactReader).
  */
 export function mkvSlicer (index, read) {
   return {
@@ -152,10 +171,21 @@ export function mkvSlicer (index, read) {
     start: index.start || 0,
     duration: index.duration,
     header: () => read(0, index.head),
-    body (t0, t1) {
+    async body (t0, t1) {
+      const { cues, dataEnd, scale = 1e6 } = index
       const { start, end } = clusterRange(index, t0, t1)
-      if (end - start > MAX_SLICE) return Promise.reject(new Error('this file\'s index is too coarse to convert in place'))
-      return read(start, end - start)
+      if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
+      const parts = []
+      for (let from = start, to = end; ;) {
+        const b = await read(from, Math.min(to + PEEK_CLUSTER, dataEnd) - from)
+        parts.push(b.subarray(0, to - from))
+        const next = to < dataEnd ? clusterTime(b.subarray(to - from), scale) : null
+        if (next === null || next >= t1 + END_MARGIN) break
+        from = to
+        to = cues.find(c => c.pos > from)?.pos ?? dataEnd
+        if (to - start > MAX_SLICE) break
+      }
+      return parts.length > 1 ? joined(parts) : parts[0]
     }
   }
 }

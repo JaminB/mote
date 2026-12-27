@@ -108,6 +108,10 @@ describe('indexMkv', () => {
     const f = build({ unknownSegment: true })
     expect((await indexMkv(reader(f.bytes), f.bytes.length)).cues).toHaveLength(6)
   })
+  it('keeps the time scale, for the clusters\' own times', async () => {
+    const f = build({ scale: 5e5 })
+    expect((await indexMkv(reader(f.bytes), f.bytes.length)).scale).toBe(5e5)
+  })
   it('has no duration when Info does not give a sane one', async () => {
     const f = build({ duration: 0 })
     expect((await indexMkv(reader(f.bytes), f.bytes.length)).duration).toBeNull()
@@ -159,13 +163,51 @@ describe('mkvSlicer', () => {
     expect(s).toMatchObject({ head: 1000, start: 7, duration: 30 })
     expect((await s.header()).length).toBe(1000)
     expect((await s.body(10, 20)).length).toBe(4000)
-    expect(calls).toEqual([[0, 1000], [2000, 4000]])
+    expect(calls).toEqual([[0, 1000], [2000, 4064]]) // and a peek at the cluster after the stretch
     expect(mkvSlicer({ ...ix, start: undefined }, () => {}).start).toBe(0)
   })
   it('refuses a stretch whose clusters are too far apart to fetch', async () => {
     const coarse = { head: 10, dataEnd: MAX_SLICE + 100, cues: [{ t: 0, pos: 10 }] }
     const read = async () => { throw new Error('must not read') }
     await expect(mkvSlicer(coarse, read).body(0, 10)).rejects.toThrow(/too coarse/)
+  })
+
+  // A cue gives a keyframe's time; its cluster may begin seconds earlier, with sound still wanted.
+  const cluster = (ms, crc = false) => { const b = new Uint8Array(1000); b.set(cat([idBytes(CLUSTER), sizeBytes(992), crc ? el(0xbf, [1, 2, 3, 4]) : [], el(0xe7, uint(ms))])); return b }
+  function film (times, over = {}) {
+    const bytes = new Uint8Array(1000 + times.length * 1000)
+    times.forEach((ms, i) => bytes.set(cluster(ms, i % 2 === 1), 1000 + i * 1000))
+    const read = reader(bytes)
+    return { read, bytes, s: mkvSlicer({ ...ix, dataEnd: bytes.length, ...over }, read) }
+  }
+  it('reads on when the cluster at the end begins before the wanted seconds are over', async () => {
+    const { s, read, bytes } = film([0, 5000, 10000, 13500, 19000, 24000])
+    const body = await s.body(4, 13.8) // the cue at 15 s ends it, but that cluster begins at 13.5 s
+    expect(read.calls).toEqual([[1000, 3064], [4000, 1064]])
+    expect([...body]).toEqual([...bytes.subarray(1000, 5000)])
+  })
+  it('reads on past several such clusters, to the end of the file if it must', async () => {
+    const { s, read } = film([0, 5000, 10000, 11000, 12000, 12100])
+    expect((await s.body(4, 13.8)).length).toBe(6000)
+    expect(read.calls).toEqual([[1000, 3064], [4000, 1064], [5000, 1064], [6000, 1000]])
+  })
+  it('stops where the cluster begins late enough, by the file\'s own time scale', async () => {
+    const { s, read } = film([0, 5000, 10000, 15000, 20000, 25000])
+    expect((await s.body(4, 13.8)).length).toBe(3000)
+    expect(read.calls).toHaveLength(1)
+    // half-millisecond ticks: 15000 is 7.5 s
+    expect((await film([0, 5000, 10000, 15000, 20000, 29000], { scale: 5e5 }).s.body(4, 13.8)).length).toBe(5000)
+  })
+  it('takes the slice as it is when the next cluster cannot be read, or reading on would be too much', async () => {
+    const { bytes } = film([0, 5000, 10000, 13500, 19000, 24000])
+    bytes.fill(0, 4000, 4064)
+    expect((await mkvSlicer({ ...ix, dataEnd: 7000 }, reader(bytes)).body(4, 13.8)).length).toBe(3000)
+    const untimed = new Uint8Array(64); untimed.set(cat([idBytes(CLUSTER), sizeBytes(992), el(0xa3, [1])]))
+    bytes.set(untimed, 4000)
+    expect((await mkvSlicer({ ...ix, dataEnd: 7000 }, reader(bytes)).body(4, 13.8)).length).toBe(3000)
+    const far = { head: 10, dataEnd: MAX_SLICE + 5000, cues: [{ t: 0, pos: 10 }, { t: 15, pos: 2010 }, { t: 20, pos: MAX_SLICE + 2000 }] }
+    const read = async (a, n) => { if (n > 5000) throw new Error('must not read'); const b = new Uint8Array(n); b.set(cluster(13500).subarray(0, 64), 2000); return b }
+    expect((await mkvSlicer(far, read).body(0, 13.8)).length).toBe(2000)
   })
 })
 

@@ -36,7 +36,8 @@ describe('chunkArgs: ffmpeg\'s arguments for one chunk', () => {
   it('cuts a slice that keeps its timestamps at the absolute time', () => {
     const a = chunkArgs({ ...base, abs: true, start: 2 })
     expect(a.slice(0, 8)).toEqual(['-hide_banner', '-copyts', '-i', '/in/input', '-ss', '32', '-t', '10'])
-    expect(af(a)).toBe(`aresample=48000:async=1:first_pts=${32 * 48000}`)
+    // to 48 kHz first: first_pts and the gap filling go wrong when they also change the rate (44.1 kHz)
+    expect(af(a)).toBe(`aresample=48000,aresample=48000:async=1:first_pts=${32 * 48000}`)
   })
 
   it('has no first_pts for a slice of a file that is only sound', () => {
@@ -55,7 +56,7 @@ describe('chunkArgs: ffmpeg\'s arguments for one chunk', () => {
     expect(a).not.toContain('-t')
     expect(a.slice(0, 4)).toEqual(['-hide_banner', '-copyts', '-i', '/in/input'])
     expect(af(a)).toBe('aresample=48000:async=1,atrim=start=30:end=40,asetpts=PTS-STARTPTS,atempo=1.5')
-    expect(af(chunkArgs({ ...base, abs: true, start: 1, rate: 3 }))).toBe(`aresample=48000:async=1:first_pts=${31 * 48000},atrim=start=31:end=41,asetpts=PTS-STARTPTS,atempo=2,atempo=1.5`)
+    expect(af(chunkArgs({ ...base, abs: true, start: 1, rate: 3 }))).toBe(`aresample=48000,aresample=48000:async=1:first_pts=${31 * 48000},atrim=start=31:end=41,asetpts=PTS-STARTPTS,atempo=2,atempo=1.5`)
   })
 
   it('writes interleaved 16-bit stereo to the output named', () => {

@@ -29,12 +29,14 @@ export function atempoChain (rate) {
  * abs: the input is a slice whose packets keep the file's timestamps (from `start` on): keep them (-copyts)
  * and cut at the absolute time. Otherwise the input is the whole file and ffmpeg seeks in it.
  * gapless: no first_pts (a slice of a file that is only sound; first_pts there dropped far more than the lead).
+ * A slice's sound goes to `sr` before that: first_pts and the gap filling misplace it when they also change the
+ * rate (44.1 kHz).
  * rate: playback rate; away from 1 the cut is made before atempo (a cut after it would count sped-up time).
  */
 export function chunkArgs ({ idx, chunk, sr, path, out, abs = false, start = 0, gapless = false, rate = 1 }) {
   const from = idx * chunk + (abs ? start : 0)
   // time without audio packets (a gap, a track that starts late) becomes silence, so what follows stays in sync
-  const fill = gapless ? `aresample=${sr}:async=1` : `aresample=${sr}:async=1:first_pts=${Math.round((abs ? from : 0) * sr)}`
+  const fill = gapless ? `aresample=${sr}:async=1` : `${abs ? `aresample=${sr},` : ''}aresample=${sr}:async=1:first_pts=${Math.round((abs ? from : 0) * sr)}`
   const tempo = atempoChain(rate)
   const tail = ['-ac', '2', '-ar', String(sr), '-f', 's16le', '-y', out]
   const pick = ['-map', '0:a:0', '-vn', '-sn', '-dn']

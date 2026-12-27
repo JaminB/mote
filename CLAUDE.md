@@ -907,6 +907,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   decodes it. ASF without a fixed packet size, or a live broadcast, is copied whole. A part of a book starts only once
   20 s are converted (a second or two), so the gap between files is longer than for MP3.
   `.ac3`/`.dts` files are not counted as audio (beside a film they are its other soundtracks), so they never reach the dock.
+* A Matroska film's slices for the converter (`mkvSlicer`): a cue gives a keyframe's time, and its cluster may begin up to a
+  few seconds earlier, so a slice cut at the cue lost the last sound of its 10 s (up to 1.6 s, 0 to 6% of the chunks of a
+  film). The cluster after the slice is now asked when it begins and the slice goes on while that is too early. A slice's
+  sound goes to 48 kHz before ffmpeg places it: 44.1 and 32 kHz tracks lost more sound with every chunk. Checked in the
+  vendored converter in headless Chrome: made AC3 and DTS files (length, gaps, the tone's place) and nine real films
+  against native ffmpeg; 48 kHz output is unchanged byte for byte. Not checked by ear.
 * A film that plays with no buffered ranges (`mediaFacts` `blind`, `bufferStep` in `stages.js`): Chrome 159 on Windows
   played one Matroska file (HEVC, two AAC tracks, 40 text tracks, a negative start time) with `video.buffered` empty the
   whole time, so the loader's "seconds ahead" never came and it sat on "buffering video" for ever, at any download
