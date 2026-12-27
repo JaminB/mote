@@ -1357,7 +1357,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   WebTorrent itself uses; nothing is relayed through a TURN server, so two devices that cannot reach each other directly do not
   connect. **Why not** is said by stage on both screens (`failState` / `statusLine` in `pad-remote.js`, `hostTrouble` in
   `pad-tv.js`): no tracker reached (`unmet`; the page: `hostSignal`'s `onReach`), no answer (`asleep`), an answer and no channel
-  (`apart`, with what ICE saw by kind and count, never an address: `iceSaw`; the page: `onTrouble`, told for 10 minutes), a
+  (`apart`, with what ICE saw by kind and count, never an address: `iceSaw`; the page: `onTrouble`, only when no phone connected
+  since that offer, told for 10 minutes, `ageing`), a
   break while setting up (`cut`). A VPN, a firewall, a guest network are only ever "may be": the page cannot see one. Known
   gaps: behind a VPN that carries the default route Chrome offers no home address (measured on one Windows PC), so a phone at home may not get
   through and the words cannot name the VPN; a page whose offer never came (its tracker down on one side only) shows nothing;

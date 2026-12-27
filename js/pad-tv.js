@@ -301,6 +301,26 @@ export function hostTrouble ({ reach = null, trouble = null, now = 0 } = {}) {
   const none = who => `The browser on ${who} gave no address to connect to. A setting or an extension there may have turned WebRTC off.`
   return { text, note: saw && !hasAny(saw.mine) ? none('this device') : saw && !hasAny(saw.theirs) ? none('the phone') : APART, detail: sawWords(saw, 'this device', 'the phone') }
 }
+/** When hostTrouble's words change next by themselves: ms from now, or null (nothing shown, or nothing that ages). */
+export function troubleNext ({ reach = null, trouble = null, now = 0 } = {}) {
+  const age = trouble ? now - trouble.at : Infinity
+  return reach === false || age > TROUBLE_MS ? null : Math.min(60e3 - age % 60e3, TROUBLE_MS - age + 1)
+}
+
+/**
+ * Draws again when what is shown gets old. next(): ms until then or null; draw() -> is it still on screen?
+ * arm() after every draw: one timer at most, and none while nothing is shown.
+ */
+export function ageing ({ next, draw, timers = globalThis }) {
+  let t = null
+  const arm = () => {
+    timers.clearTimeout(t); t = null
+    const ms = next()
+    if (ms != null) t = timers.setTimeout(() => { t = null; if (draw()) arm() }, ms)
+  }
+  return { arm }
+}
+
 const hasAny = o => o.near || o.far
 
 /** One remote's line in the list. pad: checkHost's entry; live: connected now; now: ms. */

@@ -72,7 +72,7 @@ function fakeNet ({ dropAnswers = false, noChannel = false, seedersApart = false
     async setLocalDescription (d) { this.localDescription = d }
     async setRemoteDescription (d) {
       this.remoteDescription = d
-      if (d.type !== 'answer' || noChannel) return
+      if (d.type !== 'answer' || net.noChannel) return
       const other = byFp.get(/sha-256 (\S+)/.exec(d.sdp)[1])
       const theirs = dc(this.dc.label)
       theirs.peer = this.dc; this.dc.peer = theirs
@@ -85,7 +85,7 @@ function fakeNet ({ dropAnswers = false, noChannel = false, seedersApart = false
 
     close () { this.dc?.close(); this.closed = true }
   }
-  const net = { WS, RTC, mute: false, offered: 0 }
+  const net = { WS, RTC, mute: false, offered: 0, noChannel }
   return net
 }
 
@@ -314,6 +314,32 @@ describe('a remote and the page', () => {
       await settle()
       expect(ev.trouble).toHaveLength(1)
       expect(ev.reach).toEqual([true])
+      host.stop()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('a try that failed is not told once a later one connected', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      const net = fakeNet({ noChannel: true })
+      const { host, ev, connect } = await setup(net)
+      const first = connect().catch(e => e.code)
+      await until(() => net.offered === 1); await settle()
+      await vi.advanceTimersByTimeAsync(OPEN_MS)
+      expect(await first).toBe('unreachable')
+      net.noChannel = false
+      let on = false; connect().then(() => { on = true })
+      await until(() => on); await settle()
+      expect(ev.live).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(CHANNEL_MS) // the first try's time runs out on the page
+      await settle()
+      expect(ev.trouble).toEqual([])
+      net.noChannel = true // a try after it is told
+      const third = connect().catch(e => e.code)
+      await until(() => net.offered === 3); await settle()
+      await vi.advanceTimersByTimeAsync(CHANNEL_MS); await settle()
+      expect(await third).toBe('unreachable')
+      expect(ev.trouble).toHaveLength(1)
       host.stop()
     } finally { vi.useRealTimers() }
   })

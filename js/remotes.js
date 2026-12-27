@@ -307,10 +307,10 @@ export const TEXT = {
   connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other bridge. It sees this computer’s address and when it asks.',
   namePlaceholder: 'name, e.g. desk-pc',
   needsBridge: 'Connecting to another bridge goes through the bridge on this computer: a web page cannot reach other computers on your network itself.',
-  phoneAsk: 'this code is for another computer',
-  phoneBody: 'It links two computers that run the bridge. To use this phone with that computer, make it a remote: on that computer open devices, then remotes, press “pair a remote”, and scan the code it shows.',
+  phoneAsk: 'this code is for another device',
+  phoneBody: 'It is for another device that runs the bridge. To use this phone with the computer that showed it, make it a remote: on that computer open devices, then remotes, press “pair a remote”, and scan the code it shows.',
   phoneRemote: 'A remote moves around and plays things on that computer. It does not show its library here.',
-  phoneAndroid: 'Android can also run the bridge, in Termux. Then open this link again.',
+  phoneAndroid: 'This phone can run the bridge too, in Termux. With it running, open this link again.',
   tooOld: 'Sharing and connecting need bridge 0.6.0 or newer.',
   noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
   unknown: 'That bridge is not connected here.',
@@ -359,7 +359,7 @@ export function joinError (status, error = '', addr = '') {
   if (status === 409 && /remembers|at most 8/.test(e)) return { tone: 'bad', text: 'This bridge already remembers 8 others. Remove one first.' }
   if (status === 409) return { tone: 'bad', text: TEXT.noData }
   if (status === 404) return { tone: 'bad', text: TEXT.tooOld }
-  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Check that sharing is on there and that both computers are on the same network. If its address changed since the link was made, make a new link there.` }
+  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Check that sharing is on there and that both devices are on the same network, or both on Tailscale. If its address changed since the link was made, make a new link there.` }
   if (status === 400) return { tone: 'bad', text: 'That is not a link from a bridge.' }
   return { tone: 'bad', text: `That bridge sent an answer this page cannot read${e ? ' (' + e + ')' : ''}.` }
 }

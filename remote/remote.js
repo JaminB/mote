@@ -62,6 +62,8 @@ save() // a first visit keeps its new install id
 
 const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile })
 const tvName = () => S.tv?.name || 'Mote'
+// this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
+const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
 const live = () => S.state === 'live' && !!S.sess
 
 /* ---- haptics: Android only; iOS has none, and the press paints at once instead ---- */
@@ -129,7 +131,7 @@ function retryNow () { S.attempt = 0; connect() }
 function undoPair (st) {
   const back = S.undo; S.undo = null
   S.rec = checkPhone({ ...S.rec, tvs: back.tvs }); save()
-  toast(statusLine(st, tvName()).text, 'bad')
+  toast(statusLine(st, tvName(), { fresh: true }).text, 'bad')
   if (S.rec.tvs.length) switchTo(S.rec.tvs[0]); else { S.tv = null; setState('idle'); pairScreen() }
 }
 
@@ -611,7 +613,7 @@ function drawHead () {
 function drawStatus () {
   const { dot, status, pad, down } = S.el
   if (!dot) return
-  const line = statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, mobile: navigator.connection?.type === 'cellular' })
+  const line = statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, fresh: fresh(), mobile: navigator.connection?.type === 'cellular' })
   dot.className = 'dot ' + line.dot
   const screen = screenOf({ state: S.state, paired: !!S.tv })
   status.replaceChildren(...(screen === 'down' ? [] : [line.text && h('span', {}, line.text)].filter(Boolean)))

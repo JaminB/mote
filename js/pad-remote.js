@@ -271,12 +271,15 @@ export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'go
 /** Stages a connection that worked before is tried again after (retryDelay), before the phone says so. */
 export const RETRIED = new Set(['unmet', 'asleep', 'apart', 'cut'])
 
+const NEW_LINK = 'The link may also have run out: it works for 10 minutes. For a new one, open devices, then remotes on the TV, and press “pair a remote”.'
+
 /**
  * What to say under the header, and on the card when it is not connected. tv: the page's name; gesture: the TV
- * needs a press; others: remotes also connected; saw: iceSaw's, for 'apart'; mobile: the browser says this
+ * needs a press; others: remotes also connected; fresh: this pairing never connected, so its
+ * link may have run out; saw: iceSaw's, for 'apart'; mobile: the browser says this
  * phone is on mobile data. -> { dot, text, note, detail, retry, forget, check (link to what to check) }
  */
-export function statusLine (state, tv, { gesture = false, others = [], saw = null, mobile = false } = {}) {
+export function statusLine (state, tv, { gesture = false, others = [], saw = null, mobile = false, fresh = false } = {}) {
   const name = tv || 'Mote'
   // a page without a bridge has no name of its own: "Mote is not answering. Mote must be open" says nothing
   const it = name === 'Mote' ? 'the TV' : name
@@ -289,8 +292,10 @@ export function statusLine (state, tv, { gesture = false, others = [], saw = nul
       if (others.length) return { dot: 'live', text: `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} also connected.` }
       return { dot: 'live', text: '' }
     case 'lost': return { dot: 'warn', text: `Lost ${name}. Reconnecting…` }
-    case 'asleep': return { dot: 'off', text: `${It} is not answering. Mote must be open on it, in a tab you can see.`, note: `If it is open there, look on ${it} under devices, then remotes: it says when it cannot be reached.`, retry: true, check: true }
-    case 'gone': return { dot: 'off', text: `Removed on ${name}.`, forget: true }
+    case 'asleep': return { dot: 'off', text: `${It} is not answering. Mote must be open on it, in a tab you can see.`, note: fresh ? NEW_LINK : `If it is open there, look on ${it} under devices, then remotes: it says when it cannot be reached.`, retry: true, check: true }
+    case 'gone':
+      if (fresh) return { dot: 'off', text: 'That link no longer works: it ran out or was removed. Make a new one on the TV.', forget: true }
+      return { dot: 'off', text: `Removed on ${name}.`, forget: true }
     case 'used': return { dot: 'off', text: 'That link is used up. Make a new one on the TV.', forget: true }
     case 'fake': return { dot: 'bad', text: `Something answered as ${name} but could not prove it. Pair again.`, forget: true }
     case 'offline': return { dot: 'off', text: 'This phone is offline.', note: 'Connect it to a network, best the same Wi-Fi as the TV.', retry: true }

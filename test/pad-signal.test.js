@@ -211,11 +211,21 @@ describe('padSignal', () => {
     vi.advanceTimersByTime(5000)
     await expect(p).rejects.toMatchObject({ code: 'offline' })
   })
-  it('does not count a tracker that was up and closed as a failure', async () => {
+  it('is offline at once when every tracker that was up closed: no answer can come', async () => {
+    const { WS, all } = fakeWs()
+    const p = go(WS)
+    all[0].open(); all[1].open(); all[0].drop(); all[1].drop() // the clock never moves
+    await expect(p).rejects.toMatchObject({ code: 'offline' })
+  })
+  it('waits on while one tracker is left, and is offline when the one left never connected', async () => {
     const { WS, all } = fakeWs()
     const p = go(WS, { timeoutMs: 1000 })
-    all[0].open(); all[0].drop(); all[1].open(); all[1].drop()
+    all[0].open(); all[0].drop(); all[1].open()
     vi.advanceTimersByTime(1000)
     await expect(p).rejects.toMatchObject({ code: 'timeout' })
+    const q = go(WS, { timeoutMs: 1000 })
+    all[2].open(); all[2].drop()
+    vi.advanceTimersByTime(1000)
+    await expect(q).rejects.toMatchObject({ code: 'offline' })
   })
 })

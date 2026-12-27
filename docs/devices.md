@@ -1,6 +1,6 @@
 # Other devices and sharing
 
-When you run the bridge on more than one computer, each Mote can show what the others have. You share a bridge's list with a link or with a bridge nearby, and the other Mote shows it as a library beside its own. With one more switch on each side, one Mote can also play from what another has already downloaded. Everything here needs the bridge on both computers. All of it is under **devices**.
+When you run the bridge on more than one device, each Mote can show what the others have. You share a bridge's list with a link or with a bridge nearby, and the other Mote shows it as a library beside its own. With one more switch on each side, one Mote can also play from what another has already downloaded. Everything here needs the bridge on both devices: computers, or an Android phone with the bridge in Termux. All of it is under **devices**.
 
 > [!NOTE]
 > Sharing, links, bridges nearby and playing from your other Motes have been tested only inside the bridge's own tests and in headless Chrome against stand-ins. They have never been run between two real bridges, on a real network or over Tailscale.
@@ -19,6 +19,8 @@ While sharing is on, **sharing** shows this computer's addresses, the bridges ne
 
 There are two ways to connect another Mote: a link, for any of your computers, or **nearby**, for one on the same home network.
 
+**What each gives you.** A link shares the list only: names, file lists and magnet links. Playing from what the other Mote has downloaded needs that Mote to allow yours under **nearby** first, and asking there works on the same home network only, not over Tailscale. Once allowed, it goes on working over Tailscale too. A bridge on Android or macOS cannot play from another Mote yet.
+
 ### With a link
 
 1. On the computer that shares, under **sharing**, a link is made for you when you turn sharing on. Press **copy link**, or **qr** to show it as a code. **new link** makes another one (up to 8).
@@ -26,7 +28,7 @@ There are two ways to connect another Mote: a link, for any of your computers, o
 
 A link works without asking, for as long as sharing is on, until you **revoke** it. Anyone on your network who has it can see the list, so give it only to your own computers. Each link shows when it was made and when it was last used, and from which address. The link holds the sharing computer's address: when that address changes (a router can hand out a new one), make a new link there.
 
-The code is for another computer that runs the bridge. Opened on a phone without the bridge, Mote says so: "this code is for another computer". To use the phone with that computer, make it a remote instead: on the computer, open **devices**, then **remotes** (see [Remotes](remotes.md#pair-a-phone)). A remote moves around and plays things on that computer; it does not show its library on the phone.
+The code is for another device that runs the bridge. Opened on a phone where no bridge runs, Mote says so: "this code is for another device". An Android phone can run the bridge (see [Get it](bridge.md#get-it)) and then open the link. To use a phone without it with that computer, make it a remote instead: on the computer, open **devices**, then **remotes** (see [Remotes](remotes.md#pair-a-phone)). A remote moves around and plays things on that computer; it does not show its library on the phone.
 
 ### Nearby
 
@@ -35,7 +37,7 @@ The code is for another computer that runs the bridge. Opened on a phone without
 3. Both screens now show the same four digits. On the computer that shares, a card appears over whatever is open: "… wants to see this bridge’s list". Check that the code is the same on both, then press **allow**. **deny** refuses this once; **always deny** blocks that computer.
 4. The asking computer opens that library.
 
-Comparing the codes is what keeps a stranger on the same network from pretending to be your computer: allow only when they match. The card waits 10 minutes for an answer. Finding bridges nearby needs the bridge's **find devices** setting on, on the computer that looks. Only computers running the bridge appear there: never a phone, which is paired under **remotes**, and never a computer that only has Mote's page open. With one bridge at home the list stays empty. Bridges are never found over Tailscale, though an allowed one keeps working over it. A bridge on Android can look and ask, but cannot be found.
+Comparing the codes is what keeps a stranger on the same network from pretending to be your computer: allow only when they match. The card waits 10 minutes for an answer. Finding bridges nearby needs the bridge's **find devices** setting on, on the computer that looks. Only devices running the bridge on this network appear there: never a phone without the bridge, which is paired under **remotes**, and never a computer that only has Mote's page open. With one bridge at home the list stays empty. Bridges are never found over Tailscale, though an allowed one keeps working over it. A bridge on Android can look and ask, but cannot be found.
 
 Bridges you allowed are listed under **allowed** in **sharing**, each with **remove**; blocked ones under **blocked**, with **unblock**. Up to 16 can be allowed, and one computer remembers up to 8 other libraries.
 

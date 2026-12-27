@@ -128,15 +128,15 @@ export function hostSignal ({ trackers, hash, peer, WebSocket, onOffer, onReach 
  * The remote's side: announce one offer on every tracker, under each of `offerIds` (distinct ids, so a
  * tracker hands a copy to that many peers of the room and one of them is the page), and resolve with the
  * first answer to any of them ({ answer, from }); only the page answers, and later answers are not read.
- * Reject after `timeoutMs` ('timeout'; 'offline' when no tracker connected in that time), or once every
- * tracker failed ('offline'). Sockets close either way.
+ * Reject after `timeoutMs` ('timeout'; 'offline' when no tracker is connected then), or once every tracker
+ * failed or closed ('offline'): with none left no answer can come. Sockets close either way.
  */
 export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, timers = globalThis, timeoutMs = 12000 }) {
   const mine = new Set(offerIds)
   const offers = [...mine].map(id => ({ offer, offer_id: id }))
   return new Promise((resolve, reject) => {
     const socks = []
-    let failed = 0; let done = false; let met = false
+    const up = new Set(); let ended = 0; let done = false
     const finish = (err, val) => {
       if (done) return
       done = true
@@ -145,19 +145,18 @@ export function padSignal ({ trackers, hash, peer, offerIds, offer, WebSocket, t
       err ? reject(err) : resolve(val)
     }
     const noTracker = () => Object.assign(new Error('no tracker'), { code: 'offline' })
-    const timer = timers.setTimeout(() => finish(met ? Object.assign(new Error('not answering'), { code: 'timeout' }) : noTracker()), timeoutMs)
-    const fail = () => { if (++failed === trackers.length) finish(noTracker()) }
+    const timer = timers.setTimeout(() => finish(up.size ? Object.assign(new Error('not answering'), { code: 'timeout' }) : noTracker()), timeoutMs)
+    const fail = () => { if (++ended === trackers.length) finish(noTracker()) }
     for (const url of trackers) {
       let ws
       try { ws = new WebSocket(url) } catch { fail(); continue }
       socks.push(ws)
-      let up = false
-      ws.onopen = () => { up = met = true; try { ws.send(announce(hash, peer, { event: 'started', numwant: offers.length, offers })) } catch { /* already gone */ } }
+      ws.onopen = () => { up.add(ws); try { ws.send(announce(hash, peer, { event: 'started', numwant: offers.length, offers })) } catch { /* already gone */ } }
       ws.onmessage = ev => {
         const f = readFrame(ev.data, hash)
         if (f?.answer && mine.has(f.offerId)) finish(null, { answer: f.answer, from: f.from })
       }
-      ws.onclose = () => { if (!up) fail() }
+      ws.onclose = () => { up.delete(ws); fail() }
       ws.onerror = () => {}
     }
     if (!trackers.length) finish(noTracker())

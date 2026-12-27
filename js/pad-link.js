@@ -58,8 +58,8 @@ export async function makeAnswer ({ RTC, offer, timers = globalThis }) {
 }
 
 /**
- * What one side's SDP offered to be reached at, by kind only, never an address: near (its own address on a
- * network it is on, or the name that hides it), far (the address the internet sees). -> { near, far }
+ * What one side's SDP offered to be reached at, by kind only, never an address: near (an address of its own, or the
+ * name that hides it: on the home network, a VPN's or a public one, which it does not say), far (the address the internet sees). -> { near, far }
  */
 export function offered (sdp) {
   const kinds = new Set([...String(sdp ?? '').matchAll(/^a=candidate:.* typ (\w+)/gm)].map(m => m[1]))
@@ -90,7 +90,7 @@ export const APART = 'They may be on different networks, or on a guest Wi-Fi tha
 /** What was seen (iceSaw), in one line. me / other: the two devices' names, as in "this phone". */
 export function sawWords (saw, me, other) {
   if (!saw) return ''
-  const has = o => o.near && o.far ? 'a local and an internet address' : o.near ? 'a local address only' : o.far ? 'an internet address only' : 'no address'
+  const has = o => o.near && o.far ? 'an address of its own and the one the internet sees' : o.near ? 'only an address of its own' : o.far ? 'only the address the internet sees' : 'no address'
   // none counted says nothing: a browser forgets the ways it tried once it has given up on them
   const tried = saw.tried ? `${saw.tried} ${saw.tried === 1 ? 'way' : 'ways'} tried. ` : ''
   return `${tried}Offered by ${me}: ${has(saw.mine)}; by ${other}: ${has(saw.theirs)}.${saw.heard ? ` Something from ${other} did arrive.` : ''}`

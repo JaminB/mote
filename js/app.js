@@ -48,7 +48,7 @@ import {
 import { encode as encodeQr, svgPath } from './qr.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
-import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
+import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
 import { stateMessage, artOk, artParts } from './pad-wire.js'
 import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
@@ -8596,12 +8596,33 @@ for (const ev of ['pointermove', 'keydown']) addEventListener(ev, e => { if (e.i
 // place: a redraw of the pane would take the focus with it.
 function padSay (el) {
   const t = hostTrouble({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() })
-  el.hidden = !t
+  el.hidden = !t; el.removeAttribute('aria-live')
   el.replaceChildren(...(t ? [h('p', {}, t.text, ' ', t.note, ' ', docsLink('what to check', 'remotes', 'when-it-will-not-connect')), t.detail && h('p', { class: 'small' }, t.detail)].filter(Boolean) : []))
   return el
 }
-function padSays () { for (const el of PAD.says) if (el.isConnected) padSay(el); else PAD.says.delete(el) }
-function padSayBox () { const el = h('div', { class: 'notice padsay', role: 'status' }); PAD.says.add(el); return padSay(el) }
+// -> is anything of it on screen?
+function padSays () {
+  let shown = false
+  for (const el of PAD.says) if (el.isConnected) { padSay(el); shown ||= !el.hidden } else PAD.says.delete(el)
+  if (shown) padAge.arm()
+  return shown
+}
+// Only the time in it moves, once a minute: written in place, so a link in it keeps the focus, and not read
+// out again. Past its 10 minutes it goes.
+const padAge = ageing({
+  next: () => troubleNext({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() }),
+  draw: () => {
+    const t = hostTrouble({ reach: PAD.reach, trouble: PAD.trouble, now: Date.now() })
+    if (!t) return padSays()
+    let shown = false
+    for (const el of PAD.says) {
+      if (!el.isConnected) { PAD.says.delete(el); continue }
+      el.setAttribute('aria-live', 'off'); el.querySelector('p').firstChild.data = t.text; shown = true
+    }
+    return shown
+  }
+})
+function padSayBox () { const el = h('div', { class: 'notice padsay', role: 'status' }); PAD.says.add(el); padAge.arm(); return padSay(el) }
 
 function remotesPane () {
   if (!padOk()) return [h('p', { class: 'quietline' }, PAD_TEXT.insecure)]

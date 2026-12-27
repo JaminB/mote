@@ -110,7 +110,7 @@ describe('statusLine / failState', () => {
     expect(statusLine('unmet', 'Den').text).toBe('This phone cannot reach the service that introduces it to Den.')
     expect(statusLine('asleep', 'Den').text).toBe('Den is not answering. Mote must be open on it, in a tab you can see.')
     expect(statusLine('cut', 'Den').text).toBe('The connection to Den broke off while it was being set up.')
-    expect(statusLine('apart', 'Den', { saw })).toMatchObject({ text: 'Den answered, but this phone cannot reach it directly.', detail: '3 ways tried. Offered by this phone: a local and an internet address; by Den: a local address only.' })
+    expect(statusLine('apart', 'Den', { saw })).toMatchObject({ text: 'Den answered, but this phone cannot reach it directly.', detail: '3 ways tried. Offered by this phone: an address of its own and the one the internet sees; by Den: only an address of its own.' })
   })
   it('blames a VPN or a firewall only as something that may be so', () => {
     for (const s of STATES) {
@@ -125,6 +125,12 @@ describe('statusLine / failState', () => {
     expect(statusLine('apart', 'Den', { saw: { ...saw, mine: none } }).text).toBe('This phone’s browser gave no address to connect to.')
     expect(statusLine('apart', 'Den', { saw: { ...saw, theirs: none } }).text).toBe('The browser on Den gave no address to connect to.')
     expect(statusLine('apart', 'Den', { saw, mobile: true })).toMatchObject({ text: 'This phone is on mobile data, and could not reach Den from there.', note: 'Connect it to the same Wi-Fi as Den.' })
+  })
+  it('says a link may have run out only while it never connected', () => {
+    expect(statusLine('asleep', '', { fresh: true }).note).toBe('The link may also have run out: it works for 10 minutes. For a new one, open devices, then remotes on the TV, and press “pair a remote”.')
+    expect(statusLine('asleep', 'Den').note).not.toContain('run out')
+    expect(statusLine('gone', '', { fresh: true })).toMatchObject({ text: 'That link no longer works: it ran out or was removed. Make a new one on the TV.', forget: true })
+    expect(statusLine('gone', 'Den').text).toBe('Removed on Den.')
   })
   it('calls a page without a name the TV', () => {
     expect(statusLine('asleep', '').text).toBe('The TV is not answering. Mote must be open on it, in a tab you can see.')

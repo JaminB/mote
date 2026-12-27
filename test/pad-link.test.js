@@ -268,15 +268,15 @@ describe('what a connection that never opened saw', () => {
     const saw = await iceSaw(pc(async () => stats))
     expect(saw).toEqual({ mine: { near: true, far: true }, theirs: { near: false, far: true }, tried: 2, heard: true })
     const words = sawWords(saw, 'this phone', 'Den')
-    expect(words).toBe('2 ways tried. Offered by this phone: a local and an internet address; by Den: an internet address only. Something from Den did arrive.')
-    expect(words).not.toMatch(/203|local\b.*\.local/)
+    expect(words).toBe('2 ways tried. Offered by this phone: an address of its own and the one the internet sees; by Den: only the address the internet sees. Something from Den did arrive.')
+    expect(words).not.toMatch(/203|local|home/) // no address, nor a claim about whose network it is on
   })
   it('takes statistics that fail or hang as nothing seen', async () => {
     expect(await iceSaw(pc(async () => { throw new Error('no') }))).toMatchObject({ tried: 0, heard: false })
     expect(await iceSaw(pc(undefined))).toMatchObject({ tried: 0, heard: false })
     const timers = { setTimeout: f => { queueMicrotask(f); return 1 }, clearTimeout: () => {} }
     expect(await iceSaw(pc(() => new Promise(() => {})), timers)).toMatchObject({ tried: 0, heard: false })
-    expect(sawWords({ mine: { near: false, far: false }, theirs: { near: true, far: false }, tried: 0, heard: false }, 'a', 'b')).toBe('Offered by a: no address; by b: a local address only.')
+    expect(sawWords({ mine: { near: false, far: false }, theirs: { near: true, far: false }, tried: 0, heard: false }, 'a', 'b')).toBe('Offered by a: no address; by b: only an address of its own.')
     expect(sawWords(null, 'a', 'b')).toBe('')
   })
 })

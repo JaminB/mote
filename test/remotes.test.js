@@ -448,8 +448,8 @@ describe('a join link where no bridge runs', () => {
   it('tells a phone what the code is for, and which one it needs', () => {
     for (const p of ['ios', 'android']) {
       const { title, lines } = joinOnPhone(p)
-      expect(title).toBe('this code is for another computer')
-      expect(lines[0]).toMatch(/links two computers that run the bridge.*open devices, then remotes/)
+      expect(title).toBe('this code is for another device')
+      expect(lines[0]).toMatch(/for another device that runs the bridge.*open devices, then remotes/)
       expect(lines.join(' ').includes('Termux')).toBe(p === 'android')
     }
   })

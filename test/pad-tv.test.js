@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, TROUBLE_MS } from '../js/pad-tv.js'
+import { describe, it, expect, vi } from 'vitest'
+import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, troubleNext, ageing, TROUBLE_MS } from '../js/pad-tv.js'
 import { checkPlay, GO_TO, ART_ID } from '../js/pad-wire.js'
 import { parseRoute, pivotOf, PIVOTS } from '../js/routes.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
@@ -375,11 +375,42 @@ describe('hostTrouble: why a phone may not get through, said on the TV', () => {
     const t = hostTrouble({ reach: true, trouble: { at: 0, saw }, now: 2 * 60e3 })
     expect(t.text).toBe('A phone asked to connect 2 min ago, but no connection came about.')
     expect(t.note).toMatch(/a VPN or firewall on either of them may be in the way/)
-    expect(t.detail).toBe('2 ways tried. Offered by this device: a local and an internet address; by the phone: a local address only.')
+    expect(t.detail).toBe('2 ways tried. Offered by this device: an address of its own and the one the internet sees; by the phone: only an address of its own.')
     expect(hostTrouble({ reach: true, trouble: { at: 0, saw }, now: TROUBLE_MS + 1 })).toBeNull()
   })
   it('names a browser that gave no address', () => {
     expect(hostTrouble({ trouble: { at: 0, saw: { ...saw, mine: none } } }).note).toContain('on this device gave no address')
     expect(hostTrouble({ trouble: { at: 0, saw: { ...saw, theirs: none } } }).note).toContain('on the phone gave no address')
+  })
+})
+
+describe('troubleNext / ageing: the words get older by themselves and go', () => {
+  it('is due every minute, then just past the 10 minutes', () => {
+    const trouble = { at: 1000, saw: null }
+    expect(troubleNext({ trouble, now: 1000 })).toBe(60e3)
+    expect(troubleNext({ trouble, now: 1000 + 90e3 })).toBe(30e3)
+    expect(troubleNext({ trouble, now: 1000 + TROUBLE_MS })).toBe(1)
+    expect(troubleNext({ trouble, now: 1000 + TROUBLE_MS + 1 })).toBeNull()
+    expect(troubleNext()).toBeNull()
+    expect(troubleNext({ reach: false, trouble, now: 1000 })).toBeNull()
+  })
+  it('redraws with one timer until it is gone, and keeps none after', () => {
+    vi.useFakeTimers()
+    try {
+      const trouble = { at: Date.now(), saw: null }; const said = []; let screen = true
+      const state = () => ({ trouble, now: Date.now() })
+      const a = ageing({ next: () => troubleNext(state()), draw: () => { said.push(hostTrouble(state())?.text ?? null); return screen && !!said.at(-1) } })
+      a.arm(); a.arm()
+      expect(vi.getTimerCount()).toBe(1)
+      vi.advanceTimersByTime(60e3)
+      expect(said).toEqual(['A phone asked to connect 1 min ago, but no connection came about.'])
+      vi.advanceTimersByTime(TROUBLE_MS)
+      expect(said.at(-1)).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      a.arm(); expect(vi.getTimerCount()).toBe(0) // nothing to say
+      trouble.at = Date.now(); screen = false; a.arm()
+      vi.advanceTimersByTime(60e3)
+      expect(vi.getTimerCount()).toBe(0) // not on screen
+    } finally { vi.useRealTimers() }
   })
 })
