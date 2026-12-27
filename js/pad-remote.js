@@ -336,6 +336,11 @@ export const REMOTE_CHECK = REMOTE_HELP + '/when-it-will-not-connect'
 
 export const REMOTE_TEXT = {
   help: 'help',
+  // only inside Mote (pad-mount.js)
+  close: 'close the remote',
+  itself: 'this Mote',
+  ownLink: 'That link is for this Mote. Open it on the device that should control it.',
+  ownApp: 'open as its own app',
   check: 'what to check',
   title: 'mote remote',
   pairHead: 'pair a mote',

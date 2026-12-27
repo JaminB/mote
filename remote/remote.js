@@ -6,10 +6,14 @@
 // volume). The app goes to "playing" when something starts and back when it stops (pad-remote autoSwitch);
 // a tap on a pivot's name or a sideways swipe off the touchpad switches by hand. In landscape and on a tablet
 // both show side by side. A Mote that does not answer gets a card of its own, with the other pairings.
-import { h, icon, toast, modal } from '../js/ui.js'
+//
+// One code, two shells (js/pad-mount.js): remote/index.html, which marks its root and is mounted at the end of
+// this file, and a layer inside Mote. Nothing runs before mountRemote, and close() takes back all it started.
+import { h, icon, toast, modal as openModal } from '../js/ui.js'
 import { KNOWN_TRACKERS } from '../js/codec.js'
 import { parsePair, checkPhone, addTv, usedTv, hintTv, forgetTv, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
 import { connectPad } from '../js/pad-client.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
   spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT, REMOTE_HELP, REMOTE_CHECK,
@@ -20,833 +24,899 @@ import { detectPlatform } from '../js/platform.js'
 
 const TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const STORE = 'mote:pad'
-const bootUrl = location.href // before start() takes the pairing out of the address (launchEntry)
 const REPEATS = new Set(['up', 'down', 'left', 'right', 'vol-up', 'vol-down', 'rew', 'ffw'])
-const app = document.getElementById('app')
 const ARROW = { up: 'M12 7l7 9H5z', down: 'M12 17l7-9H5z', left: 'M7 12l9-7v14z', right: 'M17 12l-9-7v14z' }
 const arrow = d => { const s = icon('file'); s.firstChild.setAttribute('d', ARROW[d]); return s }
+const at = rel => new URL(rel, import.meta.url).href // an address beside this file, whichever page mounted it
 const wide = () => matchMedia('(orientation: landscape) and (max-height: 560px), (min-width: 720px)').matches
 
 /* ---- the phone's record (pad-pair.js checkPhone): the one thing this page keeps ---- */
 function load () { try { return checkPhone(JSON.parse(localStorage.getItem(STORE))) } catch { return checkPhone(null) } }
-// -> saved? A pairing is used only once saved (pairWith): the TV binds it to this install id at once.
-function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)); return true } catch { return false } }
 
-const S = {
-  rec: load(),
-  tv: null, // the entry of the Mote this remote drives now
-  state: 'idle',
-  saw: null, // what the last try that found the Mote but not a way to it saw (pad-link iceSaw)
-  sess: null,
-  f: 1, // the feature level the phone and that Mote both speak (pad-wire FEATURES)
-  gen: 0, // a connection attempt that is no longer the current one ignores its own result
-  attempt: 0,
-  wasLive: false,
-  retryT: 0,
-  slowT: 0,
-  play: null, skew: null, seq: 0, sentSeq: 0, sentAt: 0,
-  tvPlay: null, // the play the TV last said, for autoSwitch (S.play may be the phone's own guess)
-  typing: null, typedAt: 0, textT: 0, textAt: 0,
-  gesture: false, others: [], said: '', saidAt: 0,
-  pivot: 'remote', tvPivot: '', layer: 'page',
-  // autoSwitch: the user chose a pivot on this connection; a play was seen on it; since when nothing is open
-  byHand: false, seenPlay: false, idleAt: null, idleT: 0,
-  arts: [], held: null, // pictures: the few kept in memory (pad-remote keepArt), the one being joined
-  drag: false, dragUntil: 0,
-  installEv: null, used: false,
-  lock: null, locking: false,
-  undo: null, // { room, tvs }: the pairings a new one replaced, until it connects (undoPairing)
-  el: {}
-}
-save() // a first visit keeps its new install id
+/**
+ * The remote, drawn into root. shell: 'page' (remote/) | 'app' (a layer inside Mote). own: the rooms of the Mote it
+ * is open in, which it never controls. onClose: the user closed it from inside; it is not called for close().
+ * -> { close }: ends the connection and takes back all the mount started; root is empty again.
+ */
+export function mountRemote (root, { shell = 'app', own = () => [], onClose = () => {} } = {}) {
+  const life = lifetime()
+  // shadowed on purpose: nothing in a mount can start a timer that outlives it
+  const { setTimeout, clearTimeout, setInterval, clearInterval, listen } = life
+  const bootUrl = location.href // before start() takes the pairing out of the address (launchEntry)
+  const added = ['rmt', 'app'].filter(c => !root.classList.contains(c))
+  root.classList.add(...added)
 
-const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile })
-const tvName = () => S.tv?.name || 'Mote'
-// this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
-const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
-const live = () => S.state === 'live' && !!S.sess
+  // -> saved? A pairing is used only once saved (pairWith): the TV binds it to this install id at once.
+  function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)); return true } catch { return false } }
 
-/* ---- haptics: Android only; iOS has none, and the press paints at once instead ---- */
-function buzz (p) { if (S.rec.buzz && navigator.vibrate) try { navigator.vibrate(p) } catch { /* already gone */ } }
-const refusedBuzz = () => buzz(REFUSED_BUZZ)
-
-/* ---- the connection ---- */
-function setState (st) {
-  S.state = st
-  if (st !== 'connecting') clearTimeout(S.slowT)
-  if (st !== 'live') releaseLock()
-  drawStatus()
-}
-
-async function connect () {
-  if (!S.tv) return
-  clearTimeout(S.retryT)
-  const g = ++S.gen
-  S.sess?.close(); S.sess = null
-  if (!navigator.onLine) return setState('offline')
-  setState(S.wasLive ? 'lost' : 'connecting')
-  clearTimeout(S.slowT)
-  if (!S.wasLive) S.slowT = setTimeout(() => { if (g === S.gen && S.state === 'connecting') setState('slow') }, SLOW_MS)
-  try {
-    const sess = await connectPad({
-      tv: S.tv, inst: S.rec.inst, name: myName(), trackers: TRACKERS, RTC: RTCPeerConnection, WebSocket,
-      onMessage: m => { if (g === S.gen) heard(m) },
-      onClose: () => { if (g === S.gen) lost() }
-    })
-    if (g !== S.gen) { sess.close(); return }
-    S.sess = sess; S.f = sess.f; S.attempt = 0; S.wasLive = true
-    S.byHand = false; S.seenPlay = false; S.idleAt = Date.now(); clearTimeout(S.idleT)
-    if (S.undo?.room === S.tv.room) S.undo = null // the new pairing works: what it replaced is gone for good
-    S.rec = usedTv(S.rec, S.tv.room, sess.name, Date.now()); save()
-    S.tv = S.rec.tvs[0]
-    setState('live')
-    drawHead()
-    buzz(15)
-    say(`Connected to ${tvName()}.`)
-    takeLock()
-  } catch (e) {
-    if (g !== S.gen) return
-    const st = failState(e.code)
-    S.saw = e.saw || null
-    if (RETRIED.has(st) && S.wasLive) return lost(st)
-    S.wasLive = false
-    if (undoPairing(st) && S.undo?.room === S.tv.room) return undoPair(st)
-    setState(st)
+  const S = {
+    rec: load(),
+    tv: null, // the entry of the Mote this remote drives now
+    state: 'idle',
+    saw: null, // what the last try that found the Mote but not a way to it saw (pad-link iceSaw)
+    sess: null,
+    f: 1, // the feature level the phone and that Mote both speak (pad-wire FEATURES)
+    gen: 0, // a connection attempt that is no longer the current one ignores its own result
+    attempt: 0,
+    wasLive: false,
+    retryT: 0,
+    slowT: 0,
+    play: null, skew: null, seq: 0, sentSeq: 0, sentAt: 0,
+    tvPlay: null, // the play the TV last said, for autoSwitch (S.play may be the phone's own guess)
+    typing: null, typedAt: 0, textT: 0, textAt: 0,
+    gesture: false, others: [], said: '', saidAt: 0,
+    pivot: 'remote', tvPivot: '', layer: 'page',
+    // autoSwitch: the user chose a pivot on this connection; a play was seen on it; since when nothing is open
+    byHand: false, seenPlay: false, idleAt: null, idleT: 0,
+    arts: [], held: null, // pictures: the few kept in memory (pad-remote keepArt), the one being joined
+    drag: false, dragUntil: 0,
+    installEv: null, used: false,
+    lock: null, locking: false,
+    undo: null, // { room, tvs }: the pairings a new one replaced, until it connects (undoPairing)
+    el: {}
   }
-}
 
-// The channel ended, or a try to get it back did (st: where): try again a few times, quickly, before saying so.
-function lost (st = 'asleep') {
-  S.sess = null
-  const d = retryDelay(S.attempt++)
-  if (d == null) { S.wasLive = false; S.attempt = 0; return setState(st) }
-  setState('lost')
-  const g = S.gen
-  S.retryT = setTimeout(() => { if (g === S.gen) connect() }, d)
-}
+  const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile })
+  const tvName = () => S.tv?.name || 'Mote'
+  // this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
+  const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
+  const live = () => S.state === 'live' && !!S.sess
 
-function retryNow () { S.attempt = 0; connect() }
+  /* ---- what differs inside Mote ---- */
+  const mine = t => isOwn(t, own())
+  const first = () => firstMote(S.rec.tvs, own())
+  const home = () => { const t = first(); if (t) switchTo(t); else pairScreen() }
+  const useWord = t => mine(t) ? REMOTE_TEXT.itself : 'use'
 
-// A new pairing failed for good: the pairings it replaced come back, and the phone says why on the one it had.
-function undoPair (st) {
-  const back = S.undo; S.undo = null
-  S.rec = checkPhone({ ...S.rec, tvs: back.tvs }); save()
-  toast(statusLine(st, tvName(), { fresh: true }).text, 'bad')
-  if (S.rec.tvs.length) switchTo(S.rec.tvs[0]); else { S.tv = null; setState('idle'); pairScreen() }
-}
-
-function switchTo (t) {
-  S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
-  // the skew is this page's clock against the phone's: another page starts from its own first state
-  S.tv = t; S.wasLive = false; S.play = null; S.tvPlay = null; S.skew = null; S.typing = null; S.others = []; S.gesture = false
-  S.f = 1; S.tvPivot = ''; S.layer = 'page'; S.arts = []; S.held = null; S.pivot = 'remote'
-  drawPad()
-  connect()
-}
-
-/* ---- what the TV says ---- */
-function heard (m) {
-  // removed on the TV while connected: it says so before it closes the channel
-  if (m.t === 'no') { S.gen++; S.sess?.close(); S.sess = null; S.wasLive = false; clearTimeout(S.retryT); setState(failState(m.why)); return }
-  // an arrow at the edge only ticks; a refusal buzzes and says so
-  if (m.t === 'nope') { const say = nopeSays(m); buzz(say.buzz); if (say.toast) toast(say.toast, 'bad'); return }
-  // a part of the playing item's picture: joined, checked whole, kept in memory only (pad-remote artJoin)
-  if (m.t === 'art') {
-    const r = artJoin(S.held, m, S.tvPlay?.art)
-    S.held = r.held
-    if (r.url) { S.arts = keepArt(S.arts, m.id, r.url); drawArt() }
-    return
+  // A dialog in the page's own #modal, marked as the remote's so that its styles reach it.
+  let shut = () => {}
+  function modal (...content) {
+    const close = openModal(...content)
+    const dlg = document.getElementById('modal').firstElementChild
+    dlg.classList.add('rmt')
+    shut = () => { if (dlg.isConnected) close() } // another dialog in its place is not the remote's to close
+    return close
   }
-  // where that Mote's bridge answers now (pad-meet.js): asked at the next connection
-  if (m.t === 'at') { S.rec = hintTv(S.rec, S.tv.room, m.h); save(); S.tv = S.rec.tvs.find(t => t.room === S.tv.room) || S.tv; return }
-  if (m.t !== 'state') return
-  const now = Date.now()
-  if (m.play) S.skew = nextSkew(S.skew, m.play.at, now)
-  if (!S.drag && now > S.dragUntil && takeState({ ack: m.ack, sent: S.sentSeq, sentAt: S.sentAt, now })) S.play = m.play
-  else if (!m.play) S.play = null
-  const wasTyping = S.typing
-  const was = S.tvPlay
-  S.tvPlay = m.play
-  if (!m.play || m.play.art !== was?.art) S.held = null
-  S.typing = m.typing
-  S.gesture = m.gesture; S.others = m.others
-  S.tvPivot = m.pivot; S.layer = m.layer
-  autoPivot(was, m.play, !wasTyping && m.typing ? m.typing : null, now) // against the quiet as it stood before this state
-  if (m.play) S.seenPlay = true
-  // something open again ends the quiet; nothing open starts it (and looks again once it has lasted)
-  if (m.play) { S.idleAt = null; clearTimeout(S.idleT) } else if (was || S.idleAt == null) {
-    S.idleAt = was ? now : S.idleAt ?? now
-    clearTimeout(S.idleT); S.idleT = setTimeout(quietSwitch, IDLE_MS + 50)
+
+  /* ---- haptics: Android only; iOS has none, and the press paints at once instead ---- */
+  function buzz (p) { if (S.rec.buzz && navigator.vibrate) try { navigator.vibrate(p) } catch { /* already gone */ } }
+  const refusedBuzz = () => buzz(REFUSED_BUZZ)
+
+  /* ---- the connection ---- */
+  function setState (st) {
+    S.state = st
+    if (st !== 'connecting') clearTimeout(S.slowT)
+    if (st !== 'live') releaseLock()
+    drawStatus()
   }
-  if (m.focus && m.focus !== S.said && now - S.saidAt > 2000) { S.said = m.focus; S.saidAt = now; say(m.focus) }
-  drawTyping(!wasTyping && !!m.typing)
-  drawStrip(); drawNp(); drawKeys(); drawStatus()
-}
 
-function autoPivot (was, now, typing, t) {
-  const pivot = autoSwitch({ pivot: S.pivot, was, now, typing, byHand: S.byHand, first: !S.seenPlay, idle: S.idleAt, t })
-  if (pivot !== S.pivot) setPivot(pivot, false)
-}
-// nothing has been open for IDLE_MS: back to "remote" (unless the user chose a pivot)
-function quietSwitch () { if (live() && !S.tvPlay) autoPivot(null, null, null, Date.now()) }
-
-/* ---- sending ---- */
-function send (m) {
-  if (!live()) return false
-  m.s = ++S.seq
-  S.sentSeq = m.s; S.sentAt = Date.now()
-  S.sess.send(m)
-  if (!S.used) { S.used = true; drawHead() } // the install offer waits for the first press that worked
-  return true
-}
-
-// The phone shows its own press at once and lets the page's later state confirm it (pad-remote takeState).
-function guess (k) {
-  const p = S.play
-  if (!p) return
-  const now = Date.now(); const pos = livePos(p, now, S.skew ?? 0)
-  const at = now - (S.skew ?? 0)
-  if (k === 'toggle') S.play = { ...p, paused: !p.paused, pos, at }
-  else if (k === 'rew' || k === 'ffw') S.play = { ...p, pos: Math.max(0, Math.min(p.dur || Infinity, pos + (k === 'rew' ? -1 : 1) * jump(p))), at }
-  else if (k === 'mute') S.play = { ...p, muted: !p.muted }
-  else if (k === 'fill') S.play = { ...p, fill: !p.fill }
-  drawNp()
-}
-
-function press (k, repeat = false) {
-  if (!live() || !liveKeys(S.play, S.f).has(k)) { refusedBuzz(); return false }
-  if (!send({ t: 'key', k, r: repeat || undefined })) return false
-  buzz(repeat ? 4 : 8)
-  guess(k)
-  return true
-}
-
-/* ---- keys: a press goes out when the finger lands; a held one repeats ---- */
-function holdable (btn, k) {
-  let t = 0; let r = 0
-  const tap = tapGuard(); const own = pointerOwner()
-  const stop = () => { clearTimeout(t); clearInterval(r); btn.classList.remove('held') }
-  btn.addEventListener('pointerdown', e => {
-    if (e.button > 0) return
-    if (!own.take(e.pointerId)) return
-    btn.classList.add('held')
-    tap.down() // sent or refused here: the click this touch makes is the same press either way
-    if (!press(k)) return stop()
-    if (REPEATS.has(k)) t = setTimeout(() => { r = setInterval(() => { if (!press(k, true)) stop() }, REPEAT_MS) }, HOLD_MS)
-  })
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, e => { if (own.free(e.pointerId)) stop() })
-  btn.addEventListener('pointercancel', () => tap.cancel()) // no click follows a cancelled touch
-  // a keyboard or a screen reader activates by click alone; a touch already sent on pointerdown
-  btn.addEventListener('click', e => { if (tap.click(e.detail)) press(k) })
-  btn.addEventListener('contextmenu', e => e.preventDefault())
-  return btn
-}
-
-function key (k, label, content, cls = '') {
-  const b = h('button', { class: 'key ' + cls, type: 'button', 'aria-label': label, data: { k } }, content)
-  ;(S.el.keys.get(k) || S.el.keys.set(k, []).get(k)).push(b)
-  return holdable(b, k)
-}
-const keysOf = k => S.el.keys.get(k) || []
-
-// The ring: five buttons, and a flick anywhere inside it is one move that way. A tap on a button inside
-// the ring is sent when the finger lifts (it might turn out to be a flick); holding an arrow repeats.
-function ring () {
-  const el = h('div', { class: 'ring', role: 'group', 'aria-label': 'arrows' })
-  const b = (k, label, content) => {
-    const btn = h('button', { class: `key ${k === 'ok' ? 'ok' : 'dir ' + k}`, type: 'button', 'aria-label': label, data: { k } }, content)
-    btn.addEventListener('click', e => { if (e.detail === 0) press(k) })
-    ;(S.el.keys.get(k) || S.el.keys.set(k, []).get(k)).push(btn)
-    return btn
-  }
-  el.append(b('up', 'up', arrow('up')), b('left', 'left', arrow('left')), b('ok', 'ok', 'ok'), b('right', 'right', arrow('right')), b('down', 'down', arrow('down')))
-  let start = null; let t = 0; let r = 0
-  const own = pointerOwner()
-  const stop = () => { clearTimeout(t); clearInterval(r); start?.btn?.classList.remove('held') }
-  el.addEventListener('pointerdown', e => {
-    if (e.button > 0) return
-    if (!own.take(e.pointerId)) return
-    el.setPointerCapture(e.pointerId)
-    const btn = e.target.closest('.key')
-    start = { x: e.clientX, y: e.clientY, btn, k: btn?.dataset.k, moved: false, repeated: false }
-    btn?.classList.add('held')
-    if (start.k && start.k !== 'ok') {
-      const s = start
-      t = setTimeout(() => { s.repeated = true; press(s.k); r = setInterval(() => { if (!press(s.k, true)) stop() }, REPEAT_MS) }, HOLD_MS)
+  async function connect () {
+    if (!S.tv) return
+    clearTimeout(S.retryT)
+    const g = ++S.gen
+    S.sess?.close(); S.sess = null
+    if (!navigator.onLine) return setState('offline')
+    setState(S.wasLive ? 'lost' : 'connecting')
+    clearTimeout(S.slowT)
+    if (!S.wasLive) S.slowT = setTimeout(() => { if (g === S.gen && S.state === 'connecting') setState('slow') }, SLOW_MS)
+    try {
+      const sess = await connectPad({
+        tv: S.tv, inst: S.rec.inst, name: myName(), trackers: TRACKERS, RTC: RTCPeerConnection, WebSocket, timers: life, signal: life.signal,
+        onMessage: m => { if (g === S.gen) heard(m) },
+        onClose: () => { if (g === S.gen) lost() }
+      })
+      if (g !== S.gen) { sess.close(); return }
+      S.sess = sess; S.f = sess.f; S.attempt = 0; S.wasLive = true
+      S.byHand = false; S.seenPlay = false; S.idleAt = Date.now(); clearTimeout(S.idleT)
+      if (S.undo?.room === S.tv.room) S.undo = null // the new pairing works: what it replaced is gone for good
+      S.rec = usedTv(S.rec, S.tv.room, sess.name, Date.now()); save()
+      S.tv = S.rec.tvs[0]
+      setState('live')
+      drawHead()
+      buzz(15)
+      say(`Connected to ${tvName()}.`)
+      takeLock()
+    } catch (e) {
+      if (g !== S.gen) return
+      const st = failState(e.code)
+      S.saw = e.saw || null
+      if (RETRIED.has(st) && S.wasLive) return lost(st)
+      S.wasLive = false
+      if (undoPairing(st) && S.undo?.room === S.tv.room) return undoPair(st)
+      setState(st)
     }
-  })
-  el.addEventListener('pointermove', e => {
-    if (!own.is(e.pointerId) || !start || start.moved) return
-    if (swipeDir(e.clientX - start.x, e.clientY - start.y)) { start.moved = true; stop() }
-  })
-  el.addEventListener('pointerup', e => {
-    if (!own.free(e.pointerId) || !start) return
-    const s = start; stop(); start = null
-    if (s.repeated) return
-    const d = swipeDir(e.clientX - s.x, e.clientY - s.y)
-    if (d) press(d)
-    else if (s.k) press(s.k)
-  })
-  el.addEventListener('pointercancel', e => { if (own.free(e.pointerId)) { stop(); start = null } })
-  el.addEventListener('contextmenu', e => e.preventDefault())
-  return el
-}
+  }
 
-// The touchpad: a swipe moves one step per STEP_PX along the axis it started on, each step a tick; a tap is
-// ok; a finger held at the edge it moved toward keeps moving that way (pad-remote padSteps, isTap, edgeDir).
-// A screen reader gets the five buttons inside it, drawn for it only.
-function touchpad () {
-  const puck = h('span', { class: 'puck', 'aria-hidden': 'true' })
-  const hint = h('span', { class: 'hint', 'aria-hidden': 'true' }, REMOTE_TEXT.touch)
-  const sr = h('div', { class: 'sr', role: 'group', 'aria-label': 'arrows' },
-    ...[['up', 'up'], ['left', 'left'], ['ok', 'ok'], ['right', 'right'], ['down', 'down']].map(([k, label]) => {
-      const b = h('button', { type: 'button', data: { k } }, label)
-      b.addEventListener('click', () => press(k))
-      return b
-    }))
-  const el = h('div', { class: 'touch', data: { k: 'pad' }, 'aria-label': 'touchpad' }, hint, puck, sr)
-  let g = null; let t0 = 0; let edgeT = 0; let edgeR = 0; let edge = null
-  const own = pointerOwner()
-  const flash = dir => { el.dataset.step = dir; el.classList.remove('stepped'); void el.offsetWidth; el.classList.add('stepped') }
-  const stopEdge = () => { clearTimeout(edgeT); clearInterval(edgeR); edge = null; el.classList.remove('edging') }
-  const step = (dir, repeat = false) => { if (press(dir, repeat)) flash(dir); else stopEdge() }
-  const at = e => { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, box: { w: r.width, h: r.height } } }
-  el.addEventListener('pointerdown', e => {
-    if (e.button > 0) return
-    if (!own.take(e.pointerId)) { g = touchMore(g); return } // a second finger: a pinch never sends ok
-    el.setPointerCapture(e.pointerId)
-    g = touchStart(e.clientX, e.clientY); t0 = e.timeStamp
-    const p = at(e)
-    el.classList.add('down'); puck.style.transform = `translate(${p.x}px, ${p.y}px)`
-  })
-  el.addEventListener('pointermove', e => {
-    if (!own.is(e.pointerId) || !g) return
-    const p = at(e)
-    puck.style.transform = `translate(${p.x}px, ${p.y}px)`
-    const r = padSteps(g, e.clientX, e.clientY); g = r.g
-    for (const d of r.moves) step(d)
-    const d = edgeDir(g, p, p.box)
-    if (d !== edge) {
-      stopEdge()
-      if (d) {
-        edge = d; el.classList.add('edging')
-        edgeT = setTimeout(() => { edgeR = setInterval(() => step(edge, true), REPEAT_MS) }, HOLD_MS)
-      }
+  // The channel ended, or a try to get it back did (st: where): try again a few times, quickly, before saying so.
+  function lost (st = 'asleep') {
+    S.sess = null
+    const d = retryDelay(S.attempt++)
+    if (d == null) { S.wasLive = false; S.attempt = 0; return setState(st) }
+    setState('lost')
+    const g = S.gen
+    S.retryT = setTimeout(() => { if (g === S.gen) connect() }, d)
+  }
+
+  function retryNow () { S.attempt = 0; connect() }
+
+  // A new pairing failed for good: the pairings it replaced come back, and the phone says why on the one it had.
+  function undoPair (st) {
+    const back = S.undo; S.undo = null
+    S.rec = checkPhone({ ...S.rec, tvs: back.tvs }); save()
+    toast(statusLine(st, tvName(), { fresh: true }).text, 'bad')
+    const t = first()
+    if (t) switchTo(t); else { S.tv = null; setState('idle'); pairScreen() }
+  }
+
+  function switchTo (t) {
+    S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
+    // the skew is this page's clock against the phone's: another page starts from its own first state
+    S.tv = t; S.wasLive = false; S.play = null; S.tvPlay = null; S.skew = null; S.typing = null; S.others = []; S.gesture = false
+    S.f = 1; S.tvPivot = ''; S.layer = 'page'; S.arts = []; S.held = null; S.pivot = 'remote'
+    drawPad()
+    connect()
+  }
+
+  /* ---- what the TV says ---- */
+  function heard (m) {
+    // removed on the TV while connected: it says so before it closes the channel
+    if (m.t === 'no') { S.gen++; S.sess?.close(); S.sess = null; S.wasLive = false; clearTimeout(S.retryT); setState(failState(m.why)); return }
+    // an arrow at the edge only ticks; a refusal buzzes and says so
+    if (m.t === 'nope') { const say = nopeSays(m); buzz(say.buzz); if (say.toast) toast(say.toast, 'bad'); return }
+    // a part of the playing item's picture: joined, checked whole, kept in memory only (pad-remote artJoin)
+    if (m.t === 'art') {
+      const r = artJoin(S.held, m, S.tvPlay?.art)
+      S.held = r.held
+      if (r.url) { S.arts = keepArt(S.arts, m.id, r.url); drawArt() }
+      return
     }
-  })
-  const end = (e, cancelled) => {
-    if (!own.free(e.pointerId) || !g) return
-    const was = g; g = null
-    stopEdge(); el.classList.remove('down')
-    if (!cancelled && isTap(was, e.timeStamp - t0)) { if (press('ok')) flash('ok') }
+    // where that Mote's bridge answers now (pad-meet.js): asked at the next connection
+    if (m.t === 'at') { S.rec = hintTv(S.rec, S.tv.room, m.h); save(); S.tv = S.rec.tvs.find(t => t.room === S.tv.room) || S.tv; return }
+    if (m.t !== 'state') return
+    const now = Date.now()
+    if (m.play) S.skew = nextSkew(S.skew, m.play.at, now)
+    if (!S.drag && now > S.dragUntil && takeState({ ack: m.ack, sent: S.sentSeq, sentAt: S.sentAt, now })) S.play = m.play
+    else if (!m.play) S.play = null
+    const wasTyping = S.typing
+    const was = S.tvPlay
+    S.tvPlay = m.play
+    if (!m.play || m.play.art !== was?.art) S.held = null
+    S.typing = m.typing
+    S.gesture = m.gesture; S.others = m.others
+    S.tvPivot = m.pivot; S.layer = m.layer
+    autoPivot(was, m.play, !wasTyping && m.typing ? m.typing : null, now) // against the quiet as it stood before this state
+    if (m.play) S.seenPlay = true
+    // something open again ends the quiet; nothing open starts it (and looks again once it has lasted)
+    if (m.play) { S.idleAt = null; clearTimeout(S.idleT) } else if (was || S.idleAt == null) {
+      S.idleAt = was ? now : S.idleAt ?? now
+      clearTimeout(S.idleT); S.idleT = setTimeout(quietSwitch, IDLE_MS + 50)
+    }
+    if (m.focus && m.focus !== S.said && now - S.saidAt > 2000) { S.said = m.focus; S.saidAt = now; say(m.focus) }
+    drawTyping(!wasTyping && !!m.typing)
+    drawStrip(); drawNp(); drawKeys(); drawStatus()
   }
-  el.addEventListener('pointerup', e => end(e, false))
-  el.addEventListener('pointercancel', e => end(e, true))
-  el.addEventListener('contextmenu', e => e.preventDefault())
-  return el
-}
 
-/* ---- the search bar: the whole value goes, at most every TEXT_EVERY_MS, never keystrokes ---- */
-// While it has the keyboard it takes the screen (body.searching); Enter searches on the TV, whose focus then
-// lands on the first result, and the keyboard goes.
-function searchbar () {
-  const input = h('input', { type: 'search', id: 'say', placeholder: REMOTE_TEXT.search, 'aria-label': 'type on the TV', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search' })
-  const sendText = () => { S.textT = 0; S.textAt = Date.now(); send({ t: 'text', v: input.value.slice(0, 512) }) }
-  input.addEventListener('focus', () => { S.typedAt = Date.now(); document.body.classList.add('searching'); if (live() && !S.typing) send({ t: 'search' }) })
-  input.addEventListener('blur', () => document.body.classList.remove('searching'))
-  input.addEventListener('input', () => {
-    S.typedAt = Date.now()
-    if (!live()) return
-    if (!S.textT) S.textT = setTimeout(sendText, Math.max(0, TEXT_EVERY_MS - (Date.now() - S.textAt)))
-  })
-  input.addEventListener('keydown', e => {
-    if (e.key !== 'Enter') return
-    e.preventDefault()
-    clearTimeout(S.textT); if (live()) sendText()
-    if (send({ t: 'submit' })) buzz(8)
-    input.blur()
-  })
-  // cancel: the keyboard goes, and the TV's field lets go too (back there leaves a field)
-  const cancel = h('button', { class: 'quiet cancel', type: 'button', 'aria-label': 'stop typing', onclick: () => { input.blur(); if (S.typing && S.typing.kind !== 'secret') press('back') } }, icon('close'))
-  S.el.say = input
-  return h('div', { class: 'typebar' }, h('span', { class: 'glass', 'aria-hidden': 'true' }, icon('search')), input, cancel)
-}
-
-function drawTyping (appeared) {
-  const input = S.el.say
-  if (!input) return
-  const f = S.typing
-  const secret = f?.kind === 'secret'
-  input.disabled = secret
-  input.placeholder = secret ? REMOTE_TEXT.secret : f?.label || REMOTE_TEXT.search
-  if (secret) input.value = ''
-  else if (f && takeText({ typedAt: S.typedAt, now: Date.now() }) && input.value !== f.value) input.value = f.value
-  if (!f && document.activeElement === input && Date.now() - S.typedAt > 1500) input.blur() // the TV's field let go: the keyboard goes too
-  if (appeared && !secret) { const bar = input.parentElement; bar.classList.remove('ping'); void bar.offsetWidth; bar.classList.add('ping') }
-}
-
-/* ---- the section strip: the TV's own sections by name (go), the one it is in lit ---- */
-function strip () {
-  const el = h('nav', { class: 'strip', 'aria-label': 'sections' })
-  for (const s of sectionStrip('')) {
-    el.append(h('button', {
-      type: 'button',
-      data: { go: s.to },
-      onclick: () => {
-        if (!live() || S.f < 2) { refusedBuzz(); return }
-        if (send({ t: 'go', to: s.to })) { buzz(8); S.tvPivot = s.to; drawStrip() } // lit at once; the TV's state confirms
-      }
-    }, s.label))
+  function autoPivot (was, now, typing, t) {
+    const pivot = autoSwitch({ pivot: S.pivot, was, now, typing, byHand: S.byHand, first: !S.seenPlay, idle: S.idleAt, t })
+    if (pivot !== S.pivot) setPivot(pivot, false)
   }
-  S.el.strip = el
-  return el
-}
-function drawStrip () {
-  const el = S.el.strip
-  if (!el) return
-  el.hidden = S.f < 2 // a level-1 Mote knows no go
-  for (const s of sectionStrip(S.tvPivot, S.layer)) {
-    const b = el.querySelector(`[data-go="${s.to}"]`)
-    b.setAttribute('aria-current', s.on ? 'page' : 'false')
-    b.classList.toggle('rests', s.rests)
+  // nothing has been open for IDLE_MS: back to "remote" (unless the user chose a pivot)
+  function quietSwitch () { if (live() && !S.tvPlay) autoPivot(null, null, null, Date.now()) }
+
+  /* ---- sending ---- */
+  function send (m) {
+    if (!live()) return false
+    m.s = ++S.seq
+    S.sentSeq = m.s; S.sentAt = Date.now()
+    S.sess.send(m)
+    if (!S.used) { S.used = true; drawHead() } // the install offer waits for the first press that worked
+    return true
   }
-}
 
-/* ---- the pivots ---- */
-function setPivot (p, mine = true) {
-  if (!PIVOTS.includes(p)) return
-  S.pivot = p
-  if (mine) S.byHand = true // the user's choice wins for the rest of the connection (autoSwitch)
-  const { pivots, panes } = S.el
-  if (!pivots) return
-  for (const b of pivots.querySelectorAll('button')) b.setAttribute('aria-selected', String(b.dataset.p === p))
-  pivots.dataset.on = p // the one in use leads, the other waits to its right, cut by the screen (Zune)
-  panes.dataset.on = p
-  if (mine) buzz(6)
-}
-function pivotRow () {
-  const el = h('div', { class: 'pivots', role: 'tablist' },
-    PIVOTS.map(p => h('button', { type: 'button', role: 'tab', data: { p }, 'aria-selected': String(p === S.pivot), onclick: () => setPivot(p) }, p)))
-  S.el.pivots = el
-  return el
-}
-// A sideways swipe anywhere on a pane but the touchpad, the ring and the bars switches pivot.
-function swipeable (panes) {
-  let s = null
-  panes.addEventListener('pointerdown', e => {
-    if (wide() || e.target.closest('.touch, .ring, input, .strip, .sheet')) return
-    s = { x: e.clientX, y: e.clientY, id: e.pointerId }
-  })
-  panes.addEventListener('pointerup', e => {
-    if (!s || s.id !== e.pointerId) return
-    const dx = e.clientX - s.x; const dy = e.clientY - s.y; s = null
-    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return
-    const i = PIVOTS.indexOf(S.pivot) + (dx < 0 ? 1 : -1)
-    if (i >= 0 && i < PIVOTS.length) setPivot(PIVOTS[i])
-  })
-  panes.addEventListener('pointercancel', () => { s = null })
-}
-
-/* ---- what plays: the mini bar on the remote pane, the playing card ---- */
-function artBox (cls) {
-  const img = h('img', { alt: '', hidden: true, decoding: 'async' })
-  const box = h('div', { class: 'art ' + cls, 'aria-hidden': 'true' }, img, h('span', { class: 'ph' }, icon('video')))
-  // a picture that passed artOk can still be broken past its first bytes: the placeholder comes back
-  img.addEventListener('error', () => { img.dataset.bad = img.getAttribute('src') || ''; img.hidden = true; box.classList.remove('has') })
-  ;(S.el.arts ||= []).push(box)
-  return box
-}
-function drawArt () {
-  const p = S.play || S.tvPlay
-  const found = artFor(S.arts, p?.art)
-  for (const box of S.el.arts || []) {
-    const img = box.querySelector('img')
-    const url = found && img.dataset.bad !== found ? found : null
-    if (url) { if (img.src !== url) img.src = url; img.hidden = false } else { img.hidden = true; img.removeAttribute('src') }
-    box.dataset.shape = p?.shape || 'square'
-    box.querySelector('.ph').replaceChildren(icon(p?.kind === 'video' ? 'video' : 'audio'))
-    box.classList.toggle('has', !!url)
-  }
-}
-
-function miniBar () {
-  const tog = key('toggle', 'play', icon('play'), 'go round')
-  const el = h('div', { class: 'mini', hidden: true },
-    h('button', { class: 'np', type: 'button', 'aria-label': 'what plays', onclick: () => setPivot('playing') },
-      artBox('sm'), h('span', { class: 'txt' }, h('span', { class: 'tt' }), h('span', { class: 'sub' }))),
-    tog)
-  S.el.mini = el
-  return el
-}
-
-function playCard () {
-  const scrub = h('input', { type: 'range', class: 'scrub', min: 0, max: 1, step: 1, value: 0, 'aria-label': 'place' })
-  const big = h('div', { class: 'big', 'aria-hidden': 'true', hidden: true })
-  scrub.addEventListener('input', () => { S.drag = true; big.hidden = false; big.textContent = clock(+scrub.value); paint(+scrub.value) })
-  const land = () => {
-    if (!S.drag) return
-    S.drag = false; big.hidden = true; S.dragUntil = Date.now() + 2000
-    const to = +scrub.value
-    if (S.play && send({ t: 'seek', to })) { S.play = { ...S.play, pos: to, at: Date.now() - (S.skew ?? 0) }; buzz(8) }
+  // The phone shows its own press at once and lets the page's later state confirm it (pad-remote takeState).
+  function guess (k) {
+    const p = S.play
+    if (!p) return
+    const now = Date.now(); const pos = livePos(p, now, S.skew ?? 0)
+    const at = now - (S.skew ?? 0)
+    if (k === 'toggle') S.play = { ...p, paused: !p.paused, pos, at }
+    else if (k === 'rew' || k === 'ffw') S.play = { ...p, pos: Math.max(0, Math.min(p.dur || Infinity, pos + (k === 'rew' ? -1 : 1) * jump(p))), at }
+    else if (k === 'mute') S.play = { ...p, muted: !p.muted }
+    else if (k === 'fill') S.play = { ...p, fill: !p.fill }
     drawNp()
   }
-  scrub.addEventListener('change', land)
-  scrub.addEventListener('pointerup', () => setTimeout(land, 0))
-  const vol = h('input', { type: 'range', class: 'vol', min: 0, max: 100, step: 5, value: 100, 'aria-label': 'volume' })
-  vol.addEventListener('input', () => vol.style.setProperty('--p', vol.value + '%'))
-  vol.addEventListener('change', () => { if (send({ t: 'vol', v: +vol.value / 100 })) buzz(8) })
-  const tr = h('div', { class: 'keys tr' })
-  const subs = h('button', { class: 'chip', type: 'button', data: { k: 'subs' }, onclick: subsMenu }, icon('cc'), h('span', { class: 'w' }, REMOTE_TEXT.subs))
-  const speed = h('button', { class: 'chip', type: 'button', data: { k: 'speed' }, onclick: speedMenu }, h('span', { class: 'w' }, '1×'))
-  const fill = key('fill', 'fill the screen', [icon('expand'), h('span', { class: 'w' }, 'fill')], 'chip')
-  const card = h('section', { class: 'card idle', 'aria-label': 'now playing' },
-    artBox('lg'),
-    h('div', { class: 'meta' }, h('h2', { class: 'tt' }, REMOTE_TEXT.nothing), h('p', { class: 'sub' })),
-    h('div', { class: 'times' }, h('span', { class: 'cur' }, '0:00'), scrub, h('span', { class: 'dur' }, '–:––')),
-    tr,
-    h('div', { class: 'extras' }, subs, speed, fill),
-    h('div', { class: 'volrow' }, key('mute', 'mute', icon('volume'), 'quiet mute'), vol))
-  const paint = pos => {
-    const d = S.play?.dur || 0
-    card.querySelector('.cur').textContent = clock(pos)
-    scrub.style.setProperty('--p', d ? `${(pos / d) * 100}%` : '0%')
-    scrub.setAttribute('aria-valuetext', spokenTime(pos, d))
+
+  function press (k, repeat = false) {
+    if (!live() || !liveKeys(S.play, S.f).has(k)) { refusedBuzz(); return false }
+    if (!send({ t: 'key', k, r: repeat || undefined })) return false
+    buzz(repeat ? 4 : 8)
+    guess(k)
+    return true
   }
-  Object.assign(S.el, { card, scrub, vol, big, paint, tr, subs, speed, fill })
-  return [card, big]
-}
 
-const TRANSPORT = {
-  prev: ['previous', () => icon('prev')],
-  next: ['next', () => icon('next')],
-  'chap-prev': ['previous chapter', () => icon('chapprev')],
-  'chap-next': ['next chapter', () => icon('chapnext')],
-  rew: [p => `back ${jump(p)} seconds`, p => h('span', { class: 'w' }, '−' + jump(p))],
-  ffw: [p => `ahead ${jump(p)} seconds`, p => h('span', { class: 'w' }, '+' + jump(p))],
-  toggle: [p => p?.paused === false ? 'pause' : 'play', p => icon(p?.paused === false ? 'pause' : 'play')]
-}
-// The transport row, drawn again only when its keys change (a book's chapters, the jump's length).
-function drawTransport (p) {
-  const { tr } = S.el
-  const ks = transport(p, S.f)
-  const sig = ks.join() + '|' + jump(p)
-  if (tr.dataset.sig === sig) return
-  tr.dataset.sig = sig
-  for (const k of ['prev', 'next', 'chap-prev', 'chap-next', 'rew', 'ffw']) S.el.keys.set(k, [])
-  S.el.keys.set('toggle', keysOf('toggle').filter(b => !tr.contains(b)))
-  tr.replaceChildren(...ks.map(k => {
-    const [label, content] = TRANSPORT[k]
-    return key(k, typeof label === 'function' ? label(p) : label, content(p), k === 'toggle' ? 'go round' : '')
-  }))
-}
-
-function drawNp () {
-  const { card, scrub, vol, paint, mini } = S.el
-  if (!card) return
-  const p = S.play
-  card.classList.toggle('idle', !p)
-  card.classList.toggle('book', p?.kind === 'book')
-  card.querySelector('.tt').textContent = p ? p.title : REMOTE_TEXT.nothing
-  card.querySelector('.sub').textContent = p ? playLine(p) : ''
-  card.querySelector('.times').hidden = !p || !(p.dur > 0)
-  mini.hidden = !p
-  mini.querySelector('.tt').textContent = p?.title || ''
-  mini.querySelector('.sub').textContent = p ? playLine(p) : ''
-  drawTransport(p)
-  drawArt()
-  const { subs, speed, fill } = S.el
-  const on = p?.subs?.find(s => s.on)
-  subs.hidden = !(S.f >= 2 && p?.kind === 'video' && p.subs?.length)
-  subs.querySelector('.w').textContent = on ? on.label : REMOTE_TEXT.subs
-  subs.classList.toggle('on', !!on)
-  speed.hidden = !(S.f >= 2 && p?.rates?.length)
-  speed.querySelector('.w').textContent = rateLabel(p?.rate || 1)
-  fill.hidden = p?.kind !== 'video'
-  fill.setAttribute('aria-pressed', String(!!p?.fill))
-  fill.classList.toggle('on', !!p?.fill)
-  card.querySelector('.extras').hidden = subs.hidden && speed.hidden && fill.hidden
-  if (!p) return
-  card.querySelector('.dur').textContent = clock(p.dur)
-  scrub.max = String(Math.max(1, Math.floor(p.dur)))
-  if (!S.drag) { const pos = livePos(p, Date.now(), S.skew ?? 0); scrub.value = String(Math.floor(pos)); paint(pos) }
-  if (document.activeElement !== vol) { vol.value = String(Math.round((p.muted ? 0 : p.vol) * 100)); vol.style.setProperty('--p', vol.value + '%') }
-  for (const b of keysOf('mute')) { b.replaceChildren(icon(p.muted ? 'muted' : 'volume')); b.setAttribute('aria-pressed', String(p.muted)) }
-  for (const b of keysOf('toggle')) { b.replaceChildren(icon(p.paused ? 'play' : 'pause')); b.setAttribute('aria-label', p.paused ? 'play' : 'pause') }
-}
-
-// A sheet of choices (subtitles, speeds): a press sends at once, the sheet goes.
-function choices (title, items) {
-  const close = modal(h('h3', {}, title),
-    h('div', { class: 'menu sheet' }, items.map(it => h('button', { type: 'button', class: it.on ? 'cur' : '', 'aria-pressed': String(!!it.on), onclick: () => { close(); it.pick() } }, it.label))),
-    h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'close')))
-}
-function subsMenu () {
-  const subs = S.play?.subs || []
-  const pick = i => () => {
-    if (!send({ t: 'sub', i })) return refusedBuzz()
-    buzz(8)
-    S.play = { ...S.play, subs: subs.map((s, j) => ({ ...s, on: j === i })) }; drawNp()
+  /* ---- keys: a press goes out when the finger lands; a held one repeats ---- */
+  function holdable (btn, k) {
+    let t = 0; let r = 0
+    const tap = tapGuard(); const own = pointerOwner()
+    const stop = () => { clearTimeout(t); clearInterval(r); btn.classList.remove('held') }
+    btn.addEventListener('pointerdown', e => {
+      if (e.button > 0) return
+      if (!own.take(e.pointerId)) return
+      btn.classList.add('held')
+      tap.down() // sent or refused here: the click this touch makes is the same press either way
+      if (!press(k)) return stop()
+      if (REPEATS.has(k)) t = setTimeout(() => { r = setInterval(() => { if (!press(k, true)) stop() }, REPEAT_MS) }, HOLD_MS)
+    })
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, e => { if (own.free(e.pointerId)) stop() })
+    btn.addEventListener('pointercancel', () => tap.cancel()) // no click follows a cancelled touch
+    // a keyboard or a screen reader activates by click alone; a touch already sent on pointerdown
+    btn.addEventListener('click', e => { if (tap.click(e.detail)) press(k) })
+    btn.addEventListener('contextmenu', e => e.preventDefault())
+    return btn
   }
-  choices(REMOTE_TEXT.subs, [{ label: REMOTE_TEXT.subsOff, on: !subs.some(s => s.on), pick: pick(-1) }, ...subs.map((s, i) => ({ label: s.label, on: s.on, pick: pick(i) }))])
-}
-function speedMenu () {
-  const p = S.play
-  choices(REMOTE_TEXT.speed, (p?.rates || []).map(v => ({
-    label: rateLabel(v),
-    on: v === p.rate,
-    pick: () => { if (!send({ t: 'rate', v })) return refusedBuzz(); buzz(8); S.play = { ...S.play, rate: v }; drawNp() }
-  })))
-}
 
-function drawKeys () {
-  const on = live() ? liveKeys(S.play, S.f) : new Set()
-  for (const [k, bs] of S.el.keys || []) for (const b of bs) b.setAttribute('aria-disabled', String(!on.has(k)))
-}
-
-/* ---- the header, the status line, the card when the Mote does not answer ---- */
-function drawHead () {
-  const { dot, nm, install } = S.el
-  if (!dot) return
-  nm.textContent = tvName()
-  const offer = installOffer({ prompt: !!S.installEv, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, platform: detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }) })
-  install.hidden = !(S.used && offer === 'button')
-}
-
-function drawStatus () {
-  const { dot, status, pad, down } = S.el
-  if (!dot) return
-  const line = statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, fresh: fresh(), mobile: navigator.connection?.type === 'cellular' })
-  dot.className = 'dot ' + line.dot
-  const screen = screenOf({ state: S.state, paired: !!S.tv })
-  status.replaceChildren(...(screen === 'down' ? [] : [line.text && h('span', {}, line.text)].filter(Boolean)))
-  pad.classList.toggle('off', S.state !== 'live')
-  pad.hidden = screen === 'down'
-  down.hidden = screen !== 'down'
-  if (screen === 'down') drawDown(line)
-  drawKeys(); drawStrip()
-  const words = line.text || (S.state === 'live' ? `Connected to ${tvName()}.` : '')
-  if (words && words !== S.el.lastSaid) { S.el.lastSaid = words; say(words) }
-}
-
-// "Living room is not answering. Mote must be open on it. [try again]", and the other Motes this phone drives.
-function drawDown (line) {
-  const { down } = S.el
-  const others = S.rec.tvs.filter(t => t.room !== S.tv?.room)
-  down.replaceChildren(
-    h('div', { class: 'downcard', role: 'alert' },
-      h('span', { class: 'dot ' + line.dot, 'aria-hidden': 'true' }),
-      h('h2', {}, line.text),
-      line.note && h('p', {}, line.note),
-      line.detail && h('p', { class: 'saw' }, line.detail),
-      h('div', { class: 'acts' },
-        line.retry && h('button', { class: 'btn', type: 'button', data: { k: 'retry' }, onclick: retryNow }, 'try again'),
-        line.check && h('a', { class: 'help', href: REMOTE_CHECK, target: '_blank', rel: 'noopener' }, REMOTE_TEXT.check),
-        line.forget && h('button', { class: 'btn', type: 'button', onclick: () => pairScreen() }, 'pair again'),
-        line.forget && h('button', { class: 'btn sec', type: 'button', onclick: () => askForget(S.tv) }, 'forget'))),
-    h('h3', {}, REMOTE_TEXT.pairedHere),
-    h('ul', { class: 'tvs' },
-      h('li', {}, h('button', { type: 'button', class: 'cur', onclick: retryNow }, h('span', { class: 'dot ' + line.dot }), h('span', { class: 'nm' }, tvName()), h('span', { class: 'st' }, 'this one'))),
-      others.map(t => h('li', {}, h('button', { type: 'button', onclick: () => switchTo(t) }, h('span', { class: 'dot' }), h('span', { class: 'nm' }, t.name || 'Mote'), h('span', { class: 'st' }, 'use')))),
-      h('li', {}, h('button', { type: 'button', onclick: () => pairScreen() }, h('span', { class: 'nm' }, '+ ' + REMOTE_TEXT.pairHead)))))
-}
-
-function say (text) { if (S.el.live) { S.el.live.textContent = ''; setTimeout(() => { S.el.live.textContent = text }, 50) } }
-
-/* ---- screens ---- */
-function drawPad () {
-  S.el = { keys: new Map() }
-  document.body.classList.remove('searching')
-  const dot = h('span', { class: 'dot' })
-  const nm = h('span', { class: 'nm' })
-  const install = h('button', { class: 'quiet', type: 'button', hidden: true, title: INSTALL_TEXT.title, onclick: installNow }, INSTALL_TEXT.button)
-  const status = h('p', { class: 'status', role: 'status' })
-  const head = h('header', { class: 'bar' },
-    h('button', { class: 'who', type: 'button', 'aria-label': 'choose the Mote', onclick: tvMenu }, dot, nm, h('span', { class: 'chev', 'aria-hidden': 'true' }, '▾')),
-    install,
-    h('button', { class: 'quiet', type: 'button', 'aria-label': 'menu', onclick: mainMenu }, '⋯'))
-  const liveEl = h('div', { class: 'sr', role: 'status', 'aria-live': 'polite' })
-  Object.assign(S.el, { dot, nm, install, status, live: liveEl })
-  const surface = surfOf(S.rec) === 'ring' ? ring() : touchpad()
-  const remotePane = h('section', { class: 'pane remote', role: 'tabpanel', 'aria-label': 'remote' },
-    surface,
-    strip(),
-    h('div', { class: 'keys navrow' }, key('back', 'back', [icon('back'), h('span', { class: 'w' }, 'back')]), searchbar(), key('home', 'home', [icon('home'), h('span', { class: 'w' }, 'home')])),
-    h('p', { class: 'searchnote' }, REMOTE_TEXT.searchNote),
-    miniBar())
-  const [card, big] = playCard()
-  const playPane = h('section', { class: 'pane playing', role: 'tabpanel', 'aria-label': 'playing' }, card)
-  const panes = h('div', { class: 'panes', data: { on: S.pivot } }, remotePane, playPane)
-  swipeable(panes)
-  const down = h('section', { class: 'offline', hidden: true, 'aria-label': 'not connected' })
-  const pad = h('div', { class: 'pad off' }, pivotRow(), status, panes, big)
-  Object.assign(S.el, { pad, panes, down })
-  app.replaceChildren(head, pad, down, liveEl)
-  setPivot(S.pivot, false)
-  drawHead(); drawNp(); drawTyping(false); drawStatus()
-}
-
-function tvMenu () {
-  const close = modal(h('h3', {}, 'Motes'),
-    h('div', { class: 'menu' },
-      S.rec.tvs.map(t => h('button', { type: 'button', class: t.room === S.tv?.room ? 'cur' : '', onclick: () => { close(); if (t.room !== S.tv?.room) switchTo(t) } },
-        h('span', { class: 'dot ' + (t.room === S.tv?.room && S.state === 'live' ? 'live' : '') }), t.name || 'Mote')),
-      h('button', { type: 'button', onclick: () => { close(); pairScreen() } }, '+ ', REMOTE_TEXT.pairHead)),
-    h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'close')))
-}
-
-function mainMenu () {
-  const platform = detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints })
-  const offer = installOffer({ prompt: !!S.installEv, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, platform })
-  const surf = surfOf(S.rec)
-  const close = modal(h('h3', {}, 'remote'),
-    h('div', { class: 'menu' },
-      h('button', { type: 'button', data: { k: 'surf' }, onclick: () => { S.rec.surf = surf === 'ring' ? 'pad' : 'ring'; save(); close(); if (S.tv) drawPad() } },
-        `move with: ${surf === 'ring' ? REMOTE_TEXT.surfRing : REMOTE_TEXT.surfPad}`),
-      navigator.vibrate && h('button', { type: 'button', role: 'switch', 'aria-checked': String(S.rec.buzz), onclick: () => { S.rec.buzz = !S.rec.buzz; save(); close(); toast(S.rec.buzz ? 'Vibrate on.' : 'Vibrate off.') } }, `vibrate: ${S.rec.buzz ? 'on' : 'off'}`),
-      h('button', { type: 'button', onclick: () => { close(); askName() } }, `name: ${myName()}`),
-      S.tv && h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
-      offer === 'button' && h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
-      offer === 'ios' && h('p', {}, REMOTE_TEXT.iosInstall),
-      h('a', { href: REMOTE_HELP, target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)),
-    h('p', { class: 'pad-note' }, REMOTE_TEXT.volNote),
-    h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'close')))
-}
-
-function askName () {
-  const input = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': REMOTE_TEXT.namePlaceholder, autocomplete: 'off' })
-  const close = modal(h('h3', {}, 'Name this phone'), h('p', {}, 'The TV shows this name. It changes there the next time this phone connects.'), input,
-    h('div', { class: 'acts' },
-      h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'cancel'),
-      h('button', { class: 'btn', type: 'button', onclick: () => { S.rec.name = cleanName(input.value); save(); close() } }, 'save')))
-}
-
-function askForget (t) {
-  if (!t) return
-  const close = modal(h('h3', {}, REMOTE_TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, 'This phone stops being its remote. Remove it on the TV too, under devices, remotes.'),
-    h('div', { class: 'acts' },
-      h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'cancel'),
-      h('button', { class: 'btn', type: 'button', onclick: () => { close(); forget(t) } }, 'forget')))
-}
-
-function forget (t) {
-  S.rec = forgetTv(S.rec, t.room); save(); S.undo = null
-  if (S.tv?.room !== t.room) { if (S.el.down && !S.el.down.hidden) drawStatus(); return }
-  S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
-  S.tv = null; S.wasLive = false; setState('idle')
-  if (S.rec.tvs.length) switchTo(S.rec.tvs[0]); else pairScreen()
-}
-
-// No pairing yet, or another one: how to pair, a field for a pasted link, and the Motes already paired.
-function pairScreen () {
-  S.el = { keys: new Map() }
-  document.body.classList.remove('searching')
-  const input = h('input', { type: 'text', name: 'l', placeholder: REMOTE_TEXT.pairPlaceholder, 'aria-label': REMOTE_TEXT.pairPlaceholder, autocomplete: 'off', spellcheck: 'false' })
-  app.replaceChildren(h('section', { class: 'pair' },
-    h('h1', {}, REMOTE_TEXT.title),
-    S.rec.tvs.length > 0 && [h('h2', {}, 'paired'), h('ul', { class: 'tvs' }, S.rec.tvs.map(t => h('li', {}, h('button', { type: 'button', onclick: () => switchTo(t) }, h('span', { class: 'nm' }, t.name || 'Mote'), h('span', { class: 'st' }, 'use')))))],
-    h('h2', {}, REMOTE_TEXT.pairHead),
-    h('p', {}, REMOTE_TEXT.pairHow),
-    h('p', {}, h('a', { class: 'help', href: REMOTE_HELP, target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)),
-    h('form', { onsubmit: e => { e.preventDefault(); const p = parsePair(input.value); if (!p) { toast(REMOTE_TEXT.pairBad, 'bad'); return } askPair(p) } },
-      input, h('button', { class: 'btn', type: 'submit' }, 'pair'))))
-}
-
-// A pairing link opened: nothing is contacted until "pair" is pressed (the same as a bridge's join link).
-function askPair (p) {
-  S.el = { keys: new Map() }
-  document.body.classList.remove('searching')
-  const name = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': REMOTE_TEXT.namePlaceholder, autocomplete: 'off' })
-  app.replaceChildren(h('section', { class: 'pair' },
-    h('h1', {}, REMOTE_TEXT.pairAsk),
-    h('p', {}, 'This phone becomes a remote for the Mote that showed the link. The link works once.'),
-    h('h2', {}, 'this phone'), name,
-    h('form', { onsubmit: e => { e.preventDefault(); pairWith(p, name.value) } },
-      h('button', { class: 'btn sec', type: 'button', onclick: () => S.rec.tvs.length ? switchTo(S.rec.tvs[0]) : pairScreen() }, 'cancel'),
-      h('button', { class: 'btn', type: 'submit' }, 'pair'))))
-  name.focus()
-}
-
-// The pairing is saved (with this phone's install id) before the link is used, or not used at all: the TV binds
-// the link to that id at once. What it replaces is kept aside until it connects (undoPair).
-function pairWith (p, name) {
-  const before = S.rec
-  S.rec = addTv({ ...S.rec, name: cleanName(name) }, p, Date.now())
-  if (!save()) { S.rec = before; toast(REMOTE_TEXT.unsaved, 'bad'); return }
-  S.undo = { room: p.room, tvs: before.tvs }
-  switchTo(S.rec.tvs[0])
-}
-
-/* ---- the installed app, the screen kept on, coming back ---- */
-async function installNow () {
-  const ev = S.installEv
-  if (!ev) return
-  S.installEv = null; drawHead()
-  try { await ev.prompt() } catch { /* already gone */ }
-}
-addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEv = e; drawHead() })
-addEventListener('appinstalled', () => { S.installEv = null; drawHead() })
-
-// A lock that arrives after the connection ended (or another began, or the page was hidden) is let go at once:
-// releaseLock ran while it was still on its way.
-async function takeLock () {
-  if (S.lock || S.locking || !navigator.wakeLock || document.visibilityState !== 'visible') return
-  const g = S.gen; S.locking = true
-  try {
-    const lock = await navigator.wakeLock.request('screen')
-    if (g !== S.gen || !live() || document.visibilityState !== 'visible') { lock.release().catch(() => {}); return }
-    S.lock = lock
-    lock.addEventListener('release', () => { if (S.lock === lock) S.lock = null })
-  } catch { /* already gone */ } finally { S.locking = false }
-}
-function releaseLock () { S.lock?.release().catch(() => {}); S.lock = null }
-
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return releaseLock()
-  if (!S.tv) return
-  if (live()) takeLock()
-  else if (S.state !== 'gone' && S.state !== 'used' && S.state !== 'fake') retryNow()
-})
-addEventListener('online', () => { if (S.tv && !live()) retryNow() })
-addEventListener('offline', () => { if (S.tv && !live()) setState('offline') })
-
-// the bar moves by the phone's own clock between the page's messages
-setInterval(() => { if (S.play && !S.play.paused && !S.drag) drawNp() }, 500)
-
-/* ---- start ---- */
-function start () {
-  if (!window.isSecureContext || typeof RTCPeerConnection !== 'function' || !crypto?.subtle) {
-    app.replaceChildren(h('section', { class: 'pair' }, h('h1', {}, REMOTE_TEXT.title), h('p', {}, REMOTE_TEXT.insecure)))
-    return
+  function key (k, label, content, cls = '') {
+    const b = h('button', { class: 'key ' + cls, type: 'button', 'aria-label': label, data: { k } }, content)
+    ;(S.el.keys.get(k) || S.el.keys.set(k, []).get(k)).push(b)
+    return holdable(b, k)
   }
-  // the same service worker as the page (one scope, ../), so the remote opens offline too
-  if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
-    const controlled = !!navigator.serviceWorker.controller
-    navigator.serviceWorker.register('../sw.js', { scope: '../', updateViaCache: 'none' }).then(async () => {
-      // a first visit loaded before the worker controlled it: it is told what was loaded, as the page does
-      const urls = warmUrls({ controlled, page: location.href, entries: performance.getEntriesByType('resource') })
-      if (urls.length) (await navigator.serviceWorker.ready).active?.postMessage({ type: 'mote:warm', urls })
-    }).catch(() => {})
+  const keysOf = k => S.el.keys.get(k) || []
+
+  // The ring: five buttons, and a flick anywhere inside it is one move that way. A tap on a button inside
+  // the ring is sent when the finger lifts (it might turn out to be a flick); holding an arrow repeats.
+  function ring () {
+    const el = h('div', { class: 'ring', role: 'group', 'aria-label': 'arrows' })
+    const b = (k, label, content) => {
+      const btn = h('button', { class: `key ${k === 'ok' ? 'ok' : 'dir ' + k}`, type: 'button', 'aria-label': label, data: { k } }, content)
+      btn.addEventListener('click', e => { if (e.detail === 0) press(k) })
+      ;(S.el.keys.get(k) || S.el.keys.set(k, []).get(k)).push(btn)
+      return btn
+    }
+    el.append(b('up', 'up', arrow('up')), b('left', 'left', arrow('left')), b('ok', 'ok', 'ok'), b('right', 'right', arrow('right')), b('down', 'down', arrow('down')))
+    let start = null; let t = 0; let r = 0
+    const own = pointerOwner()
+    const stop = () => { clearTimeout(t); clearInterval(r); start?.btn?.classList.remove('held') }
+    el.addEventListener('pointerdown', e => {
+      if (e.button > 0) return
+      if (!own.take(e.pointerId)) return
+      el.setPointerCapture(e.pointerId)
+      const btn = e.target.closest('.key')
+      start = { x: e.clientX, y: e.clientY, btn, k: btn?.dataset.k, moved: false, repeated: false }
+      btn?.classList.add('held')
+      if (start.k && start.k !== 'ok') {
+        const s = start
+        t = setTimeout(() => { s.repeated = true; press(s.k); r = setInterval(() => { if (!press(s.k, true)) stop() }, REPEAT_MS) }, HOLD_MS)
+      }
+    })
+    el.addEventListener('pointermove', e => {
+      if (!own.is(e.pointerId) || !start || start.moved) return
+      if (swipeDir(e.clientX - start.x, e.clientY - start.y)) { start.moved = true; stop() }
+    })
+    el.addEventListener('pointerup', e => {
+      if (!own.free(e.pointerId) || !start) return
+      const s = start; stop(); start = null
+      if (s.repeated) return
+      const d = swipeDir(e.clientX - s.x, e.clientY - s.y)
+      if (d) press(d)
+      else if (s.k) press(s.k)
+    })
+    el.addEventListener('pointercancel', e => { if (own.free(e.pointerId)) { stop(); start = null } })
+    el.addEventListener('contextmenu', e => e.preventDefault())
+    return el
   }
-  // #p=…: the fragment leaves the address at once, so a reload or a shared screenshot does not carry it
-  const p = location.hash.includes('p=') ? parsePair(location.hash) : null
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search)
-  if (p) return askPair(p)
-  if (S.rec.tvs.length) return switchTo(S.rec.tvs[0])
-  pairScreen()
-}
-start()
-// The installed remote focused by another pairing link (launch_handler focus-existing): it asks about that
-// one here. The visit's first entry repeats the address start() already read (bootUrl).
-let firstLaunch = true
-if ('launchQueue' in window) {
-  window.launchQueue.setConsumer(params => {
-    const what = launchEntry({ targetURL: params.targetURL || null }, bootUrl, firstLaunch)
-    firstLaunch = false
-    const p = what.url && launchPair(what.url, location.origin)
+
+  // The touchpad: a swipe moves one step per STEP_PX along the axis it started on, each step a tick; a tap is
+  // ok; a finger held at the edge it moved toward keeps moving that way (pad-remote padSteps, isTap, edgeDir).
+  // A screen reader gets the five buttons inside it, drawn for it only.
+  function touchpad () {
+    const puck = h('span', { class: 'puck', 'aria-hidden': 'true' })
+    const hint = h('span', { class: 'hint', 'aria-hidden': 'true' }, REMOTE_TEXT.touch)
+    const sr = h('div', { class: 'sr', role: 'group', 'aria-label': 'arrows' },
+      ...[['up', 'up'], ['left', 'left'], ['ok', 'ok'], ['right', 'right'], ['down', 'down']].map(([k, label]) => {
+        const b = h('button', { type: 'button', data: { k } }, label)
+        b.addEventListener('click', () => press(k))
+        return b
+      }))
+    const el = h('div', { class: 'touch', data: { k: 'pad' }, 'aria-label': 'touchpad' }, hint, puck, sr)
+    let g = null; let t0 = 0; let edgeT = 0; let edgeR = 0; let edge = null
+    const own = pointerOwner()
+    const flash = dir => { el.dataset.step = dir; el.classList.remove('stepped'); void el.offsetWidth; el.classList.add('stepped') }
+    const stopEdge = () => { clearTimeout(edgeT); clearInterval(edgeR); edge = null; el.classList.remove('edging') }
+    const step = (dir, repeat = false) => { if (press(dir, repeat)) flash(dir); else stopEdge() }
+    const at = e => { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, box: { w: r.width, h: r.height } } }
+    el.addEventListener('pointerdown', e => {
+      if (e.button > 0) return
+      if (!own.take(e.pointerId)) { g = touchMore(g); return } // a second finger: a pinch never sends ok
+      el.setPointerCapture(e.pointerId)
+      g = touchStart(e.clientX, e.clientY); t0 = e.timeStamp
+      const p = at(e)
+      el.classList.add('down'); puck.style.transform = `translate(${p.x}px, ${p.y}px)`
+    })
+    el.addEventListener('pointermove', e => {
+      if (!own.is(e.pointerId) || !g) return
+      const p = at(e)
+      puck.style.transform = `translate(${p.x}px, ${p.y}px)`
+      const r = padSteps(g, e.clientX, e.clientY); g = r.g
+      for (const d of r.moves) step(d)
+      const d = edgeDir(g, p, p.box)
+      if (d !== edge) {
+        stopEdge()
+        if (d) {
+          edge = d; el.classList.add('edging')
+          edgeT = setTimeout(() => { edgeR = setInterval(() => step(edge, true), REPEAT_MS) }, HOLD_MS)
+        }
+      }
+    })
+    const end = (e, cancelled) => {
+      if (!own.free(e.pointerId) || !g) return
+      const was = g; g = null
+      stopEdge(); el.classList.remove('down')
+      if (!cancelled && isTap(was, e.timeStamp - t0)) { if (press('ok')) flash('ok') }
+    }
+    el.addEventListener('pointerup', e => end(e, false))
+    el.addEventListener('pointercancel', e => end(e, true))
+    el.addEventListener('contextmenu', e => e.preventDefault())
+    return el
+  }
+
+  /* ---- the search bar: the whole value goes, at most every TEXT_EVERY_MS, never keystrokes ---- */
+  // While it has the keyboard it takes the screen (the root's class searching); Enter searches on the TV, whose focus then
+  // lands on the first result, and the keyboard goes.
+  function searchbar () {
+    const input = h('input', { type: 'search', id: 'say', placeholder: REMOTE_TEXT.search, 'aria-label': 'type on the TV', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search' })
+    const sendText = () => { S.textT = 0; S.textAt = Date.now(); send({ t: 'text', v: input.value.slice(0, 512) }) }
+    input.addEventListener('focus', () => { S.typedAt = Date.now(); root.classList.add('searching'); if (live() && !S.typing) send({ t: 'search' }) })
+    input.addEventListener('blur', () => root.classList.remove('searching'))
+    input.addEventListener('input', () => {
+      S.typedAt = Date.now()
+      if (!live()) return
+      if (!S.textT) S.textT = setTimeout(sendText, Math.max(0, TEXT_EVERY_MS - (Date.now() - S.textAt)))
+    })
+    input.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return
+      e.preventDefault()
+      clearTimeout(S.textT); if (live()) sendText()
+      if (send({ t: 'submit' })) buzz(8)
+      input.blur()
+    })
+    // cancel: the keyboard goes, and the TV's field lets go too (back there leaves a field)
+    const cancel = h('button', { class: 'quiet cancel', type: 'button', 'aria-label': 'stop typing', onclick: () => { input.blur(); if (S.typing && S.typing.kind !== 'secret') press('back') } }, icon('close'))
+    S.el.say = input
+    return h('div', { class: 'typebar' }, h('span', { class: 'glass', 'aria-hidden': 'true' }, icon('search')), input, cancel)
+  }
+
+  function drawTyping (appeared) {
+    const input = S.el.say
+    if (!input) return
+    const f = S.typing
+    const secret = f?.kind === 'secret'
+    input.disabled = secret
+    input.placeholder = secret ? REMOTE_TEXT.secret : f?.label || REMOTE_TEXT.search
+    if (secret) input.value = ''
+    else if (f && takeText({ typedAt: S.typedAt, now: Date.now() }) && input.value !== f.value) input.value = f.value
+    if (!f && document.activeElement === input && Date.now() - S.typedAt > 1500) input.blur() // the TV's field let go: the keyboard goes too
+    if (appeared && !secret) { const bar = input.parentElement; bar.classList.remove('ping'); void bar.offsetWidth; bar.classList.add('ping') }
+  }
+
+  /* ---- the section strip: the TV's own sections by name (go), the one it is in lit ---- */
+  function strip () {
+    const el = h('nav', { class: 'strip', 'aria-label': 'sections' })
+    for (const s of sectionStrip('')) {
+      el.append(h('button', {
+        type: 'button',
+        data: { go: s.to },
+        onclick: () => {
+          if (!live() || S.f < 2) { refusedBuzz(); return }
+          if (send({ t: 'go', to: s.to })) { buzz(8); S.tvPivot = s.to; drawStrip() } // lit at once; the TV's state confirms
+        }
+      }, s.label))
+    }
+    S.el.strip = el
+    return el
+  }
+  function drawStrip () {
+    const el = S.el.strip
+    if (!el) return
+    el.hidden = S.f < 2 // a level-1 Mote knows no go
+    for (const s of sectionStrip(S.tvPivot, S.layer)) {
+      const b = el.querySelector(`[data-go="${s.to}"]`)
+      b.setAttribute('aria-current', s.on ? 'page' : 'false')
+      b.classList.toggle('rests', s.rests)
+    }
+  }
+
+  /* ---- the pivots ---- */
+  function setPivot (p, mine = true) {
+    if (!PIVOTS.includes(p)) return
+    S.pivot = p
+    if (mine) S.byHand = true // the user's choice wins for the rest of the connection (autoSwitch)
+    const { pivots, panes } = S.el
+    if (!pivots) return
+    for (const b of pivots.querySelectorAll('button')) b.setAttribute('aria-selected', String(b.dataset.p === p))
+    pivots.dataset.on = p // the one in use leads, the other waits to its right, cut by the screen (Zune)
+    panes.dataset.on = p
+    if (mine) buzz(6)
+  }
+  function pivotRow () {
+    const el = h('div', { class: 'pivots', role: 'tablist' },
+      PIVOTS.map(p => h('button', { type: 'button', role: 'tab', data: { p }, 'aria-selected': String(p === S.pivot), onclick: () => setPivot(p) }, p)))
+    S.el.pivots = el
+    return el
+  }
+  // A sideways swipe anywhere on a pane but the touchpad, the ring and the bars switches pivot.
+  function swipeable (panes) {
+    let s = null
+    panes.addEventListener('pointerdown', e => {
+      if (wide() || e.target.closest('.touch, .ring, input, .strip, .sheet')) return
+      s = { x: e.clientX, y: e.clientY, id: e.pointerId }
+    })
+    panes.addEventListener('pointerup', e => {
+      if (!s || s.id !== e.pointerId) return
+      const dx = e.clientX - s.x; const dy = e.clientY - s.y; s = null
+      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+      const i = PIVOTS.indexOf(S.pivot) + (dx < 0 ? 1 : -1)
+      if (i >= 0 && i < PIVOTS.length) setPivot(PIVOTS[i])
+    })
+    panes.addEventListener('pointercancel', () => { s = null })
+  }
+
+  /* ---- what plays: the mini bar on the remote pane, the playing card ---- */
+  function artBox (cls) {
+    const img = h('img', { alt: '', hidden: true, decoding: 'async' })
+    const box = h('div', { class: 'art ' + cls, 'aria-hidden': 'true' }, img, h('span', { class: 'ph' }, icon('video')))
+    // a picture that passed artOk can still be broken past its first bytes: the placeholder comes back
+    img.addEventListener('error', () => { img.dataset.bad = img.getAttribute('src') || ''; img.hidden = true; box.classList.remove('has') })
+    ;(S.el.arts ||= []).push(box)
+    return box
+  }
+  function drawArt () {
+    const p = S.play || S.tvPlay
+    const found = artFor(S.arts, p?.art)
+    for (const box of S.el.arts || []) {
+      const img = box.querySelector('img')
+      const url = found && img.dataset.bad !== found ? found : null
+      if (url) { if (img.src !== url) img.src = url; img.hidden = false } else { img.hidden = true; img.removeAttribute('src') }
+      box.dataset.shape = p?.shape || 'square'
+      box.querySelector('.ph').replaceChildren(icon(p?.kind === 'video' ? 'video' : 'audio'))
+      box.classList.toggle('has', !!url)
+    }
+  }
+
+  function miniBar () {
+    const tog = key('toggle', 'play', icon('play'), 'go round')
+    const el = h('div', { class: 'mini', hidden: true },
+      h('button', { class: 'np', type: 'button', 'aria-label': 'what plays', onclick: () => setPivot('playing') },
+        artBox('sm'), h('span', { class: 'txt' }, h('span', { class: 'tt' }), h('span', { class: 'sub' }))),
+      tog)
+    S.el.mini = el
+    return el
+  }
+
+  function playCard () {
+    const scrub = h('input', { type: 'range', class: 'scrub', min: 0, max: 1, step: 1, value: 0, 'aria-label': 'place' })
+    const big = h('div', { class: 'big', 'aria-hidden': 'true', hidden: true })
+    scrub.addEventListener('input', () => { S.drag = true; big.hidden = false; big.textContent = clock(+scrub.value); paint(+scrub.value) })
+    const land = () => {
+      if (!S.drag) return
+      S.drag = false; big.hidden = true; S.dragUntil = Date.now() + 2000
+      const to = +scrub.value
+      if (S.play && send({ t: 'seek', to })) { S.play = { ...S.play, pos: to, at: Date.now() - (S.skew ?? 0) }; buzz(8) }
+      drawNp()
+    }
+    scrub.addEventListener('change', land)
+    scrub.addEventListener('pointerup', () => setTimeout(land, 0))
+    const vol = h('input', { type: 'range', class: 'vol', min: 0, max: 100, step: 5, value: 100, 'aria-label': 'volume' })
+    vol.addEventListener('input', () => vol.style.setProperty('--p', vol.value + '%'))
+    vol.addEventListener('change', () => { if (send({ t: 'vol', v: +vol.value / 100 })) buzz(8) })
+    const tr = h('div', { class: 'keys tr' })
+    const subs = h('button', { class: 'chip', type: 'button', data: { k: 'subs' }, onclick: subsMenu }, icon('cc'), h('span', { class: 'w' }, REMOTE_TEXT.subs))
+    const speed = h('button', { class: 'chip', type: 'button', data: { k: 'speed' }, onclick: speedMenu }, h('span', { class: 'w' }, '1×'))
+    const fill = key('fill', 'fill the screen', [icon('expand'), h('span', { class: 'w' }, 'fill')], 'chip')
+    const card = h('section', { class: 'card idle', 'aria-label': 'now playing' },
+      artBox('lg'),
+      h('div', { class: 'meta' }, h('h2', { class: 'tt' }, REMOTE_TEXT.nothing), h('p', { class: 'sub' })),
+      h('div', { class: 'times' }, h('span', { class: 'cur' }, '0:00'), scrub, h('span', { class: 'dur' }, '–:––')),
+      tr,
+      h('div', { class: 'extras' }, subs, speed, fill),
+      h('div', { class: 'volrow' }, key('mute', 'mute', icon('volume'), 'quiet mute'), vol))
+    const paint = pos => {
+      const d = S.play?.dur || 0
+      card.querySelector('.cur').textContent = clock(pos)
+      scrub.style.setProperty('--p', d ? `${(pos / d) * 100}%` : '0%')
+      scrub.setAttribute('aria-valuetext', spokenTime(pos, d))
+    }
+    Object.assign(S.el, { card, scrub, vol, big, paint, tr, subs, speed, fill })
+    return [card, big]
+  }
+
+  const TRANSPORT = {
+    prev: ['previous', () => icon('prev')],
+    next: ['next', () => icon('next')],
+    'chap-prev': ['previous chapter', () => icon('chapprev')],
+    'chap-next': ['next chapter', () => icon('chapnext')],
+    rew: [p => `back ${jump(p)} seconds`, p => h('span', { class: 'w' }, '−' + jump(p))],
+    ffw: [p => `ahead ${jump(p)} seconds`, p => h('span', { class: 'w' }, '+' + jump(p))],
+    toggle: [p => p?.paused === false ? 'pause' : 'play', p => icon(p?.paused === false ? 'pause' : 'play')]
+  }
+  // The transport row, drawn again only when its keys change (a book's chapters, the jump's length).
+  function drawTransport (p) {
+    const { tr } = S.el
+    const ks = transport(p, S.f)
+    const sig = ks.join() + '|' + jump(p)
+    if (tr.dataset.sig === sig) return
+    tr.dataset.sig = sig
+    for (const k of ['prev', 'next', 'chap-prev', 'chap-next', 'rew', 'ffw']) S.el.keys.set(k, [])
+    S.el.keys.set('toggle', keysOf('toggle').filter(b => !tr.contains(b)))
+    tr.replaceChildren(...ks.map(k => {
+      const [label, content] = TRANSPORT[k]
+      return key(k, typeof label === 'function' ? label(p) : label, content(p), k === 'toggle' ? 'go round' : '')
+    }))
+  }
+
+  function drawNp () {
+    const { card, scrub, vol, paint, mini } = S.el
+    if (!card) return
+    const p = S.play
+    card.classList.toggle('idle', !p)
+    card.classList.toggle('book', p?.kind === 'book')
+    card.querySelector('.tt').textContent = p ? p.title : REMOTE_TEXT.nothing
+    card.querySelector('.sub').textContent = p ? playLine(p) : ''
+    card.querySelector('.times').hidden = !p || !(p.dur > 0)
+    mini.hidden = !p
+    mini.querySelector('.tt').textContent = p?.title || ''
+    mini.querySelector('.sub').textContent = p ? playLine(p) : ''
+    drawTransport(p)
+    drawArt()
+    const { subs, speed, fill } = S.el
+    const on = p?.subs?.find(s => s.on)
+    subs.hidden = !(S.f >= 2 && p?.kind === 'video' && p.subs?.length)
+    subs.querySelector('.w').textContent = on ? on.label : REMOTE_TEXT.subs
+    subs.classList.toggle('on', !!on)
+    speed.hidden = !(S.f >= 2 && p?.rates?.length)
+    speed.querySelector('.w').textContent = rateLabel(p?.rate || 1)
+    fill.hidden = p?.kind !== 'video'
+    fill.setAttribute('aria-pressed', String(!!p?.fill))
+    fill.classList.toggle('on', !!p?.fill)
+    card.querySelector('.extras').hidden = subs.hidden && speed.hidden && fill.hidden
     if (!p) return
+    card.querySelector('.dur').textContent = clock(p.dur)
+    scrub.max = String(Math.max(1, Math.floor(p.dur)))
+    if (!S.drag) { const pos = livePos(p, Date.now(), S.skew ?? 0); scrub.value = String(Math.floor(pos)); paint(pos) }
+    if (document.activeElement !== vol) { vol.value = String(Math.round((p.muted ? 0 : p.vol) * 100)); vol.style.setProperty('--p', vol.value + '%') }
+    for (const b of keysOf('mute')) { b.replaceChildren(icon(p.muted ? 'muted' : 'volume')); b.setAttribute('aria-pressed', String(p.muted)) }
+    for (const b of keysOf('toggle')) { b.replaceChildren(icon(p.paused ? 'play' : 'pause')); b.setAttribute('aria-label', p.paused ? 'play' : 'pause') }
+  }
+
+  // A sheet of choices (subtitles, speeds): a press sends at once, the sheet goes.
+  function choices (title, items) {
+    const close = modal(h('h3', {}, title),
+      h('div', { class: 'menu sheet' }, items.map(it => h('button', { type: 'button', class: it.on ? 'cur' : '', 'aria-pressed': String(!!it.on), onclick: () => { close(); it.pick() } }, it.label))),
+      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'close')))
+  }
+  function subsMenu () {
+    const subs = S.play?.subs || []
+    const pick = i => () => {
+      if (!send({ t: 'sub', i })) return refusedBuzz()
+      buzz(8)
+      S.play = { ...S.play, subs: subs.map((s, j) => ({ ...s, on: j === i })) }; drawNp()
+    }
+    choices(REMOTE_TEXT.subs, [{ label: REMOTE_TEXT.subsOff, on: !subs.some(s => s.on), pick: pick(-1) }, ...subs.map((s, i) => ({ label: s.label, on: s.on, pick: pick(i) }))])
+  }
+  function speedMenu () {
+    const p = S.play
+    choices(REMOTE_TEXT.speed, (p?.rates || []).map(v => ({
+      label: rateLabel(v),
+      on: v === p.rate,
+      pick: () => { if (!send({ t: 'rate', v })) return refusedBuzz(); buzz(8); S.play = { ...S.play, rate: v }; drawNp() }
+    })))
+  }
+
+  function drawKeys () {
+    const on = live() ? liveKeys(S.play, S.f) : new Set()
+    for (const [k, bs] of S.el.keys || []) for (const b of bs) b.setAttribute('aria-disabled', String(!on.has(k)))
+  }
+
+  /* ---- the header, the status line, the card when the Mote does not answer ---- */
+  const offer = () => installOffer({ prompt: !!S.installEv, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, platform: detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }) })
+  // the way out, inside Mote only: the page of its own has none
+  const closer = () => shell === 'app' && h('button', { class: 'quiet out', type: 'button', 'aria-label': REMOTE_TEXT.close, data: { k: 'close' }, onclick: leave }, icon('close'))
+
+  function drawHead () {
+    const { dot, nm, install } = S.el
+    if (!dot) return
+    nm.textContent = tvName()
+    if (!install) return
+    install.hidden = headAction({ shell, used: S.used, offer: offer() }) !== 'install'
+  }
+
+  function drawStatus () {
+    const { dot, status, pad, down } = S.el
+    if (!dot) return
+    const line = statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, fresh: fresh(), mobile: navigator.connection?.type === 'cellular' })
+    dot.className = 'dot ' + line.dot
+    const screen = screenOf({ state: S.state, paired: !!S.tv })
+    status.replaceChildren(...(screen === 'down' ? [] : [line.text && h('span', {}, line.text)].filter(Boolean)))
+    pad.classList.toggle('off', S.state !== 'live')
+    pad.hidden = screen === 'down'
+    down.hidden = screen !== 'down'
+    if (screen === 'down') drawDown(line)
+    drawKeys(); drawStrip()
+    const words = line.text || (S.state === 'live' ? `Connected to ${tvName()}.` : '')
+    if (words && words !== S.el.lastSaid) { S.el.lastSaid = words; say(words) }
+  }
+
+  // "Living room is not answering. Mote must be open on it. [try again]", and the other Motes this phone drives.
+  function drawDown (line) {
+    const { down } = S.el
+    const others = S.rec.tvs.filter(t => t.room !== S.tv?.room)
+    down.replaceChildren(
+      h('div', { class: 'downcard', role: 'alert' },
+        h('span', { class: 'dot ' + line.dot, 'aria-hidden': 'true' }),
+        h('h2', {}, line.text),
+        line.note && h('p', {}, line.note),
+        line.detail && h('p', { class: 'saw' }, line.detail),
+        h('div', { class: 'acts' },
+          line.retry && h('button', { class: 'btn', type: 'button', data: { k: 'retry' }, onclick: retryNow }, 'try again'),
+          line.check && h('a', { class: 'help', href: at(REMOTE_CHECK), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.check),
+          line.forget && h('button', { class: 'btn', type: 'button', onclick: () => pairScreen() }, 'pair again'),
+          line.forget && h('button', { class: 'btn sec', type: 'button', onclick: () => askForget(S.tv) }, 'forget'))),
+      h('h3', {}, REMOTE_TEXT.pairedHere),
+      h('ul', { class: 'tvs' },
+        h('li', {}, h('button', { type: 'button', class: 'cur', onclick: retryNow }, h('span', { class: 'dot ' + line.dot }), h('span', { class: 'nm' }, tvName()), h('span', { class: 'st' }, 'this one'))),
+        others.map(t => h('li', {}, h('button', { type: 'button', disabled: mine(t), onclick: () => switchTo(t) }, h('span', { class: 'dot' }), h('span', { class: 'nm' }, t.name || 'Mote'), h('span', { class: 'st' }, useWord(t))))),
+        h('li', {}, h('button', { type: 'button', onclick: () => pairScreen() }, h('span', { class: 'nm' }, '+ ' + REMOTE_TEXT.pairHead)))))
+  }
+
+  function say (text) { if (S.el.live) { S.el.live.textContent = ''; setTimeout(() => { S.el.live.textContent = text }, 50) } }
+
+  /* ---- screens ---- */
+  function drawPad () {
+    S.el = { keys: new Map() }
+    root.classList.remove('searching')
+    const dot = h('span', { class: 'dot' })
+    const nm = h('span', { class: 'nm' })
+    const install = shell === 'page' ? h('button', { class: 'quiet', type: 'button', hidden: true, title: INSTALL_TEXT.title, onclick: installNow }, INSTALL_TEXT.button) : null
+    const status = h('p', { class: 'status', role: 'status' })
+    const head = h('header', { class: 'bar' },
+      h('button', { class: 'who', type: 'button', 'aria-label': 'choose the Mote', onclick: tvMenu }, dot, nm, h('span', { class: 'chev', 'aria-hidden': 'true' }, '▾')),
+      install,
+      h('button', { class: 'quiet', type: 'button', 'aria-label': 'menu', onclick: mainMenu }, '⋯'),
+      closer())
+    const liveEl = h('div', { class: 'sr', role: 'status', 'aria-live': 'polite' })
+    Object.assign(S.el, { dot, nm, install, status, live: liveEl })
+    const surface = surfOf(S.rec) === 'ring' ? ring() : touchpad()
+    const remotePane = h('section', { class: 'pane remote', role: 'tabpanel', 'aria-label': 'remote' },
+      surface,
+      strip(),
+      h('div', { class: 'keys navrow' }, key('back', 'back', [icon('back'), h('span', { class: 'w' }, 'back')]), searchbar(), key('home', 'home', [icon('home'), h('span', { class: 'w' }, 'home')])),
+      h('p', { class: 'searchnote' }, REMOTE_TEXT.searchNote),
+      miniBar())
+    const [card, big] = playCard()
+    const playPane = h('section', { class: 'pane playing', role: 'tabpanel', 'aria-label': 'playing' }, card)
+    const panes = h('div', { class: 'panes', data: { on: S.pivot } }, remotePane, playPane)
+    swipeable(panes)
+    const down = h('section', { class: 'offline', hidden: true, 'aria-label': 'not connected' })
+    const pad = h('div', { class: 'pad off' }, pivotRow(), status, panes, big)
+    Object.assign(S.el, { pad, panes, down })
+    root.replaceChildren(head, pad, down, liveEl)
+    setPivot(S.pivot, false)
+    drawHead(); drawNp(); drawTyping(false); drawStatus()
+  }
+
+  function tvMenu () {
+    const close = modal(h('h3', {}, 'Motes'),
+      h('div', { class: 'menu' },
+        S.rec.tvs.map(t => h('button', { type: 'button', class: t.room === S.tv?.room ? 'cur' : '', disabled: mine(t), onclick: () => { close(); if (t.room !== S.tv?.room) switchTo(t) } },
+          h('span', { class: 'dot ' + (t.room === S.tv?.room && S.state === 'live' ? 'live' : '') }), t.name || 'Mote', mine(t) && ` (${REMOTE_TEXT.itself})`)),
+        h('button', { type: 'button', onclick: () => { close(); pairScreen() } }, '+ ', REMOTE_TEXT.pairHead)),
+      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'close')))
+  }
+
+  function mainMenu () {
+    const surf = surfOf(S.rec)
+    const row = {
+      surf: () => h('button', { type: 'button', data: { k: 'surf' }, onclick: () => { S.rec.surf = surf === 'ring' ? 'pad' : 'ring'; save(); close(); if (S.tv) drawPad() } },
+        `move with: ${surf === 'ring' ? REMOTE_TEXT.surfRing : REMOTE_TEXT.surfPad}`),
+      vibrate: () => h('button', { type: 'button', role: 'switch', 'aria-checked': String(S.rec.buzz), onclick: () => { S.rec.buzz = !S.rec.buzz; save(); close(); toast(S.rec.buzz ? 'Vibrate on.' : 'Vibrate off.') } }, `vibrate: ${S.rec.buzz ? 'on' : 'off'}`),
+      name: () => h('button', { type: 'button', onclick: () => { close(); askName() } }, `name: ${myName()}`),
+      forget: () => h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
+      install: () => h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
+      'install-ios': () => h('p', {}, REMOTE_TEXT.iosInstall),
+      'own-app': () => h('a', { href: at('./'), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.ownApp),
+      help: () => h('a', { href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)
+    }
+    const close = modal(h('h3', {}, 'remote'),
+      h('div', { class: 'menu' }, menuRows({ shell, offer: offer(), vibrate: !!navigator.vibrate, paired: !!S.tv }).map(k => row[k]())),
+      h('p', { class: 'pad-note' }, REMOTE_TEXT.volNote),
+      h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'close')))
+  }
+
+  function askName () {
+    const input = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': REMOTE_TEXT.namePlaceholder, autocomplete: 'off' })
+    const close = modal(h('h3', {}, 'Name this phone'), h('p', {}, 'The TV shows this name. It changes there the next time this phone connects.'), input,
+      h('div', { class: 'acts' },
+        h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'cancel'),
+        h('button', { class: 'btn', type: 'button', onclick: () => { S.rec.name = cleanName(input.value); save(); close() } }, 'save')))
+  }
+
+  function askForget (t) {
+    if (!t) return
+    const close = modal(h('h3', {}, REMOTE_TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, 'This phone stops being its remote. Remove it on the TV too, under devices, remotes.'),
+      h('div', { class: 'acts' },
+        h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'cancel'),
+        h('button', { class: 'btn', type: 'button', onclick: () => { close(); forget(t) } }, 'forget')))
+  }
+
+  function forget (t) {
+    S.rec = forgetTv(S.rec, t.room); save(); S.undo = null
+    if (S.tv?.room !== t.room) { if (S.el.down && !S.el.down.hidden) drawStatus(); return }
     S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
-    askPair(p)
+    S.tv = null; S.wasLive = false; setState('idle')
+    home()
+  }
+
+  // No pairing yet, or another one: how to pair, a field for a pasted link, and the Motes already paired.
+  function pairScreen () {
+    S.el = { keys: new Map() }
+    root.classList.remove('searching')
+    const input = h('input', { type: 'text', name: 'l', placeholder: REMOTE_TEXT.pairPlaceholder, 'aria-label': REMOTE_TEXT.pairPlaceholder, autocomplete: 'off', spellcheck: 'false' })
+    root.replaceChildren(h('section', { class: 'pair' },
+      closer(),
+      h('h1', {}, REMOTE_TEXT.title),
+      S.rec.tvs.length > 0 && [h('h2', {}, 'paired'), h('ul', { class: 'tvs' }, S.rec.tvs.map(t => h('li', {}, h('button', { type: 'button', disabled: mine(t), onclick: () => switchTo(t) }, h('span', { class: 'nm' }, t.name || 'Mote'), h('span', { class: 'st' }, useWord(t))))))],
+      h('h2', {}, REMOTE_TEXT.pairHead),
+      h('p', {}, REMOTE_TEXT.pairHow),
+      h('p', {}, h('a', { class: 'help', href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)),
+      h('form', { onsubmit: e => { e.preventDefault(); const p = parsePair(input.value); if (!p) { toast(REMOTE_TEXT.pairBad, 'bad'); return } askPair(p) } },
+        input, h('button', { class: 'btn', type: 'submit' }, 'pair'))))
+  }
+
+  // A pairing link opened: nothing is contacted until "pair" is pressed (the same as a bridge's join link).
+  function askPair (p) {
+    if (mine(p)) { toast(REMOTE_TEXT.ownLink, 'bad'); return } // a Mote is never its own remote
+    S.el = { keys: new Map() }
+    root.classList.remove('searching')
+    const name = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': REMOTE_TEXT.namePlaceholder, autocomplete: 'off' })
+    root.replaceChildren(h('section', { class: 'pair' },
+      closer(),
+      h('h1', {}, REMOTE_TEXT.pairAsk),
+      h('p', {}, 'This phone becomes a remote for the Mote that showed the link. The link works once.'),
+      h('h2', {}, 'this phone'), name,
+      h('form', { onsubmit: e => { e.preventDefault(); pairWith(p, name.value) } },
+        h('button', { class: 'btn sec', type: 'button', onclick: home }, 'cancel'),
+        h('button', { class: 'btn', type: 'submit' }, 'pair'))))
+    name.focus()
+  }
+
+  // The pairing is saved (with this phone's install id) before the link is used, or not used at all: the TV binds
+  // the link to that id at once. What it replaces is kept aside until it connects (undoPair).
+  function pairWith (p, name) {
+    const before = S.rec
+    S.rec = addTv({ ...S.rec, name: cleanName(name) }, p, Date.now())
+    if (!save()) { S.rec = before; toast(REMOTE_TEXT.unsaved, 'bad'); return }
+    S.undo = { room: p.room, tvs: before.tvs }
+    switchTo(S.rec.tvs[0])
+  }
+
+  /* ---- the installed app, the screen kept on, coming back ---- */
+  async function installNow () {
+    const ev = S.installEv
+    if (!ev) return
+    S.installEv = null; drawHead()
+    try { await ev.prompt() } catch { /* already gone */ }
+  }
+  if (shell === 'page') listen(window, 'beforeinstallprompt', e => { e.preventDefault(); S.installEv = e; drawHead() })
+  if (shell === 'page') listen(window, 'appinstalled', () => { S.installEv = null; drawHead() })
+
+  // A lock that arrives after the connection ended (or another began, or the page was hidden) is let go at once:
+  // releaseLock ran while it was still on its way.
+  async function takeLock () {
+    if (S.lock || S.locking || !navigator.wakeLock || document.visibilityState !== 'visible') return
+    const g = S.gen; S.locking = true
+    try {
+      const lock = await navigator.wakeLock.request('screen')
+      if (g !== S.gen || !live() || document.visibilityState !== 'visible') { lock.release().catch(() => {}); return }
+      S.lock = lock
+      lock.addEventListener('release', () => { if (S.lock === lock) S.lock = null })
+    } catch { /* already gone */ } finally { S.locking = false }
+  }
+  function releaseLock () { S.lock?.release().catch(() => {}); S.lock = null }
+
+  listen(document, 'visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return releaseLock()
+    if (!S.tv) return
+    if (live()) takeLock()
+    else if (S.state !== 'gone' && S.state !== 'used' && S.state !== 'fake') retryNow()
   })
+  listen(window, 'online', () => { if (S.tv && !live()) retryNow() })
+  listen(window, 'offline', () => { if (S.tv && !live()) setState('offline') })
+
+  // the bar moves by the phone's own clock between the page's messages
+  setInterval(() => { if (S.play && !S.play.paused && !S.drag) drawNp() }, 500)
+
+  /* ---- start ---- */
+  // Only at remote/: the worker, and the pairing link in the address, which inside Mote is Mote's own.
+  function bootPage () {
+    // the same service worker as the page (one scope, ../), so the remote opens offline too
+    if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
+      const controlled = !!navigator.serviceWorker.controller
+      navigator.serviceWorker.register('../sw.js', { scope: '../', updateViaCache: 'none' }).then(async () => {
+        // a first visit loaded before the worker controlled it: it is told what was loaded, as the page does
+        const urls = warmUrls({ controlled, page: location.href, entries: performance.getEntriesByType('resource') })
+        if (urls.length) (await navigator.serviceWorker.ready).active?.postMessage({ type: 'mote:warm', urls })
+      }).catch(() => {})
+    }
+    // #p=…: the fragment leaves the address at once, so a reload or a shared screenshot does not carry it
+    const p = location.hash.includes('p=') ? parsePair(location.hash) : null
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search)
+    return p
+  }
+  function start () {
+    if (!window.isSecureContext || typeof RTCPeerConnection !== 'function' || !crypto?.subtle) {
+      root.replaceChildren(h('section', { class: 'pair' }, closer(), h('h1', {}, REMOTE_TEXT.title), h('p', {}, REMOTE_TEXT.insecure)))
+      return
+    }
+    const p = shell === 'page' ? bootPage() : null
+    if (p) return askPair(p)
+    home()
+  }
+  // The installed remote focused by another pairing link (launch_handler focus-existing): it asks about that
+  // one here. The visit's first entry repeats the address start() already read (bootUrl).
+  let firstLaunch = true
+  if (shell === 'page' && 'launchQueue' in window) {
+    window.launchQueue.setConsumer(params => {
+      const what = launchEntry({ targetURL: params.targetURL || null }, bootUrl, firstLaunch)
+      firstLaunch = false
+      if (life.over()) return
+      const p = what.url && launchPair(what.url, location.origin)
+      if (!p) return
+      S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
+      askPair(p)
+    })
+  }
+
+  // Everything back as it was before the mount: the connection and one still being made, timers, listeners, the
+  // screen lock, an open dialog of the remote's own.
+  function close () {
+    if (life.over()) return
+    S.gen++ // whatever still answers is no longer asked
+    S.sess?.close(); S.sess = null
+    releaseLock()
+    life.end()
+    shut()
+    root.replaceChildren(); root.classList.remove('searching')
+    for (const c of added) root.classList.remove(c)
+    if (window.__remote?.S === S) delete window.__remote
+  }
+  function leave () { close(); onClose() }
+
+  // the headless check reaches the state here, never in a real browser
+  if (navigator.webdriver) window.__remote = { S, setState, life }
+  save() // a first visit keeps its new install id
+  start()
+  return { close }
 }
-// the headless check reaches the state here, never in a real browser
-if (navigator.webdriver) window.__remote = { S, setState }
+
+// remote/index.html marks its root. Without the mark, a page saved before there was one: the same root, unmarked.
+const page = document.querySelector('[data-shell="page"]') || document.querySelector('main#app')
+if (page) { document.documentElement.classList.add('rmt-page'); mountRemote(page, { shell: 'page' }) }

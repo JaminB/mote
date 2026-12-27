@@ -40,14 +40,16 @@ async function addHome (pc, lines = []) {
 }
 
 /** The remote's side: a peer connection with its channel and a finished offer. hint: the bridge to ask too. -> { pc, dc, offer } */
-export async function makeOffer ({ RTC, hint, timers = globalThis }) {
+export async function makeOffer ({ RTC, hint, timers = globalThis, signal }) {
   const pc = new RTC({ iceServers: [...ICE_SERVERS, ...meetServers(hint)] })
+  const stop = () => closeQuietly(pc) // no longer wanted while it was still being made
+  signal?.addEventListener('abort', stop, { once: true })
   try {
     const dc = pc.createDataChannel(LABEL, { ordered: true })
     await pc.setLocalDescription(await pc.createOffer())
     await gathered(pc, timers)
     return { pc, dc, offer: { type: 'offer', sdp: pc.localDescription.sdp } }
-  } catch (e) { closeQuietly(pc); throw e } // the caller never had it, so it cannot close it
+  } catch (e) { closeQuietly(pc); throw e } finally { signal?.removeEventListener('abort', stop) } // the caller never had it, so it cannot close it
 }
 
 /** The remote's side, once the answer came back. home: the page's private addresses (addHome). */

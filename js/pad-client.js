@@ -35,9 +35,9 @@ const firstOf = list => new Promise(resolve => { Promise.all(list.map(p => p.the
  * code, the stage it reached: 'offline' (no tracker) | 'timeout' (no answer) | 'unreachable' (an answer, no
  * channel; the error's `saw` is iceSaw's) | 'failed' (this browser could not set it up) | 'gone' | 'used' | 'fake' | 'bad' | 'busy' | 'slow' | 'closed'.
  * onMessage(msg) gets every checked message after the handshake; onClose() once when the channel ends
- * for any reason but close().
+ * for any reason but close(). signal: an AbortSignal; while it connects, aborting it closes everything the try opened.
  */
-export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onMessage = () => {}, onClose = () => {}, timeoutMs, level }) {
+export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onMessage = () => {}, onClose = () => {}, timeoutMs, level, signal }) {
   const rand = fill || (a => crypto.getRandomValues(a))
   const hash = await roomHash(tv.room)
   const tries = [] // every peer connection made: all but the one that opened are closed
@@ -45,7 +45,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
   const enough = new AbortController() // one try opened, or all failed: an offer still on its way to a tracker is not sent
   // One offer through the trackers and its answer. h: the bridge to ask for this phone's address too, or ''.
   async function attempt (h) {
-    const { pc, dc, offer } = await makeOffer({ RTC, hint: h, timers }).catch(e => { throw err('failed', e.message) })
+    const { pc, dc, offer } = await makeOffer({ RTC, hint: h, timers, signal: enough.signal }).catch(e => { throw err('failed', e.message) })
     if (over) { try { pc.close() } catch { /* already gone */ } return null }
     const t = { pc, dc, h: '' }
     tries.push(t)
@@ -66,6 +66,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
   async function reach () {
     const h = tv.h || ''
     const a = await attempt(h)
+    if (!a) throw err('closed') // stopped while the offer was being made
     const moved = a.h && a.h !== h
     const got = await opened(a, moved ? HEAL_MS : OPEN_MS, timers) ||
       (moved && await firstOf([opened(a, OPEN_MS, timers), attempt(a.h).then(b => b && opened(b, OPEN_MS, timers), () => null)]))
@@ -73,8 +74,12 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     return got
   }
   const closeAll = keep => { over = true; enough.abort(); for (const t of tries) if (t !== keep) try { t.pc.close() } catch { /* already gone */ } }
+  const stop = () => closeAll()
+  if (signal?.aborted) throw err('closed')
+  signal?.addEventListener('abort', stop, { once: true })
   try {
     const won = await reach()
+    if (signal?.aborted) throw err('closed')
     const { pc, dc } = won
     closeAll(won)
     const ch = wrap(dc, timers)
@@ -101,5 +106,5 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     if (e.code === 'unreachable') e.saw = await iceSaw(tries.filter(t => t.answered).at(-1).pc, timers) // a try nobody answered knows nothing of the other end
     closeAll()
     throw typeof e.code === 'string' ? e : err('failed', e.message) // a browser's own error has a number for a code
-  }
+  } finally { signal?.removeEventListener('abort', stop) }
 }
