@@ -1232,7 +1232,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers`: upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-3`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
   `crates/librqbit/src`. Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
@@ -1241,7 +1241,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   checksum, so the branch must never be rewritten or deleted: a new patch is new commits and a new `rev`. Every build
   that has not got that commit in cargo's own cache fetches it from the fork (CI and the release builds too), and there
   is no fallback: with the fork gone, private or unreachable, the bridge does not build. The fork and the crates from it
-  are Apache-2.0 (`README.md` says so). Stock librqbit has no `inflight_holder`, so a bridge without the patch does not
+  are Apache-2.0 (`README.md` says so). Stock librqbit has no `inflight_holder`, `set_local_peer` or `local_peer_bytes`, so a bridge without the patch does not
   compile. Drop the patch when a published librqbit has it.
   Why: stock librqbit 9.1 gives a piece to the first peer that asks and to nobody else until it has been in flight ten
   times the asking peer's own mean piece time (three times, once that peer can reserve no other piece), with no
