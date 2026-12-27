@@ -25,7 +25,7 @@ Then choose one:
 
 Under "take from the file" you can leave out progress, edits or thumbnails. Press **import** (or **replace library**). Afterwards, **undo** stays on the page until you reload or leave Mote.
 
-Plugins in a file are never installed by importing. Under **plugins in this file** each one says whether it is installed here and is the same package, what it asks for in a few words, and where the file says it came from. Press **review** to see everything it asks for in the usual [dialog](plugins.md#the-dialog-before-installing) and install it. When the same package is installed and the file holds other settings for it, **use its settings** takes them.
+Plugins in a file are never installed by importing. Under **plugins in this file** each one says whether it is installed here and is the same package, what it asks for in a few words, and where the file says it came from. Press **review** to see everything it asks for in the usual [dialog](plugins.md#the-dialog-before-installing) and install it. When the same package is installed and the file holds other settings for it, **use its settings** takes them. Installing another version or copy from a file keeps the settings you have here, unless you tick **replace my settings with the ones in the file** in the dialog.
 
 When the browser has no room for the whole file, nothing is changed, and the page says so. A file made by a newer version of Mote either opens with a warning that what this version does not know is left out, or, when this version cannot read it at all, asks you to reload the page first. A damaged file says so, and nothing is read from it.
 

@@ -51,6 +51,17 @@ describe('plugin-page: words', () => {
     expect(u.permissions.find(p => p.id === 'ui').added).toBe(false)
     expect(u.hosts[0].added).toBe(true)
     expect(u.confirm).toBe('update')
+    // an installed plugin keeps its settings unless the user chooses the file's
+    const rep = { name: 'Finder', version: '1.1.0', source: { kind: 'library', name: 'mine.mote' } }
+    const up = consentModel(M, { kind: 'library', name: 'a.mote' }, { settings: true, replaces: rep })
+    expect(up.settingsNote).toBe(null)
+    expect(up.settingsChoice).toBe('replace my settings with the ones in the file')
+    expect(consentModel(M, { kind: 'library' }, { settings: false, replaces: rep }).settingsChoice).toBe(null)
+    expect(consentModel(M, { kind: 'library' }, { settings: true }).settingsChoice).toBe(null)
+    // two library files are two sources, whatever they are called
+    expect(up.warnings.join()).toMatch('different source')
+    expect(consentModel(M, rep.source, { replaces: rep }).warnings.join()).toMatch('different source')
+    expect(consentModel(M, { kind: 'repo', address: 'x' }, { replaces: { ...rep, source: { kind: 'repo', address: 'x' } } }).warnings).toEqual([])
     const bare = validateManifest({ mote: 1, id: 'a.b', name: 'B', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'm.js', files: ['m.js'] }).manifest
     expect(consentModel(bare, null).nothing).toBe(true)
     expect(consentModel(bare, null).facts.map(f => f[0])).not.toContain('homepage')

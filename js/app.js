@@ -74,7 +74,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed, newNameProblems, defaults, changedSettings } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
@@ -6336,7 +6336,7 @@ function refused (title, errors) {
 }
 
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
-// to apply once it is installed (a plugin from a library file); the host keeps only declared ones.
+// that came with it (a library file): applied to a new install, and to an installed plugin only when chosen.
 function offerPackage (pkg, source, { settings = null } = {}) {
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
@@ -6344,18 +6344,21 @@ function offerPackage (pkg, source, { settings = null } = {}) {
   const taken = cur ? [] : newNameProblems(m, source)
   if (taken.length) return refused(m.name, taken)
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
-  const withSettings = !!settings && Object.keys(settings).length > 0
+  const brings = changedSettings(settings, m, cur ? cur.rec.settings : defaults(m))
+  const withSettings = Object.keys(brings).length > 0
   const model = consentModel(m, source, {
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings
   })
+  const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
   const go = async () => {
+    const take = withSettings && (!choice || choice.checked)
     try {
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
       if (cur) await PL.host.update(pkg, { source, granted })
       else await PL.host.install(pkg, { source, granted })
-      if (withSettings) await PL.host.setSettings(m.id, settings)
+      if (take) await PL.host.setSettings(m.id, brings)
       PL.failed = null
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
@@ -6377,6 +6380,7 @@ function offerPackage (pkg, source, { settings = null } = {}) {
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     h('p', { class: 'small' }, model.note),
+    choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote)
   ].filter(Boolean), [{ label: model.confirm, run: go }])
 }

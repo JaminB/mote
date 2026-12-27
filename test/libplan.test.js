@@ -314,6 +314,7 @@ describe('plugins in a file', () => {
   const entry = (id, o = {}) => ({ id, name: 'Name ' + id, version: '1.2.0', sha256: 'a'.repeat(64), settings: { k: 1 }, ...o })
   const inst = (id, o = {}) => ({ id, rec: { id, version: '1.2.0', sha256: 'a'.repeat(64), settings: { k: 1 }, ...o } })
   const ok = { ok: true, error: null }
+  const man = (id, o = {}) => ({ id, name: 'Name ' + id, version: '1.2.0', permissions: [], hosts: [], contributes: { settings: [{ key: 'k', type: 'number', default: 0 }] }, ...o })
 
   it('checks a package against what the file says', () => {
     const e = entry('io.x.a')
@@ -327,11 +328,12 @@ describe('plugins in a file', () => {
   })
 
   it('says what a package asks for, read from the package, and where the file says it came from', () => {
-    const manifest = { id: 'io.x.a', permissions: ['net', 'ui', 'library.read', 'search', 'open', 'storage'], hosts: ['a.example.org', 'b.example.org'] }
+    const manifest = { id: 'io.x.a', name: 'Real name', version: '3.0.0', permissions: ['net', 'ui', 'library.read', 'search', 'open', 'storage'], hosts: ['a.example.org', 'b.example.org'] }
     const c = entryCheck(entry('io.x.a'), { ok: true, pkg: { sha256: 'a'.repeat(64), manifest } })
     expect(c).toEqual({ ok: true, error: null, manifest })
     expect(entryCheck(entry('io.x.a'), null)).not.toHaveProperty('manifest')
     const [r] = pluginRows([entry('io.x.a', { source: { kind: 'repo', address: 'github.com/a/b' } })], [], new Map([['io.x.a', c]]))
+    expect([r.name, r.version]).toEqual(['Real name', '3.0.0']) // never the file's words for it
     expect(r.asks).toBe('2 sites · sees your library · opens torrents · adds search results · 2 more')
     expect(r.from).toBe('the file says it came from: repository github.com/a/b')
     expect(pluginRows([entry('io.x.a', { source: {} })], [], new Map([['io.x.a', c]]))[0]).not.toHaveProperty('from')
@@ -341,10 +343,18 @@ describe('plugins in a file', () => {
     expect(Object.keys(PERMISSIONS).filter(p => p !== 'net' && !ASK_WORDS[p])).toEqual([])
   })
 
+  it('offers only settings that would change something, by the package’s version', () => {
+    const row = (settings, cur, over) => pluginRows([entry('io.x.a', { settings, ...over })], [inst('io.x.a', { settings: cur })], new Map([['io.x.a', { ...ok, manifest: man('io.x.a') }]]))[0]
+    expect(row({ k: 2 }, { k: 1 }).action).toBe('settings')
+    expect(row({ k: 2 }, { k: 2 }).action).toBe(null)
+    expect(row({ k: 'two', other: 'x' }, { k: 1 }).action).toBe(null) // of the wrong type, not declared
+    expect(row({}, { k: 1 }, { sha256: 'b'.repeat(64), version: '9.0.0' }).text).toBe('a different copy of 1.2.0')
+  })
+
   it('gives each state its words and action', () => {
     const files = [entry('io.x.new'), entry('io.x.same'), entry('io.x.set', { settings: { k: 2 } }), entry('io.x.up', { version: '2.0.0', sha256: 'b'.repeat(64) }), entry('io.x.down', { version: '1.0.0', sha256: 'b'.repeat(64) }), entry('io.x.copy', { sha256: 'b'.repeat(64) }), entry('io.x.bad'), entry('io.x.unk')]
     const installed = [inst('io.x.same'), inst('io.x.set'), inst('io.x.up'), inst('io.x.down'), inst('io.x.copy')]
-    const checks = new Map(files.map(f => [f.id, ok]))
+    const checks = new Map(files.map(f => [f.id, { ...ok, manifest: man(f.id, { version: f.version }) }]))
     checks.set('io.x.bad', { ok: false, error: 'plugin.json is missing' }); checks.delete('io.x.unk')
     const rows = pluginRows(files, installed, checks)
     expect(rows.map(r => [r.id, r.text, r.action])).toEqual([

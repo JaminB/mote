@@ -362,6 +362,28 @@ export function consentLines (manifest) {
   }
 }
 
+/** A plugin's settings before the user changed any. */
+export function defaults (m) {
+  const out = {}
+  for (const s of m.contributes.settings) out[s.key] = s.default
+  return out
+}
+// Only declared settings, each of its declared type.
+export function pick (values, m) {
+  const out = {}
+  for (const s of m.contributes.settings) {
+    const v = values?.[s.key]
+    if (v === undefined) continue
+    if (s.type === 'toggle' && typeof v === 'boolean') out[s.key] = v
+    else if (s.type === 'number' && v !== '' && v !== null && Number.isFinite(+v)) out[s.key] = +v
+    else if (s.type === 'text' && typeof v === 'string') out[s.key] = v.slice(0, 200)
+    else if (s.type === 'select' && s.options.some(o => o.value === v)) out[s.key] = v
+  }
+  return out
+}
+/** Of the values a file brings, those the plugin takes and does not have yet: all an import may offer. -> {} when nothing would change */
+export const changedSettings = (values, m, current) => Object.fromEntries(Object.entries(pick(values, m)).filter(([k, v]) => current?.[k] !== v))
+
 /**
  * An update against what was granted: new permissions or hosts need the user's consent again.
  * granted: { permissions, hosts }. -> { consent: bool, permissions: [added], hosts: [added] }

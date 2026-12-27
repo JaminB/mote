@@ -1937,7 +1937,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Undo lives in memory and does not survive a reload. Up to 128 MiB of JSON is parsed in one piece: a very large
   file can exhaust a small phone's memory. Plugin `repos` are not written to the file (optional in the design).
   A plugin's settings are written only when **their settings** is ticked (off by default; the backup before a replace
-  always holds them and says so); the envelope is unchanged (`v: 2`, `f: 1`, no new part). A plugin named or labelled
+  always holds them and says so). An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
+  settings that would change something are offered (`changedSettings`), and two library files are never one source (`sameSource`): the
+  file's word for where a plugin came from proves nothing. The envelope is unchanged (`v: 2`, `f: 1`, no new part). A plugin named or labelled
   `network` or `backup` (`LATER_NAMES`) installs only from a library file or the bridge's copy (`restores`): neither proves
   it was installed before, so a stranger's file can bring one too, and the consent dialog is what stands before it.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
