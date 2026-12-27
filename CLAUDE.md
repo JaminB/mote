@@ -377,6 +377,12 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
+builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in
+the run's summary. A pull request with a file over budget, missing or not listed fails. Raise a number (the
+table's `Size + 1 %`) only in the pull request that needs it, with the reason in its text; lower it when a pull
+request shrinks the build. On a tag, over budget is a warning, and publishing never waits for this job.
+
 Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then
 `cargo run -- --site http://127.0.0.1:8137` in `bridge/`.
 
@@ -572,6 +578,7 @@ test/           vitest unit tests, one file per module; test/docs-content.test.j
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
+scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
