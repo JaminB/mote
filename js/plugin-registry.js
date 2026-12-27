@@ -15,7 +15,7 @@ export const CONTRIBUTION_POINTS = ['search', 'tabs', 'media', 'settings', 'acti
 export const RESERVED_POINTS = ['cast'] // documented seam; no plugin can contribute one yet
 
 // a retired one adds nothing in any state, also while its removal is pending
-const contributing = p => p.rec.enabled && p.state !== 'invalid' && !retired(p.rec.id)
+const contributing = p => p.rec.enabled && p.state !== 'invalid' && p.state !== 'changed' && !retired(p.rec.id)
 
 /** Ids of the plugins whose subtitles may stay on the video: on, sound, and still granted it. */
 export const subtitlePlugins = plugins => new Set(plugins.filter(p => contributing(p) && p.rec.granted.permissions.includes('player.subtitles')).map(p => p.rec.id))

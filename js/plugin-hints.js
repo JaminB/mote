@@ -2,7 +2,7 @@
 // of a paired bridge's list, bridge 0.10.1, remotes.js checkPlugins) and the repository a library file names for a
 // plugin. Both are hints and nothing more: a plugin comes only from a repository the user added, through the
 // consent dialog, and never from the other Mote. Pure: app.js draws the rows and does the fetching.
-import { retired } from './plugin-manifest.js'
+import { retired, canonRepo } from './plugin-manifest.js'
 import { parseRepo } from './plugin-repo.js'
 import { cleanName } from './remotes.js'
 import { plural } from './format.js'
@@ -101,7 +101,7 @@ export function hintWords (motes, pkg) {
 export function claimedRepo (rec, repos) {
   if (rec?.source?.kind !== 'library') return null
   const repo = parseRepo(rec.source.address)
-  if (!repo || repos.some(r => r.address === repo.address)) return null
+  if (!repo || repos.some(r => canonRepo(r.address) === canonRepo(repo.address))) return null
   if (repo.kind === 'web') {
     const u = new URL(repo.base)
     if (u.protocol !== 'https:' || u.port || !/\.[a-z][a-z0-9-]*[a-z0-9]$/.test(u.hostname) || /\.(local|localhost|internal|lan|home|arpa)$/.test(u.hostname)) return null

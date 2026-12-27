@@ -7,11 +7,12 @@ Plugins add to Mote: places to search for torrents, tabs to browse, subtitles fo
 
 ## Install a plugin
 
-Open **settings**, then **plugins**. There are three ways to add one, under **add a plugin** and **repositories**.
+Open **settings**, then **plugins**. There are four ways to add one, under **add a plugin**, **on your other Motes** and **repositories**.
 
 - **From Mote's own repository.** Under **repositories**, press **add it** beside "Mote’s own repository: github.com/JaminB/mote". Its plugins are listed, each with **install**.
 - **From another repository.** Type its address, such as `github.com/owner/repo`, into the field under **repositories** and press **add**. GitHub, GitLab and plain https addresses work.
 - **From a zip file.** Press **add from zip**, or drop the `.zip` anywhere on the page. A zip can be at most 2 MiB.
+- **One that another Mote of yours runs.** When a bridge that allowed this one tells which plugins it has ([see below](#plugins-on-your-other-motes)), those you do not have are listed under **on your other Motes**. **review** looks for the plugin in the repositories you added, and shows the dialog.
 
 Every way leads to the same dialog, below. A plugin that fails Mote's checks is not installed, and the page lists what failed.
 
@@ -21,6 +22,16 @@ Mote's own repository has two plugins:
 
 - **Internet Archive** searches the Internet Archive's films, audio and LibriVox audiobooks from the search box, and adds an **archive** tab with popular films and new LibriVox recordings. Its torrents need the bridge in practice: the Archive shares them with ordinary BitTorrent programs, not with browsers.
 - **Subtitles** finds subtitles for the video that is playing, from OpenSubtitles (through Stremio's public add-on) and Gestdown, and shows them on it. It adds a **subtitles** button under the player. No account is needed.
+
+## Plugins on your other Motes
+
+A bridge names its plugins to the bridges it allowed only while its owner has turned on **tell your other Motes your plugins** (under **settings**, then **network**; off by default, bridge 0.10.1). It tells the id, the version and a checksum.
+
+This is a hint, not a source. The plugin never comes from the other Mote: **review** fetches it from a repository you added, and only then does anything leave this page. When none of your repositories has it, add the one it comes from, or on the other computer save it in a [library file](files.md#back-up-your-library) and import that here. Updates are never offered from such a hint.
+
+The dialog then says how the package compares: the same one the other Mote says it runs, another version, or the same version with another checksum, which means that it was changed or only packed another way. "The same" does not mean that a plugin is safe. Read what it asks for.
+
+This has been run against a stand-in for the bridge only, never between two real bridges.
 
 ## The dialog before installing
 
@@ -56,7 +67,8 @@ Each installed plugin has a row under **installed**:
 
 - **on** turns it on or off. Turned off, it does not run, and its tabs and results are gone until you turn it on again.
 - **access** lists what it may do. **settings** holds its own settings, with **save**. A key that the plugin marks as secret is hidden while you type it, and stays out of library files unless you tick **with keys** for one. A setting holds at most 200 characters, a key marked as secret 1,000; a longer one is refused, not cut. An update keeps the key only when it comes from the same repository and still marks the key as secret. Any other copy does not get it (a new zip, the bridge's copy, which any browser paired with that bridge may have replaced, or an older version that does not mark the key yet), and the plugin's line says **needs its key again**. For other plugins, a text setting that reads like a key (a word such as key, token, password or PIN) is treated the same when the source differs. When an update that keeps your key adds a site, the dialog says it may send the key there.
-- What a plugin stored for itself stays with it when an update comes from the same repository. For a copy from anywhere else, a zip file or the bridge's copy included, the dialog has a choice, **hand over what the old one stored**, with the size. It is off. Without it that data is deleted and cannot be brought back, also when you return to the old copy. Cancelling the dialog changes nothing, and the update happens whole or not at all, also when the tab closes half way. Its notes on your library's items stay either way. Reload other tabs that have Mote open: they run the old copy until then.
+- What a plugin stored for itself stays with it when an update comes from the same repository. For a copy from anywhere else, a zip file or the bridge's copy included, the dialog has a choice, **hand over what the old one stored**, with the size. It is off, and the button then says **update and delete its data**. Without the tick that data is deleted and cannot be brought back, also when you return to the old copy. Cancelling the dialog changes nothing, and the update happens whole or not at all, also when the tab closes half way. Its notes on your library's items stay either way. A plugin replaced or removed in one tab stops in every other tab as soon as it stores or reads something there or you change it there; its row then says to reload the page. A tab that was open since before Mote checked this does not stop: reload it once.
+- A plugin that came from a library file gets no updates until you add its repository. When the file named one, the plugin's row shows the address with **add that repository**. That address is only what the file says: check it first.
 - **update to** a newer version appears when one of your repositories has one. Nothing updates by itself. An update shows the dialog again, and anything it asks for that the old version did not is marked **new**.
 - **remove** deletes it, its settings and its own data from this browser, and its copy on the bridge's disk (at once, or the next time the bridge can be reached). You can also remove the torrents it added that you never played or kept.
 - **restart** appears when a plugin stopped after an error. A plugin that stopped is not started again by itself, not even when you reload the page.

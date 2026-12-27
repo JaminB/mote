@@ -84,7 +84,7 @@ import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, S
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -1099,7 +1099,7 @@ function confirmBox (title, body, buttons) {
       h('span', { class: 'acts' },
         h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? 'cancel' : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
-        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
+        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', id: b.id || null, data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
 }
 
 // "drop cached data": the cache only. The library entry, the magnet and kept files stay.
@@ -6056,8 +6056,8 @@ async function classifyAll () {
     if (PL.contrib.media.length) await lib.reindexOthers()
     for (const m of PL.contrib.media) {
       const p = PL.host.get(m.pid)
-      if (!p || p.state === 'crashed' || p.state === 'invalid') continue
-      const notes = PL.store.host(m.pid)
+      if (!p || ['crashed', 'invalid', 'changed'].includes(p.state)) continue
+      const notes = PL.store.host(m.pid, p.rec.data)
       const memoKey = 'classify:' + m.id
       for (let round = 0; round < 40; round++) {
         const memo = await notes.get(memoKey)
@@ -6402,10 +6402,12 @@ function refused (title, errors) {
 
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
 // that came with it (a library file; left: the names of keys that file left out): applied to a new install, and to an installed plugin only when chosen.
+// motes: what your other Motes say of it (plugin-hints.js). again: the dialog comes back, with the ticks it had, because the installed one stored something meanwhile.
 async function offerPackage (pkg, source, opts = {}) {
-  const { settings = null, left = null, motes = null } = opts
+  const { settings = null, left = null, again = null, motes = null } = opts
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
+  if (cur?.state === 'changed') { toast(`${cur.rec.name}: ${cur.reason}`, 'bad'); return }
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
   const taken = cur ? [] : newNameProblems(m, source)
   if (taken.length) return refused(m.name, taken)
@@ -6415,28 +6417,29 @@ async function offerPackage (pkg, source, opts = {}) {
     : { lost: [], kept: [], absent: keysMissing(m, settings, left), brings: settingsToTake(m, settings) }
   const withSettings = Object.keys(brings).length > 0
   // what the installed one stored for itself, when this copy is from another source: handed over only if the user says so
-  const stored = async () => cur && !sameKeeper(source, cur.rec.source)
-    ? PL.store.kv(m.id).usage().then(u => u.keys ? { bytes: u.bytes } : null, () => ({ bytes: null }))
+  const data = cur && !sameKeeper(source, cur.rec.source)
+    ? await PL.store.kv(m.id, cur.rec.data).stored().then(u => u.names.length ? u : null, () => ({ bytes: null, names: [] }))
     : null
-  const data = await stored()
-  if (PL.host.get(m.id)?.rec !== cur?.rec) return offerPackage(pkg, source, opts) // changed while that was read
+  const at = PL.host.get(m.id)
+  if (at?.rec !== cur?.rec || (cur && at.state === 'changed')) return offerPackage(pkg, source, opts) // changed while that was read
   const model = consentModel(m, source, {
     data,
+    again: !!again,
     hint: hintWords(motes, pkg),
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings,
     keys: { lost: lost.length, kept: kept.length, absent: absent.length }
   })
-  const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
-  const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data', 'aria-describedby': 'pin-data-note' })
+  const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings', checked: again?.settings || null })
+  const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data', 'aria-describedby': 'pin-data-note', onchange: () => label() })
+  // while the data is not handed over, the button itself says what it deletes
+  const label = () => { const b = $('#pin-go'); if (b && model.confirmDrop) { b.textContent = hand.checked ? model.confirm : model.confirmDrop; b.classList.toggle('danger', !hand.checked) } }
   const go = async () => {
     const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
-      // it stored something since the dialog opened, which did not ask about it: ask now
-      if (!hand && await stored()) return offerPackage(pkg, source, opts)
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
-      if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked })
+      if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked, seen: data?.names })
       else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
       await diskQueue(async () => {
@@ -6445,10 +6448,14 @@ async function offerPackage (pkg, source, opts = {}) {
       })
       PL.offers = PL.offers.filter(o => o.id !== m.id)
       clearResults()
-      toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
+      toast(doneWords(m, { replaced: !!cur, data: !!data, kept: !!hand?.checked }))
       showPlugins({ quiet: true })
       if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true })
-    } catch (err) { toast(err.message, 'bad') }
+    } catch (err) {
+      // more was stored than the dialog knew of: nothing was changed, ask with what is there now
+      if (err.code === 'ask') return offerPackage(pkg, source, { ...opts, again: { settings: !!choice?.checked } })
+      toast(err.message, 'bad')
+    }
   }
   confirmBox(model.title, [
     h('p', {}, model.description),
@@ -6464,7 +6471,8 @@ async function offerPackage (pkg, source, opts = {}) {
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
     hand && h('label', { class: 'opt', for: 'pin-data' }, hand, model.dataChoice),
     hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
-  ].filter(Boolean), [{ label: model.confirm, run: go }])
+  ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', run: go }])
+  label()
 }
 
 function removePlugin (row) {
@@ -6577,7 +6585,7 @@ function hintsBlock () {
   const hints = hintsNow()
   PL.hinted = hintsSig(hints)
   if (!hints.length) return null
-  return h('section', { class: 'shelf', 'aria-labelledby': 'ph-h' }, h('h2', { id: 'ph-h' }, HINT_TEXT.title, h('span', { class: 'n' }, ' ' + hints.length)),
+  return h('section', { class: 'shelf' }, heading(HINT_TEXT.title, hints.length),
     h('p', { class: 'small' }, HINT_TEXT.lead),
     h('div', { class: 'list' }, hints.map(x => {
       const row = hintRow(x, { repos: PL.repos.length, looking: PL.looking })
@@ -6587,7 +6595,8 @@ function hintsBlock () {
     })))
 }
 // A list arrived, changed or left: the rows follow, unless the user is busy there.
-function hintsMoved (calm) {
+function hintsMoved () {
+  const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (parseRoute(location.hash).view === 'plugins' && calm && hintsSig(hintsNow()) !== PL.hinted) showPlugins({ quiet: true })
 }
 // The repository a library file named for a plugin: offered, never added by itself.
@@ -6705,7 +6714,7 @@ function pluginRow (p) {
         h('p', { class: 'small' }, row.description),
         h('p', { class: 'rs' }, h('span', {}, 'by ' + row.author), h('span', {}, row.source), h('span', {}, 'stores ' + sizeWords(row.storage)), h('span', { class: row.problem ? 'pstate bad' : 'pstate' }, row.state))),
       h('label', { class: 'opt ptoggle', for: tid },
-        h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked) }), 'on')),
+        h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked).catch(err => toast(err.message, 'bad')) }), 'on')),
     row.retype && h('p', { class: 'notice' }, `${row.name} ${row.retype}.`),
     claimLine(p.rec),
     row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart')),
@@ -7074,6 +7083,7 @@ async function loadRemotes () {
   for (const id of [...R.listings.keys()]) if (!R.list.some(x => x.id === id)) { R.listings.delete(id); R.status.delete(id); R.last.delete(id) }
   renderScope()
   sourcesMoved(was)
+  hintsMoved()
 }
 // A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
 function sourcesMoved (was) {
@@ -7109,7 +7119,7 @@ async function askListing (id) {
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (r.view === 'on' && r.id === id && calm) showRemote({ quiet: true })
   if (r.view === 'bridges' && calm) showBridges({ quiet: true })
-  hintsMoved(calm)
+  hintsMoved()
   sourcesMoved(was)
 }
 
@@ -7799,7 +7809,7 @@ function showRemote ({ quiet = false } = {}) {
         h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')
       ]))
   const hinted = hintLine(hintsNow([x]))
-  const body = [hinted && h('p', { class: 'quietline' }, hinted, ' ', h('a', { class: 'link', href: href.plugins(), data: { k: 'on-plugins' } }, HINT_TEXT.see))]
+  const body = hinted ? [h('p', { class: 'quietline' }, hinted, ' ', h('a', { class: 'link', href: href.plugins(), data: { k: 'on-plugins' } }, HINT_TEXT.see))] : []
   if (st !== 'online' && st !== 'asking') {
     body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',
       st === 'offline' && h('button', { class: 'link', type: 'button', data: { k: 'retry' }, onclick: () => askListing(x.id) }, 'try again'),
@@ -7916,7 +7926,7 @@ function showPlugins ({ quiet = false } = {}) {
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   // storage used: read after drawing, so the list never waits on IndexedDB
   for (const p of list) {
-    PL.store.kv(p.id).usage().then(u => {
+    PL.store.kv(p.id, p.rec.data).usage().then(u => {
       const was = PL.usage.get(p.id)?.bytes
       PL.usage.set(p.id, u)
       if (was !== u.bytes && parseRoute(location.hash).view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
@@ -8255,7 +8265,7 @@ function pluginsBlock () {
     h('div', { class: 'list' }, rows.map(r => {
       const e = list.find(x => x.id === r.id)
       return h('div', { class: 'row' },
-        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, r.name, h('span', { class: 'pver' }, ' ' + r.version)), h('div', { class: 'rs' }, h('span', { class: r.failed ? 'bad' : null }, r.text), r.keys && h('span', {}, r.keys), r.asks && h('span', {}, r.asks), r.from && h('span', {}, r.from))),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, r.name, h('span', { class: 'pver' }, ' ' + r.version)), h('div', { class: 'rs' }, h('span', { class: r.failed ? 'bad' : null }, r.text), r.keys && h('span', {}, r.keys), r.asks && h('span', {}, r.asks), r.from && h('span', {}, r.from)), claimLine(PL.host?.get(e.id)?.rec)),
         h('div', { class: 'ract' },
           PL.host && r.action === 'review' && h('button', { class: 'btn sm sec', type: 'button', data: { k: r.key }, onclick: () => review(e) }, 'review'),
           PL.host && r.action === 'settings' && h('button', { class: 'link', type: 'button', data: { k: r.key }, onclick: () => useSettings(e, r.name) }, 'use its settings')))

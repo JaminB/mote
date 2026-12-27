@@ -1,7 +1,7 @@
 // What the page shows about plugins and how it handles what they hand back: words for the plugins
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
-import { consentLines, hostAllowed, compareVersions, retired } from './plugin-manifest.js'
+import { consentLines, hostAllowed, compareVersions, retired, sameKeeper } from './plugin-manifest.js'
 import { parseRepo } from './plugin-repo.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
@@ -200,9 +200,6 @@ export function librarySource (name, claimed) {
   const repo = claimed?.kind === 'repo' || claimed?.kind === 'library' ? parseRepo(claimed.address) : null
   return { kind: 'library', name, ...(repo ? { address: repo.address } : {}) }
 }
-// A library file is anyone's, and what it says of where a plugin came from is its word only: another package from
-// one never counts as the same source (the same package is never offered as an update).
-const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && a.kind !== 'disk' && (a.kind !== 'repo' || a.address === b.address)
 /** How a host pattern reads in the dialog: a wildcard is every site under the name. */
 export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice(2) : p
 
@@ -215,14 +212,18 @@ export const againWords = n => n === 1 ? 'needs its key again' : 'needs its keys
  * keys: { lost, kept } of carrySettings() and `absent`, the keysMissing() of a file, each a count.
  * hint: what your other Motes say about this package (plugin-hints.js hintWords), or null.
  * data: { bytes } the installed one stored, when this copy is from another source (bytes null: size unknown).
+ * again: this dialog comes back because the plugin stored something after it was first shown.
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {}, data = null, hint = null } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {}, data = null, again = false, hint = null } = {}) {
   const { lost = 0, kept = 0, absent = 0 } = keys
   const newHosts = replaces && update ? update.hosts.length : 0
+  // where to get it without that loss, when the installed one came from a repository
+  const keeps = what => replaces?.source?.kind === 'repo' && replaces.source.address ? ` An update from ${plainName(replaces.source.address).slice(0, 100)} keeps ${what}.` : ''
   const { permissions, hosts } = consentLines(manifest)
   const isNew = p => !update || update.permissions.includes(p)
   const newHost = hst => !update || update.hosts.includes(hst)
+  const confirm = replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   return {
     title: update ? `update ${manifest.name} to ${manifest.version}?` : `install ${manifest.name}?`,
     facts: [
@@ -235,9 +236,10 @@ export function consentModel (manifest, source, { update = null, replaces = null
     ].filter(Boolean),
     warnings: replaces
       ? [
+          again && data && 'This asks again: the plugin stored something meanwhile.',
           compareVersions(manifest.version, replaces.version) < 0 && `This is an older version (${manifest.version}) than the one installed (${replaces.version}).`,
-          !sameSource(source, replaces.source) && 'This copy comes from a different source than the installed one.',
-          lost > 0 && `The ${lost === 1 ? 'key' : 'keys'} you typed in ${lost === 1 ? 'is' : 'are'} not handed to this copy: type ${lost === 1 ? 'it' : 'them'} in again under its settings if you trust it.`,
+          !sameKeeper(source, replaces.source) && 'This copy comes from a different source than the installed one.',
+          lost > 0 && `The ${lost === 1 ? 'key' : 'keys'} you typed in ${lost === 1 ? 'is' : 'are'} not handed to this copy: type ${lost === 1 ? 'it' : 'them'} in again under its settings if you trust it.` + keeps(lost === 1 ? 'it' : 'them'),
           kept > 0 && newHosts > 0 && `It keeps the ${kept === 1 ? 'key' : 'keys'} you typed in and may send ${kept === 1 ? 'it' : 'them'} to the new ${newHosts === 1 ? 'site' : 'sites'}.`
         ].filter(Boolean)
       : [],
@@ -255,13 +257,20 @@ export function consentModel (manifest, source, { update = null, replaces = null
     settingsChoice: settings && replaces ? 'replace my settings with the ones in the file' : null,
     // what the old one kept is handed to a stranger's copy only when the user says so
     dataChoice: data ? 'hand over what the old one stored' + (data.bytes == null ? '' : ` (${sizeWords(data.bytes)})`) : null,
-    dataNote: data ? 'Without it that data is deleted and cannot be brought back.' : null,
+    dataNote: data ? 'Without it that data is deleted and cannot be brought back.' + keeps('it') : null,
     settingsNote: [
       settings && !replaces && 'Its settings from the file are applied after it is installed.',
       absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is ${replaces ? 'updated' : 'installed'}.`
     ].filter(Boolean).join(' ') || null,
-    confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
+    confirm,
+    // what the button says while the old one's data is not handed over
+    confirmDrop: data ? confirm + ' and delete its data' : null
   }
+}
+
+/** What the page says when it is done. data: the old one had stored something; kept: it was handed over. */
+export function doneWords (manifest, { replaced = false, data = false, kept = false } = {}) {
+  return `${manifest.name} ${manifest.version} ${replaced ? 'updated' : 'installed'}` + (!data ? '' : kept ? ', with what the old one stored' : '. What the old one stored was deleted')
 }
 
 export const STATE_TEXT = {
@@ -271,7 +280,8 @@ export const STATE_TEXT = {
   running: 'running',
   crashed: 'stopped after an error',
   invalid: 'failed its checks',
-  removing: 'being removed'
+  removing: 'being removed',
+  changed: 'stopped'
 }
 
 /** One row of the plugins section. usage: { bytes } of its storage or null. */
@@ -285,7 +295,7 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     description: m.description,
     source: sourceText(p.rec.source),
     state: p.state === 'invalid' && retired(p.id) ? 'not needed any more' : STATE_TEXT[p.state] || p.state,
-    problem: p.state === 'crashed' || p.state === 'invalid' || p.state === 'removing' ? p.reason : null,
+    problem: ['crashed', 'invalid', 'removing', 'changed'].includes(p.state) ? p.reason : null,
     canRestart: (p.state === 'crashed' || p.state === 'invalid') && !retired(p.id),
     enabled: !!p.rec.enabled,
     access: consentLines(m).permissions.map(x => x.text),
