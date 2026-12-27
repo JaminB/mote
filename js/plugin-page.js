@@ -202,7 +202,7 @@ export function librarySource (name, claimed) {
 }
 // A library file is anyone's, and what it says of where a plugin came from is its word only: another package from
 // one never counts as the same source (the same package is never offered as an update).
-const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && (a.kind !== 'repo' || a.address === b.address)
+const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && a.kind !== 'disk' && (a.kind !== 'repo' || a.address === b.address)
 /** How a host pattern reads in the dialog: a wildcard is every site under the name. */
 export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice(2) : p
 

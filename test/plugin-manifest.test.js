@@ -277,15 +277,14 @@ describe('plugin-manifest: secret settings', () => {
     const rec = (manifest, source) => ({ manifest, source, settings: { k: 'MINE', lang: 'en' } })
     const go = (from, to, src) => { const r = carrySettings(from, to, src); return [r.settings.k, r.settings.lang, r.lost, r.kept] }
     expect(go(rec(marked, A), marked, A)).toEqual(['MINE', 'en', [], ['k']])
-    expect(go(rec(marked, { kind: 'disk' }), marked, { kind: 'disk' })[0]).toBe('MINE')
     expect(go(rec(marked, A), plain, A)).toEqual(['', 'en', ['k'], []]) // the mark dropped
     // another source: also what only reads like a key, which is every plugin from before the mark
     for (const src of [repo('github.com/c/d'), { kind: 'library', address: 'github.com/a/b' }, { kind: 'zip' }, { kind: 'disk' }, null]) {
       expect(go(rec(marked, A), marked, src)).toEqual(['', 'en', ['k'], []])
       expect(go(rec(plain, A), plain, src)).toEqual(['', 'en', ['k'], []])
     }
-    // two zips, or two library files, are anyone's
-    for (const kind of ['zip', 'library']) expect(go(rec(marked, { kind, name: 'x' }), marked, { kind, name: 'x' })[0]).toBe('')
+    // two zips, or two library files, are anyone's; the bridge's copy is what any paired browser installed last
+    for (const kind of ['zip', 'library', 'disk']) expect(go(rec(marked, { kind, name: 'x' }), marked, { kind, name: 'x' })[0]).toBe('')
     expect(go(rec(plain, A), plain, A)).toEqual(['MINE', 'en', [], ['k']])
     expect(go(rec(plain, A), marked, A)[0]).toBe('MINE') // the author marks it now
     expect(carrySettings({ ...rec(marked, A), settings: { k: '', lang: 'en' } }, marked, null).lost).toEqual([])
@@ -313,9 +312,9 @@ describe('plugin-manifest: secret settings', () => {
     expect(unmarkedKeys(m({}).manifest)).toEqual(['k'])
     expect(unmarkedKeys(m({ secret: true }).manifest)).toEqual([])
     const reads = (key, label) => unmarkedKeys(m({ key, label }).manifest).length > 0
-    for (const w of ['API key', 'PIN', 'Your PIN code', 'passphrase', 'Credentials', 'access token', 'Password', 'client-secret', 'passcode']) expect([w, reads('v', w)]).toEqual([w, true])
-    for (const w of ['apiKey', 'APIKey', 'api_key', 'apikey', 'authToken', 'userPin', 'PASSWD']) expect([w, reads(w, 'code')]).toEqual([w, true])
-    for (const w of ['Monkey', 'Hotkey', 'keywords', 'keyboard', 'Spinner', 'pinned', 'tokenizer', 'secretary', 'opinion', 'passage', 'Turkey']) expect([w, reads('v', w), reads(w, 'code')]).toEqual([w, false, false])
+    for (const w of ['API key', 'PIN', 'Your PIN code', 'passphrase', 'Credentials', 'access token', 'Password', 'client-secret', 'passcode', 'Bearer', 'pass', 'pw', 'auth', 'Authorization', 'cookie', 'session', 'JWT', 'Passwort', 'API-Schlüssel', 'contraseña', 'contrasen\u0303a', 'Clave', 'senha', 'mot de passe', 'clé', 'ключ']) expect([w, reads('v', w)]).toEqual([w, true])
+    for (const w of ['apiKey', 'APIKey', 'api_key', 'apikey', 'authToken', 'userPin', 'PASSWD', 'key1', 'token2', 'usertoken', 'clientsecret', 'secretkey', 'privatekey', 'mypassword']) expect([w, reads(w, 'code')]).toEqual([w, true])
+    for (const w of ['Monkey', 'Hotkey', 'keywords', 'keyboard', 'Spinner', 'pinned', 'opinion', 'compass', 'author', 'clever', 'passage', 'Turkey']) expect([w, reads('v', w), reads(w, 'code')]).toEqual([w, false, false])
   })
 })
 

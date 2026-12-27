@@ -1949,7 +1949,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the backup; a file never replaces or empties a key typed in here (`importSettings`), the file names the marked keys it left out
   (`left`, names only, a stranger's list when read: `keysMissing`), and the row, the dialog and then the plugin's line say
   "needs its key again" for those until one is typed in or its field is saved empty (`retype` in the record, names only).
-  An update hands a key on only to the same repository or bridge copy, never from zip to zip or file to file, and only
+  An update hands a key on only to the same repository, never from zip to zip, file to file or bridge copy to bridge copy (any
+  paired browser may have replaced that one), and only
   while it stays marked (`carrySettings`; from another source also text that reads like a key, `unmarkedKeys`, whole words),
   in the same stored write as the new package. Every write of a plugin's record goes through `change` in `plugin-host.js`,
   one at a time. A plugin's own data (`pdata`) does go along to another copy under the same id. A plugin that marks none, or

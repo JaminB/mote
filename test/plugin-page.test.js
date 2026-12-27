@@ -71,6 +71,8 @@ describe('plugin-page: words', () => {
     expect(say({ kept: 1 })).toEqual([])
     expect(say({ kept: 1 }, ['archive.org'])).toEqual(['It keeps the key you typed in and may send it to the new site.'])
     expect(say({ kept: 2 }, ['a.org', 'b.org'])).toEqual(['It keeps the keys you typed in and may send them to the new sites.'])
+    // the bridge's copy may have been replaced from any paired browser: never taken for the same one
+    expect(consentModel(M, { kind: 'disk' }, { replaces: { ...rep, source: { kind: 'disk' } } }).warnings.join()).toMatch('different source')
     // two library files are two sources, whatever they are called
     expect(up.warnings.join()).toMatch('different source')
     expect(consentModel(M, rep.source, { replaces: rep }).warnings.join()).toMatch('different source')

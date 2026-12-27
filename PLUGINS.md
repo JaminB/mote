@@ -177,7 +177,7 @@ manifest (an older page then says it needs a newer Mote). Only a `text` setting 
 `default`: a package is not a place for a key. Mote then hides it while it is typed, and leaves it out of library files
 unless the user ticks **with keys** for that one file. The file then names the
 setting, never its value, so that an import can ask for it. A file never replaces or empties a key typed in here. An
-update gets the key only from the same repository (or the bridge's copy, when the installed one came from there) and
+update gets the key only from the same repository and
 only while the setting stays marked; otherwise it is blank and the user is asked to type it in again. Keep the setting's
 `key` and its mark between versions. A `text` setting holds at most 200 characters, a secret one 1,000; a longer value
 is refused, never cut. It is never in the bridge's copy, which holds packages only.

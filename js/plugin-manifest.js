@@ -430,15 +430,19 @@ export function keysMissing (m, settings, left) {
   const brought = pick(settings, m)
   return secretKeys(m).filter(k => left.includes(k) && !filled(brought[k]))
 }
-// Whole words, so that "Monkey" and "Hotkey" are none; the joined ones are how field names are often written.
-const KEY_WORDS = new Set(['key', 'keys', 'apikey', 'authkey', 'accesskey', 'passkey', 'token', 'tokens', 'apitoken', 'authtoken', 'accesstoken',
-  'password', 'passwords', 'passwd', 'pwd', 'passphrase', 'passcode', 'pin', 'secret', 'secrets', 'credential', 'credentials'])
-const wordsOf = v => String(v).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)
+// What reads like a key. A false match only costs typing a value again, a missed one hands it on: so the long words
+// count anywhere in a word, the short ones as a whole word ("Monkey" and "Hotkey" are none). Without accents.
+const KEY_PARTS = ['token', 'secret', 'passw', 'passphrase', 'passcode', 'credential', 'apikey', 'accesskey', 'authkey', 'privatekey', 'kennwort', 'schlussel']
+const KEY_WORDS = new Set(['key', 'keys', 'passkey', 'pass', 'pw', 'pwd', 'pin', 'auth', 'authorization', 'bearer', 'cookie', 'cookies', 'session', 'jwt',
+  'contrasena', 'clave', 'senha', 'passe', 'cle', 'ключ', 'пароль'])
+const wordsOf = v => String(v).normalize('NFD').replace(/\p{M}/gu, '').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1 $2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
+  .toLowerCase().split(/[^\p{L}\d]+/u).map(w => w.replace(/\d+$/, ''))
+const readsLikeKey = v => wordsOf(v).some(w => KEY_WORDS.has(w) || KEY_PARTS.some(p => w.includes(p)))
 /** Text settings that read like a key and are not marked secret: warned about in an export, not handed to another source. */
-export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(v => wordsOf(v).some(w => KEY_WORDS.has(w)))).map(s => s.key)
-// Who may be handed a key typed in for the installed copy: only the same repository, or the bridge's own copy of it.
-// Two zips or two library files are anyone's, whatever they are called.
-const sameKeeper = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === 'disk' || (a.kind === 'repo' && !!a.address && a.address === b.address))
+export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(readsLikeKey)).map(s => s.key)
+// Who may be handed a key typed in for the installed copy: only the same repository. Two zips or two library files are
+// anyone's, whatever they are called, and the bridge's copy is whatever any paired browser installed last.
+const sameKeeper = (a, b) => !!a && !!b && a.kind === 'repo' && b.kind === 'repo' && !!a.address && a.address === b.address
 /**
  * The settings an installed plugin (rec) takes along when the package m from `source` replaces it. A key goes along
  * only to the same source, and one marked secret only while it stays marked: another package under the same id may
