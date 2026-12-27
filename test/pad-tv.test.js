@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, vi } from 'vitest'
-import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, troubleNext, ageing, TROUBLE_MS, padPastLayer, mayTell, movedFocus } from '../js/pad-tv.js'
+import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, troubleNext, ageing, TROUBLE_MS, padPastLayer, mayTell, movedFocus, controlLine } from '../js/pad-tv.js'
 import { checkPlay, GO_TO, ART_ID } from '../js/pad-wire.js'
 import { parseRoute, pivotOf, PIVOTS } from '../js/routes.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
@@ -438,6 +438,10 @@ describe('padPastLayer: a phone while this page is another Mote\'s remote', () =
     for (const t of ['go', 'text', 'search', 'submit']) expect(padPastLayer({ t }), t).toBe(false)
     expect(padPastLayer(null)).toBe(false)
   })
+})
+
+describe('controlLine: a Mote this device controls', () => {
+  it.each([[{ live: true, name: 'Den', used: 0 }, 'live', 'connected'], [{ name: 'Den', used: 0 }, '', 'last used 5 min ago'], [{ name: '', used: 0 }, '', 'not connected yet']])('%o', (t, dot, text) => expect(controlLine(t, 5 * 60e3)).toEqual({ dot, text }))
 })
 
 describe('what a phone is told of the focus', () => {

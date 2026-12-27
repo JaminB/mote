@@ -59,7 +59,7 @@ export const headAction = ({ shell, used, offer }) => shell === 'app' ? 'close' 
  */
 export function menuRows ({ shell, offer, vibrate, paired }) {
   const install = shell === 'app' ? 'own-app' : offer === 'button' ? 'install' : offer === 'ios' ? 'install-ios' : null
-  return ['surf', vibrate && 'vibrate', 'name', paired && 'forget', install, 'help'].filter(Boolean)
+  return ['surf', vibrate && 'vibrate', 'name', paired && 'forget', shell === 'app' && 'phones', install, 'help'].filter(Boolean)
 }
 
 /** Is this pairing one with the very Mote the remote is open in? own: the rooms that Mote hosts ([] at remote/). */
@@ -129,6 +129,18 @@ export function turns ({ now = Date.now, id = () => crypto.randomUUID() } = {}) 
 
 /* ---- the layer inside Mote (app.js) ---- */
 
+/** Can this browser be a remote? env: its window. Being controlled needs more (Web Locks: app.js padOk). */
+export const remoteAble = env => !!env.isSecureContext && typeof env.RTCPeerConnection === 'function' && !!env.crypto?.subtle
+
+/**
+ * The Motes this device controls, for the page around the layer: rec's (checkPhone), the one used last first, never this
+ * one. now: { room, live }, the Mote the open remote is on. -> [{ room, id, name, live, used }]
+ */
+export const controlled = ({ rec, own = [], now = {} }) => rec.tvs.filter(t => !isOwn(t, own)).sort((a, b) => b.used - a.used)
+  .map(t => ({ room: t.room, id: t.id, name: t.name, live: !!now.live && now.room === t.room, used: t.used }))
+/** The one of them the header names: the connected one, else the one used last; null: none. */
+export const controlMark = list => { const t = list.find(x => x.live) || list[0]; return t ? { name: t.name, live: t.live } : null }
+
 const HOME = '#/'
 /**
  * The page under the layer. #/remote is an address of its own, but the page it was opened over stays as it is under
@@ -162,11 +174,12 @@ export function overPage (isLayer) {
 
 /**
  * Puts hash in the address in place of the one there, and tells at (overPage) that this is the page now: replaceState
- * fires no hashchange, and a page not told of would be drawn as the one before it.
+ * fires no hashchange, and a page not told of would be drawn as the one before it. The layer may have been opened
+ * meanwhile (a share link takes a moment to read): then shut() closes it, as going to another page does.
  */
-export function putAddress (at, hash, { history, location } = globalThis) {
+export function putAddress (at, hash, shut, { history, location } = globalThis) {
   history.replaceState(history.state, '', location.pathname + location.search + hash)
-  return at.visit(location.hash)
+  if (at.visit(location.hash).layer === 'close') shut()
 }
 
 /**
@@ -174,3 +187,16 @@ export function putAddress (at, hash, { history, location } = globalThis) {
  * a reload, a bookmark or a way back into it, the entry becomes the page's (nothing to go back over).
  */
 export const layerExit = ({ fresh }) => fresh ? 'back' : 'replace'
+
+/**
+ * Where the focus goes when the list of those Motes is drawn again. had: the key of the button that had it ('co:<id>'
+ * opens, 'cf:<id>' forgets); was, now: the ids of the rows before and after. The same button; its row gone, the one of
+ * the row that took its place, else of the last row; none left, the list's heading (a field would open a keyboard).
+ */
+export function rowFocus (had, was, now) {
+  const [, kind, id] = /^(c[of]:)(.*)$/.exec(had) || []
+  if (!kind || now.includes(id)) return had
+  const at = was.indexOf(id)
+  const next = was.slice(at + 1).find(x => now.includes(x)) ?? now.at(-1)
+  return next === undefined ? 'controls' : kind + next
+}

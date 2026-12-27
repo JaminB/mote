@@ -15,6 +15,9 @@
     { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
     { "src": "icons/mote.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ],
+  "shortcuts": [
+    { "name": "Remote", "url": "./#/remote" }
+  ],
   "protocol_handlers": [
     { "protocol": "magnet", "url": "./#open=%s" }
   ],

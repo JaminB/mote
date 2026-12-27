@@ -11,9 +11,9 @@
 // this file, and a layer inside Mote. Nothing runs before mountRemote, and close() takes back all it started.
 import { h, icon, toast, modal as openModal } from '../js/ui.js'
 import { KNOWN_TRACKERS } from '../js/codec.js'
-import { parsePair, checkPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
+import { parsePair, checkPhone, readPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
 import { connectPad } from '../js/pad-client.js'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns, remoteAble } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, askTwice, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
   spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
@@ -30,17 +30,20 @@ const arrow = d => { const s = icon('file'); s.firstChild.setAttribute('d', ARRO
 const at = rel => new URL(rel, import.meta.url).href // an address beside this file, whichever page mounted it
 
 /* ---- the phone's record (pad-pair.js checkPhone): the one thing this page keeps ---- */
-function load () { try { return checkPhone(JSON.parse(localStorage.getItem(STORE))) } catch { return checkPhone(null) } }
+// -> null when what is stored cannot be read: the list in memory is then the good one
+function load () { try { return readPhone(localStorage.getItem(STORE)) } catch { return null } }
 
 let current = null // the one mount of this page: two would take the connection from each other
 
 /**
  * The remote, drawn into box, whose size its layout follows (remote.css .rmt-box). shell: 'page' (remote/) | 'app'
  * (a layer inside Mote). own: the rooms of the Mote it is open in, which it never controls. onClose: the user closed
- * it from inside; it is not called for close().
- * -> { close }: ends the connection and takes back all the mount started; box is empty again.
+ * it from inside; it is not called for close(). room: the Mote to start with (else the one used last); pair: a pairing link
+ * to ask about first. onChange({ room, live }): the record or the connection changed, and which Mote this is on.
+ * -> { close, use, ask, forget }. close: ends the connection and takes back all the mount started; box is empty again.
+ * use(room), ask(pair), forget(room): as from inside.
  */
-export function mountRemote (box, { shell = 'app', own = () => [], onClose = () => {} } = {}) {
+export function mountRemote (box, { shell = 'app', own = () => [], onClose = () => {}, onChange = () => {}, room = '', pair = null } = {}) {
   current?.close()
   const { TEXT, w } = wordsFor(shell)
   const life = lifetime()
@@ -61,10 +64,10 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   const wide = () => sideBySide({ w: box.clientWidth, h: box.clientHeight })
 
   // -> saved? A pairing is used only once saved (pairWith): the TV binds it to this install id at once.
-  function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)); return true } catch { return false } }
+  function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)) } catch { return false } onChange(onNow()); return true }
 
   const S = {
-    rec: load(),
+    rec: load() || checkPhone(null),
     tv: null, // the entry of the Mote this remote drives now
     state: 'idle',
     saw: null, // what the last try that found the Mote but not a way to it saw (pad-link iceSaw)
@@ -93,14 +96,16 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile, other: shell === 'app' ? 'computer' : 'phone' })
   const tvName = () => S.tv?.name || 'Mote'
-  // this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
-  const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
+  // this pairing never connected: a Mote gives its name when it does, and what a new link for a known one replaced is kept until then
+  const fresh = () => !!S.tv && (!S.tv.name || !!S.tv.was || S.undo?.room === S.tv.room)
   const live = () => S.state === 'live' && !!S.sess
+  const onNow = () => ({ room: S.tv?.room || '', live: live() })
 
   /* ---- what differs inside Mote ---- */
   const mine = t => isOwn(t, own())
   const first = () => firstMote(S.rec.tvs, own())
-  const home = () => { const t = first(); if (t) switchTo(t); else pairScreen() }
+  const known = id => S.rec.tvs.find(t => t.room === id && !mine(t))
+  const home = () => { const t = known(room) || first(); room = ''; if (t) switchTo(t); else pairScreen() }
   const useWord = t => mine(t) ? TEXT.itself : 'use'
 
   // A dialog in the page's own #modal, marked as the remote's so that its styles reach it.
@@ -126,6 +131,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     if (st !== 'connecting') clearTimeout(S.slowT)
     if (st !== 'live') releaseLock()
     drawStatus()
+    onChange(onNow())
   }
 
   // Ends the connection, or the try to make one: a try that went on would, once through, push out the window that has it.
@@ -172,7 +178,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       S.saw = e.saw || null
       if (RETRIED.has(st) && S.wasLive) return lost(st)
       S.wasLive = false
-      if (undoPairing(st) && S.undo?.room === S.tv.room) return undoPair(st)
+      if (undoPairing(st) && (S.undo?.room === S.tv.room || S.tv.was)) return undoPair(st)
       giveUp()
       setState(st)
     } finally { one.stop() }
@@ -199,12 +205,17 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function yieldNow () { drop(); S.wasLive = false; setState('elsewhere') }
   if (windows) windows.onmessage = e => { if (S.tv && S.tv.room === turn.room() && S.state !== 'elsewhere' && turn.hear(e.data, live())) yieldNow() }
 
+  // A window that is closed or put to sleep while it tries says nothing more, and another one would wait for it.
+  listen(window, 'pagehide', () => { if (!live()) giveUp() })
+  listen(document, 'freeze', () => { if (!live()) giveUp() })
+
   // A new pairing failed for good: what it replaced comes back, in the list as every window has it now, and the phone
-  // says why on the Mote it had before.
+  // says why on the Mote it had before. After a reload only the entry knows what it replaced (pad-pair `was`).
   function undoPair (st) {
-    const was = S.undo; S.undo = null
+    const was = S.undo?.room === S.tv.room ? S.undo : { room: S.tv.room, id: S.tv.id, back: [], from: S.tv.room }
+    S.undo = null
     giveUp()
-    S.rec = withoutAdded(load(), was); save()
+    S.rec = withoutAdded(load() || S.rec, was); save()
     toast(lineWords(statusLine(st, tvName(), { fresh: true }), w, tvName()).text, 'bad')
     const t = S.rec.tvs.find(x => x.room === was.from && !mine(x)) || first()
     if (t) switchTo(t); else { S.tv = null; setState('idle'); pairScreen() }
@@ -223,7 +234,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   /* ---- what the TV says ---- */
   // However often that Mote speaks, it costs one refusal on screen at a time and one write a second.
-  const buzzDue = pace(150); const toastDue = pace(7000) // as long as the toast stands (ui.js)
+  const buzzDue = pace(150); const toastDue = pace(8000) // the toast stands for 7 s (ui.js)
   const hints = hintKeeper(h => {
     if (!S.tv || (S.tv.h || '') === h) return
     S.rec = hintTv(S.rec, S.tv.room, h); save()
@@ -740,7 +751,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
         h('li', {}, h('button', { type: 'button', onclick: () => pairScreen() }, h('span', { class: 'r-nm' }, '+ ' + TEXT.pairHead)))))
   }
 
-  function say (text) { if (S.el.live) { S.el.live.textContent = ''; setTimeout(() => { S.el.live.textContent = text }, 50) } }
+  function say (text) { const el = S.el.live; if (el) { el.textContent = ''; setTimeout(() => { el.textContent = text }, 50) } } // el: the screen may be another by then
 
   /* ---- screens ---- */
   function drawPad () {
@@ -795,6 +806,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       forget: () => h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
       install: () => h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
       'install-ios': () => h('p', {}, TEXT.iosInstall),
+      phones: () => h('a', { href: '#/devices/remotes' }, TEXT.phones),
       'own-app': () => h('a', { href: at('./'), target: '_blank', rel: 'noopener' }, TEXT.ownApp),
       help: () => h('a', { href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)
     }
@@ -821,7 +833,10 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
 
   function forget (t) {
-    S.rec = forgetTv(S.rec, t.room); save(); S.undo = null
+    const before = S.rec
+    S.rec = forgetTv(before, t.room)
+    if (!save()) { S.rec = before; toast(TEXT.notForgotten, 'bad'); return }
+    if (S.undo?.room === t.room) S.undo = null // what another pairing replaced stays known
     if (S.tv?.room !== t.room) { if (S.el.down && !S.el.down.hidden) drawStatus(); return }
     drop()
     S.tv = null; S.wasLive = false; setState('idle')
@@ -908,7 +923,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   // another one counts here at once, and this one never writes back a copy that misses it.
   listen(window, 'storage', e => {
     if (e.key !== STORE && e.key !== null) return
-    const next = otherWindow({ rec: load(), tv: S.tv })
+    const next = otherWindow({ rec: load() || S.rec, tv: S.tv })
     S.rec = next.rec
     if (next.gone) { drop(); S.undo = null; S.tv = null; S.wasLive = false; setState('idle'); shut(); return home() }
     if (S.tv) { S.tv = next.tv; drawHead() }
@@ -951,13 +966,15 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     return p
   }
   function start () {
-    if (!window.isSecureContext || typeof RTCPeerConnection !== 'function' || !crypto?.subtle) {
+    if (!remoteAble(window)) {
       put(h('section', { class: 'pair' }, closer(), h('h1', {}, TEXT.title), h('p', {}, TEXT.insecure)))
       return
     }
     const p = shell === 'page' ? bootPage() : null
     if (p) return askPair(p)
+    if (pair && !mine(pair)) return ask(pair) // before anything is contacted
     home()
+    if (pair) ask(pair)
   }
   // The installed remote focused by another pairing link (launch_handler focus-existing): it asks about that
   // one here. The visit's first entry repeats the address start() already read (bootUrl).
@@ -969,9 +986,14 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       if (life.over()) return
       const p = what.url && launchPair(what.url, location.origin)
       if (!p) return
-      drop()
-      askPair(p)
+      ask(p)
     })
+  }
+  // A pairing link opened in the remote. One with this very Mote is refused, and nothing else changes. Else the
+  // connection ends, and none is made behind the question: "cancel" goes back to the Mote used last.
+  function ask (p) {
+    if (!mine(p)) { hints.stop(); drop(); giveUp(); S.tv = null; S.wasLive = false; setState('idle') }
+    askPair(p)
   }
 
   // Everything back as it was before the mount: the connection and one still being made, timers, listeners, the
@@ -992,7 +1014,12 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   // the headless check reaches the state here, never in a real browser
   if (navigator.webdriver) window.__remote = { S, setState, life }
-  const me = { close }
+  const me = {
+    close,
+    ask,
+    use: id => { const t = known(id); if (t && (t.room !== S.tv?.room || !live() || !S.el.pad)) switchTo(t) },
+    forget: id => { const t = known(id); if (t) forget(t) }
+  }
   current = me
   save() // a first visit keeps its new install id
   start()
