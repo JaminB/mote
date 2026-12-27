@@ -1393,7 +1393,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Whoever learns a fact calls `header({ fact })`; nothing else writes to these elements. Up to `NARROW` (760 px, the
   same number in `style.css`) it is two lines: the marks are glyphs in 44 px targets on the first, and search, fetching,
   updated and install are on the second. The elements themselves are moved, so the keyboard's order is the order seen; never place
-  one with CSS `order` alone. To 900 px a long library name is cut, and the marks lose their words while updated or install shows.
+  one with CSS `order` alone. To 1080 px a long library name is cut (never to nothing), and the marks lose their words while updated or install shows.
 * Navigation (`js/nav.js`): plugin tabs live under one **apps** pivot and linked libraries under one **devices**
   pivot, so the row never holds more than eight; settings (plugins, bridge) is the link in the corner. Old routes
   (`#/plugins`, `#/bridge`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside

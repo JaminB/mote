@@ -69,6 +69,11 @@ describe('index.html and style.css', () => {
     const have = selectAll(doc, '.bar1 [id]').map(n => n.attrs.id).filter(id => want.includes(id))
     expect(have).toEqual(want)
   })
+  it('where the bridge mark has no word, webrtc is a hollow dot, not only another colour', () => {
+    const css = read('style.css')
+    const narrow = css.slice(css.indexOf(`@media (max-width: ${NARROW}px) {\n  .bar1 { flex-wrap`))
+    expect(narrow.slice(0, narrow.indexOf('\n}'))).toMatch(/\.mark \.dot:not\(\.live\) \{ background: none; border: /)
+  })
   it('style.css breaks the header into two lines at the same width', () => {
     expect(read('style.css')).toMatch(new RegExp(`@media \\(max-width: ${NARROW}px\\) \\{\\s*\\.bar1 \\{ flex-wrap: wrap`))
   })
