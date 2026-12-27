@@ -89,6 +89,9 @@ export function addrLines (share) {
   return [share.tailscale, share.addr].filter(Boolean).map(ip => ({ label: addrLabel(ip), addr: `${ip}:${share.port}` }))
 }
 
+/** Under them, while a VPN carries this computer's traffic (`vpn`, bridge 0.10.1); else ''. */
+export const vpnNote = share => share?.vpn === true ? 'A VPN is on. Devices at home can reach this computer only if the VPN allows local network traffic.' : ''
+
 /** A join link's addresses as the connect dialog shows them, Tailscale first. */
 export function joinAddrs (j) {
   return [j.ip, j.alt].filter(Boolean).sort((a, b) => isTailscale(b) - isTailscale(a)).map(ip => `${ip}:${j.port} · ${addrLabel(ip)}`)

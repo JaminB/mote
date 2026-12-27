@@ -40,7 +40,7 @@ import {
 } from './cache.js'
 import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
@@ -7377,6 +7377,7 @@ function sharingPane () {
     s?.on && (addrLines(s).length
       ? h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label))))
       : st === 'on' && h('p', { class: 'mono addr' }, BTEXT.noAddress)),
+    s?.on && vpnNote(s) && h('p', { class: 'small' }, vpnNote(s)),
     s?.on && nearbyOn() && N.data && allowParts(N.data),
     s?.on && [
       h('h3', {}, NTEXT.links),

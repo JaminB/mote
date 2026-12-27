@@ -238,7 +238,7 @@ impl Shares {
     pub fn to_json(&self, f: ShareFacts, usage: &Usage) -> Value {
         if !f.available {
             return json!({ "available": false, "on": false, "wanted": false, "waiting": null,
-                           "port": null, "addr": null, "tailscale": null, "site": f.site, "name": f.name,
+                           "port": null, "addr": null, "tailscale": null, "vpn": false, "site": f.site, "name": f.name,
                            "torrents": 0, "links": [], "plays": [] });
         }
         let links: Vec<Value> = self
@@ -253,7 +253,8 @@ impl Shares {
         let plays: Vec<Value> = self.plays.iter().map(|p| p.to_json(f.now, f.own)).collect();
         json!({ "available": true, "on": f.listening.is_some(), "wanted": f.wanted,
                 "waiting": f.waiting, "port": f.listening.or(self.port),
-                "addr": f.addr, "tailscale": f.tailscale, "site": f.site, "name": f.name,
+                "addr": f.addr, "tailscale": f.tailscale, "vpn": f.vpn,
+                "site": f.site, "name": f.name,
                 "torrents": f.torrents, "links": links, "plays": plays })
     }
 
@@ -275,6 +276,8 @@ pub struct ShareFacts {
     pub addr: Option<String>,
     /// This machine's Tailscale address (`nearby::tailscale_ip`).
     pub tailscale: Option<String>,
+    /// A VPN has the default route (`nearby::tunnel_routes`).
+    pub vpn: bool,
     /// The page's address, for links that open the hosted page.
     pub site: String,
     /// The name other bridges see.
@@ -1731,6 +1734,7 @@ pub(crate) mod tests {
                 waiting: None,
                 addr: Some("192.168.1.20".into()),
                 tailscale: Some("100.101.102.103".into()),
+                vpn: true,
                 site: "https://jaminb.github.io/mote".into(),
                 name: "DESK-PC".into(),
                 torrents: 4,
@@ -1742,6 +1746,7 @@ pub(crate) mod tests {
         assert_eq!(v["on"], true);
         assert_eq!((&v["wanted"], &v["waiting"]), (&json!(true), &Value::Null));
         assert_eq!(v["tailscale"], "100.101.102.103");
+        assert_eq!(v["vpn"], true);
         let waits = s.to_json(
             ShareFacts {
                 available: true,
@@ -1752,6 +1757,7 @@ pub(crate) mod tests {
             &u,
         );
         assert_eq!(waits["on"], false, "`on` stays: its listener is open");
+        assert_eq!(waits["vpn"], false);
         assert_eq!(
             (&waits["wanted"], &waits["waiting"]),
             (&json!(true), &json!("port"))

@@ -1623,7 +1623,7 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 
 ```json
 { "available": true, "on": true, "wanted": true, "waiting": null, "port": 6683, "addr": "192.168.1.20",
-  "tailscale": "100.101.102.103", "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
+  "tailscale": "100.101.102.103", "vpn": false, "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
   "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
                "used": 1797616425, "from": "192.168.1.33" } ],
   "plays": [ { "id": "k0a1b2c3", "key": "p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100, "state": "open", "left": 540 } ] }
@@ -1650,6 +1650,9 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 - `tailscale` (0.7): its Tailscale address, or `null`. Read from the interfaces, without the Tailscale
   program: an address in `100.64.0.0/10` on an interface whose name starts with `tailscale`, or with
   a /32 mask on one that is not a modem (carriers use the same block).
+- `vpn` (0.10.1): a VPN carries this computer's default route now (its interface is a tunnel by its name, by a TAP
+  adapter's hardware address, or by having none while another interface has one; Tailscale only as an exit node). Devices
+  at home may then be kept out: whether they are, the bridge cannot tell. Never which VPN, nor its address.
 - `site` (0.7): the page's address, for links made by a page served locally. `name` (0.7): the name other bridges see.
 - The page builds the **join link** `<page>/#j=<addr>.<port>.<key>` from these, followed by
   `-<tailscale>` when both addresses exist (Tailscale's alone when there is no other). A page or

@@ -316,8 +316,9 @@ pub fn home(ifaces: &[Iface], default_route: Option<IpAddr>) -> Option<Net> {
     here(&home_nets(ifaces), dr)
 }
 
-/// Does the default route lead through a VPN? Then it does not tell which home network is in use.
-fn tunnel_routes(ifaces: &[Iface], default_route: Option<IpAddr>) -> bool {
+/// Does the default route lead through a VPN? Then it does not tell which home network is in use, and the
+/// VPN may keep devices at home out (`vpn` in `GET /share`).
+pub fn tunnel_routes(ifaces: &[Iface], default_route: Option<IpAddr>) -> bool {
     ifaces
         .iter()
         .any(|i| default_route == Some(IpAddr::V4(i.ip)) && is_tunnel(ifaces, i))
@@ -2708,6 +2709,10 @@ mod tests {
             let dr = v.ip.to_string();
             let l = [wsl.clone(), v.clone(), ts.clone(), wifi.clone()];
             assert_eq!(lan(&l, &dr), same("192.168.50.23"), "{}", v.name);
+            // said to the owner only while it has the default route
+            assert!(tunnel_routes(&l, dr.parse().ok()), "{}", v.name);
+            assert!(!tunnel_routes(&l, "192.168.50.23".parse().ok()));
+            assert!(!tunnel_routes(&l, None));
             // an office on a /16, and one on a /8, which is no home network but still where this machine is
             let office = nic("Ethernet", "10.20.30.40", "255.255.0.0");
             let l = [wsl.clone(), v.clone(), office];

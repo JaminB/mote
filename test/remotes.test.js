@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import './intl.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
   stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
@@ -124,6 +124,8 @@ describe('links with two addresses', () => {
     expect(addrLines({ addr: null, tailscale: null, port: 6683 })).toEqual([])
     expect(addrLines({ addr: J.ip })).toEqual([], 'not listening')
     expect(addrLines(null)).toEqual([])
+    expect(vpnNote({ vpn: true })).toMatch(/^A VPN is on\. .*local network traffic\.$/)
+    for (const s of [{ vpn: false }, {}, { vpn: 'yes' }, null]) expect(vpnNote(s)).toBe('')
     expect(joinAddrs({ ...J, ip: TS, alt: J.ip })).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`])
     expect(joinAddrs(dual)).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`], 'Tailscale first on screen only')
     expect(joinAddrs(J)).toEqual([`${J.ip}:6683 · this network`])

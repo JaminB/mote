@@ -2024,6 +2024,8 @@ fn share_json(app: &App, own: bool) -> Value {
         waiting,
         addr: a.lan.map(|i| i.to_string()),
         tailscale: a.tailscale.map(|i| i.to_string()),
+        vpn: crate::nearby::ifaces()
+            .is_some_and(|ifs| crate::nearby::tunnel_routes(&ifs, crate::lan_ip())),
         site: app.site.clone(),
         name: crate::share::host_name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),

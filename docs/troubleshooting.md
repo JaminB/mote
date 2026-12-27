@@ -52,7 +52,7 @@ The phone and the TV must be able to reach each other directly, and Mote must be
 
 ## VPNs, kill switches and Tailscale
 
-Remotes, links between bridges and bridges nearby all need your devices to reach each other directly. A VPN on either one can prevent that. Mote cannot see whether one does, so it only says that it may be the reason.
+Remotes, links between bridges and bridges nearby all need your devices to reach each other directly. A VPN on either one can prevent that. Mote cannot see whether one does, so it only says that it may be the reason. A bridge from 0.10.1 on sees that a VPN is on and says so under **devices**, then **sharing**.
 
 - **A VPN hides the computer's home address from the browser.** While a VPN carries all traffic, the browser may offer a phone only the VPN's own addresses, which nothing at home can reach. Seen in Chrome on one Windows computer, with the kill switch on and off. A remote then connects only if the computer can reach the phone first. With bridge 0.10, [the meeting point](remotes.md#the-meeting-point) can tell both their home address; whether that is enough depends on the VPN, and it was not tried with one.
 - **Let the VPN use your home network.** Many VPN apps have a setting for it, often called "allow LAN" or "local network". Without it nothing at home may reach the computer.
