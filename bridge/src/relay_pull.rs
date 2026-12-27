@@ -1832,15 +1832,15 @@ impl Pull {
         match got {
             Some(b) => self.note_list_since(&id, &b, since),
             None if self.motes.forgotten_since(&id, since) => {}
+            // one asked for later is in
+            None if self.tried_since(&id, since + 1) => {}
             None => {
                 let mut f = self.list_fails.lock().unwrap();
                 let e = f.entry(id.clone()).or_insert((0, 0));
                 e.0 = e.0.saturating_add(1);
                 e.1 = self.now() + list_backoff(e.0);
                 drop(f);
-                let mut t = self.tried.lock().unwrap();
-                let t = t.entry(id).or_default();
-                *t = since.max(*t);
+                self.tried.lock().unwrap().insert(id, since);
             }
         }
     }
@@ -1867,12 +1867,14 @@ impl Pull {
                 // a play or the page read it meanwhile, or nothing is to be asked of it any more
                 if me.tried_since(&h.id, at) || !me.on() || me.motes.forgotten_since(&h.id, since) {
                     me.relisting.lock().unwrap().remove(&h.id);
-                    return;
+                    return me.relist();
                 }
                 me.asked.lock().unwrap().insert(h.id.clone(), me.now());
                 let (id, got) = list_of(me.motes.scope, h).await;
                 me.listed(id.clone(), got, now);
                 me.relisting.lock().unwrap().remove(&id);
+                // one it refused meanwhile; had or not, this answers every refusal before it, so it ends
+                me.relist();
             });
         }
     }
@@ -2584,6 +2586,8 @@ mod tests {
         /// what its list says, and how often it was asked
         list: Mutex<String>,
         lists: AtomicU64,
+        /// how long each list takes, in ms
+        slow: AtomicU64,
     }
 
     async fn fake(f: Arc<Fake>) -> u16 {
@@ -2598,6 +2602,7 @@ mod tests {
                 let seg: Vec<&str> = uri.path().split('/').collect();
                 if seg.last() == Some(&"list") {
                     f.lists.fetch_add(1, Ordering::Relaxed);
+                    sleep(ms(f.slow.load(Ordering::Relaxed))).await;
                     if f.away.load(Ordering::Relaxed) {
                         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                     }
@@ -2726,6 +2731,7 @@ mod tests {
             away: Default::default(),
             list: Mutex::default(),
             lists: Default::default(),
+            slow: Default::default(),
         });
         let port = fake(f.clone()).await;
         let h = host("127.0.0.1", None, port, "p1234567", secret);
@@ -3438,6 +3444,78 @@ mod tests {
         }
         while let Some(r) = runs.join_next().await {
             r.unwrap();
+        }
+    }
+
+    /// A second film refused while the list is read for the first: the list is read once more, since that
+    /// one was asked for before. Had or not, it ends there. A failure that comes in after a newer list
+    /// changes nothing.
+    #[tokio::test]
+    async fn a_second_film_refused_while_the_list_is_read_has_it_read_again() {
+        let (a, b) = (three(), torrent(vec![f("o.bin", 20_000)], 16384, false));
+        for (list, want) in [(true, "not-held"), (false, "not-allowed")] {
+            let revoked = Arc::new(AtomicBool::new(false));
+            let r = revoked.clone();
+            let (goods, tid_b) = (
+                [good(&a, |_, _| None), good(&b, |_, _| None)],
+                Mutex::new(None),
+            );
+            let tid_b = Arc::new(tid_b);
+            let of_b = tid_b.clone();
+            let script: Script = Box::new(move |q, n| match q.ask {
+                Ask::Have if r.load(Ordering::Relaxed) => Reply::Plain(404, vec![]),
+                _ => goods[usize::from(*of_b.lock().unwrap() == Some(q.tid))](q, n),
+            });
+            let (m, f, h) = scripted(script, Waits::default()).await;
+            *tid_b.lock().unwrap() = Some(tid(&h.secret, &b.id));
+            let both = format!(
+                r#"{{"v":1,"relay":1,"torrents":[{{"infoHash":"{}"}},{{"infoHash":"{}"}}]}}"#,
+                hex(&a.id.0),
+                hex(&b.id.0)
+            );
+            let pull = Arc::new(Pull {
+                motes: m.clone(),
+                ..Pull::with(true, Scope::TestLoopback)
+            });
+            pull.note_list(&h.id, both.as_bytes());
+            if list {
+                *f.list.lock().unwrap() = both.clone();
+            }
+            for t in [&a, &b] {
+                let from = std::slice::from_ref(&h);
+                assert!(m.attach(t.id.0, geometry(t), from).await);
+            }
+            revoked.store(true, Ordering::Relaxed);
+            f.slow.store(400, Ordering::Relaxed);
+            let refuse = |t: &T| {
+                let mut all = m.torrents.lock().unwrap();
+                all.get_mut(&t.id.0).unwrap().lent[0].asked = None;
+                let (m, id) = (m.clone(), t.id.0);
+                async move { m.refresh(id, &[], false).await }
+            };
+            refuse(&a).await;
+            pull.relist();
+            let at = Instant::now();
+            while f.lists.load(Ordering::Relaxed) == 0 {
+                assert!(at.elapsed() < ms(10_000), "never asked");
+                sleep(ms(5)).await;
+            }
+            refuse(&b).await;
+            let word = |t: &T| pull.torrent_json(&t.id.0, || false, || None)["why"].clone();
+            assert!(word(&b).is_null(), "{list}");
+            // nobody else asks for it; no minute between them here, or a loop would not show
+            let at = Instant::now();
+            while at.elapsed() < ms(2_500) {
+                pull.asked.lock().unwrap().clear();
+                sleep(ms(5)).await;
+            }
+            assert_eq!(f.lists.load(Ordering::Relaxed), 2, "{list}: once more");
+            assert_eq!((word(&a), word(&b)), (want.into(), want.into()), "{list}");
+            let had = pull.list_fails.lock().unwrap().get(&h.id).copied();
+            pull.listed(h.id.clone(), None, 0);
+            let now = pull.list_fails.lock().unwrap().get(&h.id).copied();
+            assert_eq!(now, had, "{list}: a late failure");
+            assert_eq!(word(&a), want, "{list}: a late failure");
         }
     }
 
