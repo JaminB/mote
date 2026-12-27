@@ -57,7 +57,7 @@ Films, shows, albums and books are looked up at Cinemeta, TVmaze, Apple and Open
 
 ### Remotes
 
-Pairing a phone as a remote uses the same WebSocket trackers only to introduce the two devices: they pass on one offer and one answer under a hash of the room, never the room, the pairing key or anything sent after. The two then talk directly over WebRTC, using the same STUN servers.
+The remote inside Mote and the one on its own page keep the same record in this browser, and windows of the browser tell each other which one is in use; nothing more is stored or sent. Pairing a phone as a remote uses the same WebSocket trackers only to introduce the two devices: they pass on one offer and one answer under a hash of the room, never the room, the pairing key or anything sent after. The two then talk directly over WebRTC, using the same STUN servers.
 
 With [the meeting point](remotes.md#the-meeting-point) on, the phone and this page also ask your bridge for their address on your home network or Tailscale. What the bridge answered never goes to the trackers in the clear: each device seals it with the pairing key, and the trackers see that there is a sealed line, not what is in it. When the other device runs an older remote or page, it is left out. Four things to know:
 

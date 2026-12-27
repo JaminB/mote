@@ -7,6 +7,11 @@
 // The audio dock uses the same player for files its <audio> cannot load at all (WMA, APE): there the element
 // plays a silent stand-in of the same length and is the clock (dockaudio.js).
 
+import { AUDIO_AHEAD } from './stages.js'
+import { createChunkPlan } from './audioguard.js'
+import { logDuration } from './dockaudio.js'
+import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain } from './pcm.js'
+
 export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
 const AHEAD = 90 // keep converting until this far past the playhead
@@ -14,11 +19,6 @@ const BACK = 30 // keep this much behind the playhead (for small rewinds)
 const START = AUDIO_AHEAD // buffered seconds needed before (re)starting playback (the loader shows the same rule)
 const CONVERT_TIMEOUT = 120000 // a converter silent for this long on one chunk is hung
 const MIN = 3 // below this while playing -> pause both and rebuffer
-
-import { AUDIO_AHEAD } from './stages.js'
-import { createChunkPlan } from './audioguard.js'
-import { logDuration } from './dockaudio.js'
-import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain } from './pcm.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
