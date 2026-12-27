@@ -7,7 +7,7 @@ Start with what the player or the torrent's page says: its words name the step t
 The loader stays on **finding peers**, or says "No WebRTC peers yet" or "No peers yet".
 
 - **Without the bridge**, only WebRTC peers can be reached, and most swarms have none. Get the bridge: see [The bridge](bridge.md#get-it).
-- **With the bridge**, a swarm found only through the DHT can take a minute; the loader says "still looking" meanwhile. If it never finds anyone, the torrent may have no one sharing it now. Check that **dht** is on, on the bridge's page.
+- **With the bridge**, a swarm found only through the DHT can take a minute; the loader says "still looking" meanwhile. If it never finds anyone, the torrent may have no one sharing it now. Check that **dht** is on, under **settings**, then **network**.
 - Offline, the page says "No network connection". The library still works, and the bridge still plays what it has on disk.
 
 ## Buffering
@@ -15,7 +15,7 @@ The loader stays on **finding peers**, or says "No WebRTC peers yet" or "No peer
 The loader stays on **buffering video**, or a playing video stops to buffer.
 
 - Look at the speed and the peers it shows. A few slow peers cannot keep up with a large video; with the bridge, press **warm** on the film's or season's page so it is fetched whole before you watch.
-- "waiting for one piece": one slow peer holds the piece playback needs. The bridge asks another peer for it after a while. It usually resolves by itself.
+- "waiting for one piece": playback needs a piece that is slow to come, although other data arrives. From version 0.9.2 the bridge asks several peers for that piece at once. With large pieces it can still take half a minute. If it stays, few peers have that piece: wait, or press **warm** and watch later. Once that piece has been asked for, the bridge's log says so in a line that starts with `Held:`, at most once a minute for each torrent.
 - "No data for a while": peers stopped sending. Wait, or try again later.
 - Check the bridge's **download** limit and **peers per torrent** on its page.
 
@@ -25,13 +25,20 @@ A magnet link carries no file list: it comes from peers. Wait a little; if it st
 
 ## The bridge is not found
 
-The header says `webrtc` although the bridge runs.
+The header says `looking…` or `webrtc` although the bridge runs.
+
+`looking…` means this browser is paired and the bridge has not answered yet. A busy disk can hold its first answer back. Mote keeps looking and switches to the bridge by itself, without a reload. It waits while something plays or downloads in the page, also while a player is only paused, while a field you are in holds text, and while a dialog is open: close them, and it switches. A scanned link that waits for the bridge can stay open: it goes on by itself.
 
 1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link.
 2. Open that link in the browser you use Mote in. Each browser profile pairs once.
 3. If you pressed **new pairing**, every browser has to pair again from the new link.
 4. The bridge only answers the site it was built for (by default `https://jaminb.github.io/mote/`). A copy of the page on another address needs a bridge started with `--site` for that address.
 5. On a phone or another computer, the bridge is not reachable: it listens on `127.0.0.1` only, unless you use **lan mode** with a copy of the page served on your network (see [The bridge](bridge.md#network)).
+
+## The page stays empty, or the bridge does not answer
+
+- **"Mote could not load all of its files"** or **"Mote has not started yet".** Press **load again**. A network that changes while the page loads, as when a VPN goes on or off, can cause it. After a file failed, the page may have loaded itself again already.
+- **Mote open in many windows.** A browser opens only six connections to the bridge for all of them together. Each window in sight uses one all the time; tabs out of sight use none unless they play, save a file or serve a phone as its remote. A tab from which the browser downloads a file keeps one until the bridge has the whole file, or got nothing new of it for 10 minutes. With six or more windows side by side, new ones say that the bridge did not answer, or "Looking for the bridge… Close other Mote tabs if this stays": close some.
 
 ## Firewall prompts
 
@@ -41,7 +48,21 @@ Another prompt is likely when you first turn on **incoming connections**, sharin
 
 ## A phone remote does not connect
 
-The phone and the TV must be able to reach each other directly, and Mote must be open on the TV. [When it will not connect](remotes.md#when-it-will-not-connect) lists what the phone says and what to do.
+The phone and the TV must be able to reach each other directly, and Mote must be open on the TV. [When it will not connect](remotes.md#when-it-will-not-connect) lists what the phone and the TV say and what to do.
+
+## VPNs, kill switches and Tailscale
+
+Remotes, links between bridges and bridges nearby all need your devices to reach each other directly. A VPN on either one can prevent that. Mote cannot see whether one does, so it only says that it may be the reason.
+
+- **A VPN hides the computer's home address from the browser.** While a VPN carries all traffic, the browser may offer a phone only the VPN's own addresses, which nothing at home can reach. Seen in Chrome on one Windows computer, with the kill switch on and off. A remote then connects only if the computer can reach the phone first. With bridge 0.10, [the meeting point](remotes.md#the-meeting-point) can tell both their home address; whether that is enough depends on the VPN, and it was not tried with one.
+- **Let the VPN use your home network.** Many VPN apps have a setting for it, often called "allow LAN" or "local network". Without it nothing at home may reach the computer.
+- **A kill switch** stops traffic that does not go through the VPN. It can also stop Tailscale, which then shows as offline or signed out. If your VPN has split tunneling, let Tailscale's programs bypass the VPN, then sign in to Tailscale again. This was not tried.
+- **Tailscale** must be on and signed in on both devices. It helps links between bridges: a link holds the computer's Tailscale address too, if it had one when the link was made. Bridges nearby are never found over it.
+
+To find out whether the VPN is the reason, you can turn it off on both devices for a minute and try again.
+
+> [!WARNING]
+> While a VPN is off, sites and torrent peers see your home address. Pause what is downloading and quit the bridge before you turn it off (**quit the bridge** on its page), and turn the VPN on again before you start it. A remote does not need the bridge.
 
 ## A file will not play
 
@@ -56,15 +77,15 @@ Free some space on the disk that holds the cache, then play the file again. To k
 An installed bridge never replaces itself with an older version: an older one you run finds the installed one newer and starts that instead. To go back:
 
 > [!WARNING]
-> A 0.7 bridge cannot read a 0.8.0 settings file that holds **public tracker list** off, **incoming connections** on or an **incoming port**, and a 0.8.0 or older bridge cannot read one that holds **stream health** off. It then sets the whole file aside and starts with every setting at its default, not only the one it could not read: **send to peers** is on again, the **download** and **upload** limits are gone, **lan mode** is off, **plugin requests** and **find devices** are on, **dht**, **local peer discovery**, **peers per torrent** and **start at login** are back to their defaults, and the **cache limit** is 20 GB again, so cached data above that is deleted (kept files never are).
+> A 0.7 bridge cannot read a 0.8.0 settings file that holds **public tracker list** off, **incoming connections** on or an **incoming port**, a 0.8.0 or older bridge cannot read one that holds **stream health** off, and a bridge before 0.10 cannot read one that holds **meeting point** on. It then sets the whole file aside and starts with every setting at its default, not only the one it could not read: **send to peers** is on again, the **download** and **upload** limits are gone, **lan mode** is off, **plugin requests** and **find devices** are on, **dht**, **local peer discovery**, **peers per torrent** and **start at login** are back to their defaults, and the **cache limit** is 20 GB again, so cached data above that is deleted (kept files never are).
 
-1. On the bridge's page, set **stream health** on, **public tracker list** on, **incoming connections** off and **incoming port** empty, and save. The file then holds nothing a 0.7 bridge cannot read, and your other settings carry over.
+1. Under **settings**, then **network**, set **stream health** on, **public tracker list** on, **incoming connections** off, **meeting point** off and **incoming port** empty, and save. The file then holds nothing a 0.7 bridge cannot read, and your other settings carry over.
 2. Quit the bridge (**quit the bridge** on its page).
 3. Run the 0.8.0 program with `--uninstall` (see [Uninstalling](bridge.md#uninstalling)).
 4. Run the older release without flags. It installs itself. (Any flag but `--no-open` would make it run where it is instead.)
-5. Open the bridge's page and check the settings are as you left them.
+5. Open **settings**, then **bridge** and **network**, and check the settings are as you left them.
 
-From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** in the bridge's settings.
+From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** under **settings**, then **network**.
 
 Or run the older one with `--no-install`: it runs from where it is and leaves the installed one in place (which still starts at the next login while **start at login** is on). A 0.5 bridge refuses a settings file that holds **start at login** in the same way.
 

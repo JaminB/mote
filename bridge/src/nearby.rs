@@ -1,7 +1,7 @@
 //! Bridges on the same home network: finding each other, asking for access, and the sealed list an
 //! allowed bridge reads. The wire format is in `API.md` ("Bridges nearby").
 //!
-//! Three things happen here, each only while sharing is on (host side) or the owner looks for other
+//! Four things happen here, each only while sharing is on (host side) or the owner looks for other
 //! bridges (guest side):
 //!
 //! * **Find** (UDP 6683): the seeker broadcasts a padded query on its own home subnets; a host that
@@ -11,6 +11,8 @@
 //!   ask. Both sides show a 4-digit code made from the shared secret and from one random value each;
 //!   the guest commits to its value before it sees the host's, so neither side, nor anyone between
 //!   them, can try keys until a code matches. The owner sees a request only after the reveal.
+//! * **Claim** (`POST /knock` with `"v": 2`): a play link's key instead of the four digits
+//!   (`playlink.rs`); the host's half is `Nearby::play_knock`.
 //! * **Read** (`GET /pair/{pid}/list`): the request carries a MAC and the answer is
 //!   ChaCha20-Poly1305 under keys of the pair, so nobody on the network learns a key or the list.
 //!
@@ -112,18 +114,18 @@ pub fn pid_ok(s: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn text<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     m.get(k).and_then(Value::as_str)
 }
 
 /// A name as another bridge sent it: at most 32 characters, cleaned.
-fn sent_name(m: &Map<String, Value>) -> Option<String> {
+pub(crate) fn sent_name(m: &Map<String, Value>) -> Option<String> {
     text(m, "name")
         .filter(|s| s.chars().count() <= 32)
         .map(clean_name)
 }
 
-fn object(b: &[u8]) -> Option<Map<String, Value>> {
+pub(crate) fn object(b: &[u8]) -> Option<Map<String, Value>> {
     match serde_json::from_slice::<Value>(b) {
         Ok(Value::Object(m)) => Some(m),
         _ => None,
@@ -483,6 +485,40 @@ pub fn one_each(all: Vec<Found>, hosts: &[Host]) -> Vec<Found> {
     out
 }
 
+/// The paired bridge an answer is from. One bridge may be stored twice (a play link beside an older
+/// pair): the entry it answered at, else the first with its id.
+pub fn known_host<'a>(hosts: &'a [Host], f: &Found) -> Option<&'a Host> {
+    let same = |h: &&Host| h.bid == f.bid;
+    let here = |h: &&Host| (h.ip, h.port) == (f.ip, f.port);
+    let mut all = hosts.iter().filter(same);
+    all.clone().find(here).or_else(|| all.next())
+}
+
+/// Where paired bridges may be now: the answers of a search with a stored id at another address than
+/// the stored one. None for a bridge that also answered where it is stored; at most 3 places each, one for
+/// an address (the first), since anyone who heard an id can answer with it, as often as it likes. Each is proven before it is kept (`api::follow_host`).
+pub fn moved(all: &[Found], hosts: &[Host]) -> Vec<(Host, Ipv4Addr, u16)> {
+    let mut out = Vec::new();
+    for h in hosts {
+        let here = |f: &&Found| f.bid == h.bid;
+        if all
+            .iter()
+            .filter(here)
+            .any(|f| (f.ip, f.port) == (h.ip, h.port))
+        {
+            continue;
+        }
+        let mut places: Vec<&Found> = Vec::new();
+        for f in all.iter().filter(here) {
+            if places.len() < 3 && places.iter().all(|p| p.ip != f.ip) {
+                places.push(f);
+            }
+        }
+        out.extend(places.iter().map(|f| (h.clone(), f.ip, f.port)));
+    }
+    out
+}
+
 /// Ask on every home network at once and gather what answers.
 pub async fn search(nets: &[Net], own_bid: &str) -> Result<Vec<Found>, String> {
     let nonce = hex(&random::<8>()?);
@@ -545,13 +581,18 @@ async fn search_on(
     out
 }
 
-/// Answer searches: `answer` decides, from the datagram and its sender.
-pub async fn respond(sock: UdpSocket, mut answer: impl FnMut(&[u8], Ipv4Addr) -> Option<Vec<u8>>) {
+/// Answer searches and the meeting point's question (`meet.rs`): `answer` decides, from the datagram
+/// and its sender. The socket is bound to every address, so the system picks the one an answer leaves
+/// from by its route to the sender.
+pub async fn respond(
+    sock: UdpSocket,
+    mut answer: impl FnMut(&[u8], SocketAddrV4) -> Option<Vec<u8>>,
+) {
     let mut buf = [0u8; QUERY_LEN + 1];
     loop {
         match sock.recv_from(&mut buf).await {
             Ok((n, SocketAddr::V4(src))) => {
-                if let Some(r) = answer(&buf[..n], *src.ip()) {
+                if let Some(r) = answer(&buf[..n], src) {
                     let _ = sock.send_to(&r, src).await;
                 }
             }
@@ -602,14 +643,26 @@ pub struct Parties {
 
 /// The pair's secret. `peer` is the other side's public key.
 pub fn derive(own: &KeyPair, peer: &[u8; 32], p: &Parties) -> Option<[u8; 32]> {
+    derive_with(own, peer, p, b"pair", b"")
+}
+
+/// `derive` under another label, with `more` mixed in (`playlink::LinkKey::secret`).
+pub(crate) fn derive_with(
+    own: &KeyPair,
+    peer: &[u8; 32],
+    p: &Parties,
+    label: &[u8],
+    more: &[u8],
+) -> Option<[u8; 32]> {
     let dh = own.dh(peer)?;
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, b"mote-nearby-1").extract(&dh);
-    let info: [&[u8]; 5] = [
-        b"pair",
+    let info: [&[u8]; 6] = [
+        label,
         &p.gpk,
         &p.hpk,
         p.gbid.as_bytes(),
         p.hbid.as_bytes(),
+        more,
     ];
     let mut out = [0u8; 32];
     prk.expand(&info, hkdf::HKDF_SHA256)
@@ -652,7 +705,7 @@ pub fn code_of(secret: &[u8; 32], gn: &[u8; 16], hn: &[u8; 16]) -> String {
     format!("{:04}", n % 10_000)
 }
 
-fn tag_msg(pid: &str) -> Vec<u8> {
+pub(crate) fn tag_msg(pid: &str) -> Vec<u8> {
     format!("ok\n{pid}").into_bytes()
 }
 
@@ -740,6 +793,10 @@ pub struct Pair {
     /// file without the key (before 0.9) reads as off; a 0.8 bridge ignores it and drops it on its
     /// next save, which turns streaming off, never on.
     pub stream: bool,
+    /// The play link that made it (`playlink.rs`): revoking that link takes the pair away.
+    pub via: Option<String>,
+    /// Made by a play link, and the owner has not said yet that they saw it.
+    pub new: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -830,7 +887,8 @@ impl Data {
             .iter()
             .map(|p| {
                 json!({ "pid": p.pid, "secret": hex(&p.secret), "name": p.name, "bid": p.bid,
-                        "ip": p.ip.to_string(), "made": p.made, "stream": p.stream })
+                        "ip": p.ip.to_string(), "made": p.made, "stream": p.stream,
+                        "via": p.via, "new": p.new })
             })
             .collect();
         let blocked: Vec<Value> = self
@@ -957,6 +1015,17 @@ fn parse_pair(e: &Value) -> Option<Pair> {
             None => false,
             Some(v) => v.as_bool()?,
         },
+        via: match e.get("via") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let v = v.as_str().filter(|v| crate::share::link_id_ok(v))?;
+                Some(v.to_string())
+            }
+        },
+        new: match e.get("new") {
+            None => false,
+            Some(v) => v.as_bool()?,
+        },
     })
 }
 
@@ -1058,6 +1127,11 @@ pub fn parse_pair_change(b: &[u8]) -> Option<bool> {
     m.get("stream")?.as_bool()
 }
 
+/// `PUT /nearby/pairs/{pid}` with exactly `{"seen": true}`: the owner saw the new pair.
+pub fn seen_change(b: &[u8]) -> bool {
+    object(b).is_some_and(|m| m.len() == 1 && m.get("seen") == Some(&Value::Bool(true)))
+}
+
 /// `{"bid"}` of a bridge a search found.
 pub fn parse_ask(b: &[u8]) -> Option<String> {
     let m = object(b).filter(|m| m.len() == 1)?;
@@ -1135,6 +1209,16 @@ impl Ask {
 struct Cool {
     ip: Ipv4Addr,
     bid: String,
+    until: u64,
+}
+
+/// The device that claimed a play link, for as long as its answer may have to be given again.
+struct Won {
+    link: String,
+    pk: [u8; 32],
+    ip: Ipv4Addr,
+    pid: String,
+    tag: [u8; 32],
     until: u64,
 }
 
@@ -1268,12 +1352,26 @@ impl Asker {
 /// Post the ask's body once and read the answer. The caller passes only an address a search
 /// recorded; it must still be one this bridge may call.
 pub async fn exchange(scope: Scope, a: &mut Asker, ip: Ipv4Addr, port: u16) -> Step {
-    if !crate::remotes::dest_allowed(scope, ip, port) {
-        return Step::Silent;
-    }
     let body = a.body().to_string();
+    match post_knock(scope, (ip, port), None, body).await {
+        Some((status, v)) => a.step(status, &v),
+        None => Step::Silent,
+    }
+}
+
+/// One `POST /knock` to an address this bridge may call, sent from `from` (one of this machine's own) when
+/// given. `None`: no answer, or not an address to call.
+pub(crate) async fn post_knock(
+    scope: Scope,
+    (ip, port): (Ipv4Addr, u16),
+    from: Option<Ipv4Addr>,
+    body: String,
+) -> Option<(u16, Value)> {
+    if !crate::remotes::dest_allowed(scope, ip, port) {
+        return None;
+    }
     let go = async {
-        let mut res = crate::remotes::client()
+        let mut res = crate::remotes::client_from(from)
             .ok()?
             .post(format!("http://{ip}:{port}{}", crate::share::KNOCK))
             .header("content-type", "application/json")
@@ -1291,10 +1389,7 @@ pub async fn exchange(scope: Scope, a: &mut Asker, ip: Ipv4Addr, port: u16) -> S
         }
         Some((status, serde_json::from_slice(&out).unwrap_or(Value::Null)))
     };
-    match tokio::time::timeout(KNOCK_TIMEOUT, go).await {
-        Ok(Some((status, v))) => a.step(status, &v),
-        _ => Step::Silent,
-    }
+    tokio::time::timeout(KNOCK_TIMEOUT, go).await.ok().flatten()
 }
 
 /// The opening of an ask: commit, then reveal. `Wait` when the owner now sees it. `alive`: the ask was
@@ -1479,6 +1574,11 @@ pub struct Nearby {
     pub data: Data,
     key: KeyPair,
     asks: Vec<Ask>,
+    /// What `playlink::host_nonce` is made from, in this run only.
+    run: [u8; 32],
+    won: Vec<Won>,
+    /// Play knocks with a wrong MAC: a limit apart from `knocks`, so neither uses up the other.
+    bad: Window,
     knocks: Window,
     replies: Window,
     cool: Vec<Cool>,
@@ -1500,6 +1600,9 @@ impl Nearby {
             data,
             key: KeyPair::new()?,
             asks: vec![],
+            run: random()?,
+            won: vec![],
+            bad: Window::new(5, 600_000, 40, 600_000),
             knocks: Window::new(3, 600_000, 12, 600_000),
             replies: Window::new(1, 1000, 20, 1000),
             cool: vec![],
@@ -1658,6 +1761,156 @@ impl Nearby {
         (200, Some(v))
     }
 
+    /// A `"v": 2` knock: the claim of a play link. `now`: this run's milliseconds and Unix seconds;
+    /// `links`: the play links, as stored. The MAC is checked before anything else, and a wrong one is
+    /// told nothing. The first right reveal uses the link up (`spend`, saved), then adds a pair that may
+    /// play from here (`save`), then is answered: a crash or a failed write in between leaves a used link
+    /// and no pair. It never replaces a pair, whatever `bid` it claims, and asks neither `visible` nor
+    /// `asks`: making the link was the owner's word.
+    pub fn play_knock<E>(
+        &mut self,
+        (now, secs): (u64, u64),
+        src: Ipv4Addr,
+        links: &[crate::playlink::Play],
+        k: &crate::playlink::PlayKnock,
+        spend: impl FnOnce(&str) -> Result<(), E>,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Reply {
+        use crate::playlink::{ended, host_nonce, opened, yes, LinkKey};
+        let who = Parties {
+            gpk: k.pk,
+            hpk: self.key.pk,
+            gbid: k.bid.clone(),
+            hbid: self.data.bid.clone(),
+        };
+        let found = links.iter().find_map(|l| {
+            let key = LinkKey::of(&l.key)?;
+            let hn = host_nonce(&self.run, &l.id, src, k);
+            k.proves(&key, &who, &hn).then_some((l, key, hn))
+        });
+        let Some((link, key, hn)) = found else {
+            return if self.bad.take(now, src) {
+                nothing()
+            } else {
+                (429, None)
+            };
+        };
+        self.won.retain(|w| now < w.until);
+        let mine = |w: &&Won| w.link == link.id && w.pk == k.pk && w.ip == src;
+        if let Some(w) = self.won.iter().find(mine).filter(|_| k.gn.is_some()) {
+            // never a yes for access that was taken away meanwhile
+            if self.data.pairs.iter().any(|p| p.pid == w.pid) {
+                return (200, Some(yes(&w.pid, &w.tag)));
+            }
+        }
+        let mut state = link.stands((now, secs));
+        if state == "open" {
+            if k.bid == self.data.bid || self.data.blocked.iter().any(|b| b.bid == k.bid) {
+                state = "no";
+            } else if self.data.pairs.len() >= MAX_PAIRS {
+                state = "full";
+            }
+        }
+        if state != "open" {
+            return (200, Some(ended(&key, k, state)));
+        }
+        if k.gn.is_none() {
+            return (200, Some(opened(&key, &who, &k.c, &hn)));
+        }
+        let Some(secret) = key.secret(&self.key, &k.pk, &who) else {
+            return (400, None);
+        };
+        let Some(pid) = self.new_pid() else {
+            return (500, None);
+        };
+        let pair = Pair {
+            pid: pid.clone(),
+            secret,
+            name: or_ip(&k.name, src),
+            bid: k.bid.clone(),
+            ip: src,
+            made: secs,
+            stream: true,
+            via: Some(link.id.clone()),
+            new: true,
+        };
+        if spend(&link.id).is_err() {
+            return (500, None);
+        }
+        let add = |d: &mut Data| {
+            d.pairs.push(pair);
+            Ok(())
+        };
+        if crate::share::commit(&mut self.data, add, save).is_err() {
+            return (500, None);
+        }
+        let tag = mac(&secret, &tag_msg(&pid));
+        let answer = yes(&pid, &tag);
+        self.won.push(Won {
+            link: link.id.clone(),
+            pk: k.pk,
+            ip: src,
+            pid,
+            tag,
+            until: now + YES_MS,
+        });
+        (200, Some(answer))
+    }
+
+    /// An id no pair has.
+    fn new_pid(&self) -> Option<String> {
+        loop {
+            let r = random::<4>().ok()?;
+            let pid = format!("p{}", &hex(&r)[..7]);
+            if !self.data.pairs.iter().any(|p| p.pid == pid) {
+                return Some(pid);
+            }
+        }
+    }
+
+    /// Pairs a play link made that the owner has not acknowledged.
+    pub fn new_pairs(&self) -> usize {
+        self.data.pairs.iter().filter(|p| p.new).count()
+    }
+
+    /// The owner saw the new pair. -> false: no such pair
+    pub fn seen<E>(
+        &mut self,
+        pid: &str,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        if !self.data.pairs.iter().any(|p| p.pid == pid) {
+            return Ok(false);
+        }
+        let set = |d: &mut Data| {
+            for p in d.pairs.iter_mut().filter(|p| p.pid == pid) {
+                p.new = false;
+            }
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, set, save)?;
+        Ok(true)
+    }
+
+    /// Take away what the play link `link` made, before the link itself goes. -> the pairs' ids
+    pub fn unpair_link<E>(
+        &mut self,
+        link: &str,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<Vec<String>, E> {
+        let made = |p: &Pair| p.via.as_deref() == Some(link);
+        let gone = self.data.pairs.iter().filter(|p| made(p));
+        let gone: Vec<String> = gone.map(|p| p.pid.clone()).collect();
+        if !gone.is_empty() {
+            let without = |d: &mut Data| {
+                d.pairs.retain(|p| !made(p));
+                Ok(())
+            };
+            crate::share::commit(&mut self.data, without, save)?;
+        }
+        Ok(gone)
+    }
+
     /// How many requests the owner can see.
     pub fn asking(&mut self, now: u64) -> usize {
         self.sweep(now);
@@ -1679,19 +1932,13 @@ impl Nearby {
             .iter()
             .position(|a| a.rid == v.rid)
             .ok_or(AnswerErr::Gone)?;
+        let pid = self.new_pid().ok_or(AnswerErr::Gone)?;
         let a = &mut self.asks[i];
         let AskState::Waiting { secret, .. } = a.state else {
             return Err(AnswerErr::Gone);
         };
         let name = a.name.clone();
         if v.allow {
-            let pid = loop {
-                let r = random::<4>().map_err(|_| AnswerErr::Gone)?;
-                let pid = format!("p{}", &hex(&r)[..7]);
-                if !self.data.pairs.iter().any(|p| p.pid == pid) {
-                    break pid;
-                }
-            };
             let pair = Pair {
                 pid: pid.clone(),
                 secret,
@@ -1700,6 +1947,8 @@ impl Nearby {
                 ip: a.ip,
                 made: secs,
                 stream: v.stream,
+                via: None,
+                new: false,
             };
             crate::share::commit(
                 &mut self.data,
@@ -1825,6 +2074,11 @@ impl Nearby {
     pub fn streaming(&self) -> Vec<String> {
         let on = self.data.pairs.iter().filter(|p| p.stream);
         on.map(|p| p.pid.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub fn knocks_counted(&self) -> usize {
+        self.knocks.hits.len()
     }
 
     /// This run's public key, as a search answer carries it (for tests elsewhere that ask in process).
@@ -1977,7 +2231,7 @@ impl Nearby {
                 let u = self.used.get(&p.pid);
                 json!({ "pid": p.pid, "name": p.name, "ip": p.ip.to_string(), "made": p.made,
                         "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()),
-                        "stream": p.stream })
+                        "stream": p.stream, "via": p.via, "new": p.new })
             })
             .collect();
         let blocked: Vec<Value> = d
@@ -2531,6 +2785,72 @@ mod tests {
         assert_eq!(one_each(many, &[]).len(), MAX_FOUND);
     }
 
+    #[test]
+    fn of_two_entries_for_one_bridge_the_one_it_answered_at_is_known() {
+        let old = stored("192.168.1.20");
+        let new = Host {
+            id: "n0000002".into(),
+            ..stored("192.168.1.33")
+        };
+        let other = Host {
+            id: "n0000003".into(),
+            bid: "bbbbbbbbbbbbbbbb".into(),
+            ..stored("192.168.1.41")
+        };
+        let hosts = [other, old.clone(), new.clone()];
+        let id = |f: &Found| known_host(&hosts, f).map(|h| h.id.clone());
+        assert_eq!(id(&at("192.168.1.33")), Some(new.id));
+        assert_eq!(id(&at("192.168.1.20")), Some(old.id.clone()));
+        // at neither, or at another port: the first, which is then proven where it answered
+        assert_eq!(id(&at("192.168.1.41")), Some(old.id.clone()));
+        let port = Found {
+            port: 40000,
+            ..at("192.168.1.33")
+        };
+        assert_eq!(id(&port), Some(old.id));
+        let stranger = Found {
+            bid: "cccccccccccccccc".into(),
+            ..at("192.168.1.33")
+        };
+        assert_eq!(id(&stranger), None);
+    }
+
+    #[test]
+    fn a_paired_bridge_is_looked_for_only_where_its_id_answered() {
+        let hosts = [stored("192.168.1.33")];
+        let other = Found {
+            bid: "bbbbbbbbbbbbbbbb".into(),
+            ..at("192.168.1.40")
+        };
+        let to = |all: &[Found]| -> Vec<Ipv4Addr> {
+            moved(all, &hosts).into_iter().map(|(_, a, _)| a).collect()
+        };
+        assert_eq!(
+            to(&[other.clone(), at("192.168.1.41")]),
+            [ip("192.168.1.41")]
+        );
+        assert_eq!(to(&[other]), [] as [Ipv4Addr; 0], "another bridge");
+        // it still answers where it is stored: whoever else uses its id is not asked
+        assert!(to(&[at("192.168.1.41"), at("192.168.1.33")]).is_empty());
+        let port = Found {
+            port: 40000,
+            ..at("192.168.1.33")
+        };
+        assert_eq!(moved(&[port], &hosts)[0].2, 40000, "another port");
+        let many: Vec<Found> = (50..60).map(|i| at(&format!("192.168.1.{i}"))).collect();
+        assert_eq!(to(&many).len(), 3);
+        // one device answering many times does not crowd out the real one
+        let mut loud: Vec<Found> = (0..9)
+            .map(|i| Found {
+                port: 40000 + i,
+                ..at("192.168.1.66")
+            })
+            .collect();
+        loud.push(at("192.168.1.41"));
+        assert_eq!(to(&loud), [ip("192.168.1.66"), ip("192.168.1.41")]);
+        assert!(moved(&many, &[]).is_empty());
+    }
+
     #[tokio::test]
     async fn a_search_finds_an_answering_bridge() {
         // unicast on 127.0.0.1: the loop, without a broadcast. The "network" is 127.0.0.0/8, on which
@@ -2545,7 +2865,7 @@ mod tests {
         let pk = n.key.pk;
         let seen = nets.clone();
         let task = tokio::spawn(respond(sock, move |b, src| {
-            n.discovery(5, b, src, &seen, "DESK-PC", 6683)
+            n.discovery(5, b, *src.ip(), &seen, "DESK-PC", 6683)
         }));
         let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let w = Duration::from_millis(500);
@@ -2668,6 +2988,8 @@ mod tests {
             ip: ip("192.168.1.33"),
             made: 7,
             stream: true,
+            via: Some("k0000001".into()),
+            new: true,
         });
         d.blocked.push(Blocked {
             bid: "cccccccccccccccc".into(),
@@ -2718,6 +3040,8 @@ mod tests {
             ("\"hosts\"", "\"guests\""),
             ("\"stream\": true", "\"stream\": 1"),
             ("\"stream\": true", "\"stream\": null"),
+            ("\"new\": true", "\"new\": 1"),
+            ("k0000001", "p0000001"),
         ] {
             let bad = ok.replacen(what, with, 1);
             assert_ne!(bad, ok, "{what}");
@@ -2732,6 +3056,16 @@ mod tests {
         assert!(!old.contains("stream"), "{old}");
         let read = Data::parse_file(old.as_bytes()).unwrap();
         assert!(!read.pairs[0].stream);
+        // nor has one from before 0.10 `via` and `new`
+        let old = ok
+            .replacen(",\n      \"via\": \"k0000001\"", "", 1)
+            .replacen("\n      \"new\": true,", "", 1);
+        assert!(
+            !old.contains("\"via\"") && !old.contains("\"new\""),
+            "{old}"
+        );
+        let read = Data::parse_file(old.as_bytes()).unwrap();
+        assert!(!read.pairs[0].new && read.pairs[0].via.is_none());
         assert!(read.pairs[0].pid == d.pairs[0].pid);
         let mut many = full_data();
         many.nets = (0..5).map(|i| format!("192.168.{i}.0/24")).collect();
@@ -3289,6 +3623,49 @@ mod tests {
     }
 
     #[test]
+    fn a_new_pair_stays_new_until_the_owner_says_so_and_goes_with_its_link() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        assert_eq!(n.new_pairs(), 1);
+        let p = n.view(0, &facts())["pairs"][0].clone();
+        assert_eq!((&p["new"], &p["via"]), (&json!(true), &json!("k0000001")));
+        assert!(seen_change(br#"{"seen":true}"#));
+        for bad in [
+            &br#"{"seen":false}"#[..],
+            br#"{"seen":true,"stream":true}"#,
+            b"{}",
+            b"",
+        ] {
+            assert!(!seen_change(bad));
+        }
+        assert_eq!(n.seen("p3f9c0a6", |_| Err(7)), Err(7));
+        assert_eq!(n.new_pairs(), 1, "not saved: still new");
+        assert_eq!(n.seen("p0000000", saved), Ok(false));
+        assert_eq!(n.seen("p3f9c0a6", saved), Ok(true));
+        assert_eq!(n.new_pairs(), 0);
+        assert!(n.streams("p3f9c0a6"), "and nothing else changed");
+        // the link goes: its pair first, and only its own
+        n.data.pairs.push(Pair {
+            pid: "p0000002".into(),
+            via: None,
+            ..n.data.pairs[0].clone()
+        });
+        assert_eq!(
+            n.unpair_link("k0000009", |_| Err(())),
+            Ok(vec![]),
+            "no write"
+        );
+        assert_eq!(n.unpair_link("k0000001", |_| Err(7)), Err(7));
+        assert_eq!(n.data.pairs.len(), 2, "not saved: nothing changed");
+        assert_eq!(
+            n.unpair_link("k0000001", saved),
+            Ok(vec!["p3f9c0a6".into()])
+        );
+        assert_eq!(n.data.pairs.len(), 1);
+        assert_eq!(n.data.pairs[0].pid, "p0000002");
+    }
+
+    #[test]
     fn a_grant_that_cannot_be_saved_or_is_one_too_many_grants_nothing() {
         let mut n = host();
         let mut a = asker(&n);
@@ -3308,6 +3685,8 @@ mod tests {
                 ip: ip("192.168.1.9"),
                 made: 1,
                 stream: false,
+                via: None,
+                new: false,
             });
         }
         assert_eq!(n.view(3, &facts())["asking"][0]["clash"], true);

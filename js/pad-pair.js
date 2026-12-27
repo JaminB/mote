@@ -4,7 +4,8 @@
 // A pairing is three random values the TV's page makes: its room (16 bytes, one per page install, shared
 // by all its remotes), the remote's id (6 bytes) and the remote's key (16 bytes). The link carries them in
 // the fragment, so they never reach a server: <site>remote/#p=<room>.<id>.<key>, base64url with dots
-// between (base64url has none). The trackers that introduce the two devices see only SHA-1 of the room
+// between (base64url has none); with a bridge that is the meeting point, &h=<hint> follows: where to ask it
+// (pad-meet.js), which an older remote does not read. The trackers that introduce the two devices see only SHA-1 of the room
 // (roomHash), never the room, an id or a key.
 //
 // A link works once and for CLAIM_MS: the first phone that proves the key within that time claims the
@@ -16,6 +17,7 @@
 // from storage or a link is a stranger's text and is checked here before anything uses it.
 import { b64uEncode, b64uDecode } from './codec.js'
 import { SHARED_MAX } from './routes.js'
+import { decodeHint } from './pad-meet.js'
 
 export const ROOM_BYTES = 16
 export const ID_BYTES = 6
@@ -53,15 +55,16 @@ export const newPad = (fill = defaultFill) => ({ id: rand(ID_BYTES, fill), key: 
 export const newInst = (fill = defaultFill) => rand(INST_BYTES, fill)
 
 /** The pairing link. base: the remote app's address (…/remote/), without a fragment. */
-export const pairLink = (base, { room, id, key }) => `${String(base).replace(/#.*$/, '')}#p=${room}.${id}.${key}`
+export const pairLink = (base, { room, id, key, h }) => `${String(base).replace(/#.*$/, '')}#p=${room}.${id}.${key}${h ? '&h=' + h : ''}`
 
-/** A pairing link (full link, bare #p=… or the bare code), also inside surrounding text -> { room, id, key }, or null. */
+/** A pairing link (full link, bare #p=… or the bare code), also inside surrounding text -> { room, id, key, h? }, or null. A hint that does not hold is left out. */
 export function parsePair (text) {
   text = String(text ?? '').slice(0, SHARED_MAX)
   const at = text.indexOf('#p=')
   const m = CODE.exec(at >= 0 ? ' ' + text.slice(at + 3) : text)
   if (!m || !isRoom(m[1]) || !isId(m[2]) || !isKey(m[3])) return null
-  return { room: m[1], id: m[2], key: m[3] }
+  const h = /^&h=([A-Za-z0-9_-]+)/.exec((at >= 0 ? ' ' + text.slice(at + 3) : text).slice(m.index + m[0].length))?.[1]
+  return { room: m[1], id: m[2], key: m[3], ...(decodeHint(h) && { h }) }
 }
 
 /** Where the remote app lives, from the Mote page's own address (…/mote/ or …/mote/index.html). */
@@ -162,7 +165,8 @@ export function renamePad (rec, id, name) {
 }
 
 /**
- * The phone's record (localStorage `mote:pad`): { v: 1, inst, name, buzz, surf?, tvs: [{ room, id, key, name, used }] },
+ * The phone's record (localStorage `mote:pad`): { v: 1, inst, name, buzz, surf?, tvs: [{ room, id, key, name, used, h? }] },
+ * h: where that Mote's bridge says the phone's address (pad-meet.js),
  * the most recently used first; buzz: vibrate on presses (on unless turned off); surf: 'pad' or 'ring' (surfOf).
  * A new install starts with the touchpad; a record from before surf existed loads as it was (no surf: the
  * ring it had). A missing or bad install id gets a new one (fill), so a phone always has one.
@@ -172,7 +176,7 @@ export function checkPhone (raw, fill = defaultFill) {
   const tvs = []
   for (const t of ok && Array.isArray(raw.tvs) ? raw.tvs.slice(0, 64) : []) {
     if (!t || !isRoom(t.room) || !isId(t.id) || !isKey(t.key) || tvs.some(q => q.room === t.room)) continue
-    tvs.push({ room: t.room, id: t.id, key: t.key, name: cleanName(t.name), used: time(t.used) })
+    tvs.push({ room: t.room, id: t.id, key: t.key, name: cleanName(t.name), used: time(t.used), ...(decodeHint(t.h) && { h: t.h }) })
     if (tvs.length === MAX_TVS) break
   }
   const surf = !ok ? 'pad' : SURFACES.has(raw.surf) ? raw.surf : null
@@ -186,7 +190,7 @@ export function checkPhone (raw, fill = defaultFill) {
 export function addTv (rec, pair, now) {
   const r = checkPhone(rec)
   const old = r.tvs.find(t => t.room === pair.room)
-  const entry = { room: pair.room, id: pair.id, key: pair.key, name: old?.name ?? '', used: time(now) }
+  const entry = { room: pair.room, id: pair.id, key: pair.key, name: old?.name ?? '', used: time(now), ...(decodeHint(pair.h) && { h: pair.h }) }
   const rest = r.tvs.filter(t => t.room !== pair.room).sort((a, b) => b.used - a.used)
   return { ...r, tvs: [entry, ...rest].slice(0, MAX_TVS) }
 }
@@ -197,6 +201,20 @@ export function usedTv (rec, room, name, now) {
   const t = r.tvs.find(x => x.room === room)
   if (!t) return r
   return { ...r, tvs: [{ ...t, name: cleanName(name) || t.name, used: time(now) }, ...r.tvs.filter(x => x !== t)] }
+}
+
+/** The phone's record after the page of `room` said where its bridge answers now; '' forgets it. */
+export function hintTv (rec, room, h) {
+  const r = checkPhone(rec)
+  return {
+    ...r,
+    tvs: r.tvs.map(t => {
+      if (t.room !== room) return t
+      const n = { ...t, h }
+      if (!decodeHint(h)) delete n.h
+      return n
+    })
+  }
 }
 
 /** The phone's record without the page of `room`. */

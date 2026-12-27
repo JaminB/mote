@@ -9,19 +9,22 @@ export const PREF = 'noBridge' // library pref: set once the visitor chose to co
 /**
  * facts: {
  *   bridge:    a bridge is connected
+ *   looking:   none is, but this browser is paired with one and is looking for it (bridge-wait.js)
  *   platform:  currentPlatform() result: a BUILDS key, 'ios' or null (unknown)
  *   view:      'home' | 'torrent' | 'other'  (torrent includes arriving by a #m= share link)
  *   declined:  the visitor chose "continue without the bridge" before
  *   webrtc:    in-page WebTorrent can run here (secure context, WebRTC, service worker)
  * }
  * -> 'none'      nothing
+ *    'looking'   one line: it is being looked for; never an offer to install what is there
  *    'panel'     the bridge panel above the open box, with "continue without the bridge"
  *    'required'  the bridge panel with no way round it: in-page streaming cannot run here
  *    'banner'    one compact line at the top of the view, linking to the full help
  *    'ios'       one quiet line: this device can only use WebRTC peers
  */
-export function bridgeNotice ({ bridge = false, platform = null, view = 'home', declined = false, webrtc = true } = {}) {
+export function bridgeNotice ({ bridge = false, looking = false, platform = null, view = 'home', declined = false, webrtc = true } = {}) {
   if (bridge) return 'none'
+  if (looking) return view === 'other' ? 'none' : 'looking'
   // iOS cannot run a local program a page can reach, so there is nothing to offer: never block.
   if (platform === 'ios') return view === 'home' ? 'ios' : 'none'
   if (!webrtc) return view === 'other' ? 'none' : 'required'

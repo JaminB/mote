@@ -56,6 +56,9 @@ const DEVICE_LABEL = { libraries: 'libraries', nearby: 'nearby', sharing: 'shari
 // Without the bridge: this browser's library and its remotes (a remote needs no bridge).
 const NO_BRIDGE_TABS = ['libraries', 'remotes']
 
+// Settings: how this Mote behaves. Each is a view of its own (routes.js) and says so itself without a bridge.
+export const SETTINGS_TABS = ['plugins', 'bridge', 'network', 'backup']
+
 /**
  * The sub-pivots under apps, devices and settings. route: parseRoute(). tabs: plugin tabs. bridge: the page
  * runs through a bridge. nearbyKnown: that bridge can look for others nearby.
@@ -79,14 +82,11 @@ export function subnavFor (route, { tabs = [], bridge = false, nearbyKnown = fal
       links: (bridge ? DEVICE_TABS : NO_BRIDGE_TABS).filter(t => t !== 'nearby' || nearbyKnown).map(t => ({ label: DEVICE_LABEL[t], href: href.devices(t), on: at === t }))
     }
   }
-  if (v === 'plugins' || v === 'bridge') {
+  if (SETTINGS_TABS.includes(v)) {
     return {
       id: 'settings',
       label: NAV_TEXT.subnav.settings,
-      links: [
-        { label: 'plugins', href: href.plugins(), on: v === 'plugins' },
-        { label: 'bridge', href: href.bridge(), on: v === 'bridge' }
-      ]
+      links: SETTINGS_TABS.map(t => ({ label: t, href: href[t](), on: v === t }))
     }
   }
   return null

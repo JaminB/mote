@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
+import { readFileSync } from 'node:fs'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, meetNote, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -74,9 +75,23 @@ describe('cacheMeter', () => {
 })
 
 describe('settingsModel', () => {
+  // the page draws itself again every 3 s and finds the focus by a key: two links alike would swap it
+  it('gives each "more" link a key of its own, also where two lead to one heading', () => {
+    const s = { ...info().settings, trackerList: true, health: true, meet: true, incoming: false, fromMotes: true }
+    const f = settingsModel(info({ settings: s, fromMotes: { available: true } })).flatMap(g => g.fields).filter(x => x.more)
+    expect(f.map(x => x.key)).toEqual(['meet', 'lan', 'fromMotes', 'trackerList', 'health', 'localDiscovery', 'incoming'])
+    expect(f.length).toBeGreaterThan(new Set(f.map(x => x.more)).size)
+    expect(new Set(f.map(x => x.moreKey)).size).toBe(f.length)
+    expect(readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')).toMatch(/docsLink\('more', 'bridge', f\.more, f\.moreKey\)/)
+  })
+  it('says beside the switch what others learn', () => {
+    const f = Object.fromEntries(settingsModel(info({ settings: { ...info().settings, trackerList: true } })).flatMap(g => g.fields).map(x => [x.key, x.help]))
+    expect(f.trackerList).toMatch(/GitHub, which has the list, the address/)
+    expect(f.localDiscovery).toMatch(/announces your running torrents/)
+  })
   it('groups every field with its value as typed, and when it applies', () => {
     const m = settingsModel(info())
-    expect(m.map(g => g.id)).toEqual(['storage', 'speed', 'network', 'plugins'])
+    expect(m.map(g => g.id)).toEqual(['storage', 'speed', 'devices', 'peers', 'inout', 'plugins'])
     const f = Object.fromEntries(m.flatMap(g => g.fields).map(x => [x.key, x]))
     expect(Object.keys(f).sort()).toEqual(Object.keys(info().settings).sort())
     expect([f.cacheLimit.input, f.upLimit.input, f.dht.input, f.peerLimit.input]).toEqual(['', '0.5', true, ''])
@@ -108,30 +123,29 @@ describe('settingsModel', () => {
     expect([f.peerLimit.pending, f.peerLimit.note, f.peerLimit.input]).toEqual([true, 'applies when the bridge restarts', '40'])
     expect(f.cacheLimit.input).toBe('50')
   })
-  it('start at login: its own group, locked unless installed; left out by bridges before 0.6', () => {
+  it('start at login: with the program, locked unless installed; left out by bridges before 0.6', () => {
     const s = { ...info().settings, autostart: true }
     const m = settingsModel(info({ settings: s }))
-    expect(m.map(g => g.id)).toEqual(['storage', 'speed', 'network', 'plugins', 'startup'])
-    const a = m.at(-1).fields[0]
+    expect(m.map(g => g.id)).toEqual(['storage', 'startup', 'speed', 'devices', 'peers', 'inout', 'plugins'])
+    const a = m[1].fields[0]
     expect([a.key, a.label, a.input, a.locked, a.note, a.restart]).toEqual(['autostart', 'start at login', true, false, '', false])
     expect(a.help).toBe('The bridge starts with this computer, in the background.')
-    const l = settingsModel(info({ settings: s, locked: ['autostart'] })).at(-1).fields[0]
+    const l = settingsModel(info({ settings: s, locked: ['autostart'] }))[1].fields[0]
     expect([l.locked, l.note]).toEqual([true, 'needs the installed bridge'])
     expect(settingsModel(info()).some(g => g.id === 'startup')).toBe(false)
     const up = settingsModel(info()).flatMap(g => g.fields).find(f => f.key === 'upload')
-    expect(up.help).toMatch(/^While a torrent is fetching, never after it is done\./)
+    expect(up.help).toMatch(/^Only while a torrent is fetching\./)
   })
   it('the public tracker list (0.8.0): a switch after dht, applied at once, saying what it costs and how it stands', () => {
     const s = { ...info().settings, trackerList: true }
     const tl = { on: true, entries: 20, onList: 19, perTorrent: 8, age: 3 * 3600 + 120 }
     const field = o => settingsModel(info({ settings: s, ...o })).flatMap(g => g.fields).find(f => f.key === 'trackerList')
-    const net = settingsModel(info({ settings: s })).find(g => g.id === 'network').fields.map(f => f.key)
+    const net = settingsModel(info({ settings: s })).find(g => g.id === 'peers').fields.map(f => f.key)
     expect(net.slice(0, 2)).toEqual(['dht', 'trackerList'])
     const f = field({ trackerList: tl })
     expect([f.label, f.kind, f.input, f.restart, f.locked]).toEqual(['public tracker list', 'toggle', true, false, false])
-    expect(f.help).toMatch(/^Once a day the bridge fetches a list of public trackers from raw\.githubusercontent\.com \(GitHub\), which sees this computer’s address/)
-    expect(f.help).toMatch(/Never for private torrents\./)
-    expect(f.help).toMatch(/The trackers on it, chosen by the list’s maintainers, then get this computer’s address and the info-hashes of torrents that are not private/)
+    expect(f.help).toBe('Finds more peers. The trackers see this computer’s address and the torrent (never a private one); GitHub, which has the list, the address.')
+    expect(f.more).toBe('finding-peers')
     expect(f.note).toBe('checked 3 h ago · 19 on the list, up to 8 a torrent')
     expect(field({ trackerList: { ...tl, on: false } }).note).toBe('off')
     expect(field({}).note).toBe('')
@@ -159,7 +173,7 @@ describe('settingsModel', () => {
     const health = { on: true, trackers: { usable: 11, answering: 9 }, peak: 11744051 }
     const field = settingsModel(info({ settings: s, running: s, health })).flatMap(g => g.fields).find(f => f.key === 'health')
     expect(field).toMatchObject({ label: 'stream health', kind: 'toggle', restart: false, note: '9 of 11 trackers answering · fetched at up to 11.7 MB/s on this connection' })
-    const keys = settingsModel(info({ settings: s, running: s })).find(g => g.id === 'network').fields.map(f => f.key)
+    const keys = settingsModel(info({ settings: s, running: s })).find(g => g.id === 'peers').fields.map(f => f.key)
     expect(keys.indexOf('health')).toBe(keys.indexOf('trackerList') + 1)
     expect(parseField('health', false)).toEqual({ value: false })
     expect(parseField('health', 'off')).toEqual({ error: 'on or off' })
@@ -179,21 +193,20 @@ describe('settingsModel', () => {
     expect(n({ on: false })).toBe('')
     for (const i of [{}, null, { health: null }, { health: 'on' }]) expect(healthNote(i)).toBe('')
   })
-  it('incoming connections (0.8.0): a switch and its port after the peer limit, both at restart, saying what they open', () => {
+  it('incoming connections (0.8.0): a switch and then its port, both at restart, saying what they open', () => {
     const s = { ...info().settings, incoming: false, peerPort: null }
     const atStart = [...info().atStart, 'incoming', 'peerPort']
     const fields = o => Object.fromEntries(settingsModel(info({ settings: s, running: s, atStart, ...o })).flatMap(g => g.fields).map(x => [x.key, x]))
-    const net = settingsModel(info({ settings: s, atStart })).find(g => g.id === 'network').fields.map(f => f.key)
-    expect(net).toEqual(['dht', 'localDiscovery', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'])
+    const net = settingsModel(info({ settings: s, atStart })).find(g => g.id === 'inout').fields.map(f => f.key)
+    expect(net).toEqual(['upload', 'incoming', 'peerPort'])
     const f = fields()
     expect([f.incoming.label, f.incoming.kind, f.incoming.input, f.incoming.restart, f.incoming.note]).toEqual(['incoming connections', 'toggle', false, true, 'applies at restart'])
-    expect(f.incoming.help).toBe('On: this computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach it. It helps only if that port is forwarded to this computer by the router or a VPN. Anyone who connects and names a torrent that is running learns this computer has it. Windows may ask once to allow it.')
+    expect(f.incoming.help).toBe('Lets peers on the internet connect to this computer; they can learn which torrents run here. Needs the port below forwarded.')
     expect([f.peerPort.label, f.peerPort.kind, f.peerPort.empty, f.peerPort.input, f.peerPort.restart, f.peerPort.note]).toEqual(['incoming port', 'count', 'default (6684)', '', true, 'applies at restart'])
     expect(f.peerPort.help).toBe('The TCP port your router or VPN forwards to this computer.')
     expect(fields({ settings: { ...s, peerPort: 50000 } }).peerPort.input).toBe('50000')
     // the local discovery words no longer claim an announce it does not make while nothing listens
     expect(f.localDiscovery.help).toBe('Finds peers on this network. With incoming connections on, it also announces your running torrents to it.')
-    expect(f.localDiscovery.help).not.toMatch(/^Announces/)
     // how it stands this run, on the switch: while it is not pending
     const on = { ...s, incoming: true }
     const g = fields({ settings: on, running: on, incoming: { on: true, port: 6684, listening: true, peers: 2, reached: true } })
@@ -392,8 +405,22 @@ describe('settingFields: every field the form can show (docs/bridge.md names eac
   it('lists the form\'s fields in its order, with their groups and labels', () => {
     const all = Object.fromEntries(settingFields().map(f => [f.key, null]))
     const model = settingsModel(info({ settings: all, fromMotes: { available: true } }))
-    expect(settingFields()).toEqual(model.flatMap(g => g.fields.map(f => ({ key: f.key, group: g.label, label: f.label }))))
+    expect(settingFields()).toEqual(model.flatMap(g => g.fields.map(f => ({ key: f.key, tab: g.tab, group: g.label, label: f.label, more: f.more ?? null }))))
     expect(settingFields().map(f => f.key)).toEqual(expect.arrayContaining(['cacheLimit', 'trackerList', 'incoming', 'peerPort', 'autostart']))
+  })
+  it('each of the eighteen is on exactly one settings tab', () => {
+    const on = tab => settingFields().filter(f => f.tab === tab).map(f => f.key)
+    expect(on('bridge')).toEqual(['cacheLimit', 'autostart'])
+    expect(on('network')).toEqual(['downLimit', 'upLimit', 'discover', 'meet', 'lan', 'fromMotes', 'sharePlugins', 'dht', 'trackerList', 'health', 'localDiscovery', 'peerLimit', 'upload', 'incoming', 'peerPort'])
+    expect(on('plugins')).toEqual(['fetch'])
+    const keys = settingFields().map(f => f.key)
+    expect([keys.length, new Set(keys).size]).toEqual([18, 18])
+    for (const f of settingFields()) expect(fieldTab(f.key), f.key).toBe(f.tab)
+    expect(fieldTab('nope')).toBeNull()
+  })
+  it('a hint is short, and says more elsewhere when it leaves something out', () => {
+    const m = settingsModel(info({ settings: Object.fromEntries(settingFields().map(f => [f.key, null])), fromMotes: { available: true } }))
+    for (const f of m.flatMap(g => g.fields)) expect(f.help.length, f.key).toBeLessThanOrEqual(140)
   })
 })
 
@@ -406,14 +433,14 @@ describe('playing from your other Motes (0.9 `fromMotes`)', () => {
     expect(motesAvailable(with0_9(motes({ available: false, why: 'owner-unknown' })))).toBe(false)
     for (const m of [undefined, null, {}, { available: 'yes' }, [true], true]) expect(motesAvailable(info({ fromMotes: m })), JSON.stringify(m)).toBe(null)
   })
-  it('a switch where it works, in its own group, with what came from them', () => {
+  it('a switch where it works, among the other devices, with what came from them', () => {
     const f = field(with0_9(motes({ on: true, bytes: 2.5e9, attached: 2, failed: 1 }), true))
     expect(f).toMatchObject({ kind: 'toggle', label: 'play from your other Motes', input: true, running: true, locked: false })
     expect(f.figures, 'a line of its own').toBe('2.5 GB from them since the bridge started · 2 torrents they can give now · 1 request not answered')
     expect(f.note).toBe('')
-    expect(f.help.split('. ').length, 'two sentences and private torrents').toBe(3)
+    expect(f.help).toMatch(/Peers may learn that a Mote is here\./)
     expect(f.help).toMatch(/Never for private torrents\.$/)
-    expect(settingsModel(with0_9(motes())).find(g => g.fields.some(x => x.key === 'fromMotes')).label).toBe('your other Motes')
+    expect(settingsModel(with0_9(motes())).find(g => g.fields.some(x => x.key === 'fromMotes')).label).toBe('other devices')
     expect(field(with0_9(motes())).figures).toBe('')
     expect(settingsModel(with0_9(motes({ on: true, bytes: 9e9 }), true)).flatMap(g => g.fields).filter(x => 'figures' in x).map(x => x.key), 'only this switch').toEqual(['fromMotes'])
     expect(field(with0_9(motes())).help).not.toMatch(/relay|shim|peer id|loopback/i)
@@ -452,5 +479,26 @@ describe('playing from your other Motes (0.9 `fromMotes`)', () => {
     expect(strangers({})).toBe(0)
     expect(summary(info({ fromMotes: motes({ connections: 2 }) })).figures.find(f => f.label === 'peers').value).toBe('10')
     expect(pillTitle(info({ fromMotes: motes({ connections: 2 }) }))).toMatch(/10 peers$/)
+  })
+})
+
+describe('the meeting point', () => {
+  const at = (meet, on = true) => ({ settings: { meet: on }, meet })
+  it('says how it stands', () => {
+    expect(meetNote(null)).toBe('')
+    expect(meetNote({ meet: null })).toBe('')
+    expect(meetNote(at({ on: false, port: null }))).toBe('')
+    expect(meetNote(at({ on: true, port: null, waiting: 'port' }))).toContain('another program uses its port')
+    expect(meetNote(at({ on: true, port: 6683, waiting: 'network' }))).toBe('waiting until this computer is on a network')
+    expect(meetNote(at({ on: true, port: null, waiting: null }))).toBe('starting')
+    expect(meetNote(at({ on: true, port: 6683, waiting: null, heard: null }))).toBe('answering on UDP port 6683 · no other device has asked yet')
+    expect(meetNote(at({ on: true, port: 6683, heard: 5 }))).toContain('a device last asked just now')
+    expect(meetNote(at({ on: true, port: 6683, heard: 300 }))).toContain('a device last asked 5 min ago')
+  })
+  it('is a setting only with a bridge that has it', () => {
+    const keys = i => settingsModel(i).flatMap(g => g.fields.map(f => f.key))
+    expect(keys(at({ on: true, port: 6683 }))).toEqual(['meet'])
+    expect(settingsModel(at({ on: true, port: 6683 }))[0].fields[0].note).toContain('UDP port 6683')
+    expect(keys({ settings: { dht: true } })).toEqual(['dht'])
   })
 })

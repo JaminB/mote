@@ -11,7 +11,7 @@ Nothing plays until each step is done. The loader lists them in order, with what
 | finding peers | looking for peers that have the file. With the bridge it names what it uses: tcp and dht, and public trackers when the torrent has some. "still looking" after 25 s; a warning at 60 s (25 s without the bridge). When [stream health](#stream-health) scored the torrent 49 or less and the trackers counted fewer than 10 who have the whole file, after 8 s it says how few share it: "few people share this: 3". |
 | from the cache, from the kept file | the whole file is already on the bridge's disk: no peers needed. |
 | getting file details | the file list and sizes are arriving from a peer. |
-| buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. |
+| buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. From version 0.9.2 the bridge fetches the piece playback waits on from several peers at once. |
 | loading file | an image or a text file is being fetched. |
 | checking audio | whether this browser can decode the sound. |
 | preparing audio, converting audio | the sound is being converted (see [Audio the browser cannot play](#audio-the-browser-cannot-play)). |
@@ -88,7 +88,7 @@ The search box knows only the scores of tiles you have seen: `health:>50` or `so
 
 To count who shares a torrent, the bridge asks up to 7 public trackers, and up to 2 of the torrent's own. They see your computer's address and which torrents were asked about, also ones you never played. **check again** on an item's page also asks the peer network (DHT) for 2 seconds; the computers it asks see your address and which torrent it is. Nothing else is sent, and you are not added to anyone's list of peers. [Privacy](privacy.md#the-bridge) has the details.
 
-Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)): then nothing is asked and no bars are shown.
+Turn it off with **stream health** under **settings**, then **network** ([The bridge](bridge.md#finding-peers)): then nothing is asked and no bars are shown.
 
 A plugin can ask for the same score only with the **health** permission, which the install dialog names, and only about torrents it listed itself or, when it may also see your library, your library's items; it never learns your connection's speed. See [Privacy](privacy.md#plugins) and, for plugin authors, [PLUGINS.md](../PLUGINS.md).
 

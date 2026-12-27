@@ -11,6 +11,7 @@
 // phone drives a level-2 page as before, and a level-2 phone shows a level-1 page what it has.
 // Level 2 adds go, sub, rate and the chapter keys (phone -> TV); pivot, layer and offer in state, the
 // picture's id, prev/next, fill, chapter, subtitles and speeds in play, and art chunks (TV -> phone).
+// Level 3 adds at (TV -> phone): where its bridge tells the phone its address (pad-meet.js), '' for nowhere.
 // Both MACs cover the DTLS fingerprints of the two ends as each saw them in the SDP. The tracker that
 // carried the SDP could put itself in the middle with fingerprints of its own, but then the two ends see
 // different fingerprints, the MACs cannot match, and nothing after the handshake is accepted. With the
@@ -20,11 +21,12 @@
 // checked against its own bounds here. A message that fails is dropped, never half-read.
 import { b64uEncode, b64uDecode } from './codec.js'
 import { isId, isInst, cleanName, cleanLine } from './pad-pair.js'
+import { decodeHint } from './pad-meet.js'
 
 export const MAX_MSG = 4096 // characters of one message
 export const MAX_TEXT = 512 // characters of a field's value either way
 export const NONCE_BYTES = 16
-export const FEATURES = 2 // the feature level this code speaks
+export const FEATURES = 3 // the feature level this code speaks
 
 export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
 export const NO_WHY = new Set(['gone', 'used', 'bad', 'busy'])
@@ -176,6 +178,7 @@ export function fromTv (m) {
       if (!KEYS.has(m.k) && !NOPE_OF.has(m.k)) return null
       return NOPE_WHY.has(m.why) ? { t: 'nope', k: m.k, why: m.why } : { t: 'nope', k: m.k }
     case 'ping': return { t: 'ping' }
+    case 'at': return m.h === '' || decodeHint(m.h) ? { t: 'at', h: m.h } : null
     case 'art': return checkArt(m)
     case 'state': {
       if (!seqOk(m.ack)) return null

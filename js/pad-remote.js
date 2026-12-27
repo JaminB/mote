@@ -3,6 +3,7 @@
 // apply. Pure; remote/remote.js draws the screen and sends what these decide.
 import { fmtTime } from './format.js'
 import { parsePair } from './pad-pair.js'
+import { APART, sawWords } from './pad-link.js'
 import { GO_TO, artOk } from './pad-wire.js'
 
 export const HOLD_MS = 400 // a press held this long starts repeating
@@ -261,12 +262,28 @@ export function spokenTime (pos, dur) {
   return dur > 0 ? `${say(pos)} of ${say(dur)}` : say(pos)
 }
 
-/** The connection as one state: idle | connecting | slow | live | lost | gone | used | fake | offline | asleep. */
-export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'gone', 'used', 'fake', 'offline', 'asleep'])
+/**
+ * The connection as one state: idle | connecting | slow | live | lost | gone | used | fake, or the stage a try
+ * ended at: offline (this phone has no network) | unmet (no tracker reached) | asleep (no answer) | apart (an
+ * answer, no channel) | cut (it broke off while being set up).
+ */
+export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'gone', 'used', 'fake', 'offline', 'unmet', 'asleep', 'apart', 'cut'])
+/** Stages a connection that worked before is tried again after (retryDelay), before the phone says so. */
+export const RETRIED = new Set(['unmet', 'asleep', 'apart', 'cut'])
 
-/** What to say under the header. tv: the page's name; play: what plays (for "press any key"). */
-export function statusLine (state, tv, { gesture = false, others = [] } = {}) {
+const NEW_LINK = 'The link may also have run out: it works for 10 minutes. For a new one, open devices, then remotes on the TV, and press “pair a remote”.'
+
+/**
+ * What to say under the header, and on the card when it is not connected. tv: the page's name; gesture: the TV
+ * needs a press; others: remotes also connected; fresh: this pairing never connected, so its
+ * link may have run out; saw: iceSaw's, for 'apart'; mobile: the browser says this
+ * phone is on mobile data. -> { dot, text, note, detail, retry, forget, check (link to what to check) }
+ */
+export function statusLine (state, tv, { gesture = false, others = [], saw = null, mobile = false, fresh = false } = {}) {
   const name = tv || 'Mote'
+  // a page without a bridge has no name of its own: "Mote is not answering. Mote must be open" says nothing
+  const it = name === 'Mote' ? 'the TV' : name
+  const It = name === 'Mote' ? 'The TV' : name
   switch (state) {
     case 'connecting': return { dot: 'wait', text: 'Connecting…' }
     case 'slow': return { dot: 'wait', text: `Still looking for ${name}…` }
@@ -275,11 +292,23 @@ export function statusLine (state, tv, { gesture = false, others = [] } = {}) {
       if (others.length) return { dot: 'live', text: `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} also connected.` }
       return { dot: 'live', text: '' }
     case 'lost': return { dot: 'warn', text: `Lost ${name}. Reconnecting…` }
-    case 'asleep': return { dot: 'off', text: `${name} is not answering. Mote must be open on it.`, retry: true }
-    case 'gone': return { dot: 'off', text: `Removed on ${name}.`, forget: true }
+    case 'asleep': return { dot: 'off', text: `${It} is not answering. Mote must be open on it, in a tab you can see.`, note: fresh ? NEW_LINK : `If it is open there, look on ${it} under devices, then remotes: it says when it cannot be reached.`, retry: true, check: true }
+    case 'gone':
+      if (fresh) return { dot: 'off', text: 'That link no longer works: it ran out or was removed. Make a new one on the TV.', forget: true }
+      return { dot: 'off', text: `Removed on ${name}.`, forget: true }
     case 'used': return { dot: 'off', text: 'That link is used up. Make a new one on the TV.', forget: true }
     case 'fake': return { dot: 'bad', text: `Something answered as ${name} but could not prove it. Pair again.`, forget: true }
-    case 'offline': return { dot: 'off', text: 'This phone is offline.', retry: true }
+    case 'offline': return { dot: 'off', text: 'This phone is offline.', note: 'Connect it to a network, best the same Wi-Fi as the TV.', retry: true }
+    case 'unmet': return { dot: 'off', text: `This phone cannot reach the service that introduces it to ${it}.`, note: 'Check its internet connection. Some networks block that service.', retry: true, check: true }
+    case 'cut': return { dot: 'off', text: `The connection to ${it} broke off while it was being set up.`, retry: true, check: true }
+    case 'apart': {
+      const detail = sawWords(saw, 'this phone', it)
+      const more = { dot: 'off', detail, retry: true, check: true }
+      if (saw && !saw.mine.near && !saw.mine.far) return { ...more, text: 'This phone’s browser gave no address to connect to.', note: 'A setting or an extension in it may have turned WebRTC off.' }
+      if (saw && !saw.theirs.near && !saw.theirs.far) return { ...more, text: `The browser on ${it} gave no address to connect to.`, note: 'A setting or an extension there may have turned WebRTC off.' }
+      if (mobile) return { ...more, text: `This phone is on mobile data, and could not reach ${it} from there.`, note: `Connect it to the same Wi-Fi as ${it}.` }
+      return { ...more, text: `${It} answered, but this phone cannot reach it directly.`, note: APART + ' Put both on the same Wi-Fi first.' }
+    }
     default: return { dot: 'off', text: '' }
   }
 }
@@ -287,9 +316,8 @@ export function statusLine (state, tv, { gesture = false, others = [] } = {}) {
 /** A handshake's or signal's failure code -> the state to show. */
 export function failState (code) {
   if (code === 'gone' || code === 'used' || code === 'fake') return code
-  if (code === 'offline') return 'offline'
   if (code === 'bad') return 'fake'
-  return 'asleep'
+  return { offline: 'unmet', timeout: 'asleep', unreachable: 'apart' }[code] || 'cut'
 }
 
 /** A name for this phone the page shows until the owner renames it. */
@@ -304,9 +332,16 @@ export function phoneName ({ ua = '', platform = '', mobile = null } = {}) {
 /** Words on the remote. */
 // The remotes guide in the documentation, beside the remote app (remote/ and docs/ are siblings on every host).
 export const REMOTE_HELP = '../docs/#/remotes'
+export const REMOTE_CHECK = REMOTE_HELP + '/when-it-will-not-connect'
 
 export const REMOTE_TEXT = {
   help: 'help',
+  // only inside Mote (pad-mount.js)
+  close: 'close the remote',
+  itself: 'this Mote',
+  ownLink: 'That link is for this Mote. Open it on the device that should control it.',
+  ownApp: 'open as its own app',
+  check: 'what to check',
   title: 'mote remote',
   pairHead: 'pair a mote',
   pairHow: 'On the TV, open devices, then remotes, and pair a remote. Scan the code, or paste the link here.',

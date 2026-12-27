@@ -108,7 +108,7 @@ export async function convertChunk (idx, { path = '/in/input', abs = false, star
   const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
   const work = (async () => {
     const { code, log } = await exec(f, chunkArgs({ idx, chunk, n, over, lively, sr: SR, path, out, abs, start, gapless, rate }), heard)
-    if (code !== 0 && soundless(log)) return new Uint8Array(0)
+    if (code !== 0 && soundless(log)) { if (ff === f) cancel(); return new Uint8Array(0) } // damaged by it (soundless)
     const tail = log.slice(-4).join(' | ')
     if (code !== 0) throw fault(/matches no streams|no audio/i.test(tail) ? 'fatal' : 'convert', 'ffmpeg could not read the audio: ' + tail)
     const data = await f.readFile(out)

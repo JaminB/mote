@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeApplies, scopeSaid, scopeNotice, missingModel, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
+import { pivotRow, appsModel, appsLanding, subnavFor, SETTINGS_TABS, scopeModel, scopeApplies, scopeSaid, scopeNotice, missingModel, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
 import { parseRoute, pivotOf } from '../js/routes.js'
-import { validateManifest } from '../js/plugin-manifest.js'
+import { validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { sourceList } from '../js/sources.js'
 
 const tab = (pid, id, label = id, name = pid.split('.').pop()) => ({ pid, id, label, name })
@@ -86,13 +86,16 @@ describe('subnavFor', () => {
   it('devices without a bridge: this library and remotes (a remote needs no bridge)', () => {
     expect(subnavFor(parseRoute('#/devices/remotes'), { bridge: false, nearbyKnown: true }).links.map(l => [l.label, l.on])).toEqual([['libraries', false], ['remotes', true]])
   })
-  it('settings: plugins and bridge', () => {
-    expect(subnavFor(parseRoute('#/settings')).links.map(l => [l.label, l.href, l.on])).toEqual([['plugins', '#/settings/plugins', true], ['bridge', '#/settings/bridge', false]])
-    expect(subnavFor(parseRoute('#/settings/bridge')).links.map(l => l.on)).toEqual([false, true])
+  it('settings: plugins, bridge, network, backup, with or without a bridge', () => {
+    expect(subnavFor(parseRoute('#/settings')).links.map(l => [l.label, l.href, l.on])).toEqual([['plugins', '#/settings/plugins', true], ['bridge', '#/settings/bridge', false], ['network', '#/settings/network', false], ['backup', '#/settings/backup', false]])
+    for (const bridge of [true, false]) {
+      SETTINGS_TABS.forEach((t, i) => expect(subnavFor(parseRoute('#/settings/' + t), { bridge }).links.map(l => l.on), t).toEqual([0, 1, 2, 3].map(n => n === i)))
+    }
+    expect(subnavFor(parseRoute('#/backup')).links[3].on).toBe(true)
     expect(subnavFor(parseRoute('#/plugins')).id).toBe('settings')
   })
   it('media views draw their own', () => {
-    for (const h of ['#/', '#/movies', '#/search?q=x', '#/backup', '#/t/' + 'a'.repeat(40)]) expect(subnavFor(parseRoute(h), { tabs: TABS, bridge: true }), h).toBeNull()
+    for (const h of ['#/', '#/movies', '#/search?q=x', '#/files', '#/t/' + 'a'.repeat(40)]) expect(subnavFor(parseRoute(h), { tabs: TABS, bridge: true }), h).toBeNull()
     expect(subnavFor(undefined)).toBeNull()
   })
 })
@@ -245,9 +248,11 @@ describe('a plugin cannot pass for the navigation', () => {
   ]
   it.each([...new Set(words)])('%s is refused as a plugin name and as a tab label', w => {
     const m = over => ({ mote: 1, id: 'org.example.test', name: 'Test', version: '1.0.0', description: 'x', author: 'x', license: 'MIT', main: 'main.js', files: ['main.js'], permissions: ['ui'], ...over })
-    expect(validateManifest(m({ name: w })).errors.join(), w).toMatch('own names')
-    expect(validateManifest(m({ name: w.toUpperCase().replace(' ', '-') })).errors.join(), w).toMatch('own names')
-    expect(validateManifest(m({ contributes: { tabs: [{ id: 'x', label: w }] } })).errors.join(), w).toMatch('own names')
+    // refused by the checks, or, for a word Mote took later, where the plugin is not installed yet
+    const errs = over => [...validateManifest(m(over)).errors, ...newNameProblems(m(over))].join()
+    expect(errs({ name: w }), w).toMatch('own names')
+    expect(errs({ name: w.toUpperCase().replace(' ', '-') }), w).toMatch('own names')
+    expect(errs({ contributes: { tabs: [{ id: 'x', label: w }] } }), w).toMatch('own names')
   })
 })
 
@@ -272,7 +277,7 @@ describe('scopeApplies: where the scope switch is drawn', () => {
     }
   })
   it('not on files, the disk, a torrent, apps or settings, which show no collection', () => {
-    for (const h of ['#/files', '#/files/disk', '#/t/' + 'a'.repeat(40), '#/apps', '#/settings', '#/settings/bridge', '#/backup']) {
+    for (const h of ['#/files', '#/files/disk', '#/t/' + 'a'.repeat(40), '#/apps', '#/settings', '#/settings/bridge', '#/settings/network', '#/backup']) {
       expect(scopeApplies(parseRoute(h).view)).toBe(false)
     }
   })

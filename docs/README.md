@@ -35,11 +35,11 @@ The app talks to the bridge on your computer, and your library and what you watc
 - [Remotes](remotes.md): a phone as a remote for Mote, what it can and cannot do, and what to do when it does not connect.
 - [Plugins and sources](plugins.md): installing plugins, what each permission means, searching with them, and the apps section.
 - [Backups, keeping files and offline use](files.md): library files (`.mote`), keeping files on disk, the installed app and using Mote without a network.
-- [The bridge](bridge.md): getting it, pairing, start at login, updating, uninstalling, every setting and start flag, where its files are.
+- [The bridge](bridge.md): getting it, pairing, start at login, updating, uninstalling, every setting (under **settings**, then **bridge** or **network**) and start flag, where its files are.
 - [Other devices and sharing](devices.md): sharing a bridge's list, linking another Mote's library with a link or nearby, and what each side learns.
 - [Streaming between your Motes](motes.md): playing a torrent from what another of your bridges already downloaded, and what each side learns.
 - [Privacy](privacy.md): what is stored where, and what is sent to which host and when.
-- [Troubleshooting](troubleshooting.md): no peers, buffering, a bridge that is not found, firewall prompts, going back a version, the log.
+- [Troubleshooting](troubleshooting.md): no peers, buffering, a bridge that is not found, firewall prompts, VPNs and Tailscale, going back a version, the log.
 - [For developers](developer.md): how the code is laid out, running and testing it, and where the contracts are.
 
 ## About these pages

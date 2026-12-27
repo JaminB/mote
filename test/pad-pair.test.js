@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import {
   newRoom, newPad, newInst, newHost, pairLink, parsePair, remoteBase, roomHash, cleanName, isRoom, isId, isKey, isInst,
-  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, forgetTv, surfOf, cleanLine,
+  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, hintTv, forgetTv, surfOf, cleanLine,
   MAX_PADS, MAX_TVS, MAX_NAME, CLAIM_MS
 } from '../js/pad-pair.js'
+import { encodeHint } from '../js/pad-meet.js'
 import { SHARED_MAX } from '../js/routes.js'
 
 // a fill that counts up, so every value differs and tests are repeatable
@@ -26,6 +27,30 @@ describe('values', () => {
 })
 
 describe('pairLink / parsePair', () => {
+  it('carries where the bridge answers, and drops a hint that does not hold', () => {
+    const h = encodeHint({ port: 6683, ips: ['192.168.1.20'] })
+    const link = pairLink('https://a.b/remote/', { room: ROOM, ...PAD, h })
+    expect(link).toBe(LINK.replace(/^[^#]*/, 'https://a.b/remote/') + '&h=' + h)
+    expect(parsePair(link)).toEqual({ room: ROOM, ...PAD, h })
+    expect(parsePair(`open ${link} there`)).toEqual({ room: ROOM, ...PAD, h })
+    expect(parsePair(link + 'A')).toEqual({ room: ROOM, ...PAD })
+    expect(pairLink('x', { room: ROOM, ...PAD, h: null })).not.toContain('&')
+    // the code as a remote before 0.10 reads it: up to the first character that is not of it
+    const old = /(?:^|[^A-Za-z0-9_.-])([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{8})\.([A-Za-z0-9_-]{22})(?![A-Za-z0-9_.-])/
+    expect(old.exec(' ' + link.slice(link.indexOf('#p=') + 3)).slice(1)).toEqual([ROOM, PAD.id, PAD.key])
+  })
+  it('the phone keeps the hint with the pairing, takes a new one, and forgets it', () => {
+    const h = encodeHint({ port: 6683, ips: ['192.168.1.20'] }); const h2 = encodeHint({ port: 6683, ips: ['10.0.0.4'] })
+    let r = checkPhone(JSON.parse(JSON.stringify(addTv(null, { room: ROOM, ...PAD, h }, 1))))
+    expect(r.tvs[0].h).toBe(h)
+    r = usedTv(r, ROOM, 'Den', 2)
+    expect(r.tvs[0].h).toBe(h)
+    expect(hintTv(r, ROOM, h2).tvs[0]).toEqual({ ...r.tvs[0], h: h2 })
+    expect(hintTv(r, newRoom(), h2)).toEqual(r)
+    expect('h' in hintTv(r, ROOM, '').tvs[0]).toBe(false)
+    expect('h' in addTv(r, { room: ROOM, ...PAD }, 3).tvs[0]).toBe(false)
+    expect('h' in checkPhone({ ...r, tvs: [{ ...r.tvs[0], h: 'x' }] }).tvs[0]).toBe(false)
+  })
   it('round-trips, in the fragment', () => {
     expect(LINK).toBe(`https://example.org/mote/remote/#p=${ROOM}.${PAD.id}.${PAD.key}`)
     expect(parsePair(LINK)).toEqual({ room: ROOM, ...PAD })

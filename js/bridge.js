@@ -2,10 +2,12 @@
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
 import { sharedResolve } from './peek.js'
+import { isPlayKey } from './playlink.js'
 import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
 import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
+import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
 if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
@@ -13,11 +15,16 @@ if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // 
 }
 let cfg = null // { base, alive }
 let events = null // the open events stream
+let reopen = null // opens the stream of the bridge in use again; set by probe
+let resting = false // the stream was closed because this page does not need it now (bridge-wait.js)
+let away = false // the browser put this page aside and may bring it back as it was
+let busy = () => false // app.js: does this page play, or does a phone control it?
 const torrents = registry() // never loses a newer torrent to an older one's late destroy (handles.js)
 const latest = new Map() // info-hash -> its last events-stream entry, also for torrents this page has not opened
 const libListeners = new Set()
 const dlListeners = new Set()
 const askListeners = new Set()
+const newListeners = new Set()
 let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
 export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
@@ -25,7 +32,59 @@ export const onLibrary = fn => { libListeners.add(fn); return () => libListeners
 export const onDownloads = fn => { dlListeners.add(fn); return () => dlListeners.delete(fn) }
 // How many bridges nearby ask for access (`_ask`, bridge 0.7); 0 when the bridge stops answering.
 export const onAsk = fn => { askListeners.add(fn); return () => askListeners.delete(fn) }
+// How many devices came in with a play link and were not acknowledged (`_new`, bridge 0.10); an older bridge never says.
+export const onNew = fn => { newListeners.add(fn); return () => newListeners.delete(fn) }
 export const downloads = () => (cfg?.alive && dl) || null
+
+// The stream is open only while this page needs it. Resting is not losing the bridge: `alive` stays as it was, and the
+// first message after opening again brings everything up to date (revisions, downloads, questions, torrents).
+export function settle () {
+  const want = holdsStream({ hidden: globalThis.document?.hidden === true, busy: busy(), away })
+  if (!want && events && cfg) { resting = true; events.close(); events = null; listen() } else if (want && resting) { resting = false; quietTabs(); reopen?.() }
+}
+export const busyWhen = fn => { busy = fn }
+// The bridge counts a page as in touch for 90 s after a request or a message of the stream (0.9.2 store/holds.rs
+// page_alive), and only then fetches for a read without a viewing lease: a file the browser's download manager saves, a
+// player outside Mote. Started with --no-cache it even drops everything after that. So a page that holds no stream says
+// that it is there: the bridge's smallest answer, for all tabs about once (the others hear of it), never holding a connection.
+let tabs = null; let heard = 0
+export async function touch () {
+  if (!resting || away || !cfg) return false
+  listen()
+  if (toldLately(heard, Date.now())) return false
+  const base = cfg.base; const tell = ok => tabs?.postMessage({ base, ok })
+  try {
+    tell(true) // before the answer, so that the others need not ask too; taken back when it was not answered
+    const r = await fetch(base + '/downloads', { signal: AbortSignal.timeout(10000), cache: 'no-store' })
+    r.body?.cancel().catch(() => {})
+    if (!r.ok) tell(false)
+    return r.ok
+  } catch { tell(false); return false }
+}
+function listen () {
+  if (tabs || away || !globalThis.BroadcastChannel) return
+  tabs = new BroadcastChannel('mote:touch'); tabs.onmessage = ev => { if (ev.data?.base === cfg?.base) heard = ev.data.ok ? Date.now() : 0 } // an old pairing's tab does not count
+}
+const quietTabs = () => { tabs?.close(); tabs = null; heard = 0 }
+// Long requests of a page the browser keeps aside (pagehide, persisted) would hold connections the others need. They are
+// ended without a word: such a page starts over when it comes back (app.js), as one that was not kept does.
+const long = new Set() // what ends each long request under way
+// keep: the browser still saves a file from the bridge, which stops sending when no page is in touch: the stream stays.
+export function putAway (keep = false) {
+  away = true; if (!keep) settle(); quietTabs()
+  const n = long.size
+  for (const end of [...long]) end()
+  return n
+}
+export function comeBack () { away = false; settle() }
+const never = () => new Promise(() => {})
+// run(signal) -> a long request; outer: the caller's signal
+async function longRun (run, outer) {
+  const ctl = new AbortController(); const stop = () => ctl.abort(outer.reason); const end = () => ctl.abort()
+  if (outer?.aborted) stop(); else outer?.addEventListener('abort', stop, { once: true })
+  long.add(end)
+  try { return await run(ctl.signal) } catch (e) { if (away) return never(); throw e } finally { long.delete(end); outer?.removeEventListener('abort', stop) }
+}
 
 export const active = () => !!cfg
 export const alive = () => !!cfg?.alive
@@ -35,9 +94,12 @@ export function pair (port, token) {
   localStorage.setItem(KEY, JSON.stringify({ port, token }))
 }
 export const forgetPairing = () => { localStorage.removeItem(KEY); cfg = null }
+export const paired = () => !!localStorage.getItem(KEY)
 
-// Open the SSE channel; resolves true if a bridge answers within 1.5 s.
-export function probe () {
+let looking = null // gives up the look under way
+// Open the SSE channel; resolves true if a bridge answers within ms. may(): asked when it answers, may it take over now?
+export function probe (ms = FIRST_MS, may = () => true) {
+  looking?.()
   let saved
   try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* unreadable pairing: treat as unpaired */ }
   if (!saved) return Promise.resolve(false)
@@ -54,13 +116,17 @@ export function probe () {
       let settled = false
       if (!first) events = es // a reopen: the stream it replaces is closed already
       const fail = () => { settled = true; es.close(); if (events === es) events = null; resolve(false) }
-      const timer = first ? setTimeout(() => { if (!settled) fail() }, 1500) : null
+      const timer = first ? setTimeout(() => { if (!settled) fail() }, ms) : null
+      if (first) looking = () => { clearTimeout(timer); if (!settled) fail() }
       es.onopen = () => {
         clearTimeout(timer)
+        if (first) { if (settled) return; if (!may()) return fail() }
         settled = true
         if (events && events !== es) events.close()
         events = es
         tries = 0
+        resting = false
+        reopen = () => open(false)
         cfg = { base, alive: true }
         resolve(true)
       }
@@ -86,12 +152,14 @@ export function probe () {
           if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
+          if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
           t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
           if (s.err && s.err !== t._err) t.emit('error', new Error(s.err))
           t._err = s.err
         }
+        settle() // opened in a tab out of sight: it has what it needs
       }
     }
     open(true)
@@ -145,28 +213,33 @@ class BFile {
 
   // Same contract as WebTorrent's file.stream(): inclusive byte range, web ReadableStream.
   stream (o = {}) {
-    const start = o.start ?? 0; const end = Math.min(o.end ?? this.length - 1, this.length - 1)
-    if (this.length === 0 || end < start) return new ReadableStream({ start (c) { c.close() } })
+    const start = o.start ?? 0; const last = Math.min(o.end ?? this.length - 1, this.length - 1)
+    if (this.length === 0 || last < start) return new ReadableStream({ start (c) { c.close() } })
     const ctl = new AbortController(); let reader
+    const end = () => ctl.abort(); const over = () => long.delete(end)
+    const quiet = e => { over(); if (away) return never(); throw e }
+    long.add(end)
     // a peek (tags, covers) must not make the bridge treat the file as watched (bridge/API.md, ?peek=1)
     const url = this._url + (o.peek ? '?peek=1' : '')
     return new ReadableStream({
       async start () {
-        const r = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal: ctl.signal })
+        const r = await fetch(url, { headers: { Range: `bytes=${start}-${last}` }, signal: ctl.signal }).catch(quiet)
         // 503: a peek while a stream plays (stream first); the caller defers it
-        if (!r.ok) throw Object.assign(new Error('bridge responded ' + r.status), { status: r.status })
+        if (!r.ok) { over(); throw Object.assign(new Error('bridge responded ' + r.status), { status: r.status }) }
         reader = r.body.getReader()
       },
-      async pull (c) { const { value, done } = await reader.read(); if (done) c.close(); else c.enqueue(value) },
-      cancel () { ctl.abort() }
+      async pull (c) { const { value, done } = await reader.read().catch(quiet); if (done) { over(); c.close() } else c.enqueue(value) },
+      cancel () { over(); ctl.abort() }
     })
   }
 }
 
 async function post (body, bg = false, query = bg ? '?bg=1' : '', signal = undefined) {
-  const r = await fetch(cfg.base + '/t' + query, { method: 'POST', body, signal })
-  if (!r.ok) throw Object.assign(new Error((await r.text()) || 'bridge responded ' + r.status), { status: r.status })
-  return r.json()
+  return longRun(outer => bounded(async signal => {
+    const r = await fetch(cfg.base + '/t' + query, { method: 'POST', body, signal })
+    if (!r.ok) throw Object.assign(new Error((await r.text()) || 'bridge responded ' + r.status), { status: r.status })
+    return r.json()
+  }, FIND_MS, { outer }), signal)
 }
 
 // magnet string -> torrent object immediately (metadata arrives later, like WebTorrent)
@@ -209,9 +282,19 @@ export const live = hash => (cfg?.alive && latest.get(hash)) || null // nothing 
 
 async function call (path, init) {
   if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
-  const r = await fetch(cfg.base + path, init)
-  if (!r.ok) throw Object.assign(new Error((await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
-  return r.status === 204 ? null : r.json()
+  return answer(init, async (init, beat) => {
+    const r = await fetch(cfg.base + path, init)
+    if (!r.ok) throw Object.assign(new Error((await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
+    return r.status === 204 ? null : parsed(await whole(r, beat))
+  })
+}
+const whole = async (r, beat) => (await readCapped(r.body, Infinity, beat)).bytes
+const parsed = bytes => JSON.parse(new TextDecoder().decode(bytes))
+// Nothing waits for ever, also not for a free connection. A caller with a time of its own keeps it.
+function answer (init, go) {
+  if (init?.signal) return go(init)
+  const write = !!init?.method && init.method !== 'GET'
+  return bounded((signal, beat) => go({ ...init, signal }, beat), write ? WRITE_MS : READ_MS, { write })
 }
 const json = body => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
@@ -293,23 +376,34 @@ export const library = {
 // { "error": "..." }; an oversize body is the HTTP framework's plain-text 413. bridgeMessage reads both.
 async function pcall (path, init, bytes = false) {
   if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
-  const r = await fetch(cfg.base + path, init)
-  if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
-  return bytes ? new Uint8Array(await r.arrayBuffer()) : r.json()
+  return answer(init, async (init, beat) => {
+    const r = await fetch(cfg.base + path, init)
+    if (!r.ok) {
+      const text = await r.text().catch(() => '')
+      let why = ''
+      try { const w = JSON.parse(text)?.why; if (typeof w === 'string') why = w.slice(0, 32) } catch { /* not JSON: no reason word */ }
+      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why })
+    }
+    if (r.status === 204) return null
+    const b = await whole(r, beat)
+    return bytes ? b : parsed(b)
+  })
 }
 export const plugins = {
   // POST /fetch: the Response itself; plugin-net.js reads its status and X-Mote-* headers
-  fetch: req => fetch(cfg.base + '/fetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) }),
+  fetch: req => answer({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) }, init => fetch(cfg.base + '/fetch', init)),
   list: () => pcall('/plugins').then(r => Array.isArray(r?.plugins) ? r.plugins : []),
   put: (id, zip) => pcall('/plugins/' + encodeURIComponent(id), { method: 'PUT', headers: { 'Content-Type': 'application/zip' }, body: zip }),
   // a package is at most 2 MiB: read no more than that, whatever the bridge sends
   get: async id => {
     if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
-    const r = await fetch(cfg.base + '/plugins/' + encodeURIComponent(id))
-    if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
-    const { bytes, truncated } = await readCapped(r.body, ZIP_LIMITS.bytes)
-    if (truncated) throw new Error('the package on the bridge’s disk is larger than 2 MiB')
-    return bytes
+    return answer(undefined, async (init, beat) => {
+      const r = await fetch(cfg.base + '/plugins/' + encodeURIComponent(id), init)
+      if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
+      const { bytes, truncated } = await readCapped(r.body, ZIP_LIMITS.bytes, beat)
+      if (truncated) throw new Error('the package on the bridge’s disk is larger than 2 MiB')
+      return bytes
+    })
   },
   del: id => pcall('/plugins/' + encodeURIComponent(id), { method: 'DELETE' })
 }
@@ -319,7 +413,12 @@ export const plugins = {
 const jbody = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 export const remotes = {
   list: () => pcall('/remotes').then(r => Array.isArray(r?.remotes) ? r.remotes : []),
-  add: ({ ip, port, key, name, alt }) => pcall('/remotes', jbody('POST', { ip, port, key, name, ...(alt && { alt }) })),
+  add: async ({ ip, port, key, name, alt }) => {
+    if (isPlayKey(key)) throw Object.assign(new Error('a play link is opened with play'), { status: 400 }) // it would cross the network in the clear
+    return pcall('/remotes', jbody('POST', { ip, port, key, name, ...(alt && { alt }) }))
+  },
+  // a play link (0.10): one request, up to about 25 s, never sent twice (playlink.js)
+  play: ({ ip, port, key, name, alt }) => pcall('/remotes/play', jbody('POST', { ip, port, key, name, ...(alt && { alt }) })),
   rename: (id, name) => pcall('/remotes/' + encodeURIComponent(id), jbody('PUT', { name })),
   remove: id => call('/remotes/' + encodeURIComponent(id), { method: 'DELETE' }),
   // the other bridge's list, as JSON: js/remotes.js checkListing() reads it as a stranger's data
@@ -327,9 +426,10 @@ export const remotes = {
 }
 export const share = {
   get: () => pcall('/share'),
-  set: on => pcall('/share', jbody('PUT', { on: !!on })),
-  newLink: () => pcall('/share/links', { method: 'POST' }),
-  revoke: id => call('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
+  // wait (0.10): keep the wish when sharing cannot start now. Only for a page that shows it and can take it back (js/remotes.js shareChange).
+  set: change => pcall('/share', jbody('PUT', change)),
+  newLink: ({ play = false } = {}) => pcall('/share/links', play ? jbody('POST', { play: true }) : { method: 'POST' }),
+  revoke: id => pcall('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
 }
 // Bridges on the same network (bridge/API.md, "Bridges nearby"): js/nearby.js reads and words the answers.
 export const nearby = {
@@ -341,6 +441,7 @@ export const nearby = {
   // body: answerBody in js/nearby.js
   answer: body => pcall('/nearby/answer', jbody('POST', body)),
   stream: (pid, on) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { stream: !!on })),
+  seen: pid => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { seen: true })),
   unpair: pid => call('/nearby/pairs/' + encodeURIComponent(pid), { method: 'DELETE' }),
   unblock: bid => call('/nearby/blocked/' + encodeURIComponent(bid), { method: 'DELETE' })
 }

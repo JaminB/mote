@@ -7,7 +7,12 @@ const fileOf = (name, bytes) => ({
 })
 const enc = s => new TextEncoder().encode(s)
 const ss = n => [(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127]
-const concat = parts => Uint8Array.from(parts.flatMap(p => [...p]))
+function concat (parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let at = 0
+  for (const p of parts) { out.set(p, at); at += p.length }
+  return out
+}
 
 function id3Frame (id, body, ver = 4) {
   const len = ver === 4 ? ss(body.length) : [(body.length >>> 24) & 255, (body.length >> 16) & 255, (body.length >> 8) & 255, body.length & 255]
