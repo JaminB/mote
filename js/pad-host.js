@@ -16,7 +16,8 @@ export const CHANNEL_MS = 15000 // an answered offer whose channel never opens i
  * deps: { trackers, hash (Uint8Array, roomHash), host() -> the page's record, tvName() -> string, RTC,
  * WebSocket, timers, now, fill, onLive(session), onEnd(session), onMessage(session, msg), level (the feature
  * level this page speaks, default FEATURES), onReach(ok) (hostSignal's: can a phone find this page), onTrouble(saw)
- * (an offer was answered, its channel never opened, and no phone connected since; saw: iceSaw's) }
+ * (an offer was answered, its channel never opened, and the remote that sent it was not connected at any time since; saw:
+ * iceSaw's; null: the remote that was told of connected after all) }
  * meet(), also in deps, -> a Promise of what hintFrom (pad-meet.js) says now, asked at every offer: the bridge's address can change.
  * session: { id, inst, name, claim, f (the level the remote and the page both speak), send(msg), close() }
  * -> { stop(), sessions() -> session[], kick(id) (a removed remote: closed at once), live() trackers up,
@@ -32,21 +33,26 @@ export function createPadHost (deps) {
   const offers = bucket(OFFERS)
   let pending = 0; let stopped = false
   let told = null; let tells = 0 // the last hint tell() was given: newer than one asked for before it
-  let lives = 0 // connections made so far: a try taken before the last of them no longer tells anything
+  let lives = 0 // connections made so far
+  // Whose try it was: the pad id its seal names, or '' for an offer without a seal (an older remote: which one it does not say).
+  const opens = new Map() // that -> `lives` when it last connected
+  const here = whose => [...live.values()].some(s => whose ? s.id === whose : !s.sealed)
+  let trouble = null // whose failed try onTrouble was last given
   const peer = bin((fill || (a => crypto.getRandomValues(a)))(new Uint8Array(20)))
 
   async function accept ({ offer, reply }) {
     if (stopped || pending >= MAX_PENDING || !offers.take(now())) return
     pending++
     const before = lives
-    let pc = null; let giveUp = null
+    let pc = null; let giveUp = null; let whose = ''; let was = false
     try {
       // whose offer it is says only its seal; an older remote has none, and gets the answer it always got
       let from = null; let seal = null
       for (const p of host()?.pads || []) {
         seal = await openSeal({ sdp: offer.sdp, role: 'offer', key: p.key, hash })
-        if (seal) { from = p; break }
+        if (seal) { from = p; whose = p.id; break }
       }
+      was = here(whose) // its other offer was quicker
       const asked = tells
       const hint = await meet().catch(() => null)
       if (stopped) throw new Error('stopped')
@@ -61,7 +67,7 @@ export function createPadHost (deps) {
       const who = await tvHandshake({ ch, fps, host, tvName: tvName(), now, fill, claims, level })
       if (stopped) throw new Error('stopped')
       pending--
-      const s = start(who, ch, pc, dc)
+      const s = start({ ...who, sealed: !!from }, ch, pc, dc)
       const h = tells === asked ? hint : told
       if (s.f >= 3 && h != null) s.send({ t: 'at', h })
     } catch (e) {
@@ -69,8 +75,8 @@ export function createPadHost (deps) {
       pending--
       if (e.code === 'unreachable') {
         const saw = await iceSaw(pc, timers)
-        // an offer does not say whose it is: any phone that connected since may be the one that tried again
-        if (!stopped && lives === before) onTrouble(saw)
+        // a remote that is connected, or was at any time since this try began, got here another way: nothing to say
+        if (!stopped && !was && !here(whose) && (opens.get(whose) || 0) <= before) { trouble = whose; onTrouble(saw) }
       }
       try { pc?.close() } catch { /* already gone */ }
     }
@@ -96,7 +102,9 @@ export function createPadHost (deps) {
     }
     const alive = keepAlive({ ch, lost: () => s.close(), timers, now })
     dc.addEventListener('close', () => s.close())
-    live.set(s.id, s); lives++
+    live.set(s.id, s); lives++; opens.set(s.id, lives)
+    if (!s.sealed) opens.set('', lives)
+    if (trouble === s.id || (trouble === '' && !s.sealed)) { trouble = null; onTrouble(null) }
     ch.onMessage(text => {
       alive.heard()
       const m = fromPad(decode(text))
