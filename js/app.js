@@ -41,7 +41,7 @@ import {
 import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
-  TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
+  TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
@@ -2529,6 +2529,12 @@ function diskView () {
   }
   const o = overview(C.state, hh => lib.has(hh))
   const u = o.usage
+  const shares = diskShareLine(C.state, R.share)
+  // GET /state says only whether sharing runs; a wish that waits (0.10) is in GET /share. Asked of a 0.9 bridge once.
+  if (C.state.share?.available && (!R.share || R.share.unread || keepsWish(R.share)) && Date.now() - R.shareAt > 10e3) {
+    const was = shareSig()
+    loadShare().then(() => { if (shareSig() !== was && parseRoute(location.hash).view !== 'bridges') refreshSection(true) })
+  }
   const meter = u.fraction != null && h('div', { class: 'meter', role: 'img', 'aria-label': u.text }, h('i', { style: { width: (u.fraction * 100).toFixed(1) + '%' } }))
   const head = h('section', { class: 'diskhead' },
     h('p', {}, h('strong', {}, u.text), o.totals.kept > 0 && ` · ${fmtBytes(o.totals.kept)} kept`),
@@ -2536,7 +2542,7 @@ function diskView () {
     C.state.cache?.dir && h('p', { class: 'small' }, 'cache: ', pathText(C.state.cache.dir, 'Copy the cache folder')),
     o.keepDir && h('p', { class: 'small' }, 'kept files: ', pathText(o.keepDir, 'Copy the keep folder')),
     !u.on && h('p', { class: 'quietline' }, CONTROLS_TEXT.off),
-    diskShareLine(C.state) && h('p', { class: 'small' }, diskShareLine(C.state).text, h('a', { class: 'link', href: href.devices('sharing') }, diskShareLine(C.state).link)))
+    shares && h('p', { class: 'small' }, shares.text, h('a', { class: 'link', href: href.devices('sharing') }, shares.link)))
   const out = [heading('on disk', o.rows.length), head]
   out.push(o.rows.length ? h('div', { class: 'list' }, o.rows.map(diskRow)) : empty('Nothing cached or kept yet. Files you play, warm or keep appear here.'))
   if (o.known.length) {
@@ -6839,7 +6845,7 @@ async function checkBridgeUpdate () {
 // lives in memory only (rule 5: the page stores nothing about other bridges), also where the lists are
 // merged into the library's views (js/sources.js, SRC): only what the user opens or adds is stored. A name, address or file
 // name from another bridge is always text (h() children), never markup.
-const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAsking: false }
+const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAt: 0, shareDrawn: '', shares: newest(() => engine.share.get()) }
 const remotesKnown = () => engine.mode === 'bridge' && !!C.state && 'remotes' in C.state
 const remotesOn = () => remotesKnown() && !!C.state.remotes.available
 
@@ -6899,12 +6905,13 @@ setInterval(() => {
   }
 }, 3000)
 
-async function loadShare () {
-  if (R.shareAsking) return
-  R.shareAsking = true
-  try { R.share = await engine.share.get() } catch (e) { R.share = { available: false, error: e.message } }
-  R.shareAsking = false
-  if (parseRoute(location.hash).view === 'bridges' && $('#modal').hidden) showBridges({ quiet: true })
+const shareSig = () => JSON.stringify(R.share && { ...R.share, plays: undefined }) // plays: not drawn yet, and their time left changes each second
+// changed: redraw only when the answer differs from what is on screen (the timer's reads)
+async function loadShare ({ changed = false } = {}) {
+  R.shareAt = Date.now()
+  try { R.share = await R.shares.load() } catch (e) { R.share = shareUnread(R.share, e.status) }
+  R.shareAt = Date.now()
+  if (parseRoute(location.hash).view === 'bridges' && $('#modal').hidden && !(changed && R.shareDrawn === shareSig())) showBridges({ quiet: true })
 }
 
 function noBridgeHere (head) {
@@ -7012,17 +7019,21 @@ function nearbyPane () {
 
 function sharingPane () {
   const s = R.share
+  const st = shareState(s)
+  R.shareDrawn = shareSig()
   return [h('section', { class: 'dsec' }, h('h2', {}, BTEXT.sharing),
     h('p', {}, shareLine(s, nearbyOn(), !!N.data?.lends)),
-    s?.available && !s.on && h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'sh-on' }, onclick: askShare }, BTEXT.shareButton)),
+    s?.available && st === 'off' && h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'sh-on' }, onclick: askShare }, BTEXT.shareButton)),
+    // on, but not started: the wish is saved on the bridge, so the way to take it back is always here
+    st === 'waiting' && !s.on && h('div', { class: 'actions' }, h('button', { class: 'btn sec', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, BTEXT.shareCancel)),
     s?.on && (addrLines(s).length
       ? h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label))))
-      : h('p', { class: 'mono addr' }, 'This computer has no address on a home network right now.')),
+      : st === 'on' && h('p', { class: 'mono addr' }, BTEXT.noAddress)),
     s?.on && nearbyOn() && N.data && allowParts(N.data),
     s?.on && [
       h('h3', {}, NTEXT.links),
       s.links?.length > 0 && h('div', { class: 'list' }, s.links.map((l, i) => linkRow(s, l, i))),
-      h('p', { class: 'small' }, linkNote(s)),
+      st === 'on' && h('p', { class: 'small' }, linkNote(s)),
       h('div', { class: 'actions' },
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: newShareLink }, 'new link'),
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, 'stop sharing'))
@@ -7036,33 +7047,44 @@ function linkRow (s, l, i) {
     h('div', { class: 'rmain' }, h('span', { class: 'rt' }, 'link ' + (i + 1)), h('div', { class: 'rs' }, h('span', {}, linkLine(l, Date.now() / 1000)))),
     h('div', { class: 'ract' },
       link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'cp:' + l.id }, onclick: () => copyText(link, BTEXT.linkCopied) }, 'copy link'),
-      link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'qr:' + l.id }, 'aria-label': `QR code of link ${i + 1}`, onclick: () => showQr(link, 'link ' + (i + 1)) }, 'qr'),
+      link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'qr:' + l.id }, 'aria-label': `QR code of link ${i + 1}`, onclick: () => qrOfLink(l, link, 'link ' + (i + 1)) }, 'qr'),
       h('button', { class: 'link danger', type: 'button', data: { k: 'rv:' + l.id }, 'aria-label': `Revoke link ${i + 1}`, onclick: () => askRevoke(l) }, 'revoke')))
+}
+
+// The computer's address can change while the pane is open (0.10): read it again before the code is shown.
+async function qrOfLink (l, link, title) {
+  if (keepsWish(R.share)) {
+    await loadShare({ changed: true })
+    if (!R.share.links?.some(x => x.id === l.id)) return // revoked meanwhile: the list says so
+    link = shareLink(linkBase(location, R.share.site), R.share, l.key)
+    if (!link) { toast(BTEXT.noAddress, 'bad'); return }
+  }
+  showQr(link, title)
 }
 
 function askShare () {
   confirmBox(BTEXT.shareAsk, (nearbyOn() ? (N.data?.lends ? BTEXT.shareBodyLends : BTEXT.shareBodyNearby) : BTEXT.shareBody).map(p => h('p', {}, p)), [{
     label: 'share',
     run: async () => {
-      try { R.share = await engine.share.set(true) } catch (e) {
+      try { R.share = await R.shares.after(engine.share.set(shareChange(true, R.share))) } catch (e) {
         if (e.late) await loadShare() // it may have been done all the same
-        if (!e.late || !R.share?.on) { toast('Could not start sharing: ' + e.message, 'bad'); await refreshCache(); showBridges({ quiet: true }); return }
+        if (!e.late || !['on', 'waiting'].includes(shareState(R.share))) { toast('Could not start sharing: ' + e.message, 'bad'); await refreshCache(); showBridges({ quiet: true }); return }
       }
-      toast(BTEXT.sharingOn)
+      toast(shareDone(R.share))
       try {
         // "can find this computer by name", as the dialog said. Refused without a home network (Tailscale only).
-        if (nearbyOn()) N.data = checkNearby(await N.reads.after(engine.nearby.set({ here: true })).catch(() => N.reads.load()))
+        if (nearbyOn() && shareState(R.share) === 'on') N.data = checkNearby(await N.reads.after(engine.nearby.set({ here: true })).catch(() => N.reads.load()))
       } catch (e) { toast(e.message, 'bad') }
       await refreshCache(); showBridges({ quiet: true })
     }
   }])
 }
 async function stopSharing () {
-  try { R.share = await engine.share.set(false); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad'); if (e.late) await loadShare() }
+  try { R.share = await R.shares.after(engine.share.set(shareChange(false))); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad'); if (e.late) await loadShare() }
   await refreshCache(); showBridges({ quiet: true })
 }
 async function newShareLink () {
-  try { R.share = await engine.share.newLink() } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad'); if (e.late) await loadShare() }
+  try { R.share = await R.shares.after(engine.share.newLink()) } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad'); if (e.late) await loadShare() }
   showBridges({ quiet: true })
 }
 function askRevoke (l) {
@@ -7070,7 +7092,7 @@ function askRevoke (l) {
     label: 'revoke',
     danger: true,
     run: async () => {
-      try { await engine.share.revoke(l.id); toast(BTEXT.linkRevoked) } catch (e) { toast(e.message, 'bad') }
+      try { await R.shares.after(engine.share.revoke(l.id)); toast(BTEXT.linkRevoked) } catch (e) { toast(e.message, 'bad') }
       await refreshCache(); loadShare()
     }
   }])
@@ -7200,6 +7222,7 @@ setInterval(() => {
   const here = r.view === 'bridges' && r.tab === 'nearby'
   const reading = here || (r.view === 'bridges' && r.tab === 'sharing')
   if (here && nearbyOn() && searchDue({ now: Date.now(), opened: N.opened, last: N.last, visible: !document.hidden, busy: N.busy, off: N.off })) searchNearby()
+  if (r.view === 'bridges' && r.tab === 'sharing' && shareDue(R.share, { now: Date.now(), at: R.shareAt, visible: !document.hidden })) loadShare({ changed: true })
   const wait = N.asking > 0 || N.mine.size > 0 ? 2000 : reading && nearbyOn() ? 5000 : 0
   if (wait && (!document.hidden || N.mine.size) && Date.now() - N.at >= wait) loadNearby()
 }, 500)
