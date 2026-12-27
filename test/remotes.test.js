@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import './intl.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
   stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
@@ -182,6 +183,31 @@ const torrent = (over = {}) => ({
   added: 5,
   files: [{ path: 'Sintel/Sintel.mp4', length: 100 }, { path: 'Sintel/poster.jpg', length: 4 }],
   ...over
+})
+
+describe('checkListing: plugins of a paired bridge', () => {
+  const sha256 = 'a'.repeat(64)
+  const p = (over = {}) => ({ id: 'org.example.one', version: '1.2.0', sha256, ...over })
+  const read = plugins => checkListing({ v: 1, torrents: [], plugins }).plugins
+  it('says nothing when the bridge does not, and keeps what a short answer leaves standing', () => {
+    const l = checkListing({ v: 1, torrents: [] })
+    expect(l.plugins).toBe(null)
+    const full = checkListing({ v: 1, torrents: [], plugins: [p()] })
+    expect(full.plugins).toEqual([p()])
+    expect(mergeListing(full, checkListing({ v: 1, same: true })).plugins).toEqual([p()])
+    expect(mergeListing(full, l).plugins).toBe(null) // turned off there: forgotten
+    expect(read([])).toEqual([])
+  })
+  it('keeps only what is exactly right', () => {
+    for (const v of [{}, 'x', 7, true, { length: 1, 0: p() }]) expect(read(v)).toBe(null)
+    const bad = [null, 7, [], 'org.example.one', p({ id: '<img src=x>' }), p({ id: 'Org.Example' }), p({ id: 'one' }), p({ id: 'a.' + 'b'.repeat(64) }), p({ id: 5 }),
+      p({ version: '1.0' }), p({ version: 'x'.repeat(10 * 1024 * 1024) }), p({ version: '1.0.0-' + 'a'.repeat(60) }), p({ version: '1.0.0\n' }), p({ version: 1 }),
+      p({ sha256: 'a'.repeat(63) }), p({ sha256: 'A'.repeat(64) }), p({ sha256: null }), Object.create(p()), JSON.parse('{"__proto__":{"id":"org.example.one","version":"1.0.0","sha256":"' + sha256 + '"}}')]
+    expect(read(bad)).toEqual([])
+    expect(read([...bad, p({ more: 'x', name: '<b>' })])).toEqual([p()])
+    expect(read([p(), p({ version: '9.9.9' })])).toEqual([p()]) // each id once
+    expect(read(Array.from({ length: 10000 }, (_, i) => p({ id: 'org.e' + i })))).toHaveLength(64)
+  })
 })
 
 describe('checkListing: another bridge\'s list is hostile', () => {

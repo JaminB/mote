@@ -502,6 +502,7 @@ js/plugin-host.js      install, update, remove, enable, start, crash, restart (t
 js/plugin-registry.js  contributions, media-type claims, what to classify (tested)
 js/plugin-repo.js      repositories: addresses, mote-plugins.json, assembling a package (tested)
 js/plugin-disksync.js  copies on the bridge's disk: reconcile, offers, removals (tested against a fake)
+js/plugin-hints.js     hints of where a plugin could come from: what your other Motes say they run, the repository a library file names (tested)
 js/plugin-page.js      the plugins section's decisions: consent, rows, results, classify pass (tested)
 js/plugin-sources.js   a plugin's source definitions as providers, shelves tabs, resolve (tested in the host)
 js/source-def.js       source definitions: the format, validation with plain-language errors (tested)
@@ -1951,11 +1952,40 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Undo lives in memory and does not survive a reload. Up to 128 MiB of JSON is parsed in one piece: a very large
   file can exhaust a small phone's memory. Plugin `repos` are not written to the file (optional in the design).
   A plugin's settings are written only when **their settings** is ticked (off by default; the backup before a replace
-  always holds them and says so). An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
+  always holds them and says so). A setting marked `secret` in the manifest (text only, API level 4, `splitSettings`)
+  is a password field, and is in a file only with **with keys** ticked, which goes off after each save and is never on for
+  the backup; a file never fills or overwrites a key typed in here (`importSettings`, `updatePlan`), but replacing the plugin with a copy from
+  another source deletes that key, and the dialog says so before; the file names the marked keys it left out
+  (`left`, names only, a stranger's list when read: `keysMissing`), and the row, the dialog and then the plugin's line say
+  "needs its key again" for those until one is typed in or its field is saved empty (`retype` in the record, names only).
+  An update hands a key on only to the same repository, never from zip to zip, file to file or bridge copy to bridge copy (any
+  paired browser may have replaced that one), and only
+  while it stays marked (`carrySettings`; from another source also text that reads like a key, `unmarkedKeys`, whole words),
+  in the same stored write as the new package. Every write of a plugin's record goes through `change` in `plugin-host.js`,
+  one at a time. A plugin's own data (`pdata`) and the host's notes on it stay with the same
+  repository; for any other source the dialog asks (**hand over what the old one stored**, off), and otherwise `store.replace`
+  deletes it in the one IndexedDB transaction (`tx` in `idb.js`) that stores the new record with its settings. The old copy's
+  writes are refused meanwhile. Its notes on library items stay. Tabs share the store: a record names its data by a random id (`data`; new
+  on an install and a replacement without hand-over), and every read, write and delete of a plugin's data, and every write of its
+  record (which also compares sha256 and source), checks the stored record in the same transaction. A mismatch is `changed`:
+  that tab's copy stops until a reload. An update that keeps the data id does not stop the old copy in other tabs: it goes on with that data until reloaded
+  or until its record is changed there. `onChanged` is ignored while the tab's own change of that plugin runs. Never reach `pdata` or `plugins` around `plugin-store.js`. Records from before have no id: `adopt`
+  gives one at load, first tab wins, data kept. A page from before this checks nothing: it can still write into `pdata`, and write its own record
+  back without the id; the new tabs then stop, and the next load goes by the mark kept with the data (the same package or
+  repository keeps it, any other finds none). That lasts until the old tab is reloaded. A plugin that marks none, or
+  leaves out a field that reads like a key, gets the warning on **their settings**.
+  An installed plugin keeps its settings over a file's unless the user ticks otherwise, only
   settings that would change something are offered (`changedSettings`), and two library files are never one source (`sameSource`): the
   file's word for where a plugin came from proves nothing. The envelope is unchanged (`v: 2`, `f: 1`, no new part). A plugin named or labelled
   `network` or `backup` (`LATER_NAMES`) installs only from a library file or the bridge's copy (`restores`): neither proves
   it was installed before, so a stranger's file can bring one too, and the consent dialog is what stands before it.
+* Plugins on your other Motes (`plugins` in a paired bridge's list, bridge 0.10.1): a stranger's claim (`checkPlugins`: the first 64
+  entries, id pattern, `parseVersion`, 64 hex, each id once), kept in memory with the listing, never stored. It is a hint only:
+  drawing it asks nobody; **review** reads the user's own repositories and goes through the consent dialog, which compares
+  the checksum (`hintWords`) and never calls the plugin safe. `hintNow` looks again after the fetch: an id installed meanwhile stops there. A changed list redraws `#pmotes` only, never the page's forms. Never fetch a package, an address or an update from the other Mote.
+  The repository a library file names (`claimedRepo`) is offered on the plugin's row, by a press with its own dialog, and never
+  one on this computer or the home network, nor a ref, or a web address into a forge (a stranger's pull request is served under the owner's
+  name; `borrowed` in `plugin-repo.js` warns when the user types one). Run in headless Chrome against a stand-in bridge only.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).

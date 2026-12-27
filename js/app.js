@@ -76,17 +76,18 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems, defaults, changedSettings } from './plugin-manifest.js'
+import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
-import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
+import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
+import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
-import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
+import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
 import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K, markHash } from './health.js'
 
@@ -1098,7 +1099,7 @@ function confirmBox (title, body, buttons) {
       h('span', { class: 'acts' },
         h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? 'cancel' : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
-        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
+        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', id: b.id || null, data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
 }
 
 // "drop cached data": the cache only. The library entry, the magnet and kept files stay.
@@ -5491,6 +5492,8 @@ const PL = {
   contrib: { tabs: [], search: [], media: [], actions: [] },
   repos: [], // [{ address, repo, list, error, loading, commit }]
   offers: [], // packages on the bridge's disk not installed here
+  looking: null, // the id a review of a hint is looking for
+  hinted: '', // hintsSig as last drawn
   gone: [], // installed here, removed from the bridge's disk elsewhere
   sync: { agreed: {}, removed: {} },
   failed: null, // { title, errors } of the last refused package
@@ -6053,8 +6056,8 @@ async function classifyAll () {
     if (PL.contrib.media.length) await lib.reindexOthers()
     for (const m of PL.contrib.media) {
       const p = PL.host.get(m.pid)
-      if (!p || p.state === 'crashed' || p.state === 'invalid') continue
-      const notes = PL.store.host(m.pid)
+      if (!p || ['crashed', 'invalid', 'changed'].includes(p.state)) continue
+      const notes = PL.store.host(m.pid, p.rec.data)
       const memoKey = 'classify:' + m.id
       for (let round = 0; round < 40; round++) {
         const memo = await notes.get(memoKey)
@@ -6398,29 +6401,46 @@ function refused (title, errors) {
 }
 
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
-// that came with it (a library file): applied to a new install, and to an installed plugin only when chosen.
-function offerPackage (pkg, source, { settings = null } = {}) {
+// that came with it (a library file; left: the names of keys that file left out): applied to a new install, and to an installed plugin only when chosen.
+// motes: what your other Motes say of it (plugin-hints.js). again: the dialog comes back, with the ticks it had, because the installed one stored something meanwhile.
+async function offerPackage (pkg, source, opts = {}) {
+  const { settings = null, left = null, again = null, motes = null } = opts
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
+  if (cur?.state === 'changed') { toast(`${cur.rec.name}: ${cur.reason}`, 'bad'); return }
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
   const taken = cur ? [] : newNameProblems(m, source)
   if (taken.length) return refused(m.name, taken)
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
-  const brings = changedSettings(settings, m, cur ? cur.rec.settings : defaults(m))
+  const { lost, kept, absent, brings } = cur
+    ? updatePlan(cur.rec, m, source, { settings, left })
+    : { lost: [], kept: [], absent: keysMissing(m, settings, left), brings: settingsToTake(m, settings) }
   const withSettings = Object.keys(brings).length > 0
+  // what the installed one stored for itself, when this copy is from another source: handed over only if the user says so
+  const data = cur && !sameKeeper(source, cur.rec.source)
+    ? await PL.store.kv(m.id, cur.rec.data).stored().then(u => u.names.length ? u : null, () => ({ bytes: null, names: [] }))
+    : null
+  const at = PL.host.get(m.id)
+  if (at?.rec !== cur?.rec || (cur && at.state === 'changed')) return offerPackage(pkg, source, opts) // changed while that was read
   const model = consentModel(m, source, {
+    data,
+    again: !!again,
+    hint: hintWords(motes, pkg),
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
-    settings: withSettings
+    settings: withSettings,
+    keys: { lost: lost.length, kept: kept.length, absent: absent.length }
   })
-  const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
+  const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings', checked: again?.settings || null })
+  const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data', 'aria-describedby': 'pin-data-note', onchange: () => label() })
+  // while the data is not handed over, the button itself says what it deletes
+  const label = () => { const b = $('#pin-go'); if (b && model.confirmDrop) { b.textContent = hand.checked ? model.confirm : model.confirmDrop; b.classList.toggle('danger', !hand.checked) } }
   const go = async () => {
-    const take = withSettings && (!choice || choice.checked)
+    const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
-      if (cur) await PL.host.update(pkg, { source, granted })
-      else await PL.host.install(pkg, { source, granted })
-      const saved = !take || await savePluginSettings(m.id, brings, { quiet: true })
+      if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked, seen: data?.names })
+      else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
@@ -6428,23 +6448,31 @@ function offerPackage (pkg, source, { settings = null } = {}) {
       })
       PL.offers = PL.offers.filter(o => o.id !== m.id)
       clearResults()
-      if (saved) toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`) // else the failure is what to read
+      toast(doneWords(m, { replaced: !!cur, data: !!data, kept: !!hand?.checked }))
       showPlugins({ quiet: true })
       if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true })
-    } catch (err) { toast(err.message, 'bad') }
+    } catch (err) {
+      // more was stored than the dialog knew of: nothing was changed, ask with what is there now
+      if (err.code === 'ask') return offerPackage(pkg, source, { ...opts, again: { settings: !!choice?.checked } })
+      toast(err.message, 'bad')
+    }
   }
   confirmBox(model.title, [
     h('p', {}, model.description),
     h('dl', { class: 'pfacts' }, model.facts.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     ...model.warnings.map(w => h('p', { class: 'notice', role: 'alert' }, w)),
+    model.hint && h('p', { class: 'small', data: { k: 'pin-hint' } }, model.hint),
     model.nothing
       ? h('p', {}, 'It asks for no access.')
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     h('p', { class: 'small' }, model.note),
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
-    model.settingsNote && h('p', { class: 'small' }, model.settingsNote)
-  ].filter(Boolean), [{ label: model.confirm, run: go }])
+    model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
+    hand && h('label', { class: 'opt', for: 'pin-data' }, hand, model.dataChoice),
+    hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
+  ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', run: go }])
+  label()
 }
 
 function removePlugin (row) {
@@ -6458,7 +6486,7 @@ function removePlugin (row) {
     try {
       if (!(await PL.host.remove(row.id))) { toast(`${row.name} was not removed: it is not installed`, 'bad'); showPlugins({ quiet: true }); return }
       PLUGIN_RETURNED.forget(row.id)
-    } catch (err) { toast(`${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
+    } catch (err) { toast(err.code === 'changed' ? err.message : `${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})
     await diskQueue(async () => {
@@ -6516,7 +6544,7 @@ async function loadRepo (r) {
 async function addRepo (text) {
   const repo = parseRepo(text)
   if (!repo) { toast('Not a repository address. Use github.com/owner/repo, gitlab.com/group/project or an https address.', 'bad'); return }
-  if (PL.repos.some(r => r.repo.address === repo.address)) { toast('That repository is already added.'); return }
+  if (PL.repos.some(r => canonRepo(r.repo.address) === canonRepo(repo.address))) { toast('That repository is already added.'); return }
   const r = { address: repo.address, repo, list: null, error: null }
   PL.repos.push(r)
   await saveMeta('repos', PL.repos.map(x => x.address))
@@ -6527,12 +6555,79 @@ async function removeRepo (r) {
   await saveMeta('repos', PL.repos.map(x => x.address))
   showPlugins({ quiet: true })
 }
-async function installFromRepo (r, entry) {
+// hinted: the way here was a hint of another Mote (reviewHint).
+async function installFromRepo (r, entry, hinted = false) {
   try {
     const res = await assemble(r.commit ? pinnedRepo(r.repo, r.commit) : r.repo, entry, repoFetch) // the listing's commit
     if (!res.ok) return refused(entry.id, res.errors)
-    offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null })
+    const now = hinted ? hintNow(entry.id, hintsNow(), PL.host.list().map(p => p.id)) : { stop: null, motes: null }
+    if (now.stop) return toast(now.stop)
+    offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null }, { motes: now.motes })
   } catch (err) { toast(`${entry.id}: ${err.message}`, 'bad') }
+}
+// What your other Motes say they run and this browser lacks (plugin-hints.js). Drawing it asks nobody anything:
+// only review reads the repositories, and only the user's own.
+const hintsNow = (remotes = R.list) => pluginHints({ remotes, listings: R.listings, status: R.status, installed: PL.host?.list().map(p => p.id) || [], repos: PL.repos })
+// address: another of the user's repositories that has it, instead of the first.
+async function reviewHint (id, address = null) {
+  if (PL.looking) return
+  const find = () => hintsNow().find(x => x.id === id)
+  let x = find()
+  if (x && !x.found) {
+    PL.looking = id
+    showPlugins({ quiet: true })
+    try { await Promise.all(PL.repos.filter(r => !r.list).map(loadRepo)) } finally { PL.looking = null }
+    x = find()
+    showPlugins({ quiet: true })
+  }
+  if (parseRoute(location.hash).view !== 'plugins') return // the user left
+  if (!x) { toast(PL.host.get(id) ? HINT_TEXT.here(id) : HINT_TEXT.gone(id)); drawHints(); return }
+  const f = x.also.find(o => o.r.address === address) || x.found
+  if (f) return installFromRepo(f.r, f.e, true)
+  const failed = PL.repos.filter(r => r.error).length
+  toast(failed ? `${id}: not found. ${plural(failed, 'repository', 'repositories')} could not be read.` : `${id} is not in your repositories.`, 'bad')
+}
+function hintsBlock () {
+  const hints = hintsNow()
+  const none = hints.length ? '' : hintsEmpty(R.list, R.listings)
+  PL.hinted = hintsSig(hints) + none
+  if (!hints.length && !none) return h('section', { id: 'pmotes', hidden: true })
+  const own = !PL.repos.some(x => canonRepo(x.repo.address) === canonRepo(SUGGESTED_REPO))
+  return h('section', { class: 'shelf', id: 'pmotes', tabindex: '-1', data: { k: 'pmotes' }, 'aria-label': HINT_TEXT.title }, heading(HINT_TEXT.title, hints.length),
+    h('p', { class: 'small' }, none || HINT_TEXT.lead),
+    hints.length > 0 && own && h('p', {}, HINT_TEXT.own, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ph-own' }, 'aria-label': 'Add Mote’s own repository', onclick: async () => { await addRepo(SUGGESTED_REPO); $('#pmotes')?.focus({ preventScroll: true }) } }, HINT_TEXT.addOwn)),
+    hints.length > 0 && h('div', { class: 'list' }, hints.map(x => {
+      const row = hintRow(x, { repos: PL.repos.length, looking: PL.looking })
+      return h('div', { class: 'row' }, h('div', { class: 'ficon' }, icon('plug')),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, row.id), h('div', { class: 'rs' }, h('span', {}, row.says), h('span', {}, row.where)),
+          row.also.map(a => h('p', { class: 'small' }, a.label, ' ', h('button', { class: 'link', type: 'button', data: { k: row.key + ':' + a.address }, 'aria-label': `review ${row.id} from ${a.address}`, onclick: () => reviewHint(row.id, a.address) }, 'review that one')))),
+        h('div', { class: 'ract' }, row.review && h('button', { class: 'btn sm sec', type: 'button', 'aria-disabled': row.busy ? 'true' : null, data: { k: row.key }, 'aria-label': `${row.review} ${row.id}`, onclick: () => reviewHint(row.id) }, row.review)))
+    })))
+}
+const hintsState = () => { const x = hintsNow(); return hintsSig(x) + (x.length ? '' : hintsEmpty(R.list, R.listings)) }
+// A list arrived, changed or left: the rows follow, and only they, since a form on this page may hold something unsaved. An
+// open dialog gives the focus back to the button it came from, so they wait until it is closed.
+function hintsMoved () {
+  if (parseRoute(location.hash).view === 'plugins' && PL.host && hintsState() !== PL.hinted) drawHints()
+}
+function drawHints () {
+  const box = $('#pmotes')
+  if (!box) return
+  const dlg = !$('#modal').hidden && $('#modal').firstElementChild
+  if (dlg) {
+    if (PL.hintsWait !== dlg) { PL.hintsWait = dlg; dlg.addEventListener('closed', () => { PL.hintsWait = null; setTimeout(hintsMoved) }, { once: true }) }
+    return
+  }
+  const fk = box.contains(document.activeElement) && focusKeyOf(document.activeElement)
+  const block = hintsBlock()
+  box.replaceWith(block)
+  if (fk) (byFocusKey(fk) || block).focus({ preventScroll: true })
+}
+// The repository a library file named for a plugin: offered, never added by itself.
+function claimLine (rec) {
+  const address = claimedRepo(rec, PL.repos)
+  return address && h('p', { class: 'small' }, CLAIM_TEXT.line(address), ' ',
+    h('button', { class: 'link', type: 'button', data: { k: 'pcl:' + rec.id }, onclick: () => confirmBox(CLAIM_TEXT.title, [h('p', { class: 'mono' }, address), ...CLAIM_TEXT.body(address, rec.name).map(t => h('p', {}, t))], [{ label: 'add', run: async () => { await addRepo(address); if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true }) } }]) }, CLAIM_TEXT.add))
 }
 function repoInfo (id) {
   for (const r of PL.repos) {
@@ -6606,9 +6701,9 @@ async function keepGone (id) {
 }
 
 // -> whether they are saved. A store that is full keeps the old ones, and the user hears it.
-async function savePluginSettings (id, values, { quiet = false } = {}) {
+async function savePluginSettings (id, values) {
   try { await PL.host.setSettings(id, values) } catch (err) { toast(`Settings not saved: ${err.message}`, 'bad'); return false }
-  if (!quiet) toast('Settings saved')
+  toast('Settings saved')
   return true
 }
 function settingsForm (row) {
@@ -6618,7 +6713,7 @@ function settingsForm (row) {
     if (s.type === 'toggle') return h('label', { class: 'opt' }, h('input', { type: 'checkbox', name: s.key, checked: !!vals[s.key] || null }), s.label, s.hint && h('small', {}, ' ' + s.hint))
     const input = s.type === 'select'
       ? h('select', { id, name: s.key }, s.options.map(o => h('option', { value: o.value, selected: o.value === vals[s.key] || null }, o.label)))
-      : h('input', { id, name: s.key, ...settingInput(s), value: vals[s.key] ?? '', autocomplete: 'off' })
+      : h('input', { id, name: s.key, autocomplete: 'off', ...settingInput(s), value: vals[s.key] ?? '' })
     return h('label', { class: 'field', for: id }, h('span', {}, s.label), input, s.hint && h('small', {}, s.hint))
   })
   return h('form', {
@@ -6643,8 +6738,11 @@ function pluginRow (p) {
         h('p', { class: 'small' }, row.description),
         h('p', { class: 'rs' }, h('span', {}, 'by ' + row.author), h('span', {}, row.source), h('span', {}, 'stores ' + sizeWords(row.storage)), h('span', { class: row.problem ? 'pstate bad' : 'pstate' }, row.state))),
       h('label', { class: 'opt ptoggle', for: tid },
-        h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked) }), 'on')),
-    row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart')),
+        h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked).catch(err => toast(err.message, 'bad')) }), 'on')),
+    row.retype && h('p', { class: 'notice' }, `${row.name} ${row.retype}.`),
+    claimLine(p.rec),
+    row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart'),
+      p.state === 'changed' && h('button', { class: 'link', type: 'button', onclick: () => location.reload() }, 'reload')),
     (p.errors || []).length > 1 && h('ul', { class: 'perrs' }, p.errors.map(e => h('li', {}, e))),
     h('details', {}, h('summary', {}, 'access'),
       row.access.length ? h('ul', { class: 'paccess' }, row.access.map(a => h('li', {}, a))) : h('p', { class: 'small' }, 'No access.'),
@@ -6662,6 +6760,7 @@ function repoBlock (r) {
       h('span', { class: 'acts' },
         h('button', { class: 'link', type: 'button', disabled: r.loading || null, onclick: () => loadRepo(r) }, r.loading ? 'loading…' : 'refresh'), ' ',
         h('button', { class: 'link', type: 'button', onclick: () => removeRepo(r) }, 'remove'))),
+    borrowed(r.address) && h('p', { class: 'notice' }, BORROWED),
     r.error && h('p', { class: 'notice' }, 'Could not read this repository: ' + r.error),
     !r.list && !r.error && !r.loading && h('p', { class: 'quietline' }, h('button', { class: 'link', type: 'button', onclick: () => loadRepo(r) }, 'list its plugins')),
     items.length > 0 && h('div', { class: 'list' }, items.map(e => {
@@ -7010,6 +7109,7 @@ async function loadRemotes () {
   for (const id of [...R.listings.keys()]) if (!R.list.some(x => x.id === id)) { R.listings.delete(id); R.status.delete(id); R.last.delete(id) }
   renderScope()
   sourcesMoved(was)
+  hintsMoved()
 }
 // A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
 function sourcesMoved (was) {
@@ -7045,6 +7145,7 @@ async function askListing (id) {
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (r.view === 'on' && r.id === id && calm) showRemote({ quiet: true })
   if (r.view === 'bridges' && calm) showBridges({ quiet: true })
+  hintsMoved()
   sourcesMoved(was)
 }
 
@@ -7733,7 +7834,8 @@ function showRemote ({ quiet = false } = {}) {
         h('button', { class: 'link', type: 'button', data: { k: 'rn:' + x.id }, 'aria-label': 'Rename ' + x.name, onclick: () => askRename(x) }, 'rename'),
         h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')
       ]))
-  const body = []
+  const hinted = hintLine(hintsNow([x]))
+  const body = hinted ? [h('p', { class: 'quietline' }, hinted, ' ', h('a', { class: 'link', href: href.plugins(), data: { k: 'on-plugins' }, onclick: () => { PL.toMotes = true } }, HINT_TEXT.see))] : []
   if (st !== 'online' && st !== 'asking') {
     body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',
       st === 'offline' && h('button', { class: 'link', type: 'button', data: { k: 'retry' }, onclick: () => askListing(x.id) }, 'try again'),
@@ -7809,7 +7911,7 @@ function showPlugins ({ quiet = false } = {}) {
   const repoForm = h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const v = ev.target.repo.value; ev.target.repo.value = ''; addRepo(v) } },
     h('input', { name: 'repo', id: 'repo-q', placeholder: 'github.com/owner/repo', 'aria-label': 'Repository address', autocomplete: 'off', spellcheck: 'false' }),
     h('button', { class: 'btn', type: 'submit' }, 'add'))
-  const suggested = !PL.repos.some(x => x.repo.address === SUGGESTED_REPO) &&
+  const suggested = !PL.repos.some(x => canonRepo(x.repo.address) === canonRepo(SUGGESTED_REPO)) &&
     h('p', { class: 'quietline' }, 'Mote’s own repository: ', h('span', { class: 'mono' }, SUGGESTED_REPO), ' ', h('button', { class: 'link', type: 'button', onclick: () => addRepo(SUGGESTED_REPO) }, 'add it'))
   const failed = PL.failed && h('div', { class: 'notice pfail', role: 'alert' },
     h('p', {}, `${PL.failed.title} was not installed. It failed these checks:`),
@@ -7839,6 +7941,7 @@ function showPlugins ({ quiet = false } = {}) {
       !PL.store.durable && h('p', { class: 'quietline' }, 'IndexedDB is unavailable: plugins are kept for this visit only.'),
       h('p', { class: 'small' }, 'A library file can carry plugins too: ', h('a', { class: 'link', href: href.backup(), data: { k: 'pl-backup' } }, 'backup'), '.'),
       disk),
+    hintsBlock(),
     h('section', { class: 'shelf' }, heading('repositories', PL.repos.length), repoForm, suggested, ...PL.repos.map(repoBlock)),
     h('section', { class: 'shelf', id: 'pthrough', 'aria-label': 'through the bridge', hidden: true })
   ].filter(Boolean))
@@ -7847,9 +7950,10 @@ function showPlugins ({ quiet = false } = {}) {
   if (engine.mode === 'bridge' && (!quiet || !BR.info && !BR.asked)) { BR.asked = true; loadBridgeInfo().then(drawThrough).catch(() => {}) }
   if (quiet) scrollTo(0, y)
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  if (PL.toMotes) { PL.toMotes = false; const at = $('#pmotes'); at?.scrollIntoView(); at?.focus({ preventScroll: true }) }
   // storage used: read after drawing, so the list never waits on IndexedDB
   for (const p of list) {
-    PL.store.kv(p.id).usage().then(u => {
+    PL.store.kv(p.id, p.rec.data).usage().then(u => {
       const was = PL.usage.get(p.id)?.bytes
       PL.usage.set(p.id, u)
       if (was !== u.bytes && parseRoute(location.hash).view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
@@ -7876,7 +7980,7 @@ const IO = {
   progress: null, // { done, total }
   result: null, // resultModel() or the undo line
   undo: null,
-  ex: { key: null, snap: null, plug: null, m: null, parts: null, bytes: null, seq: 0, timer: null, status: '', alert: false, building: false }
+  ex: { key: null, snap: null, list: null, m: null, parts: null, bytes: null, seq: 0, timer: null, status: '', alert: false, building: false }
 }
 const pluginSig = () => (PL.host?.list() || []).map(p => p.id + ':' + p.rec.sha256 + ':' + JSON.stringify(p.rec.settings || {})).join()
 const coarse = () => matchMedia('(pointer: coarse)').matches
@@ -7905,9 +8009,9 @@ async function ensureExport () {
   IO.ex.building = true
   try {
     const snap = await lib.snapshot()
-    const plug = await pluginSection(PL.host?.list() || [], { settings: true }) // the ticks decide in repack
-    const m = await measure(snap, plug)
-    Object.assign(IO.ex, { key, snap, plug, m, bytes: null })
+    const list = (PL.host?.list() || []).map(({ id, rec }) => ({ id, rec })) // as they are now; the ticks decide in repack
+    const m = await measure(snap, list)
+    Object.assign(IO.ex, { key, snap, list, m, bytes: null })
     if (!IO.ex.parts) IO.ex.parts = { ...EXPORT_DEFAULTS }
   } catch (err) {
     IO.ex.status = IO_TEXT.buildFailed(err.message || String(err)); IO.ex.alert = true
@@ -7925,10 +8029,10 @@ function repack (wait = 200) {
   const seq = ++IO.ex.seq
   updateSave()
   IO.ex.timer = setTimeout(async () => {
-    const { snap, plug, parts } = IO.ex
+    const { snap, list, parts } = IO.ex
     if (!snap) return
     try {
-      const bytes = await pack(selectParts(snap, parts), choosePlugins(plug, parts))
+      const bytes = await pack(selectParts(snap, parts), await choosePlugins(list, parts))
       if (seq !== IO.ex.seq) return
       IO.ex.bytes = bytes
     } catch (err) { IO.ex.status = IO_TEXT.buildFailed(err.message || String(err)); IO.ex.alert = true }
@@ -7942,6 +8046,7 @@ function updateSave () {
   btn.textContent = saveLabel(b == null ? null : b.length)
   btn.disabled = b == null || big
   btn.setAttribute('aria-busy', b == null ? 'true' : 'false')
+  if (IO.ex.refocus && !btn.disabled) { IO.ex.refocus = false; if (document.activeElement === document.body) btn.focus({ preventScroll: true }) }
   const n = $('#io-big'); if (n) n.hidden = !big
   const st = $('#io-exstatus'); if (st) { st.textContent = IO.ex.status; st.setAttribute('role', IO.ex.alert ? 'alert' : 'status') }
 }
@@ -7969,7 +8074,7 @@ function exportColumn () {
   const rows = m
     ? exportRows(m)
     : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: 1 }, edits: { n: 1 }, art: { n: 1 }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…', off: false }))
-  const shown = rows.filter(r => items.length ? true : r.id === 'plugins' || r.id === 'settings')
+  const shown = rows.filter(r => items.length ? true : r.id === 'plugins' || r.needs === 'plugins')
   const opt = r => {
     const { on, off } = exportTick(r, parts)
     return h('label', { class: 'opt' + (off ? ' off' : ''), title: r.hint || null },
@@ -7986,7 +8091,11 @@ function exportColumn () {
       h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: () => {
         if (!IO.ex.bytes) return
         downloadBytes(IO.ex.bytes, name)
-        IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false; updateSave()
+        IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
+        // the keys were asked for in that file only
+        // (the button is off while the next file is made: the focus comes back to it then)
+        if (parts.keys) { parts.keys = false; showBackup({ quiet: true }); repack(); IO.ex.refocus = true }
+        updateSave()
       } }, saveLabel(null)),
       h('span', { class: 'mono' }, name)),
     h('p', { class: 'notice', id: 'io-big', hidden: true }, IO_TEXT.tooBig),
@@ -8155,7 +8264,7 @@ function previewBlock () {
         h('input', { type: 'radio', name: 'io-mode', value: m.id, checked: IO.mode === m.id || null, 'aria-describedby': 'io-mode-' + m.id, data: { k: 'io-mode:' + m.id }, onchange: () => { IO.mode = m.id; again() } }),
         h('span', {}, m.label), h('small', { id: 'io-mode-' + m.id }, m.words)))),
     model.backupOffer && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: IO.backup || null, data: { k: 'io-backup' }, onchange: ev => { IO.backup = ev.target.checked } }), IO_TEXT.backup),
-    model.backupOffer && (PL.host?.list() || []).some(p => Object.keys(p.rec.settings || {}).length) && h('p', { class: 'small' }, IO_TEXT.backupSettings),
+    ...(model.backupOffer ? backupNotes(PL.host?.list() || []) : []).map(t => h('p', { class: 'small' }, t)),
     ...model.notices.map(n => h('p', { class: 'notice' }, n)),
     h('div', { class: 'ioact' },
       h('button', { class: 'btn' + (model.button.danger ? ' danger' : ''), type: 'button', data: { k: 'io-go' }, disabled: model.button.disabled || null, onclick: runImport }, model.button.label),
@@ -8171,11 +8280,11 @@ function pluginsBlock () {
     const r = await fromZip(e.zip)
     const c = zipCheck(e, r)
     if (!c.ok) { toast(`${e.name}: failed the checks: ${c.error}`, 'bad'); return }
-    offerPackage(r.pkg, librarySource(IO.file.name, e.source), { settings: e.settings })
+    offerPackage(r.pkg, librarySource(IO.file.name, e.source), { settings: e.settings, left: e.left })
   }
-  const useSettings = (e, name) => confirmBox(IO_TEXT.settingsTitle, [h('p', {}, IO_TEXT.settingsBody(name))], [{
+  const useSettings = (e, name) => confirmBox(IO_TEXT.settingsTitle, [h('p', {}, IO_TEXT.settingsBody(name, secretKeys(PL.host.get(e.id)?.rec.manifest).length > 0))], [{
     label: 'use them',
-    run: async () => { if (await savePluginSettings(e.id, e.settings)) showBackup({ quiet: true }) }
+    run: async () => { const rec = PL.host.get(e.id)?.rec; if (rec && await savePluginSettings(e.id, settingsToTake(rec.manifest, e.settings, rec))) showBackup({ quiet: true }) }
   }])
   return h('section', { class: 'ioplug', 'aria-labelledby': 'io-pl-h' },
     h('h3', { id: 'io-pl-h' }, 'plugins in this file'),
@@ -8183,7 +8292,7 @@ function pluginsBlock () {
     h('div', { class: 'list' }, rows.map(r => {
       const e = list.find(x => x.id === r.id)
       return h('div', { class: 'row' },
-        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, r.name, h('span', { class: 'pver' }, ' ' + r.version)), h('div', { class: 'rs' }, h('span', { class: r.failed ? 'bad' : null }, r.text), r.asks && h('span', {}, r.asks), r.from && h('span', {}, r.from))),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, r.name, h('span', { class: 'pver' }, ' ' + r.version)), h('div', { class: 'rs' }, h('span', { class: r.failed ? 'bad' : null }, r.text), r.keys && h('span', {}, r.keys), r.asks && h('span', {}, r.asks), r.from && h('span', {}, r.from)), claimLine(PL.host?.get(e.id)?.rec)),
         h('div', { class: 'ract' },
           PL.host && r.action === 'review' && h('button', { class: 'btn sm sec', type: 'button', data: { k: r.key }, onclick: () => review(e) }, 'review'),
           PL.host && r.action === 'settings' && h('button', { class: 'link', type: 'button', data: { k: r.key }, onclick: () => useSettings(e, r.name) }, 'use its settings')))
@@ -8218,6 +8327,8 @@ function showBackup ({ quiet = false } = {}) {
   const r = parseRoute(location.hash)
   if (r.view !== 'backup') return
   if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
+  if (!quiet) IO.ex.refocus = false
+  if (!quiet && IO.ex.parts?.keys) { IO.ex.parts.keys = false; IO.ex.bytes = null }
   renderTabs(r); renderSubnav(null)
   if (document.activeElement !== qInput) qInput.value = ''
   document.title = 'backup · Mote'

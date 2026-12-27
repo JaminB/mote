@@ -4,6 +4,43 @@ import { openIdb, STORES, PLUGIN_STORES } from '../js/idb.js'
 import { STORES as DETAIL_STORES } from '../js/detail.js'
 import { STORE as MEDIA_STORE } from '../js/mediainfo.js'
 
+// One transaction on Map stores: its changes are seen only after the commit; one that throws or is aborted leaves nothing.
+// They wait for each other, as readwrite ones over the same stores do.
+let line = Promise.resolve()
+function fakeTx (stores, names, failPut = null) {
+  names = [].concat(names)
+  if (names.some(n => !stores.has(n))) throw new Error('NotFoundError')
+  const tx = { error: null }
+  let own = null; let open = 0; let over = false; let free
+  const waiting = []
+  const before = line
+  line = new Promise(resolve => { free = resolve })
+  before.then(() => { own = new Map(names.map(n => [n, new Map(stores.get(n))])); for (const go of waiting.splice(0)) go() })
+  const end = fn => { if (over) return; over = true; fn(); free() }
+  // it commits once nothing was asked for in the turn after its last answer
+  const settle = () => setTimeout(() => { if (!open) end(() => { for (const [n, m] of own) { stores.get(n).clear(); for (const [k, v] of m) stores.get(n).set(k, v) } tx.oncomplete?.() }) }, 0)
+  const fail = err => end(() => { tx.error = err; tx.onabort?.(); tx.onerror?.() })
+  tx.abort = () => fail(new Error('aborted'))
+  const req = fn => {
+    if (over) throw new Error('TransactionInactiveError')
+    const r = {}; open++
+    const go = () => queueMicrotask(() => {
+      if (over) return
+      try { r.result = fn() } catch (err) { r.error = err; r.onerror?.(); return fail(err) }
+      r.onsuccess?.(); open--; settle()
+    })
+    if (own) go(); else waiting.push(go)
+    return r
+  }
+  tx.objectStore = n => ({
+    get: k => req(() => own.get(n).get(k)),
+    put: (v, k) => { if (v?.uncloneable) throw new Error('DataCloneError'); return req(() => { if (failPut?.(n, k)) throw new Error('QuotaExceededError'); own.get(n).set(k, v) }) },
+    delete: k => req(() => own.get(n).delete(k)),
+    getAllKeys: () => req(() => [...own.get(n).keys()])
+  })
+  return tx
+}
+
 // An IndexedDB fake with versions: open() without a version opens the current one; a higher version
 // runs onupgradeneeded; a lower one fails with VersionError, as browsers do.
 function versionedIdb () {
@@ -15,14 +52,7 @@ function versionedIdb () {
     createObjectStore: n => { rec.stores.set(n, new Map()) },
     closed: false,
     close () { this.closed = true },
-    transaction (store) {
-      const data = rec.stores.get(store)
-      if (!data) throw new Error('NotFoundError')
-      const tx = {}
-      const req = fn => { const r = {}; later(() => { r.result = fn(); later(() => tx.oncomplete?.()) }); return r }
-      tx.objectStore = () => ({ get: k => req(() => data.get(k)), put: (v, k) => req(() => data.set(k, v)), delete: k => req(() => data.delete(k)), getAllKeys: () => req(() => [...data.keys()]) })
-      return tx
-    }
+    transaction: names => fakeTx(rec.stores, names)
   })
   return {
     dbs,
@@ -312,5 +342,183 @@ describe('plugin-store: storage accounting under overlapping calls', () => {
     await expect(kv.keys()).rejects.toThrow('busy')
     fail = false
     expect(await kv.keys()).toEqual(['k'])
+  })
+})
+
+describe('several changes in one step', () => {
+  // an IndexedDB with real transactions: changes are seen only after commit; one that throws or is aborted leaves nothing
+  function txIdb ({ failPut = null } = {}) {
+    const stores = new Map(STORES.map(s => [s, new Map()]))
+    const db = {
+      version: 1,
+      objectStoreNames: { contains: n => stores.has(n) },
+      close () {},
+      transaction: names => fakeTx(stores, names, failPut)
+    }
+    return { stores, open () { const r = {}; queueMicrotask(() => { r.result = db; r.onsuccess() }); return r } }
+  }
+  const rec = (v, more) => ({ id: 'org.x.y', version: v, ...more })
+  async function filled (opts) {
+    const f = txIdb(opts)
+    const store = createPluginStore(await openIdb(f))
+    await store.kv('org.x.y').set('a', 1)
+    await store.host('org.x.y').set('n', 1)
+    await store.kv('org.x.yz').set('a', 2)
+    await store.kv('org.x.y').usage()
+    return { f, store }
+  }
+  it('stores the record and deletes what is under its id, nobody else’s', async () => {
+    const { f, store } = await filled()
+    await store.put(rec('1'))
+    await store.replace(rec('2'), rec('1'), ['a'])
+    expect((await store.get('org.x.y')).version).toBe('2')
+    expect([...f.stores.get('pdata').keys()]).toEqual(['org.x.yz\na', 'org.x.y\n\u0001\u0001data'])
+    expect(await store.kv('org.x.y').usage()).toMatchObject({ bytes: 0, keys: 0 })
+  })
+  it('leaves everything when the store is full or refuses the record, and works again after', async () => {
+    let full = false
+    const { f, store } = await filled({ failPut: s => full && s === 'plugins' })
+    await store.put(rec('1'))
+    full = true
+    await expect(store.replace(rec('2'), rec('1'), ['a'])).rejects.toThrow('QuotaExceededError')
+    full = false
+    await expect(store.replace(rec('2', { uncloneable: true }), rec('1'), ['a'])).rejects.toThrow('DataCloneError')
+    expect((await store.get('org.x.y')).version).toBe('1')
+    expect([...f.stores.get('pdata').keys()]).toHaveLength(3)
+    expect(await store.kv('org.x.y').get('a')).toBe(1)
+    expect(await store.kv('org.x.y').set('b', 1)).toBe(true) // no longer refused
+  })
+  it('for this visit only: the same', async () => {
+    const store = createPluginStore(null)
+    await store.kv('org.x.y').set('a', 1); await store.kv('org.x.yz').set('a', 2)
+    await store.replace(rec('2'))
+    expect([(await store.get('org.x.y')).version, await store.kv('org.x.y').get('a'), await store.kv('org.x.yz').get('a')]).toEqual(['2', null, 2])
+  })
+})
+
+describe('two tabs on one database', () => {
+  const id = 'org.x.y'
+  const repo = { kind: 'repo', address: 'github.com/a/b' }; const zip = { kind: 'zip', name: 'x.zip' }
+  const rec = (sha256, data, source = repo) => ({ id, version: '1.0.0', sha256, data, source })
+  const both = () => { const f = txDb(); return Promise.all([openIdb(f), openIdb(f)]).then(([a, b]) => ({ f, one: createPluginStore(a), two: createPluginStore(b) })) }
+  function txDb () {
+    const stores = new Map(STORES.map(s => [s, new Map()]))
+    const db = () => ({ version: 1, objectStoreNames: { contains: n => stores.has(n) }, close () {}, transaction: names => fakeTx(stores, names) })
+    return { stores, open () { const r = {}; queueMicrotask(() => { r.result = db(); r.onsuccess() }); return r } }
+  }
+  const changed = { code: 'changed' }
+
+  it('data belongs to the record there now: another tab’s copy can neither read, write nor delete it', async () => {
+    const { one, two } = await both()
+    const S = rec('s', 'd1'); const T = rec('t', 'd2', zip)
+    await one.put(S)
+    await two.kv(id, 'd1').set('k', 'S') // this tab counts its sizes, too
+    const said = []
+    two.onChanged = (...a) => said.push(a)
+    await one.replace(T, S, ['k'])
+    await one.kv(id, 'd2').set('k', 'T')
+    const late = two.kv(id, 'd1')
+    for (const go of [() => late.get('k'), () => late.set('k', 'S'), () => late.set('new', 'S'), () => late.delete('k'), () => late.keys(), () => late.stored(), () => late.usage(), () => two.host(id, 'd1').get('n'), () => two.host(id, 'd1').set('n', 1)]) {
+      await expect(go()).rejects.toMatchObject(changed)
+    }
+    expect(said).toHaveLength(9); expect(said[0]).toEqual([id, 'd1'])
+    expect(await one.kv(id, 'd2').stored()).toMatchObject({ names: ['k'] })
+    expect(await one.kv(id, 'd2').get('k')).toBe('T')
+  })
+  it('a record is changed only by a tab that knows the package there', async () => {
+    const { one, two } = await both()
+    const S = rec('s', 'd1')
+    await one.put(S)
+    await one.replace(rec('t', 'd2', zip), S)
+    for (const go of [() => two.put({ ...S, enabled: false }, S), () => two.replace(rec('u', 'd3'), S), () => two.remove(id, S)]) await expect(go()).rejects.toMatchObject(changed)
+    expect(await one.get(id)).toMatchObject({ sha256: 't', data: 'd2' })
+    expect(await one.pendingRemovals()).toEqual([])
+    // the same data and bytes, but handed on to another source meanwhile
+    await one.put(rec('t', 'd2', { kind: 'zip', name: 'y.zip' }), rec('t', 'd2', zip))
+    await expect(two.put(rec('t', 'd2', zip), rec('t', 'd2', zip))).rejects.toMatchObject(changed)
+    // removed there: gone here too, and nothing to write to
+    await one.remove(id)
+    await expect(two.kv(id, 'd1').set('k', 1)).rejects.toMatchObject(changed)
+    expect(await two.remove(id, S)).toBe(undefined)
+  })
+  it('asks again when more is stored than the user was told of', async () => {
+    const { one, two } = await both()
+    const S = rec('s', 'd1'); const T = rec('t', 'd2', zip)
+    await one.put(S)
+    expect(await one.kv(id, 'd1').stored()).toEqual({ bytes: 0, names: [] })
+    await two.kv(id, 'd1').set('k', 'much')
+    await expect(one.replace(T, S, [])).rejects.toMatchObject({ code: 'ask' })
+    expect(await two.kv(id, 'd1').get('k')).toBe('much')
+    expect(await one.kv(id, 'd1').stored()).toMatchObject({ names: ['k'] }) // afresh, not what this tab counted before
+    await one.replace(T, S, ['k', 'gone'])
+    expect(await one.kv(id, 'd2').keys()).toEqual([])
+  })
+  it('finishing a removal leaves a plugin alone that another tab finished removing and installed again meanwhile', async () => {
+    const { f, one, two } = await both()
+    f.stores.get('plugins').set(id, rec('s', 'd1'))
+    f.stores.get('pmeta').set('removing:' + id, true)
+    const list = two.pendingRemovals
+    two.pendingRemovals = async () => {
+      const ids = await list()
+      expect(await one.finishRemovals()).toEqual([id])
+      await one.replace(rec('t', 'd2', zip))
+      await one.kv(id, 'd2').set('k', 'T')
+      return ids
+    }
+    expect(await two.finishRemovals()).toEqual([])
+    expect((await one.get(id)).sha256).toBe('t')
+    expect(await one.kv(id, 'd2').get('k')).toBe('T')
+  })
+  it('an install inherits nothing that lies under its id, and is refused when another tab installed first', async () => {
+    const { f, one, two } = await both()
+    f.stores.get('pdata').set(id + '\nlate', '1')
+    f.stores.get('pdata').set(id + '\n\u0001memo', '1')
+    f.stores.get('pmeta').set('removing:' + id, true)
+    await one.replace(rec('s', 'd1'))
+    expect(await one.kv(id, 'd1').keys()).toEqual([])
+    expect(await one.host(id, 'd1').get('memo')).toBe(null)
+    expect(await two.pendingRemovals()).toEqual([]) // or the next start would remove the new one
+    await expect(two.replace(rec('t', 'd2', zip))).rejects.toMatchObject(changed)
+  })
+
+  describe('records from before they named their data', () => {
+    const old = (sha256 = 's', source = repo) => { const r = rec(sha256, undefined, source); delete r.data; return r }
+    const seed = async (f, r) => { f.stores.get('plugins').set(id, r); f.stores.get('pdata').set(id + '\nk', '"mine"') }
+    it('get one id, whichever tab is first, and lose nothing', async () => {
+      const { f, one, two } = await both()
+      await seed(f, old())
+      const [a, b] = await Promise.all([one.adopt(id), two.adopt(id)])
+      expect(a.data).toMatch(/^[0-9a-f]{32}$/)
+      expect(b).toEqual(a)
+      expect(await two.kv(id, a.data).get('k')).toBe('mine')
+      expect(await one.adopt(id)).toEqual(a)
+      expect(await one.adopt('org.not.here')).toBe(null)
+    })
+    it('a tab that could not store the id goes on, until another tab does', async () => {
+      const { f, one, two } = await both()
+      await seed(f, old())
+      expect(await one.kv(id, undefined).get('k')).toBe('mine')
+      await two.adopt(id)
+      await expect(one.kv(id, undefined).get('k')).rejects.toMatchObject(changed)
+    })
+    it('an older page writing its own record back: the same package keeps the data, a replaced one does not get the new one’s', async () => {
+      const { f, one } = await both()
+      await seed(f, old())
+      const S = await one.adopt(id)
+      f.stores.get('plugins').set(id, { ...old(), enabled: false }) // turned off in the older page
+      await expect(one.kv(id, S.data).get('k')).rejects.toMatchObject(changed) // until the reload
+      expect(await one.adopt(id)).toMatchObject({ data: S.data, enabled: false })
+      expect(await one.kv(id, S.data).get('k')).toBe('mine')
+      // updated there from the same repository
+      f.stores.get('plugins').set(id, old('s2'))
+      expect((await one.adopt(id)).data).toBe(S.data)
+      // replaced here from elsewhere, then the older page puts the first one back
+      await one.replace(rec('t', 'd2', zip), rec('s2', S.data), ['k'])
+      await one.kv(id, 'd2').set('t', 'theirs')
+      f.stores.get('plugins').set(id, old())
+      const back = await one.adopt(id)
+      expect(back.data).not.toBe('d2')
+      expect(await one.kv(id, back.data).keys()).toEqual([])
+    })
   })
 })

@@ -199,7 +199,7 @@ export function checkAnnotation (data, manifest) {
 }
 
 /**
- * plugin: { id, name, manifest, granted: Set }. deps: see app.js `pluginDeps`.
+ * plugin: { id, name, manifest, granted: Set, data (whose stored data it may use, plugin-store.js) }. deps: see app.js `pluginDeps`.
  * -> { method: { perm, fn } }
  */
 export function buildApi (plugin, deps) {
@@ -209,7 +209,7 @@ export function buildApi (plugin, deps) {
   // one limiter per plugin however many times its API is built (the sandbox's and the interpreter's)
   const limiter = deps.limiters ? deps.limiters.get(id) || deps.limiters.set(id, createLimiter({ now: deps.now })).get(id) : createLimiter({ now: deps.now })
   let lastToast = -Infinity
-  const kv = () => deps.store.kv(id)
+  const kv = () => deps.store.kv(id, plugin.data)
   const entry = h => { const e = deps.lib.get(hash(h)); if (!e) throw new PluginError('not-found', 'not in the library'); return e }
   const player = name => (...a) => deps.player[name](...a)
   const adds = createBudget(BUDGETS.add, deps.now)

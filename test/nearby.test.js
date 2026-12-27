@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
   pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, answerBody
