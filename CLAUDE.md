@@ -968,19 +968,23 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `.ac3`/`.dts` files are not counted as audio (beside a film they are its other soundtracks), so they never reach the dock.
 * A Matroska film's slices for the converter (`mkvSlicer`): a cue gives a keyframe's time, and its cluster may begin up to a
   few seconds earlier, so a slice cut at the cue lost the last sound of its 10 s (up to 1.6 s, 0 to 6% of the chunks of a
-  film). The cluster after the slice is now asked when it begins and the slice goes on while that is too early. A slice's
+  film). The cluster after the slice is now asked when it begins and the slice goes on while that is too early. That look is a
+  read of its own of 64 bytes and at most 1 s: its bytes can lie in a torrent piece that is not there yet, and the slice
+  must not wait for them. Without an answer the slice ends at the cue, so its last sound can be missing, as before. A slice's
   sound goes to 48 kHz before ffmpeg places it: 44.1 and 32 kHz tracks lost more sound with every chunk. Checked in the
   vendored converter in headless Chrome: made AC3 and DTS files (length, gaps, the tone's place) and nine real films
   against native ffmpeg; 48 kHz output is unchanged byte for byte. Not checked by ear.
-  A slice in a gap of a DTS track makes ffmpeg fail; `soundless` (`pcm.js`) knows it by its words and it counts as silence.
+  A slice in a gap of a DTS track makes ffmpeg fail; `soundless` (`pcm.js`) knows it by its words and it counts as silence,
+  in a film of unknown length too (there an empty chunk is otherwise the end). Only for DTS: a TrueHD track whose every
+  packet is broken gives the same words, and that is a failure.
   The failed run damages the converter (later runs crash with "memory access out of bounds" or hang), so the next run gets a
   fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
-* Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read while the hidden player
-  probes, and settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
+* Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read first, and the hidden player
+  probes only when that gives no answer, fails or takes longer than 20 s. It settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
   them. Chrome skips an AC3 first track for a later AAC one, so one other track leaves it to the probe, as do no audio
-  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). A probe that
-  cannot tell waits 3 s more for the header; both stop when the player closes. While both run a film holds four of
-  the browser's six connections to the bridge (events, picture, probe, header), one more than before, until one of them knows. Checked
+  track, tracks after the clusters and every file that is not Matroska (AC3 in MP4 takes the probe's 1.6 s). Never both at
+  once: each holds one of the browser's six connections to the bridge, and with both a window whose film does not arrive
+  kept the film of a second window waiting. Checked
   in headless Chrome: on 19 real and 14 made files, no "silent" the probe did not also give, in about 10 ms instead of
   1.6 s; on five of them at 200 KB/s with nothing cached, no later than the probe alone; and in the page with a stand-in bridge. Not run: other
   browsers, a real swarm. A Matroska film with no audio track still goes through the probe, which calls it silent.

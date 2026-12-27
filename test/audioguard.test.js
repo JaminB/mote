@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST, exactReader, hasMetadata, headerVerdict, soundVerdict } from '../js/audioguard.js'
 
 describe('createChunkPlan', () => {
@@ -42,6 +42,13 @@ describe('createChunkPlan', () => {
       expect(p.converted(4, 5)).toEqual({ pad: false, last: 4 })
       expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
     }
+  })
+  it('without a duration a gap is silence, and the sound after it still comes', () => {
+    const p = createChunkPlan({ chunk: 10 })
+    p.converted(2, 10)
+    expect(p.converted(3, 0, true)).toEqual({ pad: true, last: Infinity })
+    expect(p.converted(4, 10)).toEqual({ pad: false, last: Infinity })
+    expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
   })
   it('a crash is retried in a fresh converter, then costs one chunk of silence', () => {
     const p = createChunkPlan({ chunk: 10, duration: 300 })
@@ -98,37 +105,36 @@ describe('headerVerdict: what the header says about the sound', () => {
   })
 })
 
-describe('soundVerdict: the header or the probe, whichever knows first', () => {
-  const later = (v, ms) => new Promise(resolve => setTimeout(() => resolve(v), ms))
-  it('takes the header\'s "silent" and stops the probe', async () => {
-    let probe
-    expect(await soundVerdict({ header: async () => 'silent', probe: s => { probe = s; return new Promise(() => {}) } })).toBe('silent')
-    expect(probe.aborted).toBe(true)
+describe('soundVerdict: the header first, the probe when it gives no answer', () => {
+  const stuck = () => new Promise(() => {})
+  it('takes the header\'s "silent" and never probes', async () => {
+    const probe = vi.fn()
+    expect(await soundVerdict({ header: async () => 'silent', probe })).toBe('silent')
+    expect(probe).not.toHaveBeenCalled()
   })
-  it('starts both at once, and a header still on its way does not hold up the probe', async () => {
-    const begun = []; let header
-    expect(await soundVerdict({ header: s => { begun.push('header'); header = s; return new Promise(() => {}) }, probe: async () => { begun.push('probe'); return 'ok' } })).toBe('ok')
-    expect(begun).toEqual(['header', 'probe'])
-    expect(header.aborted).toBe(true)
+  it('never has both reading at once: the probe starts after the header\'s end, or once its time is up and it is stopped', async () => {
+    let open = 0; let most = 0
+    const reads = (ms, v) => signal => new Promise(resolve => { most = Math.max(most, ++open); let ended = false; const end = () => { if (!ended) open--; ended = true; resolve(v) }; if (ms !== null) setTimeout(end, ms); signal.addEventListener('abort', end) })
+    expect(await soundVerdict({ header: reads(5, null), probe: reads(5, 'ok') })).toBe('ok')
+    expect(await soundVerdict({ header: reads(null, null), probe: reads(5, 'silent'), wait: 10 })).toBe('silent')
+    expect([open, most]).toEqual([0, 1])
   })
   it('leaves it to the probe when the header does not know, or cannot be read', async () => {
-    expect(await soundVerdict({ header: async () => null, probe: () => later('unknown', 5) })).toBe('unknown')
-    expect(await soundVerdict({ header: async () => { throw new Error('peers gone') }, probe: () => later('silent', 5) })).toBe('silent')
+    expect(await soundVerdict({ header: async () => null, probe: async () => 'unknown' })).toBe('unknown')
+    expect(await soundVerdict({ header: async () => { throw new Error('peers gone') }, probe: async () => 'silent' })).toBe('silent')
   })
-  it('a probe that cannot tell gives the header a little longer, not for ever', async () => {
-    expect(await soundVerdict({ header: () => later('silent', 20), probe: async () => 'unknown' })).toBe('silent')
-    expect(await soundVerdict({ header: () => later(null, 5), probe: async () => 'unknown' })).toBe('unknown')
-    expect(await soundVerdict({ header: () => new Promise(() => {}), probe: async () => 'unknown', wait: 10 })).toBe('unknown')
-  })
-  it('ends, and stops both, when the player closes', async () => {
-    const player = new AbortController(); const seen = []
-    const stalled = s => { seen.push(s); return new Promise(() => {}) }
-    const verdict = soundVerdict({ header: stalled, probe: stalled, signal: player.signal })
-    player.abort()
-    expect(await verdict).toBe('unknown')
-    expect(seen.map(s => s.aborted)).toEqual([true, true])
-    expect(await soundVerdict({ header: stalled, probe: stalled, signal: player.signal })).toBe('unknown')
-    expect(seen.length).toBe(2) // closed already: nothing is asked
+  it('ends, and stops what reads, when the player closes', async () => {
+    for (const header of [stuck, async () => null]) {
+      const player = new AbortController(); const seen = []
+      const verdict = soundVerdict({ header: s => { seen.push(s); return header() }, probe: s => { seen.push(s); return stuck() }, signal: player.signal })
+      await new Promise(resolve => setTimeout(resolve, 5))
+      player.abort()
+      expect(await verdict).toBe('unknown')
+      expect(seen.every(s => s.aborted)).toBe(true)
+      const asked = seen.length
+      expect(await soundVerdict({ header: s => seen.push(s), probe: stuck, signal: player.signal })).toBe('unknown')
+      expect(seen.length).toBe(asked) // closed already: nothing is asked
+    }
   })
 })
 
@@ -153,6 +159,11 @@ describe('hasMetadata: waiting for a film that may never load', () => {
 })
 
 describe('exactReader', () => {
+  it('with a time limit it asks once, and hands the limit on', async () => {
+    const read = vi.fn(async () => new Uint8Array(1))
+    await expect(exactReader(read)(0, 3, { ms: 50 })).rejects.toMatchObject({ kind: 'read' })
+    expect(read.mock.calls).toEqual([[0, 3, { ms: 50 }]])
+  })
   it('passes a whole read through', async () => {
     const read = exactReader(async (s, n) => new Uint8Array(n).fill(s))
     expect(await read(7, 3)).toEqual(Uint8Array.from([7, 7, 7]))

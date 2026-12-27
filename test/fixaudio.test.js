@@ -19,11 +19,12 @@ vi.mock('../vendor/ffmpeg/index.js', () => ({
 const { cancel, convertChunk } = await import('../js/fixaudio.js')
 
 afterEach(() => { cancel(); vi.unstubAllGlobals() })
+const DTS = 'Stream #0:1 -> #0:0 (dts (dca) -> pcm_s16le (native))'
 const converter = exec => { F.exec = exec; vi.stubGlobal('fetch', async () => new Response(new Uint8Array(8))) }
 
 describe('convertChunk', () => {
   it('a slice without sound that ffmpeg fails on is no sound, any other failure is one', async () => {
-    converter(async () => ({ code: 1, log: ['Cannot determine format of input stream 0:1 after EOF', 'Conversion failed!'] }))
+    converter(async () => ({ code: 1, log: [DTS, 'Cannot determine format of input stream 0:1 after EOF', 'Conversion failed!'] }))
     expect((await convertChunk(0)).length).toBe(0)
     converter(async () => ({ code: 1, log: ['Conversion failed!'] }))
     await expect(convertChunk(0)).rejects.toMatchObject({ kind: 'convert' })
@@ -31,7 +32,7 @@ describe('convertChunk', () => {
 
   it('the run after a slice without sound gets a fresh converter, without fetching it again', async () => {
     const by = []
-    converter(async (args, no) => { by.push(no); return by.length === 1 ? { code: 1, log: ['Cannot determine format of input stream 0:1 after EOF'] } : { out: new Uint8Array(4) } })
+    converter(async (args, no) => { by.push(no); return by.length === 1 ? { code: 1, log: [DTS, 'Cannot determine format of input stream 0:1 after EOF'] } : { out: new Uint8Array(4) } })
     const fetched = vi.fn(async () => new Response(new Uint8Array(8)))
     vi.stubGlobal('fetch', fetched)
     const ended = F.ended

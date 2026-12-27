@@ -4383,7 +4383,7 @@ const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memo
 // the caller removes. still(): the caller still wants it. needLength: a slice must also tell the file's
 // length (the dock's stand-in). -> a PcmPlayer source: { slicer } or a File
 async function convertSource (f, { kind, signal, set, name, still = () => true, needLength = false }) {
-  const raw = (start, length) => readRange(f, start, start + length - 1, 120000, signal) // rejects once cancelled
+  const raw = (start, length, { ms = 120000 } = {}) => readRange(f, start, start + length - 1, ms, signal) // rejects once cancelled
   const read = exactReader(raw)
   const quiet = e => { if (e.name === 'AbortError') throw e; return null }
   if (kind === 'mkv') {

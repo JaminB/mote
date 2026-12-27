@@ -156,8 +156,10 @@ describe('probeAgain: asking a file\'s length again', () => {
 
 describe('soundless: a run that failed only because its slice holds no sound', () => {
   // the vendored converter's words for a slice inside a gap of a DTS track
-  const gap = ['Cannot determine format of input stream 0:1 after EOF', 'Error marking filters as finished', 'Conversion failed!', 'Aborted()']
+  const map = codec => `  Stream #0:1 -> #0:0 (${codec} -> pcm_s16le (native))`
+  const gap = [map('dts (dca)'), 'Cannot determine format of input stream 0:1 after EOF', 'Error marking filters as finished', 'Conversion failed!', 'Aborted()']
   it('knows it by ffmpeg\'s words', () => expect(soundless(['Stream mapping:', ...gap])).toBe(true))
+  it('not for TrueHD, which says the same when every packet is broken', () => expect(soundless([map('truehd (native)'), ...gap.slice(1)])).toBe(false))
   it('not when packets were there and could not be read, nor any other failure', () => {
     expect(soundless(['[dca @ 0x1] Error submitting packet to decoder: Invalid data found', ...gap])).toBe(false)
     expect(soundless(['Conversion failed!', 'Aborted()'])).toBe(false)

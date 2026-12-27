@@ -73,6 +73,8 @@ function exec (f, args) {
   return run
 }
 
+const GAP = new Uint8Array(0) // what a slice in a gap of the track gives: no sound, and not the end either
+
 /**
  * Convert one chunk to interleaved 16-bit stereo PCM (empty = no audio in that time). Throws when ffmpeg fails.
  * The arguments (pcm.js chunkArgs): abs for a slice of the file that keeps its timestamps, gapless for a
@@ -85,7 +87,7 @@ export async function convertChunk (idx, { path = '/in/input', abs = false, star
   const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
   const work = (async () => {
     const { code, log } = await exec(f, chunkArgs({ idx, chunk: CH, sr: SR, path, out, abs, start, gapless, rate }))
-    if (code !== 0 && soundless(log)) { if (ff === f) cancel(); return new Uint8Array(0) } // damaged by it (soundless)
+    if (code !== 0 && soundless(log)) { if (ff === f) cancel(); return GAP } // damaged by it (soundless)
     const tail = log.slice(-4).join(' | ')
     if (code !== 0) throw fault(/matches no streams|no audio/i.test(tail) ? 'fatal' : 'convert', 'ffmpeg could not read the audio: ' + tail)
     const data = await f.readFile(out)
@@ -302,7 +304,7 @@ export class PcmPlayer {
         const f = await this.boot()
         const data = this.src ? await this.sliceChunk(f, idx, rate) : await this.converting(convertChunk(idx, { rate }))
         if (this.closed) return
-        const r = this.plan.converted(idx, data.byteLength / 4 / SR * rate) // seconds of the file it covers
+        const r = this.plan.converted(idx, data.byteLength / 4 / SR * rate, data === GAP) // seconds of the file it covers
         this.lastIdx = Math.min(this.lastIdx, r.last)
         if (idx > this.lastIdx) continue
         if (chunkRate(this.v.playbackRate) !== rate) continue // the speed changed meanwhile: made again
