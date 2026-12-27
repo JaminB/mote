@@ -165,22 +165,31 @@ export function renamePad (rec, id, name) {
 }
 
 /**
- * The phone's record (localStorage `mote:pad`): { v: 1, inst, name, buzz, surf?, tvs: [{ room, id, key, name, used, h? }] },
- * h: where that Mote's bridge says the phone's address (pad-meet.js),
+ * The phone's record (localStorage `mote:pad`): { v: 1, inst, name, buzz, surf?, tvs: [{ room, id, key, name, used, h?, was? }] },
+ * h: where that Mote's bridge says the phone's address (pad-meet.js); was: the pairing with the same Mote that this one
+ * replaced, { id, key, name, used, h? }, kept until this one has connected (withoutAdded),
  * the most recently used first; buzz: vibrate on presses (on unless turned off); surf: 'pad' or 'ring' (surfOf).
  * A new install starts with the touchpad; a record from before surf existed loads as it was (no surf: the
  * ring it had). A missing or bad install id gets a new one (fill), so a phone always has one.
  */
+const pairing = t => ({ id: t.id, key: t.key, name: cleanName(t.name), used: time(t.used), ...(decodeHint(t.h) && { h: t.h }) })
 export function checkPhone (raw, fill = defaultFill) {
   const ok = !!raw && typeof raw === 'object' && raw.v === 1
   const tvs = []
   for (const t of ok && Array.isArray(raw.tvs) ? raw.tvs.slice(0, 64) : []) {
     if (!t || !isRoom(t.room) || !isId(t.id) || !isKey(t.key) || tvs.some(q => q.room === t.room)) continue
-    tvs.push({ room: t.room, id: t.id, key: t.key, name: cleanName(t.name), used: time(t.used), ...(decodeHint(t.h) && { h: t.h }) })
+    tvs.push({ room: t.room, ...pairing(t), ...(isId(t.was?.id) && isKey(t.was.key) && { was: pairing(t.was) }) })
     if (tvs.length === MAX_TVS) break
   }
   const surf = !ok ? 'pad' : SURFACES.has(raw.surf) ? raw.surf : null
   return { v: 1, inst: ok && isInst(raw.inst) ? raw.inst : newInst(fill), name: ok ? cleanName(raw.name) : '', buzz: !ok || raw.buzz !== false, ...(surf && { surf }), tvs }
+}
+
+/** The stored text of that record -> the record, or null when it cannot be read (nothing stored is a new record). */
+export function readPhone (text) {
+  let raw
+  try { raw = JSON.parse(text ?? 'null') } catch { return null }
+  return raw === null || (raw.v === 1 && isInst(raw.inst)) ? checkPhone(raw) : null
 }
 
 /**
@@ -190,7 +199,9 @@ export function checkPhone (raw, fill = defaultFill) {
 export function addTv (rec, pair, now) {
   const r = checkPhone(rec)
   const old = r.tvs.find(t => t.room === pair.room)
-  const entry = { room: pair.room, id: pair.id, key: pair.key, name: old?.name ?? '', used: time(now), ...(decodeHint(pair.h) && { h: pair.h }) }
+  // one that never connected (no name yet) is nothing to go back to, but what it replaced is
+  const was = old?.was || (old?.name ? pairing(old) : null)
+  const entry = { room: pair.room, id: pair.id, key: pair.key, name: old?.name ?? '', used: time(now), ...(decodeHint(pair.h) && { h: pair.h }), ...(was && { was }) }
   const rest = r.tvs.filter(t => t.room !== pair.room).sort((a, b) => b.used - a.used)
   return { ...r, tvs: [entry, ...rest].slice(0, MAX_TVS) }
 }
@@ -200,7 +211,8 @@ export function usedTv (rec, room, name, now) {
   const r = checkPhone(rec)
   const t = r.tvs.find(x => x.room === room)
   if (!t) return r
-  return { ...r, tvs: [{ ...t, name: cleanName(name) || t.name, used: time(now) }, ...r.tvs.filter(x => x !== t)] }
+  // it works: what it replaced (was) is gone for good
+  return { ...r, tvs: [{ room, ...pairing(t), name: cleanName(name) || t.name, used: time(now) }, ...r.tvs.filter(x => x !== t)] }
 }
 
 /** The phone's record after the page of `room` said where its bridge answers now; '' forgets it. */
@@ -218,19 +230,20 @@ export function hintTv (rec, room, h) {
 }
 
 /**
- * Taking a new pairing back. addedTv(before, after, pair) says what addTv did: the pairing it replaced (the same Mote's
- * older one) and those it pushed out. withoutAdded(rec, was) undoes only that, on the record as it is now: what another
+ * Taking a new pairing back. addedTv(before, after, pair) says what addTv did: which pairings it pushed out (the one it
+ * replaced is in the entry, so that windows pairing with the same Mote share it). withoutAdded(rec, was) undoes only that, on the record as it is now: what another
  * window paired, renamed or forgot meanwhile stays, and so does a pairing with the same Mote made there since.
  */
 export function addedTv (before, after, pair) {
-  const a = checkPhone(before); const kept = new Set(checkPhone(after).tvs.map(t => t.room))
-  return { room: pair.room, id: pair.id, back: a.tvs.filter(t => t.room === pair.room || !kept.has(t.room)) }
+  const kept = new Set(checkPhone(after).tvs.map(t => t.room))
+  return { room: pair.room, id: pair.id, back: checkPhone(before).tvs.filter(t => t.room !== pair.room && !kept.has(t.room)) }
 }
 export function withoutAdded (rec, was) {
   const r = checkPhone(rec)
-  if (!r.tvs.some(t => t.room === was.room && t.id === was.id)) return r
+  const t = r.tvs.find(t => t.room === was.room && t.id === was.id)
+  if (!t) return r
   const rest = r.tvs.filter(t => t.room !== was.room)
-  const back = was.back.filter(t => !rest.some(x => x.room === t.room)).slice(0, MAX_TVS - rest.length)
+  const back = [...(t.was ? [{ room: t.room, ...t.was }] : []), ...was.back.filter(t => !rest.some(x => x.room === t.room))].slice(0, MAX_TVS - rest.length)
   return { ...r, tvs: [...rest, ...back].sort((a, b) => b.used - a.used) }
 }
 

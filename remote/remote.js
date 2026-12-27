@@ -11,7 +11,7 @@
 // this file, and a layer inside Mote. Nothing runs before mountRemote, and close() takes back all it started.
 import { h, icon, toast, modal as openModal } from '../js/ui.js'
 import { KNOWN_TRACKERS } from '../js/codec.js'
-import { parsePair, checkPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
+import { parsePair, checkPhone, readPhone, addTv, usedTv, hintTv, forgetTv, addedTv, withoutAdded, cleanName, surfOf, MAX_NAME } from '../js/pad-pair.js'
 import { connectPad } from '../js/pad-client.js'
 import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns } from '../js/pad-mount.js'
 import {
@@ -30,7 +30,8 @@ const arrow = d => { const s = icon('file'); s.firstChild.setAttribute('d', ARRO
 const at = rel => new URL(rel, import.meta.url).href // an address beside this file, whichever page mounted it
 
 /* ---- the phone's record (pad-pair.js checkPhone): the one thing this page keeps ---- */
-function load () { try { return checkPhone(JSON.parse(localStorage.getItem(STORE))) } catch { return checkPhone(null) } }
+// -> null when what is stored cannot be read: the list in memory is then the good one
+function load () { try { return readPhone(localStorage.getItem(STORE)) } catch { return null } }
 
 let current = null // the one mount of this page: two would take the connection from each other
 
@@ -66,7 +67,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)) } catch { return false } onChange(onNow()); return true }
 
   const S = {
-    rec: load(),
+    rec: load() || checkPhone(null),
     tv: null, // the entry of the Mote this remote drives now
     state: 'idle',
     saw: null, // what the last try that found the Mote but not a way to it saw (pad-link iceSaw)
@@ -204,12 +205,16 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function yieldNow () { drop(); S.wasLive = false; setState('elsewhere') }
   if (windows) windows.onmessage = e => { if (S.tv && S.tv.room === turn.room() && S.state !== 'elsewhere' && turn.hear(e.data, live())) yieldNow() }
 
+  // A window that is closed or put to sleep while it tries says nothing more, and another one would wait for it.
+  listen(window, 'pagehide', () => { if (!live()) giveUp() })
+  listen(document, 'freeze', () => { if (!live()) giveUp() })
+
   // A new pairing failed for good: what it replaced comes back, in the list as every window has it now, and the phone
   // says why on the Mote it had before.
   function undoPair (st) {
     const was = S.undo; S.undo = null
     giveUp()
-    S.rec = withoutAdded(load(), was); save()
+    S.rec = withoutAdded(load() || S.rec, was); save()
     toast(lineWords(statusLine(st, tvName(), { fresh: true }), w, tvName()).text, 'bad')
     const t = S.rec.tvs.find(x => x.room === was.from && !mine(x)) || first()
     if (t) switchTo(t); else { S.tv = null; setState('idle'); pairScreen() }
@@ -914,7 +919,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   // another one counts here at once, and this one never writes back a copy that misses it.
   listen(window, 'storage', e => {
     if (e.key !== STORE && e.key !== null) return
-    const next = otherWindow({ rec: load(), tv: S.tv })
+    const next = otherWindow({ rec: load() || S.rec, tv: S.tv })
     S.rec = next.rec
     if (next.gone) { drop(); S.undo = null; S.tv = null; S.wasLive = false; setState('idle'); shut(); return home() }
     if (S.tv) { S.tv = next.tv; drawHead() }

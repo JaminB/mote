@@ -233,6 +233,8 @@ describe('the page under the layer', () => {
     putAddress(p, '#/search?q=ab', { history, location })
     expect(put).toEqual([[{ d: 2 }, '/m/?x#/search?q=ab']])
     p.visit('#/remote'); expect(p.under('#/remote')).toBe('#/search?q=ab')
+    // put there while the layer is open (a share link read meanwhile): the caller is told to close it
+    expect(putAddress(p, '#/t/x', { history, location })).toEqual({ layer: 'close', draw: true }); expect(p.open()).toBe(false)
   })
   const at = () => overPage(h => h === '#/remote')
   it('opens over the page, which is not drawn again, there or on the way back', () => {

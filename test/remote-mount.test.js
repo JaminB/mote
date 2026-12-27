@@ -1,0 +1,160 @@
+// remote/remote.js itself, mounted over the small DOM of fakedom.js with a stand-in connection: what its rules
+// (tested in pad-*.test.js) are wired to. The other window of the browser is played by the test.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { El, doc, h as make } from './fakedom.js'
+import { newHost, newPad, checkPhone, addTv, usedTv, pairLink } from '../js/pad-pair.js'
+import { turns } from '../js/pad-mount.js'
+import { REPEAT_MS } from '../js/pad-remote.js'
+
+const tries = [] // connectPad's: { opts, yes(session), no(code) }
+vi.mock('../js/pad-client.js', () => ({
+  connectPad: opts => new Promise((resolve, reject) => {
+    const sess = { name: 'Den', f: 3, sent: [], send: m => sess.sent.push(m), close: vi.fn() }
+    tries.push({ opts, sess, yes: () => resolve(sess), no: code => reject(Object.assign(new Error(code), { code })) })
+  })
+}))
+const toasts = []
+vi.mock('../js/ui.js', () => ({ h: (...a) => make(...a), icon: () => make('svg', {}, make('path')), toast: t => toasts.push(t), modal: () => () => {} }))
+
+// what remote.js asks of an element beyond fakedom's
+const box = { left: 0, top: 0, width: 400, height: 700 }
+Object.defineProperties(El.prototype, {
+  hidden: { get () { return 'hidden' in this.attrs }, set (v) { if (v) this.attrs.hidden = ''; else delete this.attrs.hidden } },
+  className: { get () { return this.attrs.class || '' }, set (v) { this.attrs.class = v } },
+  classList: {
+    get () {
+      const all = () => new Set((this.attrs.class || '').split(/\s+/).filter(Boolean)); const put = s => { this.attrs.class = [...s].join(' ') }
+      return {
+        add: (...c) => put(new Set([...all(), ...c])),
+        remove: (...c) => { const s = all(); c.forEach(x => s.delete(x)); put(s) },
+        toggle: (c, on = !all().has(c)) => { const s = all(); on ? s.add(c) : s.delete(c); put(s) },
+        contains: c => all().has(c)
+      }
+    }
+  },
+  dataset: { get () { return new Proxy(this.attrs, { get: (t, k) => t['data-' + k], set: (t, k, v) => { t['data-' + k] = String(v); return true } }) } },
+  textContent: { get () { return this.children.map(c => c.isText ? c.text : c.textContent).join('') }, set (v) { this.replaceChildren(v) } },
+  firstChild: { get () { return this.children[0] } },
+  offsetWidth: { value: 0 }
+})
+Object.assign(El.prototype, {
+  getBoundingClientRect: () => box, getClientRects: () => [box], setPointerCapture () {}, scrollIntoView () {},
+  removeAttribute (k) { delete this.attrs[k] },
+  toggleAttribute (k, on) { if (on) this.attrs[k] = ''; else delete this.attrs[k] },
+  closest (sel) { for (let p = this; p?.tagName; p = p.parent) if (p.matches(sel)) return p; return null }
+})
+
+const STORE = 'mote:pad'
+const settle = () => vi.advanceTimersByTimeAsync(0)
+let store, layer, document, window, said, channel, link, other, mounted
+const S = () => window.__remote.S
+const saved = () => JSON.parse(store.get(STORE))
+const say = m => channel.onmessage({ data: structuredClone(m) }) // from the other window
+
+beforeEach(async () => {
+  vi.useFakeTimers({ now: 1e6 })
+  tries.length = toasts.length = 0; said = []; store = new Map()
+  layer = make('section'); layer.clientWidth = 400; layer.clientHeight = 700
+  document = doc(layer, make('div', { id: 'modal', hidden: true })); document.visibilityState = 'visible'
+  document.getElementById = id => document.querySelector('#' + id); document.activeElement = layer
+  window = make('window'); window.isSecureContext = true
+  for (const [k, v] of Object.entries({
+    document,
+    window,
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    navigator: { webdriver: true, onLine: true, userAgent: '', maxTouchPoints: 0 },
+    location: { href: 'https://mote.test/', origin: 'https://mote.test', hash: '' },
+    RTCPeerConnection: class {},
+    WebSocket: class {},
+    matchMedia: () => ({ matches: false }),
+    BroadcastChannel: class { constructor () { channel = this } postMessage (m) { said.push(m) } close () { this.shut = true } }
+  })) vi.stubGlobal(k, v)
+  const host = newHost(); const pad = newPad()
+  link = () => pairLink('https://mote.test/remote/', { room: host.room, ...newPad() })
+  store.set(STORE, JSON.stringify(usedTv(addTv(null, { room: host.room, ...pad }, 1), host.room, 'Den', 2)))
+  other = turns()
+  mounted = (await import('../remote/remote.js')).mountRemote(layer)
+  await settle()
+})
+afterEach(() => { mounted.close(); vi.useRealTimers(); vi.unstubAllGlobals() })
+
+const connected = async () => { tries.at(-1).yes(); await settle(); expect(S().state).toBe('live'); return tries.at(-1) }
+const claim = () => { vi.advanceTimersByTime(10); return other.claim(S().tv.room) }
+
+describe('one connection, two windows', () => {
+  it('a claim is not enough to take it: the other window has to be connected', async () => {
+    const t = await connected()
+    expect(said.at(-1)).toMatchObject({ got: true })
+    say(claim())
+    expect([S().state, t.sess.close.mock.calls.length]).toEqual(['live', 0])
+    say(other.have())
+    expect([S().state, t.sess.close.mock.calls.length]).toEqual(['elsewhere', 1])
+    await vi.advanceTimersByTimeAsync(120000); expect(tries).toHaveLength(1) // and it does not try again by itself
+  })
+  it('closed by the Mote for the other window: used there', async () => {
+    const t = await connected(); say(claim()); t.opts.onClose()
+    expect(S().state).toBe('elsewhere')
+  })
+  it('the other gave up: a break is a break, and is mended', async () => {
+    const t = await connected(); say(claim()); say(other.giveUp()); t.opts.onClose()
+    expect(S().state).toBe('lost')
+    await vi.advanceTimersByTimeAsync(1000); expect(tries).toHaveLength(2)
+  })
+  it('a try gives way at once, and is ended: it cannot push the other out later', () => {
+    say(claim())
+    expect([S().state, tries[0].opts.signal.aborted]).toEqual(['elsewhere', true])
+  })
+  it.each([['closed', () => window, 'pagehide'], ['put to sleep', () => document, 'freeze']])('a window %s while it tries says so; one that is connected does not', async (_, on, type) => {
+    on().dispatch(type); expect(said.at(-1)).toMatchObject({ end: true })
+    await connected(); const n = said.length
+    on().dispatch(type); expect(said).toHaveLength(n)
+  })
+  it('a try that fails says so', async () => {
+    tries[0].no('unreachable'); await settle()
+    expect([S().state, said.at(-1).end]).toEqual(['apart', true])
+  })
+})
+
+describe('ending it', () => {
+  it('close() ends the try under way and leaves no timer', async () => {
+    mounted.close()
+    expect(tries[0].opts.signal.aborted).toBe(true); expect(channel.shut).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('and the connection', async () => { const t = await connected(); mounted.close(); expect(t.sess.close).toHaveBeenCalledTimes(1) })
+})
+
+describe('a refused pairing', () => {
+  const pair = async () => {
+    layer.querySelector('.r-who') // the head is drawn
+    mounted.ask((await import('../js/pad-pair.js')).parsePair(link())); layer.querySelector('form').dispatch('submit', { preventDefault () {} }); await settle()
+  }
+  const refused = async () => { tries.at(-1).no('used'); await settle() }
+  it('gives back the one that worked and keeps what another window paired meanwhile', async () => {
+    const before = saved().tvs[0]; await pair()
+    expect(saved().tvs[0].id).not.toBe(before.id)
+    const b = { room: newHost().room, ...newPad() }
+    store.set(STORE, JSON.stringify(addTv(saved(), b, Date.now())))
+    await refused()
+    expect(saved().tvs.map(t => t.id).sort()).toEqual([before.id, b.id].sort())
+    expect(S().tv.id).toBe(before.id); expect(toasts).toHaveLength(1)
+  })
+  it('a stored list that cannot be read does not replace the one in memory', async () => {
+    const { inst, tvs: [before] } = saved(); await pair(); store.set(STORE, '{"v":1,"tv')
+    await refused()
+    expect(saved()).toEqual(checkPhone({ ...saved(), inst })); expect(saved().tvs).toEqual([before])
+  })
+})
+
+describe('the keyboard inside Mote', () => {
+  it('a held arrow steps as often as a held button; quick presses all count', async () => {
+    const { sess } = await connected()
+    sess.sent.length = 0
+    tries[0].opts.onMessage({ t: 'state', ack: 0, view: 'home', focus: '', typing: null, play: null, gesture: false, others: [], pivot: 'home', layer: 'page' })
+    const key = repeat => layer.dispatch('keydown', { key: 'ArrowDown', target: layer, repeat, preventDefault () {} })
+    key(false); for (let i = 0; i < 100; i++) { vi.advanceTimersByTime(30); key(true) }
+    expect(sess.sent.length).toBeGreaterThan(20); expect(sess.sent.length).toBeLessThanOrEqual(3000 / REPEAT_MS + 1)
+    sess.sent.length = 0; for (let i = 0; i < 5; i++) key(false)
+    expect(sess.sent.map(m => m.k)).toEqual(Array(5).fill('down'))
+  })
+})

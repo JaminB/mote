@@ -123,6 +123,9 @@ const rlayer = $('#remote-layer')
 const REMOTE_FULL = matchMedia('(max-width: 640px), (max-height: 560px)') // it covers the page (style.css .rlayer)
 const REMOTE_LOW = matchMedia('(max-height: 560px)') // and the dock
 const pageHash = () => RM.at.under(location.hash)
+// Puts hash in the address in place of the one there; the remote may have been opened meanwhile (a share link takes a
+// moment to read), and then it closes as it does when the user goes to another page.
+function putPage (hash) { if (putAddress(RM.at, hash).layer === 'close') shutRemote() }
 const pageRoute = () => parseRoute(pageHash())
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -1627,7 +1630,7 @@ async function drawRoute () {
 
 async function handlePairing (str) {
   const [port, token] = str.split('.')
-  putAddress(RM.at, '') // the token never lingers in the URL
+  putPage('') // the token never lingers in the URL
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
   await engine.init()
   await refreshCache()
@@ -1779,12 +1782,12 @@ function codeBlock (code) {
 
 async function handleShare (str, v) {
   let s
-  try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); putAddress(RM.at, ''); return showSection(parseRoute('')) }
+  try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); putPage(''); return showSection(parseRoute('')) }
   const cur = lib.get(s.hash)
   lib.upsert(s.hash, { n: cur?.n || s.name, tr: libraryTrackers(cur?.tr, s.trackers) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
   if (s.play) S.autoplay = { hash: s.hash, idx: s.file }
-  putAddress(RM.at, '#/t/' + s.hash)
+  putPage('#/t/' + s.hash)
   return showTorrent(s.hash, null)
 }
 
@@ -2472,7 +2475,7 @@ qInput.addEventListener('input', ev => {
   searchTimer = setTimeout(() => {
     const v = qInput.value
     const target = href.search(v.trim() ? v : '')
-    if (parseRoute(location.hash).view === 'search') { putAddress(RM.at, target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
+    if (parseRoute(location.hash).view === 'search') { putPage(target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
   }, 120)
 })
 qInput.addEventListener('keydown', ev => {
@@ -6115,7 +6118,7 @@ function showApps () {
   const one = appsLanding(PL.contrib.tabs)
   if (one && !RM.at.open()) {
     // replaceState fires no hashchange: plugins hear of the tab here, as they would from a link
-    putAddress(RM.at, one)
+    putPage(one)
     const t = parseRoute(one)
     PL.host?.emit('route', { view: 'plugin', pid: t.pid, tab: t.tab })
     return route()
