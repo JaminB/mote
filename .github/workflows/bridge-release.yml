@@ -12,7 +12,7 @@ on:
   push:
     tags: ['bridge-v*']
   pull_request:
-    paths: ['bridge/**', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs']
+    paths: ['bridge/**', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs']
   workflow_dispatch:
 
 permissions:
@@ -54,10 +54,15 @@ jobs:
           workspaces: bridge
           key: ${{ matrix.target }}
 
+      # RUSTFLAGS for every build below, Windows' +crt-static too: a RUSTFLAGS in a step would replace it, not add.
+      # The fetch comes first, since the script reads the names of the directories the sources are in.
+      - name: Short source paths
+        run: |
+          cargo fetch --locked
+          node ../scripts/bridge-paths.mjs env ${{ matrix.target }} | tee -a "$GITHUB_ENV"
+
       - name: Build (Windows)
         if: matrix.target == 'x86_64-pc-windows-msvc'
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static # no Visual C++ runtime to install
         run: |
           cargo build --release --locked --target ${{ matrix.target }}
           cp target/${{ matrix.target }}/release/mote-bridge.exe "$GITHUB_WORKSPACE/${{ matrix.out }}"
@@ -98,6 +103,13 @@ jobs:
           cp target/${{ matrix.target }}/release/mote-bridge .
           file mote-bridge
           tar --format=ustar -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+
+      # as the size budget: an error in a pull request, a warning on a tag
+      - name: No build machine paths in the program
+        run: >-
+          node ../scripts/bridge-paths.mjs check
+          ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'target/x86_64-pc-windows-msvc/release/mote-bridge.exe' || 'mote-bridge' }}
+          ${{ startsWith(github.ref, 'refs/tags/') && '--warn' || '' }}
 
       - uses: actions/upload-artifact@v7
         with:

@@ -384,6 +384,13 @@ the run's summary. A pull request with a file over budget, missing or not listed
 table's `Size + 1 %`) only in the pull request that needs it, with the reason in its text; lower it when a pull
 request shrinks the build. On a tag, over budget is a warning, and publishing never waits for this job.
 
+Build machine paths: `scripts/bridge-paths.mjs env <target>` gives the release builds their `RUSTFLAGS` (after `cargo fetch`):
+`--remap-path-prefix` writes `r` for the registry's directory and `g` for the git checkouts, so the program names no directory of the
+machine that built it and is smaller. `RUSTFLAGS` replaces, never adds: Windows' `+crt-static` is made there too, and no build step may set its own.
+aws-lc's C files need the compiler's own flag on Windows (`/d1trimfile`, undocumented, once per spelling of the directory). `check <program>`
+then fails a pull request whose program still names cargo's directory (a warning on a tag). The standard library's `/rustc/<hash>/…` stays: it is prebuilt.
+A build by hand has the whole paths; `log::src_tail` makes both read the same in `bridge.log`.
+
 Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then
 `cargo run -- --site http://127.0.0.1:8137` in `bridge/`.
 
@@ -584,6 +591,7 @@ scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
+scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```

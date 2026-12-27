@@ -1113,7 +1113,8 @@ fn site_text(target: &str, file: &str, line: u32) -> String {
 
 /// A source file as the compiler named it, from its last `src` directory on (only its name without
 /// one), `/` between parts: a crate from the registry is compiled from under the user's home, and
-/// the compiler's absolute path names it.
+/// the compiler's absolute path names it. A release is built with short paths instead (`r` for the
+/// registry, `g` for the git checkouts, scripts/bridge-paths.mjs), which read the same here.
 fn src_tail(file: &str) -> String {
     let parts: Vec<&str> = file.split(['/', '\\']).collect();
     let from = parts
@@ -1573,6 +1574,9 @@ mod tests {
         for f in [
             r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\librqbit-9.1.0\src\session.rs",
             "/home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librqbit-9.1.0/src/session.rs",
+            // as a release has them
+            "r/librqbit-9.1.0/src/session.rs",
+            r"g\rqbit-9a36188dd3e341f9\74c806d\crates\librqbit\src\session.rs",
         ] {
             assert_eq!(
                 panic_text(Some("boom"), Some((f, 3, 1)), None),
@@ -1611,6 +1615,37 @@ mod tests {
                 (Level::Info, "librqbit::torrent_state::initializing: Initial check results: have 1 MiB, needed 2 MiB torrent=3".to_string()),
             ]
         );
+    }
+
+    /// A release's short paths (scripts/bridge-paths.mjs) read as the whole ones did, so a line's
+    /// place, and what `Limiter` counts by, is the same in every build.
+    #[test]
+    fn a_short_source_path_reads_as_the_whole_one() {
+        for (short, whole, want) in [
+            (
+                "r/librqbit-utp-0.7.0/src/socket.rs",
+                "/home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librqbit-utp-0.7.0/src/socket.rs",
+                "src/socket.rs",
+            ),
+            (
+                r"r\tokio-1.54.2\src\sync\once_cell.rs",
+                r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.54.2\src\sync\once_cell.rs",
+                "src/sync/once_cell.rs",
+            ),
+            (
+                r"g\rqbit-9a36188dd3e341f9\74c806d\crates\librqbit\src\session.rs",
+                r"C:\Users\someone\.cargo\git\checkouts\rqbit-9a36188dd3e341f9\74c806d\crates\librqbit\src\session.rs",
+                "src/session.rs",
+            ),
+            (r"src\log.rs", "src/log.rs", "src/log.rs"),
+        ] {
+            assert_eq!(src_tail(short), want);
+            assert_eq!(src_tail(whole), want);
+            assert_eq!(
+                site_text("librqbit::session", short, 7),
+                site_text("librqbit::session", whole, 7)
+            );
+        }
     }
 
     /// Another program holding bridge.log without FILE_SHARE_DELETE (a tail) blocks the rename: the
