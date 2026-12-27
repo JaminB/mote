@@ -6684,7 +6684,7 @@ function bridgeAway () {
 // What stands above the fields on both tabs: settings waiting for a restart, or why there are none to change.
 function bridgeBar (info) {
   if (info.settings) return pendingBar(info, restartPlan(info, { remote: overLan(location) }))
-  return h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, noSettings(info)),
+  return h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, BR.restarting ? 'The bridge is restarting…' : noSettings(info)),
     h('button', { class: 'btn sm', type: 'button', data: { k: 'br-restart-held' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart this bridge'))
 }
 
@@ -6826,6 +6826,7 @@ async function newPairing () {
 }
 
 function pendingBar (info, plan) {
+  if (BR.restarting) return h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, 'The bridge is restarting…'))
   if (!info.pending?.length) return null
   return h('div', { class: 'notice bpending', role: 'status' },
     h('p', {}, plan.changes.replace('It starts again with', 'Waiting for a restart')),
