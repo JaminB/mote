@@ -936,7 +936,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   millisecond off from run to run (Matroska's times are whole milliseconds), as they did from chunk to chunk. In the page
   with a stand-in bridge: start, far seek, a burst of seeks, play without sound, an MP4 copied whole, a WMA in the dock.
   Three of about 100 starts stood 15 to 20 s for the converter's file from the local server, as whole downloads did in a
-  test without this code; not explained. Never run: the real bridge, a swarm, in-page WebTorrent, other browsers, a slow
+  test without this code, and one start at 1 MB/s took 39 s (25 to 27 s in its other runs) as a slice's read stood still;
+  neither is explained, and the times above leave these four out. Never run: the real bridge, a swarm, in-page WebTorrent, other browsers, a slow
   device (where converting counts), a real failing converter with cells, by ear.
 * Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read while the hidden player
   probes, and settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of
