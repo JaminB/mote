@@ -48,7 +48,7 @@ const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u
 // Names a plugin (or its tab and search labels) may not take: they would pass for Mote's own screens.
 export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 'shows', 'music', 'audiobooks', 'files', 'plugins', 'search', 'library', 'settings', 'bridge', 'open',
   // the navigation's own words (nav.js): its pivots, sub-pivots and the scope switch's built-in choices
-  'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice']
+  'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice', 'network', 'backup']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
 export const RETIRED = { 'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed' }
 export const retired = id => Object.hasOwn(RETIRED, id) ? RETIRED[id] : null

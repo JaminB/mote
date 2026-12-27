@@ -88,41 +88,46 @@ export function cacheMeter (state, info) {
 const sizeWords = n => n >= GB ? `${+(n / GB).toFixed(2)} GB` : `${Math.round(n / MB)} MB`
 const rateWords = n => `${+(n / MB).toFixed(2)} MB/s`
 
-// The groups and fields of the settings form, in order. help: one line under the field.
+// The groups and fields of the settings form, in order. tab: the settings tab that draws the group (nav.js).
 const GROUPS = [
-  { id: 'storage', label: 'storage', fields: ['cacheLimit'] },
-  { id: 'speed', label: 'speed', fields: ['downLimit', 'upLimit'] },
-  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'health', 'localDiscovery', 'meet', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'] },
-  { id: 'motes', label: 'your other Motes', fields: ['fromMotes'] },
-  { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] },
-  { id: 'startup', label: 'startup', fields: ['autostart'] }
+  { id: 'storage', tab: 'bridge', label: 'on disk', fields: ['cacheLimit'] },
+  { id: 'startup', tab: 'bridge', label: 'this program', fields: ['autostart'] },
+  { id: 'speed', tab: 'network', label: 'speed', fields: ['downLimit', 'upLimit'] },
+  { id: 'peers', tab: 'network', label: 'finding peers', fields: ['dht', 'trackerList', 'health', 'localDiscovery', 'peerLimit'] },
+  { id: 'inout', tab: 'network', label: 'sending and incoming', fields: ['upload', 'incoming', 'peerPort'] },
+  { id: 'devices', tab: 'network', label: 'other devices', fields: ['discover', 'meet', 'lan', 'fromMotes'] },
+  { id: 'plugins', tab: 'plugins', label: 'through the bridge', fields: ['fetch'] }
 ]
+// help: one line under the field, with what it tells others when it tells them something. more: the heading of
+// docs/bridge.md that says the rest (there is a test that it exists).
 const FIELDS = {
-  cacheLimit: { label: 'cache limit', kind: 'size', unit: 'GB', empty: 'default (20 GB)', help: 'Least recently played data is deleted beyond this. Kept files never count.' },
+  cacheLimit: { label: 'cache limit', kind: 'size', unit: 'GB', empty: 'default (20 GB)', help: 'Beyond it, what was played least recently is deleted. Kept files never count.' },
   downLimit: { label: 'download', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: '' },
   upLimit: { label: 'upload', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: 'Peers send faster to those who send back.' },
   dht: { label: 'dht', kind: 'toggle', help: 'Finds peers without trackers. Most torrents need it.' },
-  trackerList: { label: 'public tracker list', kind: 'toggle', help: 'Once a day the bridge fetches a list of public trackers from raw.githubusercontent.com (GitHub), which sees this computer’s address, so torrents find more peers. The trackers on it, chosen by the list’s maintainers, then get this computer’s address and the info-hashes of torrents that are not private, as any tracker does. Never for private torrents. Off: only the trackers built into the bridge.' },
-  health: { label: 'stream health', kind: 'toggle', help: 'Shows how well each torrent would stream. The bridge asks a few public trackers from its own list how many share it, which tells them this computer’s address and the torrents asked about, also ones only looked at. Never for private torrents.' },
-  localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Finds peers on this network. With incoming connections on, it also announces your running torrents to it.' },
-  meet: { label: 'meeting point', kind: 'toggle', help: 'Lets a phone used as a remote find this computer on your home network and over Tailscale: the bridge answers one question, “what is my address?”, for devices on this computer’s private networks. Windows may ask once to allow it.' },
-  upload: { label: 'send to peers', kind: 'toggle', help: 'While a torrent is fetching, never after it is done. Off: fetch only; some peers then send slower.' },
+  trackerList: { label: 'public tracker list', kind: 'toggle', more: 'finding-peers', help: 'Finds more peers through public trackers, which then see this computer’s address and the torrent. Never for private torrents.' },
+  health: { label: 'stream health', kind: 'toggle', more: 'finding-peers', help: 'Asks a few public trackers how many share a torrent, also one only looked at. They see this computer’s address.' },
+  localDiscovery: { label: 'local peer discovery', kind: 'toggle', more: 'finding-peers', help: 'Finds peers on this network.' },
+  meet: { label: 'meeting point', kind: 'toggle', more: 'other-devices', help: 'Lets a phone used as a remote find this computer, at home or over Tailscale.' },
+  upload: { label: 'send to peers', kind: 'toggle', help: 'Only while a torrent is fetching. Off: some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
-  incoming: { label: 'incoming connections', kind: 'toggle', help: 'On: this computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach it. It helps only if that port is forwarded to this computer by the router or a VPN. Anyone who connects and names a torrent that is running learns this computer has it. Windows may ask once to allow it.' },
+  incoming: { label: 'incoming connections', kind: 'toggle', more: 'sending-and-incoming', help: 'Lets peers on the internet connect to this computer; they can learn which torrents run here. Needs the port below forwarded.' },
   peerPort: { label: 'incoming port', kind: 'count', unit: '', empty: `default (${DEFAULT_PEER_PORT})`, help: 'The TCP port your router or VPN forwards to this computer.' },
-  lan: { label: 'lan mode', kind: 'toggle', help: 'Lets phones and other devices on this network use the bridge with its link. Anyone on the network who has the link can drive it.' },
-  fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge (needed for most search plugins).' },
+  lan: { label: 'lan mode', kind: 'toggle', more: 'other-devices', help: 'Any device on this network that has the bridge’s link can use it.' },
+  fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge. Most search plugins need it.' },
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' },
-  fromMotes: { label: 'play from your other Motes', kind: 'toggle', help: 'Another of your computers running Mote that ticked “can play from here” for this one gives the parts it has downloaded over your home network, and peers give the rest. Peers of that torrent may learn that a Mote is here, not who you are. Never for private torrents.' }
+  fromMotes: { label: 'play from your other Motes', kind: 'toggle', more: 'other-devices', help: 'Fetches from your other computers running Mote, where they allow it. Peers may learn that a Mote is here. Never for private torrents.' }
 }
+/** The settings tab that draws a field, or null: where a link to it leads. */
+export const fieldTab = key => GROUPS.find(g => g.fields.includes(key))?.tab ?? null
 // Why the switch is not offered on this computer (`fromMotes.why`), in words; any other reason in general.
 const MOTES_WHY = { 'owner-unknown': 'Playing from your other Motes is not available on this computer: here the bridge cannot tell which program connects to it.' }
 const MOTES_NOT_HERE = 'Playing from your other Motes is not available on this computer.'
 /** The line for `fromMotes.why`: a reason this page knows (its own key, never one inherited), else the general one. */
 export const motesWhy = why => typeof why === 'string' && Object.hasOwn(MOTES_WHY, why) ? MOTES_WHY[why] : MOTES_NOT_HERE
-/** Every field the settings form can show, in order: { key, group, label }. docs/bridge.md must name each label. */
-export const settingFields = () => GROUPS.flatMap(g => g.fields.map(key => ({ key, group: g.label, label: FIELDS[key].label })))
+/** Every field the settings can show, in order: { key, tab, group, label, more }. docs/bridge.md must name each label. */
+export const settingFields = () => GROUPS.flatMap(g => g.fields.map(key => ({ key, tab: g.tab, group: g.label, label: FIELDS[key].label, more: FIELDS[key].more ?? null })))
 const LOCKED = { lan: 'set by --lan when the bridge was started', cacheLimit: 'set by --cache-limit when the bridge was started', autostart: 'needs the installed bridge' }
 
 /**
@@ -137,6 +142,7 @@ export function settingsModel (info) {
   const pending = new Set(info.pending || [])
   return GROUPS.map(g => ({
     id: g.id,
+    tab: g.tab,
     label: g.label,
     // a bridge older than a field does not report it: leave it out rather than show a wrong value
     fields: g.fields.filter(key => key in info.settings && (key !== 'fromMotes' || motes != null)).map(key => {

@@ -4,7 +4,7 @@ Your library lives in your browser, and with the bridge also on your computer. T
 
 ## Back up your library
 
-Open **files**, then **backup** (also **import a library** on an empty home page, and **export or import** at the foot of the library views).
+Open **settings**, then **backup** (also **backup** beside **torrents** under **files**, **import a library** on an empty home page, and **export or import** at the foot of the library views).
 
 Under **export**, tick what goes in the file: **torrents and file lists** always, and if you like **progress and watched**, **edits**, **thumbnails**, and **plugins and their settings**. Each line shows how much it adds. Press **save file**: a file named like `mote-library-2026-12-25.mote` goes to your downloads.
 

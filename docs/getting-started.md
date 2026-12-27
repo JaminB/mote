@@ -54,7 +54,7 @@ The row of large words under the header is the sections:
 
 - **home**: what you are in the middle of (continue), recently added and recently played.
 - **movies**, **shows**, **music** and **audiobooks**: your library by kind. See [The library](library.md).
-- **files**: every torrent you added, what the bridge holds on disk, and the library's backup.
+- **files**: every torrent you added, what the bridge holds on disk, and a way to the library's backup.
 - **apps**: tabs that plugins add. It appears once a plugin adds one. See [Plugins and sources](plugins.md).
 - **devices**: this device and other libraries. Its tabs are **libraries** (this device and libraries linked to it), **nearby** (other bridges on your home network), **sharing** (sharing your list with other bridges) and **remotes** (a phone as a remote). Without the bridge only libraries and remotes are offered. See [Other devices and sharing](devices.md) and [Remotes](remotes.md).
 
@@ -64,7 +64,7 @@ In the header's corner, first what Mote is doing and connected to, then, after a
 - With the bridge, **fetching** and a number appear while it fetches something you chose to warm or keep. Select it to see what. See [Files on disk](files.md#keep-files-on-disk).
 - A ring with a dot in it, **remote**, appears while a phone controls this Mote. Select it to see which. See [Remotes](remotes.md).
 - **open** adds a torrent.
-- **settings** holds **plugins** and **bridge** (the running bridge's page and settings, see [The bridge](bridge.md)).
+- **settings** has four tabs: **plugins** (see [Plugins and sources](plugins.md)), **bridge** (the running bridge: what it fetches, its disk, updates) and **network** (how it connects), both in [The bridge](bridge.md#the-bridges-page), and **backup** (your library as a file, see [Backups](files.md)). Plugins and backup work without a bridge.
 - **help** opens these pages.
 
 The search box (press `/` to reach it) searches the whole library. Its syntax is in [The library](library.md#search).
