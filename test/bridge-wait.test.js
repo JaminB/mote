@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { holdsStream, bounded, waitWords, soon, createLooker, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
+import { holdsStream, bounded, waitWords, soon, createLooker, handOvers, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules() })
@@ -35,6 +35,17 @@ describe('nothing waits for ever', () => {
     soon(new Promise(() => {})).then(() => { drawn++ }); soon(Promise.reject(new Error('x'))).then(() => { drawn++ })
     await vi.advanceTimersByTimeAsync(0); expect(drawn).toBe(1)
     await vi.advanceTimersByTimeAsync(BOOT_MS); expect(drawn).toBe(2)
+  })
+})
+
+describe('a file handed to the browser\'s download manager', () => {
+  it('counts until the bridge has all of it; without a lasting cache, for as long as the page is open', () => {
+    const H = 'a'.repeat(40); const h = handOvers(); const have = {}
+    expect(h.waits(x => have[x], true)).toBe(false)
+    h.add(H, 1, 100); h.add(H, 0, 50)
+    expect(h.waits(x => have[x], true)).toBe(true); have[H] = [50, 99]; expect(h.waits(x => have[x], true)).toBe(true)
+    have[H] = [50, 100]; expect(h.waits(x => have[x], false)).toBe(true); expect(h.waits(x => have[x], true)).toBe(false)
+    delete have[H]; expect(h.waits(x => have[x], true)).toBe(false)
   })
 })
 
@@ -144,7 +155,8 @@ describe('the bridge\'s connections', () => {
     const sent = []; const body = { cancel: vi.fn(async () => {}) }
     vi.stubGlobal('fetch', async (url, init) => { sent.push([url, init.signal]); return { ok: true, body } })
     expect(await bridge.touch()).toBe(false) // in sight: the stream says it
-    doc.hidden = true; bridge.settle(); expect(await bridge.touch()).toBe(true)
+    doc.hidden = true; bridge.settle(); expect(chans).toHaveLength(1) // it hears the others from then on
+    expect(await bridge.touch()).toBe(true)
     expect(sent[0][0]).toMatch(/\/downloads$/); expect(sent[0][1]).toBeInstanceOf(AbortSignal); expect(body.cancel).toHaveBeenCalled(); expect(chans[0].sent).toBe(1)
     chans[0].onmessage(); await vi.advanceTimersByTimeAsync(19000); expect(await bridge.touch()).toBe(false)
     await vi.advanceTimersByTimeAsync(2000); expect(await bridge.touch()).toBe(true)

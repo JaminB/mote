@@ -14,6 +14,23 @@ export const BOOT_MS = 3000 // the first view is drawn after this, with or witho
 /** Does this page hold the events stream? away: the browser put it aside (bfcache); busy: it plays, or a phone controls it. */
 export const holdsStream = ({ hidden = false, busy = false, away = false } = {}) => !away && (!hidden || busy)
 
+/**
+ * Files this page handed to the browser's download manager, which never says when it is done. While one may still be
+ * fetched the page keeps its stream: a tab the browser froze sends nothing, but the bridge still counts an open stream.
+ * add(hash, idx, length); waits(bytesOf, keeps): is one still missing data? bytesOf(hash) -> the bridge's bytes per file,
+ * or null (not known: it waits). keeps: the bridge holds what it has without a page (not --no-cache); if not, to the end.
+ */
+export function handOvers () {
+  const files = new Map()
+  return {
+    add (hash, idx, length) { files.set(hash + ':' + idx, { hash, idx, length }) },
+    waits (bytesOf, keeps) {
+      if (keeps) for (const [k, f] of files) if (bytesOf(f.hash)?.[f.idx] >= f.length) files.delete(k)
+      return files.size > 0
+    }
+  }
+}
+
 /** The words for a request that got no answer. write: it may have been done all the same. */
 export const waitWords = write => write
   ? 'The bridge did not answer. It may have done it all the same: look before you try again.'

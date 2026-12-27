@@ -1973,8 +1973,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   view waits 3 s at most. A page without a stream still tells the bridge that it is there (`touch`: `GET /downloads` every 30 s,
   once for all tabs; hidden timers run once a minute at worst): the bridge forgets a page after 90 s (`page_alive`), then
   fetches nothing for a read without a viewing lease (a save by the browser's download manager, a player outside Mote), lets
-  that file be evicted and, with `--no-cache`, drops everything. A tab the browser froze or discarded says nothing, so such a
-  save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
+  that file be evicted and, with `--no-cache`, drops everything. A frozen tab says nothing, so a tab that handed a file to the
+  download manager keeps its stream until the bridge has the whole file (`handOvers`; with `--no-cache` until it is closed). A tab
+  the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
   something plays, downloads, is typed or a dialog is open. An unpaired page never looks. Checked headless against a

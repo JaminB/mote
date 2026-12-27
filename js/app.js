@@ -23,7 +23,7 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
-import { soon, createLooker, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
+import { soon, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
@@ -5181,7 +5181,7 @@ setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
 addEventListener('visibilitychange', () => updateViewing())
 // Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
-engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || viewingPlayers().some(p => p.playing && !p.ended))
+engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handed.waits(h => engine.liveStats(h)?.files, C.state?.cache?.persistent === true) || viewingPlayers().some(p => p.playing && !p.ended))
 setInterval(engine.settle, 1000) // playing in a tab out of sight began or ended
 setInterval(engine.touch, TOUCH_MS) // one out of sight, without a connection, still says that it is there
 addEventListener('visibilitychange', () => { engine.settle(); if (!document.hidden && engine.mode === 'bridge') refreshCache() })
@@ -5257,6 +5257,7 @@ audio.addEventListener('timeupdate', () => {
 
 /* --------------------------------------------------------------- downloading */
 
+const handed = handOvers()
 async function saveFile (hash, idx, dirHandle) {
   const k = key(hash, idx)
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
@@ -5277,6 +5278,7 @@ async function saveNow (hash, idx, dirHandle) {
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
+    if (engine.mode === 'bridge') handed.add(hash, idx, f.length)
     toast('Download started.')
     return
   }

@@ -36,7 +36,7 @@ export const downloads = () => (cfg?.alive && dl) || null
 // first message after opening again brings everything up to date (revisions, downloads, questions, torrents).
 export function settle () {
   const want = holdsStream({ hidden: globalThis.document?.hidden === true, busy: busy(), away })
-  if (!want && events && cfg) { resting = true; events.close(); events = null } else if (want && resting) { resting = false; quietTabs(); reopen?.() }
+  if (!want && events && cfg) { resting = true; events.close(); events = null; listen() } else if (want && resting) { resting = false; quietTabs(); reopen?.() }
 }
 export const busyWhen = fn => { busy = fn }
 // The bridge counts a page as in touch for 90 s after a request or a message of the stream (0.9.2 store/holds.rs
@@ -46,7 +46,7 @@ export const busyWhen = fn => { busy = fn }
 let tabs = null; let heard = 0
 export async function touch () {
   if (!resting || away || !cfg) return false
-  if (!tabs && globalThis.BroadcastChannel) { tabs = new BroadcastChannel('mote:touch'); tabs.onmessage = () => { heard = Date.now() } }
+  listen()
   if (toldLately(heard, Date.now())) return false
   try {
     const r = await fetch(cfg.base + '/downloads', { signal: AbortSignal.timeout(10000), cache: 'no-store' })
@@ -54,6 +54,10 @@ export async function touch () {
     tabs?.postMessage(1)
     return true
   } catch { return false } // no answer: the next one tries again
+}
+function listen () {
+  if (tabs || away || !globalThis.BroadcastChannel) return
+  tabs = new BroadcastChannel('mote:touch'); tabs.onmessage = () => { heard = Date.now() }
 }
 const quietTabs = () => { tabs?.close(); tabs = null; heard = 0 }
 // Long requests of a page the browser keeps aside (pagehide, persisted) would hold connections the others need. They are
