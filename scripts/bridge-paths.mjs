@@ -1,7 +1,7 @@
 // Keeps the build machine's directories out of the released bridge. No dependencies.
 //
 //   node scripts/bridge-paths.mjs env <target> >> "$GITHUB_ENV"     after `cargo fetch`: the build's RUSTFLAGS
-//   node scripts/bridge-paths.mjs check <program> [--warn]          exits 1 when the program names a cargo directory
+//   node scripts/bridge-paths.mjs check <program> [--warn]          exits 1 when the program names cargo's directory or the workspace
 //
 // The compiler writes a crate's source path into the program at every place that can panic or log, each with cargo's
 // whole directory in front. `r` stands for the registry's directory, `g` for the git checkouts. log.rs `src_tail` keeps
@@ -63,9 +63,9 @@ function main ([what, arg, flag, ...rest]) {
     return 0
   }
   if (what === 'check' && arg && (!flag || flag === '--warn') && !rest.length) {
-    const found = named(readFileSync(arg), process.platform === 'win32' ? [home, shortName(home)] : [home])
+    const found = named(readFileSync(arg), [home, ...(process.platform === 'win32' ? [shortName(home)] : []), ...(process.env.GITHUB_WORKSPACE ? [process.env.GITHUB_WORKSPACE] : [])])
     for (const [dir, n] of found) console.log(`::${flag ? 'warning' : 'error'}::${arg} names ${dir} ${n} times (scripts/bridge-paths.mjs)`)
-    if (!found.length) console.log(`${arg} names no cargo directory`)
+    if (!found.length) console.log(`${arg} names neither cargo's directory nor the workspace`)
     return found.length && !flag ? 1 : 0
   }
   console.error('usage: node scripts/bridge-paths.mjs env <target> | check <program> [--warn]')
