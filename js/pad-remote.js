@@ -387,6 +387,7 @@ export const REMOTE_TEXT = {
   nothing: 'Nothing playing.',
   insecure: 'The remote needs https.',
   unsaved: 'This phone could not save the pairing, so it did not use the link. Free some storage and try again.',
+  notForgotten: 'This phone could not save that. Nothing changed.',
   refused: 'Do that on the TV itself.',
   goRefused: 'Close what is open on the TV first.',
   touch: 'swipe to move · tap for ok',

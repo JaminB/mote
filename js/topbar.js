@@ -27,9 +27,10 @@ const MARK_NAME = 12 // characters of a Mote's name in the mark
 const short = name => [...name].length > MARK_NAME ? [...name].slice(0, MARK_NAME - 1).join('').trimEnd() + '…' : name
 
 /**
- * The remote mark: a ring with a dot, teal while anything is connected. remotes: the names of the phones connected to
+ * The remote mark: a ring with a dot, teal while connected. remotes: the names of the phones connected to
  * this Mote now. control: the Mote this device is a remote of ({ name, live }: the one connected, else the one used
- * last), or null. With one, a press always opens the remote, whose menu leads on to the phones.
+ * last), or null. With one, a press always opens the remote, whose menu leads on to the phones: the mark then says
+ * how that Mote is, and only its title names the phones.
  */
 export function remoteMark ({ remotes = [], control = null } = {}) {
   const n = remotes.length
@@ -38,8 +39,8 @@ export function remoteMark ({ remotes = [], control = null } = {}) {
     return {
       id: 'remote-mark',
       shown: true,
-      live: control.live || n > 0,
-      text: control.live && control.name ? short(control.name) : n > 1 ? n + ' remotes' : 'remote',
+      live: control.live,
+      text: control.live && control.name ? short(control.name) : 'remote',
       title: [control.live ? `This device controls ${who}` : `Open the remote for ${who}`, n && `${remotes.join(', ')} ${n > 1 ? 'are' : 'is'} connected`].filter(Boolean).join('. '),
       href: href.remote()
     }

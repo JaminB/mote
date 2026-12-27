@@ -1,5 +1,7 @@
-// A lint rule for a renamed local that left its old name behind where a function of the module has it too: the code
-// stays valid and compares the function itself (test/lint-names.test.js holds the line as it was).
+// Mote's own lint rules, each for a mistake that passed every test (test/lint-names.test.js holds the lines as they were).
+
+// A renamed local that left its old name behind where a function of the module has it too: the code stays valid and
+// compares the function itself.
 
 /** The variable a name refers to when it is a function of the module itself (function f, or const f = () => …), else null. */
 function moduleFunction (scope, name) {
@@ -27,4 +29,25 @@ const calledNotCompared = {
   }
 }
 
-export default { rules: { 'called-not-compared': calledNotCompared } }
+// A const, let or class of the module below its first top-level await, used inside a function: what runs while the
+// module still waits there (the first page drawn, an event) would read it too early. A function may stand anywhere.
+const readyBeforeStart = {
+  meta: { type: 'problem', schema: [], messages: { late: "'{{name}}' is used by a function that may run before the module gets here: make it a function, or put it above the start" } },
+  create (context) {
+    let start = null
+    const inFunction = node => { for (let p = node.parent; p; p = p.parent) if (/Function/.test(p.type)) return true; return false }
+    return {
+      AwaitExpression (node) { if (!start && !inFunction(node)) start = node },
+      'Program:exit' (program) {
+        const scope = start && context.sourceCode.getScope(program).childScopes.find(s => s.type === 'module')
+        for (const v of scope?.variables || []) {
+          const d = v.defs[0]
+          if (!d || !(d.type === 'ClassName' || (d.type === 'Variable' && d.parent.kind !== 'var')) || d.node.range[0] < start.range[0]) continue
+          if (v.references.some(r => r.from.variableScope !== scope)) context.report({ node: d.name, messageId: 'late', data: { name: v.name } })
+        }
+      }
+    }
+  }
+}
+
+export default { rules: { 'called-not-compared': calledNotCompared, 'ready-before-start': readyBeforeStart } }

@@ -751,7 +751,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
         h('li', {}, h('button', { type: 'button', onclick: () => pairScreen() }, h('span', { class: 'r-nm' }, '+ ' + TEXT.pairHead)))))
   }
 
-  function say (text) { if (S.el.live) { S.el.live.textContent = ''; setTimeout(() => { S.el.live.textContent = text }, 50) } }
+  function say (text) { const el = S.el.live; if (el) { el.textContent = ''; setTimeout(() => { el.textContent = text }, 50) } } // el: the screen may be another by then
 
   /* ---- screens ---- */
   function drawPad () {
@@ -833,7 +833,10 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
 
   function forget (t) {
-    S.rec = forgetTv(S.rec, t.room); save(); S.undo = null
+    const before = S.rec
+    S.rec = forgetTv(before, t.room)
+    if (!save()) { S.rec = before; toast(TEXT.notForgotten, 'bad'); return }
+    if (S.undo?.room === t.room) S.undo = null // what another pairing replaced stays known
     if (S.tv?.room !== t.room) { if (S.el.down && !S.el.down.hidden) drawStatus(); return }
     drop()
     S.tv = null; S.wasLive = false; setState('idle')

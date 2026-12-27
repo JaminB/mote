@@ -2,7 +2,7 @@
 // (tested in pad-*.test.js) are wired to. The other window of the browser is played by the test.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { El, doc, h as make } from './fakedom.js'
-import { newHost, newPad, checkPhone, addTv, usedTv, pairLink } from '../js/pad-pair.js'
+import { newHost, newPad, checkPhone, addTv, usedTv, pairLink, MAX_TVS } from '../js/pad-pair.js'
 import { turns } from '../js/pad-mount.js'
 import { REPEAT_MS } from '../js/pad-remote.js'
 
@@ -139,6 +139,16 @@ describe('a refused pairing', () => {
     expect(saved().tvs.map(t => t.id).sort()).toEqual([before.id, b.id].sort())
     expect(S().tv.id).toBe(before.id); expect(toasts).toHaveLength(1)
   })
+  it('another Mote forgotten meanwhile: what the pairing pushed out of the full list still comes back', async () => {
+    let rec = saved(); while (rec.tvs.length < MAX_TVS) rec = addTv(rec, { room: newHost().room, ...newPad() }, 10 + rec.tvs.length)
+    store.set(STORE, JSON.stringify(rec)); window.dispatch('storage', { key: STORE })
+    const oldest = rec.tvs.at(-1); const other = rec.tvs[3]
+    const p = { room: newHost().room, ...newPad() }
+    mounted.ask(p); layer.querySelector('form').dispatch('submit', { preventDefault () {} }); await settle()
+    expect(saved().tvs.some(t => t.id === oldest.id)).toBe(false)
+    mounted.forget(other.room); await refused()
+    expect(saved().tvs.map(t => t.id).sort()).toEqual(rec.tvs.filter(t => t !== other).map(t => t.id).sort())
+  })
   it('a stored list that cannot be read does not replace the one in memory', async () => {
     const { inst, tvs: [before] } = saved(); await pair(); store.set(STORE, '{"v":1,"tv')
     await refused()
@@ -177,6 +187,25 @@ describe('mounted again, with the pairing not connected yet', () => {
     expect(tries[1].sess.close).toHaveBeenCalledTimes(1); expect(now).toHaveBeenLastCalledWith({ room: '', live: false })
     document.dispatch('visibilitychange'); window.dispatch('online'); await settle(); expect(tries).toHaveLength(2)
   })
+})
+
+describe('forgetting a Mote', () => {
+  it('ends the connection to it, and it is gone from the record', async () => {
+    const { sess } = await connected(); mounted.forget(S().tv.room)
+    expect([saved().tvs, S().tv, S().state, sess.close.mock.calls.length]).toEqual([[], null, 'idle', 1])
+  })
+  it('not saved: said, and nothing changed, so that it can be tried again', async () => {
+    const { sess } = await connected(); const { room } = S().tv; const put = store.set
+    store.set = () => { throw new Error('full') }
+    mounted.forget(room)
+    expect([toasts, S().state, S().rec.tvs.length, sess.close.mock.calls.length]).toEqual([['This device could not save that. Nothing changed.'], 'live', 1, 0])
+    store.set = put; mounted.forget(room); expect(saved().tvs).toEqual([])
+  })
+})
+
+it('what is read out goes to the screen it was said on, though another is drawn by then', async () => {
+  await connected(); const { live } = S().el; mounted.ask({ room: newHost().room, ...newPad() })
+  vi.advanceTimersByTime(60); expect(live.textContent).toBe('Connected to Den.')
 })
 
 describe('the keyboard inside Mote', () => {
