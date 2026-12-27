@@ -11,7 +11,7 @@
 // opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
-import { grantDiff, retired } from './plugin-manifest.js'
+import { grantDiff, retired, newNameProblems, defaults, pick } from './plugin-manifest.js'
 import { providerInput } from './plugin-sources.js'
 
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
@@ -222,6 +222,8 @@ export function createPluginHost (opts) {
   async function install (pkg, { source, granted }) {
     const m = pkg.manifest
     if (plugins.has(m.id)) throw new PluginError('exists', `${m.name} is already installed`)
+    const taken = newNameProblems(m, source)
+    if (taken.length) throw new PluginError('invalid', taken[0])
     if (grantDiff(granted, m).consent) throw new PluginError('consent', 'the user did not agree to everything this plugin asks for')
     const t = now()
     const rec = {
@@ -318,9 +320,17 @@ export function createPluginHost (opts) {
     const p = plugins.get(id)
     if (!p) return
     notRemoving(p)
-    p.rec = { ...p.rec, settings: { ...p.rec.settings, ...pick(values, p.rec.manifest) } }
-    await save(p)
-    emitTo(id, 'settings', p.rec.settings)
+    // stored first, as an update is: a store that is full must not leave settings that look saved until the reload.
+    // Written again on top of whatever changed the record meanwhile (turned off, updated)
+    let was, next
+    do {
+      was = p.rec
+      next = { ...was, settings: { ...was.settings, ...pick(values, was.manifest) } }
+      await store.put(next)
+    } while (p.rec !== was)
+    p.rec = next
+    changed()
+    emitTo(id, 'settings', next.settings)
   }
 
   /** Stop every search, list or detail the interpreter is still running (the user left the screen). */
@@ -351,21 +361,4 @@ export function createPluginHost (opts) {
   }
 }
 
-function defaults (m) {
-  const out = {}
-  for (const s of m.contributes.settings) out[s.key] = s.default
-  return out
-}
-// Only declared settings, each of its declared type.
-export function pick (values, m) {
-  const out = {}
-  for (const s of m.contributes.settings) {
-    const v = values?.[s.key]
-    if (v === undefined) continue
-    if (s.type === 'toggle' && typeof v === 'boolean') out[s.key] = v
-    else if (s.type === 'number' && v !== '' && v !== null && Number.isFinite(+v)) out[s.key] = +v
-    else if (s.type === 'text' && typeof v === 'string') out[s.key] = v.slice(0, 200)
-    else if (s.type === 'select' && s.options.some(o => o.value === v)) out[s.key] = v
-  }
-  return out
-}
+export { pick }

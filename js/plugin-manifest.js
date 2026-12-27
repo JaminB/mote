@@ -49,10 +49,28 @@ const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u
 export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 'shows', 'music', 'audiobooks', 'files', 'plugins', 'search', 'library', 'settings', 'bridge', 'open',
   // the navigation's own words (nav.js): its pivots, sub-pivots and the scope switch's built-in choices
   'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice']
+// Names Mote took once plugins could already have them: refused only where the plugin is not installed yet
+// (newNameProblems), so one that has such a name goes on working and updating, and can be restored.
+export const LATER_NAMES = ['network', 'backup']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
 export const RETIRED = { 'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed' }
 export const retired = id => Object.hasOwn(RETIRED, id) ? RETIRED[id] : null
-const imitates = v => RESERVED_NAMES.includes(v.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ''))
+const among = (names, v) => names.includes(v.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ''))
+const imitates = v => among(RESERVED_NAMES, v)
+/**
+ * Whether an install from there brings back what was already had: a library file and the bridge's copy hold
+ * only what was once installed. Neither proves it, so the consent dialog stands as for any install.
+ */
+export const restores = source => source?.kind === 'library' || source?.kind === 'disk'
+/** Why a checked manifest may not be installed anew from this source: a name of LATER_NAMES. [] when it may. */
+export function newNameProblems (m, source = null) {
+  if (restores(source)) return []
+  const c = m.contributes || {}
+  return [
+    among(LATER_NAMES, m.name) && `"name" must not be "${m.name.trim().slice(0, 40)}": that is one of Mote's own names`,
+    ...['search', 'media', 'tabs', 'actions'].map(k => (c[k] || []).some(e => among(LATER_NAMES, e.label)) && `"contributes.${k}.label" must not be one of Mote's own names`)
+  ].filter(Boolean)
+}
 // Names that only ever mean "this machine" or "my network": never a host a plugin may reach.
 const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion', 'test', 'invalid', 'example',
   // public names that answer with any address you write into them, loopback and LAN included
@@ -343,6 +361,28 @@ export function consentLines (manifest) {
     hosts: [...manifest.hosts]
   }
 }
+
+/** A plugin's settings before the user changed any. */
+export function defaults (m) {
+  const out = {}
+  for (const s of m.contributes.settings) out[s.key] = s.default
+  return out
+}
+// Only declared settings, each of its declared type.
+export function pick (values, m) {
+  const out = {}
+  for (const s of m.contributes.settings) {
+    const v = values?.[s.key]
+    if (v === undefined) continue
+    if (s.type === 'toggle' && typeof v === 'boolean') out[s.key] = v
+    else if (s.type === 'number' && v !== '' && v !== null && Number.isFinite(+v)) out[s.key] = +v
+    else if (s.type === 'text' && typeof v === 'string') out[s.key] = v.slice(0, 200)
+    else if (s.type === 'select' && s.options.some(o => o.value === v)) out[s.key] = v
+  }
+  return out
+}
+/** Of the values a file brings, those the plugin takes and does not have yet: all an import may offer. -> {} when nothing would change */
+export const changedSettings = (values, m, current) => Object.fromEntries(Object.entries(pick(values, m)).filter(([k, v]) => current?.[k] !== v))
 
 /**
  * An update against what was granted: new permissions or hosts need the user's consent again.

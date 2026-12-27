@@ -1,8 +1,11 @@
-import { describe, it, expect } from 'vitest'
-import { LIMITS, PARTS, fileName, fileKind, select, countParts, pluginSection, pack, packBackup, measure, unpack, clean, cleanPicture, errorText, LibFileError } from '../js/libfile.js'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { LIMITS, PARTS, fileName, fileKind, select, countParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, clean, cleanPicture, errorText, LibFileError } from '../js/libfile.js'
 import { migrate, cleanOverride } from '../js/library.js'
 import { b64uEncode } from '../js/codec.js'
 import { ZIP_LIMITS } from '../js/plugin-zip.js'
+import { createPluginStore } from '../js/plugin-store.js'
+import { memoryBackend } from '../js/detail.js'
+import { MemStorage } from './storage.js'
 
 const H = n => String(n).padStart(40, '0')
 const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
@@ -75,7 +78,7 @@ describe('select', () => {
 
 describe('pack and unpack', () => {
   it('round-trips items, stamps, collections, plugins and meta', async () => {
-    const plug = await pluginSection([hostRow])
+    const plug = await pluginSection([hostRow], { settings: true })
     const bytes = await pack(fixture(), plug, { now: 1766200000000 })
     expect([bytes[0], bytes[1]]).toEqual([0x1f, 0x8b])
     const r = await unpack(bytes, opts)
@@ -260,9 +263,10 @@ describe('clean', () => {
 
 describe('measure and pluginSection', () => {
   it('counts each part and sizes it close to the packed file', async () => {
-    const plug = await pluginSection([hostRow])
+    const plug = await pluginSection([hostRow], { settings: true })
     const p = fixture()
     const m = await measure(p, plug)
+    expect(m.settings.n).toBe(1)
     expect(m.torrents.n).toBe(2)
     expect(m.progress.n).toBe(2)
     expect(m.edits.n).toBe(1)
@@ -273,6 +277,7 @@ describe('measure and pluginSection', () => {
     const packed = (await pack(p, plug)).length
     expect(Math.abs(sum - packed) / packed).toBeLessThan(0.6) // tiny fixture: gzip headers dominate
     const empty = await measure({ items: [{ h: H(1) }], cols: [] }, null)
+    expect(empty.settings).toEqual({ n: 0, bytes: 0 })
     expect([empty.progress.n, empty.edits.n, empty.art.n, empty.plugins.n]).toEqual([0, 0, 0, 0])
     expect([empty.progress.bytes, empty.edits.bytes, empty.art.bytes, empty.plugins.bytes]).toEqual([0, 0, 0, 0])
     expect(countParts(null)).toEqual({ torrents: 0, progress: 0, edits: 0, art: 0 })
@@ -294,9 +299,72 @@ describe('measure and pluginSection', () => {
 
   it('never writes what was granted or the manifest', async () => {
     const [p] = await pluginSection([hostRow])
-    expect(Object.keys(p).sort()).toEqual(['bytes', 'enabled', 'id', 'name', 'settings', 'sha256', 'source', 'version', 'zip'])
+    expect(Object.keys(p).sort()).toEqual(['bytes', 'enabled', 'id', 'name', 'sha256', 'source', 'version', 'zip'])
     expect(await pluginSection(null)).toEqual([])
-    const [q] = await pluginSection([{ rec: { ...hostRow.rec, enabled: false, settings: undefined } }])
+    const [q] = await pluginSection([{ rec: { ...hostRow.rec, enabled: false, settings: undefined } }], { settings: true })
     expect(q.enabled).toBe(false); expect(q.settings).toEqual({})
+  })
+
+  it('writes settings only when their tick and the plugins’ are on, and sizes them apart', async () => {
+    const bare = { ...hostRow, rec: { ...hostRow.rec, id: 'io.example.q', settings: {} } }
+    const plug = await pluginSection([hostRow, bare], { settings: true })
+    expect(choosePlugins(plug, { plugins: true, settings: true })).toEqual(plug)
+    expect(choosePlugins(plug, { plugins: true, settings: false })).toEqual(await pluginSection([hostRow, bare]))
+    expect(choosePlugins(plug, { plugins: false, settings: true })).toBe(null)
+    expect(choosePlugins(null, { plugins: true, settings: true })).toBe(null)
+    expect(plug[0].settings).toEqual({ key: 'x' }) // the section itself is left alone
+    const m = await measure(fixture(), plug)
+    expect([m.plugins.n, m.settings.n]).toEqual([2, 1])
+    expect(m.plugins.bytes).toBe((await measure(fixture(), await pluginSection([hostRow, bare]))).plugins.bytes)
+  })
+})
+
+describe('a plugin that came from a file, saved again', () => {
+  it('names the repository as a claim, and not the file it came from', async () => {
+    const from = source => pluginSection([{ rec: { ...hostRow.rec, source } }]).then(p => p[0].source)
+    expect(await from({ kind: 'library', name: 'mine.mote', address: 'github.com/a/b' })).toEqual({ kind: 'library', address: 'github.com/a/b' })
+    expect(await from({ kind: 'library', name: 'mine.mote' })).toEqual({ kind: 'library' })
+    expect(await from({ kind: 'repo', address: 'github.com/a/b' })).toEqual({ kind: 'repo', address: 'github.com/a/b' })
+    const again = await unpack(await pack(fixture(), [{ ...(await pluginSection([hostRow]))[0], source: { kind: 'library', address: 'github.com/a/b' } }]), opts)
+    expect(again.plugins[0].source).toEqual({ kind: 'library', address: 'github.com/a/b' })
+  })
+})
+
+describe('what a file may hold', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
+  it('never a pairing, a grant or a plugin’s own data; its settings only when ticked', async () => {
+    const storage = new MemStorage()
+    vi.stubGlobal('localStorage', storage)
+    for (const k of ['mote:bridge', 'mote:pads', 'mote:pad']) storage.setItem(k, JSON.stringify({ x: 'MARK-' + k }))
+    vi.resetModules()
+    const lib = await import('../js/library.js')
+    lib.configure({ backend: { ...memoryBackend(), durable: true } })
+    await lib.load()
+    await lib.applyImport({ put: [{ h: H(1), n: 'Sintel', u: 5 }] })
+    const store = createPluginStore(null)
+    await store.put({ ...hostRow.rec, granted: { permissions: ['MARK-grant'], hosts: ['MARK-host'] }, settings: { key: 'MARK-settings' } })
+    await store.kv('io.example.p').set('k', 'MARK-pdata')
+    const list = (await store.list()).map(rec => ({ id: rec.id, rec }))
+    const snap = await lib.snapshot()
+    expect(snap.items).toHaveLength(1)
+    const plug = await pluginSection(list, { settings: true })
+    const marks = async parts => (await gunzip(await pack(snap, choosePlugins(plug, parts)))).match(/MARK-[\w:]+/g)
+    expect(await marks({ plugins: true, settings: false })).toBe(null)
+    expect(await marks({ plugins: true, settings: true })).toEqual(['MARK-settings'])
+  })
+
+  it('keeps the envelope earlier versions read, and opens a file they wrote', async () => {
+    const plug = await pluginSection([hostRow], { settings: true })
+    const out = await pack(fixture(), choosePlugins(plug, { plugins: true, settings: false }))
+    const j = JSON.parse(await gunzip(out))
+    expect([j.v, j.mote.f]).toEqual([2, 1])
+    expect(j.mote.parts).toEqual(PARTS)
+    expect((await unpack(out, opts)).plugins[0]).toMatchObject({ id: 'io.example.p', settings: {}, zip: ZIP })
+    // as 0.10.0 writes one: the settings always inside each plugin
+    const old = await gzip(JSON.stringify({ v: 2, mote: { kind: 'library', f: 1, made: 1, parts: PARTS }, ...fixture(), plugins: [{ id: 'io.example.p', name: 'P', version: '1.0.0', sha256: 'a'.repeat(64), bytes: ZIP.length, zip: b64uEncode(ZIP), source: { kind: 'zip', name: 'p.zip' }, enabled: true, settings: { key: 'x' } }] }))
+    const r = await unpack(old, opts)
+    expect(r.meta.newer).toBeFalsy()
+    expect(r.payload.items).toHaveLength(2)
+    expect(r.plugins[0]).toMatchObject({ settings: { key: 'x' }, source: { kind: 'zip', name: 'p.zip' } })
   })
 })

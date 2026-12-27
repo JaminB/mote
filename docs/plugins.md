@@ -7,7 +7,7 @@ Plugins add to Mote: places to search for torrents, tabs to browse, subtitles fo
 
 ## Install a plugin
 
-Open **settings**, then **plugins**. There are three ways to add one.
+Open **settings**, then **plugins**. There are three ways to add one, under **add a plugin** and **repositories**.
 
 - **From Mote's own repository.** Under **repositories**, press **add it** beside "Mote’s own repository: github.com/JaminB/mote". Its plugins are listed, each with **install**.
 - **From another repository.** Type its address, such as `github.com/owner/repo`, into the field under **repositories** and press **add**. GitHub, GitLab and plain https addresses work.
@@ -15,7 +15,7 @@ Open **settings**, then **plugins**. There are three ways to add one.
 
 Every way leads to the same dialog, below. A plugin that fails Mote's checks is not installed, and the page lists what failed.
 
-With the bridge, what you install is also copied to the bridge's disk. Another browser paired with the same bridge then lists it under **on the bridge’s disk**, with **install**, so you do not have to find it again. A [library file](files.md#back-up-your-library) can carry plugins too; they are never installed without the same dialog.
+With the bridge, what you install is also copied to the bridge's disk. Another browser paired with the same bridge then lists it under **on the bridge’s disk**, with **install**, so you do not have to find it again. A [library file](files.md#back-up-your-library) can carry plugins too, and their settings when you tick them; they are never installed without the same dialog. A plugin with a name Mote took for itself later (`network`, `backup`) can still be installed from a library file or the bridge's disk, but not from a zip or a repository.
 
 Mote's own repository has two plugins:
 

@@ -119,8 +119,11 @@ function partsPresent (payload, plug) {
 
 /* ----------------------------------------------------------------- plugins */
 
-/** Installed plugins (host.list() rows) -> the file's `plugins` array. Never what was granted. */
-export async function pluginSection (hostList) {
+/**
+ * Installed plugins (host.list() rows) -> the file's `plugins` array. Never what was granted. Their
+ * settings can hold keys the user typed in, so they are written only when asked for.
+ */
+export async function pluginSection (hostList, { settings = false } = {}) {
   return (hostList || []).map(({ rec }) => ({
     id: rec.id,
     name: rec.name,
@@ -128,11 +131,16 @@ export async function pluginSection (hostList) {
     sha256: rec.sha256,
     bytes: rec.bytes,
     zip: b64uEncode(rec.zip),
-    source: rec.source,
+    // the name of the file it was imported from says nothing elsewhere; the repository that file named goes on, as a claim
+    source: rec.source?.kind === 'library' ? { kind: 'library', ...(rec.source.address ? { address: rec.source.address } : {}) } : rec.source,
     enabled: !!rec.enabled,
-    settings: rec.settings || {}
+    ...(settings ? { settings: rec.settings || {} } : {})
   }))
 }
+const hasSettings = p => isObj(p.settings) && Object.keys(p.settings).length > 0
+const withoutSettings = p => { const r = { ...p }; delete r.settings; return r }
+/** What of a section made with its settings goes in the file. parts: the export's ticks. -> array or null */
+export const choosePlugins = (plug, parts) => !parts.plugins || !plug ? null : parts.settings ? plug : plug.map(withoutSettings)
 
 /* -------------------------------------------------------------------- gzip */
 
@@ -188,19 +196,22 @@ export async function packBackup (payload, plug, { limits = LIMITS, now = Date.n
   throw new LibFileError('too-large')
 }
 
-/** The size of each part, gzipped on its own, and how much of it there is. */
+/** The size of each part, gzipped on its own, and how much of it there is. plug: pluginSection() with its settings. */
 export async function measure (payload, plug) {
   const c = countParts(payload)
   const items = payload.items || []
   const size = async v => (await gzip(JSON.stringify(v))).length
   const bare = select(payload, { progress: false, edits: false, art: false }).items
+  const packages = (plug || []).map(withoutSettings)
+  const kept = (plug || []).filter(hasSettings)
   const pics = items.map(e => [e.th || null, ...(Array.isArray(e.files) ? e.files.map(f => f?.th || f?.tr || null) : [])])
   return {
     torrents: { n: c.torrents, bytes: await size(bare) },
     progress: { n: c.progress, bytes: c.progress ? await size(items.map(e => [e.pos, e.w])) : 0 },
     edits: { n: c.edits, bytes: c.edits || payload.cols?.length ? await size([items.map(e => e.ov), payload.cols]) : 0 },
     art: { n: c.art, bytes: c.art ? await size(pics) : 0 },
-    plugins: { n: plug?.length || 0, bytes: plug?.length ? await size(plug) : 0 }
+    plugins: { n: packages.length, bytes: packages.length ? await size(packages) : 0 },
+    settings: { n: kept.length, bytes: kept.length ? await size(kept.map(p => p.settings)) : 0 }
   }
 }
 

@@ -18,13 +18,13 @@ A link works for one phone only: the first one to use it. Up to 4 phones can be 
 
 On the phone, you can also open the remote without a link and paste one into the field **link from the TV**.
 
-The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header says **remote**. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
+The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrower window only the ring), beside the bridge's dot. Select it to come back to this list. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
 
 On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not remove it on the TV: remove it there too.
 
 ## The meeting point
 
-With the bridge (0.10 or newer) on this computer, the remotes pane has one more switch: **let phones find this computer on your network and over Tailscale**. It is off until you turn it on, and is the same setting as **meeting point** on the bridge's page.
+With the bridge (0.10 or newer) on this computer, the remotes pane has one more switch: **let phones find this computer on your network and over Tailscale**. It is off until you turn it on, and is the same setting as **meeting point** under **settings**, then **network**.
 
 A browser often does not know, or does not say, which address another device can reach it at, above all while a VPN carries the computer's traffic. With the switch on, the phone and this page each ask your bridge "what is my address?" and then try that address too. The bridge answers nothing else, and only devices on this computer's private networks.
 
@@ -73,7 +73,7 @@ When nothing plays it says "Nothing playing."
 A remote can do what a keyboard in the next room could, and no more. It cannot bring anything new onto the TV:
 
 - It cannot open a magnet link, a share link or a pairing code.
-- It cannot use **settings** (plugins, the bridge) or the library's backup page.
+- It cannot use **settings** (plugins, bridge, network, backup).
 - Under **devices** it can only move between the tabs: it cannot pair, share, link another library or press any of the buttons there.
 - It never reads a password field.
 - Back never leaves Mote: from the first page it goes home.
