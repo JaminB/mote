@@ -1978,7 +1978,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   writes are refused meanwhile. Its notes on library items stay. Tabs share the store: a record names its data by a random id (`data`; new
   on an install and a replacement without hand-over), and every read, write and delete of a plugin's data, and every write of its
   record (which also compares sha256 and source), checks the stored record in the same transaction. A mismatch is `changed`:
-  that tab's copy stops until a reload. Never reach `pdata` or `plugins` around `plugin-store.js`. Records from before have no id: `adopt`
+  that tab's copy stops until a reload. An update that keeps the data id does not stop the old copy in other tabs: it goes on with that data until reloaded
+  or until its record is changed there. `onChanged` is ignored while the tab's own change of that plugin runs. Never reach `pdata` or `plugins` around `plugin-store.js`. Records from before have no id: `adopt`
   gives one at load, first tab wins, data kept. A page from before this checks nothing: it can still write into `pdata`, and write its own record
   back without the id; the new tabs then stop, and the next load goes by the mark kept with the data (the same package or
   repository keeps it, any other finds none). That lasts until the old tab is reloaded. A plugin that marks none, or

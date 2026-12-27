@@ -203,8 +203,20 @@ export function createPluginStore (backend) {
     /** Finish every removal a previous visit left half done. -> the ids finished */
     async finishRemovals () {
       const ids = await this.pendingRemovals()
-      for (const id of ids) await this.remove(id)
-      return ids
+      const done = []
+      for (const id of ids) {
+        const mine = await inOrder(id, () => be.tx(ALL, 'readwrite', async t => {
+          // another tab finished it meanwhile, and what is there now may be a new install
+          if (!await t.get('pmeta', REMOVING + id)) return false
+          await sweep(t, id)
+          await t.del('plugins', id)
+          await t.del('pmeta', REMOVING + id)
+          return true
+        }))
+        forget(id)
+        if (mine) done.push(id)
+      }
+      return done
     },
     /** The plugin's own storage, with its quota. Values are JSON. data: the `data` of the record this copy runs from. */
     kv (id, data) {

@@ -84,7 +84,9 @@ export function createPluginHost (opts) {
     stop(p.rec.id, 'changed in another tab')
     set(p, 'changed', STALE)
   }
-  store.onChanged = (id, data) => { const p = plugins.get(id); if (p && p.rec.data === data) stale(p) }
+  // While this tab's own change of it is written, the store can be ahead of p.rec: the old copy finds the new data id there.
+  // That is no other tab's doing, and one that is makes the write itself fail (change).
+  store.onChanged = (id, data) => { const p = plugins.get(id); if (p && !p.changing && p.rec.data === data) stale(p) }
   function crash (p, reason) {
     stop(p.rec.id, reason)
     if (p.removing || p.stale) return // a removal is under way, or it is another tab's by now: never write the record back
@@ -232,26 +234,29 @@ export function createPluginHost (opts) {
   // write(next, was, base) stores it in one step, when the stored record is still base's package (plugin-store.js).
   function change (p, fn = rec => rec, done, write = (next, was, base) => store.put(next, base)) {
     const turn = (p.turn || Promise.resolve()).then(async () => {
-      let was, next, base
-      let stored = false
-      do {
+      p.changing = true
+      try {
+        let was, next, base
+        let stored = false
+        do {
+          notRemoving(p)
+          was = p.rec
+          base ??= was
+          next = fn(was)
+          // once stored it counts, also when writing it again on top of a newer change fails: that change has its own
+          // write waiting, which reports the failure
+          try { await write(next, was, base); stored = true; base = next } catch (err) {
+            if (err.code === 'changed') { stale(p); notRemoving(p) } // says whose
+            if (!stored || p.stale) throw err
+            break
+          }
+        } while (p.rec !== was)
         notRemoving(p)
-        was = p.rec
-        base ??= was
-        next = fn(was)
-        // once stored it counts, also when writing it again on top of a newer change fails: that change has its own
-        // write waiting, which reports the failure
-        try { await write(next, was, base); stored = true; base = next } catch (err) {
-          if (err.code === 'changed') stale(p)
-          if (!stored || p.stale) throw err
-          break
-        }
-      } while (p.rec !== was)
-      notRemoving(p)
-      p.rec = next
-      done?.()
-      changed()
-      return next
+        p.rec = next
+        done?.()
+        changed()
+        return next
+      } finally { p.changing = false }
     })
     p.turn = turn.catch(() => {})
     return turn
@@ -350,7 +355,7 @@ export function createPluginHost (opts) {
     // forgotten only once the store has deleted it: a failed removal stays listed, out of use, and can be
     // repeated (and is finished at the next start, plugin-store.js)
     try { await store.remove(id, p.rec) } catch (err) {
-      if (err.code === 'changed') { p.removing = false; stale(p); throw err }
+      if (err.code === 'changed') { p.removing = false; stale(p); notRemoving(p) }
       set(p, 'removing', 'its removal did not finish; remove it again')
       throw err
     }

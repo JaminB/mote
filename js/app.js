@@ -6481,7 +6481,7 @@ function removePlugin (row) {
     try {
       if (!(await PL.host.remove(row.id))) { toast(`${row.name} was not removed: it is not installed`, 'bad'); showPlugins({ quiet: true }); return }
       PLUGIN_RETURNED.forget(row.id)
-    } catch (err) { toast(`${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
+    } catch (err) { toast(err.code === 'changed' ? err.message : `${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})
     await diskQueue(async () => {
@@ -6668,7 +6668,8 @@ function pluginRow (p) {
       h('label', { class: 'opt ptoggle', for: tid },
         h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked).catch(err => toast(err.message, 'bad')) }), 'on')),
     row.retype && h('p', { class: 'notice' }, `${row.name} ${row.retype}.`),
-    row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart')),
+    row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart'),
+      p.state === 'changed' && h('button', { class: 'link', type: 'button', onclick: () => location.reload() }, 'reload')),
     (p.errors || []).length > 1 && h('ul', { class: 'perrs' }, p.errors.map(e => h('li', {}, e))),
     h('details', {}, h('summary', {}, 'access'),
       row.access.length ? h('ul', { class: 'paccess' }, row.access.map(a => h('li', {}, a))) : h('p', { class: 'small' }, 'No access.'),
