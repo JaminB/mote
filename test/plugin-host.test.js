@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { runPlugin, fakeDeps, packageOf, nodeSandbox } from './pluginkit.js'
 import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
-import { createPluginStore } from '../js/plugin-store.js'
+import { createPluginStore, pluginMemory } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
 import { validateManifest, newNameProblems } from '../js/plugin-manifest.js'
@@ -494,7 +494,7 @@ describe('plugin host: keys and updates', () => {
     const id = a.manifest.id
     await host.install(a, { source: repo, granted: grant(a), retype })
     if (!retype) await host.setSettings(id, { apiKey: 'MINE', lang: 'en' })
-    return { store, host, a, id, kill, stored: async () => (await store.list())[0], update: (pkg, src) => host.update(pkg, { source: src, granted: grant(pkg) }) }
+    return { store, host, a, id, kill, data: () => host.get(id).rec.data, stored: async () => (await store.list())[0], update: (pkg, src) => host.update(pkg, { source: src, granted: grant(pkg) }) }
   }
 
   it('a stranger’s file under the same id, with another host, gets no key: in memory, in the store, nor after going back', async () => {
@@ -551,7 +551,7 @@ describe('plugin host: keys and updates', () => {
     const { host, id, store, stored, update } = await installed()
     const put = store.replace
     let off = null
-    store.replace = async rec => { off ??= host.setEnabled(id, false); await put.call(store, rec) }
+    store.replace = async (...a) => { off ??= host.setEnabled(id, false); await put(...a) }
     await update(await pack({ version: '1.1.0' }), stranger)
     await off
     const want = { version: '1.1.0', enabled: false, settings: { apiKey: '', lang: 'en' } }
@@ -563,9 +563,9 @@ describe('plugin host: keys and updates', () => {
     await host.call(id, 'settings')
     const put = store.replace
     let hit = false
-    store.replace = async rec => {
+    store.replace = async (...a) => {
       if (!hit) { hit = true; kill[0](); expect(host.get(id)).toMatchObject({ state: 'crashed', rec: { version: '1.0.0' } }) }
-      await put.call(store, rec)
+      await put(...a)
     }
     await update(await pack({ version: '1.1.0' }), stranger)
     await host.setSettings(id, { lang: 'de' }) // after every write before it
@@ -575,37 +575,42 @@ describe('plugin host: keys and updates', () => {
   })
   it('what the old one stored goes along to the same repository only, or when handed over', async () => {
     for (const [src, keepData, want] of [[repo, false, 'OLD'], [stranger, false, null], [{ kind: 'zip', name: 'k.zip' }, undefined, null], [{ kind: 'disk' }, false, null], [stranger, true, 'OLD']]) {
-      const { host, store, id, a, update } = await installed()
-      await store.kv(id).set('v', 'OLD')
-      await store.host(id).set('n', 1)
+      const { host, store, id, a, data } = await installed()
+      await store.kv(id, data()).set('v', 'OLD')
+      await store.host(id, data()).set('n', 1)
+      const was = data()
       const b = await pack({ version: '1.1.0' })
-      await host.update(b, { source: src, granted: grant(b), keepData, settings: { lang: 'theirs' } })
-      expect([src.kind, keepData, await store.kv(id).get('v')]).toEqual([src.kind, keepData, want])
-      expect(await store.host(id).get('n')).toBe(want && 1)
-      expect((await store.kv(id).usage()).keys).toBe(want ? 1 : 0)
+      await host.update(b, { source: src, granted: grant(b), keepData, settings: { lang: 'theirs' }, seen: ['v'] })
+      expect(data() === was).toBe(!!want) // whose data it is goes with it
+      expect([src.kind, keepData, await store.kv(id, data()).get('v')]).toEqual([src.kind, keepData, want])
+      expect(await store.host(id, data()).get('n')).toBe(want && 1)
+      expect((await store.kv(id, data()).usage()).keys).toBe(want ? 1 : 0)
       expect(host.settings(id).lang).toBe('theirs')
-      await update(a, repo) // going back brings nothing back
-      expect(await store.kv(id).get('v')).toBe(src === repo ? 'OLD' : null)
+      await host.update(a, { source: repo, granted: grant(a), seen: ['v'] }) // going back brings nothing back
+      expect(await store.kv(id, data()).get('v')).toBe(src === repo ? 'OLD' : null)
     }
   })
   it('the old copy cannot leave anything behind for the new one while it is replaced', async () => {
-    const { store, id, update } = await installed()
-    const early = store.kv(id).set('early', 1)
+    const { host, store, id, data } = await installed()
+    const was = data()
+    const early = store.kv(id, was).set('early', 1)
     const b = await pack({ version: '1.1.0' })
     const replace = store.replace
     let late
-    store.replace = rec => { const r = replace(rec); late = store.kv(id).set('late', 1).catch(e => e.message); return r }
-    const done = update(b, stranger)
+    store.replace = (...a) => { const r = replace(...a); late = store.kv(id, was).set('late', 1).catch(e => e.message); return r }
+    const done = host.update(b, { source: stranger, granted: grant(b), seen: ['early'] })
     await early; await done
     expect(await late).toMatch('being replaced')
-    expect(await store.kv(id).keys()).toEqual([])
-    expect(await store.kv(id).set('new', 1)).toBe(true)
+    await expect(store.kv(id, was).set('later', 1)).rejects.toMatchObject({ code: 'changed' })
+    expect(host.get(id).state).toBe('idle') // the new one goes on
+    expect(await store.kv(id, data()).keys()).toEqual([])
+    expect(await store.kv(id, data()).set('new', 1)).toBe(true)
   })
   it('a second write that fails after the new package is stored does not leave the old one in charge', async () => {
     const { host, id, store, stored, update } = await installed()
     const replace = store.replace
     let n = 0; let off
-    store.replace = async rec => { if (n++) throw new Error('full'); off = host.setEnabled(id, false); await replace(rec) }
+    store.replace = async (...a) => { if (n++) throw new Error('full'); off = host.setEnabled(id, false); await replace(...a) }
     await update(await pack({ version: '1.1.0' }), stranger)
     await off
     expect(n).toBe(2)
@@ -613,13 +618,13 @@ describe('plugin host: keys and updates', () => {
     expect(await stored()).toMatchObject({ version: '1.1.0', enabled: false })
   })
   it('a replacement that fails leaves package, settings and data', async () => {
-    const { host, id, store, stored, update } = await installed()
-    await store.kv(id).set('v', 'OLD')
+    const { host, id, store, stored, update, data } = await installed()
+    await store.kv(id, data()).set('v', 'OLD')
     store.replace = async () => { throw new Error('full') }
     await expect(update(await pack({ version: '1.1.0' }), stranger)).rejects.toThrow('full')
     expect(host.get(id).rec).toMatchObject({ version: '1.0.0', settings: { apiKey: 'MINE' } })
     expect(await stored()).toMatchObject({ version: '1.0.0', settings: { apiKey: 'MINE' } })
-    expect(await store.kv(id).get('v')).toBe('OLD')
+    expect(await store.kv(id, data()).get('v')).toBe('OLD')
   })
   it('a failed update, and a value that is too long, leave the installed one and its key as they were', async () => {
     const { host, id, store, update } = await installed()
@@ -627,6 +632,89 @@ describe('plugin host: keys and updates', () => {
     store.put = async () => { throw new Error('full') }
     await expect(update(await pack({ version: '1.1.0' }), repo)).rejects.toThrow('full')
     expect(host.get(id).rec).toMatchObject({ version: '1.0.0', settings: { apiKey: 'MINE' } })
+  })
+})
+
+describe('plugin host: two tabs', () => {
+  const pack = over => packageOf(files(over))
+  const S = { kind: 'repo', address: 'github.com/a/b' }; const T = { kind: 'zip', name: 't.zip' }
+  const terms = (pkg, source, more) => ({ source, granted: { permissions: pkg.manifest.permissions, hosts: pkg.manifest.hosts }, ...more })
+  async function tabs (be = pluginMemory()) {
+    const tab = async () => {
+      const store = createPluginStore(be)
+      const deps = { store }
+      const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: p => ({ 'storage.get': { perm: 'storage', fn: k => deps.store.kv(p.id, p.data).get(k) }, 'storage.set': { perm: 'storage', fn: (k, v) => deps.store.kv(p.id, p.data).set(k, v) } }) })
+      await host.load()
+      return { store, host, get rec () { return host.get('org.example.t')?.rec }, state: () => host.get('org.example.t')?.state }
+    }
+    const one = await tab()
+    const a = await pack()
+    await one.host.install(a, terms(a, S))
+    const two = await tab()
+    return { be, tab, one, two, a, b: await pack({ version: '1.1.0' }), id: a.manifest.id }
+  }
+
+  it('what the other tab’s copy stored is asked about, though this tab counted before', async () => {
+    const { one, two, b, id } = await tabs()
+    expect((await one.store.kv(id, one.rec.data).usage()).keys).toBe(0)
+    expect(await two.host.call(id, 'store', ['k', 'S'])).toBe('S')
+    await expect(one.host.update(b, terms(b, T, { seen: [] }))).rejects.toMatchObject({ code: 'ask' })
+    expect([one.rec.version, one.state()]).toEqual(['1.0.0', 'idle'])
+    const { names } = await one.store.kv(id, one.rec.data).stored()
+    await one.host.update(b, terms(b, T, { seen: names }))
+    expect(one.rec.version).toBe('1.1.0')
+  })
+  it('the old copy in the other tab writes nothing into the new one’s data, and stops', async () => {
+    const { one, two, b, id } = await tabs()
+    await two.host.call(id, 'store', ['k', 'S'])
+    await one.host.update(b, terms(b, T, { seen: ['k'] }))
+    await expect(two.host.call(id, 'store', ['k', 'S'])).rejects.toThrow()
+    expect(await one.host.call(id, 'store', ['mine', 'T'])).toBe('T')
+    expect(await one.store.kv(id, one.rec.data).keys()).toEqual(['mine'])
+    expect(two.state()).toBe('changed')
+    expect(two.host.get(id).reason).toMatch('Reload this page')
+    await expect(two.host.call(id, 'store', ['k', 'S'])).rejects.toThrow('changed in another tab')
+  })
+  it('a late write after a removal is not there for whoever installs next', async () => {
+    const { one, two, b, be, id } = await tabs()
+    await one.host.remove(id)
+    await expect(two.host.call(id, 'store', ['k', 'S'])).rejects.toThrow()
+    expect(two.state()).toBe('changed')
+    await be.put('pdata', id + '\nk', '"S"') // written by a page from before this check
+    await one.host.install(b, terms(b, T))
+    expect(await one.store.kv(id, one.rec.data).get('k')).toBe(null)
+  })
+  it('a stale tab changes nothing: not by an update from its own source, nor on or off, settings or removal', async () => {
+    const go = [
+      async two => { const c = await pack({ version: '1.2.0' }); return two.host.update(c, terms(c, S)) },
+      (two, id) => two.host.setEnabled(id, false),
+      (two, id) => two.host.setSettings(id, {}),
+      (two, id) => two.host.remove(id)
+    ]
+    for (const act of go) {
+      const { one, two, b, id } = await tabs()
+      await one.host.update(b, terms(b, T))
+      await one.host.call(id, 'store', ['k', 'T'])
+      await expect(act(two, id)).rejects.toMatchObject({ code: 'changed' })
+      expect(two.state()).toBe('changed')
+      for (const again of go) await expect(again(two, id)).rejects.toThrow('changed in another tab')
+      await expect(two.host.restart(id)).rejects.toThrow('changed in another tab')
+      expect((await one.store.list())[0]).toMatchObject({ version: '1.1.0', source: T, enabled: true })
+      expect(await one.store.kv(id, one.rec.data).get('k')).toBe('T')
+    }
+  })
+  it('an older record gets its id when a tab loads it, and keeps its data', async () => {
+    const { be, tab, id } = await tabs()
+    const old = { ...await be.get('plugins', id) }
+    delete old.data
+    await be.put('plugins', id, old)
+    for (const k of await be.keys('pdata')) await be.del('pdata', k)
+    await be.put('pdata', id + '\nk', '"mine"')
+    const [x, y] = await Promise.all([tab(), tab()])
+    expect(x.rec.data).toMatch(/^[0-9a-f]{32}$/)
+    expect(y.rec.data).toBe(x.rec.data)
+    expect(await y.host.call(id, 'store', ['other', 1])).toBe(1)
+    expect(await x.store.kv(id, x.rec.data).get('k')).toBe('mine')
   })
 })
 
@@ -870,7 +958,7 @@ describe('plugin host: memory follows what was stored', () => {
   const failing = (store, what) => ({ ...store, [what]: async () => { throw new Error('disk full') } })
   it('a failed install is not listed and can be tried again', async () => {
     const store = createPluginStore(null)
-    const host = createPluginHost({ store: failing(store, 'put'), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    const host = createPluginHost({ store: failing(store, 'replace'), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())
     const g = { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } }
     await expect(host.install(pkg, g)).rejects.toThrow('disk full')

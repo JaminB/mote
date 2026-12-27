@@ -75,22 +75,21 @@ function wrap (first, reconnect) {
     put: (s, k, v) => run(s, 'readwrite', o => o.put(v, k)),
     putMany: (s, list) => run(s, 'readwrite', o => { for (const [k, v] of list) o.put(v, k) }),
     del: (s, k) => run(s, 'readwrite', o => o.delete(k)),
-    // several changes in one transaction: ['put', store, key, value] and ['sweep', store, prefix] (every text key
-    // that starts with it). All of them happen or none does, also when the tab closes half way.
-    all: ops => current().then(d => new Promise((resolve, reject) => {
+    // one transaction over several stores: fn(t) reads with t and decides what to write, awaiting nothing but t. All of
+    // its writes happen or none does (it threw, the store is full, the tab closed), and no other tab's fall between.
+    tx: (names, mode, fn) => current().then(d => new Promise((resolve, reject) => {
       if (!d) return reject(new Error('IndexedDB is closed'))
-      let tx
-      try {
-        tx = d.transaction([...new Set(ops.map(o => o[1]))], 'readwrite')
-        tx.oncomplete = () => resolve()
-        tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB request failed'))
-        for (const [op, s, k, v] of ops) {
-          const o = tx.objectStore(s)
-          if (op === 'put') { o.put(v, k); continue }
-          const r = o.getAllKeys()
-          r.onsuccess = () => { for (const key of r.result) if (typeof key === 'string' && key.startsWith(k)) o.delete(key) }
-        }
-      } catch (err) { reject(err); try { tx?.abort() } catch { /* over already */ } }
+      let out; let failed = null
+      const tx = d.transaction(names, mode)
+      const ask = (s, make) => {
+        const p = new Promise((resolve, reject) => { const r = make(tx.objectStore(s)); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+        p.catch(() => {}) // the transaction reports it
+        return p
+      }
+      tx.oncomplete = () => resolve(out)
+      tx.onabort = () => reject(failed || tx.error || new Error('IndexedDB request failed'))
+      const t = { get: (s, k) => ask(s, o => o.get(k)), put: (s, k, v) => ask(s, o => o.put(v, k)), del: (s, k) => ask(s, o => o.delete(k)), keys: s => ask(s, o => o.getAllKeys()) }
+      fn(t).then(v => { out = v }, err => { failed = err; try { tx.abort() } catch { reject(err) } })
     })),
     keys: s => run(s, 'readonly', o => o.getAllKeys())
   }

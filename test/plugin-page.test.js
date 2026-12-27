@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -65,7 +65,7 @@ describe('plugin-page: words', () => {
     expect(consentModel(M, { kind: 'library' }, { settings: false, replaces: rep }).settingsChoice).toBe(null)
     expect(consentModel(M, { kind: 'library' }, { settings: true }).settingsChoice).toBe(null)
     // a key left behind, or one that goes along to a site it did not go to before
-    const say = (keys, hosts = []) => consentModel(M, { kind: 'zip' }, { replaces: { ...rep, source: { kind: 'zip' } }, update: { permissions: [], hosts }, keys }).warnings
+    const say = (keys, hosts = []) => consentModel(M, { kind: 'zip' }, { replaces: { ...rep, source: { kind: 'zip' } }, update: { permissions: [], hosts }, keys }).warnings.filter(w => !/different source/.test(w))
     expect(say({ lost: 1 })).toEqual(['The key you typed in is not handed to this copy: type it in again under its settings if you trust it.'])
     expect(say({ lost: 2 }).join()).toMatch('The keys you typed in are not handed to this copy: type them in again')
     expect(say({ kept: 1 })).toEqual([])
@@ -75,8 +75,23 @@ describe('plugin-page: words', () => {
     expect(consentModel(M, { kind: 'zip' }, { replaces: rep })).toMatchObject({ dataChoice: null, dataNote: null })
     expect(consentModel(M, { kind: 'zip' }, { replaces: rep, data: { bytes: 2048 } })).toMatchObject({
       dataChoice: 'hand over what the old one stored (2.0 KB)',
-      dataNote: 'Without it that data is deleted and cannot be brought back.'
+      dataNote: 'Without it that data is deleted and cannot be brought back.',
+      confirm: 'update',
+      confirmDrop: 'update and delete its data'
     })
+    // two zips are two sources, and are called that
+    const zip = { ...rep, source: { kind: 'zip', name: 'a.zip' } }
+    expect(consentModel(M, { kind: 'zip', name: 'a.zip' }, { replaces: zip }).warnings.join()).toMatch('different source')
+    expect(consentModel(M, { kind: 'zip' }, { replaces: zip }).confirmDrop).toBe(null)
+    // from a repository, the bridge’s copy on offer: the update that keeps both
+    const fromRepo = consentModel(M, { kind: 'disk' }, { replaces: { ...rep, source: { kind: 'repo', address: 'github.com/a/b' } }, data: { bytes: 1 }, keys: { lost: 1 } })
+    expect(fromRepo.dataNote).toBe('Without it that data is deleted and cannot be brought back. An update from github.com/a/b keeps it.')
+    expect(fromRepo.warnings.join()).toMatch('if you trust it. An update from github.com/a/b keeps it.')
+    expect(consentModel(M, { kind: 'zip' }, { replaces: zip, data: { bytes: 1 }, again: true }).warnings[0]).toBe('This asks again: the plugin stored something meanwhile.')
+    expect(doneWords(M, {})).toBe(`${M.name} ${M.version} installed`)
+    expect(doneWords(M, { replaced: true })).toBe(`${M.name} ${M.version} updated`)
+    expect(doneWords(M, { replaced: true, data: true })).toBe(`${M.name} ${M.version} updated. What the old one stored was deleted`)
+    expect(doneWords(M, { replaced: true, data: true, kept: true })).toBe(`${M.name} ${M.version} updated, with what the old one stored`)
     expect(consentModel(M, { kind: 'zip' }, { replaces: rep, data: { bytes: null } }).dataChoice).toBe('hand over what the old one stored')
     // the bridge's copy may have been replaced from any paired browser: never taken for the same one
     expect(consentModel(M, { kind: 'disk' }, { replaces: { ...rep, source: { kind: 'disk' } } }).warnings.join()).toMatch('different source')

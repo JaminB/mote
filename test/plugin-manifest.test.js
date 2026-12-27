@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, sameKeeper, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -278,6 +278,10 @@ describe('plugin-manifest: secret settings', () => {
     const go = (from, to, src) => { const r = carrySettings(from, to, src); return [r.settings.k, r.settings.lang, r.lost, r.kept] }
     expect(go(rec(marked, A), marked, A)).toEqual(['MINE', 'en', [], ['k']])
     expect(go(rec(marked, A), plain, A)).toEqual(['', 'en', ['k'], []]) // the mark dropped
+    // GitHub and GitLab take a name in any case; the ref, and any other site's path, are exact
+    for (const [x, y, same] of [['github.com/Owner/Repo', 'github.com/owner/repo', true], ['gitlab.com/G/P@v1', 'gitlab.com/g/p@v1', true], ['github.com/a/b@Main', 'github.com/a/b@main', false], ['github.com/a/b', 'github.com/a/b@main', false], ['https://x.org/A/', 'https://x.org/a/', false]]) {
+      expect([x, y, sameKeeper(repo(x), repo(y))]).toEqual([x, y, same])
+    }
     // another source: also what only reads like a key, which is every plugin from before the mark
     for (const src of [repo('github.com/c/d'), { kind: 'library', address: 'github.com/a/b' }, { kind: 'zip' }, { kind: 'disk' }, null]) {
       expect(go(rec(marked, A), marked, src)).toEqual(['', 'en', ['k'], []])

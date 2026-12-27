@@ -443,7 +443,9 @@ const readsLikeKey = v => wordsOf(v).some(w => KEY_WORDS.has(w) || KEY_PARTS.som
 export const unmarkedKeys = m => declared(m).filter(s => s.type === 'text' && !s.secret && [s.key, s.label].some(readsLikeKey)).map(s => s.key)
 // Who may be handed a key typed in for the installed copy: only the same repository. Two zips or two library files are
 // anyone's, whatever they are called, and the bridge's copy is whatever any paired browser installed last.
-export const sameKeeper = (a, b) => !!a && !!b && a.kind === 'repo' && b.kind === 'repo' && !!a.address && a.address === b.address
+export const sameKeeper = (a, b) => a?.kind === 'repo' && b?.kind === 'repo' && !!a.address && !!b.address && canonRepo(a.address) === canonRepo(b.address)
+// GitHub and GitLab take a name in any case; a ref after the @ is exact
+export const canonRepo = address => /^git(hub|lab)\.com\//i.test(address) ? address.replace(/^[^@]+/, s => s.toLowerCase()) : address
 /**
  * The settings an installed plugin (rec) takes along when the package m from `source` replaces it. A key goes along
  * only to the same source, and one marked secret only while it stays marked: another package under the same id may
