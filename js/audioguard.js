@@ -11,9 +11,10 @@ const known = d => Number.isFinite(d) && d > 0
 
 /**
  * One file's conversion, chunk by chunk. Only the file's duration says where the audio ends: a short or
- * failed chunk in the middle is a gap, and the sound has to come back after it.
+ * failed chunk in the middle is a gap, and the sound has to come back after it. until: seconds the film surely has,
+ * for one whose duration is not known.
  */
-export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
+export function createChunkPlan ({ chunk, duration = null, until = 0, used: before = 0 }) {
   const last = known(duration) ? Math.max(0, Math.ceil(duration / chunk - 0.02) - 1) : Infinity
   const tries = new Map() // chunk -> conversions that failed
   const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
@@ -28,7 +29,7 @@ export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
       used++; tries.delete(idx); waits.delete(idx); lost = 0
       if (seconds > 0) good++
       if (last !== Infinity) return { pad: idx < last, last }
-      if (gap) return { pad: true, last }
+      if (gap || (idx + 1) * chunk <= until) return { pad: true, last }
       if (seconds <= 0) return { pad: false, last: idx - 1 }
       return { pad: false, last: seconds < chunk * 0.98 ? idx : Infinity }
     },

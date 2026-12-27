@@ -174,6 +174,7 @@ export function mkvSlicer (index, read) {
     head: index.head,
     start: index.start || 0,
     duration: index.duration,
+    until: index.cues[index.cues.length - 1].t - (index.start || 0), // the film goes on at least this long
     header: () => read(0, index.head),
     async body (t0, t1) {
       const { cues, dataEnd, scale = 1e6 } = index

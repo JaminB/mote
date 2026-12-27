@@ -288,7 +288,7 @@ export class PcmPlayer {
   async run () {
     const used = kept && kept.f === ff ? kept.runs : 0 // a converter the last player left loaded
     kept = null
-    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.duration ?? this.duration ?? this.v.duration, used })
+    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.duration ?? this.duration ?? this.v.duration, until: this.src?.until, used })
     this.lastIdx = this.plan.last
     while (!this.closed) {
       const pi = Math.floor(this.v.currentTime / CH)

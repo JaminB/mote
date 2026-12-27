@@ -160,7 +160,7 @@ describe('mkvSlicer', () => {
   it('serves the header and the clusters around a stretch, like clusterRange', async () => {
     const calls = []
     const s = mkvSlicer(ix, async (a, n) => { calls.push([a, n]); return new Uint8Array(n) })
-    expect(s).toMatchObject({ head: 1000, start: 7, duration: 30 })
+    expect(s).toMatchObject({ head: 1000, start: 7, duration: 30, until: 18 }) // the last cue is at 25 s
     expect((await s.header()).length).toBe(1000)
     expect((await s.body(10, 20)).length).toBe(4000)
     expect(calls).toEqual([[0, 1000], [2000, 4000], [6000, 64]]) // and a peek at the cluster after the stretch

@@ -50,6 +50,12 @@ describe('createChunkPlan', () => {
     expect(p.converted(4, 10)).toEqual({ pad: false, last: Infinity })
     expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
   })
+  it('without a duration, a chunk before what the film surely has is not the end, empty or short', () => {
+    const p = createChunkPlan({ chunk: 10, until: 45 })
+    expect(p.converted(2, 0)).toEqual({ pad: true, last: Infinity })
+    expect(p.converted(3, 4)).toEqual({ pad: true, last: Infinity })
+    expect(p.converted(4, 0)).toEqual({ pad: false, last: 3 })
+  })
   it('a crash is retried in a fresh converter, then costs one chunk of silence', () => {
     const p = createChunkPlan({ chunk: 10, duration: 300 })
     p.converted(0, 10)
