@@ -1533,7 +1533,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Tailscale, and the local address each system reports for a Tailscale connection. What it leaves open: whoever sees the code first within its 10 minutes gets the pair,
   and the owner learns it from the new pair only. Someone on the network can end nothing without the key, but can keep the two from
   reaching each other. The asking bridge keeps an older entry of the same bridge beside the new one. A 0.9 bridge drops play links and
-  a pair's `via` and `new` on its next save, but keeps the pair.
+  a pair's `via` and `new` on its next save, but keeps the pair. A bridge claimed at its Tailscale address only keeps that one: its
+  home address is not followed (`learn_home` fills no empty place).
   **Sharing that waits** (0.10, `steady.rs`): only the decisions are tested. Never run: a start before Wi-Fi is up, a port that
   frees itself, an address changing while it runs. Addresses are read at each request (`/share`, `/bridge`, the lists' `addrs`, the
   knock guard) or at most 5 s late (searches and the meeting point); the start's console line and log are not rewritten, a new line

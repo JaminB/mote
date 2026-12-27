@@ -1950,6 +1950,8 @@ terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-co
   own Tailscale address. The asking bridge likewise calls a `100.64.0.0/10` address only from its own Tailscale address, and a private one only
   when on-link. A `"v": 1` knock over Tailscale is `403`.
 - It needs sharing on, not `visible` or `asks`.
+- A bridge claimed over a link with only a Tailscale address is stored with that address as its first and no home address. The
+  one its lists name is then not learnt ([above](#get-tokenremotesidlistetagetag)): it is reached over Tailscale, also at home.
 
 A device that plays from here can see which parts of which films this computer has.
 
