@@ -76,7 +76,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, carrySettings, secretKeys } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
@@ -6406,23 +6406,22 @@ function offerPackage (pkg, source, { settings = null, left = null } = {}) {
   const taken = cur ? [] : newNameProblems(m, source)
   if (taken.length) return refused(m.name, taken)
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
-  const carry = cur ? carrySettings(cur.rec, m, source) : null
-  const after = carry && { manifest: m, settings: carry.settings } // the plugin as the update leaves it
-  const absent = cur ? [] : keysMissing(m, settings, left)
-  const brings = settingsToTake(m, settings, after)
+  const { lost, kept, absent, brings } = cur
+    ? updatePlan(cur.rec, m, source, { settings, left })
+    : { lost: [], kept: [], absent: keysMissing(m, settings, left), brings: settingsToTake(m, settings) }
   const withSettings = Object.keys(brings).length > 0
   const model = consentModel(m, source, {
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings,
-    keys: { lost: carry?.lost.length || 0, kept: carry?.kept.length || 0, absent: absent.length }
+    keys: { lost: lost.length, kept: kept.length, absent: absent.length }
   })
   const choice = model.settingsChoice && h('input', { type: 'checkbox', id: 'pin-settings' })
   const go = async () => {
     const take = withSettings && (!choice || choice.checked)
     try {
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
-      if (cur) await PL.host.update(pkg, { source, granted })
+      if (cur) await PL.host.update(pkg, { source, granted, retype: absent })
       else await PL.host.install(pkg, { source, granted, retype: absent })
       const saved = !take || await savePluginSettings(m.id, brings, { quiet: true })
       PL.failed = null

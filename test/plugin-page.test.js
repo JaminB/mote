@@ -90,7 +90,9 @@ describe('plugin-page: words', () => {
     expect(ok).toMatchObject({ state: 'weird', problem: null, canRestart: false, enabled: false, storage: 0, package: 0, update: null })
     expect(rowModel({ ...p, state: 'idle' }, { repo: { status: 'installed' } }).update).toBeNull()
     expect(r.retype).toBe(null)
-    expect(rowModel({ ...p, rec: { ...p.rec, retype: ['n', 'gone'] } }).retype).toBe('needs its key again: type it in under settings')
+    const asks = type => rowModel({ ...p, rec: { ...p.rec, retype: ['n', 'gone'], manifest: { ...M, contributes: { ...M.contributes, settings: [{ key: 'n', label: 'n', type }] } } } }).retype
+    expect(asks('text')).toBe('needs its key again: type it in under settings')
+    expect([asks('number'), asks('toggle')]).toEqual([null, null])
   })
   it('sizes and the remove dialog', () => {
     expect(sizeWords(0)).toBe('0 B')

@@ -1946,7 +1946,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A plugin's settings are written only when **their settings** is ticked (off by default; the backup before a replace
   always holds them and says so). A setting marked `secret` in the manifest (text only, API level 4, `splitSettings`)
   is a password field, and is in a file only with **with keys** ticked, which goes off after each save and is never on for
-  the backup; a file never replaces or empties a key typed in here (`importSettings`), the file names the marked keys it left out
+  the backup; a file never fills or overwrites a key typed in here (`importSettings`, `updatePlan`), but replacing the plugin with a copy from
+  another source deletes that key, and the dialog says so before; the file names the marked keys it left out
   (`left`, names only, a stranger's list when read: `keysMissing`), and the row, the dialog and then the plugin's line say
   "needs its key again" for those until one is typed in or its field is saved empty (`retype` in the record, names only).
   An update hands a key on only to the same repository, never from zip to zip, file to file or bridge copy to bridge copy (any

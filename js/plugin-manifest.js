@@ -405,6 +405,7 @@ export const changedSettings = (values, m, current) => Object.fromEntries(Object
 /* Secret settings: keys the user typed in. They stay in this browser unless the user says otherwise for one file. */
 
 const declared = m => m?.contributes?.settings || []
+const textKeys = m => declared(m).filter(s => s.type === 'text').map(s => s.key)
 const filled = v => typeof v === 'string' && v.trim() !== ''
 export const secretKeys = m => declared(m).filter(s => s.secret).map(s => s.key)
 /** An installed plugin's settings, the keys apart (only those filled in). rec: a host record. */
@@ -448,7 +449,7 @@ const sameKeeper = (a, b) => !!a && !!b && a.kind === 'repo' && b.kind === 'repo
  * only to the same source, and one marked secret only while it stays marked: another package under the same id may
  * name other hosts, and one without the mark would hand the key to files and remotes. From another source, text
  * settings that merely read like a key stay behind too.
- * -> { settings, lost: keys left behind, kept: keys that go along }
+ * -> { settings, lost: keys left behind that can be typed in again, kept: keys that go along }
  */
 export function carrySettings (rec, m, source) {
   const settings = { ...defaults(m), ...pick(rec.settings, m) }
@@ -456,17 +457,31 @@ export function carrySettings (rec, m, source) {
   const secret = secretKeys(rec.manifest)
   const still = secretKeys(m)
   const alike = new Set([...unmarkedKeys(rec.manifest), ...unmarkedKeys(m), ...still])
+  const texts = textKeys(m)
   const lost = []; const kept = []
   for (const [k, v] of Object.entries(rec.settings || {})) {
     if (!secret.includes(k) && !alike.has(k)) continue
     const goes = same && (!secret.includes(k) || still.includes(k))
     if (!goes && k in settings) settings[k] = defaults(m)[k]
-    if (filled(v)) (goes ? kept : lost).push(k)
+    if (filled(v) && texts.includes(k)) (goes ? kept : lost).push(k)
   }
-  return { settings, lost, kept: kept.filter(k => k in settings) }
+  return { settings, lost, kept }
 }
-/** The keys left behind and not typed in since. Names only, kept in the record for the plugin's row. */
-export const retypeOf = (rec, lost, settings) => [...new Set([...(rec.retype || []), ...lost])].filter(k => !filled(settings[k]))
+/** The keys to ask for: left behind and not typed in since, in fields of m that take text. Names only, kept in the record. */
+export const retypeOf = (rec, lost, settings, m) => [...new Set([...(rec.retype || []), ...lost])].filter(k => textKeys(m).includes(k) && !filled(settings[k]))
+
+/**
+ * What replacing an installed plugin (rec) by the package m does to its settings; file: { settings, left } of a library
+ * file. -> { settings, lost, kept } of carrySettings, brings: the file's settings on offer, absent: other keys it needs.
+ * A key typed in here that does not go along is asked for, never filled from the file: that would put the file's in its place.
+ */
+export function updatePlan (rec, m, source, file = {}) {
+  const c = carrySettings(rec, m, source)
+  const asked = retypeOf(rec, [...c.lost, ...keysMissing(m, file.settings, file.left)], c.settings, m)
+  const typed = [...c.lost, ...(rec.retype || [])]
+  const theirs = Object.fromEntries(Object.entries(file.settings || {}).filter(([k]) => !typed.includes(k)))
+  return { ...c, brings: settingsToTake(m, theirs, { settings: c.settings }), absent: asked.filter(k => !c.lost.includes(k)) }
+}
 
 /** What an import may offer of a file's settings: only what would change something, and never over a key typed in here. */
 export const settingsToTake = (m, settings, rec = null) => changedSettings(importSettings(m, settings, rec), m, rec ? rec.settings : defaults(m))

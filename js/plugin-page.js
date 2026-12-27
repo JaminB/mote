@@ -252,7 +252,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
     settingsChoice: settings && replaces ? 'replace my settings with the ones in the file' : null,
     settingsNote: [
       settings && !replaces && 'Its settings from the file are applied after it is installed.',
-      absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is installed.`
+      absent > 0 && `It ${againWords(absent)}: type ${absent === 1 ? 'it' : 'them'} in under its settings once it is ${replaces ? 'updated' : 'installed'}.`
     ].filter(Boolean).join(' ') || null,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
@@ -289,7 +289,7 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     annotated,
     added,
     settings: m.contributes.settings,
-    retype: (n => n ? `${againWords(n)}: type ${n === 1 ? 'it' : 'them'} in under settings` : null)((p.rec.retype || []).filter(k => m.contributes.settings.some(s => s.key === k)).length),
+    retype: (n => n ? `${againWords(n)}: type ${n === 1 ? 'it' : 'them'} in under settings` : null)((p.rec.retype || []).filter(k => m.contributes.settings.some(s => s.key === k && s.type === 'text')).length),
     update: repo && repo.status === 'update' ? repo.version : null
   }
 }

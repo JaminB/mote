@@ -268,8 +268,8 @@ export function createPluginHost (opts) {
     return rec
   }
 
-  /** A newer (or different) package for an installed plugin. New permissions or hosts need `granted`. */
-  async function update (pkg, { source, granted = null }) {
+  /** A newer (or different) package for an installed plugin. New permissions or hosts need `granted`. retype: other keys to ask for. */
+  async function update (pkg, { source, granted = null, retype = [] }) {
     const p = plugins.get(pkg.manifest.id)
     if (!p) throw new PluginError('not-found', 'not installed')
     notRemoving(p)
@@ -291,7 +291,7 @@ export function createPluginHost (opts) {
         granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
         updated: now(),
         settings,
-        retype: retypeOf(was, lost, settings)
+        retype: retypeOf(was, [...lost, ...retype], settings, m)
       }
     }, () => {
       stop(p.rec.id, 'updated')
@@ -352,7 +352,7 @@ export function createPluginHost (opts) {
       if (was.sha256 !== sha256) throw new PluginError('stopped', `${was.name} was updated meanwhile. Look at its settings and save them again`)
       const settings = { ...was.settings, ...pick(values, was.manifest) }
       // a key typed in, or its field saved empty on purpose, needs no more asking
-      return { ...was, settings, retype: retypeOf(was, [], settings).filter(k => !Object.hasOwn(values || {}, k)) }
+      return { ...was, settings, retype: retypeOf(was, [], settings, was.manifest).filter(k => !Object.hasOwn(values || {}, k)) }
     })
     emitTo(id, 'settings', next.settings)
   }

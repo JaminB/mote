@@ -522,6 +522,13 @@ describe('plugin host: keys and updates', () => {
     await host.setSettings(id, { apiKey: 'x' }); await host.setSettings(id, { apiKey: '' })
     expect(host.get(id).rec.retype).toEqual([])
   })
+  it('an update asks for a key the file left out and the old version never had', async () => {
+    const { host, id, stored } = await installed()
+    const b = await pack({ version: '1.1.0', contributes: { settings: [...settings, { key: 'pin', label: 'PIN', type: 'text', secret: true }] } })
+    await host.update(b, { source: repo, granted: grant(b), retype: ['pin', 'nope'] })
+    expect((await stored()).retype).toEqual(['pin'])
+    expect(host.settings(id).apiKey).toBe('MINE')
+  })
   it('the same repository keeps it, but not once the mark is gone', async () => {
     const { host, id, update } = await installed()
     await update(await pack({ version: '1.1.0' }), repo)

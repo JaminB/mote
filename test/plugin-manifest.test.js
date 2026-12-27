@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -292,9 +292,36 @@ describe('plugin-manifest: secret settings', () => {
     expect(carrySettings(rec(marked, A), m({ secret: true, key: 'other' }).manifest, null).settings).toEqual({ other: '', lang: 'en' })
   })
   it('remembers which keys were left behind until they are typed in again', () => {
-    expect(retypeOf({}, ['k'], { k: '' })).toEqual(['k'])
-    expect(retypeOf({ retype: ['k'] }, [], { k: '' })).toEqual(['k'])
-    expect(retypeOf({ retype: ['k'] }, ['j'], { k: 'x' })).toEqual(['j'])
+    const { manifest } = m({ secret: true })
+    expect(retypeOf({}, ['k'], { k: '' }, manifest)).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, [], { k: '' }, manifest)).toEqual(['k'])
+    expect(retypeOf({ retype: ['k'] }, ['lang', 'gone'], { k: 'x' }, manifest)).toEqual(['lang'])
+  })
+  it('asks for no key where the new package takes no text', () => {
+    const rec = { manifest: m({ secret: true }).manifest, source: null, settings: { k: '12345', lang: 'en' }, retype: ['k'] }
+    for (const [over, value] of [[{ type: 'number' }, 0], [{ type: 'toggle' }, false]]) {
+      const next = m(over)
+      expect(next.errors).toEqual([])
+      expect(updatePlan(rec, next.manifest, null)).toMatchObject({ settings: { k: value }, lost: [], absent: [] })
+      expect(retypeOf(rec, [], { k: value }, next.manifest)).toEqual([])
+    }
+  })
+  it('plans a replacement: a key typed in here is asked for, never filled from the file', () => {
+    const { manifest } = m({ secret: true })
+    const file = { settings: { k: 'THEIRS', lang: 'fr' } }
+    const rec = (k, more) => ({ manifest, source: { kind: 'library' }, settings: { k, lang: 'en' }, ...more })
+    const plan = (r, f = file) => { const p = updatePlan(r, manifest, { kind: 'library' }, f); return [p.brings, p.lost, p.absent] }
+    expect(plan(rec('MINE'))).toEqual([{ lang: 'fr' }, ['k'], []])
+    expect(plan(rec('', { retype: ['k'] }))).toEqual([{ lang: 'fr' }, [], ['k']]) // blanked by the update before
+    expect(plan(rec(''))).toEqual([{ k: 'THEIRS', lang: 'fr' }, [], []]) // none was typed in
+    // the installed version never had the field, and the file says it left that key out
+    const old = { manifest: { contributes: { settings: [] } }, source: null, settings: {} }
+    expect(plan(old, { left: ['k', 'lang', 'nope'] })).toEqual([{}, [], ['k']])
+    expect(plan(old, {})).toEqual([{}, [], []])
+    expect(plan(rec('MINE'), { left: ['k'] })).toEqual([{}, ['k'], []]) // asked for once
+    // the same repository keeps the key, so nothing is asked
+    const A = { kind: 'repo', address: 'github.com/a/b' }
+    expect(updatePlan(rec('MINE', { source: A }), manifest, A, { left: ['k'] })).toMatchObject({ settings: { k: 'MINE' }, lost: [], absent: [], kept: ['k'] })
   })
   it('refuses a text that is too long, in words, and never cuts one', () => {
     const { manifest } = m({ secret: true })
