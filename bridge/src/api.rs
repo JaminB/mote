@@ -1210,8 +1210,8 @@ fn info_json(app: &App) -> Value {
 fn meet_json(app: &App) -> Value {
     let (on, open) = (app.meet.lock().unwrap().on(), udp_open(app));
     // the interfaces are read only when that says something
-    let reachable = on
-        && crate::meet::Here::of(&crate::nearby::ifaces().unwrap_or_default()).reachable();
+    let reachable =
+        on && crate::meet::Here::of(&crate::nearby::ifaces().unwrap_or_default()).reachable();
     let waiting = app.keep.lock().unwrap().udp.waiting(open, reachable);
     app.meet.lock().unwrap().json(mono(app), open, waiting)
 }
