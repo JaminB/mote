@@ -71,7 +71,9 @@ export function motesNow (raw, fromMotes = null) {
   const s = checkSwarm(raw)
   if (s) return { attached: s.mote != null, pieces: s.mote ?? 0, bytes: s.mote ?? 0, peers: s.n, live: true }
   if (fromMotes === null || typeof fromMotes !== 'object') return null
-  return { attached: fromMotes.attached === true, pieces: whole(fromMotes.bytes) ? fromMotes.bytes : fromMotes.pieces, bytes: fromMotes.bytes, peers: null, live: false }
+  // `used` is there from bridge 0.10 on, which counts your Motes among no torrent's peers
+  const apart = whole(fromMotes.used) ? { apart: true } : {}
+  return { attached: fromMotes.attached === true, pieces: whole(fromMotes.bytes) ? fromMotes.bytes : fromMotes.pieces, bytes: fromMotes.bytes, peers: null, live: false, ...apart }
 }
 
 /**

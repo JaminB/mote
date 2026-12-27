@@ -79,7 +79,7 @@ pub struct Settings {
     pub tracker_list: bool,
     /// Play pieces a paired bridge lends this one (Mote-to-Mote streaming, `relay_pull.rs`, 0.9):
     /// only from a bridge that allowed this one and lets it stream. Off by default (until it has
-    /// been run between two real bridges), applied at once; never where it is not available.
+    /// been run between two real bridges), applied at once.
     pub from_motes: bool,
     /// Accept BitTorrent connections from peers on `peer_port` (0.8.0, `main.rs` `listen_opts`).
     /// Off by default; never from a start flag or a link.
@@ -124,12 +124,7 @@ pub struct Locks {
     pub cache_limit: bool,
     /// Not the installed copy (portable, a development build, Android): start at login is off limits.
     pub autostart: bool,
-    /// Streaming from other Motes is not available here (`relay_pull::AVAILABLE`): it cannot be
-    /// turned on.
-    pub from_motes: bool,
 }
-
-pub const FROM_MOTES_UNAVAILABLE: &str = "fromMotes is not available on this system";
 
 pub const AUTOSTART_LOCKED: &str = "autostart needs the installed bridge";
 
@@ -144,9 +139,6 @@ impl Locks {
         }
         if self.autostart {
             v.push("autostart");
-        }
-        if self.from_motes {
-            v.push("fromMotes");
         }
         v
     }
@@ -226,12 +218,7 @@ impl Settings {
                 "upload" => s.upload = boolean(k, v)?,
                 "autostart" => s.autostart = boolean(k, v)?,
                 "trackerList" => s.tracker_list = boolean(k, v)?,
-                "fromMotes" => {
-                    s.from_motes = boolean(k, v)?;
-                    if s.from_motes && locks.from_motes {
-                        return Err(FROM_MOTES_UNAVAILABLE.into());
-                    }
-                }
+                "fromMotes" => s.from_motes = boolean(k, v)?,
                 "incoming" => s.incoming = boolean(k, v)?,
                 "peerPort" => s.peer_port = size(k, v, MIN_PEER_PORT, MAX_PEER_PORT)?,
                 "health" => s.health = boolean(k, v)?,
@@ -438,7 +425,6 @@ mod tests {
             lan: true,
             cache_limit: true,
             autostart: false,
-            from_motes: false,
         };
         let d = Settings::default();
         assert!(d.patch(br#"{"lan":false}"#, locks).is_err());
@@ -578,22 +564,6 @@ mod tests {
         let written = String::from_utf8(on.file_bytes()).unwrap();
         assert!(written.contains("\"fromMotes\": true"), "{written}");
         assert_eq!(d.to_json()["fromMotes"], false, "/bridge says it");
-        // where it is not available: never turned on, turned off still taken, named as locked
-        let unavailable = Locks {
-            from_motes: true,
-            ..Locks::default()
-        };
-        assert_eq!(
-            d.patch(br#"{"fromMotes":true}"#, unavailable).unwrap_err(),
-            FROM_MOTES_UNAVAILABLE
-        );
-        assert!(
-            !on.patch(br#"{"fromMotes":false}"#, unavailable)
-                .unwrap()
-                .from_motes
-        );
-        assert!(d.patch(br#"{"dht":false}"#, unavailable).is_ok());
-        assert_eq!(unavailable.names(), ["fromMotes"]);
     }
 
     /// Stream health, on by default, applied at once; a boolean and nothing else (no tracker,

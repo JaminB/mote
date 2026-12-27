@@ -686,9 +686,9 @@ pub struct Observed {
     pub at: u64,
 }
 
-/// The bytes other Motes lent a torrent in this run (`relay_pull::Motes::counts`, a counter that
-/// starts at 0 at each attach and goes when it detaches), kept so that what the swarm fetched is
-/// the rest: bytes a Mote lent never count as the swarm's, before or after it detaches.
+/// The bytes other Motes brought a torrent in this run (`peers::lender_bytes`, a counter that starts
+/// at 0 each time the torrent does), kept so that what the swarm fetched is the rest: bytes a Mote
+/// brought never count as the swarm's, before or after it goes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MoteBytes {
     base: u64,
@@ -696,7 +696,7 @@ pub struct MoteBytes {
 }
 
 impl MoteBytes {
-    /// `fetched`: all bytes fetched so far; `now`: the Motes' counter now (`None`: not attached).
+    /// `fetched`: all bytes fetched so far; `now`: the Motes' counter now (`None`: none).
     /// -> the swarm's bytes.
     pub fn swarm(&mut self, fetched: u64, now: Option<u64>) -> u64 {
         let now = now.unwrap_or(0);
@@ -1570,9 +1570,9 @@ mod tests {
         assert_eq!(m.swarm(1_000, None), 1_000, "no Mote lends it");
         assert_eq!(m.swarm(5_000, Some(3_000)), 2_000);
         assert_eq!(m.swarm(9_000, Some(6_000)), 3_000);
-        // detached: the counter is gone, its bytes stay taken out (never a burst of "swarm" bytes)
+        // gone: the counter is gone, its bytes stay taken out (never a burst of "swarm" bytes)
         assert_eq!(m.swarm(9_500, None), 3_500);
-        // attached again: a new counter from 0 adds to what was taken out before
+        // started again: a new counter from 0 adds to what was taken out before
         assert_eq!(m.swarm(10_500, Some(1_000)), 3_500);
         assert_eq!(
             m.swarm(10_600, Some(400)),

@@ -991,14 +991,6 @@ async fn add_stored(
     peers: Vec<SocketAddr>,
 ) -> Result<Handle, Fail> {
     let dir = app.store.torrent_dir(hex);
-    // the loopback seeder, when a paired bridge holds pieces of it (`relay_pull::Pull`): an initial
-    // peer of this load only, never stored with the torrent, shared or put in a magnet
-    let mut peers = peers;
-    if let Some(at) = app.pull.initial_peer(id.0, private) {
-        if !peers.contains(&at) {
-            peers.push(at);
-        }
-    }
     let opts = AddTorrentOptions {
         paused,
         only_files: Some(vec![]),
@@ -1038,6 +1030,8 @@ async fn add_stored(
         e.cached = true;
     }
     app.store.mark_dirty();
+    // the paired bridges that hold pieces of it, when known already (else `follow_lenders`)
+    app.pull.give(&h, || private);
     Ok(h)
 }
 
