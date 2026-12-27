@@ -4,7 +4,7 @@ import {
   swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
   screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
-  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES
+  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT
 } from '../js/pad-remote.js'
 import { artParts, checkArt, GO_TO } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
@@ -424,5 +424,28 @@ describe('the remote used in another window', () => {
     expect(line.check || line.forget).toBeFalsy()
     expect(screenOf({ state: 'elsewhere', paired: true })).toBe('down')
     expect(STATES.has('elsewhere')).toBe(true)
+  })
+})
+
+describe('the remote\'s words inside Mote', () => {
+  const app = wordsFor('app'); const page = wordsFor('page')
+  it('speak of a device and of any Mote, in every text and every state', () => {
+    const said = Object.values(app.TEXT).map(t => typeof t === 'function' ? t('Attic') : t)
+    for (const s of STATES) for (const fresh of [true, false]) for (const mobile of [true, false]) for (const saw of [null, { mine: {}, theirs: {} }, { mine: { near: true }, theirs: {} }]) said.push(...Object.values(lineWords(statusLine(s, '', { fresh, mobile, saw }), app.w, 'Mote')).filter(x => typeof x === 'string'))
+    for (const t of said) expect(t).not.toMatch(/phone|\bTV\b/i)
+    expect(app.TEXT.pairedHere).toBe('paired with this device')
+  })
+  it('stay a phone\'s at remote/', () => {
+    expect(page.TEXT).toBe(RT)
+    const line = statusLine('apart', '', { mobile: true })
+    expect(lineWords(line, page.w, 'Mote')).toEqual(line)
+  })
+  it('leave a name alone', () => {
+    expect(deviceWords('Lost the TV den. This phone', 'the TV den')).toBe('Lost the TV den. This device')
+    expect(lineWords(statusLine('live', 'x', { others: ['this phone'] }), app.w, 'x').text).toBe('this phone is also connected.')
+  })
+  it('a computer is not called a phone', () => {
+    expect(phoneName({ ua: 'Windows', other: 'computer' })).toBe('computer')
+    expect(phoneName({ ua: 'Windows' })).toBe('phone')
   })
 })

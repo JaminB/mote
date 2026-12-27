@@ -2,6 +2,7 @@
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
 import { consentLines, hostAllowed, compareVersions, retired } from './plugin-manifest.js'
+import { parseRepo } from './plugin-repo.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
 import { resultOf, checkedFields } from './plugin-sources.js'
@@ -188,10 +189,20 @@ export function sourceText (source) {
   if (source.kind === 'repo') return 'repository ' + t(source.address) + (source.commit ? ' @ ' + t(source.commit).slice(0, 7) : '')
   if (source.kind === 'disk') return 'the bridge’s disk'
   if (source.kind === 'dir') return 'folder ' + t(source.name)
-  if (source.kind === 'library') return 'library file' + (source.name ? ' ' + t(source.name) : '')
+  if (source.kind === 'library') return 'library file' + (source.name ? ' ' + t(source.name) : '') + (source.address ? ', said to be from repository ' + t(source.address) : '')
   return 'unknown source'
 }
-const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && (a.kind !== 'repo' || a.address === b.address)
+/**
+ * The source of a plugin installed from a library file. The repository the file names is kept, also through a
+ * second file, but only as that file's claim: the kind stays `library`, so nothing takes it for the repository.
+ */
+export function librarySource (name, claimed) {
+  const repo = claimed?.kind === 'repo' || claimed?.kind === 'library' ? parseRepo(claimed.address) : null
+  return { kind: 'library', name, ...(repo ? { address: repo.address } : {}) }
+}
+// A library file is anyone's, and what it says of where a plugin came from is its word only: another package from
+// one never counts as the same source (the same package is never offered as an update).
+const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && a.kind !== 'library' && (a.kind !== 'repo' || a.address === b.address)
 /** How a host pattern reads in the dialog: a wildcard is every site under the name. */
 export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice(2) : p
 
@@ -228,8 +239,10 @@ export function consentModel (manifest, source, { update = null, replaces = null
       ? 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.'
       : 'This plugin contains no code: it is a description of ' + (manifest.contributes.sources.length === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer.',
     dataOnly: !manifest.main,
-    // a plugin from a library file can bring the settings it had there (applied after the install)
-    settingsNote: settings ? 'Its settings from the file are applied after it is installed.' : null,
+    // a plugin from a library file can bring the settings it had there: applied after a new install, while the
+    // user's own stay unless they choose otherwise
+    settingsChoice: settings && replaces ? 'replace my settings with the ones in the file' : null,
+    settingsNote: settings && !replaces ? 'Its settings from the file are applied after it is installed.' : null,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
 }

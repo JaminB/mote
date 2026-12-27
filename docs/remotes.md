@@ -18,7 +18,7 @@ A link works for one phone only: the first one to use it. Up to 4 phones can be 
 
 On the phone, you can also open the remote without a link and paste one into the field **link from the TV**.
 
-The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrow window only the ring), beside the bridge's dot. Select it to come back to this list. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
+The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrower window only the ring), beside the bridge's dot. Select it to come back to this list. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
 
 On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not remove it on the TV: remove it there too.
 
@@ -37,7 +37,7 @@ This was run only in headless Chrome on one computer, with a stand-in for the br
 
 ## In the Mote app
 
-A device with Mote open can itself be the remote of another Mote, without leaving Mote. Open **devices**, then **remotes**, and select **open the remote** (its address is `#/remote`). To pair, make a link on the other Mote with **pair a remote** and paste it under **link from the TV**. It is the same remote as the one below, with the same list of Motes: one paired in either place is in both.
+A device with Mote open can itself be the remote of another Mote, without leaving Mote. Open **devices**, then **remotes**, and select **open the remote** (its address is `#/remote`). To pair, make a link on the other Mote with **pair a remote** and paste it under **link from that Mote**. It is the same remote as the one below, with the same list of Motes: one paired in either place is in both.
 
 - In a narrow or low window the remote fills it. Otherwise it is a panel on the right, and the page beside it stays usable.
 - What plays on this device goes on playing, and the bar at the bottom still controls it. Only a very low window, such as a phone held sideways, covers the bar.

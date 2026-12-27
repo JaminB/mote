@@ -321,13 +321,13 @@ export function failState (code) {
   return { offline: 'unmet', timeout: 'asleep', unreachable: 'apart' }[code] || 'cut'
 }
 
-/** A name for this phone the page shows until the owner renames it. */
-export function phoneName ({ ua = '', platform = '', mobile = null } = {}) {
+/** A name for this phone the page shows until the owner renames it. other: when nothing says what it is. */
+export function phoneName ({ ua = '', platform = '', mobile = null, other = 'phone' } = {}) {
   ua = String(ua)
   if (/iPad/.test(ua) || (/Macintosh/.test(ua) && /Mobile/.test(ua))) return 'iPad'
   if (/iPhone/.test(ua)) return 'iPhone'
   if (/Android/.test(ua) || platform === 'Android') return mobile === false || !/Mobile/.test(ua) ? 'Android tablet' : 'Android phone'
-  return 'phone'
+  return other
 }
 
 /** Words on the remote. */
@@ -373,3 +373,22 @@ export const REMOTE_TEXT = {
   surfPad: 'touchpad',
   surfRing: 'ring'
 }
+
+/**
+ * The remote's words inside Mote, where it runs on any device and drives any Mote: "this device" for "this phone", "the
+ * other Mote" for "the TV". names: what people chose, left as it is where it stands in the text. At remote/, a phone's
+ * page, the words stay the phone's.
+ */
+export function deviceWords (text, ...names) {
+  const [name, ...more] = names.filter(Boolean)
+  if (name) return text.split(name).map(part => deviceWords(part, ...more)).join(name)
+  return text.replace(/\b([Tt])his phone\b/g, '$1his device').replace(/\b([Tt])he TV\b/g, '$1he other Mote')
+}
+/** REMOTE_TEXT and a sentence's words for a shell (pad-mount.js). */
+export function wordsFor (shell) {
+  if (shell !== 'app') return { TEXT: REMOTE_TEXT, w: text => text }
+  const w = (text, ...names) => typeof text === 'string' ? deviceWords(text, ...names) : text
+  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'On the Mote to control, open devices, then remotes, and pair a remote. Copy its link and paste it here.', pairPlaceholder: 'link from that Mote' } }
+}
+/** What statusLine says, in the shell's words. While connected it names other people's devices: left alone. */
+export const lineWords = (line, w, name) => line.dot === 'live' ? line : { ...line, text: w(line.text, name), note: w(line.note, name), detail: w(line.detail, name) }

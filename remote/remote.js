@@ -16,7 +16,7 @@ import { connectPad } from '../js/pad-client.js'
 import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT, REMOTE_HELP, REMOTE_CHECK,
+  spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
@@ -42,6 +42,7 @@ let current = null // the one mount of this page: two would take the connection 
  */
 export function mountRemote (box, { shell = 'app', own = () => [], onClose = () => {} } = {}) {
   current?.close()
+  const { TEXT, w } = wordsFor(shell)
   const life = lifetime()
   // shadowed on purpose: nothing in a mount can start a timer that outlives it
   const { setTimeout, clearTimeout, setInterval, clearInterval, listen } = life
@@ -82,7 +83,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     el: {}
   }
 
-  const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile })
+  const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile, other: shell === 'app' ? 'computer' : 'phone' })
   const tvName = () => S.tv?.name || 'Mote'
   // this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
   const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
@@ -92,7 +93,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   const mine = t => isOwn(t, own())
   const first = () => firstMote(S.rec.tvs, own())
   const home = () => { const t = first(); if (t) switchTo(t); else pairScreen() }
-  const useWord = t => mine(t) ? REMOTE_TEXT.itself : 'use'
+  const useWord = t => mine(t) ? TEXT.itself : 'use'
 
   // A dialog in the page's own #modal, marked as the remote's so that its styles reach it.
   let shut = () => {}
@@ -181,7 +182,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function undoPair (st) {
     const back = S.undo; S.undo = null
     S.rec = checkPhone({ ...S.rec, tvs: back.tvs }); save()
-    toast(statusLine(st, tvName(), { fresh: true }).text, 'bad')
+    toast(lineWords(statusLine(st, tvName(), { fresh: true }), w, tvName()).text, 'bad')
     const t = first()
     if (t) switchTo(t); else { S.tv = null; setState('idle'); pairScreen() }
   }
@@ -201,7 +202,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     // removed on the TV while connected: it says so before it closes the channel
     if (m.t === 'no') { S.gen++; S.sess?.close(); S.sess = null; S.wasLive = false; clearTimeout(S.retryT); setState(failState(m.why)); return }
     // an arrow at the edge only ticks; a refusal buzzes and says so
-    if (m.t === 'nope') { const say = nopeSays(m); buzz(say.buzz); if (say.toast) toast(say.toast, 'bad'); return }
+    if (m.t === 'nope') { const say = nopeSays(m); buzz(say.buzz); if (say.toast) toast(w(say.toast), 'bad'); return }
     // a part of the playing item's picture: joined, checked whole, kept in memory only (pad-remote artJoin)
     if (m.t === 'art') {
       const r = artJoin(S.held, m, S.tvPlay?.art)
@@ -349,7 +350,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   // A screen reader gets the five buttons inside it, drawn for it only.
   function touchpad () {
     const puck = h('span', { class: 'puck', 'aria-hidden': 'true' })
-    const hint = h('span', { class: 'r-hint', 'aria-hidden': 'true' }, REMOTE_TEXT.touch)
+    const hint = h('span', { class: 'r-hint', 'aria-hidden': 'true' }, TEXT.touch)
     const sr = h('div', { class: 'sr', role: 'group', 'aria-label': 'arrows' },
       ...[['up', 'up'], ['left', 'left'], ['ok', 'ok'], ['right', 'right'], ['down', 'down']].map(([k, label]) => {
         const b = h('button', { type: 'button', data: { k } }, label)
@@ -402,7 +403,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   // While it has the keyboard it takes the screen (the root's class searching); Enter searches on the TV, whose focus then
   // lands on the first result, and the keyboard goes.
   function searchbar () {
-    const input = h('input', { type: 'search', id: 'say', placeholder: REMOTE_TEXT.search, 'aria-label': 'type on the TV', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search' })
+    const input = h('input', { type: 'search', id: 'say', placeholder: TEXT.search, 'aria-label': w('type on the TV'), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search' })
     const sendText = () => { S.textT = 0; S.textAt = Date.now(); send({ t: 'text', v: input.value.slice(0, 512) }) }
     input.addEventListener('focus', () => { S.typedAt = Date.now(); root.classList.add('searching'); if (live() && !S.typing) send({ t: 'search' }) })
     input.addEventListener('blur', () => root.classList.remove('searching'))
@@ -430,7 +431,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const f = S.typing
     const secret = f?.kind === 'secret'
     input.disabled = secret
-    input.placeholder = secret ? REMOTE_TEXT.secret : f?.label || REMOTE_TEXT.search
+    input.placeholder = secret ? TEXT.secret : f?.label || TEXT.search
     if (secret) input.value = ''
     else if (f && takeText({ typedAt: S.typedAt, now: Date.now() }) && input.value !== f.value) input.value = f.value
     if (!f && document.activeElement === input && Date.now() - S.typedAt > 1500) input.blur() // the TV's field let go: the keyboard goes too
@@ -548,12 +549,12 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     vol.addEventListener('input', () => vol.style.setProperty('--p', vol.value + '%'))
     vol.addEventListener('change', () => { if (send({ t: 'vol', v: +vol.value / 100 })) buzz(8) })
     const tr = h('div', { class: 'keys tr' })
-    const subs = h('button', { class: 'r-chip', type: 'button', data: { k: 'subs' }, onclick: subsMenu }, icon('cc'), h('span', { class: 'w' }, REMOTE_TEXT.subs))
+    const subs = h('button', { class: 'r-chip', type: 'button', data: { k: 'subs' }, onclick: subsMenu }, icon('cc'), h('span', { class: 'w' }, TEXT.subs))
     const speed = h('button', { class: 'r-chip', type: 'button', data: { k: 'speed' }, onclick: speedMenu }, h('span', { class: 'w' }, '1×'))
     const fill = key('fill', 'fill the screen', [icon('expand'), h('span', { class: 'w' }, 'fill')], 'r-chip')
     const card = h('section', { class: 'card idle', 'aria-label': 'now playing' },
       artBox('lg'),
-      h('div', { class: 'meta' }, h('h2', { class: 'r-tt' }, REMOTE_TEXT.nothing), h('p', { class: 'r-sub' })),
+      h('div', { class: 'meta' }, h('h2', { class: 'r-tt' }, TEXT.nothing), h('p', { class: 'r-sub' })),
       h('div', { class: 'times' }, h('span', { class: 'r-cur' }, '0:00'), scrub, h('span', { class: 'dur' }, '–:––')),
       tr,
       h('div', { class: 'extras' }, subs, speed, fill),
@@ -598,7 +599,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const p = S.play
     card.classList.toggle('idle', !p)
     card.classList.toggle('book', p?.kind === 'book')
-    card.querySelector('.r-tt').textContent = p ? p.title : REMOTE_TEXT.nothing
+    card.querySelector('.r-tt').textContent = p ? p.title : TEXT.nothing
     card.querySelector('.r-sub').textContent = p ? playLine(p) : ''
     card.querySelector('.times').hidden = !p || !(p.dur > 0)
     mini.hidden = !p
@@ -609,7 +610,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const { subs, speed, fill } = S.el
     const on = p?.subs?.find(s => s.on)
     subs.hidden = !(S.f >= 2 && p?.kind === 'video' && p.subs?.length)
-    subs.querySelector('.w').textContent = on ? on.label : REMOTE_TEXT.subs
+    subs.querySelector('.w').textContent = on ? on.label : TEXT.subs
     subs.classList.toggle('on', !!on)
     speed.hidden = !(S.f >= 2 && p?.rates?.length)
     speed.querySelector('.w').textContent = rateLabel(p?.rate || 1)
@@ -639,11 +640,11 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       buzz(8)
       S.play = { ...S.play, subs: subs.map((s, j) => ({ ...s, on: j === i })) }; drawNp()
     }
-    choices(REMOTE_TEXT.subs, [{ label: REMOTE_TEXT.subsOff, on: !subs.some(s => s.on), pick: pick(-1) }, ...subs.map((s, i) => ({ label: s.label, on: s.on, pick: pick(i) }))])
+    choices(TEXT.subs, [{ label: TEXT.subsOff, on: !subs.some(s => s.on), pick: pick(-1) }, ...subs.map((s, i) => ({ label: s.label, on: s.on, pick: pick(i) }))])
   }
   function speedMenu () {
     const p = S.play
-    choices(REMOTE_TEXT.speed, (p?.rates || []).map(v => ({
+    choices(TEXT.speed, (p?.rates || []).map(v => ({
       label: rateLabel(v),
       on: v === p.rate,
       pick: () => { if (!send({ t: 'rate', v })) return refusedBuzz(); buzz(8); S.play = { ...S.play, rate: v }; drawNp() }
@@ -658,7 +659,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   /* ---- the header, the status line, the card when the Mote does not answer ---- */
   const offer = () => installOffer({ prompt: !!S.installEv, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, platform: detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }) })
   // the way out, inside Mote only: the page of its own has none
-  const closer = () => shell === 'app' && h('button', { class: 'r-quiet out', type: 'button', 'aria-label': REMOTE_TEXT.close, data: { k: 'close' }, onclick: leave }, icon('close'))
+  const closer = () => shell === 'app' && h('button', { class: 'r-quiet out', type: 'button', 'aria-label': TEXT.close, data: { k: 'close' }, onclick: leave }, icon('close'))
 
   function drawHead () {
     const { dot, nm, install } = S.el
@@ -671,7 +672,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function drawStatus () {
     const { dot, status, pad, down } = S.el
     if (!dot) return
-    const line = statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, fresh: fresh(), mobile: navigator.connection?.type === 'cellular' })
+    const line = lineWords(statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, fresh: fresh(), mobile: navigator.connection?.type === 'cellular' }), w, tvName())
     dot.className = 'r-dot ' + line.dot
     const screen = screenOf({ state: S.state, paired: !!S.tv })
     status.replaceChildren(...(screen === 'down' ? [] : [line.text && h('span', {}, line.text)].filter(Boolean)))
@@ -696,14 +697,14 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
         line.detail && h('p', { class: 'saw' }, line.detail),
         h('div', { class: 'r-acts' },
           line.retry && h('button', { class: 'r-btn', type: 'button', data: { k: 'retry' }, onclick: askNow }, line.again || 'try again'),
-          line.check && h('a', { class: 'help', href: at(REMOTE_CHECK), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.check),
+          line.check && h('a', { class: 'help', href: at(REMOTE_CHECK), target: '_blank', rel: 'noopener' }, TEXT.check),
           line.forget && h('button', { class: 'r-btn', type: 'button', onclick: () => pairScreen() }, 'pair again'),
           line.forget && h('button', { class: 'r-btn sec', type: 'button', onclick: () => askForget(S.tv) }, 'forget'))),
-      h('h3', {}, REMOTE_TEXT.pairedHere),
+      h('h3', {}, TEXT.pairedHere),
       h('ul', { class: 'tvs' },
         h('li', {}, h('button', { type: 'button', class: 'r-cur', onclick: askNow }, h('span', { class: 'r-dot ' + line.dot }), h('span', { class: 'r-nm' }, tvName()), h('span', { class: 'r-st' }, 'this one'))),
         others.map(t => h('li', {}, h('button', { type: 'button', disabled: mine(t), onclick: () => switchTo(t) }, h('span', { class: 'r-dot' }), h('span', { class: 'r-nm' }, t.name || 'Mote'), h('span', { class: 'r-st' }, useWord(t))))),
-        h('li', {}, h('button', { type: 'button', onclick: () => pairScreen() }, h('span', { class: 'r-nm' }, '+ ' + REMOTE_TEXT.pairHead)))))
+        h('li', {}, h('button', { type: 'button', onclick: () => pairScreen() }, h('span', { class: 'r-nm' }, '+ ' + TEXT.pairHead)))))
   }
 
   function say (text) { if (S.el.live) { S.el.live.textContent = ''; setTimeout(() => { S.el.live.textContent = text }, 50) } }
@@ -728,7 +729,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       surface,
       strip(),
       h('div', { class: 'keys navrow' }, key('back', 'back', [icon('back'), h('span', { class: 'w' }, 'back')]), searchbar(), key('home', 'home', [icon('home'), h('span', { class: 'w' }, 'home')])),
-      h('p', { class: 'searchnote' }, REMOTE_TEXT.searchNote),
+      h('p', { class: 'searchnote' }, TEXT.searchNote),
       miniBar())
     const [card, big] = playCard()
     const playPane = h('section', { class: 'pane playing', role: 'tabpanel', 'aria-label': 'playing' }, card)
@@ -746,8 +747,8 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const close = modal(h('h3', {}, 'Motes'),
       h('div', { class: 'menu' },
         S.rec.tvs.map(t => h('button', { type: 'button', class: t.room === S.tv?.room ? 'r-cur' : '', disabled: mine(t), onclick: () => { close(); if (t.room !== S.tv?.room) switchTo(t) } },
-          h('span', { class: 'r-dot ' + (t.room === S.tv?.room && S.state === 'live' ? 'live' : '') }), t.name || 'Mote', mine(t) && ` (${REMOTE_TEXT.itself})`)),
-        h('button', { type: 'button', onclick: () => { close(); pairScreen() } }, '+ ', REMOTE_TEXT.pairHead)),
+          h('span', { class: 'r-dot ' + (t.room === S.tv?.room && S.state === 'live' ? 'live' : '') }), t.name || 'Mote', mine(t) && ` (${TEXT.itself})`)),
+        h('button', { type: 'button', onclick: () => { close(); pairScreen() } }, '+ ', TEXT.pairHead)),
       h('div', { class: 'r-acts' }, h('button', { class: 'r-btn sec', type: 'button', onclick: () => close() }, 'close')))
   }
 
@@ -755,24 +756,24 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const surf = surfOf(S.rec)
     const row = {
       surf: () => h('button', { type: 'button', data: { k: 'surf' }, onclick: () => { S.rec.surf = surf === 'ring' ? 'pad' : 'ring'; save(); close(); if (S.tv) drawPad() } },
-        `move with: ${surf === 'ring' ? REMOTE_TEXT.surfRing : REMOTE_TEXT.surfPad}`),
+        `move with: ${surf === 'ring' ? TEXT.surfRing : TEXT.surfPad}`),
       vibrate: () => h('button', { type: 'button', role: 'switch', 'aria-checked': String(S.rec.buzz), onclick: () => { S.rec.buzz = !S.rec.buzz; save(); close(); toast(S.rec.buzz ? 'Vibrate on.' : 'Vibrate off.') } }, `vibrate: ${S.rec.buzz ? 'on' : 'off'}`),
       name: () => h('button', { type: 'button', onclick: () => { close(); askName() } }, `name: ${myName()}`),
       forget: () => h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
       install: () => h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
-      'install-ios': () => h('p', {}, REMOTE_TEXT.iosInstall),
-      'own-app': () => h('a', { href: at('./'), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.ownApp),
-      help: () => h('a', { href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)
+      'install-ios': () => h('p', {}, TEXT.iosInstall),
+      'own-app': () => h('a', { href: at('./'), target: '_blank', rel: 'noopener' }, TEXT.ownApp),
+      help: () => h('a', { href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)
     }
     const close = modal(h('h3', {}, 'remote'),
       h('div', { class: 'menu' }, menuRows({ shell, offer: offer(), vibrate: !!navigator.vibrate, paired: !!S.tv }).map(k => row[k]())),
-      h('p', { class: 'pad-note' }, REMOTE_TEXT.volNote),
+      h('p', { class: 'pad-note' }, TEXT.volNote),
       h('div', { class: 'r-acts' }, h('button', { class: 'r-btn sec', type: 'button', onclick: () => close() }, 'close')))
   }
 
   function askName () {
-    const input = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': REMOTE_TEXT.namePlaceholder, autocomplete: 'off' })
-    const close = modal(h('h3', {}, 'Name this phone'), h('p', {}, 'The TV shows this name. It changes there the next time this phone connects.'), input,
+    const input = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': TEXT.namePlaceholder, autocomplete: 'off' })
+    const close = modal(h('h3', {}, w('Name this phone')), h('p', {}, w('The TV shows this name. It changes there the next time this phone connects.')), input,
       h('div', { class: 'r-acts' },
         h('button', { class: 'r-btn sec', type: 'button', onclick: () => close() }, 'cancel'),
         h('button', { class: 'r-btn', type: 'button', onclick: () => { S.rec.name = cleanName(input.value); save(); close() } }, 'save')))
@@ -780,7 +781,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   function askForget (t) {
     if (!t) return
-    const close = modal(h('h3', {}, REMOTE_TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, 'This phone stops being its remote. Remove it on the TV too, under devices, remotes.'),
+    const close = modal(h('h3', {}, TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, w('This phone stops being its remote. Remove it on the TV too, under devices, remotes.')),
       h('div', { class: 'r-acts' },
         h('button', { class: 'r-btn sec', type: 'button', onclick: () => close() }, 'cancel'),
         h('button', { class: 'r-btn', type: 'button', onclick: () => { close(); forget(t) } }, 'forget')))
@@ -798,29 +799,29 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function pairScreen () {
     S.el = { keys: new Map() }
     root.classList.remove('searching')
-    const input = h('input', { type: 'text', name: 'l', placeholder: REMOTE_TEXT.pairPlaceholder, 'aria-label': REMOTE_TEXT.pairPlaceholder, autocomplete: 'off', spellcheck: 'false' })
+    const input = h('input', { type: 'text', name: 'l', placeholder: TEXT.pairPlaceholder, 'aria-label': TEXT.pairPlaceholder, autocomplete: 'off', spellcheck: 'false' })
     root.replaceChildren(h('section', { class: 'pair' },
       closer(),
-      h('h1', {}, REMOTE_TEXT.title),
+      h('h1', {}, TEXT.title),
       S.rec.tvs.length > 0 && [h('h2', {}, 'paired'), h('ul', { class: 'tvs' }, S.rec.tvs.map(t => h('li', {}, h('button', { type: 'button', disabled: mine(t), onclick: () => switchTo(t) }, h('span', { class: 'r-nm' }, t.name || 'Mote'), h('span', { class: 'r-st' }, useWord(t))))))],
-      h('h2', {}, REMOTE_TEXT.pairHead),
-      h('p', {}, REMOTE_TEXT.pairHow),
-      h('p', {}, h('a', { class: 'help', href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)),
-      h('form', { onsubmit: e => { e.preventDefault(); const p = parsePair(input.value); if (!p) { toast(REMOTE_TEXT.pairBad, 'bad'); return } askPair(p) } },
+      h('h2', {}, TEXT.pairHead),
+      h('p', {}, TEXT.pairHow),
+      h('p', {}, h('a', { class: 'help', href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)),
+      h('form', { onsubmit: e => { e.preventDefault(); const p = parsePair(input.value); if (!p) { toast(TEXT.pairBad, 'bad'); return } askPair(p) } },
         input, h('button', { class: 'r-btn', type: 'submit' }, 'pair'))))
   }
 
   // A pairing link opened: nothing is contacted until "pair" is pressed (the same as a bridge's join link).
   function askPair (p) {
-    if (mine(p)) { toast(REMOTE_TEXT.ownLink, 'bad'); return } // a Mote is never its own remote
+    if (mine(p)) { toast(TEXT.ownLink, 'bad'); return } // a Mote is never its own remote
     S.el = { keys: new Map() }
     root.classList.remove('searching')
-    const name = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': REMOTE_TEXT.namePlaceholder, autocomplete: 'off' })
+    const name = h('input', { type: 'text', value: S.rec.name, placeholder: myName(), maxlength: MAX_NAME, 'aria-label': TEXT.namePlaceholder, autocomplete: 'off' })
     root.replaceChildren(h('section', { class: 'pair' },
       closer(),
-      h('h1', {}, REMOTE_TEXT.pairAsk),
-      h('p', {}, 'This phone becomes a remote for the Mote that showed the link. The link works once.'),
-      h('h2', {}, 'this phone'), name,
+      h('h1', {}, TEXT.pairAsk),
+      h('p', {}, w('This phone becomes a remote for the Mote that showed the link. The link works once.')),
+      h('h2', {}, w('this phone')), name,
       h('form', { onsubmit: e => { e.preventDefault(); pairWith(p, name.value) } },
         h('button', { class: 'r-btn sec', type: 'button', onclick: home }, 'cancel'),
         h('button', { class: 'r-btn', type: 'submit' }, 'pair'))))
@@ -832,7 +833,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function pairWith (p, name) {
     const before = S.rec
     S.rec = addTv({ ...S.rec, name: cleanName(name) }, p, Date.now())
-    if (!save()) { S.rec = before; toast(REMOTE_TEXT.unsaved, 'bad'); return }
+    if (!save()) { S.rec = before; toast(TEXT.unsaved, 'bad'); return }
     S.undo = { room: p.room, tvs: before.tvs }
     switchTo(S.rec.tvs[0])
   }
@@ -916,7 +917,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
   function start () {
     if (!window.isSecureContext || typeof RTCPeerConnection !== 'function' || !crypto?.subtle) {
-      root.replaceChildren(h('section', { class: 'pair' }, closer(), h('h1', {}, REMOTE_TEXT.title), h('p', {}, REMOTE_TEXT.insecure)))
+      root.replaceChildren(h('section', { class: 'pair' }, closer(), h('h1', {}, TEXT.title), h('p', {}, TEXT.insecure)))
       return
     }
     const p = shell === 'page' ? bootPage() : null

@@ -698,6 +698,13 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
 .ract .pstream { margin-right: var(--s3); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
+.playbox { display: flex; align-items: flex-start; gap: var(--s2); line-height: 1.4; }
+.playbox small, .codelist small { display: block; color: var(--dim); font-size: var(--t-small); }
+.codelist { list-style: none; margin: var(--s3) 0 0; padding: 0; }
+.codelist li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s2) 0; border-top: 1px solid var(--line); }
+.codeleft { font-variant-numeric: tabular-nums; }
+.tag.new { color: var(--accent); font-size: var(--t-small); }
+.whynot { margin: var(--s2) 0 0; }
 .askacts { display: flex; align-items: center; gap: var(--s2); }
 .askacts .link { margin-left: auto; font-size: var(--t-small); }
 .askacts + .small { margin-top: var(--s3); }
@@ -954,7 +961,6 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 @media (max-width: 640px) {
   .iomosaic { grid-template-columns: repeat(4, minmax(0, 1fr)); } .iomosaic i:nth-child(n+5) { display: none; }
   .ioparts .opt { grid-template-columns: 16px 1fr auto; } .ioparts .n { display: none; }
-  .ioparts .opt small { display: none; }
   .ioout > *, .ioout summary { grid-template-columns: 1fr; gap: 0; }
   .ioout ul { padding-left: var(--s4); }
   .iometa .link { margin-left: 0; flex-basis: 100%; text-align: left; }
