@@ -307,6 +307,10 @@ export const TEXT = {
   connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other bridge. It sees this computer’s address and when it asks.',
   namePlaceholder: 'name, e.g. desk-pc',
   needsBridge: 'Connecting to another bridge goes through the bridge on this computer: a web page cannot reach other computers on your network itself.',
+  phoneAsk: 'this code is for another device',
+  phoneBody: 'It is for another device that runs the bridge. To use this phone with the computer that showed it, make it a remote: on that computer open devices, then remotes, press “pair a remote”, and scan the code it shows.',
+  phoneRemote: 'A remote moves around and plays things on that computer. It does not show its library here.',
+  phoneAndroid: 'This phone can run the bridge too, in Termux. With it running, open this link again.',
   tooOld: 'Sharing and connecting need bridge 0.6.0 or newer.',
   noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
   unknown: 'That bridge is not connected here.',
@@ -322,6 +326,15 @@ export const TEXT = {
   shown: n => `Showing ${plural(n, 'torrent')} of a longer list.`
 }
 
+/**
+ * A join link opened where no bridge runs: on a phone, what the code is for and which one it needs, or null
+ * for a computer (which gets the bridge). platform: detectPlatform's. -> { title, lines }
+ */
+export function joinOnPhone (platform) {
+  if (platform !== 'ios' && platform !== 'android') return null
+  return { title: TEXT.phoneAsk, lines: [TEXT.phoneBody, TEXT.phoneRemote, ...(platform === 'android' ? [TEXT.phoneAndroid] : [])] }
+}
+
 /** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via } */
 export function stateWords (state, { name = '', addr = '', count = 0, via = 'link' } = {}) {
   if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open devices, then nearby: it is found again by itself.' }
@@ -329,7 +342,7 @@ export function stateWords (state, { name = '', addr = '', count = 0, via = 'lin
   switch (state) {
     case 'asking': return { row: 'asking…', view: `Asking ${name}…` }
     case 'online': return { row: count ? plural(count, 'torrent') : 'no torrents yet', view: count ? '' : `${name} has no torrents yet.` }
-    case 'offline': return { row: 'not answering', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, open a new link from it.' }
+    case 'offline': return { row: 'not answering', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, make a new link there under devices, then sharing, and open it here.' }
     case 'revoked': return { row: 'link revoked', view: `${name} no longer accepts this link. Ask for a new one.` }
     case 'gone': return { row: 'not connected', view: TEXT.unknown }
     case 'nobridge': return { row: 'no bridge here', view: TEXT.needsBridge }
@@ -346,7 +359,7 @@ export function joinError (status, error = '', addr = '') {
   if (status === 409 && /remembers|at most 8/.test(e)) return { tone: 'bad', text: 'This bridge already remembers 8 others. Remove one first.' }
   if (status === 409) return { tone: 'bad', text: TEXT.noData }
   if (status === 404) return { tone: 'bad', text: TEXT.tooOld }
-  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Check that sharing is on there and that both computers are on the same network.` }
+  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Check that sharing is on there and that both devices are on the same network, or both on Tailscale. If its address changed since the link was made, make a new link there.` }
   if (status === 400) return { tone: 'bad', text: 'That is not a link from a bridge.' }
   return { tone: 'bad', text: `That bridge sent an answer this page cannot read${e ? ' (' + e + ')' : ''}.` }
 }

@@ -1377,9 +1377,20 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`remote/#p=<room>.<id>.<key>`, in the fragment) and drives the page over a WebRTC data channel. The two meet through the
   WebSocket trackers in `KNOWN_TRACKERS`, which relay one offer and one answer for the SHA-1 of the room (never the room, an id
   or a key; the offer goes out in `OFFER_COPIES` copies under their own ids, since a tracker hands each to another peer of the
-  room and a remote still connecting is one; the page takes one per sender); on 2026-12-23 only `tracker.webtorrent.dev` relayed, so all are tried at once. ICE uses the STUN servers
+  room and a remote still connecting is one; the page takes one per sender); all are tried at once. Both sides announce `left: 1`: `tracker.openwebtorrent.com`
+  relays nothing between two peers that both say `left: 0`, and one side saying 1 is enough, so an old and a new side
+  meet there too (each tracker and pairing of 0 and 1 run on 2026-12-26 with made-up keys: `tracker.webtorrent.dev` relays all
+  four, the other three trackers refused the connection). ICE uses the STUN servers
   WebTorrent itself uses; nothing is relayed through a TURN server, so two devices that cannot reach each other directly do not
-  connect ("not answering"). Both ends prove the pairing key with HMACs over both DTLS fingerprints before any message is read,
+  connect. **Why not** is said by stage on both screens (`failState` / `statusLine` in `pad-remote.js`, `hostTrouble` in
+  `pad-tv.js`): no tracker reached (`unmet`; the page: `hostSignal`'s `onReach`), no answer (`asleep`), an answer and no channel
+  (`apart`, with what ICE saw by kind and count, never an address: `iceSaw`; the page: `onTrouble`, only when no phone connected
+  since that offer, told for 10 minutes, `ageing`), a
+  break while setting up (`cut`). A VPN, a firewall, a guest network are only ever "may be": the page cannot see one. Known
+  gaps: behind a VPN that carries the default route Chrome offers no home address (measured on one Windows PC), so a phone at home may not get
+  through and the words cannot name the VPN; a page whose offer never came (its tracker down on one side only) shows nothing;
+  mobile data is known only where `navigator.connection.type` is (Chrome on Android; never run). Each sentence was seen in headless Chrome at 390 px except `cut` (unit-tested), through the
+  real trackers, with trackers blocked by name, candidates pointed at a closed port or removed, and mobile data faked; never between two devices. Both ends prove the pairing key with HMACs over both DTLS fingerprints before any message is read,
   so a tracker that put itself in the middle is caught ("could not prove it"). A link works once, within 10 minutes: the first
   phone claims it with its install id, and later the key works only with that id. At most 4 remotes per page; a page hosts
   only while one is paired, in one tab (Web Lock `mote-pads`), and only in a secure context. A remote is a keyboard in the

@@ -12,7 +12,7 @@ import { parsePair, checkPhone, addTv, usedTv, forgetTv, cleanName, surfOf, MAX_
 import { connectPad } from '../js/pad-client.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT, REMOTE_HELP,
+  spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT, REMOTE_HELP, REMOTE_CHECK,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
@@ -36,6 +36,7 @@ const S = {
   rec: load(),
   tv: null, // the entry of the Mote this remote drives now
   state: 'idle',
+  saw: null, // what the last try that found the Mote but not a way to it saw (pad-link iceSaw)
   sess: null,
   f: 1, // the feature level the phone and that Mote both speak (pad-wire FEATURES)
   gen: 0, // a connection attempt that is no longer the current one ignores its own result
@@ -61,6 +62,8 @@ save() // a first visit keeps its new install id
 
 const myName = () => S.rec.name || phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile })
 const tvName = () => S.tv?.name || 'Mote'
+// this pairing never connected: a Mote gives its name when it does, and a new link for a known one is in S.undo
+const fresh = () => !!S.tv && (!S.tv.name || S.undo?.room === S.tv.room)
 const live = () => S.state === 'live' && !!S.sess
 
 /* ---- haptics: Android only; iOS has none, and the press paints at once instead ---- */
@@ -104,18 +107,19 @@ async function connect () {
   } catch (e) {
     if (g !== S.gen) return
     const st = failState(e.code)
-    if (st === 'asleep' && S.wasLive) return lost()
+    S.saw = e.saw || null
+    if (RETRIED.has(st) && S.wasLive) return lost(st)
     S.wasLive = false
     if (undoPairing(st) && S.undo?.room === S.tv.room) return undoPair(st)
     setState(st)
   }
 }
 
-// The channel ended: try again a few times, quickly, before saying the TV is not answering.
-function lost () {
+// The channel ended, or a try to get it back did (st: where): try again a few times, quickly, before saying so.
+function lost (st = 'asleep') {
   S.sess = null
   const d = retryDelay(S.attempt++)
-  if (d == null) { S.wasLive = false; S.attempt = 0; return setState('asleep') }
+  if (d == null) { S.wasLive = false; S.attempt = 0; return setState(st) }
   setState('lost')
   const g = S.gen
   S.retryT = setTimeout(() => { if (g === S.gen) connect() }, d)
@@ -127,7 +131,7 @@ function retryNow () { S.attempt = 0; connect() }
 function undoPair (st) {
   const back = S.undo; S.undo = null
   S.rec = checkPhone({ ...S.rec, tvs: back.tvs }); save()
-  toast(statusLine(st, tvName()).text, 'bad')
+  toast(statusLine(st, tvName(), { fresh: true }).text, 'bad')
   if (S.rec.tvs.length) switchTo(S.rec.tvs[0]); else { S.tv = null; setState('idle'); pairScreen() }
 }
 
@@ -609,7 +613,7 @@ function drawHead () {
 function drawStatus () {
   const { dot, status, pad, down } = S.el
   if (!dot) return
-  const line = statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others })
+  const line = statusLine(S.state, tvName(), { gesture: S.gesture, others: S.others, saw: S.saw, fresh: fresh(), mobile: navigator.connection?.type === 'cellular' })
   dot.className = 'dot ' + line.dot
   const screen = screenOf({ state: S.state, paired: !!S.tv })
   status.replaceChildren(...(screen === 'down' ? [] : [line.text && h('span', {}, line.text)].filter(Boolean)))
@@ -630,8 +634,11 @@ function drawDown (line) {
     h('div', { class: 'downcard', role: 'alert' },
       h('span', { class: 'dot ' + line.dot, 'aria-hidden': 'true' }),
       h('h2', {}, line.text),
+      line.note && h('p', {}, line.note),
+      line.detail && h('p', { class: 'saw' }, line.detail),
       h('div', { class: 'acts' },
         line.retry && h('button', { class: 'btn', type: 'button', data: { k: 'retry' }, onclick: retryNow }, 'try again'),
+        line.check && h('a', { class: 'help', href: REMOTE_CHECK, target: '_blank', rel: 'noopener' }, REMOTE_TEXT.check),
         line.forget && h('button', { class: 'btn', type: 'button', onclick: () => pairScreen() }, 'pair again'),
         line.forget && h('button', { class: 'btn sec', type: 'button', onclick: () => askForget(S.tv) }, 'forget'))),
     h('h3', {}, REMOTE_TEXT.pairedHere),

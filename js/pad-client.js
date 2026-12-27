@@ -2,7 +2,7 @@
 // the handshake, then checked messages both ways. RTCPeerConnection, WebSocket and timers are passed in
 // (tested against fakes); remote/remote.js decides when to connect and what to show.
 import { padSignal, bin } from './pad-signal.js'
-import { makeOffer, takeAnswer, wrap, fingerprints, padHandshake, keepAlive } from './pad-link.js'
+import { makeOffer, takeAnswer, iceSaw, wrap, fingerprints, padHandshake, keepAlive } from './pad-link.js'
 import { decode, fromTv } from './pad-wire.js'
 import { roomHash, MAX_PADS } from './pad-pair.js'
 
@@ -17,13 +17,14 @@ const err = (code, msg = code) => Object.assign(new Error(msg), { code })
 /**
  * tv: { room, id, key }; inst / name: this phone's; level: the feature level it speaks (default FEATURES).
  * -> Promise<{ name, f (the level both ends speak), send(msg), close() }>; throws with a
- * code: 'offline' | 'timeout' | 'unreachable' | 'gone' | 'used' | 'fake' | 'bad' | 'busy' | 'slow' | 'closed'.
+ * code, the stage it reached: 'offline' (no tracker) | 'timeout' (no answer) | 'unreachable' (an answer, no
+ * channel; the error's `saw` is iceSaw's) | 'failed' (this browser could not set it up) | 'gone' | 'used' | 'fake' | 'bad' | 'busy' | 'slow' | 'closed'.
  * onMessage(msg) gets every checked message after the handshake; onClose() once when the channel ends
  * for any reason but close().
  */
 export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onMessage = () => {}, onClose = () => {}, timeoutMs, level }) {
   const rand = fill || (a => crypto.getRandomValues(a))
-  const { pc, dc, offer } = await makeOffer({ RTC, timers })
+  const { pc, dc, offer } = await makeOffer({ RTC, timers }).catch(e => { throw err('failed', e.message) })
   let closing = false
   try {
     const { answer } = await padSignal({
@@ -59,7 +60,8 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     })
     return { name: hello.name, f: hello.f, send: m => ch.send(m), close () { closing = true; end() } }
   } catch (e) {
+    if (e.code === 'unreachable') e.saw = await iceSaw(pc, timers)
     try { pc.close() } catch { /* already gone */ }
-    throw e.code ? e : err('unreachable', e.message)
+    throw typeof e.code === 'string' ? e : err('failed', e.message) // a browser's own error has a number for a code
   }
 }

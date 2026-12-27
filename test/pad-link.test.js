@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { makeOffer, takeAnswer, makeAnswer, fingerprints, wrap, tvHandshake, padHandshake, keepAlive, LABEL, GATHER_MS, HELLO_MS, PING_MS, QUIET_MS } from '../js/pad-link.js'
+import { offered, iceSaw, sawWords, makeOffer, takeAnswer, makeAnswer, fingerprints, wrap, tvHandshake, padHandshake, keepAlive, LABEL, GATHER_MS, HELLO_MS, PING_MS, QUIET_MS } from '../js/pad-link.js'
 import { newHost, newPad, addPad, seenPad, newInst, CLAIM_MS } from '../js/pad-pair.js'
 
 const sdp = fp => `v=0\r\na=fingerprint:sha-256 ${fp}\r\n`
@@ -251,5 +251,32 @@ describe('keepAlive', () => {
     t += PING_MS + 1; vi.advanceTimersByTime(PING_MS)
     expect(lost).toHaveBeenCalledTimes(1)
     k.stop()
+  })
+})
+
+describe('what a connection that never opened saw', () => {
+  const HOST = 'a=candidate:1 1 udp 2113937151 0b1c.local 50000 typ host generation 0\r\n'
+  const FAR = 'a=candidate:2 1 udp 1677729535 203.0.113.9 50000 typ srflx raddr 0.0.0.0 rport 0\r\n'
+  it('reads the kinds offered, never an address', () => {
+    expect(offered('v=0\r\n' + HOST + FAR)).toEqual({ near: true, far: true })
+    expect(offered('v=0\r\n' + HOST)).toEqual({ near: true, far: false })
+    expect(offered(undefined)).toEqual({ near: false, far: false })
+  })
+  const pc = getStats => ({ localDescription: { sdp: HOST + FAR }, remoteDescription: { sdp: FAR }, getStats })
+  it('counts the ways tried and whether anything arrived', async () => {
+    const stats = new Map([['a', { type: 'candidate-pair', requestsSent: 4 }], ['b', { type: 'candidate-pair', requestsSent: 1, requestsReceived: 2 }], ['c', { type: 'candidate-pair', requestsSent: 0 }], ['d', { type: 'transport' }]])
+    const saw = await iceSaw(pc(async () => stats))
+    expect(saw).toEqual({ mine: { near: true, far: true }, theirs: { near: false, far: true }, tried: 2, heard: true })
+    const words = sawWords(saw, 'this phone', 'Den')
+    expect(words).toBe('2 ways tried. Offered by this phone: an address of its own and the one the internet sees; by Den: only the address the internet sees. Something from Den did arrive.')
+    expect(words).not.toMatch(/203|local|home/) // no address, nor a claim about whose network it is on
+  })
+  it('takes statistics that fail or hang as nothing seen', async () => {
+    expect(await iceSaw(pc(async () => { throw new Error('no') }))).toMatchObject({ tried: 0, heard: false })
+    expect(await iceSaw(pc(undefined))).toMatchObject({ tried: 0, heard: false })
+    const timers = { setTimeout: f => { queueMicrotask(f); return 1 }, clearTimeout: () => {} }
+    expect(await iceSaw(pc(() => new Promise(() => {})), timers)).toMatchObject({ tried: 0, heard: false })
+    expect(sawWords({ mine: { near: false, far: false }, theirs: { near: true, far: false }, tried: 0, heard: false }, 'a', 'b')).toBe('Offered by a: no address; by b: only an address of its own.')
+    expect(sawWords(null, 'a', 'b')).toBe('')
   })
 })
