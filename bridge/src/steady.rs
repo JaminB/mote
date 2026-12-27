@@ -213,7 +213,10 @@ mod tests {
     #[test]
     fn a_changed_address_is_said_once_and_a_flapping_one_not_for_ever() {
         let mut t = Told::default();
-        let (a, b) = (at(Some("192.168.1.20"), None), at(Some("192.168.1.31"), None));
+        let (a, b) = (
+            at(Some("192.168.1.20"), None),
+            at(Some("192.168.1.31"), None),
+        );
         t.said(a);
         assert!(!t.due(0, a), "the start's line said it");
         assert!(!t.due(0, at(None, None)), "gone is no address to say");

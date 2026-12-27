@@ -1335,10 +1335,7 @@ pub(crate) mod tests {
             &u,
         );
         assert_eq!(v["on"], true);
-        assert_eq!(
-            (&v["wanted"], &v["waiting"]),
-            (&json!(true), &Value::Null)
-        );
+        assert_eq!((&v["wanted"], &v["waiting"]), (&json!(true), &Value::Null));
         assert_eq!(v["tailscale"], "100.101.102.103");
         let waits = s.to_json(
             ShareFacts {

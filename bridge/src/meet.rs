@@ -414,7 +414,10 @@ mod tests {
         );
         assert_eq!(off.json(0, false, None), want(false, none(), none()));
         // the port is sharing's then, and so is what it waits for
-        assert_eq!(off.json(0, true, Some("network")), want(false, none(), none()));
+        assert_eq!(
+            off.json(0, true, Some("network")),
+            want(false, none(), none())
+        );
     }
 
     #[test]
