@@ -32,6 +32,7 @@ export const TEXT = {
   tooOld: 'This code needs bridge 0.10 or newer on this device too.',
   notOwn: 'Only Mote opened on the device that runs the bridge can use this code.',
   unsaved: 'Connected, but “play from your other Motes” could not be turned on. Turn it on under settings, network.',
+  staysOn: '“play from your other Motes” is on now on this device. You can turn it off under settings, network.',
   sameAsk: 'remove the old entry?',
   howAsk: 'how to allow it'
 }
@@ -153,12 +154,6 @@ export function codeError (status, why = '', error = '', addr = '') {
   if (status === 400) return 'That is not a code from a bridge.'
   return 'This bridge could not begin to connect. The code was not used: open it again.'
 }
-
-/**
- * Did a claim that failed surely not connect? Then what was turned on for it is turned off again. No answer, or one
- * after the last step ("lost"), may have connected.
- */
-export const surelyNot = (status, why = '') => status != null && why !== 'lost' && why !== 'used'
 
 /** The dialog for a play link: what the press agrees to. available, on: play from your other Motes on this device (null: not known). */
 export function consentLines ({ available, on }) {

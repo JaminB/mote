@@ -46,7 +46,7 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
 } from './nearby.js'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, surelyNot, consentLines, sameWords, listerOf, whyNot, howLines, TEXT as LTEXT } from './playlink.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
@@ -7361,12 +7361,12 @@ async function doPlay (j, name, turnOn) {
   const said = h('p', { role: 'status' }, LTEXT.busy)
   const close = modal(h('h3', {}, 'connect'), said, h('div', { class: 'foot' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'))))
   let r
-  // first the setting the dialog named: a page reloaded during the claim would leave the bridge connected without it
-  const motes = async on => { BR.info = await engine.saveBridgeSettings({ fromMotes: on }); healthInfo(BR.info) }
-  const turned = turnOn ? await motes(true).then(() => true, () => false) : null
+  // First the setting the dialog named: a page reloaded during the claim would leave the bridge connected without it.
+  // A claim that fails does not take it back: another one, here or in another tab, may count on it by then.
+  let turned = null
+  if (turnOn) try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info); turned = true } catch { turned = false }
   try { r = await engine.remotes.play({ ...j, name }) } catch (e) {
-    if (turned && surelyNot(e.status, e.why)) motes(false).catch(() => {})
-    const text = codeError(e.status, e.why, e.message, joinAddrs(j).join(' or '))
+    const text = codeError(e.status, e.why, e.message, joinAddrs(j).join(' or ')) + (turned ? ' ' + LTEXT.staysOn : '')
     if (said.isConnected) said.textContent = text; else toast(text, 'bad')
     loadRemotes(); return
   }
