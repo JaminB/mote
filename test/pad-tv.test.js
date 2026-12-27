@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, it, expect, vi } from 'vitest'
 import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId, hostTrouble, troubleNext, ageing, TROUBLE_MS } from '../js/pad-tv.js'
 import { checkPlay, GO_TO, ART_ID } from '../js/pad-wire.js'
@@ -412,5 +413,17 @@ describe('troubleNext / ageing: the words get older by themselves and go', () =>
       vi.advanceTimersByTime(60e3)
       expect(vi.getTimerCount()).toBe(0) // not on screen
     } finally { vi.useRealTimers() }
+  })
+})
+
+describe('the page opened at its remotes pane', () => {
+  it('has what the pane draws with before boot waits for anything', () => {
+    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+    const boot = app.search(/^(?:const \w+ = )?await /m)
+    for (const name of ['PAD', 'padAge']) {
+      const at = app.indexOf(`const ${name} = `)
+      expect(at).toBeGreaterThan(0)
+      expect(at).toBeLessThan(boot)
+    }
   })
 })
