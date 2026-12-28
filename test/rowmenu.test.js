@@ -8,6 +8,13 @@ describe('rowMenu', () => {
   it('a full queue says so on both', () => {
     expect(rowMenu({ kind: 'song', queueFull: true }).map(a => a.why)).toEqual(['The queue is full', 'The queue is full'])
   })
+  it('the song in the playing view: share, download, speed, stop', () => {
+    const ids = ctx => rowMenu({ kind: 'playing', ...ctx }).map(a => a.id)
+    expect(ids()).toEqual(['share', 'download', 'speed', 'stop'])
+    expect(ids({ kept: true })).toEqual(['share', 'download', 'stop']) // nothing is loaded that a speed could be set for
+    expect(ids({ loading: true })).toEqual(['stop'])
+    expect(rowMenu({ kind: 'playing', rate: 1.25, queueFull: true }).map(a => [a.why, a.note])).toEqual([['', undefined], ['', undefined], ['', '1.25×'], ['', undefined]])
+  })
   it('nothing for a chapter, a book or anything else', () => {
     for (const kind of ['chapter', 'book', 'episode', undefined]) expect(rowMenu({ kind })).toEqual([])
     expect(rowMenu()).toEqual([])

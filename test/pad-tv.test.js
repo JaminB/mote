@@ -42,6 +42,8 @@ describe('padAction', () => {
     expect(padAction('back', { menu: true, modal: true, theater: true })).toBe('close-menu')
     expect(padAction('back', { modal: true, theater: true })).toBe('close-modal')
     expect(padAction('back', { full: true })).toBe('dock-full')
+    expect(padAction('back', { full: true, queue: true })).toBe('close-queue')
+    expect(padAction('back', { full: true, queue: true, menu: true })).toBe('close-menu')
   })
   it('sends the transport to whatever plays', () => {
     expect(['toggle', 'rew', 'ffw', 'prev', 'next', 'fill'].map(k => padAction(k, { theater: true }))).toEqual(['toggle', 'seek-back', 'seek-forward', 'prev', 'next', 'fill'])
