@@ -430,7 +430,8 @@ Reference plugins:
   their torrents find no peers. Web seeds are not sent. These torrents are shared over BitTorrent, not WebRTC, so in
   practice they play through the bridge, and only while somebody shares them. `health` tells how many share an open
   movie; the public trackers know nothing of torrents with trackers of their own, so of the others nothing is said.
-* `plugins/visuals-example` (**Music Visuals**): twelve pictures for the music player, with **no code**.
+* `plugins/music-visualizer` (**Music Visualizer**): twelve music visualizations for the playing view, with **no code**. Its first id,
+  `io.github.jaminb.visuals-example`, is retired as the one below.
 
 Audiobooks were a plugin (`io.github.jaminb.audiobooks`) and are now a section of Mote itself. That id is
 retired: it cannot be installed, and a copy already installed is listed as not needed and never runs.

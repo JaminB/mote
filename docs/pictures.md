@@ -110,7 +110,7 @@ To change it, raise `version`, pack it again and add the zip again. With Mote's 
 }
 ```
 
-Both are in Mote's repository, in the plugin **Music Visuals** ([plugins/visuals-example](../plugins/visuals-example/plugin.json)), with ten more to learn from: a skyline, reeds in the wind, a title that echoes.
+Both are in Mote's repository, in the plugin **Music Visualizer** ([plugins/music-visualizer](../plugins/music-visualizer/plugin.json)), with ten more to learn from: a skyline, reeds in the wind, a title that echoes.
 
 ## What a file holds
 

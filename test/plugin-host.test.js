@@ -1117,6 +1117,12 @@ describe('plugin-host: a plugin Mote replaced', () => {
     expect(r.manifest).toBe(null)
     expect(r.errors.join()).toMatch('part of Mote now')
   })
+  it('one that got another id says which plugin takes its place, and shows no pictures', async () => {
+    const old = 'io.github.jaminb.visuals-example'
+    const host = await hostWith(rec({ id: old, sha256: 'a'.repeat(64), manifest: { ...rec().manifest, contributes: { ...rec().manifest.contributes, visuals: ['a.json'] } } }))
+    expect(host.get(old)).toMatchObject({ state: 'invalid', reason: expect.stringMatching('Music Visualizer takes its place') })
+    expect(contributions(host.list()).visuals).toEqual([])
+  })
   it('stays listed but never runs or contributes, whatever state it was in, and can be removed', async () => {
     for (const over of [{}, { ended: { reason: 'x', at: 1 } }]) {
       const host = await hostWith(rec(over))
