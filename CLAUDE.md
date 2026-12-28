@@ -639,10 +639,11 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
                 branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
-                `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie)
+                `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
+                `Background` (what goes on out of sight)
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
                 `Files` (Android's
-                dialogs), `FullScreen`, `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                dialogs), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
                 emulator's WebView against a stand-in server that is only in the test APK
 scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
@@ -762,6 +763,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
+* Out of sight Mote works on only for what the user started: a film that plays or still loads, files to keep or warm, copies being written
+  (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**). It begins in `onPause`, while the app is still in
+  sight: later Android may refuse. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
+  A film ends there when it has not moved for five minutes, a download when nothing arrived for 30, or just before Android's six hours; the last
+  two are said, and the bridge is told to stop too: everything, or while a film plays on all but what is watched (`{"except":"watched"}`), and everything when the film ends. The notification names no title: it is read on a locked phone.
+* The end has one order: "stop fetching" answered (asked twice, else the page and its bridge go), the bridge closed and saved, then the
+  service and the wake lock. Without them Android may end the process in the middle of it.
+* The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on:
+  `document.hidden` is then false, and the page with its plugins goes on as in sight. What must happen at leaving hangs on the app's word
+  `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
   Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
@@ -774,10 +785,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
-  Played there once, by a test that is not kept: short mp4, webm and AC-3 (converted) clips through the bridge, turned, with
-  subtitles from a stand-in source, and with the screen off for 8 s (the film stands nearly still, then goes on). Nobody listened.
-  Never tried in it: a long film, a real swarm, saving, other Android versions, a device with 16 KB pages. Not in it yet: the camera (no page asks for one), playing or saving or
-  downloading while the app is not on screen, opening links from other apps, updates. Nothing is copied to a new phone.
+  Played there by a test that is not kept (its emulator image dies too often): short mp4, webm and AC-3 (converted) clips through the
+  bridge, turned, in full screen, with subtitles from a stand-in source, 12 s with the screen off and 12 s behind another app (the clock
+  went on; nobody listened), and a copy saved through Android's real dialog, byte for byte. On the image without Google's apps (WebView
+  `com.android.webview`, same version) the AC-3 converter hung each time, for a reason not known. Never tried in it: a long film, a real swarm, a night in deep
+  sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
+  under it. Not in it yet: the camera (no page asks for one), the lock screen's
+  and a headset's buttons, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses
@@ -2272,7 +2286,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
-  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`). An unpaired page never looks. Checked headless against a
+  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`).
+  A player whose torrent has no file list yet does not count as playing (`underWay`): it is opened again through the bridge.
+  A torrent asked for before the first look is over waits for it, and one asked for while the page's own client starts goes
+  to a bridge found meanwhile (`js/engine.js` `inPage`, `test/engine.test.js`). An unpaired page never looks. Checked headless against a
   stand-in bridge, not a real one; the wait while something plays in the page only through its unit test. The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
   in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any

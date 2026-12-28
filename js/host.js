@@ -132,6 +132,23 @@ export function createSaver (channel) {
     }
   }
 }
+const PLACE_MS = 60000 // the app ends a film that has not moved for five minutes
+/**
+ * Tells the app whether something plays, or is wished to, so that it may go on out of sight. on: { pause: the user stopped it in the
+ * notification, leave: the page may go at any time now (document.hidden does not say it while something plays), seen: it is back }.
+ * -> tell(playing, seconds), which says only what is new, and now and then the place
+ */
+export function createNow (channel, on, now = Date.now) {
+  let last = null; let place = 0; let told = 0 // null: also that nothing plays is said once, since the page before this one may have played
+  channel.on('now', v => { if (['pause', 'leave', 'seen'].includes(v?.do)) on[v.do]?.() })
+  return (playing, at = 0) => {
+    at = Math.floor(at) || 0
+    if (playing === last && (!playing || at === place || now() - told < PLACE_MS)) return
+    last = playing; place = at; told = now()
+    channel.ask('now.state', { playing, at }).catch(() => { last = null }) // said again at the next look
+  }
+}
+
 const SAVE_FAILED = { busy: 'Some copies are still being made. Wait for them, then try again.', read: 'The file did not arrive whole.', write: 'Android could not write the file. Is there room for it?', lost: 'The file at that place is not whole now, and what was in it before is gone. Save it again.', timeout: 'The app did not answer.' }
 /** Why a copy was not made, in words. */
 export const saveFailed = err => 'Not saved. ' + ((Object.hasOwn(SAVE_FAILED, err?.message || '') && SAVE_FAILED[err.message]) || 'The app refused it.')

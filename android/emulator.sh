@@ -8,6 +8,7 @@ mkdir -p "$out"
 apks=android/app/build/outputs/apk
 adb install -r "$apks/github/debug/app-github-debug.apk"
 adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk"
+adb shell pm grant watch.mote.app.debug android.permission.POST_NOTIFICATIONS || true # older Androids have none
 adb shell dumpsys package com.google.android.webview | grep -m1 versionName | tee "$out/webview.txt" || true
 
 # `am instrument` ends with 0 whatever the tests did
@@ -34,6 +35,7 @@ if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 30 ]; then
 else
   run PageTest || bad=1
   run FilesTest || bad=1
+  run WorkTest || bad=1
   run HostileTest || bad=1
   if [ "$1" = yes ]; then
     adb shell pm clear watch.mote.app.debug

@@ -683,7 +683,7 @@ The file becomes `stream`. `204`; `404` if the file is not kept.
 
 Added in 0.6. The bridge page's list of what the bridge fetches, with pause and resume. Every route takes
 only an info-hash in the bridge's own index (else `404` `unknown torrent`) and a file index within it
-(else `404` `no such file`); the `POST`s take no body (`400` otherwise) and answer the new list. Nothing
+(else `404` `no such file`); the `POST`s take no body (`400` otherwise; `downloads/stop` may have one, below) and answer the new list. Nothing
 to pause is not an error.
 
 | Route | |
@@ -692,10 +692,21 @@ to pause is not an error.
 | `POST /{token}/t/{hash}/pause`, `/resume` | every file of the torrent that is being fetched now / every held file |
 | `POST /{token}/t/{hash}/{i}/pause`, `/resume` | one file |
 | `POST /{token}/downloads/stop` | stop all: holds every fetching file, cancels every resolve in flight, and makes background resolves and peeks wait (`503` `stopped`) until resume all or a restart |
+| `POST /{token}/downloads/stop` with `{"except":"watched"}` (0.10.2) | pauses what is fetched for later, not what is watched: below |
 | `POST /{token}/downloads/resume` | resume all: every hold ends. A torrent that cannot be loaded again keeps its hold, the rest resume, and the answer is the error |
 
 Resuming a `warm`/`keep` file of an unloaded torrent loads it first; if that fails (its metadata is
 gone: `404`) the answer is the error and the file stays paused.
+
+**`{"except":"watched"}`** pauses, in one step and with one save, every unfinished `warm` or `keep` file of a loaded
+torrent, as a pause of each would. A file that is watched goes on: a `stream` file is not touched, and a `warm` or `keep` one
+is fetched as long as somebody watches it and is paused from then on. The files a lease names in `next` are paused too when
+they are `warm` or `keep`; like every paused one they play as soon as somebody watches them, so it does not matter who
+starts just then (a torrent with a paused file is not pre-rolled). Unlike stop all it does not set `quiet`: no resolve is cancelled and nothing is made to wait, so a file
+marked `warm` or `keep` afterwards is fetched. `resume`, one by one or all, ends these pauses. The answer is the list with
+two more numbers: `paused`, files that were being fetched for later (or waiting to be) and are not any more, and
+`pausedLater`, watched ones that will be paused when nobody watches them. Both are 0 when there was nothing to do. Any
+other body is `400`; a bridge before 0.10.2 refuses this one (`413`) and changes nothing.
 
 The same list rides every `/events` message as `_dl`, rebuilt every 2 s and after every pause.
 

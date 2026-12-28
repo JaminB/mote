@@ -26,9 +26,12 @@ import kotlin.concurrent.thread
  * Files in and out through Android's own dialogs, for one page: what the user picks there is all Mote may touch, so it needs no
  * permission. Everything here runs on the main thread but the copying.
  */
-class Files(private val screen: Activity, private val pairing: Pairing, private val say: (String) -> Unit) {
+class Files(private val screen: Activity, private val pairing: Pairing, private val writing: (Int) -> Unit, private val say: (String) -> Unit) {
   private var picked: ValueCallback<Array<Uri>>? = null
   private val saves = Saves(::askPlace, ::copy, say)
+
+  /** The user's stop: the page hears of each that it was cancelled. */
+  fun stop() = saves.stop()
 
   fun call(c: Call): String = saves.call(c)
 
@@ -67,6 +70,7 @@ class Files(private val screen: Activity, private val pairing: Pairing, private 
   }
 
   private fun copy(save: Save, where: String) {
+    writing(saves.writing)
     val uri = Uri.parse(where)
     val app = screen.applicationContext
     val main = screen.window.decorView
@@ -87,7 +91,7 @@ class Files(private val screen: Activity, private val pairing: Pairing, private 
       }
       if (why != null && ours) delete(app, uri)
       val lost = why != null && emptied && !ours
-      main.post { saves.finished(save, if (lost) "lost" else why) }
+      main.post { saves.finished(save, if (lost) "lost" else why); writing(saves.writing) }
     }
   }
 
