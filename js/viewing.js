@@ -115,6 +115,17 @@ export function wishes ({ failed = false, phase = 'playing', wantPlay = false, s
 }
 
 /**
+ * What the app around the page is told, and shows with a button: does something play or is wished to, or is it paused and can be played on
+ * (held)? Neither when it ended, failed or was closed. opening: a song on its way to the dock, { held: paused meanwhile }; film: the
+ * theater's, as for wishes(); dock: { on, failed, ended }. Each null when there is none.
+ */
+export function toldOf ({ opening = null, film = null, dock = null } = {}) {
+  const playing = (!!opening && !opening.held) || (!!dock?.on && !dock.failed) || (!!film && wishes(film))
+  const last = film || dock
+  return { playing, held: !playing && (!!opening || (!!last && !last.failed && !last.ended)) }
+}
+
+/**
  * Sends leases one at a time and remembers only what the bridge accepted. send(lease) resolves to 'ok',
  * 'unsupported' (an older bridge: nothing to retry) or 'failed'. After a failure the bridge may hold
  * either lease, so the next update() sends whatever is wanted then, an empty one included.

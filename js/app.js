@@ -34,7 +34,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE 
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
-import { newClientId, leaseFor, dockFile, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete, songNear } from './viewing.js'
+import { newClientId, leaseFor, dockFile, pausedFor, playerState, toldOf, createLeaseSender, streamingIncomplete, songNear } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
@@ -6313,7 +6313,7 @@ async function playAudio (t, idx, opening = null) {
   audioGuard = createStreamGuard()
   dropConversion()
   const sk = key(hash, idx)
-  const hold = S.hold.delete(sk) || ask <= restedAt
+  const hold = S.hold.delete(sk) || !!opening?.held || ask <= restedAt
   S.play.hold = hold
   // a format no browser decodes is converted at once, rather than after a failed first attempt
   const convert = convertFirst(f.path, type => audio.canPlayType(type))
@@ -7108,10 +7108,11 @@ function viewingNext () {
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
-const tellNow = nowLine && createNow(nowLine, { pause: rest, play: playOn, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
-// The user's stop in the app's notification: also a film or a song that is still being fetched, held or converted must not begin.
+const tellNow = nowLine && createNow(nowLine, { pause: () => rest(), stop: () => rest(true), play: playOn, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
+// The user's pause and stop in the app's notification: also a film or a song that is still being fetched, held or converted must not
+// begin. After a pause a song on its way arrives without playing; a stop ends its coming.
 let restedAt = 0
-function rest () {
+function rest (stop = false) {
   if (tv) {
     tv.wantPlay = false
     if (tv.seek) tv.seek.resume = false
@@ -7119,17 +7120,23 @@ function rest () {
     tv.video?.pause()
     if (tv.upnext) { tv.upnext = null; drawUpNext(tv) }
   }
-  if (S.opening) cancelOpening()
+  if (!stop) DO.hold(S, true); else if (S.opening) cancelOpening()
   restedAt = audioAsk
   pauseAudio()
   updateViewing()
 }
-// What the app's notification can play on: a film, else what the dock holds. Not one that ended, failed or is not loaded.
 const inTheater = () => !!tv && (tv.kind === 'video' || tv.kind === 'audio')
-const canGoOn = () => inTheater() ? !tv.error && !tv.video?.ended : !!S.play && !audio.ended && dc?.fx?.phase !== 'failed'
+function goingOn () {
+  const v = tv?.video
+  return toldOf({
+    opening: S.opening,
+    film: inTheater() ? { failed: !!tv.error, phase: tv.phase, wantPlay: tv.wantPlay, seek: tv.seek, player: tv.player && !tv.player.closed ? tv.player : null, paused: v?.paused, ended: v?.ended } : null,
+    dock: S.play ? { on: dockOn(), failed: dc?.fx?.phase === 'failed', ended: audio.ended } : null
+  })
+}
 function playOn () {
-  if (!canGoOn()) return
-  if (!inTheater()) playElement()
+  if (!goingOn().held) return
+  if (S.opening) { DO.hold(S, false); restedAt = 0 } else if (!inTheater()) playElement()
   else if (tv.video) tv.video.play().catch(() => {}) // one that is not ready remembers it
   else tv.wantPlay = true
   updateViewing()
@@ -7139,14 +7146,10 @@ function keepPlaces () {
   if (v && v.currentTime > 0 && isFinite(v.duration)) lib.setProgress(tv.hash, tv.idx, v.currentTime, v.duration)
   savePlace(); lib.flush()
 }
-function goesOn () {
-  const v = tv?.video
-  return !!S.opening || (dockOn() && dc?.fx?.phase !== 'failed') || (inTheater() &&
-    wishes({ failed: !!tv.error, phase: tv.phase, wantPlay: tv.wantPlay, seek: tv.seek, player: tv.player && !tv.player.closed ? tv.player : null, paused: v?.paused, ended: v?.ended }))
-}
 function updateViewing () {
   tidyNext()
-  tellNow?.(goesOn(), (tv?.video?.currentTime || 0) + (audio.currentTime || 0), canGoOn())
+  const { playing, held: waits } = goingOn()
+  tellNow?.(playing, (tv?.video?.currentTime || 0) + (audio.currentTime || 0), waits)
   if (engine.mode !== 'bridge') return
   const { held } = decks // the other element reads it already
   VW.sender.update(leaseFor([...viewingPlayers(), ...(held ? [{ hash: held.h, idx: held.i, playing: true }] : [])], viewingNext()))
@@ -8851,7 +8854,7 @@ const askApp = (call, args) => APP.channel.ask(call, args).then(appHeard, e => a
 async function pressApp (call) {
   if (call !== 'update.install') return askApp(call)
   await lib.flush().catch(() => {})
-  return askApp(call, { busy: goesOn() })
+  return askApp(call, { busy: goingOn().playing })
 }
 function hostUpdateRow () {
   const r = appUpdateRow(HOST, APP.state)

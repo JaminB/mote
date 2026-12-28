@@ -111,7 +111,7 @@ class Work(private val app: MoteApp) {
   fun visible(who: Any, yes: Boolean) {
     if (yes) front = who else if (front !== who) return
     if (yes) { said = false; others = Others.GO_ON; if (!seen) renew = true } else if (seen) leftAt = now()
-    if (yes != seen) screen?.say(Call.event("now", mapOf("do" to if (yes) "seen" else "leave"))) // it answers with what plays now, and keeps a book's place
+    if (yes != seen) say(if (yes) "seen" else "leave") // it answers with what plays now, and keeps a book's place
     seen = yes
     act(background.visible(yes, now()))
     ask()
@@ -125,11 +125,16 @@ class Work(private val app: MoteApp) {
   fun refused() = act(background.refused())
 
   /** The user's pause or play, in the notification: the page does it, and says so. */
-  fun press(play: Boolean) { screen?.say(Call.event("now", mapOf("do" to if (play) "play" else "pause"))) }
+  fun press(play: Boolean) {
+    if (play) background.pressed(now()) // nothing is shown yet: the answer comes at once, and Android can lose the second of two notifications
+    say(if (play) "play" else "pause")
+  }
+
+  private fun say(what: String) { screen?.say(Call.event("now", mapOf("do" to what))) }
 
   /** The user's stop, in the notification: nothing plays, fetches or writes any more. With Mote in sight the notification speaks only of what plays. */
   fun stop() {
-    press(false)
+    say("stop")
     doing = doing.copy(playing = false, held = false)
     if (!seen) {
       screen?.stopCopies()

@@ -137,7 +137,8 @@ class WorkService : Service() {
       manager(context)
       val f = s.doing.fetching
       val lines = listOfNotNull(
-        context.getString(if (s.doing.held) R.string.note_paused else R.string.note_playing).takeIf { Background.Kind.PLAYBACK in s.kinds },
+        context.getString(if (s.doing.playing) R.string.note_playing else if (s.doing.held) R.string.note_paused else R.string.note_nothing)
+          .takeIf { Background.Kind.PLAYBACK in s.kinds },
         context.resources.getQuantityString(R.plurals.note_fetching, f.files, f.files, Background.speed(f.down)).takeIf { f.files > 0 && Background.Kind.DOWNLOAD in s.kinds },
         context.getString(R.string.note_saving).takeIf { s.doing.copies > 0 && Background.Kind.DOWNLOAD in s.kinds },
         context.getString(R.string.note_ending).takeIf { s.kinds.isEmpty() },

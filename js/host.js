@@ -167,13 +167,13 @@ export function createTaker (channel, on) {
 
 const PLACE_MS = 60000 // the app ends a film that has not moved for five minutes
 /**
- * Tells the app whether something plays, or is wished to, so that it may go on out of sight. on: { pause: the user stopped it in the
- * notification, play: and plays it on there, leave: the page may go at any time now (document.hidden does not say it while something plays), seen: it is back }.
+ * Tells the app whether something plays, or is wished to, so that it may go on out of sight. on: { pause: the user paused it in the
+ * notification, stop: ended it there, play: plays it on there, leave: the page may go at any time now (document.hidden does not say it while something plays), seen: it is back }.
  * -> tell(playing, seconds, held), which says only what is new, and now and then the place. held: it is paused, and can be played on
  */
 export function createNow (channel, on, now = Date.now) {
   let last = null; let kept = false; let place = 0; let told = 0 // null: also that nothing plays is said once, since the page before this one may have played
-  channel.on('now', v => { if (['pause', 'play', 'leave', 'seen'].includes(v?.do)) on[v.do]?.() })
+  channel.on('now', v => { if (['pause', 'stop', 'play', 'leave', 'seen'].includes(v?.do)) on[v.do]?.() })
   return (playing, at = 0, held = false) => {
     at = Math.floor(at) || 0
     held = held && !playing

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, inHand, createLeaseSender, streamingIncomplete, songNear } from '../js/viewing.js'
+import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, toldOf, createLeaseSender, streamingIncomplete, songNear } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -168,9 +168,9 @@ describe('wishes', () => {
   ])('%o: %s', (player, yes) => expect(wishes(player)).toBe(yes))
 })
 
-describe('inHand: what the app is told of the film, the dock and what is on its way to it', () => {
+describe('toldOf: what the app is told of the film, the dock and what is on its way to it', () => {
   const film = { paused: true }; const dock = { on: false }
-  const says = (o, playing, held) => expect(inHand(o)).toEqual({ playing, held })
+  const says = (o, playing, held) => expect(toldOf(o)).toEqual({ playing, held })
   it('nothing there', () => { says({}, false, false); says(undefined, false, false) })
   it('a song that is still being opened plays; paused, it is held and arrives so, whatever is there beside it', () => {
     says({ opening: {} }, true, false)

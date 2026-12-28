@@ -99,6 +99,9 @@ class Background {
   /** Android did not let it begin. */
   fun refused() = ends(Told.REFUSED)
 
+  /** The user pressed play: the page's answer is on its way, and the pause must not run out before it. */
+  fun pressed(t: Long) { if (Kind.PLAYBACK in kinds) quietSince = t }
+
   /** The user pressed stop. In sight it ends what plays: downloads go on there, without a notification. */
   fun stop(t: Long): State {
     doing = if (visible) doing.copy(playing = false, held = false) else Doing(page = doing.page)

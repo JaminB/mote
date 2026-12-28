@@ -22,6 +22,7 @@
     <string name="channel">Working in the background</string>
     <string name="note_playing">Playing</string>
     <string name="note_paused">Paused</string>
+    <string name="note_nothing">Nothing playing</string>
     <plurals name="note_fetching">
         <item quantity="one">Fetching %1$d file, %2$s</item>
         <item quantity="other">Fetching %1$d files, %2$s</item>
