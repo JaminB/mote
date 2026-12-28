@@ -46,7 +46,8 @@ None needs an account, a key or a login, and none needs Mote's bridge.
 | Wikipedia (English) | the texts | `en.wikipedia.org` | the name of an article |
 | Wikimedia Commons | pictures of people | `commons.wikimedia.org`, `thumb.wikimedia.org`, `upload.wikimedia.org` | the names of picture files |
 
-Each of them also sees your address (the bridge's, when it carries the request). Never sent: whole file names,
+Each of them also sees your address (the bridge's, when it carries the request). Through the bridge, a request names the
+plugin, its version and `https://mote.watch`, as Wikimedia asks of every program; without it, your browser names itself. Never sent: whole file names,
 torrents, what you watched or where you stopped.
 
 **Know what a title is.** Mote usually reads it from the file's or the folder's name, so what is sent is that part of

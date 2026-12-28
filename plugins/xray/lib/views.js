@@ -28,6 +28,7 @@ const WHY = {
   bridge: s => `Mote's bridge did not pass the request on to ${s}. It may be starting again.`,
   slow: s => `${s} did not answer in time.`,
   error: s => `${s} has a problem of its own just now. Try again later.`,
+  refused: s => `${s} refused the request. A newer version of this plugin may help.`,
   broken: s => `${s} gave an answer that could not be read.`,
   busy: s => `${s} asked for a pause. Try again in a few minutes.`,
   limit: () => 'Mote lets a plugin ask only so often. Try again in a minute.'

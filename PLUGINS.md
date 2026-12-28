@@ -227,7 +227,7 @@ The host API, on the global `mote` (every call returns a promise):
 | call | permission |
 |---|---|
 | `parse.text(html)`, `parse.links(html, base)`, `parse.extract(input, spec)` | none (an inert parser on the host; no scripts run, nothing loads) |
-| `net.fetch(url | { url, method, headers, body, as, maxBytes, timeoutMs })` | `net`; https, declared hosts only; `as`: `text`, `json` or `bytes` |
+| `net.fetch(url | { url, method, headers, body, as, maxBytes, timeoutMs })` | `net`; https, declared hosts only; `as`: `text`, `json` or `bytes`; a `user-agent` header is sent only through the bridge (else it is in the answer's `dropped`) |
 | `library.query(text, { limit })`, `library.get(h, { files })`, `library.annotated()` | `library.read` |
 | `library.add({ magnet, name })`, `library.annotate(h, data)` | `library.write` |
 | `open(link)` | `open`, and a press (above); an unknown torrent becomes a library item, as when you open one |
