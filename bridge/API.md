@@ -1267,8 +1267,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
 ```json
 {
   "version": "0.5.0", "os": "windows", "arch": "x86_64", "pid": 4120,
-  "started": 1797800000, "uptime": 8040, "site": "https://jaminb.github.io/mote", "port": 50123,
-  "origins": [ "https://jaminb.github.io", "https://mote.watch" ],
+  "started": 1797800000, "uptime": 8040, "site": "https://mote.watch", "port": 50123,
+  "origins": [ "https://mote.watch", "https://jaminb.github.io" ],
   "lan": { "on": false, "address": null, "sitePort": null },
   "persistent": true,
   "dirs": { "data": "C:\\Users\\a\\AppData\\Local\\Mote", "cache": "…\\Cache", "keep": "…\\Downloads\\Mote" },
@@ -1628,7 +1628,7 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 
 ```json
 { "available": true, "on": true, "wanted": true, "waiting": null, "port": 6683, "addr": "192.168.1.20",
-  "tailscale": "100.101.102.103", "vpn": false, "vpnAddr": null, "addrVpn": false, "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
+  "tailscale": "100.101.102.103", "vpn": false, "vpnAddr": null, "addrVpn": false, "site": "https://mote.watch", "name": "DESK-PC", "torrents": 12,
   "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
                "used": 1797616425, "from": "192.168.1.33" } ],
   "plays": [ { "id": "k0a1b2c3", "key": "p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100, "state": "open", "left": 540 } ] }

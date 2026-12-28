@@ -32,7 +32,7 @@ The header says `looking…` or `webrtc` although the bridge runs.
 1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link.
 2. Open that link in the browser you use Mote in. Each browser profile pairs once.
 3. If you pressed **new pairing**, every browser has to pair again from the new link.
-4. The bridge only answers the site it was built for: `https://jaminb.github.io/mote/` and, from 0.10.1 on, `https://mote.watch/` as well. A copy of the page on another address needs a bridge started with `--site` for that address.
+4. The bridge only answers the site it was built for: `https://mote.watch/` (from 0.10.1 on) and Mote's first address, `https://jaminb.github.io/mote/`. A browser keeps the two apart: open the bridge's pairing link once at the address you want to use. A copy of the page on another address needs a bridge started with `--site` for that address.
 5. On a phone or another computer, the bridge is not reachable: it listens on `127.0.0.1` only, unless you use **lan mode** with a copy of the page served on your network (see [The bridge](bridge.md#network)).
 
 ## The page stays empty, or the bridge does not answer

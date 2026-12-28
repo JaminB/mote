@@ -4,7 +4,7 @@ Open Mote, add a torrent, and play it. This page also says what works without th
 
 ## Open Mote
 
-Go to [jaminb.github.io/mote](https://jaminb.github.io/mote/) in a current browser. There is no account and nothing to sign in to. What you add is kept in this browser, and with the bridge also on your computer (see [Privacy](privacy.md)).
+Go to [mote.watch](https://mote.watch/) in a current browser. There is no account and nothing to sign in to. What you add is kept in this browser, and with the bridge also on your computer (see [Privacy](privacy.md)).
 
 On a first visit, the home page says what Mote is and has a box for a link. Beside it and below:
 
@@ -13,7 +13,7 @@ On a first visit, the home page says what Mote is and has a box for a link. Besi
 
 You can get the bridge later from the `webrtc` dot in the header.
 
-Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, open [`#/about`](https://jaminb.github.io/mote/#/about).
+Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, open [`#/about`](https://mote.watch/#/about).
 
 On iPhone and iPad there is no bridge (iOS does not let a page reach a program on the device), so the page says so and works with WebRTC peers only.
 
@@ -75,7 +75,7 @@ The search box (press `/` to reach it) searches the whole library. Its syntax is
 
 ## Hosting it yourself
 
-Mote is only files, so you can serve your own copy instead of the one at jaminb.github.io.
+Mote is only files, so you can serve your own copy instead of the one at mote.watch.
 
 1. **Take the files.** Either the repository as it is, or the `dist/` folder that `npm run build` makes from it (only the files the browser needs).
 2. **Serve them** with anything that serves files: a web host, a storage bucket such as Amazon S3, or your own computer. For example, run `python -m http.server 8137 --bind 127.0.0.1` in that folder and open `http://127.0.0.1:8137/`.
