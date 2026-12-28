@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, holdQuestion, holdsNow, mayGoDirect, proxyHostOk, askBody } from '../js/gate.js'
+import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, holdQuestion, holdsNow, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody } from '../js/gate.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
 const ALL = { stop: true, vpn: true, proxy: true, ask: false, why: null }
@@ -27,7 +27,8 @@ describe('what the bridge says of its gate', () => {
   })
   it('takes nothing of a hostile one further', () => {
     const g = gate({ can: { stop: 1, vpn: 'yes', proxy: {} }, editable: 'true', stop: 1, hint: 1, hold: { kind: 'vpn', name: 'A\u202egnp\n<img src=x>' + 'x'.repeat(500) }, proxy: { host: 'x', port: 70000 }, offer: [{ id: '../x', name: 'a' }, { id: 'a1' }, null, { id: 'a2', name: 'Two', token: 'secret' }] })
-    expect(g).toMatchObject({ can: { stop: false, vpn: false, proxy: false }, editable: false, stop: false, hint: false, proxy: null, offer: [{ id: 'a2', name: 'Two' }] })
+    expect(g).toMatchObject({ can: { stop: false, vpn: false, proxy: false }, editable: false, stop: false, hint: false, proxy: null, offer: [{ id: 'a2', name: 'Two', vpn: false }] })
+    expect(gate().offer).toEqual([{ id: 'a1', name: 'Tunnel One', vpn: true }])
     expect(g.hold.name).toHaveLength(80); expect(g.hold.name).not.toMatch(/[\u202e\n]/)
     expect(gate({ offer: 'all', hold: { kind: 'other' }, proxy: [] })).toMatchObject({ offer: [], hold: null, proxy: null })
     expect(gate({ offer: Array.from({ length: 99 }, (_, i) => ({ id: 'a' + i, name: 'n' })) }).offer).toHaveLength(16)
@@ -38,10 +39,25 @@ describe('what the bridge says of its gate', () => {
 })
 
 describe('what the browser itself may do', () => {
+  it('no answer, or one that is not whole, says nothing', () => {
+    for (const x of [undefined, null, {}, 'direct', [], 0, { way: 'direct' }, { way: 'new', n: 1 }, { way: 'closed', n: -1 }, raw({ v: 2 }), raw({ way: undefined })]) expect(holdsNow(x), JSON.stringify(x)).toBeNull()
+  })
   it('only one plain answer says that nothing is held', () => {
-    expect(holdsNow(undefined)).toBeNull()
     expect(holdsNow({ way: 'direct', why: null, n: 3 })).toBe(false); expect(holdsNow(raw())).toBe(false)
-    for (const x of [{ way: 'vpn' }, { way: 'proxy' }, ...WHYS.map(why => ({ way: 'closed', why })), raw({ stop: true }), raw({ hold: VPN }), raw({ proxy: PROXY }), { way: 'direct', why: 'stopped' }, { way: 'new' }, {}, null, 'direct', [], 0]) expect(holdsNow(x), JSON.stringify(x)).toBe(true)
+    for (const x of [{ way: 'vpn', n: 1 }, { way: 'proxy', n: 1 }, ...[...WHYS, 'new'].map(why => ({ way: 'closed', why, n: 1 })), raw({ stop: true }), raw({ hold: VPN }), raw({ proxy: PROXY }), { way: 'direct', why: 'stopped', n: 1 }]) expect(holdsNow(x), JSON.stringify(x)).toBe(true)
+  })
+  it('it is remembered until a whole answer or the owner lifts it', () => {
+    const kept = new Map(); let full = false; let writes = 0
+    const storage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => { writes++; if (full) throw new Error('full'); kept.set(k, v) }, removeItem: k => { writes++; kept.delete(k) } }
+    const m = gateMemory(storage)
+    for (const nothing of [undefined, null, raw(), { way: 'direct', why: null, n: 1 }]) expect(m.hear(nothing)).toBe(false)
+    expect([m.on(), writes]).toEqual([false, 0]) // a bridge without a hold leaves no trace
+    expect(m.hear({ way: 'closed', why: 'starting', n: 2 })).toBe(true); expect(m.on()).toBe(true); expect([...kept.keys()]).toEqual([GATE_KEY])
+    for (const nothing of [undefined, null, {}, 'cut', raw({ v: 2 }), { way: 'vpn', why: null, n: 3 }]) { expect(m.hear(nothing)).toBe(false); expect(m.on()).toBe(true) }
+    expect(writes).toBe(1); expect(gateMemory(storage).on()).toBe(true) // another tab, or the next visit
+    expect(m.hear({ way: 'direct', why: null, n: 4 })).toBe(true); expect(m.on()).toBe(false); expect(kept.size).toBe(0)
+    m.keep(); m.drop(); expect(m.on()).toBe(false)
+    full = true; expect(m.hear(raw({ stop: true }))).toBe(true); expect(m.on()).toBe(true); m.drop(); expect(m.on()).toBe(false)
   })
   it('a torrent: without the bridge and without a hold; a plugin’s request: never past a hold', () => {
     expect(mayGoDirect('torrent')).toBe(true); expect(mayGoDirect('torrent', { bridge: true })).toBe(false)
@@ -64,14 +80,15 @@ describe('the words', () => {
     expect(whyWords(gate({ way: 'vpn', hold: VPN }))).toBe('')
   })
   it('never promise what Mote cannot know', () => {
-    const said = [...texts(GATE_TEXT), ...texts(holdQuestion('Tunnel One')), ...states.flatMap(g => [...texts(gateModel(g)), ...texts(markOf(g)), ...texts(adviceOf(g))])]
+    const said = [...texts(GATE_TEXT), ...texts(holdQuestion({ name: 'Tunnel One' })), ...states.flatMap(g => [...texts(gateModel(g)), ...texts(markOf(g)), ...texts(adviceOf(g))])]
     expect(said.length).toBeGreaterThan(100)
     for (const s of said) expect(s).not.toMatch(/\b(safe|safely|protect\w*|anonym\w*|secure\w*|private(ly)?|hidden|hides?|invisible)\b/i)
   })
   it('of a hold', () => {
     expect(markOf(gate({ way: 'vpn', hold: VPN }))).toMatchObject({ word: 'VPN', stopped: false, text: expect.stringMatching('only through Tunnel One. Mote cannot check') })
+    expect(markOf(gate({ way: 'vpn', hold: VPN })).text).toMatch(GATE_TEXT.names); expect(markOf(gate({ way: 'vpn', hold: VPN, names: 'adapter' })).text).not.toMatch(GATE_TEXT.names)
     expect(markOf(gate({ way: 'vpn', hold: { ...VPN, v6: false } })).text).toMatch(GATE_TEXT.noV6); expect(markOf(gate({ way: 'vpn' })).text).toMatch('your VPN')
-    expect(holdQuestion('Tunnel One').title).toBe('Hold to Tunnel One?'); expect(holdQuestion('').title).toBe('Hold to your VPN?')
+    expect(holdQuestion({ name: 'Tunnel One', vpn: true })).toMatchObject({ title: 'Hold to Tunnel One?', warn: '' }); expect(holdQuestion({ name: 'Wi-Fi' }).warn).toBe(GATE_TEXT.ordinary); expect(holdQuestion().title).toBe('Hold to your VPN?')
   })
   it('of a proxy: what the last check said, and when', () => {
     const says = more => markOf(gate({ way: 'proxy', proxy: { ...PROXY, ...more } })).text
