@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
-import { frontModel, tileGrid, pluginIn, elsewhere, ELSEWHERE, FRONT_TEXT, FRONT_PLUGINS, FRONT_COLS } from '../js/front.js'
+import { frontModel, tileGrid, pluginIn, FRONT_TEXT, FRONT_PLUGINS, FRONT_COLS } from '../js/front.js'
 import { NOTICE_TEXT } from '../js/onboard.js'
 import { BUILDS, downloadUrl } from '../js/platform.js'
 import { BOX_ONLY } from '../js/front.js'
@@ -57,7 +57,7 @@ describe('who gets the front page', () => {
   })
   it('no plugins where they cannot run; an installed one says so', () => {
     expect(frontModel({ ...win, installed: null }).plugins).toBeNull()
-    expect(frontModel({ ...win, installed: [FRONT_PLUGINS[1].id] }).plugins.list.map(p => p.installed)).toEqual([false, true])
+    expect(frontModel({ ...win, installed: [FRONT_PLUGINS[1].id] }).plugins.list.map(p => p.installed)).toEqual([false, true, false])
   })
   it('where the library is kept: this device on a phone', () => {
     expect(['windows', null, 'android', 'ios'].map(platform => /on your computer/.test(frontModel({ platform }).lead))).toEqual([true, true, false, false])
@@ -75,11 +75,6 @@ describe('the bridge for each system', () => {
     const p = bridgeOf({ platform: 'ios' })
     expect(p).toMatchObject({ state: 'ios', lead: FRONT_TEXT.ios, remote: FRONT_TEXT.remote }); expect([p.button, p.decline]).toEqual([undefined, undefined])
     expect(bridgeOf({ platform: 'ios', declined: true, webrtc: false })).toMatchObject({ state: 'ios', lead: NOTICE_TEXT.required }) // no promise of WebRTC peers
-  })
-  it('at mote.watch: where its tab opens, and no search for one that cannot answer there', () => {
-    const at = host => bridgeOf({ ...win, host })
-    expect(at('mote.watch')).toMatchObject({ place: ELSEWHERE.text, started: false }); expect(bridgeOf({ ...win, host: 'mote.watch', declined: true }).place).toBe(ELSEWHERE.text)
-    for (const host of ['jaminb.github.io', 'localhost', 'x.mote.watch', '']) { expect(at(host)).toMatchObject({ place: '', started: true }); expect(elsewhere(host)).toBe('') }
   })
 })
 

@@ -12,12 +12,12 @@ import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItem
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
-import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, posterUrl, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT } from './matchpick.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { frontModel, pluginIn, elsewhere, FRONT_TEXT, FRONT_COLS } from './front.js'
+import { frontModel, pluginIn, FRONT_TEXT, FRONT_COLS } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
@@ -88,7 +88,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -1668,6 +1668,7 @@ async function drawRoute () {
   // the entry animation plays once per navigation, not on every re-render of the same view
   if (at !== lastRoute) {
     closeChoice(false)
+    if (PL.panel?.at === 'item') closePanel() // it is about the page that was left; one over a video goes with the video
     lastRoute = at
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
@@ -1743,8 +1744,8 @@ async function bridgeHelp (pick, got = false) {
   const body = id === 'ios'
     ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
     : [bridgeGuide(id, repick)]
-  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), id !== 'ios' && elsewhere(location.hostname) && h('p', { class: 'notice' }, elsewhere(location.hostname)), ...body,
-    h('p', { class: 'hint' }, id !== 'ios' && !elsewhere(location.hostname) && [words(FRONT_TEXT.corner), ' '], frontDoc(FRONT_TEXT.bridgeHow)),
+  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
+    h('p', { class: 'hint' }, id !== 'ios' && [words(FRONT_TEXT.corner), ' '], frontDoc(FRONT_TEXT.bridgeHow)),
     ['ios', 'android'].includes(id) && h('p', { class: 'hint' }, FRONT_TEXT.remote.before, frontDoc(FRONT_TEXT.remote.link), FRONT_TEXT.remote.after),
     h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
@@ -1866,7 +1867,7 @@ function frontBridge (p) {
   if (p.state === 'ios') return [...top, remote]
   if (p.state === 'connected') return [...top, line(FRONT_TEXT.connected, h('a', { class: 'link', href: href.bridge(), data: { pad: 'target' } }, FRONT_TEXT.connectedLink))]
   if (p.state === 'looking') return [...top, noBridge()]
-  if (p.state === 'folded') return [...top, line(getBridge()), p.place && line(p.place)]
+  if (p.state === 'folded') return [...top, line(getBridge())]
   const { again, msg } = startedButton()
   const b = p.button
   return [...top,
@@ -1874,7 +1875,6 @@ function frontBridge (p) {
       // the file, and what to do with it: the steps come with the press
       ? h('a', { class: 'btn', href: b.href, download: '', data: { pad: 'no', k: 'front-go' }, onclick: () => { bridgeHelp(platform, true) } }, b.text)
       : h('button', { class: 'btn', type: 'button', data: { pad: 'target', k: 'front-go' }, onclick: () => bridgeHelp() }, b.text)),
-    p.place && line(p.place),
     line(p.others && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), p.started && again, p.decline && withoutBridge(FRONT_TEXT.decline)),
     p.started && h('p', { class: 'fr-msg' }, msg)]
 }
@@ -1916,7 +1916,7 @@ function drawFrontButtons () {
 
 const nothingHere = () => !lib.all().length && !merged().remote.size
 const frontFacts = about => ({
-  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), host: location.hostname, cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
+  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
@@ -3012,7 +3012,8 @@ function movieView (c, id) {
           remoteOnly(mv.refs) ? addButton(mv.refs) : [
             h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')]),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')],
+          pluginItemActions(mv.refs, [first, ...allParts(mv)])),
         diskLine(diskRefs(mv, 'movie'), { again: () => diskRefs(mv, 'movie'), name: mv.title, version: mv.versions.length > 1 ? v.resolution || v.label || '' : '' }))),
     collectionNext(col, mv),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
@@ -3130,7 +3131,8 @@ function showView (c, id, season) {
         ...showState(own),
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
-          remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched')))),
+          remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched'),
+          target && pluginItemActions(s.refs, [target, ...s.episodes.flatMap(allParts)])))),
     next && !remoteOnly(s.refs) && nextUp(s, next),
     cur && seasonSection(s, cur),
     s.extras.length > 0 && section('extras', s.extras.map(extraRow)),
@@ -5821,7 +5823,24 @@ async function sourceResult (pid, x, provider) {
   if (!link) throw new Error('no torrent for this result')
   return { magnet: link.magnet, fields }
 }
+const sharingOf = createSharing({
+  known: hash => { const e = HL.cache.get(hash); return e && e.facts.state !== 'pending' ? e.facts.s ?? null : undefined },
+  check: async hash => { if (!await healthForPlugins.available()) throw new Error('off'); await healthForPlugins.check([hash]) }
+})
 const pageActions = {
+  // a tab of shelves got another one: drawn again only while it is still the one on screen
+  changed: (pid, tab) => { const r = pageRoute(); if (r.view === 'plugin' && r.pid === pid && r.tab === tab) showPluginTab(r) },
+  posters: () => mediaOn(),
+  bridge: () => engine.mode === 'bridge' && C.state?.fetch === true,
+  // asked of the bridge once per torrent, only for a plugin the user gave "health" to. The bridge asks the public
+  // trackers: of a torrent that has trackers of its own they know nothing, and "nobody" would be wrong.
+  sharing: (fields, pid, tab) => {
+    const hash = fields.infoHash
+    if (engine.mode !== 'bridge' || HL.on === false || !holdsHealth(PL.host.get(pid)?.rec.granted) || carriesOwn(sourceLink(fields, rulesOf(pid)))) return null
+    return sharingOf(hash, () => pageActions.changed(pid, tab))
+  },
+  // as a share link that says play: it starts as soon as its files are known
+  play: (fields, pid) => { S.autoplay = { hash: fields.infoHash, idx: null }; return pageActions.open(fields, pid) },
   open: async (fields, pid) => { const link = sourceLink(fields, rulesOf(pid)); if (!link || !(await openFromPlugin(link.magnet, pid, fields))) throw new Error('no torrent for this item'); return true },
   add: (fields, pid) => {
     const link = sourceLink(fields, rulesOf(pid))
@@ -6206,7 +6225,7 @@ async function startPlugins (backend) {
     workerSource,
     makeApi: p => buildApi(p, { ...pluginDeps(), settings: id => PL.host.settings(id), subscribe: (id, name) => PL.host.subscribe(id, name) }),
     // source definitions: read by Mote's own interpreter, no sandbox (plugin-sources.js)
-    declarative: p => createDeclarative(p, { page: pageActions }),
+    declarative: p => createDeclarative(p, { page: pageActions, notes: PL.store.host(p.id, p.data), lock: navigator.locks ? (name, fn) => navigator.locks.request(`mote:plugin ${p.id} ${name}`, () => fn()) : null }),
     onChange: pluginsChanged
   })
   await PL.host.load()
@@ -6322,7 +6341,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
     document.title = 'plugins · Mote'
     return
   }
-  const attribution = () => h('p', { class: 'pfrom' }, icon('plug'), ` ${tab.label} · from ${p.rec.name}, a plugin`)
+  const attribution = () => h('p', { class: 'pfrom' }, icon('plug'), attributionOf(tab.label, p.rec.name))
   const from = pageHash()
   // a newer render of the same route (a refresh after an event) wins over a slower, older one
   const gen = (showPluginTab.gen = (showPluginTab.gen || 0) + 1)
@@ -6332,7 +6351,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
   let tree
   try {
     const raw = await PL.host.call(r.pid, 'view', [{ tab: r.tab, path: r.path, query: r.query }])
-    tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions) })
+    tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions), own: !!p.rec.manifest.contributes.tabs.find(t => t.id === r.tab)?.shelves })
     await noteView(PLUGIN_RETURNED, r.pid, tree, linkRules(p.rec.granted))
   } catch (err) {
     if (stale()) return
@@ -6349,6 +6368,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
     idPrefix: 'pv-' + r.pid.replace(/\W/g, '-'),
     href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route) : null,
     go: link => { location.hash = link },
+    poster: id => mediaOn() ? posterUrl(`https://images.metahub.space/poster/medium/${id}/img`) : null,
     image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6), cold) : src,
     emit: (a, values) => pluginAction(r, a, values)
   })
@@ -6447,7 +6467,7 @@ function fillProvider (sec, s, text, rec) {
   const btn = !button ? null
     : button === 'check' ? h('button', { class: 'link hsort', type: 'button', data: { k: 'hcheck:' + s.pid + ':' + s.id }, onclick: () => { rec.healthAsked = true; rerenderProvider(s, text) } }, 'check health')
       : h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
-  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name), btn && h('span', { class: 'acts' }, btn))
+  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, fromWords(s.label, s.name)), btn && h('span', { class: 'acts' }, btn))
   const state = providerState(rec)
   if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
@@ -6512,7 +6532,19 @@ function pluginActions (hash) {
     }, [icon('plug'), a.label]))
 }
 
-/* ---- a plugin's panel over the video (actions with on: "player") ---- */
+/* ---- a plugin's panel: over the video (actions with on: "player"), or on a film's or a show's page (on: "item") ---- */
+// parts: the file the page's play button starts, then the others; the panel is told of the first this library holds.
+function pluginItemActions (refs, parts) {
+  const ref = parts.find(r => acts(r.h))
+  if (!ref) return []
+  return itemActions(PL.contrib, remoteOnly(refs)).map(a => h('button', {
+    class: 'btn sec',
+    type: 'button',
+    title: `${a.label} (${a.name}, a plugin)`,
+    data: { k: `plugin:${a.pid}:${a.id}` },
+    onclick: () => openPanel(a, ref.h, ref.i)
+  }, [icon('plug'), a.label]))
+}
 // Drawn again when plugins change: a link straight to a video opens the theater before they are read.
 function drawPlayerActions (mine) {
   mine.pluginBtns.replaceChildren(...playerActions(PL.contrib, mine.kind).map(a => h('button', {
@@ -6526,11 +6558,12 @@ function drawPlayerActions (mine) {
 
 // Its view tree in a dialog: the theater stays open under it (a plugin's tab would close it), and keys
 // typed in it never reach the player (keys.js, modal). One at a time; it goes when the file changes.
+let panelsOpened = 0
 function openPanel (a, hash, idx) {
   closePanel()
   const root = h('div', {}, h('p', { class: 'quietline', role: 'status' }, 'loading…'))
   const bucket = blobBucket(u => URL.revokeObjectURL(u))
-  const p = { pid: a.pid, id: a.id, name: a.name, h: hash, i: idx, root, bucket, gen: 0 }
+  const p = { pid: a.pid, id: a.id, name: a.name, at: a.on, h: hash, i: idx, root, bucket, gen: 0, opened: ++panelsOpened }
   p.close = modal(h('h3', {}, a.label), h('p', { class: 'pfrom' }, icon('plug'), ` from ${a.name}, a plugin`), root,
     h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn sec sm', type: 'button', onclick: () => closePanel() }, 'close')))
   PL.panel = p
@@ -6545,15 +6578,15 @@ function closePanel () {
   p.bucket.clear()
   if (p.root.isConnected) p.close() // else the dialog on show is another one
 }
-// What every panel call says: the file, and this plugin's own subtitles on it (its state may outlive them).
-const panelArgs = p => ({ panel: p.id, h: p.h, i: p.i, media: playerMedia(lib.get(p.h), p.i), showing: tv?.tracks.get(p.pid) ?? null })
+// the file, and this plugin's own subtitles on it (its state may outlive them)
+const argsOf = p => panelArgs(p, lib.get(p.h), tv?.tracks.get(p.pid))
 async function drawPanel (p) {
   if (!panelShown(p)) { if (PL.panel === p) closePanel(); return }
   const gen = ++p.gen
   const stale = () => !panelShown(p) || gen !== p.gen
   let node
   try {
-    const raw = await PL.host.call(p.pid, 'view', [{ ...panelArgs(p), path: '', query: {} }])
+    const raw = await PL.host.call(p.pid, 'view', [{ ...argsOf(p), path: '', query: {} }])
     if (stale()) return
     const rec = PL.host.get(p.pid).rec
     // opening or playing something else would close the video under the panel: those actions are refused here
@@ -6580,7 +6613,7 @@ async function panelAction (p, a, values) {
   if (a.event == null || !panelShown(p)) return
   try {
     PL.activation.grant(p.pid) // the press goes to the plugin: it may do one visible thing
-    await PL.host.call(p.pid, 'event', [{ ...panelArgs(p), event: a.event, value: a.value ?? null, values: values ?? null }])
+    await PL.host.call(p.pid, 'event', [{ ...argsOf(p), event: a.event, value: a.value ?? null, values: values ?? null }])
     if (PL.panel === p) drawPanel(p)
   } catch (err) { toast(`${p.name}: ${err.message}`, 'bad') } // the screen stays, with what was typed in it
 }

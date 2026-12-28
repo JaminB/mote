@@ -16,6 +16,7 @@ import { torrentInfo, sha1hex, TorrentError, TORRENT_LIMITS } from './source-tor
 export const RUN_LIMITS = { ms: 1000, steps: 4_000_000, values: 10_000, text: 100_000, listChars: 1024 * 1024, list: 1000, total: 60_000, requests: 32, bytes: 16 * 1024 * 1024, slot: 1000, state: 50, scan: 2000 }
 const fail = msg => new PluginError('failed', msg)
 const limit = msg => new PluginError('limit', msg)
+const answered = (msg, res) => Object.assign(fail(msg), { status: res.status })
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const isScalar = v => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
@@ -251,7 +252,7 @@ export function createSource (def, deps) {
 
   // read an answer as the request declared it; a wrong kind of answer is refused, never guessed at
   function read (res, r, check) {
-    if (res.status !== 200) throw fail(`the site answered ${res.status}`)
+    if (res.status !== 200) throw answered(`the site answered ${res.status}`, res)
     if (res.truncated) throw fail(`the answer is larger than ${Math.round(r.maxBytes / 1024)} KiB`)
     const body = typeof res.body === 'string' ? res.body : ''
     const ct = String(res.type || '').toLowerCase()
@@ -469,7 +470,10 @@ export function createSource (def, deps) {
     work.stop()
     const r = def.requests[q.request]
     const req = p?.type === 'next' && page > 1 ? buildRequest({ ...r, whole: 'next', query: [] }, { next: st.tokens[page] }, hosts) : buildRequest(r, vars, hosts)
+    if (input.since != null) req.headers = { ...req.headers, 'if-modified-since': new Date(input.since).toUTCString() }
     const res = await get(req, run)
+    input.answered?.(res.status) // the site itself spoke, whatever its answer turns out to be
+    if (input.since != null && res.status === 304) return { items: [], more: false, same: true }
     work.start()
     const check = work.check
     const doc = read(res, r, check)
@@ -533,15 +537,15 @@ export function createSource (def, deps) {
     }
     if (!fields.infoHash && fields.torrent) {
       const res = await get({ url: fields.torrent, method: 'GET', headers: {}, body: null, maxBytes: TORRENT_LIMITS.bytes, as: 'bytes' }, run)
-      if (res.status !== 200) throw fail(`the .torrent file could not be fetched (the site answered ${res.status})`)
-      if (res.truncated) throw fail('the .torrent file is larger than 2 MiB')
+      if (res.status !== 200) throw answered(`the .torrent file could not be fetched (the site answered ${res.status})`, res)
+      if (res.truncated) throw answered('the .torrent file is larger than 2 MiB', res)
       try {
         const t = await torrentInfo(res.body, sha1)
         fields.infoHash = t.infoHash
         // the same checks and caps as any field the site supplies
         if (!fields.size && t.size) { const s = normalize('size', t.size); if (s != null) fields.size = s }
         if (!fields.files && t.files.length) { const f = normalize('files', t.files); if (f) fields.files = f }
-      } catch (e) { throw fail(e instanceof TorrentError ? e.message : 'the .torrent file could not be read') }
+      } catch (e) { throw answered(e instanceof TorrentError ? e.message : 'the .torrent file could not be read', res) } // a bot check's page, say
     }
     stopped(run)
     return fields
@@ -555,10 +559,11 @@ export function createSource (def, deps) {
       const query = String(input?.query ?? '').slice(0, 200)
       return runQuery(def.search, { ...input, query }, JSON.stringify(['s', query, input?.kind || '', input?.sort || '']), true)
     },
-    /** A browse list by its id. */
+    /** A browse list by its id. input.since: when it was last read (ms); an answer of "nothing new" gives { same: true }. */
     async list (id, input = {}) {
       const q = hasOwn(def.lists, id) ? def.lists[id] : null
       if (!q) throw fail(`${def.name} has no list "${String(id).slice(0, 40)}"`)
+      if (q.items) return { items: (input.page || 1) > 1 ? [] : q.items.map(x => ({ ...x })), more: false, dropped: [] } // written out
       return runQuery(q, { ...input, query: '' }, JSON.stringify(['l', id, input.kind || '', input.sort || '']))
     },
     /** A result's detail (opts.signal stops it). */

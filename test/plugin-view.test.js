@@ -235,6 +235,49 @@ describe('plugin-view: review fixes', () => {
   })
 })
 
+describe('plugin-view: what Mote\'s own shelves may name', () => {
+  const all = (el, tag) => el.all().filter(e => e.tagName === tag.toUpperCase())
+  const own = { ...ctx, own: true }
+  const look = (tree, poster = id => 'https://images.example/' + id) => render(check(tree, own), { h, icon: () => null, emit: () => {}, href: a => a.route != null ? '#' + a.route : null, image: () => null, poster, label: 'P' })
+  it('a poster by its IMDb id: over the title, gone when it does not load, only the title while lookups are off', () => {
+    const tile = { type: 'tile', title: 'Low Tide', portrait: true, image: 'poster:tt0000001', action: { route: 'a' } }
+    const el = look(tile)
+    const [img] = all(el, 'img')
+    expect(img.attrs.src).toBe('https://images.example/tt0000001')
+    expect(img.attrs.crossorigin).toBe(undefined)
+    expect(el.attrs.class).toBe('tile pt')
+    expect(el.textContent).toBe('Low TideLow Tide')
+    img.dispatch('error', { target: img })
+    expect(img.hidden).toBe(true)
+    expect(all(look(tile, () => null), 'img')).toHaveLength(0)
+    for (const image of ['poster:tt1', 'poster:https://x.example/', 'poster:']) expect(() => check({ ...tile, image }, own)).toThrow('poster: images are for')
+    expect(() => check(tile, ctx)).toThrow('poster: images are for')
+  })
+  it('links out: https, to the declared hosts and Creative Commons', () => {
+    const link = page => ({ type: 'link', label: 'its page', action: { page } })
+    const [a] = all(look({ type: 'stack', children: [link('https://archive.org/details/x')] }), 'a')
+    expect(a.attrs).toMatchObject({ href: 'https://archive.org/details/x', target: '_blank', rel: 'noopener noreferrer' })
+    expect(check(link('https://creativecommons.org/licenses/by/3.0/'), own).action.page).toMatch('creativecommons')
+    for (const u of ['http://archive.org/', 'https://a:b@archive.org/', 'https://archive.org:8443/', 'https://elsewhere.example/', 'javascript:alert(1)']) expect(() => check(link(u), own), u).toThrow('links out are for')
+    expect(() => check(link('nothing'), own)).toThrow('page must be an https address')
+    expect(() => check(link('https://archive.org/'), ctx)).toThrow('links out are for')
+    expect(() => check({ type: 'link', label: 'x', action: { page: 'https://archive.org/', value: 1 } }, own)).toThrow('links out are for')
+  })
+  it('a shelf still being read shows empty tiles and says so; a line under its heading', () => {
+    const el = look({ type: 'shelf', title: 'Films', about: 'Free to share.', portrait: true, waiting: 'asking Demo…' })
+    const blank = el.all().filter(e => /\bblank\b/.test(e.attrs.class || ''))
+    expect(blank).toHaveLength(6)
+    expect(blank.every(e => e.attrs['aria-hidden'] === 'true' && !e.textContent)).toBe(true)
+    expect(el.textContent).toBe('FilmsFree to share.asking Demo…')
+    expect(look({ type: 'shelf', title: 'Films', children: [] }).all().some(e => /blank/.test(e.attrs.class || ''))).toBe(false)
+  })
+  it('a portrait detail', () => {
+    const el = look({ type: 'detail', title: 'D', portrait: true, children: [{ type: 'text', text: 'Two people are sharing this.' }] })
+    expect(el.attrs.class).toBe('detail pt')
+    expect(el.textContent).toContain('Two people')
+  })
+})
+
 describe('plugin-view: drawing a screen again', () => {
   const FORM = {
     type: 'stack',
