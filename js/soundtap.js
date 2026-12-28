@@ -22,9 +22,18 @@ export function tapFor ({ hear, shown, hidden, still, playing, converted, captur
 export const canCapture = (el, agent = globalThis.navigator?.userAgent || '') => typeof el?.captureStream === 'function' && !('mozCaptureStream' in el) && !/firefox\//i.test(agent)
 // Each element is captured once and for good. Chromium leaves listeners on it for every captureStream(), gives every old
 // stream a new track with each new file, and lets only the last capture to start have the sound: a second one of the same
-// element could hear silence and not know it.
+// element could hear silence and not know it. After a skip the track of the song before is left there, live and silent.
 const streams = new WeakMap()
-const track = el => streams.get(el)?.getAudioTracks().findLast(t => t.readyState !== 'ended')
+function track (el) {
+  const stream = streams.get(el)
+  const live = stream?.getAudioTracks().filter(t => t.readyState !== 'ended') || []
+  for (const old of live.slice(0, -1)) { old.stop(); stream.removeTrack(old) }
+  return live.at(-1)
+}
+// A context that has no output device at all, where the browser knows how: a second output can disturb a headset's.
+function silent (AudioContext) {
+  try { return new AudioContext({ sinkId: { type: 'none' } }) } catch { return new AudioContext() }
+}
 const AGAIN = { track: 6, resume: 60 } // calls of read() between two tries
 
 /**
@@ -53,7 +62,7 @@ export function createTap ({ el, converter = () => null, AudioContext, MediaStre
     tap = { source, ctx, from, heard, node, db: new Float32Array(node.frequencyBinCount), time: new Float32Array(FFT) }
   }
   const capture = () => {
-    own ||= new AudioContext()
+    own ||= silent(AudioContext)
     if (own.state === 'suspended') own.resume().catch(() => {})
     if (!streams.has(el)) streams.set(el, el.captureStream())
     const now = track(el)

@@ -15,7 +15,7 @@ import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
-import { COVER, VISUALS, createStage, pictureOf } from './visuals.js'
+import { COVER, VISUALS, artSize, createStage, pictureOf } from './visuals.js'
 import { canCapture, createTap } from './soundtap.js'
 import { paletteOf } from './palette.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
@@ -2531,6 +2531,7 @@ function byFocusKey (fk) {
 }
 let wantFocusKey = null // set when the theater returns to a catalog screen
 
+const soundMark = () => h('span', { class: 'eq', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'))
 function markNowPlaying () {
   followLists()
   keepMusic()
@@ -2539,7 +2540,11 @@ function markNowPlaying () {
   // a playlist may hold a song twice: of its own order, only the row that plays
   const r = pageRoute()
   const row = r.view === 'playlist' && S.order?.ctx === LIST_CTX + r.id && !S.order.now.q ? S.order.now.id : null
-  for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k && (!row || el.dataset.entry === row))
+  for (const el of view.querySelectorAll('[data-ref]')) {
+    const now = el.classList.toggle('now', el.dataset.ref === k && (!row || el.dataset.entry === row))
+    const num = el.matches('.trk') && el.querySelector('.num'); const mark = num && num.querySelector('.eq')
+    if (now && num && !mark) num.append(soundMark()); else if (!now) mark?.remove()
+  }
   for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
 }
 
@@ -5443,7 +5448,7 @@ PV.src = h('p', { class: 'pvsrc', dir: 'auto' })
 PV.picks = [{ id: COVER, name: 'cover' }, ...VISUALS].map(({ id, name }) => h('button', { type: 'button', 'aria-pressed': 'false', data: { pic: id }, onclick: () => choosePicture(id) }, name))
 PV.vis = h('div', { class: 'pvvis', role: 'group', 'aria-label': 'Picture' }, PV.picks)
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
-PV.head = h('div', { class: 'pvhead' }, PV.vis, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
+PV.head = h('div', { class: 'pvhead' }, h('h2', { class: 'sr' }, 'Now playing'), PV.vis, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
 PV.full = h('canvas', { hidden: true }) // the embedded cover in full, over the small one
 PV.pic = h('div', { class: 'pvcover', hidden: true }, PV.full)
 PV.words = { artist: h('div', { class: 'pvw artist', dir: 'auto' }), title: h('div', { class: 'pvw title', dir: 'auto' }), album: h('div', { class: 'pvw album', dir: 'auto' }) }
@@ -5706,9 +5711,9 @@ audio.addEventListener('timeupdate', wantFull)
 
 /* a picture that moves with the music, in the cover's place (visuals.js). While the cover is chosen there is no canvas, no
    drawing and no listening. Only what is on the stage is drawn: not in a hidden page, behind the queue or under the theater */
-// now: the song's words; art: its cover as a bitmap, no larger than the stage, from: what it was made of; pal: its colours;
+// now: the song's words; art: its cover as a bitmap, no larger than the window, turn: which one was asked for last, from: what it was made of; pal: its colours;
 // off: { id, song } a picture given up for that song; told: those the user heard of; conv: the converter listened to
-const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null }
+const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null, turn: 0 }
 const CONTRAST = matchMedia('(prefers-contrast: more)')
 const hearOn = () => lib.pref('hear') !== 0
 const pictureNow = () => pictureOf(lib.pref('picture'), { off: VZ.off?.song === PV.song ? VZ.off.id : null })
@@ -5720,20 +5725,33 @@ function choosePicture (id) {
   lib.setPref('picture', id === COVER ? null : id)
   dressStage()
 }
-function dressStage () {
-  const id = pictureNow()
+// All of this runs while the dock is drawn: an error here may cost the picture, never the song.
+function picturing (fn) {
+  try { fn() } catch (e) {
+    console.warn('picture off:', e)
+    VZ.off = { id: lib.pref('picture'), song: PV.song }
+    VZ.stage?.stop()
+    markPicture(COVER)
+  }
+}
+function markPicture (id) {
   for (const b of PV.picks) b.setAttribute('aria-pressed', String(b.dataset.pic === id))
   PV.stage.classList.toggle('drawn', id !== COVER)
+}
+const dressStage = () => picturing(layStage)
+function layStage () {
+  const id = pictureNow()
+  markPicture(id)
   if (!stageOn()) {
-    takeArt()
+    makeArt()
     if (!VZ.stage) return
-    VZ.stage.show(COVER); VZ.stage.stop()
+    VZ.stage.show(COVER); VZ.stage.free()
     hearStage() // told that nothing is shown: it closes in a moment, as the view may open again
     if (id === COVER) VZ.tap.close()
     return
   }
   if (!VZ.stage) makeStage()
-  takeArt()
+  makeArt()
   hearStage()
   VZ.stage.show(id)
 }
@@ -5764,21 +5782,23 @@ function hearStage () {
   VZ.tap?.set({ hear: hearOn(), shown: stageSeen(), hidden: document.hidden, still: calm(), playing: dockOn() })
 }
 // Something changed that decides whether it moves, or what it hears.
-function lookStage () { if (VZ.stage && stageOn()) { hearStage(); VZ.stage.wake() } }
+const lookStage = () => picturing(() => { if (VZ.stage && stageOn()) { hearStage(); VZ.stage.wake() } })
 // The cover for the picture: the full one once it is there. Gone with the song, and with the view.
-function takeArt () {
+const takeArt = () => picturing(makeArt)
+function makeArt () {
   const from = !stageOn() ? null : PV.full.hidden ? PV.img : PV.full
   const made = from && (from === PV.full ? 'full ' + PV.song : from)
   if (made === VZ.from) return
   VZ.from = made
+  const turn = ++VZ.turn // off and on again: only the last bitmap asked for is kept
   VZ.art?.close(); VZ.art = null
   if (!from) { VZ.pal = null; return }
   VZ.pal = paletteOf(tiny(PV.img, 64))
   const [w, hi] = from === PV.full ? [from.width, from.height] : [from.naturalWidth, from.naturalHeight]
-  const most = Math.max(PV.stage.clientWidth, PV.stage.clientHeight, 1) * Math.min(2, devicePixelRatio || 1)
-  const k = Math.min(1, most / Math.max(w, hi, 1))
-  createImageBitmap(from, k < 1 ? { resizeWidth: Math.max(1, Math.round(w * k)), resizeHeight: Math.max(1, Math.round(hi * k)), resizeQuality: 'high' } : {})
-    .then(b => { if (VZ.from === made) { VZ.art = b; lookStage() } else b.close() })
+  const size = artSize(w, hi, { wide: innerWidth, high: innerHeight, ratio: devicePixelRatio })
+  if (!size) return
+  createImageBitmap(from, size[0] < w ? { resizeWidth: size[0], resizeHeight: size[1], resizeQuality: 'high' } : {})
+    .then(b => { if (VZ.turn === turn) { VZ.art = b; lookStage() } else b.close() })
     .catch(() => {}) // without it the picture draws what it draws without a cover
 }
 for (const type of ['play', 'pause', 'playing', 'seeked']) audio.addEventListener(type, lookStage)
@@ -6289,7 +6309,7 @@ function songButtons () {
     fwd: ib('next', 'Next track', () => stepAudio(1), { cls: 'tp' }),
     repeat: ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
     queue: ib('queue', 'Queue', showQueue, { cls: 'queueb tp', 'aria-haspopup': 'dialog' }),
-    eq: h('i', { class: 'eq', 'aria-hidden': 'true' }),
+    eq: soundMark(),
     mark: h('span', { class: 'modemark', role: 'img' }, icon('shuffle'), h('span', { class: 'rep' }, icon('repeat'))) // where the bar has no room for the two
   }
   SB.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))

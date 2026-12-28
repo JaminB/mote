@@ -39,12 +39,13 @@ function element ({ loaded = true, fails = false } = {}) {
     captureStream () {
       if (el.fails) throw new Error('refused')
       const list = []
-      const stream = { list, getAudioTracks: () => [...list], getTracks: () => [...list] }
+      const stream = { list, getAudioTracks: () => [...list], getTracks: () => [...list], removeTrack: t => { list.splice(list.indexOf(t), 1) } }
       el.streams.push(stream)
       if (loaded) start(stream)
       return stream
     },
     load () { loaded = true; el.end(); for (const s of [...el.streams].reverse()) start(s) }, // loadedmetadata, or play after ended
+    skip () { loaded = true; for (const s of [...el.streams].reverse()) start(s) }, // another file before the end: the old track stays, live
     end () { for (const t of el.streams.flatMap(s => s.list)) t.readyState = 'ended' }
   }
   const start = s => { const t = { readyState: 'live', stopped: false, stop () { this.stopped = true; this.readyState = 'ended' } }; s.list.push(t); el.sounding = t }
@@ -54,7 +55,7 @@ function element ({ loaded = true, fails = false } = {}) {
 function browser ({ state = 'running', ...how } = {}) {
   const made = { contexts: [] }; const els = [element(how)]
   class Ctx {
-    constructor () { this.state = state; this.sampleRate = 48000; this.destination = { output: true }; this.links = []; this.resumed = 0; made.contexts.push(this) }
+    constructor (how) { this.how = how; this.state = state; this.sampleRate = 48000; this.destination = { output: true }; this.links = []; this.resumed = 0; made.contexts.push(this) }
     node (what) { const n = { what, connect: to => { this.links.push([n, to]) }, disconnect: to => { this.links = this.links.filter(l => l[0] !== n || l[1] !== to) } }; return n }
     createAnalyser () {
       const a = this.node('analyser')
@@ -99,6 +100,25 @@ describe('the tap', () => {
     }
     expect([b.el.streams.length, b.made.contexts.length]).toEqual([1, 1])
     expect(b.made.contexts[0].links).toHaveLength(1)
+  })
+  it('after quick skips the newest track is heard, and the old ones are gone', () => {
+    const b = browser(); const tap = b.make()
+    tap.set(on)
+    const first = b.el.streams[0].list[0]
+    for (let k = 0; k < 5; k++) b.el.skip()
+    expect(b.el.streams[0].list).toHaveLength(6)
+    tap.fresh()
+    expect(tap.read().db[0]).toBe(LOUD)
+    expect([b.el.streams[0].list.length, first.stopped, b.el.streams[0].list[0].stopped]).toEqual([1, true, false])
+  })
+  it('its context has no output device; a browser that does not know that gets a plain one', () => {
+    const b = browser(); b.make().set(on)
+    expect(b.made.contexts[0].how).toEqual({ sinkId: { type: 'none' } })
+    const old = browser()
+    class Old extends old.Ctx { constructor (how) { if (how) throw new TypeError('sinkId'); super() } }
+    const tap = old.make({ AudioContext: Old }); tap.set(on)
+    expect(old.made.contexts.map(c => c.how)).toEqual([undefined])
+    expect(tap.read().db[0]).toBe(LOUD)
   })
   it('the same song again from its end: new tracks and no word of it', () => {
     for (const how of ['read', 'set']) {

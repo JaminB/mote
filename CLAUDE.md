@@ -769,7 +769,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a picture gets its values from there, never from `f.bands`. `test/flash.js` counts flashes per pixel on a stand-in canvas:
   every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output, once for each element and never stopped: of several captures of one element Chromium lets only one hear; a converted file gives a branch beside its way out).
   The record's cover does not turn and the hills are slow: a turning fine pattern flickers, and hills stand in front of other colours.
-  In the playing view (`VZ` in app.js) the cover is the default (preference `picture`); while it is chosen there is no canvas, no listening and no bitmap. The preference `hear` 0 turns the listening off.
+  In the playing view (`VZ` in app.js) the cover is the default (preference `picture`); nothing is captured until another is chosen, and back on it the canvas is 1 × 1, the context and the bitmap are closed (the captured stream stays: once for each element). The preference `hear` 0 turns the listening off.
   The three small bars (`body.sounding`) are CSS and say that a song plays, not what is heard. No browser or phone has run any of this yet: whether `captureStream` leaves the sound alone on a phone least of all.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
   step that plays it, not once it has loaded, so what the user changes meanwhile stands; one that never loads is gone from both.

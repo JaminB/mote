@@ -1295,20 +1295,23 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .upnext .actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s1) 0 0; }
 .upnext .un-auto { justify-self: start; font-size: var(--t-small); }
 .row.trk.now .num { position: relative; color: transparent; }
-.row.trk.now .num::after { content: ''; position: absolute; right: 0; top: 50%; margin-top: -5px; }
-/* three small bars: this song plays. They move while it sounds (body.sounding, app.js drawSounds) */
-.eq, .row.trk.now .num::after { width: 10px; height: 10px;
-  background: linear-gradient(var(--accent), var(--accent)) 0 100% / 2px 60% no-repeat, linear-gradient(var(--accent), var(--accent)) 4px 100% / 2px 100% no-repeat,
-  linear-gradient(var(--accent), var(--accent)) 8px 100% / 2px 40% no-repeat; }
-.eq { display: inline-block; margin-right: var(--s2); }
-.sounding .eq, .sounding .row.trk.now .num::after { animation: eq 2s steps(5) infinite; }
+/* three small bars: this song plays. They move while it sounds (body.sounding, app.js drawSounds), by transform alone */
+.eq { display: inline-flex; align-items: stretch; gap: 2px; width: 10px; height: 10px; margin-right: var(--s2); }
+.row.trk.now .num .eq { position: absolute; right: 0; top: 50%; margin: -5px 0 0; }
+.eq i { flex: 1; background: var(--accent); transform: scaleY(0.6); transform-origin: bottom; }
+.eq i:nth-child(2) { transform: none; }
+.eq i:nth-child(3) { transform: scaleY(0.4); }
+.sounding .eq i { animation: eq 2s steps(3) infinite; }
+.sounding .eq i:nth-child(2) { animation-delay: -0.7s; }
+.sounding .eq i:nth-child(3) { animation-delay: -1.3s; }
 @keyframes eq {
-  0%, 100% { background-size: 2px 60%, 2px 100%, 2px 40%; }
-  25% { background-size: 2px 100%, 2px 50%, 2px 70%; }
-  50% { background-size: 2px 40%, 2px 80%, 2px 100%; }
-  75% { background-size: 2px 80%, 2px 40%, 2px 60%; }
+  0%, 100% { transform: scaleY(0.6); }
+  25% { transform: none; }
+  50% { transform: scaleY(0.4); }
+  75% { transform: scaleY(0.8); }
 }
-@media (prefers-reduced-motion: reduce) { .sounding .eq, .sounding .row.trk.now .num::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sounding .eq i { animation: none; } }
+@media (forced-colors: active) { .eq i { background: CanvasText; } }
 @media (max-width: 560px) { .theater .upnext { right: var(--s4); left: var(--s4); bottom: var(--s6); width: auto; } }
 
 /* playlists: the picture is up to four album covers, or the name's first letter */

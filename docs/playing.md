@@ -144,7 +144,7 @@ In Chrome, Edge and other browsers built on Chromium the pictures follow the sou
 
 The pictures are made so that no large part of them flashes more than three times a second, the limit web standards set to protect people who can get a seizure from flashing light. This is a rule of the design, checked by automatic tests, and not a medical promise: if flashing light is a risk for you, keep **cover**. With your system set to reduce motion, each picture stands still, one per song.
 
-A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen, Mote does not listen at all.
+A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen nothing is drawn, and nothing of the sound is captured until you choose a picture that moves.
 
 An audiobook has its own full-screen player, without these. The playing view has not been checked in a browser yet.
 

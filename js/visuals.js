@@ -240,6 +240,16 @@ export function createBudget ({ limit = 12, late = 40, frames = 30 } = {}) {
   }
 }
 
+/**
+ * The size of the bitmap made of a w × h cover: [w, h], its longer side at most the window's in the screen's pixels, up to
+ * two to one. The window's, for the stage has no size while the queue lies over it. null: there is nothing to take.
+ */
+export function artSize (w, h, { wide, high, ratio = 1 }) {
+  if (!(w > 0 && h > 0)) return null
+  const k = Math.min(1, Math.max(wide, high, 1) * Math.min(2, ratio || 1) / Math.max(w, h))
+  return [w, h].map(v => Math.max(1, Math.round(v * k)))
+}
+
 const SETTLE = 2 // seconds it goes on after a pause: the bars come down
 
 /**
@@ -247,7 +257,8 @@ const SETTLE = 2 // seconds it goes on after a pause: the bars come down
  * state(): { shown, playing, at, dur }. read(): the sound (soundtap.js) or null. still(): reduced motion, one picture per song.
  * strong(): the system asks for more contrast. failed(id, slow): a picture was given up for this song, broken or too slow.
  * frame, cancel, now, ratio: the browser's requestAnimationFrame, cancelAnimationFrame, performance.now, devicePixelRatio.
- * -> { show(id), wake(), stop() }. It stops by itself when there is nothing to move; wake() after anything has changed.
+ * -> { show(id), wake(), stop(), free(): stop, and give the canvas's memory back }. It stops by itself when there is nothing
+ * to move; wake() after anything has changed.
  */
 export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, strong = () => false, failed = () => {}, frame, cancel, now, ratio = () => 1 }) {
   const c = canvas.getContext('2d')
@@ -319,6 +330,7 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
       this.wake()
     },
     wake () { rest = 0; if (!raf) next() },
-    stop
+    stop,
+    free () { stop(); canvas.width = canvas.height = 1; drawn = '' }
   }
 }

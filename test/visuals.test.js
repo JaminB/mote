@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BANDS, FFT, WAVE, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
 import { PLAIN, contrast, paletteOf, stronger, tint } from '../js/palette.js'
-import { COVER, VISUALS, createBudget, createStage, picture, pictureOf } from '../js/visuals.js'
+import { COVER, VISUALS, artSize, createBudget, createStage, picture, pictureOf } from '../js/visuals.js'
 import { FLASH_AREA, cover, flashing, gridCanvas } from './flash.js'
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -206,6 +206,16 @@ it('the cover is what one gets: without a choice, with one that is not there any
   expect(VISUALS.map(v => v.id)).not.toContain(COVER)
 })
 
+it('the cover\'s bitmap has the size of the window at most, whatever the stage has: behind the queue that is nothing', () => {
+  const phone = { wide: 390, high: 844, ratio: 3 }
+  expect(artSize(3000, 1500, phone)).toEqual([1688, 844])
+  expect(artSize(640, 640, phone)).toEqual([640, 640])
+  expect(artSize(4000, 10, { wide: 400, high: 300 })).toEqual([400, 1])
+  expect(artSize(300, 600, { wide: 0, high: 0, ratio: 0 })).toEqual([1, 1])
+  expect(artSize(0, 0, phone)).toBeNull()
+  expect(artSize(undefined, undefined, phone)).toBeNull()
+})
+
 describe('the budget', () => {
   it('halves the resolution, then the rate, and only after 30 slow frames', () => {
     const add = createBudget()
@@ -267,6 +277,18 @@ describe('the stage', () => {
     expect(s.seen.length).toBe(5)
     s.stage.stop()
     expect(s.asleep()).toBe(true)
+  })
+  it('gives its canvas back when it is not needed, and paints it again after that, still or not', () => {
+    for (const still of [false, true]) {
+      const s = setup(); s.on.still = still
+      s.stage.show('one'); s.run(3); const n = s.seen.length
+      s.stage.show('cover'); s.stage.free()
+      expect([s.canvas.width, s.canvas.height, s.asleep()]).toEqual([1, 1, true])
+      s.stage.show('one'); s.run(1)
+      expect([s.canvas.width, s.seen.length]).toEqual([400, n + 1])
+      s.stage.free(); s.stage.wake(); s.run(1)
+      expect([s.canvas.width, s.seen.length]).toEqual([400, n + 2])
+    }
   })
   it('settles for two seconds after a pause, then sleeps', () => {
     const s = setup()
