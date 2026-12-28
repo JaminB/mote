@@ -22,7 +22,7 @@ class FakeBridge {
   merge (sent) {
     if (typeof sent?.h !== 'string') return { rejected: { h: null, why: 'bad id' } }
     if (!ID.test(sent.h)) return { rejected: { h: sent.h, why: 'bad id' } }
-    if (JSON.stringify(sent).length > 256 * 1024) return { rejected: { h: sent.h, why: 'item too large' } }
+    if (new TextEncoder().encode(JSON.stringify(sent)).length > 256 * 1024) return { rejected: { h: sent.h, why: 'item too large' } }
     const now = this.clock()
     const d = sent.u > now ? { ...sent, u: now } : sent
     const cur = this.docs.get(d.h)
@@ -300,6 +300,92 @@ describe('sync: changes', () => {
     await lib.flush()
     expect(sync.pending).toBe(0)
     expect(bridge.calls.filter(c => c === 'push')).toHaveLength(1) // only A's
+  })
+})
+
+describe('sync: playlists', () => {
+  const song = (n, i = 0) => ({ h: H(n), i, title: 'Song ' + n, artist: 'Band' })
+  // a second browser with its own storage, paired with the same bridge
+  async function browser () {
+    vi.stubGlobal('localStorage', new MemStorage())
+    const l = await freshLib({ ...memoryBackend(), durable: true })
+    const s = createSync({ transport: bridge, lib: l })
+    l.onStamp((id, kind) => s.changed(id, kind))
+    return { l, s }
+  }
+  const settled = async b => { await b.l.flush(); await b.s.flush() }
+
+  it('reach the other browser; the last writer wins, and a deleted one does not come back', async () => {
+    const a = { l: lib, s: sync }; const b = await browser()
+    await a.s.connect({ available: true }); await b.s.connect({ available: true })
+    const { id } = await a.l.createPlaylist('Kitchen', [song(1), song(2)])
+    await settled(a)
+    await b.s.remoteRev(bridge.rev)
+    expect(b.l.playlist(id)).toEqual(a.l.playlist(id))
+    // both edit: the later one stays, whole
+    await a.l.addToPlaylist(id, [song(3)]); await a.l.flush()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await b.l.setPlaylistName(id, 'Garden'); await b.l.flush()
+    await b.s.flush(); await a.s.flush()
+    await a.s.remoteRev(bridge.rev); await b.s.remoteRev(bridge.rev)
+    expect(a.l.playlist(id)).toEqual(b.l.playlist(id))
+    expect(a.l.playlist(id)).toMatchObject({ name: 'Garden', songs: [song(1), song(2)] })
+    // deleted in one; an older copy pushed by a third browser changes nothing
+    const old = { ...bridge.docs.get(id) }
+    await a.l.deletePlaylist(id); await settled(a)
+    await bridge.push({ full: false, items: [old] })
+    await b.s.remoteRev(bridge.rev)
+    expect(b.l.playlist(id)).toBeNull()
+    await b.s.connect({ available: true })
+    expect(bridge.docs.get(id)).toMatchObject({ x: 1 })
+    a.s.disconnect(); b.s.disconnect()
+  })
+
+  it('a full list in Chinese is one the bridge takes', async () => {
+    const wide = Array.from({ length: 1000 }, (_, i) => ({ h: H(i), i, title: '\u97f3'.repeat(80), artist: '\u4e50'.repeat(60) }))
+    await sync.connect({ available: true })
+    const { id } = await lib.createPlaylist('\u97f3\u4e50', wide)
+    await lib.flush(); await sync.flush()
+    expect(reports).toEqual([])
+    expect(bridge.docs.get(id).e).toHaveLength(1000)
+  })
+
+  // What pages from before playlists do with one: they know neither the id nor the shape. The same code
+  // still runs here for a singleton of the same length that this page does not know.
+  it('a page that does not know the document keeps it whole through every path', async () => {
+    const ID = '_qlabcdefghijkl'
+    const shape = async (u, songs) => { const { makePlaylist } = await import('../js/playlists.js'); return { ...makePlaylist({ id: '_plabcdefghijkl', name: 'Kitchen', songs, now: u }).doc, h: ID } }
+    const stored = () => lib.syncDocs().find(d => d.h === ID)
+    const one = await shape(5, [song(1)])
+    bridge.put(one)
+    await sync.connect({ available: true })
+    expect(stored()).toEqual(one)
+    // changed elsewhere: a torrent more, and once only the order of the same torrents
+    const two = await shape(6, [song(1), song(2)])
+    bridge.put(two); await sync.remoteRev(bridge.rev)
+    expect(stored()).toEqual(two)
+    const three = { ...await shape(7, [song(2), song(1)]), e: two.e }
+    bridge.put(three); await sync.remoteRev(bridge.rev)
+    expect(stored()).toEqual(three)
+    // the library is used, exported, imported and emptied, saved and loaded again
+    lib.upsert(H(1), { n: 'One' }); lib.setPref('a', 1); await lib.flush()
+    const file = await lib.exportJSON()
+    expect(file).not.toContain(ID)
+    await lib.importJSON(file)
+    await lib.applyImport({ put: [], remove: [H(1)], cols: [] })
+    lib.clear(); await lib.flush()
+    sync.disconnect()
+    lib = await freshLib(); wire()
+    expect(stored()).toEqual(three)
+    // full resync against the same bridge, then one that lost everything
+    await sync.connect({ available: true })
+    expect(bridge.docs.get(ID)).toEqual(three)
+    bridge.reset()
+    await sync.connect({ available: true })
+    expect(bridge.docs.get(ID)).toEqual(three)
+    // and a deletion made elsewhere is kept as one
+    bridge.put({ h: ID, u: 9, x: 1 }); await sync.remoteRev(bridge.rev)
+    expect(stored()).toEqual({ h: ID, u: 9, x: 1 })
   })
 })
 

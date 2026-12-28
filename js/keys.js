@@ -1,7 +1,7 @@
 // Keyboard shortcuts as a pure decision: (key event, UI state) -> action name. app.js only
 // performs the action, so which key does what in which state is unit-tested here.
 //
-// ctx: { theater, modal, typing, onControl, book, full }
+// ctx: { theater, modal, typing, onControl, book, music, full }
 //   typing     focus is in a text field: only Escape is ours
 //   onControl  focus is on a button or the native <video> controls, which already use Space and
 //              the arrow keys; taking those keys there would fire twice or fight the browser
@@ -14,6 +14,18 @@ export const isTypingTarget = el => !!el && (TYPING_TAGS.has(el.tagName) || el.i
 const BOOK_KEYS = { ' ': 'book-toggle', k: 'book-toggle', f: 'dock-full', ArrowLeft: 'book-back', ArrowRight: 'book-ahead' }
 const BOOK_SHIFT = { ArrowLeft: 'book-prev', ArrowRight: 'book-next' }
 
+//   music      a song is in the dock, or on its way there: the same, and its letters work with the focus on a control
+//              too, since the press that started a song leaves the focus on its title. Not while a menu is open. A key
+//              held down acts once ('held' does nothing)
+const MUSIC_KEYS = { ' ': 'music-toggle', k: 'music-toggle', f: 'dock-full', s: 'music-shuffle', r: 'music-repeat' }
+const MUSIC_SHIFT = { ArrowLeft: 'music-prev', ArrowRight: 'music-next' }
+function musicKey (ev, ctx) {
+  const letter = ev.key !== ' ' && ev.key.length === 1
+  if ((ctx.onControl && !letter) || ctx.menu || ctx.remote === 'none') return null
+  const action = ev.shiftKey ? MUSIC_SHIFT[ev.key] : MUSIC_KEYS[ev.key.toLowerCase()] // caps lock changes nothing
+  return action ? (ev.repeat ? 'held' : action) : null
+}
+
 const THEATER_LETTERS = { k: 'toggle', f: 'fullscreen', n: 'next', p: 'prev' }
 const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'seek-forward' }
 
@@ -21,13 +33,15 @@ const GLOBAL_KEYS = { '/': 'focus-search' }
 
 /**
  * Every key keyAction answers, by where it works: what docs/playing.md must describe (test/docs-content.test.js
- * reads this, and keys.test.js checks it against keyAction). bookShift: with Shift held.
+ * reads this, and keys.test.js checks it against keyAction). bookShift, musicShift: with Shift held.
  */
 export const SHORTCUT_KEYS = Object.freeze({
   everywhere: Object.freeze([...Object.keys(GLOBAL_KEYS), 'Escape']),
   theater: Object.freeze([...Object.keys(THEATER_NATIVE), ...Object.keys(THEATER_LETTERS)]),
   book: Object.freeze(Object.keys(BOOK_KEYS)),
-  bookShift: Object.freeze(Object.keys(BOOK_SHIFT))
+  bookShift: Object.freeze(Object.keys(BOOK_SHIFT)),
+  music: Object.freeze(Object.keys(MUSIC_KEYS)),
+  musicShift: Object.freeze(Object.keys(MUSIC_SHIFT))
 })
 
 //   menu       a menu (the library scope switch) is open: it is the topmost layer
@@ -45,6 +59,7 @@ export function keyAction (ev, ctx = {}) {
     return THEATER_LETTERS[key.toLowerCase()] || null
   }
   if (key in GLOBAL_KEYS) return GLOBAL_KEYS[key]
+  if (ctx.music) return musicKey(ev, ctx)
   return ctx.book && !ctx.onControl && ctx.remote !== 'none' ? (ev.shiftKey ? BOOK_SHIFT : BOOK_KEYS)[key] || null : null
 }
 
