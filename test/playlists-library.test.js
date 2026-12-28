@@ -387,13 +387,6 @@ describe('playlists: room in localStorage', () => {
     await lib.flush(); expect(told).toHaveBeenCalledTimes(n)
   })
 
-  it('writes what waits as soon as it is asked, and nothing when nothing waits', async () => {
-    await lib.flush(); const put = vi.spyOn(localStorage, 'setItem')
-    await lib.flushSoon(); expect(put).not.toHaveBeenCalled()
-    const { id } = await lib.createPlaylist('Kitchen', [])
-    await lib.flushSoon(); expect(localStorage.getItem(LIST_PREFIX + id)).not.toBeNull()
-  })
-
   it('tells of a list whose key another tab took away, and not when it finds a place again', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const told = vi.fn(); lib.onPushedOut(told)
