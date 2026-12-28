@@ -14,11 +14,11 @@ export const fadePref = seconds => seconds === USUAL ? null : seconds
 /**
  * How much of the song that plays (its own seconds) is to be heard together with the next one, from now on; 0: nothing, or not
  * yet. setting: seconds as heard; rate: the speed. at, duration: of the one that plays; into: the next one's length.
- * neighbours: the next one follows it on the same album. can: volumes can be set and a second element may play.
+ * neighbours: the next one follows it on the same album. away: a phone whose page is out of sight. can: volumes can be set and a second element may play.
  * Books and converted files never get here: they have no second element (decks.js mayLoad).
  */
-export function fadeNow ({ setting, rate = 1, at, duration, into, neighbours, hidden, can }) {
-  if (!setting || neighbours || hidden || !can) return 0
+export function fadeNow ({ setting, rate = 1, at, duration, into, neighbours, away, can }) {
+  if (!setting || neighbours || away || !can) return 0
   if (!(duration >= SHORTEST_SONG && into >= SHORTEST_SONG && Number.isFinite(duration + into))) return 0
   const left = duration - at
   return left >= SHORTEST && left <= Math.min(setting * rate, duration / 4, into / 4) ? left : 0
@@ -37,6 +37,6 @@ export function fadeWords (setting, settable = true) {
   if (!setting) return ['Each song plays to its end, then the next one starts.']
   return [
     `The last ${setting} seconds of a song and the first ${setting} of the next are heard together: one gets quieter, the other louder. In a short song it is a quarter of it at most.`,
-    'Songs that follow each other on an album do not fade, nor do audiobooks, converted files, songs under 20 seconds, or any song while Mote is out of sight.'
+    'Songs that follow each other on an album do not fade, nor do audiobooks, converted files, or songs under 20 seconds. On a phone or tablet songs fade only while Mote is in sight.'
   ]
 }

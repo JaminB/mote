@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { FADES, fadeNow, fadeOf, fadePref, fadeWords, gains } from '../js/fades.js'
 
 describe('whether two songs run into each other', () => {
-  const now = { setting: 4, rate: 1, at: 197, duration: 200, into: 180, neighbours: false, hidden: false, can: true }
+  const now = { setting: 4, rate: 1, at: 197, duration: 200, into: 180, neighbours: false, away: false, can: true }
   it('for the seconds set, at the end', () => {
     expect(fadeNow(now)).toBe(3)
     expect(fadeNow({ ...now, at: 196 })).toBe(4)
@@ -16,7 +16,7 @@ describe('whether two songs run into each other', () => {
     expect(fadeNow({ ...now, setting: 12, into: 20, at: 195 })).toBe(5)
     expect(fadeNow({ ...now, setting: 12, into: 20, at: 194 })).toBe(0)
   })
-  it.each([['off', { setting: 0 }], ['neighbours on an album', { neighbours: true }], ['out of sight', { hidden: true }], ['one element, or no volume', { can: false }], ['a short song', { duration: 19, at: 17 }], ['a short one next', { into: 19 }], ['no length known', { into: NaN }], ['one without an end', { duration: Infinity }]])('never: %s', (_, but) => {
+  it.each([['off', { setting: 0 }], ['neighbours on an album', { neighbours: true }], ['a phone out of sight', { away: true }], ['one element, or no volume', { can: false }], ['a short song', { duration: 19, at: 17 }], ['a short one next', { into: 19 }], ['no length known', { into: NaN }], ['one without an end', { duration: Infinity }]])('never: %s', (_, but) => {
     expect(fadeNow({ ...now, ...but })).toBe(0)
   })
 })

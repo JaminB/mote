@@ -5913,9 +5913,8 @@ hear('timeupdate', () => { readyNext(); beginFade() })
 hear('pause', () => { if (!audio.ended) { endFade(); decks.drop() } })
 hear('seeking', () => endFade())
 addEventListener('visibilitychange', () => {
-  if (!document.hidden) return
-  endFade()
-  if (DEVICE === 'android') decks.drop()
+  if (!awayPhone()) return
+  endFade(); decks.drop()
 })
 // What was asked for does not come: it may be the one that waits, or sounds already under the last seconds of this one.
 function dropNext () {
@@ -5926,10 +5925,12 @@ function dropNext () {
 /* ---- songs that run into each other (fades.js says when and how loud, decks.js has the two elements) ---- */
 // timer: while they do. own: the step to the next song is the fade's, not the listener's. from: the song that goes quiet, once
 // the dock is about the next one. left: settles when a song left by hand is quiet.
-const FD = { timer: 0, own: false, from: null, left: null }
+// never: the play that is not to fade any more.
+const FD = { timer: 0, own: false, from: null, left: null, never: null }
+const awayPhone = () => document.hidden && (DEVICE === 'android' || DEVICE === 'ios')
 function beginFade () {
   const { held } = decks
-  if (!held || decks.fading || S.opening || !S.play || audio.paused || !theater.hidden) return
+  if (!held || FD.never === S.play || decks.fading || S.opening || !S.play || audio.paused || !theater.hidden) return
   const length = fadeNow({
     setting: fadeOf(lib.pref('fade')),
     rate: audio.playbackRate,
@@ -5937,15 +5938,16 @@ function beginFade () {
     duration: audio.duration,
     into: decks.length,
     neighbours: sameSong(around(S.play.hash, S.play.idx).next, held),
-    hidden: document.hidden,
+    away: awayPhone(),
     can: decks.can
   })
   if (length && decks.join(length)) FD.timer = setInterval(stepFade, 50)
 }
 function stepFade () {
-  const at = decks.step()
+  const at = decks.step(performance.now())
   if (at === 'half') { if (!S.opening) fadeOver() } // else the end came first
-  else if (at === 'silent' || (at === 'over' && !decks.held)) endFade()
+  else if (at === 'late' || at === 'silent') { if (decks.held) FD.never = S.play; endFade() } // not once more in this song
+  else if (at === 'over' && !decks.held) endFade()
   if (!decks.fading) clearInterval(FD.timer)
 }
 // Half way the dock goes over to the next song, by the same way as at an end; the last one's sound goes on beside it.
@@ -5970,7 +5972,7 @@ function endFade () {
 // Another file was asked for by hand. A song goes quiet quickly before a song, where songs fade; anything else stops at once.
 function leaveSong (song) {
   endFade()
-  if (!song || dk?.book || dc || audio.paused || document.hidden || !decks.can || !fadeOf(lib.pref('fade'))) return pauseAudio()
+  if (!song || dk?.book || dc || audio.paused || awayPhone() || !decks.can || !fadeOf(lib.pref('fade'))) return pauseAudio()
   if (FD.left) return // two presses in one breath
   const t0 = performance.now()
   FD.left = new Promise(resolve => {

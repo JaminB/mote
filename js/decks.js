@@ -6,6 +6,7 @@ import { gains } from './fades.js'
 
 const LEAD = 20 // seconds before the end, or before the fade
 const FAILS = 3 // songs in a row that the second element could not load: then it is left alone
+const LATE = 400 // ms between two steps of a fade: a tab that is held back makes no curve
 const TO_END = 1 // seconds: a length worked out from the bit rate can lie past what there is
 
 /** Is the song in the element from `at` to `end`? buffered: a TimeRanges. */
@@ -37,7 +38,7 @@ export function createDecks (make) {
   let off = false // this browser refused to play it, or it failed too often
   let fails = 0
   let bad = null // the song that could not be loaded there
-  let fade = null // { out, into, from, length, half }: both sound. From take on, `now` is into
+  let fade = null // { out, into, from, length, half, last }: both sound. From take on, `now` is into
   let volume = 1; let level = 1 // the listener's, and what the page makes of it (a sleep timer, a song left by hand)
   const heard = []
   const told = []
@@ -147,7 +148,7 @@ export function createDecks (make) {
     /** The song held starts beside the one that plays, for the `length` seconds that are left of that. -> false: it is not ready for it */
     join (length) {
       if (!held || fade || other.readyState < 3 || !loadedTo(other.buffered, held.at, held.at + length)) return false
-      const mine = fade = { out: now, into: other, from: now.currentTime, length, half: false }
+      const mine = fade = { out: now, into: other, from: now.currentTime, length, half: false, last: null }
       alike(other, now)
       sound()
       other.play().catch(err => {
@@ -157,11 +158,15 @@ export function createDecks (make) {
       return true
     },
     /**
-     * Makes them as loud as they are to be now. -> 'half': the second is to be taken (said once); 'silent': it does not move, so
+     * Makes them as loud as they are to be now, at the place the first has come to. t: ms, any clock. -> 'late': the steps come too
+     * seldom, so the fade is to be cut; 'half': the second is to be taken (said once); 'silent': it does not move, so
      * the fade is to be cut; 'over': the first has ended; else null
      */
-    step () {
+    step (t) {
       if (!fade) return null
+      const late = fade.last != null && t - fade.last > LATE
+      fade.last = t
+      if (late) return 'late'
       sound()
       const p = part()
       if (held && !fade.half && p >= 0.5) {

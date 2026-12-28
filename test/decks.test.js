@@ -156,11 +156,12 @@ describe('two songs at once', () => {
   const loud = () => made.map(d => Math.round(d.volume * 100) / 100)
   let made, decks, a, b
   beforeEach(() => {
-    made = []; decks = createDecks(() => { const d = new Deck(); made.push(d); return d })
+    t = 1000; made = []; decks = createDecks(() => { const d = new Deck(); made.push(d); return d })
     a = decks.now; a.src = 'u0'; a.paused = false; a.currentTime = 196
     decks.load(one, 'u1'); b = made[1]; b.readyState = 4; b.onloadedmetadata()
   })
-  const to = (at, sung = at - 196) => { a.currentTime = at; b.currentTime = sung; return decks.step() }
+  let t
+  const to = (at, sung = at - 196) => { a.currentTime = at; b.currentTime = sung; return decks.step(t += 50) }
 
   it('one gets quieter as the other gets louder; half way the second is taken, at the end the first lets go', () => {
     decks.volume = 0.5; decks.rate = 1.25
@@ -175,7 +176,7 @@ describe('two songs at once', () => {
     decks.volume = 1; decks.muted = true
     expect([to(199), loud(), a.muted]).toEqual([null, [0.38, 0.92], true])
     a.ended = true; a.say('ended'); expect(heard).toEqual([])
-    expect([decks.step(), loud()]).toEqual(['over', [0, 1]])
+    expect([decks.step(t), loud()]).toEqual(['over', [0, 1]])
     expect(decks.cut()).toEqual({ at: 200, duration: 200 })
     expect([a.src, b.paused, b.volume, decks.fading, decks.step(), decks.cut()]).toEqual([null, false, 1, false, null, null])
   })
@@ -213,6 +214,14 @@ describe('two songs at once', () => {
     decks.join(4); decks.cut()
     await new Promise(resolve => setTimeout(resolve))
     expect([decks.held?.i, decks.can]).toEqual([1, true])
+  })
+  it('steps that come too seldom: the volumes stay as they were until it is cut', () => {
+    decks.join(4); expect(to(196.5)).toBe(null)
+    const was = loud()
+    t += 351; expect(to(198.4)).toBe('late') // 401 ms
+    expect(loud()).toEqual(was)
+    decks.cut(); expect([a.volume, a.paused, b.paused, b.currentTime]).toEqual([1, false, true, 0])
+    decks.join(1.5); to(198.5); t += 350; expect(to(198.6)).toBe(null) // 400 ms, and a new fade counts anew
   })
   it('one that does not move by half way', () => {
     decks.join(4)

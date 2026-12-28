@@ -745,7 +745,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
   plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
   converted file, an iPhone or an Android page out of sight. Songs fade into each
-  other (`fades.js`, `FD` in app.js; the preference `fade`, 4 s when not set) in sight only: both elements sound, `decks.step` makes
+  other (`fades.js`, `FD` in app.js; the preference `fade`, 4 s when not set), on a phone in sight only: both elements sound, `decks.step` makes
   them as loud as they are to be from the place of the one that ends, and half way the dock goes over to the next. Whatever happens in between calls
   `endFade`. The listener's volume is `decks.volume`, the page's own part of it (sleep timer) `decks.level`: never set `audio.volume`.
   A film does not stop the dock (it never did); it ends a fade. The song after it is named in the lease's `next` in the last
