@@ -4781,7 +4781,7 @@ const KEY_ACTIONS = {
   'book-ahead': () => skipBook(30),
   'book-prev': () => stepChapter(-1),
   'book-next': () => stepChapter(1),
-  'music-toggle': () => { if (!onItsWay()) toggleDock() }, // what stopped for a song on its way does not start under it
+  'music-toggle': () => toggleDock(),
   'music-prev': () => stepAudio(-1),
   'music-next': () => stepAudio(1),
   'music-shuffle': () => { setShuffle(!modes().shuffle); toast('Shuffle ' + (modes().shuffle ? 'on' : 'off')) },
@@ -4886,6 +4886,7 @@ function stepChapter (d) {
 }
 // Play after a pause. Another device may have gone on meanwhile: then its place counts, not this page's.
 function resumeDock () {
+  if (SB && onItsWay()) return // a headset's play, say: what stopped for a song on its way does not start under it
   if (!dk?.book || dockOn()) return void playElement()
   const book = bookAt(S.play.hash, S.play.idx) || dk.book
   const here = { at: dk.book.at, t: playhead() }
