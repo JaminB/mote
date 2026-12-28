@@ -397,6 +397,11 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+Defender: before a release is published, the `Windows Defender` job of `bridge-release.yml` scans the Windows program with the
+definitions of that day; a find stops the release, and so does a scan that does not find its own test file. It runs in pull
+requests too. It proves little when it finds nothing: no cloud, no installation, and only that day (0.10.1 was taken for a trojan
+on a user's computer and is clean there). Never change the program only to get past a scanner: report the wrong detection.
+
 Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
 builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in
 the run's summary. A pull request with a file over budget, missing or not listed fails. Raise a number (the

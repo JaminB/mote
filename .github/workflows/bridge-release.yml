@@ -141,10 +141,62 @@ jobs:
         if: ${{ !cancelled() }} # a download that failed still gets its rows
         run: node scripts/bridge-size.mjs out ${{ startsWith(github.ref, 'refs/tags/') && '--over-warns' || '' }}
 
+  # Defender took the released 0.10.1 for a trojan on a user's computer. A find here stops the release. No find says
+  # little: the scan is on demand, without Microsoft's cloud and without running the program.
+  defender:
+    name: Windows Defender
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mote-bridge-windows-x64.exe
+          path: out
+      - name: Newest definitions
+        run: |
+          # nothing of ours is sent anywhere
+          Set-MpPreference -SubmitSamplesConsent NeverSend -MAPSReporting Disabled
+          $p = Get-MpPreference
+          if ($p.SubmitSamplesConsent -ne 2 -or $p.MAPSReporting -ne 0) { throw 'Defender would still send something' }
+          $mp = "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe"
+          $mp = (Get-ChildItem $mp -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1).FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          "MP=$mp" >> $env:GITHUB_ENV
+          foreach ($i in 1..3) { & $mp -SignatureUpdate; if (-not $LASTEXITCODE) { break }; Start-Sleep 20 }
+          $s = Get-MpComputerStatus
+          "definitions $($s.AntivirusSignatureVersion) of $($s.AntivirusSignatureLastUpdated), engine $($s.AMEngineVersion)"
+          if ($s.AntivirusSignatureLastUpdated -lt (Get-Date).AddDays(-2)) { throw 'the definitions are more than two days old: run this job again' }
+          exit 0
+      - name: Scan
+        run: |
+          function Find-Threat($file) {
+            $said = & $env:MP -Scan -ScanType 3 -File $file -DisableRemediation
+            $code = $LASTEXITCODE
+            $said | Out-Host
+            if ($code -eq 0 -and "$said" -match 'found no threats') { return $false }
+            if ($code -eq 2 -and "$said" -match 'found \d+ threats') { return $true }
+            throw "the scan did not work (exit $code)"
+          }
+          # the test text every scanner knows: without a find there, no find below means nothing
+          $test = "$env:RUNNER_TEMP\test.txt"
+          [IO.File]::WriteAllText($test, 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR' + '-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+          if (-not (Find-Threat $test)) { throw 'the test file was not found: the scanner does not work' }
+          $exe = (Get-Item out/mote-bridge-windows-x64.exe).FullName
+          "sha256 $((Get-FileHash $exe).Hash.ToLower())"
+          if (Find-Threat $exe) {
+            '::error::Defender takes this build for malware (its name for it stands above). Not to be published: report it to Microsoft as a wrong detection, or find what changed.'
+            exit 1
+          }
+          exit 0
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/bridge-v')
-    needs: build
+    needs: [build, defender]
     runs-on: ubuntu-latest
     # holds MOTE_RELEASE_KEY; restricted to bridge-v* tags. The build jobs never see it.
     environment: release
