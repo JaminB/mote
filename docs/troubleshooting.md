@@ -56,6 +56,7 @@ Remotes, links between bridges and bridges nearby all need your devices to reach
 
 - **A VPN hides the computer's home address from the browser.** While a VPN carries all traffic, the browser may offer a phone only the VPN's own addresses, which nothing at home can reach. Seen in Chrome on one Windows computer, with the kill switch on and off. A remote then connects only if the computer can reach the phone first. With bridge 0.10, [the meeting point](remotes.md#the-meeting-point) can tell both their home address; whether that is enough depends on the VPN, and it was not tried with one.
 - **Let the VPN use your home network.** Many VPN apps have a setting for it, often called "allow LAN" or "local network". Without it nothing at home may reach the computer.
+- **A link or code made while a VPN was on.** Bridge 0.10.0 and older could put the VPN's own address into it, which no other device can reach. Newer bridges name your home network's address. Make a new link or code after the update, or with the VPN off. A bridge that was already connected keeps the address it has.
 - **A kill switch** stops traffic that does not go through the VPN. It can also stop Tailscale, which then shows as offline or signed out. If your VPN has split tunneling, let Tailscale's programs bypass the VPN, then sign in to Tailscale again. This was not tried.
 - **Tailscale** must be on and signed in on both devices. It helps links between bridges: a link holds the computer's Tailscale address too, if it had one when the link was made. Bridges nearby are never found over it.
 
