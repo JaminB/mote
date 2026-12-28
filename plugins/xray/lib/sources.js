@@ -21,7 +21,7 @@ const arr = (v, max) => Array.isArray(v) ? v.slice(0, max).filter(isObj) : []
 const text = (v, max) => typeof v === 'string' ? cutPlain(v.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim(), max) : ''
 const cutPlain = (s, max) => s.length <= max ? s : s.slice(0, max - 1).toWellFormed() + '…'
 const id = v => Number.isInteger(v) && v > 0 && v < 1e9 ? v : null
-const enc = encodeURIComponent
+const enc = v => encodeURIComponent(String(v).toWellFormed()) // half a character (a name cut in an emoji) makes it throw
 const q = o => Object.entries(o).map(([k, v]) => k + '=' + enc(v)).join('&')
 
 /** A site that did not answer. why: 'failed' (no or a broken answer), 'busy' (it asked for a pause) or 'limit' (Mote's own). */
@@ -130,7 +130,7 @@ async function show (ask, tm, opts) {
     imdb: IMDB.test(obj(s.externals).imdb || '') ? s.externals.imdb : null,
     cast: castRows(e.cast, 200),
     episodes: arr(e.episodes, 3000).filter(x => id(x.id) && Number.isInteger(x.season) && Number.isInteger(x.number))
-      .map(x => ({ id: x.id, s: x.season, n: x.number, name: text(x.name, 160), html: typeof x.summary === 'string' ? x.summary.slice(0, 8000) : '' }))
+      .map(x => ({ id: x.id, s: x.season, n: x.number, name: text(x.name, 100), date: day(x.airdate), html: typeof x.summary === 'string' ? x.summary.slice(0, 8000) : '' }))
   }
 }
 async function guests (ask, episode, opts) {

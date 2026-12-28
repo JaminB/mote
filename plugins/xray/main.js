@@ -6,7 +6,7 @@
 // view and event never wait for the network: they start lookups (lib/lookup.js), return what is known, and
 // mote.ui.refresh() has the screen drawn again when more has arrived.
 
-const { subjectOf, hash, norm } = require('./lib/match.js')
+const { subjectOf, place, hash, norm } = require('./lib/match.js')
 const { makeQueue } = require('./lib/queue.js')
 const { makeNet, imageFile } = require('./lib/sources.js')
 const { makeStore } = require('./lib/store.js')
@@ -39,7 +39,8 @@ const pass = makePass({
   lookup,
   on: () => settings.ahead !== false,
   sleep,
-  moved: () => { index = null; if (page && !page.path) refresh(4000) }
+  // the tab's first page, while it is being looked at: a redraw that drew nothing means it was left
+  moved: () => { index = null; if (page && !page.path && drawn) refresh(4000, () => { drawn = false }) }
 })
 
 // Mote starts a plugin when it is first used in a page load, so this is when the library pass can begin.
@@ -50,9 +51,14 @@ mote.on('library', () => { libraryTimer ||= setTimeout(() => { libraryTimer = nu
 mote.on('settings', async () => { await readSettings(); pass.begin(); refresh() })
 
 let refreshing = null
-let expected = 0 // until when a drawing is the answer to a press or a refresh, not a panel opened anew
-function refresh (ms = 150) {
-  refreshing ||= setTimeout(() => { refreshing = null; expected = Date.now() + 3000; mote.ui.refresh().catch(() => {}) }, ms)
+let dueAt = 0
+let drawn = false // was the tab drawn since the pass last asked for it?
+/** Have the screen drawn again in ms; one that is due sooner takes the place of one that waits. */
+function refresh (ms = 150, before = () => {}) {
+  if (refreshing && dueAt <= Date.now() + ms) return
+  clearTimeout(refreshing)
+  dueAt = Date.now() + ms
+  refreshing = setTimeout(() => { refreshing = null; before(); mote.ui.refresh().catch(() => {}) }, ms)
 }
 
 /* ---- the library as people ---- */
@@ -70,11 +76,12 @@ function library () {
     const rec = t.state === 'ok' && store.works.get(t.wid)
     if (rec && !works.has(rec.id)) works.set(rec.id, { rec, h, key })
   }
-  index = { works, unmatched, people: indexPeople([...works.values()]) }
+  const same = new Map([...store.people.values()].filter(p => p.q).map(p => [p.id, p.q])) // confirmed when the person was opened
+  index = { works, unmatched, people: indexPeople([...works.values()], same) }
   return index
 }
-const moreOf = id => (pid, name) => {
-  const p = library().people.find(pid, name)
+const moreOf = id => pid => {
+  const p = library().people.find(pid)
   return p ? [...p.in.keys()].filter(x => x !== id).length : 0
 }
 
@@ -87,10 +94,10 @@ const fresh = (id, subject) => ({ id, subject, stack: [{ s: 'title', tab: 'cast'
 const top = st => st.stack[st.stack.length - 1]
 
 function panelState (arg) {
-  const id = [arg.panel, arg.at, arg.h, arg.i].join(' ')
-  const subject = { ...subjectOf(arg.media, arg), h: arg.h }
+  const id = [arg.panel, arg.at, arg.h, arg.i, arg.opened].join(' ')
+  const subject = place(store, { ...subjectOf(arg.media, arg), h: arg.h })
   // a panel opened again starts at its first screen
-  if (!panel || panel.id !== id || panel.subject.key !== subject.key || (arg.event == null && Date.now() > expected)) panel = fresh(id, subject)
+  if (!panel || panel.id !== id) panel = fresh(id, subject)
   panel.subject = subject
   return panel
 }
@@ -101,7 +108,7 @@ function subjectAt (part) {
   const key = part.startsWith('k-') ? [...store.titles.keys()].find(k => 'k-' + hash(k).toString(36) === part) : lib.works.get(part)?.key
   const t = key && store.titles.get(key)
   if (!t || key.startsWith('x|')) return null
-  const year = key.startsWith('m|') ? +key.slice(key.lastIndexOf('|') + 1) || null : null
+  const year = +key.split('|')[2] || null
   return { kind: key.startsWith('m|') ? 'film' : 'show', key, title: t.title, year, imdb: null, season: null, episode: null, epTitle: '', h: t.refs.find(pass.has) || t.refs[0] }
 }
 function pageState (path) {
@@ -140,7 +147,7 @@ const jobWords = jobs => (jobs || []).slice(0, 2).join(', ')
 function personView (pid, ctx, backTo, tab) {
   const lib = library()
   const row = ctx && ctx.rows.find(r => r[0] === pid)
-  const held = lib.people.find(pid, row && row[1])
+  const held = lib.people.find(pid)
   const name = (row && row[1]) || (held && held.name) || store.people.get(pid)?.name || ''
   if (!name) return tab ? V.goneScreen() : null
   const works = held ? [...held.in].map(([id, as]) => ({ ...lib.works.get(id), as })) : []
@@ -149,7 +156,7 @@ function personView (pid, ctx, backTo, tab) {
   const roles = row && [...ctx.rows.filter(r => r[0] === pid)].map(r => Array.isArray(r[2]) ? r[2].join(', ') : r[2] ? 'as ' + r[2] : '').filter(Boolean)
   if (ctx) here.unshift({ rec: ctx.rec, h: ctx.h, as: [...new Set(roles || [])].join(' · ') })
   const all = here.map(w => w.rec)
-  const who = { pid: held && !/^Q/.test(pid) && /^Q/.test(held.pid) ? held.pid : pid, name, works: all.flatMap(r => [r.id, r.tt, r.tm]).filter(Boolean), years: all.map(r => r.y).filter(Boolean) }
+  const who = { pid, name, works: all.flatMap(r => [r.id, r.tt, r.tm]).filter(Boolean), years: all.map(r => r.y).filter(Boolean) }
   asked = who.pid
   const p = lookup.person(who)
   const jobs = [...new Set(ctx ? ctx.rows.filter(r => r[0] === pid).flatMap(r => Array.isArray(r[2]) ? r[2] : [r[3] === 1 ? 'voice actor' : 'actor']) : (p.rec && p.rec.jobs) || [])]
@@ -190,7 +197,7 @@ function readView (st, s, m) {
   const sec = rec.sec.find(x => x[0] === s.what)
   const got = lookup.reading(rec)
   const found = got.value && got.value.find(x => x.title === s.what)
-  return V.readScreen({ ...show, title: s.what, tells: !!sec && sec[1] === 'tells', loading: got.loading, error: got.error, paras: found ? found.paras : [], source: V.article(rec.wp) })
+  return V.readScreen({ ...show, title: s.what, tells: (!!sec && sec[1] === 'tells') || (!!found && found.kind === 'tells'), loading: got.loading, error: got.error, paras: found ? found.paras : [], source: V.article(rec.wp) })
 }
 
 function fixView (st, s, o, first) {
@@ -248,6 +255,7 @@ function homeView (st) {
 }
 
 function tabView (path) {
+  drawn = true
   const st = pageState(path)
   if (path === 'missing') {
     const rows = [...store.titles].filter(([k, t]) => !k.startsWith('x|') && (t.state === 'ask' || t.state === 'none') && t.refs.some(pass.has))
@@ -292,7 +300,6 @@ function pick (st, id) {
 
 exports.event = async function event (arg) {
   await ready
-  expected = Date.now() + 3000 // Mote draws the screen again after this
   const tab = !!arg.tab
   const path = String(arg.path || '')
   const st = tab ? pageState(path) : panelState(arg)

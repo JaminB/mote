@@ -66,7 +66,8 @@ function filmCast (people, lines) {
 function tvPeople (rows, find) {
   const out = new Map()
   for (const r of rows) {
-    const w = find(r.name)
+    // both sites have this name in this title; when TVmaze has two people of it, it is not known which
+    const w = rows.some(x => x.tv !== r.tv && norm(x.name) === norm(r.name)) ? null : find(r.name)
     const pid = w ? w.q : 'tm-' + r.tv
     const x = out.get(pid)
     if (x) { if (r.as && !x.as.split(' / ').includes(r.as) && x.as.length < 60) x.as = [x.as, r.as].filter(Boolean).join(' / ') } else out.set(pid, { pid, name: r.name, as: r.as, voice: r.voice, img: r.img, file: w ? w.file : '' })

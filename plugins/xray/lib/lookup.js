@@ -5,7 +5,7 @@
 const S = require('./sources.js')
 const { buildRecord, pictureFiles, guestRows, namePid } = require('./merge.js')
 const { parseArticle, aboutPerson } = require('./article.js')
-const { choose, norm, hash, IMDB, QID } = require('./match.js')
+const { choose, place, norm, hash, IMDB, QID } = require('./match.js')
 
 const DAY = 24 * 60 * 60 * 1000
 const STALE = 90 * DAY
@@ -37,6 +37,7 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
 
   async function findShow (subject, opts) {
     const list = await S.searchShows(ask, subject.title, opts)
+    // an id in a file name can be the episode's: it says something only when a show has it
     const byId = subject.imdb && list.find(c => c.imdb === subject.imdb)
     return byId ? { state: 'ok', hit: byId } : choose(list, subject)
   }
@@ -52,7 +53,8 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
     const opts = { first: () => job.fg }
     const kind = subject.kind === 'extra' || subject.kind === 'unknown' ? null : subject.kind
     const errors = []
-    const quiet = p => p.catch(err => { errors.push(failed(err)); return undefined })
+    job.waits = false // did a site ask for a pause? The library pass then comes back to this title
+    const quiet = p => p.catch(err => { errors.push(failed(err)); if (err.why === 'busy' || err.why === 'limit') job.waits = true; return undefined })
     let { tt, tm } = ids
     let [wd, tv] = await Promise.all([tt ? quiet(S.title(ask, tt, opts)) : null, tm ? quiet(S.show(ask, tm, opts)) : null])
     const asShow = () => kind === 'show' || !!tm
@@ -93,16 +95,27 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
     return { rec }
   }
 
-  async function run (subject, job) {
-    const { key } = subject
+  async function run (asked, job) {
+    let subject = asked
+    let { key } = subject
     const old = known(key)
-    const pick = store.picks.get(key)
+    let pick = store.picks.get(key)
     let ids
     if (pick) ids = { [pick.slice(0, 2)]: pick, picked: true }
     else if (subject.imdb) ids = { tt: subject.imdb }
     else {
       const opts = { first: () => job.fg }
       const got = subject.kind === 'show' ? await findShow(subject, opts) : choose(await findFilms(subject.title, subject.year, opts), subject)
+      if (subject.kind === 'show' && subject.year && key.split('|').length === 2 && (got.many || got.state === 'ask')) {
+        // the name alone is no answer: it is kept as a question, and this year's show under a key of its own
+        store.setTitle(key, { state: 'ask', wid: null, title: subject.title, refs: [] })
+        subject = place(store, subject)
+        key = subject.key
+        jobs.set(key, job)
+        pick = store.picks.get(key)
+      }
+      const usual = got.state === 'ask' && usualPick(key, subject, got.list)
+      if (usual) { got.state = 'ok'; got.hit = usual }
       if (got.state !== 'ok') {
         job.list = got.list || []
         return remember(subject, { state: got.state, wid: null })
@@ -120,21 +133,27 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
     remember(subject, { state: 'ok', wid: kept.id })
     if (old.t && old.t.wid && old.t.wid !== kept.id) dropLoose(old.t.wid)
   }
+  // what the user chose for this name in another year, where it can be this one
+  function usualPick (key, { year }, list) {
+    const [k, name, own] = key.split('|')
+    const id = k === 's' && own && store.picks.get(k + '|' + name)
+    return id && list.find(c => (c.id === id || c.imdb === id) && (!c.year || c.year <= year + 1))
+  }
   // a record no title leads to any more
   function dropLoose (wid) {
-    if (![...store.titles.values()].some(t => t.wid === wid)) store.works.delete(wid)
+    if (![...store.titles.values()].some(t => t.wid === wid)) store.dropWork(wid)
   }
   function remember (subject, t) {
     const was = store.titles.get(subject.key)
     const refs = [...new Set([subject.h, ...(was ? was.refs : [])].filter(Boolean))].slice(0, 2)
-    return store.setTitle(subject.key, { ...t, title: subject.title, refs })
+    return store.setTitle(subject.key, { by: subject.imdb, ...t, title: subject.title, refs })
   }
 
   /** Start (or join) the lookup of a title. -> a promise that is done when it is over; it never rejects. */
   function start (subject, { fg = true } = {}) {
     let job = jobs.get(subject.key)
     if (job && job.running) { if (fg && !job.fg) { job.fg = true; waiting++ } return job.running }
-    job = { fg, error: null, list: null, partial: null, done: 0, running: null }
+    job = { fg, error: null, list: null, partial: null, done: 0, running: null, by: subject.imdb }
     jobs.set(subject.key, job)
     if (jobs.size > 200) for (const [k, j] of jobs) if (!j.running && k !== subject.key) { jobs.delete(k); break }
     if (fg) waiting++
@@ -151,7 +170,8 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
   const cold = j => !j || (!j.running && now() - j.done > AGAIN)
 
   /** What a screen about this subject shows now; starts what is missing. -> { state, rec, loading, error, list } */
-  function open (subject) {
+  function open (asked) {
+    const subject = place(store, asked)
     const { t, rec } = known(subject.key)
     let job = jobs.get(subject.key)
     if (t && subject.h && !t.refs.includes(subject.h) && t.refs.length < 2) remember(subject, t)
@@ -160,7 +180,10 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
     const wants = !t || t.state === 'err' || (t.state === 'ok' && !rec) || (t.state === 'ask' && !(job && job.list)) ||
       (t.state === 'none' && now() - t.at > 30 * DAY) ||
       (rec && (rec.miss.length > 0 || now() - rec.at > STALE || (rec.np && pictures())))
-    if (wants && cold(job)) { start(subject); job = jobs.get(subject.key) }
+    // Mote's IMDb id is better than a name: it is asked for once where the name found nothing, or another film
+    const byId = subject.imdb && t && !picked && t.by !== subject.imdb &&
+      (t.state === 'none' || t.state === 'ask' || (subject.kind === 'film' && rec && rec.tt !== subject.imdb))
+    if ((wants && cold(job)) || (byId && !(job && job.running) && (cold(job) || job.by !== subject.imdb))) { start(subject); job = jobs.get(subject.key) }
     if (rec && now() - rec.seen > DAY) store.setWork({ ...rec, seen: now() }) // once a day: what is opened is kept longest
     const shown = rec || (job && job.partial) || null
     return {
@@ -172,9 +195,29 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
     }
   }
 
-  function again (subject) { const j = jobs.get(subject.key); if (!j || !j.running) jobs.delete(subject.key); start(subject) }
-  function choosePick (subject, id) { store.setPick(subject.key, id); store.dropTitle(subject.key); restart(subject) }
-  function auto (subject) { store.setPick(subject.key, null); store.dropTitle(subject.key); restart(subject) }
+  function again (asked) { const subject = place(store, asked); const j = jobs.get(subject.key); if (!j || !j.running) jobs.delete(subject.key); start(subject) }
+  /** The name a year's key belongs to, or null. */
+  const nameKey = key => { const p = key.split('|'); return p[0] === 's' && p.length > 2 ? p.slice(0, 2).join('|') : null }
+  function unlearn (key) {
+    const wid = store.titles.get(key)?.wid
+    store.dropTitle(key)
+    if (!jobs.get(key)?.running) jobs.delete(key)
+    if (wid) dropLoose(wid)
+  }
+  function choosePick (asked, id) {
+    const subject = place(store, asked)
+    const name = nameKey(subject.key)
+    // also for the other years of that name that would only ask again
+    if (name && !store.picks.has(name)) { store.setPick(name, id); unlearn(name) }
+    store.setPick(subject.key, id)
+    unlearn(subject.key)
+    restart(subject)
+  }
+  function auto (asked) {
+    const subject = place(store, asked)
+    for (const key of [subject.key, nameKey(subject.key)]) if (key) { store.setPick(key, null); unlearn(key) }
+    restart(subject)
+  }
   // a lookup under way was for the earlier choice: its end is ignored, and this one follows it
   function restart (subject) {
     const j = jobs.get(subject.key)
@@ -194,23 +237,31 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
     }
     return { loading: !!x.running, error: x.error, value: x.value }
   }
+  // for what goes into the store: asked for again when the store let go of it, or it is out of date
+  function fill (name, make) {
+    const x = extra.get(name)
+    if (x && x.value !== undefined && cold(x)) extra.delete(name)
+    once(name, async () => { await make(); return true })
+  }
   const forget = name => { const x = extra.get(name); if (x && !x.running) extra.delete(name) }
 
   /** The episode of a show on the screen: -> { name, guests, tells, id } from what is known; asks for the rest, and the next one's guests behind it. */
   function episode (rec, s, n) {
     if (!rec.tm || s == null || n == null) return null
     const show = store.episodes.get(rec.tm)
-    if (!show) {
-      once('ep ' + rec.tm, async () => { const tv = await S.show(ask, rec.tm); store.setEpisodes(rec.tm, tv ? tv.episodes : []); return true })
-      return null
-    }
-    const e = show.e[`${s}x${n}`]
+    const e = show && show.e[`${s}x${n}`]
+    const old = (at, soon) => now() - at > (soon ? DAY : STALE)
+    // one that is new, or not there yet, may be there tomorrow
+    if (!show || old(show.at, !e || e[3])) fill('ep ' + rec.tm, async () => { const tv = await S.show(ask, rec.tm); store.setEpisodes(rec.tm, tv ? tv.episodes : []) })
     if (!e) return null
     const next = show.e[`${s}x${n + 1}`] || show.e[`${s + 1}x1`]
-    const load = id => store.guests.has(id) || once('guests ' + id, async () => { store.setGuests(id, guestRows(await S.guests(ask, id), rec)); return true })
-    load(e[0])
-    if (next && store.guests.has(e[0])) load(next[0])
-    return { id: e[0], name: e[1], tells: !!e[2], guests: store.guests.get(e[0]) || [] }
+    const load = x => {
+      const have = store.guests.get(x[0])
+      if (!have || old(have.at, !have.r.length || x[3])) fill('guests ' + x[0], async () => store.setGuests(x[0], guestRows(await S.guests(ask, x[0]), rec)))
+    }
+    load(e)
+    if (next && store.guests.has(e[0])) load(next)
+    return { id: e[0], name: e[1], tells: !!e[2], guests: store.guests.get(e[0])?.r || [] }
   }
   const summary = id => once('summary ' + id, () => S.episodeSummary(ask, id))
 
@@ -243,8 +294,8 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
   async function identify (who, tv) {
     const ids = await S.findPeople(ask, who.name)
     if (ids.length !== 1) return null
-    const p = await S.person(ask, ids[0])
-    if (!p || norm(p.name) !== norm(who.name)) return null
+    const p = { ...await S.person(ask, ids[0]), q: ids[0] }
+    if (!p.known || norm(p.name) !== norm(who.name)) return null
     if (p.known.some(k => who.works.includes(k.id) || (k.imdb && who.works.includes(k.imdb)))) return p
     if (tv && tv.born) return p.born === tv.born ? p : null
     const [born, died] = [p.born, p.died].map(d => d ? +d.slice(0, 4) : null)
@@ -260,7 +311,7 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
     if (pid.startsWith('tm-')) tv = await S.tvPerson(ask, +pid.slice(3)).catch(() => { miss = 1; return null })
     const p = QID.test(pid) ? await S.person(ask, pid) : await identify(who, tv).catch(() => { miss = 1; return null })
     if (!p && !tv && miss) throw new S.SourceError('Wikidata', 'failed')
-    const base = { id: pid, name: (p && p.name) || (tv && tv.name) || who.name, born: (p && p.born) || (tv && tv.born) || '', died: (p && p.died) || (tv && tv.died) || '', wp: (p && p.wp) || '', lead: '', img: (tv && tv.img) || '', jobs: p ? p.jobs : [], known: p && p.known.length ? p.known : tv ? tv.known : [], miss, at: now(), seen: now() }
+    const base = { id: pid, name: (p && p.name) || (tv && tv.name) || who.name, born: (p && p.born) || (tv && tv.born) || '', died: (p && p.died) || (tv && tv.died) || '', wp: (p && p.wp) || '', lead: '', img: (tv && tv.img) || '', jobs: p ? p.jobs : [], known: p && p.known.length ? p.known : tv ? tv.known : [], q: (p && p.q) || '', miss, at: now(), seen: now() }
     if (base.wp) {
       store.setPerson(base)
       changed()

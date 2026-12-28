@@ -7,13 +7,15 @@
 // listed under that tag, not under its show. Mote's own search knows, so each name is confirmed by asking for it as
 // that kind (`kind:movie title:"…"`, `kind:show show:"…"`); a name it does not confirm is left for the panel, which is told.
 
-const { filmKey, showKey, norm } = require('./match.js')
+const { filmKey, showKey, place, norm } = require('./match.js')
 
 const DAY = 24 * 60 * 60 * 1000
 const FULL = 100 // library.query's most
 const LAST_DAY = 47481 // 2099-12-31: a clock may have been wrong
 const TITLE_MS = 6000
 const RETRY = 30 * DAY
+const GAPS = 7 * DAY // a record a site was missing for is asked for again after this
+const TRIES = 4 // of one title while a site asks for a pause
 const HEX = /^[0-9a-f]{40}$/
 
 const day = n => new Date(n * DAY).toISOString().slice(0, 10)
@@ -46,7 +48,7 @@ async function enumerate (query, from = 0, to = LAST_DAY) {
 const plain = s => String(s || '').replace(/["\s]+/g, ' ').trim().slice(0, 120)
 /** The show a path names: what stands before S01E02 or 1x02, else the nearest folder that is no season. */
 function showInPath (path) {
-  const parts = String(path || '').split('/')
+  const parts = String(path || '').slice(-1000).split('/')
   const file = parts.pop().replace(/^\s*\[[^\]]*\]\s*/, '').replace(/[._]+/g, ' ')
   const m = /^(.*?)[\s(-]*\b(?:s\d{1,3}\s*[ex]\d|\d{1,2}x\d{2}\b)/i.exec(file)
   const tidy = s => s.replace(/[._]+/g, ' ').replace(/[[(].*$/, '').replace(/\b(s\d{1,3}|season \d+|complete|(19|20)\d{2})\b.*$/i, '').replace(/[\s-]+$/, '').trim()
@@ -93,6 +95,7 @@ function makePass ({ query, get, store, readPass, lookup, on, sleep, now = Date.
   let running = null
   let wanted = false
   const todo = new Map()
+  const tries = new Map() // title -> how often a site it needs asked for a pause
   const done = new Set()
   const local = async (fn, ...a) => { await sleep(40); return fn(...a) } // Mote stops a plugin that calls it too fast
   const ask = text => local(query, text)
@@ -123,42 +126,63 @@ function makePass ({ query, get, store, readPass, lookup, on, sleep, now = Date.
       try { detail = await local(get, h, { files: true }) } catch { continue }
       if (!Array.isArray(detail.fileList) || !detail.fileList.length) continue // its files are not known yet
       for (const t of await titlesOf(detail, d, ask)) {
-        const was = store.titles.get(t.key)
-        if (was && !was.refs.includes(h) && was.refs.length < 2) store.setTitle(t.key, { ...was, refs: [...was.refs, h] })
-        if (due(was)) todo.set(t.key, t)
+        const { key } = place(store, t)
+        const was = store.titles.get(key)
+        if (was && !was.refs.includes(h) && was.refs.length < 2) store.setTitle(key, { ...was, refs: [...was.refs, h] })
+        // two shows of one name are told apart by the year
+        if (due(t)) todo.set(t.kind === 'show' ? `${t.key}|${t.year || ''}` : t.key, t)
       }
       done.add(h)
     }
   }
-  const due = t => !t || ((t.state === 'none' || t.state === 'err') && now() - t.at > RETRY)
+  const recordOf = t => { const x = store.titles.get(place(store, t).key); return x && x.state === 'ok' ? store.works.get(x.wid) || null : null }
+  function due (t) {
+    const { key } = place(store, t)
+    const was = store.titles.get(key)
+    if (!was) return !store.full(key)
+    if (was.state === 'none' || was.state === 'err') return now() - was.at > RETRY
+    const rec = recordOf(t)
+    return !!rec && rec.miss.length > 0 && now() - rec.at > GAPS
+  }
 
   /** Is this tab the one that does the pass? Another one that said so in the last minute is. */
   async function mine () {
     const p = await readPass().catch(() => null)
     if (p && p.who && p.who !== me && now() - p.at < 60000 && p.at <= now()) return false
+    if (p && p.who !== me) await store.reload() // what that tab found is not looked up again
     await store.setPass({ who: me, at: now() })
     return true
   }
 
   async function fetchAll () {
     let fails = 0
+    let short = false // the last title went without a site that asked for a pause: the next ones wait for it only once
     while (todo.size && on()) {
       if (wanted) { wanted = false; await read(); await walk() }
       if (lookup.busy()) { await sleep(500); continue }
       if (!await mine()) { await sleep(60000); continue }
       const [key, t] = todo.entries().next().value
-      if (!due(store.titles.get(key))) { todo.delete(key); continue } // opened meanwhile
+      if (tries.has(key) ? recordOf(t)?.miss.length === 0 : !due(t)) { todo.delete(key); tries.delete(key); continue } // opened meanwhile
       const began = now()
       await lookup.start(t, { fg: false })
-      const job = lookup.job(key)
+      const job = lookup.job(t.key)
       if (job && job.error) {
         // no network is not an answer about this title: wait, longer each time, and ask again
         fails++
-        if (fails % 3 === 0) { todo.delete(key); store.setTitle(key, { state: 'err', wid: null, title: t.title, refs: [t.h] }) }
+        if (fails % 3 === 0) { todo.delete(key); tries.delete(key); store.setTitle(place(store, t).key, { state: 'err', wid: null, title: t.title, refs: [t.h] }) }
         await sleep(Math.min(60, 5 * 2 ** Math.min(fails - 1, 4)) * 60000)
         continue
       }
       fails = 0
+      if (job && job.waits) {
+        // what the other sites said is kept and shown; the rest is asked for again, a few times
+        const n = (tries.get(key) || 0) + 1
+        moved()
+        await sleep(Math.min(30, 5 * 2 ** (n - 1)) * 60000)
+        if (n < (short ? 2 : TRIES)) { tries.set(key, n); continue }
+        short = true
+      } else short = false
+      tries.delete(key)
       todo.delete(key)
       moved()
       await sleep(Math.max(0, TITLE_MS - (now() - began)))

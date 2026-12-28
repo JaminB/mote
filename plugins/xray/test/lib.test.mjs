@@ -39,8 +39,9 @@ test('the article: what is real, what to read, what tells the story, and the cas
   const a = parseArticle(`The lead. It has two sentences.\nMore of it.\n== Cast ==\nAda Example as Dr. Tom Taylor: a doctor who is not what he seems\nBo de Vries as herself\nThe crew as a whole was small\n== Historical accuracy ==\n${LONG}\n== Production history ==\n${LONG}\n=== Filming ===\n${LONG}\n== Plot ==\n${LONG}\n=== The true ending ===\n${LONG}\n== Themes ==\n${LONG}\n== References ==\n${LONG}\n== Short ==\nx y`)
   expect(a.lead).toBe('The lead. It has two sentences.')
   expect(a.cast).toEqual([{ name: 'Ada Example', as: 'Dr. Tom Taylor' }, { name: 'Bo de Vries', as: 'themselves' }])
-  expect(a.sections.map(s => [s.title, s.kind])).toEqual([['Historical accuracy', 'real'], ['Production history', 'read'], ['Plot', 'tells'], ['The true ending', 'tells'], ['Themes', 'tells']])
+  expect(a.sections.map(s => [s.title, s.kind])).toEqual([['Historical accuracy', 'real'], ['Production history', 'read'], ['Plot', 'tells'], ['Themes', 'tells']])
   expect(a.sections[1].paras).toEqual([LONG, '## Filming', LONG])
+  expect(a.sections[2].paras).toEqual([LONG, '## The true ending', LONG]) // told with the plot
   expect(parseArticle('').sections).toEqual([])
   expect(castLine('He was known as the best of them')).toBe(null)
 })
@@ -70,10 +71,10 @@ test('a show: TVmaze\'s list, joined to Wikidata by name; the many directors are
   expect(guestRows([{ tv: 5, name: 'Bo B Rich', as: 'a guard', voice: false, img: '' }], r)[0][0]).toBe('Q2')
 })
 
-test('one person under two ids is counted once, two of one name are not one', () => {
+test('one person under two ids is counted once when a lookup confirmed it, two of one name are not one', () => {
   const work = (id, c) => ({ h: 'h', rec: { id, c, w: [], more: [] } })
-  const x = indexPeople([work('Q1', [['Q5', 'Bo Rich', 'Tom', 0, '']]), work('tm2', [['tm-9', 'Bo Rich', 'Tim', 0, '']]), work('Q3', [['Q6', 'Cy', '', 0, '']]), work('Q4', [['Q7', 'Cy', '', 0, '']]), work('tm5', [['n-cy', 'Cy', '', 0, '']])])
-  expect(x.find('tm-9', 'Bo Rich')).toMatchObject({ pid: 'Q5' })
+  const x = indexPeople([work('Q1', [['Q5', 'Bo Rich', 'Tom', 0, '']]), work('tm2', [['tm-9', 'Bo Rich', 'Tim', 0, '']]), work('Q3', [['Q6', 'Cy', '', 0, '']]), work('Q4', [['Q7', 'Cy', '', 0, '']]), work('tm5', [['n-cy', 'Cy', '', 0, '']])], new Map([['tm-9', 'Q5']]))
+  expect(x.find('tm-9')).toMatchObject({ pid: 'Q5' })
   expect([...x.find('Q5').in.keys()]).toEqual(['Q1', 'tm2'])
   expect([...x.find('n-cy').in.keys()]).toEqual(['tm5'])
   expect(x.all.length).toBe(4)
@@ -128,10 +129,10 @@ test('storage: few keys, records cut to size, the oldest out first but never a p
   expect(kv.m.size).toBeLessThanOrEqual(45)
   const again = makeStore(kv)
   await again.load()
-  expect([again.works.size, again.people.size, again.picks.size, again.episodes.get('tm7').e, again.guests.get(9).length, again.texts.get('Q1').s.length]).toEqual([s.works.size, 200, 1, { '1x2': [9, 'x', 1] }, 1, 1])
+  expect([again.works.size, again.people.size, again.picks.size, again.episodes.get('tm7').e, again.guests.get(9).r.length, again.texts.get('Q1').s.length]).toEqual([s.works.size, 200, 1, { '1x2': [9, 'x', 1] }, 1, 1])
 })
 test('storage: a value of the wrong shape is left out, never thrown on', async () => {
-  const keys = [...Array.from({ length: 32 }, (_, n) => 'w' + n), 'ix0', 'ix1', 'ix2', 'ix3', 'p0', 'p1', 'p2', 'p3', 'pick', 'ep', 'txt', 'pass']
+  const keys = [...Array.from({ length: 32 }, (_, n) => 'w' + n), 'ix0', 'ix1', 'ix2', 'ix3', 'p0', 'p1', 'p2', 'p3', 'pick', 'ep0', 'ep1', 'txt', 'pass']
   const good = record('Q1', { c: [['Q2', 'Bo', '', 0, 'https://evil.example/x.png'], ['javascript:', 'x'], null] })
   for (const bad of [7, 'x', [], {}, [null], [[1, 2]], [{ id: 'Q1' }], [['m|a|', ['ok', '../x']], ['s|b', ['ok']]], { shows: { a: 1 }, guests: [[1, 7]] }, { shows: [['tm1', { e: { '1x1': 'z' } }]] }, [good, { ...good, id: 'x' }], [{ id: 'Q9', name: 'P', known: [{}] }]]) {
     const s = makeStore(memory(Object.fromEntries(keys.map(k => [k, bad]))))
