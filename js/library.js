@@ -310,7 +310,7 @@ function dehydrate (e) {
   return d
 }
 
-const newStore = () => new Store(localStorage, { lock: cfg.lock, optional: (id, doc) => D.isPlaylistId(id) && !D.isTomb(doc) })
+const newStore = () => new Store(localStorage, { lock: cfg.lock, now: () => Date.now(), optional: (id, doc) => D.isPlaylistId(id) && !D.isTomb(doc) })
 
 // The index document this browser holds for an id, from memory.
 function docFor (id) {

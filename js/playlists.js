@@ -23,7 +23,9 @@ export const PLAYLIST_LIMITS = {
   title: 80,
   artist: 60,
   bytes: 240 * 1024, // UTF-8 bytes of one list's JSON: the bridge refuses a document over 256 KiB
-  stored: 1.25e6 // characters all lists together take in localStorage, compressed; the library needs the rest
+  // characters all lists together may take in localStorage, packed; the library needs the rest of about 5
+  // million. 150 lists of 100 songs take 0.57 million; one of 1,000 songs from 1,000 torrents 40,000 to 87,000
+  stored: 1.25e6
 }
 export const PLAYLIST_TEXT = {
   name: 'Give the playlist a name.',

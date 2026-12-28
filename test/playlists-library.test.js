@@ -230,10 +230,12 @@ describe('playlists: room in localStorage', () => {
     const one = (await encode({ [full.h]: full })).length
     const text = cleanPlaylist({ ...full, e: full.e.map(([r, i]) => [r, i, words(40), words(40)]) })
     const worst = (await encode({ [text.h]: text })).length
-    console.log(JSON.stringify({ measured: { ordinary: stored, segments: real, fullTyped: one, fullWorst: worst, worstBytes: docBytes(text) } }))
-    expect(stored).toBeLessThan(L.stored)
+    // measured: 570,759 characters, 489,112 in the store's segments; a full list 40,456 with ordinary titles, 87,016 with the longest
+    expect(stored).toBeLessThan(L.stored / 2)
+    expect(one).toBeGreaterThan(30000)
+    expect(docBytes(text)).toBeLessThan(L.bytes)
     expect(real).toBeLessThan(stored * 1.1)
-    expect(worst * L.lists).toBeGreaterThan(lib.usage().limit)
+    expect(one * L.lists).toBeGreaterThan(lib.usage().limit)
     expect((await lib.createPlaylist('one more', [song(1)])).ok).toBe(true)
   }, 60000)
 
