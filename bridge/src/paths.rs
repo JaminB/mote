@@ -65,7 +65,7 @@ impl Env {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirFlags {
     pub data: Option<PathBuf>,
     pub cache: Option<PathBuf>,
@@ -156,7 +156,7 @@ pub fn resolve_dirs(env: &Env, flags: &DirFlags) -> Result<Dirs, String> {
     })
 }
 
-fn check_dirs(dirs: Dirs) -> Result<Dirs, String> {
+pub fn check_dirs(dirs: Dirs) -> Result<Dirs, String> {
     for (n, p) in [
         ("data", &dirs.data),
         ("cache", &dirs.cache),

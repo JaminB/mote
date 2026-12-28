@@ -141,12 +141,13 @@ export function settingsModel (info) {
   const atStart = new Set(info.atStart || [])
   const locked = new Set(info.locked || [])
   const pending = new Set(info.pending || [])
+  const mine = key => key !== 'autostart' || !ownedByApp(info)
   return GROUPS.map(g => ({
     id: g.id,
     tab: g.tab,
     label: g.label,
     // a bridge older than a field does not report it: leave it out rather than show a wrong value
-    fields: g.fields.filter(key => key in info.settings && (key !== 'fromMotes' || motes != null)).map(key => {
+    fields: g.fields.filter(key => key in info.settings && mine(key) && (key !== 'fromMotes' || motes != null)).map(key => {
       // where it cannot work there is no switch, only why
       if (key === 'fromMotes' && !motes) return { key, label: FIELDS[key].label, kind: 'line', note: motesWhy(info.fromMotes.why) }
       const f = FIELDS[key]
@@ -155,6 +156,8 @@ export function settingsModel (info) {
         key,
         ...f,
         ...(f.more && { moreKey: 'bset-more-' + key }), // two of them lead to one heading: the focus needs to tell them apart
+        // a bridge that says its own default (the one in the Android app has less room)
+        ...(key === 'cacheLimit' && Number.isInteger(info.cacheDefault) && info.cacheDefault > 0 ? { empty: `default (${sizeWords(info.cacheDefault)})` } : {}),
         ...(key === 'peerLimit' ? { empty: peersEmpty(info) } : {}),
         // what came from your other Motes: a line of its own under the explanation
         ...(key === 'fromMotes' ? { figures: motesNote(info) } : {}),
@@ -335,11 +338,15 @@ export function newerRelease (version, tag) {
   return false
 }
 
+/** Is this the bridge inside the Android app? The app starts, stops and updates it. */
+export const ownedByApp = info => info?.install?.state === 'embedded'
+
 /** Where this bridge runs from (GET /bridge `install`; display only). null from a bridge before 0.6. */
 export function installLine (info) {
   const i = info?.install
   if (!i) return null
   if (i.state === 'installed') return `installed · ${i.path}`
+  if (i.state === 'embedded') return 'part of the Mote app'
   if (i.state === 'dev') return 'development build'
   if (i.state === 'unsupported') return `runs from ${i.path} · this system has no install`
   return `not installed · runs from ${i.path}`
@@ -368,6 +375,7 @@ const mbOf = (n, t) => `${(n / MB).toFixed(1)} of ${(t / MB).toFixed(1)} MB`
  */
 export function updateModel (info, { mem = null, latest = null } = {}) {
   const u = info?.update
+  if (ownedByApp(info)) return { text: 'Updates come with the Mote app.', action: null, label: null, busy: false, why: 'app' }
   if (!u) return null
   if (!u.can) return { text: WHY[u.why] || u.why || '', action: null, label: null, busy: false, why: u.why }
   const v = u.found

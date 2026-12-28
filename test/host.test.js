@@ -1,0 +1,207 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow } from '../js/host.js'
+import { readFileSync } from 'node:fs'
+import { linkBase } from '../js/remotes.js'
+import { bridgeNotice } from '../js/onboard.js'
+import { bridgeMark } from '../js/topbar.js'
+import { lookWords, LOOK_TEXT } from '../js/bridge-wait.js'
+import { frontModel, appFrontModel, FRONT_TEXT, FRONT_PLUGINS } from '../js/front.js'
+import { settingsModel, installLine, updateModel, ownedByApp } from '../js/bridgeinfo.js'
+
+const TOKEN = '0123456789abcdef'.repeat(2)
+const good = { v: 1, port: 43117, token: TOKEN, channel: 'github', app: '0.1.0', can: 'update open' }
+const windowWith = (value, { origin = APP_ORIGIN, desc = {}, top } = {}) => {
+  const win = { location: { origin } }
+  win.top = top === undefined ? win : top
+  return Object.defineProperty(win, 'moteHost', { value, ...desc })
+}
+const read = (over = {}, how) => readHost(windowWith(Object.freeze({ ...good, ...over }), how))
+
+describe('the host object', () => {
+  it('is taken as the app sets it, as a frozen object of our own', () => {
+    const h = read()
+    expect(h).toEqual({ port: 43117, token: TOKEN, channel: 'github', app: '0.1.0', can: ['update', 'open'] })
+    expect(Object.isFrozen(h) && Object.isFrozen(h.can)).toBe(true)
+    expect(read({ can: '' }).can).toEqual([])
+  })
+  it('there is none in a browser: no object, or any other origin', () => {
+    expect(HOST).toBeNull()
+    expect(readHost({ location: { origin: APP_ORIGIN } })).toBeNull(); expect(readHost({})).toBeNull(); expect(readHost(undefined)).toBeNull()
+    for (const origin of ['https://mote.watch', 'https://jaminb.github.io', 'null', 'http://appassets.androidplatform.net', APP_ORIGIN + ':444', APP_ORIGIN + '.example.org']) expect(read({}, { origin }), origin).toBeNull()
+  })
+  it.each([
+    [{ v: 2 }], [{ v: '1' }], [{ port: '43117' }], [{ port: 80 }], [{ port: 65536 }], [{ port: 1.5e4 + 0.5 }], [{ port: NaN }],
+    [{ token: TOKEN.toUpperCase() }], [{ token: TOKEN.slice(1) }], [{ token: TOKEN + '\n' }], [{ token: [TOKEN] }],
+    [{ channel: 'beta' }], [{ channel: 'toString' }], [{ app: '1.0' }], [{ app: '1.0.0-x' }], [{ can: ['update'] }], [{ can: 'update  open' }], [{ can: 'UPDATE' }], [{ more: 1 }]
+  ])('refuses %o', over => expect(read(over)).toBeNull())
+  it('refuses one with a key missing, one that can be changed, and no plain object', () => {
+    for (const k of Object.keys(good)) { const o = { ...good }; delete o[k]; expect(readHost(windowWith(Object.freeze(o))), k).toBeNull() }
+    expect(readHost(windowWith({ ...good }))).toBeNull()
+    const get = vi.fn(() => TOKEN)
+    const rest = { ...good }; delete rest.token
+    expect(readHost(windowWith(Object.freeze(Object.defineProperty(rest, 'token', { get, enumerable: true }))))).toBeNull(); expect(get).not.toHaveBeenCalled()
+    for (const v of [null, 'x', 1, () => {}, Object.freeze([]), Object.freeze(Object.assign(Object.create({}), good)), Object.freeze({ ...good, [Symbol('x')]: 1 })]) expect(readHost(windowWith(v))).toBeNull()
+  })
+})
+
+describe('nobody else can be the host', () => {
+  it('a property of the window that somebody could have set later is not it', () => {
+    const o = Object.freeze({ ...good })
+    expect(readHost(windowWith(o, { desc: { writable: true } }))).toBeNull(); expect(readHost(windowWith(o, { desc: { configurable: true } }))).toBeNull()
+    const plain = { location: { origin: APP_ORIGIN }, moteHost: o }; plain.top = plain
+    expect(readHost(plain)).toBeNull()
+  })
+  it('nor is what a frame’s name or an element’s id puts there: that is inherited', () => {
+    const win = Object.create({ moteHost: Object.freeze({ ...good }) }, { location: { value: { origin: APP_ORIGIN } } }); Object.defineProperty(win, 'top', { value: win })
+    expect(win.moteHost.port).toBe(43117); expect(readHost(win)).toBeNull()
+  })
+  it('a frame has none: it is not the top window, and a plugin’s has an opaque origin', () => {
+    expect(read({}, { top: {} })).toBeNull(); expect(read({}, { origin: 'null' })).toBeNull()
+    const win = { location: { origin: APP_ORIGIN }, get top () { throw new Error('denied') } }
+    expect(readHost(win)).toBeNull()
+  })
+})
+
+describe('at the app’s origin there is a host or an error', () => {
+  const page = (value, origin = APP_ORIGIN) => {
+    const win = windowWith(value, { origin }); const main = { replaceChildren: vi.fn() }; const gone = vi.fn(async () => true)
+    win.document = { querySelector: () => main, createElement: () => ({ style: {}, setAttribute () {} }), body: { replaceChildren: vi.fn() } }
+    win.navigator = { serviceWorker: { getRegistrations: vi.fn(async () => [{ unregister: gone }, { unregister: gone }]), register: vi.fn() } }
+    return { win, main, gone, sw: win.navigator.serviceWorker, body: win.document.body }
+  }
+  it.each([[{ app: '0.1.0-debug' }], [{ more: 1 }], [undefined]])('%o: the page says so, and nothing that needs the host runs', async over => {
+    const { win, main, gone, body } = page(over && Object.freeze({ ...good, ...over }))
+    expect(() => startHost(win)).toThrow(/could not start/)
+    expect(main.replaceChildren.mock.calls[0][0].textContent).toMatch(/Close Mote and open it again/); expect(body.replaceChildren).toHaveBeenCalledWith(main)
+    await vi.waitFor(() => expect(gone).toHaveBeenCalledTimes(2))
+  })
+  it('a valid host: nothing is drawn, a service worker found there still goes', async () => {
+    const { win, main, gone } = page(Object.freeze({ ...good }))
+    expect(startHost(win).port).toBe(43117); expect(main.replaceChildren).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(gone).toHaveBeenCalledTimes(2))
+    win.navigator = {}; expect(startHost(win).port).toBe(43117)
+    win.navigator = { serviceWorker: { getRegistrations () { throw new Error('off') } } }; expect(startHost(win).port).toBe(43117)
+  })
+  it('any other origin: null, and its service worker is left alone', () => {
+    const { win, main, sw } = page(Object.freeze({ ...good }), 'https://mote.watch')
+    expect(startHost(win)).toBeNull(); expect(sw.getRegistrations).not.toHaveBeenCalled(); expect(main.replaceChildren).not.toHaveBeenCalled()
+  })
+  it('every place that registers a service worker asks for the host first', () => {
+    const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
+    for (const p of ['js/app.js', 'remote/remote.js']) {
+      const t = read(p); expect(t.match(/if \(.*workerSupported\(/g), p).toEqual(['if (!HOST && workerSupported('])
+      expect(t, p).toMatch(/import \{ HOST\b.*host\.js'/)
+    }
+    expect(read('js/engine.js')).toMatch(/if \(HOST\) return false/)
+  })
+})
+
+describe('calls to the app', () => {
+  afterEach(() => vi.useRealTimers())
+  const line = opts => { const port = { postMessage: vi.fn() }; return { port, ch: createChannel(port, opts), hear: m => port.onmessage({ data: typeof m === 'string' ? m : JSON.stringify(m) }) } }
+  it('each answer goes to its own call', async () => {
+    const { port, ch, hear } = line()
+    const [a, b] = [ch.ask('update.check'), ch.ask('update.install', { x: 1 })]
+    expect(port.postMessage.mock.calls.map(c => JSON.parse(c[0]))).toEqual([{ id: 1, do: 'update.check' }, { id: 2, do: 'update.install', args: { x: 1 } }])
+    hear({ id: 2, ok: false, error: 'network' }); hear({ id: 1, ok: true, value: 7 }); hear({ id: 1, ok: false })
+    await expect(a).resolves.toBe(7); await expect(b).rejects.toThrow('network')
+  })
+  it('odd messages are nothing; a refusal without a word is one', async () => {
+    const { ch, port, hear } = line(); const a = ch.ask('x')
+    for (const m of ['{', 'null', '3', '{"id":9,"ok":true}', 'x'.repeat(70000)]) hear(m)
+    port.onmessage({ data: { id: 1, ok: true } })
+    hear({ id: 1 }); await expect(a).rejects.toThrow('refused')
+  })
+  it('no answer, or a port that throws', async () => {
+    vi.useFakeTimers()
+    const { ch, port } = line({ wait: 1000 }); const a = expect(ch.ask('x')).rejects.toThrow('timeout')
+    await vi.advanceTimersByTimeAsync(1000); await a
+    port.postMessage = () => { throw new Error('gone') }; await expect(ch.ask('x')).rejects.toThrow('gone')
+  })
+  it('events reach who listens', () => {
+    const { ch, hear } = line(); const got = []
+    hear({ event: 'update', value: 0 }); ch.on('update', v => got.push(['a', v])); ch.on('update', v => got.push(['b', v]))
+    hear({ event: 'update', value: 1 }); hear({ event: 'other', value: 2 })
+    expect(got).toEqual([['a', 1], ['b', 1]])
+  })
+  it('the update: asked for once at load, then listened to; no answer is no news', async () => {
+    const { port, ch, hear } = line(); const heard = vi.fn(); watchUpdate(ch, heard)
+    expect(port.postMessage.mock.calls.map(c => JSON.parse(c[0]))).toEqual([{ id: 1, do: 'update.state' }])
+    hear({ id: 1, ok: true, value: { phase: 'found' } }); await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(1))
+    hear({ event: 'update', value: { phase: 'ready' } }); expect(heard.mock.calls.map(c => c[0].phase)).toEqual(['found', 'ready'])
+    const b = line(); const none = vi.fn(); watchUpdate(b.ch, none); b.hear({ id: 1, ok: false, error: 'unknown' })
+    await new Promise(resolve => setTimeout(resolve, 0)); expect(none).not.toHaveBeenCalled()
+  })
+  it('only inside the app, and only what it offers', () => {
+    const win = { moteHostPort: { postMessage () {} } }
+    expect(channelFor(win, 'update')).toBeNull(); expect(channelFor(win, 'update', { can: ['open'] })).toBeNull()
+    expect(channelFor({}, 'update', { can: ['update'] })).toBeNull(); expect(channelFor(win, 'update', { can: ['update'] })).toHaveProperty('ask')
+  })
+})
+
+describe('updates', () => {
+  const gh = { channel: 'github', app: '0.1.0', can: ['update'] }; const play = { ...gh, channel: 'play' }
+  it('what the app says is checked', () => {
+    expect(updateState({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })).toEqual({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })
+    for (const v of [null, 1, 'x', { phase: 'constructor', version: '<b>', done: 2, error: {} }]) expect(updateState(v)).toEqual({ phase: 'idle', version: null, done: null, error: null })
+  })
+  it('the Play version never names or links anything else', () => {
+    for (const phase of ['idle', 'checking', 'latest', 'found', 'downloading', 'ready', 'failed']) {
+      const r = updateRow(play, updateState({ phase, version: '0.2.0' }))
+      expect(r.link).toBeNull(); expect(JSON.stringify(r)).not.toMatch(/github/i); expect(r.line).toBe('Mote 0.1.0. Updates come through Google Play.')
+    }
+  })
+  it('a version that cannot look for updates says where they are, without a button', () => {
+    const r = updateRow({ ...gh, can: [] }, updateState({ phase: 'found', version: '0.2.0' }))
+    expect(r).toMatchObject({ button: null, text: '', link: { href: 'https://github.com/JaminB/mote/releases' } }); expect(r.line).toMatch(/does not update itself/)
+  })
+  it('each phase', () => {
+    const at = o => { const r = updateRow(gh, updateState(o)); return [r.text, r.button.label, r.button.call, r.busy] }
+    expect(at(null)).toEqual(['', 'check for updates', 'update.check', false])
+    expect(at({ phase: 'checking' })).toEqual(['checking…', 'check for updates', 'update.check', true])
+    expect(at({ phase: 'latest' })).toEqual(['0.1.0 is the latest', 'check for updates', 'update.check', false])
+    expect(at({ phase: 'found', version: '0.2.0' })).toEqual(['0.2.0 is out', 'update to 0.2.0', 'update.install', false])
+    expect(at({ phase: 'found' })).toEqual(['a new version is out', 'update', 'update.install', false])
+    expect(at({ phase: 'downloading', version: '0.2.0', done: 0.456 })[0]).toBe('downloading 0.2.0 · 45%'); expect(at({ phase: 'downloading' })[0]).toBe('downloading a new version')
+    expect(at({ phase: 'ready', version: '0.2.0' })).toEqual(['0.2.0 is ready', 'restart to finish', 'update.install', false])
+    expect(at({ phase: 'failed', error: 'signature' })).toEqual(['Not signed by Mote. Nothing was changed.', 'try again', 'update.check', false])
+    for (const error of [null, 'toString']) expect(at({ phase: 'failed', error })[0]).toBe('The update failed. Nothing was changed.')
+    expect(updateRow(gh).text).toBe('')
+  })
+})
+
+describe('the page inside the app', () => {
+  it('links for others open the public page, never the app’s own origin', () => {
+    const loc = { origin: APP_ORIGIN, pathname: '/index.html', protocol: 'https:', hostname: 'appassets.androidplatform.net' }
+    expect(linkBase(loc, 'https://example.org/mote')).toBe('https://example.org/mote/')
+    for (const site of [undefined, null, 'http://x', 'javascript:1']) expect(linkBase(loc, site)).toBe(PUBLIC_PAGE)
+  })
+  it('without its bridge it waits for it and offers none', () => {
+    for (const x of [{}, { declined: true }, { webrtc: false }, { platform: 'android' }, { empty: false }]) {
+      expect(['home', 'torrent', 'other'].map(view => bridgeNotice({ app: true, view, ...x }))).toEqual(['looking', 'looking', 'none'])
+    }
+    expect(bridgeNotice({ app: true, bridge: true })).toBe('none')
+    expect(bridgeMark({ app: true })).toMatchObject({ guide: false, live: false, href: '#/settings/bridge', text: LOOK_TEXT.pill }); expect(bridgeMark({ app: true, bridge: true }).live).toBe(true)
+    expect([0, 20000].map(waited => lookWords({ waited, silent: 'open it again' }))).toEqual([LOOK_TEXT.line, 'open it again']); expect(lookWords({ held: true, silent: 'x' })).toBe(LOOK_TEXT.held)
+  })
+  it('the front page: headline, field and plugins, nothing about the bridge', () => {
+    const facts = { platform: 'android', empty: true, installed: [], webrtc: false }
+    for (const x of [{}, { bridge: true }, { looking: true }, { declined: true }]) expect(appFrontModel({ ...facts, ...x })).toMatchObject({ whole: true, box: true, bridge: null, lead: FRONT_TEXT.leadApp, plugins: { list: FRONT_PLUGINS } })
+    expect(appFrontModel({ ...facts, empty: false })).toBeNull(); expect(appFrontModel({ ...facts, empty: false, about: true }).whole).toBe(true)
+    expect(frontModel(facts).bridge).not.toBeNull()
+  })
+  it('the front page of the version from Google Play leaves Subtitles out; the other one and a browser do not', () => {
+    const names = m => m.plugins.list.map(p => p.name); const facts = { empty: true, installed: [] }
+    expect(names(appFrontModel(facts, 'play'))).toEqual(['Free to Share', 'Cast and facts'])
+    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts'])
+  })
+  it('the bridge’s page: no start at login, its place, its updates, its own cache default', () => {
+    const settings = { autostart: true, cacheLimit: null }
+    const info = { settings, install: { state: 'embedded', path: null }, update: { can: false, why: 'host' }, cacheDefault: 8e9 }
+    const fields = i => settingsModel(i).flatMap(g => g.fields)
+    expect(ownedByApp(info)).toBe(true); expect(fields(info).map(f => f.key)).toEqual(['cacheLimit']); expect(fields(info)[0].empty).toBe('default (8 GB)')
+    expect(installLine(info)).toBe('part of the Mote app'); expect(updateModel(info)).toMatchObject({ action: null, text: 'Updates come with the Mote app.' })
+    const other = { settings, install: { state: 'installed', path: 'x' } }
+    expect(ownedByApp(other) || ownedByApp(null)).toBe(false); expect(fields(other).map(f => f.key)).toEqual(['cacheLimit', 'autostart']); expect(fields(other)[0].empty).toBe('default (20 GB)')
+  })
+})

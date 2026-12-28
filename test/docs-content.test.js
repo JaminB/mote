@@ -110,7 +110,7 @@ describe('docs: the pages', () => {
 
 // The bridge's start flags: every quoted "--flag" or "-X" in the files that read the command line (FLAG_FILES), once
 // comments and test modules are taken out, so a test string or a comment elsewhere in bridge/src does not count.
-const FLAG_FILES = ['bridge/src/main.rs', 'bridge/src/install.rs']
+const FLAG_FILES = ['bridge/src/lib.rs', 'bridge/src/install.rs']
 function rustCode (src) {
   let out = ''
   for (let i = 0; i < src.length;) {
