@@ -133,6 +133,14 @@ describe('encodings: play and the library', () => {
     expect(kind(1, ['Film (1940).avi', 700 * MB], ['Film (1940).mp4', 40 * MB])).toBe('movie')
     expect(kind(3, ['Film cd1.avi', 700 * MB], ['Film cd1.mp4', 40 * MB], ['Film cd2.avi', 700 * MB])).toBe('movie') // a part is never a sample
   })
+  it('two formats the user made a film by hand both count, however small', () => {
+    const film = { type: 'movie', title: 'Film' }
+    const e = { h: 'a'.repeat(40), n: 'x', ov: { 2: film, 3: film }, files: [['01 - Open.mp3', 8 * MB], ['02 - Close.mp3', 8 * MB], ['Film.avi', 700 * MB], ['Film.mp4', 40 * MB]].map(([p, l]) => ({ p, l })) }
+    derive(e)
+    expect(e.cls.kind).toBe('movie')
+    delete e.ov; derive(e)
+    expect(e.cls.kind).toBe('album')
+  })
   it('a version of mixed formats is named after the format of its first part', () => {
     const e = entry([['Glass Hours cd2.mkv', 700 * MB], ['Glass Hours cd1.mp4', 300 * MB], ['Glass Hours cd1.avi', 700 * MB]])
     expect(build([e]).movies[0].versions.map(v => v.label)).toEqual(['MP4', 'AVI'])

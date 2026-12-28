@@ -639,14 +639,13 @@ function pressDisk (a, refs, name) {
   const by = new Map()
   const stop = a.mode === 'stream'
   let words
+  let tell = say
   if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0) } else {
     // a file another version still needs is not stopped with this one
-    const plan = stop ? stopPlan(refs, { versionsOf, modeOf: p => askedMode(DISK.pending, fileCache(p.h, p.i), p.h, p.i) }) : { stop: refs, stay: [] }
+    const plan = stop ? stopPlan(refs, { versionsOf, modeOf: p => askedMode(DISK.pending, fileCache(p.h, p.i), p.h, p.i), wholeOf: p => !!fileCache(p.h, p.i)?.ready }) : { stop: refs, stay: [] }
     for (const r of plan.stop) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
-    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stop: plan.stop.length, stay: plan.stay.length })
-    if (plan.stay.length) toast(words) // seen as well as heard: less was stopped than pressed for
-    if (!by.size) return
-    if (plan.stay.length) words = ''
+    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length })
+    if (plan.stay.length) tell = toast // seen as well as heard: less was stopped than pressed for
   }
   DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
   const press = { n: ++DISK.n, total: by.size, failed: new Map() }
@@ -658,7 +657,7 @@ function pressDisk (a, refs, name) {
     if (e) { e.mine ||= lib.has(hash); e.press = press } else endAsk(hash) // taken back before the bridge had its file details
   }
   // a stop is said when it is true: at once where nothing had been started, else when the bridge has done it
-  if (stop) words && DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words }); else say(words)
+  if (stop) DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words, tell }); else say(words)
   sendModes()
   drawDisk()
 }
@@ -666,7 +665,7 @@ function pressDisk (a, refs, name) {
 // What the last press came to, once it is over: a stop that is done, and what failed, one message for each reason.
 function sayEnds () {
   const done = s => !s.hashes.some(hh => DISK.pending.has(hh))
-  for (const s of DISK.stops.filter(done)) say(s.words)
+  for (const s of DISK.stops.filter(done)) s.tell(s.words)
   DISK.stops = DISK.stops.filter(s => !done(s))
   for (const p of DISK.presses) {
     if ([...DISK.pending.values()].some(e => e.press === p)) continue

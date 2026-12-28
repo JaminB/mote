@@ -212,8 +212,8 @@ export function classifyTorrent (files, extra = null) {
   for (const f of files) { const k = f.m.sample ? 'sample' : f.m.kind; c[k] = (c[k] || 0) + 1; size += f.l }
   for (const [k, n] of Object.entries(extra || {})) if (Number.isInteger(n) && n > 0) c[k] = (c[k] || 0) + n
   const media = c.video + c.audio
-  // a tiny format beside a bigger one of the same film is no second video that outnumbers the songs
-  const small = files.filter(f => f.m.enc != null && f.m.type === 'movie' && !f.m.part && f.l < SAMPLE_MAX_BYTES && files.some(g => g.m.enc === f.m.enc && g.l > f.l)).length
+  // a tiny format beside a bigger one of the same film is no second video that outnumbers the songs, unless the user said it is a film
+  const small = files.filter(f => f.m.enc != null && f.m.type === 'movie' && !f.m.override && !f.m.part && f.l < SAMPLE_MAX_BYTES && files.some(g => g.m.enc === f.m.enc && g.l > f.l)).length
   let kind = 'other'
   let detail = ''
   if (c.video && c.video - small >= c.audio) {

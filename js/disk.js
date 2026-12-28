@@ -208,18 +208,20 @@ export const askedMode = (pending, fs, h, i) => askOf(pending, h, i) || fs?.mode
 /**
  * What "stop" may take back of these files, and what has to stay: two versions of a film in parts can share a file (one
  * format lacks that part), and one of them that is kept or warmed still needs it. versionsOf(ref): the versions of the
- * film or episode that file belongs to; modeOf(ref): askedMode. A version whose every file is among refs is being
- * stopped itself. A file of its own that another version does not have is never held back.
- * -> { stop: refs, stay: refs }
+ * film or episode that file belongs to; modeOf(ref): askedMode; wholeOf(ref): all of it is on disk. A version whose
+ * every file is among refs is being stopped itself. A finished part keeps its mode after a stop, so nobody can tell
+ * whether its version is still wanted: a shared file is held back only by a press that stops something else. The next
+ * press then stops it, and no stop ever does nothing. -> { stop: refs, stay: refs }
  */
-export function stopPlan (refs, { versionsOf, modeOf }) {
+export function stopPlan (refs, { versionsOf, modeOf, wholeOf }) {
   const these = new Set(refs.map(r => refKey(r.h, r.i)))
   const inHere = p => these.has(refKey(p.h, p.i))
   const needed = r => (versionsOf(r) || []).some(v => v.parts.some(p => p.h === r.h && p.i === r.i) &&
     !v.parts.every(inHere) && v.parts.every(p => modeOf(p) !== 'stream'))
-  const stop = []; const stay = []
-  for (const r of refs) (needed(r) ? stay : stop).push(r)
-  return { stop, stay }
+  const going = r => !wholeOf(r) && modeOf(r) !== 'stream'
+  const stay = refs.filter(r => going(r) && needed(r))
+  const stop = refs.filter(r => !stay.includes(r))
+  return stop.some(going) ? { stop, stay } : { stop: refs, stay: [] }
 }
 
 /* ------------------------------------------------------- how the set stands */
@@ -549,8 +551,8 @@ export function focusAfter ({ at = -1, count = 0, held = -1, onLine = false } = 
 }
 
 /** What a screen reader is told once, at the press and at the finish; '' for a press that says nothing. */
-export function pressWords (mode, name, size, { stay = 0, stop = 1 } = {}) {
-  if (mode === 'stream' && stay) return `${stop ? `Stopped fetching ${name}, but not ${plural(stay, 'file')}` : `Not stopped: ${name} shares ${plural(stay, 'file')}`} that another version needs.`
+export function pressWords (mode, name, size, { stay = 0 } = {}) {
+  if (mode === 'stream' && stay) return `Stopped fetching ${name}, but not ${plural(stay, 'file')} that another version needs. Stop again to stop ${stay === 1 ? 'it' : 'them'} too.`
   if (mode === 'stream') return `Stopped fetching ${name}. What is on disk stays cached.`
   return `${mode === 'keep' ? 'Keeping' : 'Warming'} ${name}${size > 0 ? ', ' + fmtBytes(size) : ''}`
 }
