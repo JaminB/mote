@@ -14,7 +14,7 @@ import { rowMenu, actAfter } from './rowmenu.js'
 import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { createDecks, deviceOf, mayLoad, volumeWords } from './decks.js'
+import { createAhead, createDecks, deviceOf, mayLoad, volumeWords } from './decks.js'
 import { FADES, fadeOf, fadePref, fadeWords } from './fades.js'
 import { createFader, fadeDock } from './fader.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
@@ -6302,7 +6302,8 @@ function songAfter () {
 }
 // Shortly before the end it is loaded into the other element. What waits there is looked at again when it is wanted
 // (decks.take): a queue, an order or a torrent that changed costs nothing but the head start.
-let readyAt = 0; let reached = null
+let readyAt = 0
+const ahead = createAhead()
 let early = null // the torrent opened for it, until its turn
 function readyNext () {
   // a last timeupdate comes after the browser says paused, and before ended; what is on its way may be what waits
@@ -6316,8 +6317,7 @@ function readyNext () {
   const t = S.live.get(to.h)
   const f = t?.ready && t.files[to.i]
   if (f && !convertFirst(f.path, type => audio.canPlayType(type))) decks.load(to, f.streamURL, duration => startAt({ start: to.fresh ? 0 : null, saved: lib.get(to.h)?.pos?.[to.i]?.[0], duration })); else decks.drop()
-  // its torrent is not open yet: once, what the end of this song would do
-  if (!t && reached !== key(to.h, to.i)) { reached = key(to.h, to.i); openEarly(to.h) }
+  if (ahead(S.play, to, t)) openEarly(to.h) // its torrent is not open yet: what the end of this song would do
 }
 // One that fails is let go of without a word: at the song's turn it is opened anew, and that says what is wrong.
 async function openEarly (hash) {
