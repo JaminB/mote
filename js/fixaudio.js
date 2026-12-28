@@ -14,7 +14,6 @@ import { createChunkPlan } from './audioguard.js'
 import { logDuration } from './dockaudio.js'
 import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, soundless, RAMP } from './pcm.js'
 import { AHEAD, CELL, JOIN, cellSamples, coreTotal, holdAt, joinRuns, nextRun, placeCell, stillWanted } from './soundplan.js'
-import { openOutput } from './audioout.js'
 
 export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
@@ -24,6 +23,7 @@ const MIN = 3 // below this while playing -> pause both and rebuffer
 const MIN_CELLS = 1 // the same with cells: their next run is short
 const OVER = 0.1 // s a run makes past its last cell: cut off again, the next run is joined over them
 const CELL_TAIL = 0.25 // s read past the last cell: the slicer checks where the next cluster begins (mkv.js)
+const MAX_TAIL = 4 // the same in a film whose sound is stored far behind its picture: found out by a run that ends early
 
 let ff = null
 let booting = null // the instance being loaded, so cancel() can stop it too
@@ -180,6 +180,8 @@ export class PcmPlayer {
     this.cells = cells && !!this.src
     this.cell = this.cells ? CELL : CH
     this.min = this.cells ? MIN_CELLS : MIN
+    this.tail = CELL_TAIL
+    this.short = null // the run that ended early and is made again; false: reading on did not help in this film
     this.step = { phase: this.src ? 'read' : 'convert', at: Date.now() }
     this.reading = null // the slice being read: { idx, n, got, total, at, stop (an AbortController), dropped }
     this.speed = null; this.fell = false
@@ -194,15 +196,8 @@ export class PcmPlayer {
     this.onSound = () => {} // more sound is ready
   }
 
-  // The output may take its time (audioout.js): until it is there (this.output) the film is held, as it would run
-  // without sound.
-  openContext (plain = false) {
-    const { ctx, ready } = openOutput({ sampleRate: SR }, { plain })
-    this.ctx = ctx; this.output = ready === true; this.asked = Date.now()
-    if (!this.output) {
-      const mine = () => !this.closed && this.ctx === ctx
-      ready.then(() => { if (mine()) { this.output = true; this.check() } }, () => { if (mine()) { ctx.close().catch(() => {}); this.openContext(true); this.check() } })
-    }
+  openContext () {
+    this.ctx = new AudioContext({ sampleRate: SR })
     this.gain = this.ctx.createGain(); this.gain.connect(this.ctx.destination)
     this.gain.gain.value = this.v.muted ? 0 : this.v.volume
     this.clock = { t: -1, at: Date.now() }
@@ -280,7 +275,7 @@ export class PcmPlayer {
   /**
    * What the converter is doing, for the loader (stages.js fixStep) and its picture:
    * {
-   *   phase    'output' (enough is ready, the sound output is not) | 'core' (its 32 MB arrive) | 'boot' (it starts) | 'read' (the file's bytes arrive) | 'convert'
+   *   phase    'core' (its 32 MB arrive) | 'boot' (it starts) | 'read' (the file's bytes arrive) | 'convert'
    *            | 'restart' (a fresh converter, planned or after a crash) | 'retry' (a run failed, once more)
    *   got, total  bytes: of the converter in 'core', of the slice in 'read'. total may grow; absent when unknown
    *   idx, n   the run in hand: cells idx to idx + n - 1, of `cell` seconds each
@@ -295,7 +290,6 @@ export class PcmPlayer {
    */
   progress () {
     const s = this.step; const need = this.needed(); const ahead = this.ahead()
-    if (!this.output && ahead >= need) return { ...s, phase: 'output', at: this.asked, cell: this.cell, speed: this.speed, need, ready: need, behind: this.fell }
     const more = s.phase === 'core' ? (this.booted ? { phase: 'restart' } : coming) : s.phase === 'read' && this.reading ? { got: this.reading.got, total: this.reading.total, at: this.reading.at } : {}
     return { ...s, ...more, cell: this.cell, speed: this.speed, need, ready: Math.min(need, ahead), behind: this.fell }
   }
@@ -346,7 +340,7 @@ export class PcmPlayer {
     const a = this.ahead()
     if (this.holding) {
       const now = this.progress()
-      return a >= now.need && this.output ? this.release() : this.report(now)
+      return a >= now.need ? this.release() : this.report(now)
     }
     if (this.v.paused || this.v.seeking) { this.clock.at = Date.now(); return }
     if (a < this.min) { this.fell = this.played; return this.hold() } // not when no sound played yet: a new speed's is still to be made
@@ -354,7 +348,7 @@ export class PcmPlayer {
       this.stopAll()
       this.ctx.close().catch(() => {})
       this.openContext()
-      return this.output ? this.schedule() : this.hold()
+      return this.schedule()
     }
     // converted audio for this moment, but nothing queued to play it (a pause that ended without an event)
     if (!this.sources.size && this.chunks.has(Math.floor(this.v.currentTime / this.cell))) return this.schedule()
@@ -396,7 +390,9 @@ export class PcmPlayer {
         const r = await this.make(job)
         if (this.closed) return
         rate = r.rate
-        const p = this.plan.converted(idx, r.data.byteLength / 4 / SR * rate, n, r.data === GAP) // seconds of the file it covers
+        const secs = r.data.byteLength / 4 / SR * rate // seconds of the file it covers
+        if (this.readOn(job, r.data, secs)) { this.plan.again(); continue }
+        const p = this.plan.converted(idx, secs, n, r.data === GAP)
         this.lastIdx = Math.min(this.lastIdx, p.last); pad = p.pad
         if (idx > this.lastIdx) continue
         if (chunkRate(this.v.playbackRate) !== rate) continue // the speed changed meanwhile: made again
@@ -417,6 +413,16 @@ export class PcmPlayer {
       this.check()
       this.onSound()
     }
+  }
+
+  // A run that ended early may lack sound stored further on: made again with more read, which stays if it helped.
+  readOn ({ idx, n }, data, secs) {
+    if (!this.cells || data === GAP || this.short === false) return false
+    const early = idx + n <= this.lastIdx && secs < n * this.cell + JOIN
+    if (early && this.tail < MAX_TAIL) { this.short ??= { idx, n, secs }; this.tail *= 4; return true }
+    const s = this.short
+    if (s && s.idx === idx && s.n === n) { if (secs <= s.secs) { this.tail = CELL_TAIL; this.short = false } else this.short = null }
+    return false
   }
 
   // Cuts a run's sound into its cells, and joins it to the runs beside it.
@@ -486,7 +492,7 @@ export class PcmPlayer {
     if (!this.head) this.head = new Blob([await s.header({ signal })])
     const t0 = idx * this.cell + s.start
     me.at = Date.now()
-    const body = await s.body(t0, t0 + n * this.cell, { signal, tail: this.cells ? CELL_TAIL : undefined, onBytes: (got, total) => { me.got = got; me.total = total; me.at = Date.now() } })
+    const body = await s.body(t0, t0 + n * this.cell, { signal, tail: this.cells ? this.tail : undefined, onBytes: (got, total) => { me.got = got; me.total = total; me.at = Date.now() } })
     return body
   }
 

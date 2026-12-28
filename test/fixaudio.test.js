@@ -49,7 +49,7 @@ describe('convertChunk', () => {
 
 /* the player around it: a stand-in video, audio output and film, 2 s cells, everything read at once */
 class Sound { connect () {} disconnect () {} start () {} stop () {} gain = { value: 1, setValueAtTime () {}, linearRampToValueAtTime () {} }; playbackRate = { value: 1 } }
-class Output { currentTime = 0; state = 'running'; destination = {}; createGain () { return new Sound() } createBufferSource () { return new Sound() } close () { return Promise.resolve() } resume () { return Promise.resolve() } }
+class Output { currentTime = 0; destination = {}; createGain () { return new Sound() } createBufferSource () { return new Sound() } close () { return Promise.resolve() } resume () { return Promise.resolve() } }
 class Video extends EventTarget {
   at = 0; rate = 1; paused = true; seeking = false; muted = false; volume = 1; duration = 600
   get currentTime () { return this.at }
@@ -72,8 +72,8 @@ function sound (args) {
 }
 const place = (cell, k = 0, rate = 1) => (Math.round(cell * 2 / rate * 48000) + k) % 30000
 const left = (player, cell, k = 0) => Math.round(player.chunks.get(cell).buf.getChannelData(0)[k] * 32768)
-function playing ({ gate = () => {}, read = () => {}, make = sound, Out = Output, report = () => {} } = {}) {
-  vi.stubGlobal('AudioContext', Out)
+function playing ({ gate = () => {}, read = () => {}, make = sound, report = () => {} } = {}) {
+  vi.stubGlobal('AudioContext', Output)
   vi.stubGlobal('AudioBuffer', class { constructor ({ length, sampleRate }) { this.length = length; this.duration = length / sampleRate; this.data = [new Float32Array(length), new Float32Array(length)] } getChannelData (i) { return this.data[i] } })
   const runs = []; const reads = []
   converter(async args => { runs.push(args); await gate(args); return { out: make(args) } })
@@ -115,6 +115,26 @@ describe('PcmPlayer with cells', () => {
     const { player } = playing({ make: args => sound(args).slice(0, 48000 * 4) })
     await player.start(true); await until(() => has(player, 0, 12))
     for (let i = 0; i < 12; i++) expect(player.chunks.get(i).buf.length).toBe(96000)
+    player.destroy()
+  })
+  // sound stored `behind` s after its picture: a run lacks what is stored past the end of its slice
+  const stored = behind => {
+    let tail = 0
+    return { read: r => { tail = r.tail }, make: args => { const x = sound(args); const n = Math.round((+args[args.indexOf('-t') + 1] - 0.1 + tail - behind) * 48000) * 4; return n < x.length ? x.slice(0, Math.max(4, n)) : x } }
+  }
+  const tails = reads => reads.map(r => r.tail).filter((x, i, l) => x !== l[i - 1])
+  it('sound stored far behind the picture: reads on once a run ends early, and for the rest of the film', async () => {
+    const { player, reads } = playing(stored(1.5))
+    await player.start(true); await until(() => has(player, 0, 10))
+    expect(tails(reads)).toEqual([0.25, 1, 4])
+    for (let i = 0; i < 10; i++) expect(left(player, i, 95999), `cell ${i}`).toBe(place(i, 95999))
+    player.destroy()
+  })
+  it('a hole in the sound: reading on brings nothing, so it stops doing that', async () => {
+    const make = args => { const x = sound(args); return +args[args.indexOf('-ss') + 1] < 3 ? x.slice(0, 48000 * 4) : x }
+    const { player, reads } = playing({ make })
+    await player.start(true); await until(() => has(player, 0, 10))
+    expect(tails(reads)).toEqual([0.25, 1, 4, 0.25])
     player.destroy()
   })
   it('a second seek into what is being read keeps the read, one elsewhere drops it, which is no failure', async () => {
@@ -198,39 +218,5 @@ describe('PcmPlayer with cells', () => {
     player.check(); expect(player.holding).toBe(false)
     expect(video.paused).toBe(false)
     player.destroy()
-  })
-})
-
-describe('PcmPlayer and a sound output that takes its time', () => {
-  const slow = () => { const made = []; return { made, Out: class extends Output { constructor (o) { super(); this.o = o; made.push(this) } setSinkId () { return new Promise((resolve, reject) => { this.there = resolve; this.fails = reject }) } close () { this.state = 'closed'; return Promise.resolve() } } } }
-  it('the film is held until it is there, and the player says what it waits for', async () => {
-    const { made, Out } = slow(); const { player, video } = playing({ Out }); let ready = false
-    player.start(true).then(() => { ready = true })
-    await until(() => has(player, 0, 12)); player.check(); await tick()
-    expect(ready).toBe(false); expect(video.paused).toBe(true)
-    expect(player.progress()).toMatchObject({ phase: 'output', need: 20, ready: 20 })
-    video.currentTime = 200; player.pause() // both work meanwhile
-    await until(() => has(player, 100, 112))
-    made[0].there(); await until(() => ready)
-    expect(player.holding).toBe(false); expect(video.paused).toBe(true)
-    player.destroy()
-  })
-  it('one that cannot be connected is opened the ordinary way', async () => {
-    const { made, Out } = slow(); const { player, video } = playing({ Out })
-    const started = player.start(true); made[0].fails(new Error('no device')); await started
-    expect(made.map(c => [c.state, c.o.sinkId?.type])).toEqual([['closed', 'none'], ['running', undefined]])
-    expect(video.paused).toBe(false); player.destroy()
-  })
-  it('the player closed meanwhile: nothing comes of it, whatever the output does', async () => {
-    const { made, Out } = slow(); const { player, video } = playing({ Out })
-    player.start(true); player.destroy(); made[0].fails(new Error('closed')); await tick(5)
-    expect(made.length).toBe(1); expect(video.paused).toBe(true)
-  })
-  it('a new output in the middle of a film holds it too', async () => {
-    const { made, Out } = slow(); const { player, video } = playing({ Out })
-    const started = player.start(true); made[0].there(); await started; await until(() => has(player, 0, 12))
-    player.outputStuck = () => made.length < 2; player.check()
-    expect(made.length).toBe(2); expect(player.holding).toBe(true); expect(video.paused).toBe(true)
-    made[1].there(); await until(() => !video.paused); player.destroy()
   })
 })

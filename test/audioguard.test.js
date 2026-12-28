@@ -128,6 +128,15 @@ describe('createChunkPlan: runs of several cells', () => {
   })
 })
 
+describe('createChunkPlan: a run whose sound is not taken', () => {
+  it('counts for the leak and for nothing else', () => {
+    const p = createChunkPlan({ chunk: 2 })
+    p.again(); p.again()
+    expect(p.runs()).toBe(2); expect(p.last).toBe(Infinity)
+    expect(p.converted(0, 2)).toEqual({ pad: false, last: Infinity })
+  })
+})
+
 describe('headerVerdict: what the header says about the sound', () => {
   const none = () => false
   it.each([[['A_EAC3']], [['A_AC3']], [['A_AC3/BSID9']], [['A_DTS']], [['A_DTS/LOSSLESS']], [['A_TRUEHD']], [['A_MLP']], [['A_AC3', 'A_EAC3', 'A_DTS']]])('%j: silent where the browser plays none of them', codecs => {

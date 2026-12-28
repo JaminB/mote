@@ -218,12 +218,6 @@ describe('pipeline: preparing audio', () => {
     expect(fixing({ phase: 'convert', ready: Infinity, need: null }).done).toBe(false)
   })
 
-  it('waits for the sound output with everything ready, and says when that does not answer', () => {
-    const wait = quiet => fixing({ phase: 'output', ready: 20, need: 20, quiet })
-    expect(wait(1)).toMatchObject({ done: false, detail: 'opening the sound output' })
-    expect(wait(6.2)).toMatchObject({ done: false, detail: 'the sound output does not answer · 6 s so far' })
-  })
-
   it('says how fast it converts, and when that is too slow', () => {
     const words = speed => fixing({ phase: 'convert', speed, ready: 0, need: null }).detail
     expect(words(null)).toBe('converting the sound')

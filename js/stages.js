@@ -10,7 +10,7 @@ import { fmtBytes, fmtSpeed, fmtTime, plural } from './format.js'
 export const START_AHEAD = 4 // seconds of video buffered past the playhead before playback starts
 export const SEEK_AHEAD = 2 // the same after a seek or a stall
 export const AUDIO_AHEAD = 20 // the least seconds of converted audio ahead before playback (re)starts (fixaudio.js says how many it needs: `need`)
-const READ_QUIET = 3; const RUN_QUIET = 5; const OUT_QUIET = 5 // seconds without a byte, a word from the converter or a sound output before saying so
+const READ_QUIET = 3; const RUN_QUIET = 5 // seconds without a byte, or without a word from the converter, before saying so
 export const NO_PEERS_AFTER = 25 // seconds without a peer before saying so (in-page WebRTC)
 // Through the bridge peers come from TCP and the DHT (librqbit opens no uTP socket; with incoming
 // connections on it listens on TCP only): a swarm found only through the DHT often takes longer than
@@ -232,7 +232,6 @@ function fixWords (fix, s) {
   const bytes = fix.total > 0 ? ` · ${fmtBytes(Math.min(fix.got || 0, fix.total))} of ${fmtBytes(fix.total)}` : ''
   const quiet = fix.quiet || 0
   switch (fix.phase) {
-    case 'output': return quiet < OUT_QUIET ? 'opening the sound output' : `the sound output does not answer · ${Math.floor(quiet)} s so far`
     case 'core': return 'getting the converter' + bytes + ' · first use only'
     case 'boot': return 'starting the converter'
     case 'restart': return 'restarting the converter'
@@ -263,9 +262,8 @@ function fixStep (fix, label, s = {}) {
     case 'copy': return { ...base, done: false, detail: `copying the file to temporary storage · ${Math.floor(clamp(fix.done / fix.total) * 100)}%`, fraction: clamp(fix.done / fix.total) }
     default: {
       const { need = null, ready = 0 } = fix
-      if (need !== null && ready >= need && fix.phase !== 'output') return { ...base, done: true, detail: 'converted ahead' }
+      if (need !== null && ready >= need) return { ...base, done: true, detail: 'converted ahead' }
       const words = fixWords(fix, s)
-      if (fix.phase === 'output') return { ...base, done: false, detail: words, fraction: null }
       // no sound can be ready before the converter is here: its download is what counts. need is null while the dock
       // asks for a file's length: no player yet
       if (need === null || fix.phase === 'core') return { ...base, done: false, detail: words, fraction: fix.phase === 'core' && fix.total > 0 ? clamp(fix.got / fix.total) : null }

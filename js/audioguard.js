@@ -28,6 +28,7 @@ export function createChunkPlan ({ chunk, duration = null, until = 0, used: befo
     needsRestart: () => used >= CORE_CHUNKS,
     runs: () => used,
     restarted () { used = 0 },
+    again () { used++ }, // a run whose sound is not taken
     /**
      * A run of n chunks from idx finished with this many seconds of sound; gap: its slice holds none, which is not the end.
      * -> { pad: fill up the ones before the last, last: index of the final chunk }
