@@ -2146,7 +2146,7 @@ async function comeBackIn (proof) {
 // The notice: once per bridge, that browsers here connect by themselves. Only after it was really on the screen is the
 // bridge told, and only then does its door open. It stays until somebody answers it, also over a reload (noteStore).
 // news: every GET /bridge this page makes; noteLook makes one for each connection, so an empty library has it too.
-const NOTE = { token: null, watch: null, asked: null, done: null, store: noteStore(localStorage) } // done: answered here
+const NOTE = { token: null, watch: null, size: null, asked: null, done: null, store: noteStore(localStorage) } // done: answered here
 const noteBox = $('#door-note')
 const noteStands = () => noticeStands({ noted: NOTE.token, live: engine.liveToken(), saved: engine.savedPairing()?.token })
 function noteLook () {
@@ -2168,35 +2168,40 @@ async function doorNews (info) {
   if (!token || token !== engine.liveToken() || !noteBox.hidden || token === NOTE.done || !noticeDue(info, thisPage(), owed)) return
   NOTE.token = token
   if (!owed) NOTE.store.keep(token)
+  if (owed) noteBox.removeAttribute('role'); else noteBox.setAttribute('role', 'status') // read out when it is new, not at each load
   noteBox.replaceChildren(h('div', { class: 'in' },
     h('div', { class: 'say' }, h('b', {}, DOOR_TEXT.noticeHead), h('p', {}, DOOR_TEXT.notice, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves'))),
     h('div', { class: 'acts' },
       h('button', { class: 'btn', type: 'button', data: { k: 'door-ok' }, onclick: () => { NOTE.watch?.close(); noteDone() } }, DOOR_TEXT.ok),
       h('button', { class: 'btn sec', type: 'button', data: { k: 'door-off' }, onclick: ev => refuseDoor(ev.currentTarget) }, DOOR_TEXT.off))))
   noteBox.hidden = false
+  NOTE.size ||= new ResizeObserver(() => { if (!noteBox.hidden) document.documentElement.style.setProperty('--head-h', $('header.top').offsetHeight + 8 + 'px') })
+  NOTE.size.observe($('header.top')) // the keyboard's focus lands below the taller head (style.css)
   if (info.door.told === true) return // the bridge knows: only the answer is missing
   NOTE.watch = watchNotice({
     shows: () => inSight({ hidden: document.hidden, stands: noteStands(), box: noteBox.getBoundingClientRect(), width: innerWidth, height: innerHeight, at: (x, y) => noteBox.contains(document.elementFromPoint(x, y)) }),
-    tell: tellSeen
+    tell: () => tellSeen(token)
   })
 }
 function hideNote () {
   NOTE.watch?.stop(); NOTE.watch = null; NOTE.token = null
   const held = noteBox.contains(document.activeElement)
   noteBox.hidden = true; noteBox.replaceChildren()
+  NOTE.size?.disconnect(); document.documentElement.style.removeProperty('--head-h')
   if (held) view.focus({ preventScroll: true })
 }
 function noteDone () { NOTE.done = NOTE.token; NOTE.store.drop(); hideNote() }
 // answered in another tab
 addEventListener('storage', e => { if (e.key === DOOR_NOTE && !e.newValue && !noteBox.hidden) { NOTE.done = NOTE.token; hideNote() } })
-// Once: not again after a failure, until the next load
-async function tellSeen () {
-  if (!noteStands()) return
-  try { doorSet(await engine.setDoor({ told: true })) } catch { /* the door stays shut, and the next page shows the notice */ }
+// Once by itself; after a failure ok tells again, and else the next load shows the notice (watchNotice). token: the bridge it
+// was shown for, also when ok has taken it away meanwhile. -> did it arrive?
+async function tellSeen (token) {
+  if (!noticeStands({ noted: token, live: engine.liveToken(), saved: engine.savedPairing()?.token })) return false
+  try { doorSet(await engine.setDoor({ told: true })); return true } catch { return false }
 }
 async function refuseDoor (b) {
   if (b.getAttribute('aria-disabled')) return
-  NOTE.watch?.stop(); NOTE.watch = null
+  NOTE.watch?.rest()
   if (!noteStands()) return hideNote() // another bridge by now: that one was not asked about
   b.setAttribute('aria-disabled', 'true'); setText(b, DOOR_TEXT.saving)
   try { const of = NOTE.token; doorSet(await engine.setDoor({ on: false })); if (NOTE.token === of) noteDone(); toast(DOOR_TEXT.turnedOff) } catch (e) {
@@ -5774,9 +5779,14 @@ DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('fu
    takes the focus nor clears the stage; the dock's own parts are its foot */
 const PV = { on: false, rest: false, guard: false, quiet: false, input: 0, timer: 0, at: '', song: '', cover: null, img: null }
 PV.src = h('p', { class: 'pvsrc', dir: 'auto' })
-const pickButton = ({ id, text, label, from }) => h('button', { type: 'button', 'aria-pressed': 'false', 'aria-label': label, class: from ? 'plug' : null, title: from ? 'From the plugin ' + from : null, data: { pic: id }, onclick: () => choosePicture(id) }, text)
+const pickButton = ({ id, text, label, from }) => h('button', { type: 'button', 'aria-pressed': 'false', 'aria-label': label, title: from ? 'From the plugin ' + from : null, data: { pic: id }, onclick: () => choosePicture(id) }, text)
 PV.picks = pictureWords([{ id: COVER, name: 'cover' }, ...VISUALS]).map(pickButton)
 PV.vis = h('div', { class: 'pvvis', role: 'group', 'aria-label': 'Picture' }, PV.picks)
+PV.vis.addEventListener('scroll', markPicEdges, { passive: true })
+// the scrollbar is hidden, and a mouse has no other way sideways
+PV.vis.addEventListener('wheel', ev => { const d = sidewaysWheel(ev, PV.vis); if (d) { ev.preventDefault(); PV.vis.scrollLeft += d } })
+PV.vis.addEventListener('focusin', ev => { if (ev.target.matches('button:focus-visible')) revealPic(ev.target, 'instant') })
+new ResizeObserver(markPicEdges).observe(PV.vis)
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
 PV.head = h('div', { class: 'pvhead' }, h('h2', { class: 'sr' }, 'Now playing'), PV.vis, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
 PV.full = h('canvas', { hidden: true }) // the embedded cover in full, over the small one
@@ -6080,8 +6090,7 @@ function markPicture (id) {
 function showChosen (id) {
   if (!PV.on) { VZ.at = null; return }
   if (id === VZ.at || !PV.vis.clientWidth) return
-  const d = revealBy(PV.picks.find(b => b.dataset.pic === id)?.getBoundingClientRect(), PV.vis.getBoundingClientRect(), 24)
-  if (d) PV.vis.scrollBy({ left: d, behavior: VZ.at && !calm() ? 'smooth' : 'instant' })
+  revealPic(PV.picks.find(b => b.dataset.pic === id), VZ.at && !calm() ? 'smooth' : 'instant')
   VZ.at = id
 }
 const dressStage = () => picturing(layStage)
@@ -6116,6 +6125,15 @@ async function takeScenes () {
   VZ.key = whole ? key : ''
   putScenes(found.flat())
 }
+const PIC_FADE = 56 // px, style.css .pvvis.more-*
+function markPicEdges () {
+  const e = scrollEdges(PV.vis)
+  PV.vis.classList.toggle('more-l', e.left); PV.vis.classList.toggle('more-r', e.right)
+}
+function revealPic (button, behavior) {
+  const d = revealBy(button?.getBoundingClientRect(), PV.vis.getBoundingClientRect(), PIC_FADE)
+  if (d) PV.vis.scrollBy({ left: d, behavior })
+}
 function putScenes (list) {
   if (!list.length && !VZ.extra.length) return
   VZ.extra = list
@@ -6123,6 +6141,7 @@ function putScenes (list) {
   for (const b of PV.picks.splice(1 + VISUALS.length)) b.remove()
   const more = pictureWords(list).map(pickButton)
   PV.picks.push(...more); PV.vis.append(...more)
+  markPicEdges()
   if (at && PV.on && document.activeElement === document.body) (PV.picks.find(b => b.dataset.pic === at) || PV.picks[0]).focus()
   dressStage()
 }
@@ -8909,6 +8928,7 @@ async function newPairing (close, plan) {
     return
   }
   const proof = made?.proof ?? null
+  NOTE.store.drop()
   PROOF.keep(proof) // for every press from now on, in every tab, whichever choice it was
   D.old = proof && engine.liveToken() // an older bridge gives no proof: the other tabs then stay as they always did
   engine.forgetBridge()

@@ -42,6 +42,21 @@ describe('scripts/app-release.mjs', () => {
     expect(again(t => t + 'x-later something\nx-2 b\n')).toEqual(open(signed, [mine.pub]))
     for (const change of [t => t + 'more\n', t => t + 'x-a\n', t => t + 'x-a b', t => t + 'x-A b\n', t => t + 'x-a b\nmore\n', t => 'x-a b\n' + t, t => t.replace('2026-12-03', '2026-02-30'), t => t.replace('date 2026-12-03\n', '')]) expect(again(change)).toBe(null)
   })
+  it('writes such lines, and no note longer than the app takes', () => {
+    const longer = more => note(apk, '0.2.0', '2026-12-03', mine.pem, more)
+    expect(open(longer(['x-later something', 'x-2 b']), [mine.pub])).toEqual(open(signed, [mine.pub]))
+    for (const l of ['later', 'x-a', 'x-a b\nsize 1', '']) expect(() => longer([l])).toThrow('x-<name>')
+    const line = 'x-a ' + 'b'.repeat(95) // a hundred bytes with its end
+    const fits = Array(Math.floor((4096 - signed.length) / 100)).fill(line)
+    const left = 4096 - signed.length - fits.length * 100
+    const full = left < 6 ? [...fits.slice(1), 'x-a ' + 'b'.repeat(95 + left)] : [...fits, 'x-a ' + 'b'.repeat(left - 5)]
+    expect(longer(full)).toHaveLength(4096)
+    expect(open(longer(full), [mine.pub])).toEqual(open(signed, [mine.pub]))
+    const over = [...full.slice(0, -1), full.at(-1) + 'b']
+    expect(() => longer(over)).toThrow('longer than 4096')
+    const text = signed.slice(signed.indexOf('\n') + 1) + over.map(l => l + '\n').join('')
+    expect(open(`ed25519 ${sign(null, Buffer.from(text), mine.pem).toString('hex')}\n${text}`, [mine.pub])).toBe(null)
+  })
   it('makes no note without a version or with another kind of key', () => {
     expect(() => note(apk, '0.2', '2026-12-03', mine.pem)).toThrow('no version')
     expect(() => note(apk, '0.2.0', '2026-12-03', pair('ed448').pem)).toThrow('no Ed25519 key')

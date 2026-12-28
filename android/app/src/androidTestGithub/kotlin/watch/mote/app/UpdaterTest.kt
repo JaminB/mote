@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import watch.mote.core.Call
 import watch.mote.core.Json
 import watch.mote.updater.Source
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -74,6 +75,39 @@ class UpdaterTest : Screen() {
     throw AssertionError("still here; the page says: ${row()}")
   }
 
+  /** Back to the page while it is put away, by the button or by opening Mote anew: then nothing is installed, and Mote goes on. */
+  @Test fun staysWhenWanted() {
+    app.getSharedPreferences("updates", Context.MODE_PRIVATE).edit().clear().commit() // the tests before it had today's look
+    TestApp.extrasFor = { updates("good", key) }
+    start()
+    until("the page did not load") { loaded() }
+    now("location.hash = '#/settings/bridge'; 0")
+    press("update to ")
+    val ways = listOf(
+      { press(R.string.back_to_page) },
+      { // and pressed again at once: the first is over, the second counts and is stopped as well
+        press(R.string.back_to_page)
+        press("restart to finish")
+        until("the second press was lost") { words().any { it.startsWith("Saving, then Android closes Mote") } }
+        press(R.string.back_to_page)
+      },
+      { val old = screen; device.runOnMainSync { old.finish() }; start() },
+    )
+    for ((i, way) in ways.withIndex()) {
+      press("restart to finish")
+      until("the page was not put away") { words().any { it.startsWith("Saving, then Android closes Mote") } }
+      way()
+      Thread.sleep(10_000) // Android would have ended this process by now
+      assertEquals("way $i", 0, app.packageManager.packageInstaller.mySessions.size)
+      until("way $i: no page") { screen.web != null && now("document.readyState") == "\"complete\"" }
+      now("location.hash = '#/settings/bridge'; 0")
+    }
+    press("restart to finish") { assertTrue(row(), "is ready" in row()) } // and it can still be done
+    until("the page was not put away again") { words().any { it.startsWith("Saving, then Android closes Mote") } }
+    press(R.string.back_to_page)
+    Thread.sleep(5000)
+  }
+
   /** After [installs], in the new version: closing the page wrote what was changed in the last moment. */
   @Test fun keeps() {
     start()
@@ -97,6 +131,25 @@ class UpdaterTest : Screen() {
     val web = screen.web
     device.runOnMainSync { app.extras!!.front!!.back() } // is there already
     assertSame(web, screen.web)
+    // put away while the page is only on its way: it does not come by itself
+    val saving = { words().any { it.startsWith("Saving, then Android closes Mote") } }
+    device.runOnMainSync {
+      val f = app.extras!!.front!!
+      f.aside(R.string.updating, R.string.back_to_page)
+      f.back()
+      f.aside(R.string.updating, R.string.back_to_page)
+    }
+    Thread.sleep(5000)
+    assertNull("the page opened under it", screen.web)
+    assertTrue(words().toString(), saving())
+    // the bridge ends meanwhile: the button starts it again
+    val closed = CountDownLatch(1)
+    app.closeBridge(screen) { closed.countDown() }
+    assertTrue("the bridge does not close", closed.await(100, TimeUnit.SECONDS))
+    assertFalse(app.bridgeAlive())
+    press(R.string.back_to_page)
+    until("the button does not start the bridge") { screen.web != null && now("location.hash + !!document.querySelector('[data-k=br-restart]')") == "\"#/settings/bridgetrue\"" }
+    assertTrue(app.bridgeAlive())
   }
 
   private fun start() { screen = device.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity }
