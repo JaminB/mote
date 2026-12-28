@@ -1215,6 +1215,7 @@ fn info_json(app: &App) -> Value {
             "keep": app.store.persistent.then(|| app.store.dirs.keep.display().to_string()),
         },
         "cacheLimit": app.store.persistent.then(|| app.store.limit()),
+        "cacheDefault": app.store.persistent.then_some(app.cache_default),
         "traffic": traffic_json(&snap, &peers),
         "torrents": { "known": known, "loaded": loaded, "live": live },
         "renderers": app.renderers.lock().unwrap().len(),
@@ -1480,7 +1481,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     use std::num::NonZeroU32;
     if !app.locks.cache_limit {
         app.store
-            .set_limit(s.cache_limit.unwrap_or(crate::cache::DEFAULT_CACHE_LIMIT));
+            .set_limit(s.cache_limit.unwrap_or(app.cache_default));
     }
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     app.session.ratelimits.set_download_bps(bps(s.down_limit));
@@ -2059,7 +2060,7 @@ fn share_json(app: &App, own: bool) -> Value {
         vpn: crate::nearby::vpn_on(&ifs, route),
         vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
-        name: crate::share::host_name(),
+        name: app.name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
         now: play_now(app),
         own,
@@ -2348,7 +2349,7 @@ pub async fn answer_udp(app: &Arc<App>) {
     let a = app.clone();
     // the interfaces are listed at most every 5 s, however many questions arrive
     let mut seen: Option<(std::time::Instant, crate::meet::Here)> = None;
-    let name = crate::share::host_name();
+    let name = app.name();
     let task = tokio::spawn(crate::nearby::respond(sock, move |b, src| {
         answer_to(&a, b, src, &mut seen, &name)
     }));
@@ -2661,7 +2662,7 @@ async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> 
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let full = crate::share::listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
     );
@@ -2787,7 +2788,7 @@ async fn pair_list(
     };
     cell.lock().unwrap().note_use(&pid, now(), peer.ip());
     let full = crate::share::pair_listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
         told_plugins(&app).as_ref(),
@@ -2892,7 +2893,7 @@ fn nearby_json(app: &App) -> Response {
         return Json(json!({ "available": false })).into_response();
     };
     let facts = crate::nearby::Facts {
-        name: &crate::share::host_name(),
+        name: &app.name(),
         here: here_net(),
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
@@ -3115,7 +3116,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
                 "two bridges are being asked already",
             );
         }
-        let asker = match nb::Asker::new(&f, &n.data.bid, &crate::share::host_name()) {
+        let asker = match nb::Asker::new(&f, &n.data.bid, &app.name()) {
             Ok(a) => a,
             Err(m) => return jerr(StatusCode::BAD_GATEWAY, m),
         };
@@ -3479,8 +3480,7 @@ async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
         return relay_err(RelayErr::Blocked);
     }
     let own = cell.lock().unwrap().data.bid.clone();
-    let new = pl::Claimer::new(&n.key, &own, &crate::share::host_name())
-        .and_then(|c| Ok((c, rm::new_id()?)));
+    let new = pl::Claimer::new(&n.key, &own, &app.name()).and_then(|c| Ok((c, rm::new_id()?)));
     let (mut claimer, id) = match new {
         Ok(x) => x,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
