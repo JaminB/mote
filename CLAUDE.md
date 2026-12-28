@@ -138,7 +138,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
-   `settings.json`, `pairing.json`, `share.json`,
+   `settings.json`, `door.json`, `pairing.json`, `share.json`,
    `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place),
    its own copy of a torrent's piece bitfield in librqbit's session directory (`<cache>/.session/<hash>.bitv`, through
    `<hash>.bitv.new`, or in place over the file there for a paused torrent), a part file beside a kept file while it is copied across volumes (`.<name>.mote-part`), each JSON
@@ -146,7 +146,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `dht.json` through `dht.json.tmp.<pid>` and `session.json` through `session.json.tmp`), a file it cannot read set aside
    under its own name with `.unusable-<time>` (`index.json`, `library.json`, `settings.json`, `share.json`, `remotes.json`,
    `nearby.json`, `trackers.json`, `dht.json`, and librqbit's `session.json` and `session.json.tmp` when librqbit cannot
-   start from them; a `<cache>/.session` that is not a directory is renamed `.session.unusable-<time>`), and its own log
+   start from them; `door.json` is copied there and replaced by one that says off; a `<cache>/.session` that is not a directory is renamed `.session.unusable-<time>`), and its own log
    (`bridge.log` and one older `bridge.log.1`, owner-only, 1 MiB each, every line through `log::redact`: never the token, the
    pairing link, a link key, a ticket, a pair's secret or a tracker's passkey; librqbit's lines also through `log::addresses`
    and `log::no_paths` and without its address and path fields, so a peer's address written as librqbit writes one, a quoted
@@ -284,7 +284,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` in `door.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -559,6 +559,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 viewers.rs viewing leases: parse, expiry, union, file_active, `next` (its grace, its 10 minutes,
                 `pick_prerolls`: 2 torrents, 4 files) (tested)
                 downloads.rs stream first and "fetching now": holds, levels, rows, rates, the list (tested)
+                door.rs <data>/door.json: may browsers here find the bridge without its link (tested in a temp dir;
+                unreadable means off, at the next start too; no listener yet)
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
                 every function that changes the system does nothing in a debug build)

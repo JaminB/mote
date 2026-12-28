@@ -1295,7 +1295,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
                  "joined": 0, "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
-  "meet": { "on": false, "port": null, "waiting": null, "heard": null }
+  "meet": { "on": false, "port": null, "waiting": null, "heard": null },
+  "door": { "on": true, "open": false, "port": null, "inUse": [], "told": false, "last": [], "unreadable": null }
 }
 ```
 
@@ -1342,6 +1343,9 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `on`: the setting in effect. `trackers.usable`: the public UDP trackers this run found usable;
   `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
   rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
+- `door` (0.10.2): whether browsers on this computer may find this bridge without its link, see
+  [`PUT /door`](#put-tokendoor). `null` where they never can: macOS, Android, inside an app, and in a run
+  without a persistent data directory.
 - `meet` (0.10): the [meeting point](#meeting-point-udp-6683); its presence says the bridge has it. `on`: the
   setting in effect. `port`: the UDP port that answers (6683), or `null` while it is off or when another program
   has the port. `waiting`: why no other device can use it although it is on: `"port"` (another program has UDP
@@ -1393,6 +1397,26 @@ The bridge writes its own serialisation of the checked values to `<data>/setting
 `incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
+
+### `PUT /{token}/door`
+
+Added in 0.10.2 (`door.rs`), Windows and Linux. Only the choice is there so far: **nothing listens yet**, so
+`open` is `false`, `port` `null` and `inUse` empty. Body, at most 64 bytes: `{"on": true|false}`, `{"told": true}`
+or both, nothing else. Answers with `GET /bridge`'s body once it is saved; `400` for another body, `409` where
+`door` of `GET /bridge` is `null`, `500` when it could not be saved (nothing changes then).
+
+`on` (default `true`): the owner's choice. `told`: the owner was told about it once. `last`: when a browser was given
+the pairing, at most the last 8 times (Unix seconds). `unreadable`: `door.json` or `settings.json` when that file could
+not be read at this start; it then stays shut whatever `on` says. For `door.json` until `{"on": true}` is saved, for
+`settings.json` until the next start that can read it.
+
+It is kept in `<data>/door.json` (`{"v":1,"on","told","last"}`, through `door.json.tmp`), not in `settings.json`: a
+bridge before 0.10.2 would set that file aside for a field it does not know. A `door.json` that cannot be read is
+copied to `door.json.unusable-<time>` and replaced by one that says off, so the next start is off too; if it cannot be
+replaced it stays, and the next start finds it unreadable again.
+
+`peerPort` can be none of 16683, 21683 and 26683, the ports where a page will look (`400`
+`peerPort is a port where browsers look for the bridge`; at the start as for the other clashes).
 
 ### Incoming connections
 

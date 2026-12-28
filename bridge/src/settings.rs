@@ -344,12 +344,14 @@ pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
 }
 
 /// Why `peer` cannot be the incoming port: it is the API's (`api`) or the share listener's
-/// (`share`, the saved one or 6683). `None`: it may be. Checked when the page saves and at start.
+/// (`share`, the saved one or 6683), or one where browsers look for this bridge. `None`: it may be. Checked when the page saves and at start.
 pub fn port_clash(peer: u16, api: u16, share: u16) -> Option<&'static str> {
     if peer == api {
         Some("peerPort is the bridge's own port")
     } else if peer == share {
         Some("peerPort is the share port")
+    } else if crate::door::HERE && crate::door::PORTS.contains(&peer) {
+        Some("peerPort is a port where browsers look for the bridge")
     } else {
         None
     }
@@ -861,6 +863,11 @@ mod tests {
             port_clash(6683, 50123, 6683),
             Some("peerPort is the share port")
         );
+        for p in crate::door::PORTS {
+            let why = "peerPort is a port where browsers look for the bridge";
+            assert_eq!(port_clash(p, 50123, 6683), crate::door::HERE.then_some(why));
+            assert_eq!(port_clash(p + 1, 50123, 6683), None);
+        }
         assert_eq!(port_clash(6684, 50123, 6683), None);
         assert_eq!(port_clash(6684, 6685, 6683), None);
         // an API port not known yet (a first start: the OS picks one) clashes with nothing
