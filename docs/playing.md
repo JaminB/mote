@@ -125,6 +125,10 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 - **F** opens the [playing view](#the-playing-view). On a window up to 900 pixels wide, Shuffle, Repeat and the queue's button are only there; while Shuffle or Repeat is on, its sign stands before the song's title in the bar.
 - **Previous track** and **Next track** also work while a song is still loading, so you can go past one that nobody shares. Mote does not skip it by itself.
 
+### From one song to the next
+
+Shortly before a song ends, Mote gets the next one ready, so it starts sooner. Album tracks that run into each other can still have a very short gap. On an Android phone this happens only while Mote is in sight, and on an iPhone or iPad not at all: there the next song is loaded when the last one has ended.
+
 ### The playing view
 
 **Full screen** in the dock (or `F`) opens a view of its own for music. At the top you choose the picture. Below it are the cover and the song's words, very large, and at the bottom the title, what it plays from (an album, an artist, a playlist or all your music), the bar and the buttons.

@@ -493,6 +493,7 @@ js/queue.js     what the queue's buttons and dialog do and say: can a song be pl
 js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library and the playlists (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/playing.js   the playing view (the dock's full screen for music): its words, layout, the stage's cover and lines, when its rows leave (tested)
+js/decks.js     the dock's two audio elements: when the next song may be loaded into the second, the hand-over, back to one (tested)
 js/imagesize.js what kind of picture bytes are and its size, from the header, before anything is decoded (tested)
 js/fullcover.js the embedded cover in full, in the playing view: when it is read, caps, is it the one shown (tested)
 js/layers.js    what Back closes: a history entry for each sheet and for the playing view (tested)
@@ -515,7 +516,7 @@ js/disk.js      keep and warm without playing: which files an item's press cover
                 and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
-js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
+js/viewing.js   the viewing lease: what this page's players watch, the open title's next and the next song, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
@@ -710,7 +711,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -921,7 +922,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until the song changes; not when the file has none, when it is another picture than the stored one, with the setting for reading
   files off, or where the browser says that data costs. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
   screen is the browser's: the page only learns that it ended, and closes the topmost layer, so with nothing over the view one
-  Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The next song is loaded into a second element 20 s before the end
+  (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
+  plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
+  converted file, an iPhone or an Android page out of sight. The song after it is named in the lease's `next` in the last
+  90 s of the one that plays.
+  The pictures learn of the new element from `decks.turned`; in the app they also stop when its screen is gone (`outOfSight`). Seen in
+  headless Chrome, and tried together with the fades in the test app on one Android phone; Bluetooth, the lock screen and calls were not gone into. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song

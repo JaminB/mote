@@ -186,7 +186,7 @@ describe('letGo: may the page let go of a torrent', () => {
     expect(letGo({}, { ready: true })).toBe('go')
   })
   it('not one that is used, on its way, or waited for', () => {
-    for (const use of ['open', 'playing', 'video', 'saving', 'opening', 'waiting', 'asked']) {
+    for (const use of ['open', 'playing', 'video', 'saving', 'opening', 'waiting', 'asked', 'next']) {
       for (const how of [{}, looking, { ready: true }]) expect(letGo({ [use]: true }, how)).toBe(null)
     }
   })

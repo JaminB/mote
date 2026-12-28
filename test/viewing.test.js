@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
+import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete, songNear } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -20,6 +20,16 @@ describe('dockFile', () => {
 })
 
 describe('leaseFor', () => {
+  it('the song that follows is named only near the end', () => {
+    expect([{ at: 100, duration: 200 }, { at: 110, duration: 200, rate: 1 }, { at: 50, duration: 200, rate: 2 }, { at: 0, duration: NaN }].map(songNear)).toEqual([false, true, true, false])
+  })
+  it('the song that follows is named after what an open title would play, and only where there is room', () => {
+    const song = { hash: H, idx: 0, playing: true }
+    expect(leaseFor([song], [{ h: H, i: 1 }]).next).toEqual([[H, 1]])
+    expect(leaseFor([song], [{ h: H, i: 5 }, { h: H, i: 6 }, { h: H, i: 1 }]).next).toEqual([[H, 5], [H, 6]])
+    // once the second element reads it, it is watched and no longer next
+    expect(leaseFor([song, { hash: H, idx: 1, playing: true }], [{ h: H, i: 1 }])).toEqual({ watch: [[H, 0], [H, 1]], idle: [] })
+  })
   it('a playing player watches; ended, long-paused or hidden-and-paused ones are idle', () => {
     expect(leaseFor([{ hash: H, idx: 0, playing: true }])).toEqual({ watch: [[H, 0]], idle: [] })
     expect(leaseFor([{ hash: H, idx: 0, playing: false, pausedFor: PAUSE_GRACE_MS - 1 }])).toEqual({ watch: [[H, 0]], idle: [] })
