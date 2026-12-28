@@ -11,6 +11,8 @@ test = false
 doctest = false
 
 [dependencies]
+# None of the fork's features `file-regex`, `utp`, `upnp` and `blocklist`: the bridge uses none of them, and they are
+# 1.2 MB of the Windows program. librqbit refuses an option that needs one, so name the feature here first.
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "fs", "io-util", "sync"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
@@ -53,7 +55,7 @@ libc = "0.2"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "test-util"] }
 
-# librqbit 9.1.0 with our patch, from our public fork (branch `mote-helpers`, tag `mote-helpers-5`: upstream's
+# librqbit 9.1.0 with our patch, from our public fork (branch `mote-helpers`, tag `mote-helpers-6`: upstream's
 # 9.1.0 commit 4309d38 plus the patch's commits, Apache-2.0). The stock crate gives a piece to one peer, so a slow
 # peer holding the piece a player waits on stalls playback; the patch lets other peers, at most
 # 6 at a time, help with that piece, asks again for requests a choke dropped, never hands out a piece being hashed, and
@@ -63,7 +65,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 # commit, never a branch. librqbit's own sibling crates (librqbit-core, librqbit-dht, ...) come from the
 # same commit, their code as published. Drop this when a published librqbit has it.
 [patch.crates-io]
-librqbit = { git = "https://github.com/JaminB/rqbit", rev = "d12b95657145cf308a9a53e936468de5961be622" }
+librqbit = { git = "https://github.com/JaminB/rqbit", rev = "2c372c703f33c16ad1cbe251b2a6aada88474663" }
 
 # The library in Mote's Android app: the same lock file and the same librqbit. A plain `cargo build` here leaves it out.
 [workspace]
