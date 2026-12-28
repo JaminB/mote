@@ -65,9 +65,12 @@ export function torrentRefs (en, known) {
   if (en?.files && !en.partial && !en.cut) return targetsOf(en, 'torrent')
   return en ? targetsOf({ h: en.h, files: known?.map(f => ({ l: f.length })) }, 'torrent') : null
 }
-/** One ref for a torrent without a whole file list; where only some files were asked for, it is one of those, so the ask is seen. */
+/**
+ * One ref for a torrent without a whole file list, on what was asked for, so the ask is seen: all of it (i: ALL, which
+ * stands before the exceptions made to it, see want), else one of the files.
+ */
 export function wholeRef (h, size, pending) {
-  const asked = [...pending?.get(h)?.files || []].find(([i, mode]) => i !== ALL && mode !== 'stream')
+  const asked = [...pending?.get(h)?.files || []].find(([, mode]) => mode !== 'stream')
   return [{ h, i: asked?.[0] ?? 0, l: num(size), u: 0 }]
 }
 
