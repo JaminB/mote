@@ -88,7 +88,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -1655,6 +1655,7 @@ async function drawRoute () {
   // the entry animation plays once per navigation, not on every re-render of the same view
   if (at !== lastRoute) {
     closeChoice(false)
+    if (PL.panel?.at === 'item') closePanel() // it is about the page that was left; one over a video goes with the video
     lastRoute = at
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
@@ -2999,7 +3000,8 @@ function movieView (c, id) {
           remoteOnly(mv.refs) ? addButton(mv.refs) : [
             h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')]),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')],
+          pluginItemActions(mv.refs, [first, ...allParts(mv)])),
         diskLine(diskRefs(mv, 'movie'), { name: mv.title, version: mv.versions.length > 1 ? v.resolution || v.label || '' : '' }))),
     collectionNext(col, mv),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
@@ -3117,7 +3119,8 @@ function showView (c, id, season) {
         ...showState(own),
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
-          remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched')))),
+          remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched'),
+          target && pluginItemActions(s.refs, [target, ...s.episodes.flatMap(allParts)])))),
     next && !remoteOnly(s.refs) && nextUp(s, next),
     cur && seasonSection(s, cur),
     s.extras.length > 0 && section('extras', s.extras.map(extraRow)),
@@ -6522,7 +6525,19 @@ function pluginActions (hash) {
     }, [icon('plug'), a.label]))
 }
 
-/* ---- a plugin's panel over the video (actions with on: "player") ---- */
+/* ---- a plugin's panel: over the video (actions with on: "player"), or on a film's or a show's page (on: "item") ---- */
+// parts: the file the page's play button starts, then the others; the panel is told of the first this library holds.
+function pluginItemActions (refs, parts) {
+  const ref = parts.find(r => acts(r.h))
+  if (!ref) return []
+  return itemActions(PL.contrib, remoteOnly(refs)).map(a => h('button', {
+    class: 'btn sec',
+    type: 'button',
+    title: `${a.label} (${a.name}, a plugin)`,
+    data: { k: `plugin:${a.pid}:${a.id}` },
+    onclick: () => openPanel(a, ref.h, ref.i)
+  }, [icon('plug'), a.label]))
+}
 // Drawn again when plugins change: a link straight to a video opens the theater before they are read.
 function drawPlayerActions (mine) {
   mine.pluginBtns.replaceChildren(...playerActions(PL.contrib, mine.kind).map(a => h('button', {
@@ -6536,11 +6551,12 @@ function drawPlayerActions (mine) {
 
 // Its view tree in a dialog: the theater stays open under it (a plugin's tab would close it), and keys
 // typed in it never reach the player (keys.js, modal). One at a time; it goes when the file changes.
+let panelsOpened = 0
 function openPanel (a, hash, idx) {
   closePanel()
   const root = h('div', {}, h('p', { class: 'quietline', role: 'status' }, 'loading…'))
   const bucket = blobBucket(u => URL.revokeObjectURL(u))
-  const p = { pid: a.pid, id: a.id, name: a.name, h: hash, i: idx, root, bucket, gen: 0 }
+  const p = { pid: a.pid, id: a.id, name: a.name, at: a.on, h: hash, i: idx, root, bucket, gen: 0, opened: ++panelsOpened }
   p.close = modal(h('h3', {}, a.label), h('p', { class: 'pfrom' }, icon('plug'), ` from ${a.name}, a plugin`), root,
     h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn sec sm', type: 'button', onclick: () => closePanel() }, 'close')))
   PL.panel = p
@@ -6555,15 +6571,15 @@ function closePanel () {
   p.bucket.clear()
   if (p.root.isConnected) p.close() // else the dialog on show is another one
 }
-// What every panel call says: the file, and this plugin's own subtitles on it (its state may outlive them).
-const panelArgs = p => ({ panel: p.id, h: p.h, i: p.i, media: playerMedia(lib.get(p.h), p.i), showing: tv?.tracks.get(p.pid) ?? null })
+// the file, and this plugin's own subtitles on it (its state may outlive them)
+const argsOf = p => panelArgs(p, lib.get(p.h), tv?.tracks.get(p.pid))
 async function drawPanel (p) {
   if (!panelShown(p)) { if (PL.panel === p) closePanel(); return }
   const gen = ++p.gen
   const stale = () => !panelShown(p) || gen !== p.gen
   let node
   try {
-    const raw = await PL.host.call(p.pid, 'view', [{ ...panelArgs(p), path: '', query: {} }])
+    const raw = await PL.host.call(p.pid, 'view', [{ ...argsOf(p), path: '', query: {} }])
     if (stale()) return
     const rec = PL.host.get(p.pid).rec
     // opening or playing something else would close the video under the panel: those actions are refused here
@@ -6590,7 +6606,7 @@ async function panelAction (p, a, values) {
   if (a.event == null || !panelShown(p)) return
   try {
     PL.activation.grant(p.pid) // the press goes to the plugin: it may do one visible thing
-    await PL.host.call(p.pid, 'event', [{ ...panelArgs(p), event: a.event, value: a.value ?? null, values: values ?? null }])
+    await PL.host.call(p.pid, 'event', [{ ...argsOf(p), event: a.event, value: a.value ?? null, values: values ?? null }])
     if (PL.panel === p) drawPanel(p)
   } catch (err) { toast(`${p.name}: ${err.message}`, 'bad') } // the screen stays, with what was typed in it
 }
