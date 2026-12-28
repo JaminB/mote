@@ -875,7 +875,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and the console said nothing. Not looked into. Never tried in it: a long film, a real swarm, a night in deep
   sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
   under it. Not in it yet: the camera (no page asks for one), the lock screen's
-  and a headset's buttons. It updated itself there with throwaway keys and a server on the test computer, without Android asking; never from
+  and a headset's buttons. It updated itself there with throwaway keys and a server on the test computer, once `adb` had given it leave to install; never from
   GitHub, never on a phone, and Android's own questions (may Mote install apps, install this?) were never seen. What other apps hand over came from `adb` and from the test itself, never from
   a real browser or file manager; a `.mote` file is offered to Mote only where the other app knows its type, else use import. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
