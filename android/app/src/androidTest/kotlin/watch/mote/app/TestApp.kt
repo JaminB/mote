@@ -29,6 +29,7 @@ object FakeBridge : BridgeLib {
   @Volatile var downloads = NOTHING
   @Volatile var refusesStop = false
   @Volatile var stopTakes = 0L
+  @Volatile var answerTakes = 0L // to "stop fetching"
   val FILM = "film ".repeat(200_000)
   @Volatile var token = ""
     private set
@@ -57,6 +58,7 @@ object FakeBridge : BridgeLib {
     fun header(name: String) = lines.firstOrNull { l -> l.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim()
     val path = lines[0].split(' ')[1]
     seen += "${header("Host")} ${header("Origin")} $path"
+    if (path == "/$token/downloads/stop") Thread.sleep(answerTakes)
     val (code, body) = when (path) {
       "/$token/ping" -> "200 OK" to "pong"
       "/$token/downloads" -> "200 OK" to downloads
@@ -64,6 +66,7 @@ object FakeBridge : BridgeLib {
       "/$token/t/${"a".repeat(40)}/2" -> "200 OK" to FILM
       "/$token/t/${"b".repeat(40)}/2" -> "200 OK" to "" // says it is as long as the other, and ends
       "/$token/t/${"d".repeat(40)}/2" -> "200 OK" to "" // larger than any disk
+      "/$token/t/${"e".repeat(40)}/3/pause" -> { downloads = NOTHING; "200 OK" to downloads }
       else -> "404 Not Found" to ""
     }
     it.getOutputStream().write(

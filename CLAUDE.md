@@ -757,7 +757,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**). It begins in `onPause`, while the app is still in
   sight: later Android may refuse. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
   A film ends there when it has not moved for five minutes, a download when nothing arrived for 30, or just before Android's six hours; the last
-  two are said, and the bridge is told to stop too. The notification names no title: it is read on a locked phone.
+  two are said, and the bridge is told to stop too: everything, or only the files to keep and warm while a film plays on. The notification names no title: it is read on a locked phone.
 * The end has one order: "stop fetching" answered (asked twice, else the page and its bridge go), the bridge closed and saved, then the
   service and the wake lock. Without them Android may end the process in the middle of it.
 * The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on:
