@@ -9,7 +9,7 @@ import { fmtBytes, fmtSpeed, fmtTime, plural } from './format.js'
 
 export const START_AHEAD = 4 // seconds of video buffered past the playhead before playback starts
 export const SEEK_AHEAD = 2 // the same after a seek or a stall
-export const AUDIO_AHEAD = 20 // the most seconds of converted audio ahead before playback (re)starts (fixaudio.js says how many it needs: `need`)
+export const AUDIO_AHEAD = 20 // the least seconds of converted audio ahead before playback (re)starts (fixaudio.js says how many it needs: `need`)
 const READ_QUIET = 3; const RUN_QUIET = 5 // seconds without a byte, or without a word from the converter, before saying so
 export const NO_PEERS_AFTER = 25 // seconds without a peer before saying so (in-page WebRTC)
 // Through the bridge peers come from TCP and the DHT (librqbit opens no uTP socket; with incoming
@@ -263,9 +263,9 @@ function fixStep (fix, label, s = {}) {
       const { need = null, ready = 0 } = fix
       if (need !== null && ready >= need) return { ...base, done: true, detail: 'converted ahead' }
       const words = fixWords(fix, s)
-      // how much is enough is known only once the first sound was made
-      if (need === null) return { ...base, done: false, detail: words, fraction: fix.phase === 'core' && fix.total > 0 ? clamp(fix.got / fix.total) : null }
-      return { ...base, done: false, detail: `${words} · ${Math.floor(ready)} of ${need} s ready`, fraction: clamp(ready / need) }
+      // no sound can be ready before the converter is here: its download is what counts
+      if (need === null || fix.phase === 'core') return { ...base, done: false, detail: words, fraction: fix.phase === 'core' && fix.total > 0 ? clamp(fix.got / fix.total) : null }
+      return { ...base, done: false, detail: `${words} · ${Math.floor(ready)} of ${Math.ceil(need)} s ready`, fraction: clamp(ready / need) }
     }
   }
 }

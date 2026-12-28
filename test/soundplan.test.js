@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { statSync } from 'node:fs'
-import { AHEAD, CELL, CORE_BYTES, LEAST, UNSURE, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from '../js/soundplan.js'
+import { AHEAD, CELL, CORE_BYTES, cellSamples, coreTotal, holdAt, nextRun, peaksOf, placeCell, stillWanted } from '../js/soundplan.js'
 
 const SR = 48000
 const set = (...cells) => { const s = new Set(cells); return i => s.has(i) }
@@ -58,113 +58,12 @@ describe('stillWanted: is the read under way still of use', () => {
   })
 })
 
-describe('createSupply: how fast the film arrives', () => {
-  it('knows nothing before the first read', () => {
-    const s = createSupply()
-    expect(s.rate(5e6)).toBeNull()
-    s.add(1e6, 500); s.reset()
-    expect(s.rate()).toBeNull()
+describe('holdAt: seconds ready before the film plays', () => {
+  it('is what two whole 10 s chunks and the rest of the one at hand gave', () => {
+    for (const [t, s] of [[0, 20], [100, 20], [101, 29], [309.5, 20.5]]) expect(holdAt(t)).toBeCloseTo(s)
   })
-  it('averages the reads of the last while by their time, not by their count', () => {
-    const s = createSupply()
-    s.add(1e6, 1000); s.add(1e6, 3000)
-    expect(s.rate()).toBe(5e5)
-    s.add(2e7, 20000) // the ones before it are too old now
-    expect(s.rate()).toBe(1e6)
-  })
-  it('a read of what was on disk does not hide a slow network', () => {
-    const s = createSupply(() => 0)
-    s.add(5e6, 20)
-    expect(s.rate(4e5)).toBe(4e5)
-    expect(createSupply().rate(0)).toBeNull()
-  })
-  it('a read that shared the line does not make the network slow, one far slower than it does', () => {
-    const s = createSupply(() => 0)
-    s.add(6e5, 1000)
-    expect(s.rate(1e6)).toBe(1e6)
-    expect(s.rate(9e6)).toBe(1.2e6)
-  })
-  it('slow reads while the network is said to bring nothing count by themselves', () => {
-    const s = createSupply(() => 0)
-    s.add(3e5, 1000)
-    expect(s.rate(0)).toBe(0)
-    s.add(3e5, 1000)
-    expect(s.rate(0)).toBe(3e5)
-  })
-  it('the network counts with its mean over some seconds: neither a dip, a jump nor a lasting stop is hidden', () => {
-    let at = 0; const s = createSupply(() => at)
-    s.add(5e6, 20)
-    expect(s.rate(8e5)).toBe(8e5)
-    at = 4000; expect(s.rate(0)).toBe(8e5) // it stood at 8e5 until now
-    at = 5000; expect(s.rate(4e6)).toBe(6.4e5) // the last second at 0
-    at = 12000; s.rate(0); at = 18000
-    expect(s.rate(0)).toBe(0)
-    expect(s.rate(null)).toBe(2.5e8) // a whole file has no network
-  })
-  it('a read that stands still makes the supply slower while it stands', () => {
-    const s = createSupply(() => 0)
-    s.add(1e6, 1000)
-    expect(s.rate(null, { bytes: 0, ms: 3000 })).toBe(2.5e5)
-  })
-})
-
-describe('createSupply least: how far a quick start is believed', () => {
-  it('a whole file at once; a network only after 10 s of reading, the read in hand counted', () => {
-    const s = createSupply()
-    expect(s.least(null)).toBe(LEAST)
-    s.add(5e6, 4000)
-    expect(s.least(5e6)).toBe(UNSURE)
-    expect(s.least(5e6, { bytes: 1, ms: 6000, quiet: 100 })).toBe(LEAST)
-    s.add(5e6, 6000)
-    expect(s.least(5e6)).toBe(LEAST)
-  })
-  it('a pause seen, or going on, must be outlasted; the wait for a piece is none; another place forgets it', () => {
-    const s = createSupply()
-    s.add(5e6, 20000); s.quiet(900)
-    expect(s.least(5e6)).toBe(LEAST)
-    s.quiet(15000); s.quiet(200)
-    expect(s.least(5e6)).toBe(23)
-    expect(s.least(5e6, { bytes: 0, ms: 17000, quiet: 17000 })).toBe(25)
-    s.reset(); s.add(5e6, 20000)
-    expect(s.least(5e6)).toBe(LEAST)
-  })
-})
-
-describe('holdNeeded: seconds ready before the film plays', () => {
-  const flat = 5e5 // bytes a second of film
-  const film = { t: 101, reach: t => t * flat, last: 1799 }; const most = 29 // up to the end of a 10 s chunk
-  it('is the least when the source is clearly faster than the film', () => {
-    for (const x of [3, 4, 100]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(LEAST)
-  })
-  it('is the most when it is barely as fast, slower, or silent', () => {
-    for (const x of [1, 0.5, 0]) expect(holdNeeded({ ...film, supply: x * flat })).toBe(most)
-    expect(holdNeeded({ ...film, supply: 1.2 * flat })).toBeGreaterThan(20)
-    expect(holdNeeded({ ...film, supply: 100 * flat, least: UNSURE })).toBe(UNSURE)
-    expect(holdNeeded({ ...film, supply: 100 * flat, least: 99 })).toBe(most)
-  })
-  it('never falls when the source gets slower', () => {
-    const h = [4, 3, 2.5, 2, 1.8, 1.6, 1.4, 1.3, 1.2].map(x => holdNeeded({ ...film, supply: x * flat }))
-    expect([...h].sort((a, b) => a - b)).toEqual(h)
-    expect(h.some(x => x > LEAST && x < 20)).toBe(true)
-  })
-  it('never asks for more than the 10 s chunks before it held: two whole ones from the start, 20 to 30 s elsewhere', () => {
-    const busy = t => t * 836e3 + Math.min(t, 30) * 232e3 // a real film's first minutes: 1.07 MB/s for 30 s, then 0.84
-    expect(holdNeeded({ t: 0, reach: busy, last: 673, supply: 1e6 })).toBe(20) // 16 would do at this speed
-    for (const [t, s] of [[0, 20], [100, 20], [101, 29], [309.5, 20.5]]) expect(holdNeeded({ ...film, t, supply: 0 })).toBeCloseTo(s)
-  })
-  it('sees a costly scene coming in the film\'s index', () => {
-    const reach = t => t * flat + Math.max(0, Math.min(20, t - 130)) * 3 * flat // four times the bytes for 20 s
-    expect(holdNeeded({ ...film, reach, supply: 1.8 * flat })).toBeGreaterThan(holdNeeded({ ...film, supply: 1.8 * flat }))
-  })
-  it('counts the playing speed and the time converting takes', () => {
-    expect(holdNeeded({ ...film, supply: 2.5 * flat, rate: 2 })).toBe(20)
-    expect(holdNeeded({ ...film, supply: 1e9, rate: 1.5 })).toBe(8) // 5 s of listening
-    expect(holdNeeded({ ...film, supply: 1e9, work: 0.01 })).toBe(LEAST)
-    expect(holdNeeded({ ...film, supply: 1e9, work: 1.1 })).toBeGreaterThan(20)
-  })
-  it('asks for less where the film ends soon, and copes with an unknown end', () => {
-    expect(holdNeeded({ ...film, t: 3592, supply: 1.2 * flat })).toBeLessThan(20)
-    expect(holdNeeded({ ...film, last: Infinity, supply: 1e9 })).toBe(LEAST)
+  it('is reached exactly at the end of a cell', () => {
+    for (const t of [0, 0.3, 7.77, 101, 309.9]) expect((t + holdAt(t)) % CELL).toBeCloseTo(0)
   })
 })
 

@@ -8,23 +8,12 @@
 export const CELL = 2 // s of film in a cell
 export const RUN = 10 // s of film the longest run covers
 export const AHEAD = 90 // s converted past the playhead, then the converter rests
-export const LEAST = 5 // s of sound ahead that are enough when the film arrives much faster than it plays
-export const UNSURE = 20 // the same while the supply was seen only for a moment: it may come in bursts
-const BEFORE = 20 // s the hold was before: up to the end of a 10 s chunk, so 20 s from the start of a film, 20 to 30 s elsewhere
-// the most asked for at t: never more than that, or a film on a slow line would start later than it did
-const mostAt = (t, run) => Math.ceil((t + BEFORE) / run) * run - t
-export const PEAKS = 8 // peaks a second kept for drawing
+const BEFORE = 20 // s that must be ready before it plays, up to the end of a 10 s chunk
 
-const MARGIN = 0.75 // the share of the measured supply counted on: it changes, and the picture's own read shares it
-const SPARE = 2 // s of sound that must still be ahead when the next run is done
-const HORIZON = 120 // s of film looked ahead: one busy scene must not be mistaken for the whole film
-const WINDOW = 20000 // ms of reading the supply is averaged over
-const SHARED = 2 // times a slice's own speed the film may really arrive at
-const AT_ONCE = 2000 // ms of reading that are more than a disk needs
-const HINT = 5000 // ms the network's rate is averaged over: it comes in pieces
-const BURST = 10000 // ms of reading after which the supply is believed
-const PAUSE = 1000 // ms without a byte that are no more than the wait for a piece
-const SLACK = 8 // s of sound to have beyond the longest pause
+/** Seconds of sound to have ready before the film plays from t: 20 from its start, 20 to 30 elsewhere, as with 10 s chunks. */
+export const holdAt = t => Math.ceil((t + BEFORE) / RUN) * RUN - t
+
+export const PEAKS = 8 // peaks a second kept for drawing
 
 const firstMissing = ({ t, has, last, cell = CELL, ahead = AHEAD }) => {
   const at = Math.floor(t / cell)
@@ -55,80 +44,6 @@ export function nextRun ({ t, has, last, cell = CELL, run = RUN, ahead = AHEAD, 
 export function stillWanted ({ idx, n }, where) {
   const i = firstMissing(where)
   return i !== null && i >= idx && i < idx + n
-}
-
-/**
- * How fast the film's bytes arrive. add(bytes, ms): a slice was read. rate(hint, hand) -> bytes/s, null before the
- * first read. hint: what the network brings now, null when the file is all here. hand: { bytes, ms } of the read under
- * way: one that stands still makes the supply slower while it stands. A read of what is on disk already says
- * nothing of what comes after it, so it never counts for more than the network. A read is also slower than the
- * film arrives, as the picture's own read takes turns with it and whole pieces move for a part: twice its speed
- * may count, not more, as the network may be busy with other files. Reads that take their time while the network
- * is said to bring nothing do not come from it: then only they count.
- * least(hint, hand): seconds of sound below which its rate is not believed. A source that brings the film in bursts
- * looks fast at first, so until it was seen for a while the film starts as late as with any; then its longest pause,
- * and a little more, must be ready. quiet(ms): so long came no byte while one was waited for; hand.quiet the same, still going on.
- */
-export function createSupply (now = Date.now) {
-  let reads = []; let hints = []; let pause = 0
-  const sum = (hand, k) => reads.reduce((n, r) => n + r[k], hand?.[k] || 0)
-  // the mean over the last seconds, each figure counted for as long as it stood: neither a dip between two pieces nor
-  // the jump as one lands is the rate. Nothing before the first byte came counts
-  const network = (hint, at) => {
-    if (hints.length || hint > 0) hints.push({ at, v: hint })
-    while (hints.length > 1 && at - hints[1].at >= HINT) hints.shift()
-    if (!hints.length) return 0
-    const from = Math.max(at - HINT, hints[0].at)
-    if (at <= from) return hint
-    return hints.reduce((n, h, i) => n + h.v * ((hints[i + 1]?.at ?? at) - Math.max(h.at, from)), 0) / (at - from)
-  }
-  return {
-    add (bytes, ms) {
-      reads.push({ bytes, ms: Math.max(1, ms) })
-      while (reads.length > 1 && sum(null, 'ms') - reads[0].ms >= WINDOW) reads.shift()
-    },
-    quiet (ms) { pause = Math.max(pause, ms) },
-    reset () { reads = []; pause = 0 },
-    least (hint = null, hand = null) {
-      if (hint === null) return LEAST
-      const gap = Math.max(pause, hand?.quiet || 0)
-      return Math.max(sum(hand, 'ms') >= BURST ? LEAST : UNSURE, gap > PAUSE ? Math.ceil(gap / 1000) + SLACK : 0)
-    },
-    rate (hint = null, hand = null) {
-      const net = hint === null ? null : network(hint, now())
-      if (!reads.length) return null
-      const spent = sum(hand, 'ms')
-      const read = sum(hand, 'bytes') / spent * 1000
-      if (net === null) { hints = []; return read }
-      return net === 0 && spent >= AT_ONCE ? read : Math.min(read * SHARED, net)
-    }
-  }
-}
-
-/**
- * Seconds of sound to have ready before the film plays: the least with which it would not stop again in the next
- * two minutes, from the film's own index and the supply, between `least` and `most` (mostAt).
- * reach(t): the byte up to which the file must be read for the sound until t. supply: bytes/s; rate: playing
- * speed; work: s of converting for a second of film.
- */
-export function holdNeeded ({ t, reach, supply, last, rate = 1, work = 0, cell = CELL, run = RUN, ahead = AHEAD, least = LEAST, most = mostAt(t, run) }) {
-  const v = supply * MARGIN
-  const end = (last + 1) * cell
-  const lasts = h => {
-    const base = reach(t + h)
-    let to = t + h; let clock = 0
-    while (to < end && to - t < HORIZON) {
-      const left = to - t - clock * rate
-      if (left > ahead - run) return true
-      const n = grown(left, cell, run) * cell
-      clock = Math.max(clock, (reach(Math.min(end, to + n)) - base) / v) + n * work
-      if (to - t - clock * rate < SPARE) return false
-      to += n
-    }
-    return true
-  }
-  for (let h = Math.min(most, Math.ceil(least * Math.max(1, rate))); h < most; h++) if (lasts(h)) return h
-  return most
 }
 
 /* --------------------------------------------------------------- the sample grid */

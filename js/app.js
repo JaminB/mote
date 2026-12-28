@@ -4427,8 +4427,8 @@ function watchAudio (t, idx, v, mine) {
 }
 
 // Copy the file into temporary OPFS, then PcmPlayer (ffmpeg.wasm) converts its first audio track chunk by chunk.
-// The loader holds video + audio until enough converted audio is ahead of the playhead (5 to 20 s, by how fast the
-// film arrives); the player holds again if it runs low. Progress is reported as structured facts (stages.js words them).
+// The loader holds video + audio until 20 to 30 s of converted audio are ahead of the playhead; the player
+// holds again if it runs low. Progress is reported as structured facts (stages.js words them).
 const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memory for in-place conversion
 
 // Where the converter reads a file. Matroska carries an index and ASF has packets of one size, so only the
@@ -4509,9 +4509,7 @@ async function fixAudio (mine, auto = false) {
     mine.opfsName = newTemp(hash, idx) // known before the copy starts, so a cancelled one is removed
     const source = await convertSource(f, { kind, signal: mine.abort.signal, set, name: mine.opfsName, still: () => tv === mine })
     if (tv !== mine || mine.abort.signal.aborted) return
-    // what the network brings now, null once the whole file is here
-    const network = () => fileCache(hash, idx)?.ready || f.downloaded >= f.length ? null : S.live.get(hash)?.downloadSpeed || 0
-    const player = new fx.PcmPlayer(source, v, set, { cells: true, network })
+    const player = new fx.PcmPlayer(source, v, set, { cells: true })
     mine.player = player
     player.onSound = () => { if (tv === mine && mine.seek) tickTheater(mine) } // a seek goes on as soon as its sound is there
     // the loader says so; once it had been playing, offer converting again

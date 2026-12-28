@@ -4,8 +4,8 @@
 // scheduled through WebAudio in lock-step with the <video>. Video and audio are both held until the converted
 // audio is comfortably AHEAD of the playhead, and held again if it ever falls behind (or after a far seek).
 // The wasm core (~32 MB) is fetched lazily, the first time this is needed. Video is never re-encoded.
-// A film read in pieces is kept in cells of 2 s, several made by one run, and starts once the sound it measured
-// itself to need is ready (soundplan.js); everything else in chunks of 10 s with 20 s ahead.
+// A film read in pieces is kept in cells of 2 s, several made by one run, and starts with as much ready as 10 s
+// chunks gave (soundplan.js holdAt); everything else in chunks of 10 s with 20 s ahead.
 // The audio dock uses the same player for files its <audio> cannot load at all (WMA, APE): there the element
 // plays a silent stand-in of the same length and is the clock (dockaudio.js).
 
@@ -13,7 +13,7 @@ import { AUDIO_AHEAD } from './stages.js'
 import { createChunkPlan } from './audioguard.js'
 import { logDuration } from './dockaudio.js'
 import { aheadOf, chunkArgs, chunkRate, chunkSpan, keepChunk, placeChunk, probeAgain, soundless, RAMP } from './pcm.js'
-import { AHEAD, CELL, PEAKS, cellSamples, coreTotal, createSupply, holdNeeded, nextRun, peaksOf, placeCell, stillWanted } from './soundplan.js'
+import { AHEAD, CELL, PEAKS, cellSamples, coreTotal, holdAt, nextRun, peaksOf, placeCell, stillWanted } from './soundplan.js'
 
 export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
@@ -170,17 +170,15 @@ export class PcmPlayer {
    * report(progress): progress() while holding, { phase: 'done' } once released, { phase: 'failed', error }.
    * options: duration (s) when the element cannot know it yet; fallback: on failure let the element play on
    * without converted sound (a film's picture is still worth having; the dock's silence is not); cells: short
-   * runs and a hold measured from the supply, for a Matroska slicer only; network(): bytes/s arriving now, null
-   * when the whole file is here (soundplan.js createSupply).
+   * runs, for a Matroska slicer only.
    */
-  constructor (source, video, report = () => {}, { duration = null, fallback = true, cells = false, network = () => null } = {}) {
+  constructor (source, video, report = () => {}, { duration = null, fallback = true, cells = false } = {}) {
     if (source instanceof Blob) this.file = new File([source], 'input') // mounted read-only; ffmpeg probes content, so no extension needed
     else this.src = source.slicer
     this.duration = duration; this.fallback = fallback
     this.cells = cells && !!this.src?.reach
     this.cell = this.cells ? CELL : CH
     this.min = this.cells ? MIN_CELLS : MIN
-    this.network = network; this.supply = createSupply()
     this.step = { phase: this.src ? 'read' : 'convert', at: Date.now() }
     this.reading = null // the slice being read: { idx, n, got, total, at, stop (an AbortController), dropped, done }
     this.speed = null; this.fell = false
@@ -266,19 +264,9 @@ export class PcmPlayer {
   /** Seconds of contiguous converted audio ahead of the playhead (Infinity once the end is buffered). */
   ahead () { return aheadOf(this.v.currentTime, this.chunks, this.lastIdx, this.cell) }
 
-  /** Seconds that must be ahead before it plays, as measured so far: null until something was measured. */
+  /** Seconds that must be ahead before it plays. */
   needed () {
-    if (!this.cells) return AUDIO_AHEAD
-    const r = this.reading && !this.reading.done ? this.reading : null; const now = Date.now()
-    const hand = r?.since ? { bytes: r.got || 0, ms: now - r.since, quiet: now - r.at } : null
-    const net = this.network()
-    const supply = this.supply.rate(net, hand)
-    if (supply === null) return null
-    const least = this.supply.least(net, hand)
-    return Math.max(this.fell ? AUDIO_AHEAD : 0, holdNeeded({ // it fell behind: what was measured was too hopeful
-      least,
-      t: this.v.currentTime, reach: t => this.src.reach(t + this.src.start, CELL_TAIL), supply, last: this.lastIdx, rate: chunkRate(this.v.playbackRate), work: this.speed ? 1 / this.speed : 0
-    }))
+    return this.cells ? holdAt(this.v.currentTime) : AUDIO_AHEAD
   }
 
   /**
@@ -293,7 +281,7 @@ export class PcmPlayer {
    *   at       ms (Date.now) of the last byte, line or change
    *   speed    seconds of film converted in a second by the last run, null before one is done
    *   ready    seconds of sound ahead of the playhead, at most `need` (Infinity: to the end of the film)
-   *   need     seconds that must be ready before it plays: it varies with the supply. null: not measured yet
+   *   need     seconds that must be ready before it plays
    *   behind   it had been playing and the sound ran out
    * }
    * Peaks are asked for by cell: peaks(i).
@@ -315,8 +303,7 @@ export class PcmPlayer {
   // The playhead jumped, or the speed changed: look again now, and let go of a read nobody waits for any more.
   moved () {
     const where = { t: this.v.currentTime, has: i => this.chunks.has(i), last: this.lastIdx, cell: this.cell }
-    const same = this.reading && stillWanted(this.reading, where) // the run in hand is of use there too, and so is what it measured
-    if (this.cells && !same && !this.chunks.has(Math.floor(where.t / this.cell))) this.supply.reset() // another place, other peers
+    const same = this.reading && stillWanted(this.reading, where) // the run in hand is of use there too
     if (this.cells && this.reading && !this.reading.done && !same) { this.reading.dropped = true; this.reading.stop.abort() }
     this.wake?.()
   }
@@ -354,8 +341,7 @@ export class PcmPlayer {
     const a = this.ahead()
     if (this.holding) {
       const now = this.progress()
-      // nothing measured: enough all the same, as there may be nothing left to read that could be measured
-      return a >= (now.need ?? AUDIO_AHEAD) ? this.release() : this.report(now)
+      return a >= now.need ? this.release() : this.report(now)
     }
     if (this.v.paused || this.v.seeking) { this.clock.at = Date.now(); return }
     if (a < this.min) { this.fell = this.played; return this.hold() } // not when no sound played yet: a new speed's is still to be made
@@ -396,7 +382,7 @@ export class PcmPlayer {
       const pi = Math.floor(t / this.cell)
       // after a seek back, chunks far ahead are no use any more: only memory
       for (const k of this.chunks.keys()) if (!keepChunk(k, pi, { back: BACK, ahead: AHEAD, chunk: this.cell })) this.chunks.delete(k)
-      const job = nextRun({ t, has: i => this.chunks.has(i), last: this.lastIdx, cell: this.cell, waiting: this.holding || this.v.paused, need: this.needed() ?? AUDIO_AHEAD })
+      const job = nextRun({ t, has: i => this.chunks.has(i), last: this.lastIdx, cell: this.cell, waiting: this.holding || this.v.paused, need: this.needed() })
       if (!job) { await this.nap(300); continue }
       const { idx, n } = job
       let made; let rate; let pad = true
@@ -483,11 +469,10 @@ export class PcmPlayer {
     const me = this.reading = { idx, n, at: Date.now(), stop: new AbortController(), dropped: false }
     const { signal } = me.stop
     if (!this.head) this.head = new Blob([await s.header({ signal })])
-    const from = performance.now(); const t0 = idx * this.cell + s.start
-    me.since = me.at = Date.now()
-    const body = await s.body(t0, t0 + n * this.cell, { signal, tail: this.cells ? CELL_TAIL : undefined, onBytes: (got, total) => { me.got = got; me.total = total; this.supply.quiet(Date.now() - me.at); me.at = Date.now() } })
+    const t0 = idx * this.cell + s.start
+    me.at = Date.now()
+    const body = await s.body(t0, t0 + n * this.cell, { signal, tail: this.cells ? CELL_TAIL : undefined, onBytes: (got, total) => { me.got = got; me.total = total; me.at = Date.now() } })
     me.done = true
-    this.supply.add(body.length, performance.now() - from)
     return body
   }
 

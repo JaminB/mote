@@ -61,13 +61,13 @@ class Video extends EventTarget {
 }
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
 const until = async ok => { for (let i = 0; i < 400; i++) { if (ok()) return; await tick(5) } throw new Error('never') }
-function playing ({ gate = () => {}, network = () => null } = {}) {
+function playing ({ gate = () => {} } = {}) {
   vi.stubGlobal('AudioContext', Output)
   vi.stubGlobal('AudioBuffer', class { constructor ({ length, sampleRate }) { this.length = length; this.duration = length / sampleRate; this.data = [new Float32Array(length), new Float32Array(length)] } getChannelData (i) { return this.data[i] } })
   converter(async args => { await gate(args); return { out: new Uint8Array(4) } })
   const slicer = { start: 0, duration: 600, header: async () => new Uint8Array(1), reach: t => t * 1000, body: async (a, b, { onBytes }) => { const n = (b - a) * 1000; onBytes(n, n); return new Uint8Array(n) } }
   const video = new Video()
-  const player = new PcmPlayer({ slicer }, video, () => {}, { cells: true, network })
+  const player = new PcmPlayer({ slicer }, video, () => {}, { cells: true })
   return { player, video }
 }
 const has = (player, a, b) => { for (let i = a; i < b; i++) if (!player.chunks.has(i)) return false; return true }
@@ -87,17 +87,6 @@ describe('PcmPlayer with cells', () => {
     await until(() => !player.holding && !video.paused)
     player.destroy()
   })
-  it('plenty ready and nothing measured nor left to read: it does not hold', async () => {
-    const { player, video } = playing()
-    await player.start(true)
-    await until(() => has(player, 0, 40))
-    player.supply.reset()
-    expect(player.needed()).toBeNull()
-    player.hold(); expect(video.paused).toBe(true)
-    player.check()
-    expect(player.holding).toBe(false)
-    player.destroy()
-  })
   it('the sound fell behind only if it had been playing at this speed and from this place', async () => {
     const { player, video } = playing()
     await player.start(true)
@@ -115,18 +104,19 @@ describe('PcmPlayer with cells', () => {
     expect(dry()).toBe(false)
     player.destroy()
   })
-  it('a source that stands still raises what must be ready, up to 20 s from the start of a film', async () => {
-    const { player } = playing({ network: () => 1e7 })
-    await player.start(true)
-    expect(player.needed()).toBe(20) // seen for a moment only
-    player.supply.add(1e8, 10000)
-    expect(player.needed()).toBe(5)
-    player.supply.quiet(8000)
-    expect(player.needed()).toBe(16)
-    player.supply.quiet(60000)
-    expect(player.needed()).toBe(20)
-    player.fell = true; player.supply.reset(); player.supply.add(1e8, 10000)
-    expect(player.needed()).toBe(20)
-    player.destroy()
+  it('holds as long as 10 s chunks did, wherever it starts, and not a cell longer', async () => {
+    for (const [at, cells] of [[0, 10], [101, 15]]) {
+      const { player, video } = playing({ gate: () => new Promise(() => {}) }) // nothing is converted: the cells are laid in here
+      video.at = at; player.start(true)
+      const first = Math.floor(at / 2)
+      for (let i = 0; i < cells; i++) {
+        player.check(); expect(player.holding).toBe(true)
+        player.chunks.set(first + i, { duration: 2, rate: 1 })
+      }
+      player.playChunk = () => {}
+      player.check(); expect(player.holding).toBe(false)
+      expect(video.paused).toBe(false)
+      player.destroy(); cancel()
+    }
   })
 })
