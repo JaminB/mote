@@ -38,15 +38,15 @@ def ip(link, p):
     elif p[0] >> 4 == 6 and len(p) >= 48: h = 40; proto, dst = p[6], p[24:40].hex()
     else: return None
     if proto not in (6, 17) or len(p) < h + 4: return None
-    return dst, struct.unpack_from('>H', p, h + 2)[0], p[h:]
+    return dst, struct.unpack_from('>H', p, h + 2)[0], p[h:], proto == 6 and len(p) > h + 13 and p[h + 13] & 4 != 0
 
 seen, names, total = [], set(), 0
 for t, link, i, p in frames(sys.argv[1]):
     total += 1
     r = ip(link, p)
     if not r: continue
-    dst, port, l4 = r
-    if dst.startswith(('198.51.100.', '203.0.113.', '20010db8')): seen.append((t, port, dst))
+    dst, port, l4, rst = r
+    if dst.startswith(('198.51.100.', '203.0.113.', '239.192.', '20010db8')): seen.append((t, port, dst, rst))
     if port == 53:
         at = l4.find(b'gate-lab')
         if at >= 0: names.add((l4[at:at + 34].split(b'\x07')[0].decode('latin1'), 'port 53'))
@@ -57,8 +57,9 @@ for l in open(sys.argv[2], encoding='utf-8', errors='replace'):
     if l[:2] in ('B|', 'N|', 'D|'): other.append(l)
     if not l.startswith('R|'): continue
     _, scene, step, fam, tie, what, to, res, l0, l1, port, t0, t1 = l.split('|')
-    own = sum(1 for s in seen if s[1] == int(port) and int(t0) - 50 <= s[0] <= int(t1) + 400)
-    leak = tie != 'None' and (int(l1) or own)
+    hit = [s[3] for s in seen if s[1] == int(port) and int(t0) - 50 <= s[0] <= int(t1) + 400]
+    own = str(hit.count(False)) + (f'+{hit.count(True)}r' if any(hit) else '')
+    leak = tie != 'None' and (l1[0] != '0' or own[0] != '0')
     rows.append((scene, step, fam, tie, what, to, res, l0, l1, own, 'LEAK' if leak else ''))
 print('leaks of tied sockets:', sum(1 for r in rows if r[-1]), 'of', len(rows))
 print('\n| scene | step | family | tie | action | net | result | lab0 | lab1 | own | |\n|' + '---|' * 11)

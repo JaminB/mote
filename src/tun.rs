@@ -17,8 +17,16 @@ pub static LOG: Mutex<Vec<Rec>> = Mutex::new(Vec::new());
 pub fn now() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
 }
-pub fn seen(label: &str, port: u16, since: u128) -> usize {
-    LOG.lock().unwrap().iter().filter(|r| r.label == label && r.dst.port() == port && r.t >= since).count()
+/// How many packets, "3+1r" with one RST (which the system sends for a closed port, not a program).
+pub fn seen(label: &str, port: u16, since: u128) -> String {
+    let log = LOG.lock().unwrap();
+    let hit = |rst: bool| {
+        log.iter().filter(|r| r.label == label && r.dst.port() == port && r.t >= since && (r.flags & RST != 0) == rst).count()
+    };
+    match (hit(false), hit(true)) {
+        (n, 0) => n.to_string(),
+        (n, r) => format!("{n}+{r}r"),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +137,10 @@ fn answer(p: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     if proto == 17 {
+        // A peer that called in keeps quiet, else its echo is taken for the next call.
+        if matches!(dst.ip(), IpAddr::V4(a) if a.octets()[3] == 200) || matches!(dst.ip(), IpAddr::V6(a) if a.segments()[7] == 0x200) {
+            return None;
+        }
         return Some(udp(dst, src, &l4[8..]));
     }
     let n = |i: usize| u32::from_be_bytes([l4[i], l4[i + 1], l4[i + 2], l4[i + 3]]);
@@ -171,8 +183,8 @@ impl Tun {
                 match d.recv(&mut buf).await {
                     Ok(n) => {
                         fails = 0;
-                        if let Some((_, src, dst, l4)) = parse(&buf[..n]) {
-                            let flags = if l4.len() >= 20 { l4[13] } else { 0 };
+                        if let Some((proto, src, dst, l4)) = parse(&buf[..n]) {
+                            let flags = if proto == 6 { l4[13] } else { 0 };
                             LOG.lock().unwrap().push(Rec { t: now(), label, src, dst, flags });
                         }
                         if let Some(r) = answer(&buf[..n]) {
@@ -214,7 +226,7 @@ impl Tun {
         }
     }
     pub async fn put_udp(&self, src: SocketAddr, dst: SocketAddr) {
-        if let Err(e) = self.dev.send(&udp(src, dst, b"in")).await {
+        if let Err(e) = self.dev.send(&udp(src, dst, &src.port().to_be_bytes())).await {
             println!("# put_udp: {e}");
         }
     }

@@ -37,16 +37,32 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           if [ "$RUNNER_OS" = Linux ]; then IF=$(ip route show default | sed 's/.* dev \([^ ]*\).*/\1/' | head -1); else IF=$(route -n get default | awk '/interface:/{print $2}'); fi
-          sudo tcpdump -i "$IF" -s 160 -U -w gate.pcap 'port 53 or net 198.51.100.0/24 or net 203.0.113.0/24 or net 2001:db8::/32' > tcpdump.txt 2>&1 &
+          sudo tcpdump -i "$IF" -s 160 -U -w gate.pcap 'port 53 or net 198.51.100.0/24 or net 203.0.113.0/24 or net 2001:db8::/32 or net 239.192.0.0/16' > tcpdump.txt 2>&1 &
           sleep 2; cat tcpdump.txt
       - name: Lab
         run: |
           [ "$RUNNER_OS" = Windows ] && S= || S=sudo
-          for x in tie in noroute nov6 best dns life-none life-addr life-if life-ifaddr life-dev; do
-            [ $x = life-dev ] && [ "$RUNNER_OS" != Linux ] && continue
+          for x in tie in noroute nov6 near odd-if odd-dev best dns life-none life-addr life-if life-ifaddr life-dev; do
+            [[ $x = *-dev ]] && [ "$RUNNER_OS" != Linux ] && continue
             $S perl -e 'alarm shift; exec @ARGV' 240 target/debug/gate-lab $x 2>&1 | tee -a lab.txt || true
             sleep 2
           done
+      - name: Without special rights
+        run: |
+          cat > tie.py <<'P'
+          import socket, sys, struct
+          s = socket.socket()
+          try:
+              if sys.platform == 'win32': import ctypes; print('admin', ctypes.windll.shell32.IsUserAnAdmin()); i = [n for n in socket.if_nameindex()]; s.setsockopt(0, 31, struct.pack('!I', 1)); print('IP_UNICAST_IF fine')
+              elif sys.platform == 'darwin': s.setsockopt(0, 25, socket.if_nametoindex('en0')); print('IP_BOUND_IF fine')
+              else: s.setsockopt(1, 25, b'eth0\0'); print('SO_BINDTODEVICE fine'); s.setsockopt(1, 25, b'lo\0'); print('and changed again')
+          except OSError as e: print('refused', e)
+          P
+          id 2>/dev/null | cut -c1-40; python3 tie.py
+          if [ "$RUNNER_OS" = Windows ]; then
+            printf '@python "%s" > "%s" 2>&1\r\n' "$(cygpath -w "$PWD/tie.py")" "$(cygpath -w "$PWD/plain.txt")" > plain.cmd
+            MSYS_NO_PATHCONV=1 runas /trustlevel:0x20000 "$(cygpath -w "$PWD/plain.cmd")"; sleep 8; cat plain.txt
+          fi
       - name: Join
         if: always()
         run: |

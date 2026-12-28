@@ -64,6 +64,16 @@ mod os {
         }
         s
     }
+    pub fn by_name(name: &str) -> String {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        unsafe {
+            let (mut luid, mut i) = (std::mem::zeroed(), 0);
+            let r = ConvertInterfaceAliasToLuid(wide.as_ptr(), &mut luid);
+            ConvertInterfaceLuidToIndex(&luid, &mut i);
+            let c = std::ffi::CString::new(name).unwrap();
+            format!("ConvertInterfaceAliasToLuid: error {r}, index {i}; if_nametoindex: {}", if_nametoindex(c.as_ptr() as *const u8))
+        }
+    }
     pub fn ways() -> Vec<(&'static str, fn(IpAddr) -> io::Result<u32>)> {
         vec![("GetBestInterfaceEx", best_if), ("GetBestRoute2", best_route)]
     }
@@ -129,6 +139,10 @@ mod os {
             }
             Ok(fd)
         }
+    }
+    pub fn by_name(name: &str) -> String {
+        let c = std::ffi::CString::new(name).unwrap();
+        format!("if_nametoindex: {}", unsafe { libc::if_nametoindex(c.as_ptr()) })
     }
     pub fn ways() -> Vec<(&'static str, fn(IpAddr) -> io::Result<u32>)> {
         vec![("netlink RTM_GETROUTE", get)]
@@ -202,6 +216,10 @@ mod os {
     }
     pub fn tie_name(_: &Socket, _: &Info) -> io::Result<()> {
         Err(io::Error::other("not on this system"))
+    }
+    pub fn by_name(name: &str) -> String {
+        let c = std::ffi::CString::new(name).unwrap();
+        format!("if_nametoindex: {}", unsafe { libc::if_nametoindex(c.as_ptr()) })
     }
     pub fn ways() -> Vec<(&'static str, fn(IpAddr) -> io::Result<u32>)> {
         vec![("PF_ROUTE RTM_GET", get)]
@@ -277,7 +295,7 @@ mod os {
     }
 }
 
-pub use os::{watch, ways};
+pub use os::{by_name, watch, ways};
 pub static NOTES: Mutex<Vec<(u128, &'static str)>> = Mutex::new(Vec::new());
 fn note(what: &'static str) {
     NOTES.lock().unwrap().push((crate::tun::now(), what));

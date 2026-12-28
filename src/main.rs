@@ -110,7 +110,7 @@ async fn both(lab0_v6: bool) -> (Tun, Tun) {
 /// Whose address is it? The runner's own is not printed.
 fn whose(a: IpAddr) -> String {
     let a = a.to_canonical();
-    let n = [(IpAddr::from(L0), "lab0"), (L0B.into(), "lab0"), (L1.into(), "lab1"), (six(0).into(), "lab0"), (six(1).into(), "lab1")];
+    let n = [(IpAddr::from(L0), "lab0"), (IpAddr::from(L0B), "lab0"), (L1.into(), "lab1"), (six(0).into(), "lab0"), (six(1).into(), "lab1")];
     match n.iter().find(|x| x.0 == a) {
         Some(x) => x.1.into(),
         None if a.is_unspecified() => "any".into(),
@@ -208,7 +208,12 @@ async fn call_in(l: Line<'_>, s: &TcpListener, u: &UdpSocket, via: &Tun, at: IpA
         o[3] = 200;
         match at {
             IpAddr::V4(_) => SocketAddr::new(o.into(), p),
-            IpAddr::V6(_) => SocketAddr::new(dst(Fam::V6, l.to), p),
+            IpAddr::V6(_) => {
+                let IpAddr::V6(a) = dst(Fam::V6, l.to) else { unreachable!() };
+                let mut s = a.segments();
+                s[7] = 0x200;
+                SocketAddr::new(s.into(), p)
+            }
         }
     };
     let (t, p) = (now(), port());
@@ -222,9 +227,19 @@ async fn call_in(l: Line<'_>, s: &TcpListener, u: &UdpSocket, via: &Tun, at: IpA
     let (t, p) = (now(), port());
     via.put_udp(peer(p), SocketAddr::new(at, u.local_addr().unwrap().port())).await;
     let mut b = [0; 64];
-    let r = match timeout(MS(400), u.recv_from(&mut b)).await {
+    let own = async {
+        loop {
+            // Anything else in the buffer is an echo of an earlier step.
+            match u.recv_from(&mut b).await {
+                Ok((2, from)) if from.port() == p => return Ok((2, from)),
+                Err(e) => return Err(e),
+                _ => {}
+            }
+        }
+    };
+    let r = match timeout(MS(400), own).await {
         Ok(Ok((n, from))) => {
-            let _ = u.send_to(&b[..n], from).await;
+            let _ = u.send_to(&b"in"[..n], from).await;
             "taken and answered"
         }
         Ok(Err(_)) => "an error",
@@ -266,6 +281,73 @@ async fn outgoing(scene: &str, i: &Info) {
         }
     }
 }
+/// Group calls (local discovery), and this computer itself (a proxy on 127.0.0.1), from tied sockets.
+async fn near(i: &Info) {
+    let here = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let lp = here.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let _ = here.accept().await;
+        }
+    });
+    for fam in [Fam::V4, Fam::Mapped] {
+        for tie in ties(fam) {
+            let l = |what, to| Line { scene: "near", step: "", fam, tie, what, to };
+            let (t, p) = (now(), port());
+            let r = match socket(fam, false, tie, i, Some(0)).and_then(|s| UdpSocket::from_std(s.into())) {
+                Ok(s) => say(&s.send_to(b"x", SocketAddr::new(on_wire(fam, Ipv4Addr::new(239, 192, 152, 143).into()), p)).await, |_| "sent".into()),
+                Err(e) => format!("socket: {e}"),
+            };
+            sleep(MS(300)).await;
+            l("UDP to a group", "239.192.152.143").print(&r, p, t);
+            for (a, name) in [(Ipv4Addr::LOCALHOST, "127.0.0.1"), (L1, "lab1's own address")] {
+                let r = connect(fam, tie, i, SocketAddr::new(on_wire(fam, a.into()), lp)).await;
+                l("TCP connect", name).print(&say(&r, |s| format!("connected from {}", whose(s.local_addr().unwrap().ip()))), lp, now());
+            }
+        }
+    }
+}
+/// The name changes; then the adapter goes and another one gets its number.
+async fn odd(tie: Tie) {
+    let scene = &format!("odd-{tie:?}");
+    let (zero, _one) = both(true).await;
+    let i = zero.info.clone();
+    let old = UdpSocket::from_std(socket(Fam::V4, false, tie, &i, Some(0)).unwrap().into()).unwrap();
+    println!("# {} by name: {}", i.name, sys::by_name(&i.name));
+    if !cfg!(target_os = "macos") {
+        sh(&if cfg!(windows) {
+            format!("netsh interface set interface name=\"{}\" newname=\"labx\"", i.name)
+        } else {
+            format!("ip link set {} name labx", i.name)
+        });
+        println!("# {} by name: {}; labx by name: {}", i.name, sys::by_name(&i.name), sys::by_name("labx"));
+    }
+    let l = |step, what| Line { scene, step, fam: Fam::V4, tie, what, to: "two" };
+    send(&old, l("renamed", "open UDP: send"), port()).await;
+    try_udp(l("renamed", "new UDP send"), &i).await;
+    zero.gone().await;
+    sleep(MS(500)).await;
+    let mut more = Vec::new();
+    for k in 0..12u8 {
+        // Counted as lab1: "another adapter".
+        let t = Tun::new("lab1", &lab(6 + k, false), Ipv4Addr::new(10, 99, k, 2), None).await.unwrap();
+        let hit = t.info.index == i.index;
+        if hit {
+            route(true, "203.0.113.0/24", &t.info, 1, false);
+        }
+        more.push(t);
+        if hit {
+            println!("# number {} belongs to another adapter now, after {} tries", i.index, k + 1);
+            sleep(MS(1000)).await;
+            send(&old, l("number reused", "open UDP: send"), port()).await;
+            try_udp(l("number reused", "new UDP send by the kept number"), &i).await;
+            try_connect(l("number reused", "new TCP connect by the kept number"), &i).await;
+            return;
+        }
+    }
+    println!("# number {} was not given out again in 12 tries", i.index);
+}
+
 async fn incoming(scene: &str, zero: &Tun, one: &Tun) {
     for fam in FAMS {
         for tie in ties(fam) {
@@ -419,9 +501,10 @@ async fn best() {
     for change in ["a better route comes", "the route goes", "adapter off", "adapter on", "adapter gone"] {
         if change == "adapter off" || change == "adapter gone" {
             route(true, "203.0.113.0/24", &zero.as_ref().unwrap().info, 1, false);
-            sleep(MS(800)).await;
+            sleep(MS(4000)).await;
         }
         let was = sys::udp_probe(a).map(whose).unwrap_or("none".into());
+        let was0 = was.clone();
         sys::NOTES.lock().unwrap().clear();
         let poll = tokio::task::spawn_blocking(move || {
             let t = now();
@@ -444,7 +527,9 @@ async fn best() {
         }
         let done = now() - t;
         let polled = poll.await.unwrap();
-        sleep(MS(200)).await;
+        while now() - t < 6000 {
+            sleep(MS(50)).await;
+        }
         let mut first: Vec<(&str, u128, usize)> = Vec::new();
         for (at, w) in sys::NOTES.lock().unwrap().iter() {
             match first.iter_mut().find(|f| f.0 == *w) {
@@ -454,23 +539,32 @@ async fn best() {
         }
         let first: Vec<_> = first.iter().map(|f| format!("{} after {} ms ({} times)", f.0, f.1, f.2)).collect();
         let polled = polled.map_or("no change".into(), |p| format!("{} to {} after {} ms", p.1, p.2, p.0 - t));
-        println!("N|{change}|command took {done} ms|polled: {polled}|{}", first.join("; "));
+        println!("N|{change} (was {was0})|command took {done} ms|polled: {polled}|{}", first.join("; "));
     }
 }
 
 /// A name asked of the system: which adapter does the question leave by? (Seen in the capture.)
 async fn names() {
     let (zero, _one) = both(true).await;
-    for tunnel in [false, true] {
-        if tunnel {
+    for step in ["plain", "full", "own"] {
+        if step == "own" {
+            // The VPN brings its own name server.
+            sh(&if cfg!(windows) {
+                format!("netsh interface ipv4 set dnsservers name={} static 203.0.113.53 validate=no", zero.info.index)
+            } else {
+                format!("resolvectl dns {0} 203.0.113.53 && resolvectl domain {0} '~.' && resolvectl status {0}", zero.info.name)
+            });
+            sleep(MS(500)).await;
+        }
+        if step == "full" {
             route(true, "0.0.0.0/1", &zero.info, 1, false);
             route(true, "128.0.0.0/1", &zero.info, 1, false);
             sleep(MS(500)).await;
         }
-        let name = format!("gate-lab-{}-{}.example.com", if tunnel { "full" } else { "plain" }, now());
+        let name = format!("gate-lab-{}-{}.example.com", step, now());
         let t = now();
-        let r = timeout(MS(6000), tokio::net::lookup_host((name.as_str(), 80))).await;
-        println!("D|{name}|full tunnel {tunnel}|{}|{} ms", match r { Ok(r) => say(&r.map(|x| x.count()), |n| format!("{n} addresses")), Err(_) => "no answer".into() }, now() - t);
+        let r = timeout(MS(12000), tokio::net::lookup_host((name.as_str(), 80))).await;
+        println!("D|{name}|{step}|{}|{} ms", match r { Ok(r) => say(&r.map(|x| x.count()), |n| format!("{n} addresses")), Err(_) => "no answer".into() }, now() - t);
         println!("D|packets to port 53 seen: lab0 {}, lab1 {}", seen("lab0", 53, t), seen("lab1", 53, t));
     }
 }
@@ -478,7 +572,7 @@ async fn names() {
 #[tokio::main]
 async fn main() {
     let what = std::env::args().nth(1).unwrap();
-    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none"];
+    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev"];
     let n = list.iter().position(|l| *l == what).expect("which?") as u16;
     PORT.store(20001 + n * 1000, Ordering::Relaxed);
     println!("# ==== {what}");
@@ -504,6 +598,12 @@ async fn main() {
             table("lab0 without IPv6");
             outgoing("nov6", &zero.info).await;
         }
+        "near" => {
+            let (zero, _one) = both(true).await;
+            near(&zero.info).await;
+        }
+        "odd-if" => odd(Tie::If).await,
+        "odd-dev" => odd(Tie::Dev).await,
         "best" => best().await,
         "dns" => names().await,
         "life-addr" => life(Tie::Addr).await,
