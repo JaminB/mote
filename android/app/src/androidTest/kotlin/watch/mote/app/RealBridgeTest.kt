@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import watch.mote.bridge.NativeBridge
+import watch.mote.core.Json
 import watch.mote.core.Page
 import watch.mote.core.Started
 import java.io.IOException
@@ -25,6 +26,9 @@ import kotlin.concurrent.thread
 class RealBridgeTest : OnScreen() {
   private fun connected() = until("the page did not find the bridge") { now("document.querySelector('#mode .mtext')?.textContent") == "\"bridge\"" }
   private fun token() = now("moteHost.token").trim('"')
+
+  /** To its end: while it is stopping it still saves. */
+  private fun stopped() = until("the bridge did not stop") { Json.readObject(NativeBridge.status()!!)!!["state"] == "stopped" }
 
   /** As another app on this device could ask. */
   private fun ask(token: String, origin: String?): Int {
@@ -77,7 +81,7 @@ class RealBridgeTest : OnScreen() {
     connected()
     val old = token()
     close()
-    until("the bridge did not stop") { !(device.targetContext.applicationContext as MoteApp).bridgeAlive() }
+    stopped()
     val kept = device.targetContext.filesDir.resolve("bridge").walkTopDown().filter { it.isFile }.toList()
     assertFalse("no data was written", kept.isEmpty())
     for (f in kept) assertFalse("the token is in ${f.name}", old in f.readText(Charsets.ISO_8859_1))
@@ -91,7 +95,7 @@ class RealBridgeTest : OnScreen() {
   @Test fun theLibraryRefusesAConfigurationThatIsNone() {
     connected()
     close()
-    until("the bridge did not stop") { !(device.targetContext.applicationContext as MoteApp).bridgeAlive() }
+    stopped()
     for (bad in listOf(null, "", "{}", "{\"v\":1,\"port\":1}")) assertEquals("$bad", "config", (Started.read(NativeBridge.start(bad)) as Started.Failed).code)
   }
 
