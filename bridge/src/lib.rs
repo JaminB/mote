@@ -1,9 +1,9 @@
-//! Mote bridge: opens real BitTorrent connections (TCP, DHT, UDP trackers; uTP never) on behalf of
-//! the Mote web page, which talks to it over a token-guarded loopback HTTP API.
-//! Torrent data is cached on disk (verified by piece hash) under a directory the bridge
-//! chooses; `--no-cache` keeps the old behaviour (temp dir, wiped on exit).
-//!
-//! `main.rs` is the program and calls `program`, the one thing seen from outside.
+// Mote bridge: opens real BitTorrent connections (TCP, DHT, UDP trackers; uTP never) on behalf of
+// the Mote web page, which talks to it over a token-guarded loopback HTTP API.
+// Torrent data is cached on disk (verified by piece hash) under a directory the bridge
+// chooses; `--no-cache` keeps the old behaviour (temp dir, wiped on exit).
+//
+// This is the library, and by `include!` in `main.rs` also the program.
 
 #[macro_use]
 mod log;
