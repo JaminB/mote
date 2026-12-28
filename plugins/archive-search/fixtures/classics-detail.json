@@ -4,20 +4,9 @@
   "source": "classics",
   "run": "detail",
   "input": {
-    "fields": {
-      "id": "suddenly",
-      "title": "Suddenly",
-      "kind": "movie",
-      "year": 1954,
-      "infoHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    }
+    "fields": { "id": "suddenly", "title": "Suddenly", "kind": "movie", "year": 1954, "infoHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
   },
-  "responses": [
-    {
-      "file": "answers/classics-detail-1.json",
-      "url": "https://archive.org/metadata/suddenly"
-    }
-  ],
+  "responses": [{ "file": "answers/classics-detail-1.json", "url": "https://archive.org/metadata/suddenly" }],
   "expect": {
     "fields": {
       "title": "Suddenly",
@@ -25,18 +14,9 @@
       "infoHash": "70ce9c26def52f376d22d9f38a8e899422a92737",
       "size": 5613000000,
       "files": [
-        {
-          "path": "suddenly.mp4",
-          "size": 472229483
-        },
-        {
-          "path": "suddenly.mpeg",
-          "size": 4478615556
-        },
-        {
-          "path": "suddenly_archive.torrent",
-          "size": 113000
-        }
+        { "path": "suddenly.mp4", "size": 472229483 },
+        { "path": "suddenly.mpeg", "size": 4478615556 },
+        { "path": "suddenly_archive.torrent", "size": 113000 }
       ]
     }
   }

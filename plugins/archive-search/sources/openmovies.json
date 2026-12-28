@@ -4,9 +4,7 @@
   "name": "open movies",
   "description": "Films their makers released for everyone to share, from WebTorrent's free list (webtorrent.io/free-torrents). Licenses: peach.blender.org/about, durian.blender.org/sharing, mango.blender.org/sharing.",
   "language": "en",
-  "kinds": [
-    "movie"
-  ],
+  "kinds": ["movie"],
   "lists": {
     "open": {
       "label": "open movies",
@@ -24,10 +22,7 @@
           "summary": "A giant rabbit takes his revenge on three rodents who bully the animals of the forest. The Blender Foundation's second open movie.",
           "license": "https://creativecommons.org/licenses/by/3.0/",
           "infoHash": "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c",
-          "trackers": [
-            "udp://tracker.opentrackr.org:1337/announce",
-            "wss://tracker.openwebtorrent.com"
-          ],
+          "trackers": ["udp://tracker.opentrackr.org:1337/announce", "wss://tracker.openwebtorrent.com"],
           "poster": "https://archive.org/cors/BigBuckBunny_124/__ia_thumb.jpg",
           "imdb": "tt1254207"
         },
@@ -42,10 +37,7 @@
           "summary": "A young woman searches the world for the baby dragon she once nursed back to health.",
           "license": "https://creativecommons.org/licenses/by/3.0/",
           "infoHash": "08ada5a7a6183aae1e09d831df6748d566095a10",
-          "trackers": [
-            "udp://tracker.opentrackr.org:1337/announce",
-            "wss://tracker.openwebtorrent.com"
-          ],
+          "trackers": ["udp://tracker.opentrackr.org:1337/announce", "wss://tracker.openwebtorrent.com"],
           "poster": "https://archive.org/cors/Sintel/__ia_thumb.jpg",
           "imdb": "tt1727587"
         },
@@ -60,10 +52,7 @@
           "summary": "Warriors and scientists meet in Amsterdam to stage a moment from the past and save the world from robots.",
           "license": "https://creativecommons.org/licenses/by/3.0/",
           "infoHash": "209c8226b299b308beaf2b9cd3fb49212dbd13ec",
-          "trackers": [
-            "udp://tracker.opentrackr.org:1337/announce",
-            "wss://tracker.openwebtorrent.com"
-          ],
+          "trackers": ["udp://tracker.opentrackr.org:1337/announce", "wss://tracker.openwebtorrent.com"],
           "poster": "https://archive.org/cors/Tears-of-Steel/__ia_thumb.jpg",
           "imdb": "tt2285752"
         }

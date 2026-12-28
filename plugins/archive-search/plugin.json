@@ -8,57 +8,20 @@
   "license": "MIT",
   "homepage": "https://github.com/JaminB/mote/tree/main/plugins/archive-search",
   "api": 5,
-  "files": [
-    "sources/openmovies.json",
-    "sources/classics.json",
-    "sources/etree.json",
-    "sources/archive.json",
-    "README.md"
-  ],
-  "permissions": [
-    "net",
-    "search",
-    "ui",
-    "trackers",
-    "health"
-  ],
-  "hosts": [
-    "archive.org",
-    "*.archive.org",
-    "bt.etree.org",
-    "tracker.etree.org"
-  ],
+  "files": ["sources/openmovies.json", "sources/classics.json", "sources/etree.json", "sources/archive.json", "README.md"],
+  "permissions": ["net", "search", "ui", "trackers", "health"],
+  "hosts": ["archive.org", "*.archive.org", "bt.etree.org", "tracker.etree.org"],
   "contributes": {
-    "sources": [
-      "sources/openmovies.json",
-      "sources/classics.json",
-      "sources/etree.json",
-      "sources/archive.json"
-    ],
-    "search": [
-      {
-        "id": "items",
-        "label": "free to share",
-        "source": "archive"
-      }
-    ],
+    "sources": ["sources/openmovies.json", "sources/classics.json", "sources/etree.json", "sources/archive.json"],
+    "search": [{ "id": "items", "label": "free to share", "source": "archive" }],
     "tabs": [
       {
         "id": "browse",
         "label": "free to share",
         "shelves": [
-          {
-            "source": "openmovies",
-            "list": "open"
-          },
-          {
-            "source": "classics",
-            "list": "classics"
-          },
-          {
-            "source": "etree",
-            "list": "concerts"
-          }
+          { "source": "openmovies", "list": "open" },
+          { "source": "classics", "list": "classics" },
+          { "source": "etree", "list": "concerts" }
         ]
       }
     ]

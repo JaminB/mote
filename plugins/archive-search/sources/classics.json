@@ -4,16 +4,12 @@
   "name": "Internet Archive",
   "description": "Films in the public domain in the United States, chosen by hand and written down here. The Archive is asked only when one is opened, for the torrent it has today. The reasons are in README.md.",
   "language": "en",
-  "kinds": [
-    "movie"
-  ],
+  "kinds": ["movie"],
   "delay": 250,
   "requests": {
     "metadata": {
       "url": "https://archive.org/metadata/{row.id}",
-      "headers": {
-        "accept": "application/json"
-      },
+      "headers": { "accept": "application/json" },
       "response": "json",
       "maxBytes": 4194304
     }
@@ -28,9 +24,7 @@
           "id": "his_girl_friday",
           "title": "His Girl Friday",
           "year": 1940,
-          "directors": [
-            "Howard Hawks"
-          ],
+          "directors": ["Howard Hawks"],
           "runtime": 5505,
           "language": "en",
           "summary": "A newspaper editor has one day to win back his star reporter, who is also his former wife, before she marries somebody else.",
@@ -38,36 +32,26 @@
           "imdb": "tt0032599",
           "url": "https://archive.org/details/his_girl_friday",
           "infoHash": "3514d8e28544179d35e8bbc10de6f29108375b7a",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
           "id": "DasKabinettdesDoktorCaligariTheCabinetofDrCaligari",
           "title": "The Cabinet of Dr. Caligari",
           "year": 1920,
-          "directors": [
-            "Robert Wiene"
-          ],
+          "directors": ["Robert Wiene"],
           "runtime": 3061,
           "summary": "A showman at a fair has a sleepwalker who tells the future, and the town begins to find its people dead. Silent.",
           "license": "Public domain in the United States: published before 1931",
           "imdb": "tt0010323",
           "url": "https://archive.org/details/DasKabinettdesDoktorCaligariTheCabinetofDrCaligari",
           "infoHash": "b9ad826f6a28e54b6cdacf4f1c711a8e55465bf0",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
           "id": "TheStranger_0",
           "title": "The Stranger",
           "year": 1946,
-          "directors": [
-            "Orson Welles"
-          ],
+          "directors": ["Orson Welles"],
           "runtime": 5473,
           "language": "en",
           "summary": "An investigator follows a war criminal to a quiet town in Connecticut, where he teaches school under another name.",
@@ -75,18 +59,13 @@
           "imdb": "tt0038991",
           "url": "https://archive.org/details/TheStranger_0",
           "infoHash": "4735dcd82fa3b8e2e6a9bd869faa737c9ba5bc7b",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
           "id": "ScarletStreet",
           "title": "Scarlet Street",
           "year": 1945,
-          "directors": [
-            "Fritz Lang"
-          ],
+          "directors": ["Fritz Lang"],
           "runtime": 6086,
           "language": "en",
           "summary": "A cashier who paints on Sundays falls for a woman who takes him for a rich artist, and she and her boyfriend make the most of it.",
@@ -94,18 +73,13 @@
           "imdb": "tt0038057",
           "url": "https://archive.org/details/ScarletStreet",
           "infoHash": "e16454cd83eeae288c175b6104eda86c39362da8",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
           "id": "suddenly",
           "title": "Suddenly",
           "year": 1954,
-          "directors": [
-            "Lewis Allen"
-          ],
+          "directors": ["Lewis Allen"],
           "runtime": 4534,
           "language": "en",
           "summary": "Three gunmen take over a family’s house: its window looks down on the station where the president will step off a train.",
@@ -113,18 +87,13 @@
           "imdb": "tt0047542",
           "url": "https://archive.org/details/suddenly",
           "infoHash": "70ce9c26def52f376d22d9f38a8e899422a92737",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
           "id": "dressed_to_kill",
           "title": "Dressed to Kill",
           "year": 1946,
-          "directors": [
-            "Roy William Neill"
-          ],
+          "directors": ["Roy William Neill"],
           "runtime": 4291,
           "language": "en",
           "summary": "Three plain music boxes are worth killing for. Sherlock Holmes looks for what their melodies hide.",
@@ -132,18 +101,13 @@
           "imdb": "tt0038494",
           "url": "https://archive.org/details/dressed_to_kill",
           "infoHash": "8b733f925be0dc728b4b01a1ddb978f4bb6d3451",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
           "id": "secret_weapon",
           "title": "Sherlock Holmes and the Secret Weapon",
           "year": 1943,
-          "directors": [
-            "Roy William Neill"
-          ],
+          "directors": ["Roy William Neill"],
           "runtime": 4071,
           "language": "en",
           "summary": "Holmes brings the inventor of a new bombsight to London, and has to find him again before Moriarty sells him.",
@@ -151,18 +115,13 @@
           "imdb": "tt0035317",
           "url": "https://archive.org/details/secret_weapon",
           "infoHash": "7122533792fd1a4b1fefd70b2e5cad3d74c17aa3",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
           "id": "gullivers_travels1939",
           "title": "Gulliver’s Travels",
           "year": 1939,
-          "directors": [
-            "Dave Fleischer"
-          ],
+          "directors": ["Dave Fleischer"],
           "runtime": 4360,
           "language": "en",
           "summary": "A shipwrecked sailor wakes up tied down in a land of tiny people, whose two kings go to war over a wedding song. Animated.",
@@ -170,10 +129,7 @@
           "imdb": "tt0031397",
           "url": "https://archive.org/details/gullivers_travels1939",
           "infoHash": "9f044b81130783a48476d7f7b24793f09195d7c0",
-          "trackers": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         }
       ]
     }
@@ -181,26 +137,8 @@
   "detail": {
     "request": "metadata",
     "fields": {
-      "infoHash": {
-        "path": "files[*].btih",
-        "pipe": [
-          "first"
-        ]
-      },
-      "files": {
-        "each": {
-          "rows": "files[*]",
-          "fields": {
-            "path": "name",
-            "size": {
-              "path": "size",
-              "pipe": [
-                "number"
-              ]
-            }
-          }
-        }
-      },
+      "infoHash": { "path": "files[*].btih", "pipe": ["first"] },
+      "files": { "each": { "rows": "files[*]", "fields": { "path": "name", "size": { "path": "size", "pipe": ["number"] } } } },
       "size": "item_size"
     }
   }

@@ -3,16 +3,8 @@
   "about": "invented shows in the shapes the feed has: the date in the title, between dashes, at the end, and everything in one line",
   "source": "etree",
   "run": "list",
-  "input": {
-    "list": "concerts"
-  },
-  "responses": [
-    {
-      "file": "answers/concerts-1.xml",
-      "url": "https://bt.etree.org/rss/bt_etree_org.rdf",
-      "type": "application/rdf+xml"
-    }
-  ],
+  "input": { "list": "concerts" },
+  "responses": [{ "file": "answers/concerts-1.xml", "url": "https://bt.etree.org/rss/bt_etree_org.rdf", "type": "application/rdf+xml" }],
   "expect": {
     "count": 4,
     "more": false,
@@ -25,9 +17,7 @@
         "released": "2026-07-29",
         "url": "https://bt.etree.org/details.php?id=101",
         "torrent": "https://bt.etree.org/download.php/101/show101.flac16.torrent",
-        "trackers": [
-          "http://tracker.etree.org:6969/announce"
-        ],
+        "trackers": ["http://tracker.etree.org:6969/announce"],
         "summary": "The Glass Hours · 2026-07-29 · Harbor Hall · Example City, NY · mk4>preamp>recorder 24bit/96khz · Set 1 · 01 Low Tide",
         "uploaded": "2026-12-28T01:20:00Z"
       },
@@ -39,9 +29,7 @@
         "released": "2003-02-15",
         "url": "https://bt.etree.org/details.php?id=102",
         "torrent": "https://bt.etree.org/download.php/102/show102.flac16.torrent",
-        "trackers": [
-          "http://tracker.etree.org:6969/announce"
-        ]
+        "trackers": ["http://tracker.etree.org:6969/announce"]
       },
       {
         "id": "103",
@@ -51,9 +39,7 @@
         "released": "2026-12-12",
         "url": "https://bt.etree.org/details.php?id=103",
         "torrent": "https://bt.etree.org/download.php/103/show103.flac16.torrent",
-        "trackers": [
-          "http://tracker.etree.org:6969/announce"
-        ]
+        "trackers": ["http://tracker.etree.org:6969/announce"]
       },
       {
         "id": "104",
@@ -63,9 +49,7 @@
         "released": "2026-12-18",
         "url": "https://bt.etree.org/details.php?id=104",
         "torrent": "https://bt.etree.org/download.php/104/show104.flac16.torrent",
-        "trackers": [
-          "http://tracker.etree.org:6969/announce"
-        ]
+        "trackers": ["http://tracker.etree.org:6969/announce"]
       }
     ]
   }

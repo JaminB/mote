@@ -4,50 +4,25 @@
   "name": "Internet Archive",
   "description": "Films, audio and LibriVox audiobooks on the Internet Archive that carry a public domain mark or a Creative Commons license.",
   "language": "en",
-  "kinds": [
-    "movie",
-    "album",
-    "audiobook",
-    "other"
-  ],
+  "kinds": ["movie", "album", "audiobook", "other"],
   "delay": 250,
   "requests": {
     "search": {
       "url": "https://archive.org/advancedsearch.php",
       "query": {
         "q": "(title:({terms}) OR creator:({terms}) OR subject:({terms})) AND {kind}{yearFilter} AND licenseurl:(*publicdomain* OR *creativecommons.org\\/licenses*) AND NOT access-restricted-item:true AND btih:*",
-        "fl[]": [
-          "identifier",
-          "title",
-          "creator",
-          "year",
-          "date",
-          "description",
-          "runtime",
-          "language",
-          "subject",
-          "collection",
-          "item_size",
-          "btih",
-          "mediatype",
-          "licenseurl",
-          "publicdate"
-        ],
+        "fl[]": ["identifier", "title", "creator", "year", "date", "description", "runtime", "language", "subject", "collection", "item_size", "btih", "mediatype", "licenseurl", "publicdate"],
         "sort[]": "downloads desc",
         "rows": "20",
         "page": "{page}",
         "output": "json"
       },
-      "headers": {
-        "accept": "application/json"
-      },
+      "headers": { "accept": "application/json" },
       "response": "json"
     },
     "metadata": {
       "url": "https://archive.org/metadata/{row.id}",
-      "headers": {
-        "accept": "application/json"
-      },
+      "headers": { "accept": "application/json" },
       "response": "json",
       "maxBytes": 4194304
     }
@@ -58,46 +33,15 @@
       "terms": {
         "var": "query",
         "pipe": [
-          {
-            "replace": {
-              "pattern": "[()\\[\\]{}\":\\\\^~*?!+/]",
-              "with": " "
-            }
-          },
-          {
-            "replace": {
-              "pattern": "\\b(?:AND|OR|NOT|TO)\\b",
-              "with": " "
-            }
-          },
+          { "replace": { "pattern": "[()\\[\\]{}\":\\\\^~*?!+/]", "with": " " } },
+          { "replace": { "pattern": "\\b(?:AND|OR|NOT|TO)\\b", "with": " " } },
           "collapse",
-          {
-            "split": " "
-          },
-          {
-            "limit": 20
-          },
-          {
-            "join": " AND "
-          }
+          { "split": " " },
+          { "limit": 20 },
+          { "join": " AND " }
         ]
       },
-      "yearFilter": {
-        "var": "year",
-        "pipe": [
-          {
-            "prefix": " AND year:"
-          }
-        ],
-        "if": [
-          {
-            "present": true,
-            "value": {
-              "var": "year"
-            }
-          }
-        ]
-      }
+      "yearFilter": { "var": "year", "pipe": [{ "prefix": " AND year:" }], "if": [{ "present": true, "value": { "var": "year" } }] }
     },
     "kinds": {
       "*": "mediatype:(movies OR audio)",
@@ -105,299 +49,58 @@
       "album": "mediatype:audio AND NOT collection:librivoxaudio",
       "audiobook": "collection:librivoxaudio"
     },
-    "paging": {
-      "type": "page",
-      "start": 1,
-      "size": 20,
-      "total": "response.numFound",
-      "max": 10
-    },
+    "paging": { "type": "page", "start": 1, "size": 20, "total": "response.numFound", "max": 10 },
     "rows": "response.docs",
     "limit": 20,
-    "keep": [
-      {
-        "field": "id",
-        "matches": "^[A-Za-z0-9._-]+$"
-      }
-    ],
+    "keep": [{ "field": "id", "matches": "^[A-Za-z0-9._-]+$" }],
     "fields": {
       "id": "identifier",
-      "title": {
-        "first": [
-          "title",
-          "identifier"
-        ],
-        "pipe": [
-          "collapse"
-        ]
-      },
+      "title": { "first": ["title", "identifier"], "pipe": ["collapse"] },
       "kind": {
         "first": [
-          {
-            "path": "collection",
-            "pipe": [
-              {
-                "filter": {
-                  "equals": "librivoxaudio"
-                }
-              },
-              "first",
-              {
-                "map": {
-                  "librivoxaudio": "audiobook"
-                }
-              }
-            ]
-          },
-          {
-            "path": "mediatype",
-            "pipe": [
-              {
-                "map": {
-                  "movies": "movie",
-                  "audio": "album",
-                  "*": "other"
-                }
-              }
-            ]
-          }
+          { "path": "collection", "pipe": [{ "filter": { "equals": "librivoxaudio" } }, "first", { "map": { "librivoxaudio": "audiobook" } }] },
+          { "path": "mediatype", "pipe": [{ "map": { "movies": "movie", "audio": "album", "*": "other" } }] }
         ]
       },
-      "year": {
-        "first": [
-          "year",
-          "date"
-        ]
-      },
+      "year": { "first": ["year", "date"] },
       "released": "date",
-      "summary": {
-        "path": "description",
-        "pipe": [
-          {
-            "join": " "
-          },
-          "text",
-          {
-            "truncate": 2000
-          }
-        ]
-      },
-      "artist": {
-        "path": "creator",
-        "pipe": [
-          "first"
-        ],
-        "if": [
-          {
-            "field": "kind",
-            "equals": "album"
-          }
-        ]
-      },
+      "summary": { "path": "description", "pipe": [{ "join": " " }, "text", { "truncate": 2000 }] },
+      "artist": { "path": "creator", "pipe": ["first"], "if": [{ "field": "kind", "equals": "album" }] },
       "author": {
         "path": "creator",
-        "pipe": [
-          "first",
-          {
-            "replace": {
-              "pattern": "^(.+?),\\s*(.+?)(?:\\s*\\(?\\d{3,4}\\s*-\\s*\\d{0,4}\\)?)?$",
-              "with": "$2 $1"
-            }
-          }
-        ],
-        "if": [
-          {
-            "field": "kind",
-            "equals": "audiobook"
-          }
-        ]
+        "pipe": ["first", { "replace": { "pattern": "^(.+?),\\s*(.+?)(?:\\s*\\(?\\d{3,4}\\s*-\\s*\\d{0,4}\\)?)?$", "with": "$2 $1" } }],
+        "if": [{ "field": "kind", "equals": "audiobook" }]
       },
-      "studio": {
-        "path": "creator",
-        "pipe": [
-          "first"
-        ],
-        "if": [
-          {
-            "field": "kind",
-            "equals": "movie"
-          }
-        ]
-      },
-      "genres": {
-        "path": "subject",
-        "pipe": [
-          {
-            "split": ";"
-          },
-          {
-            "filter": {
-              "matches": "^.{2,40}$"
-            }
-          },
-          "unique",
-          {
-            "limit": 10
-          }
-        ]
-      },
-      "collections": {
-        "path": "collection",
-        "pipe": [
-          {
-            "filter": {
-              "matches": "^fav-",
-              "not": true
-            }
-          },
-          {
-            "limit": 5
-          }
-        ]
-      },
-      "runtime": {
-        "path": "runtime",
-        "pipe": [
-          "first"
-        ]
-      },
-      "language": {
-        "path": "language",
-        "pipe": [
-          "first"
-        ]
-      },
+      "studio": { "path": "creator", "pipe": ["first"], "if": [{ "field": "kind", "equals": "movie" }] },
+      "genres": { "path": "subject", "pipe": [{ "split": ";" }, { "filter": { "matches": "^.{2,40}$" } }, "unique", { "limit": 10 }] },
+      "collections": { "path": "collection", "pipe": [{ "filter": { "matches": "^fav-", "not": true } }, { "limit": 5 }] },
+      "runtime": { "path": "runtime", "pipe": ["first"] },
+      "language": { "path": "language", "pipe": ["first"] },
       "license": "licenseurl",
       "size": "item_size",
       "infoHash": "btih",
-      "trackers": {
-        "const": [
-          "http://bt1.archive.org:6969/announce",
-          "http://bt2.archive.org:6969/announce"
-        ]
-      },
+      "trackers": { "const": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"] },
       "uploaded": "publicdate",
-      "url": {
-        "field": "id",
-        "pipe": [
-          {
-            "prefix": "https://archive.org/details/"
-          }
-        ]
-      },
-      "poster": {
-        "field": "id",
-        "pipe": [
-          {
-            "prefix": "https://archive.org/cors/"
-          },
-          {
-            "suffix": "/__ia_thumb.jpg"
-          }
-        ]
-      }
+      "url": { "field": "id", "pipe": [{ "prefix": "https://archive.org/details/" }] },
+      "poster": { "field": "id", "pipe": [{ "prefix": "https://archive.org/cors/" }, { "suffix": "/__ia_thumb.jpg" }] }
     }
   },
   "detail": {
     "request": "metadata",
     "fields": {
-      "title": {
-        "path": "metadata.title",
-        "pipe": [
-          "first",
-          "collapse"
-        ]
-      },
-      "year": {
-        "first": [
-          "metadata.year",
-          "metadata.date"
-        ]
-      },
-      "infoHash": {
-        "path": "files[*].btih",
-        "pipe": [
-          "first"
-        ]
-      },
-      "files": {
-        "each": {
-          "rows": "files[*]",
-          "fields": {
-            "path": "name",
-            "size": {
-              "path": "size",
-              "pipe": [
-                "number"
-              ]
-            }
-          }
-        }
-      },
-      "summary": {
-        "path": "metadata.description",
-        "pipe": [
-          {
-            "join": " "
-          },
-          "text",
-          {
-            "truncate": 2000
-          }
-        ]
-      },
-      "directors": {
-        "path": "metadata.director",
-        "if": [
-          {
-            "field": "kind",
-            "equals": "movie"
-          }
-        ]
-      },
-      "narrator": {
-        "path": "metadata.reader",
-        "pipe": [
-          "first"
-        ],
-        "if": [
-          {
-            "field": "kind",
-            "equals": "audiobook"
-          }
-        ]
-      },
-      "runtime": {
-        "path": "metadata.runtime",
-        "pipe": [
-          "first"
-        ]
-      },
-      "language": {
-        "path": "metadata.language",
-        "pipe": [
-          "first"
-        ]
-      },
-      "released": {
-        "path": "metadata.date",
-        "pipe": [
-          "first"
-        ]
-      },
+      "title": { "path": "metadata.title", "pipe": ["first", "collapse"] },
+      "year": { "first": ["metadata.year", "metadata.date"] },
+      "infoHash": { "path": "files[*].btih", "pipe": ["first"] },
+      "files": { "each": { "rows": "files[*]", "fields": { "path": "name", "size": { "path": "size", "pipe": ["number"] } } } },
+      "summary": { "path": "metadata.description", "pipe": [{ "join": " " }, "text", { "truncate": 2000 }] },
+      "directors": { "path": "metadata.director", "if": [{ "field": "kind", "equals": "movie" }] },
+      "narrator": { "path": "metadata.reader", "pipe": ["first"], "if": [{ "field": "kind", "equals": "audiobook" }] },
+      "runtime": { "path": "metadata.runtime", "pipe": ["first"] },
+      "language": { "path": "metadata.language", "pipe": ["first"] },
+      "released": { "path": "metadata.date", "pipe": ["first"] },
       "size": "item_size",
       "license": "metadata.licenseurl",
-      "poster": {
-        "field": "id",
-        "pipe": [
-          {
-            "prefix": "https://archive.org/cors/"
-          },
-          {
-            "suffix": "/__ia_thumb.jpg"
-          }
-        ]
-      }
+      "poster": { "field": "id", "pipe": [{ "prefix": "https://archive.org/cors/" }, { "suffix": "/__ia_thumb.jpg" }] }
     }
   }
 }
