@@ -599,7 +599,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
-                waits for a lookup without an answer (a test scans for others; tests ask the network for no name)
+                waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
+                The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res

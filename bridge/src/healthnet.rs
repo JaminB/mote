@@ -89,7 +89,8 @@ pub enum Refusal {
 enum Outcome {
     Answered(Duration, Vec<(Hash, Counts)>),
     Missed,
-    /// Not asked (its packet budget spent, no socket): no answer and no miss.
+    /// Not asked (its packet budget spent, no socket, no place to look its name up): no answer and
+    /// no miss.
     Skipped,
 }
 
@@ -121,6 +122,8 @@ pub struct Health {
     pub on: std::sync::atomic::AtomicBool,
     /// One DHT sample at a time (held until its lookups have ended, also when the page left).
     pub dht_slot: Arc<tokio::sync::Semaphore>,
+    /// Where its names are looked up (`names::places`).
+    places: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     dns: Mutex<HashMap<String, Vec<SocketAddr>>>,
     #[cfg(test)]
@@ -161,6 +164,7 @@ impl Health {
             round: Arc::default(),
             on: std::sync::atomic::AtomicBool::new(true),
             dht_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            places: crate::names::places(),
             #[cfg(test)]
             dns: Mutex::default(),
             #[cfg(test)]
@@ -327,8 +331,8 @@ impl Health {
         while let Some(r) = set.join_next().await {
             let Ok((t, hashes, a)) = r else { continue };
             match a {
-                None => done.push((vec![t], Outcome::Missed)),
-                Some(a) => match groups.iter_mut().find(|g| g.0 == a) {
+                Err(o) => done.push((vec![t], o)),
+                Ok(a) => match groups.iter_mut().find(|g| g.0 == a) {
                     Some(g) => {
                         g.1.push(t);
                         for h in hashes {
@@ -416,45 +420,57 @@ impl Health {
     }
 
     /// The tracker's checked IPv4 address: pinned for `PIN_TTL`, else its name resolved within
-    /// `DNS` (and the round), every address checked, the first IPv4 one taken.
-    async fn address(&self, t: &str, deadline: tokio::time::Instant) -> Option<SocketAddr> {
-        let (name, port) = match self.scope.target(t)? {
+    /// `DNS` (and the round), every address checked, the first IPv4 one taken. When too many
+    /// other names have no answer, this one was not asked, which says nothing about the tracker.
+    async fn address(
+        &self,
+        t: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<SocketAddr, Outcome> {
+        let (name, port) = match self.scope.target(t).ok_or(Outcome::Missed)? {
             TrackerTarget::Addr(a) => {
-                return (a.is_ipv4() && self.scope.addrs_ok(&[a])).then_some(a)
+                return (a.is_ipv4() && self.scope.addrs_ok(&[a]))
+                    .then_some(a)
+                    .ok_or(Outcome::Missed)
             }
             TrackerTarget::Name(n, p) => (n, p),
         };
         let now = Instant::now();
         if let Some((a, at)) = self.inner.lock().unwrap().pins.get(t) {
             if now.saturating_duration_since(*at) < health::PIN_TTL {
-                return Some(*a);
+                return Ok(*a);
             }
         }
         let until = deadline.min(tokio::time::Instant::now() + health::DNS);
-        let addrs = tokio::time::timeout_at(until, self.lookup(&name, port))
-            .await
-            .ok()
-            .flatten()?;
-        if !self.scope.addrs_ok(&addrs) {
-            return None;
-        }
-        let a = *addrs.iter().find(|a| a.is_ipv4())?;
+        let place = tokio::time::timeout_at(until, self.places.clone().acquire_owned());
+        let Ok(Ok(place)) = place.await else {
+            return Err(Outcome::Skipped);
+        };
+        let addrs = tokio::time::timeout_at(until, self.lookup(place, &name, port)).await;
+        let addrs = addrs.ok().flatten().filter(|a| self.scope.addrs_ok(a));
+        let a = addrs.and_then(|a| a.into_iter().find(SocketAddr::is_ipv4));
+        let a = a.ok_or(Outcome::Missed)?;
         self.inner
             .lock()
             .unwrap()
             .pins
             .insert(t.to_string(), (a, Instant::now()));
-        Some(a)
+        Ok(a)
     }
 
-    async fn lookup(&self, name: &str, port: u16) -> Option<Vec<SocketAddr>> {
+    async fn lookup(
+        &self,
+        place: tokio::sync::OwnedSemaphorePermit,
+        name: &str,
+        port: u16,
+    ) -> Option<Vec<SocketAddr>> {
         #[cfg(test)]
         if self.scope == Scope::TestLoopback {
             self.lookups
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return self.dns.lock().unwrap().get(name).cloned();
         }
-        crate::names::lookup(name, port).await.ok()
+        crate::names::lookup(place, name, port).await.ok()
     }
 
     /// One datagram out, its answer back (from `to` only, the same transaction), or nothing by the
@@ -904,6 +920,30 @@ mod tests {
         let (_, tr) = h.check(&[ask(3)], &[bad]).await;
         assert_eq!(tr, (1, 0));
         assert_eq!(f.packets.load(Ordering::SeqCst), 3);
+    }
+
+    /// Silent names of others took every place: that is no miss of this tracker's, which would leave
+    /// it out for ten minutes after three.
+    #[tokio::test]
+    async fn no_place_for_a_lookup_is_no_miss() {
+        let f = fake(Act::Good).await;
+        let named = format!("udp://tracker.example.org:{}/announce", port_of(&f.url));
+        let mut h = net();
+        let places = Arc::new(tokio::sync::Semaphore::new(1));
+        Arc::get_mut(&mut h).unwrap().places = places.clone();
+        h.dns.lock().unwrap().insert(
+            "tracker.example.org".into(),
+            vec![format!("127.0.0.1:{}", port_of(&f.url)).parse().unwrap()],
+        );
+        let taken = places.acquire_owned().await.unwrap();
+        for i in 0..health::MISSES as u8 {
+            let (_, tr) = h.check(&[ask(i)], std::slice::from_ref(&named)).await;
+            assert_eq!(tr, (0, 0));
+        }
+        assert_eq!(h.lookups.load(Ordering::SeqCst), 0);
+        drop(taken);
+        let (facts, tr) = h.check(&[ask(9)], std::slice::from_ref(&named)).await;
+        assert_eq!((facts[0].1.state, tr), (State::Fresh, (1, 1)));
     }
 
     #[tokio::test]

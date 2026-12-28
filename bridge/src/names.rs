@@ -1,27 +1,44 @@
 //! Name lookups that nobody has to wait for. The system's lookup cannot be cancelled, and without
 //! an answer from the network it takes its time (5 s a try, often 20 s in all). On the runtime's
 //! own blocking threads, as `tokio::net::lookup_host` does it, each end of the bridge waited for
-//! it: the app waited, and after 30 s was told `hung`. Here each has a plain thread, which holds a name and
-//! nothing of the bridge, and may outlive it.
+//! it: the app waited, and after 30 s was told `hung`. Here each has a plain thread, which holds a
+//! name, its place, and nothing of the bridge, and may outlive it.
 
 use std::{
     io,
     net::{SocketAddr, ToSocketAddrs},
+    sync::{Arc, LazyLock},
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// The addresses of `name`. Callers limit how many run at once.
-pub async fn lookup(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+/// Lookups of tracker names at once, for loads and stream health together. `/fetch` has places of
+/// its own (`fetch.rs`), so silent trackers never keep a plugin or an update waiting.
+pub const PLACES: usize = 128;
+
+/// The places for tracker names: one set for the whole process, so a bridge started again in its
+/// app counts the threads the last one left.
+pub fn places() -> Arc<Semaphore> {
+    static ALL: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(PLACES)));
+    ALL.clone()
+}
+
+/// The addresses of `name`. The thread gives `place` back when the system has answered, however
+/// long ago the caller left: that alone limits how many threads there are.
+pub async fn lookup(
+    place: OwnedSemaphorePermit,
+    name: &str,
+    port: u16,
+) -> io::Result<Vec<SocketAddr>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let name = name.to_string();
     #[cfg(test)]
-    let stuck = tests::stuck_here();
+    let who = tests::who(&name);
     std::thread::Builder::new()
         .name("mote-name".into())
         .spawn(move || {
+            let _place = place;
             #[cfg(test)]
-            tests::before(stuck, &name);
-            #[cfg(test)]
-            if !tests::here(&name) {
+            if !tests::here(who, &name) {
                 return;
             }
             let _ = tx.send(
@@ -38,66 +55,77 @@ pub async fn lookup(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use std::sync::{Condvar, Mutex};
+    use std::{
+        collections::HashMap,
+        sync::{Condvar, Mutex},
+    };
 
-    /// Lookups a bridge of `host.rs` asks for hang while there is a `Stuck`; how many do.
-    static STUCK: (Mutex<Option<usize>>, Condvar) = (Mutex::new(None), Condvar::new());
+    /// Whose lookups hang now, and how many of them do.
+    static STUCK: LazyLock<(Mutex<HashMap<&str, usize>>, Condvar)> =
+        LazyLock::new(Default::default);
 
-    /// Only `host.rs`'s own tests make one, one at a time.
-    #[cfg(not(windows))]
-    pub struct Stuck;
+    /// The end of a name whose lookup hangs while there is a `Stuck` for it.
+    pub const HANGS: &str = ".hangs.example";
 
-    #[cfg(not(windows))]
+    /// Lookups hang while it lives: of names ending in `HANGS`, or all that a bridge of `host.rs`
+    /// asks for (`THREAD`). One at a time of each.
+    pub struct Stuck(&'static str);
+
     impl Stuck {
-        pub fn new() -> Stuck {
-            *STUCK.0.lock().unwrap() = Some(0);
-            Stuck
+        pub fn new(who: &'static str) -> Stuck {
+            assert!(STUCK.0.lock().unwrap().insert(who, 0).is_none());
+            Stuck(who)
         }
 
         pub fn count(&self) -> usize {
-            STUCK.0.lock().unwrap().unwrap()
+            STUCK.0.lock().unwrap()[self.0]
         }
     }
 
-    #[cfg(not(windows))]
     impl Drop for Stuck {
         fn drop(&mut self) {
-            *STUCK.0.lock().unwrap() = None;
+            STUCK.0.lock().unwrap().remove(self.0);
             STUCK.1.notify_all();
         }
     }
 
-    pub(super) fn stuck_here() -> bool {
-        std::thread::current().name() == Some(crate::host::THREAD)
+    pub(super) fn who(name: &str) -> &'static str {
+        let asks = std::thread::current();
+        [HANGS, crate::host::THREAD]
+            .into_iter()
+            .find(|w| name.ends_with(*w) || asks.name() == Some(*w))
+            .unwrap_or("")
     }
 
-    pub(super) fn before(stuck: bool, name: &str) {
-        let mut g = STUCK.0.lock().unwrap();
-        if !stuck || here(name) {
-            return;
-        }
-        if let Some(n) = g.as_mut() {
-            *n += 1;
-        }
-        while g.is_some() {
-            g = STUCK.1.wait(g).unwrap();
-        }
-    }
-
-    /// Tests ask the network for no name.
-    pub(super) fn here(name: &str) -> bool {
-        name == "localhost"
+    /// Hangs if it should, then: may the system be asked? Tests ask the network for no name.
+    pub(super) fn here(who: &'static str, name: &str) -> bool {
+        if name == "localhost"
             || name.ends_with(".localhost")
             || name.parse::<std::net::IpAddr>().is_ok()
+        {
+            return true;
+        }
+        let mut g = STUCK.0.lock().unwrap();
+        if let Some(n) = g.get_mut(who) {
+            *n += 1;
+        }
+        while g.contains_key(who) {
+            g = STUCK.1.wait(g).unwrap();
+        }
+        false
+    }
+
+    async fn ask(name: &str) -> io::Result<Vec<SocketAddr>> {
+        lookup(places().acquire_owned().await.unwrap(), name, 7).await
     }
 
     #[tokio::test]
     async fn a_name_is_answered_or_not_found() {
-        let a = lookup("localhost", 7).await.unwrap();
+        let a = ask("localhost").await.unwrap();
         assert!(!a.is_empty() && a.iter().all(|a| a.ip().is_loopback() && a.port() == 7));
-        let a = lookup("127.0.0.1", 7).await.unwrap();
+        let a = ask("127.0.0.1").await.unwrap();
         assert_eq!(a, ["127.0.0.1:7".parse().unwrap()]);
-        assert!(lookup("tracker.example", 7).await.is_err());
+        assert!(ask("tracker.example").await.is_err());
     }
 
     /// Every other way would hold up the end of the bridge.
