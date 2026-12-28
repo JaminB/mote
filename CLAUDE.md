@@ -835,8 +835,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
 * Out of sight Mote works on only for what the user started: a film that plays or still loads, files to keep or warm, copies being written
-  (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**). It begins in `onPause`, while the app is still in
-  sight: later Android may refuse. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
+  (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**, and **Pause** or **Play** for what plays). For what plays it begins when that begins, with Mote in
+  sight: on a slow phone even `onPause` is too late for the sound. For downloads and copies it begins in `onPause`, while the app is still in sight: later Android may refuse.
+  What is paused keeps it for ten minutes, so that **Play** works. **Stop** with Mote in sight ends only what plays. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
   A film ends there when it has not moved for five minutes, a download when nothing arrived for 30, or just before Android's six hours; the last
   two are said, and the bridge is told to stop too: everything, or while a film plays on all but what is watched (`{"except":"watched"}`), and everything when the film ends. The notification names no title: it is read on a locked phone.
 * The end has one order: "stop fetching" answered (asked twice, else the page and its bridge go), the bridge closed and saved, then the
