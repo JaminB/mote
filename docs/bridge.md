@@ -225,6 +225,8 @@ Flags are for running the bridge by hand. A copy started with any flag other tha
 | `--version`, `-V` | Print the version and exit. |
 | `--licenses` | Print Mote's licence, and the notice and licence of librqbit, the BitTorrent library built into the bridge, and exit. Bridges up to 0.8.0 do not know it and start as usual. |
 
+A bridge does not start when `--site`, `--data-dir`, `--cache-dir` or `--keep-dir` has no value after it, or is written with `=`. It says which one in its console and, from 0.10.2, in [its log](#the-log).
+
 ## Where its files are
 
 | System | Library and settings | Cache | Kept files |
