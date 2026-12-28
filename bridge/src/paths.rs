@@ -80,6 +80,9 @@ pub struct Dirs {
     pub cache: PathBuf,
     /// Files the user chose to keep, never evicted.
     pub keep: PathBuf,
+    /// Holds librqbit's own state (`crate::SESSION_DIR`): which pieces it checked, and its list. The cache
+    /// directory, but `data` inside an app, where other apps may write to the cache.
+    pub engine: PathBuf,
 }
 
 /// Default directories per OS, overridden by flags. Errors if a directory cannot be
@@ -96,6 +99,7 @@ pub fn resolve_dirs(env: &Env, flags: &DirFlags) -> Result<Dirs, String> {
             data: data.clone(),
             cache: cache.clone(),
             keep: keep.clone(),
+            engine: cache.clone(),
         });
     }
     let (data, cache, keep) = match env.os {
@@ -149,9 +153,11 @@ pub fn resolve_dirs(env: &Env, flags: &DirFlags) -> Result<Dirs, String> {
             )
         }
     };
+    let cache = flags.cache.clone().unwrap_or(cache);
     check_dirs(Dirs {
         data: flags.data.clone().unwrap_or(data),
-        cache: flags.cache.clone().unwrap_or(cache),
+        engine: cache.clone(),
+        cache,
         keep: flags.keep.clone().unwrap_or(keep),
     })
 }
