@@ -475,6 +475,7 @@ mod tests {
             data: d.clone(),
             cache: d.join("cache"),
             keep: d.join("keep"),
+            engine: d.join("cache"),
         };
         let store = Store::new(dirs, true, 1000);
         let e = entry(vec![

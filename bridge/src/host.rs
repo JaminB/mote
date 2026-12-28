@@ -10,10 +10,10 @@
 //!
 //! Everything goes in and out as JSON text and nothing panics out of here.
 
-use crate::{log, paths, run, Flags, Held, Restart, Start, SITE};
+use crate::{cache, log, paths, run, settings, share, space, Flags, Held, Restart, Start, SITE};
 use serde_json::{json, Value};
 use std::{
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{mpsc, Condvar, LazyLock, Mutex, MutexGuard, Once},
     time::Duration,
 };
@@ -33,6 +33,19 @@ struct Config {
     origin: String,
     site: String,
     dirs: paths::DirFlags,
+    /// The device's name as other Motes see it.
+    device: Option<String>,
+    cache_limit: Option<u64>,
+}
+
+/// The least a cache limit from the app, or worked out here, may be.
+const LEAST_CACHE: u64 = 1_000_000_000;
+
+/// The cache limit while the owner has set none: a quarter of what the cache could have, which is the free
+/// space and what it holds already, so that it does not shrink as it fills.
+fn default_limit(free: Option<u64>, taken: u64) -> u64 {
+    let could = free.map_or(0, |f| f.saturating_add(taken));
+    (could / 4).clamp(LEAST_CACHE, cache::DEFAULT_CACHE_LIMIT)
 }
 
 /// `https://` and a host name, nothing else: what a browser writes as an origin, compared whole.
@@ -66,6 +79,9 @@ impl Config {
         };
         let origin = word("origin")?.ok_or("origin is missing")?;
         let site = word("site")?.unwrap_or_else(|| SITE.trim_end_matches('/').to_string());
+        let device = word("name")?
+            .map(|n| share::usable_name(&n))
+            .filter(|n| !n.is_empty());
         let mut dir = |k: &str| -> Result<PathBuf, String> {
             let p = PathBuf::from(word(k)?.ok_or(format!("{k} is missing"))?);
             let plain = !p.components().any(|c| c == Component::ParentDir);
@@ -79,6 +95,15 @@ impl Config {
             data: dir("data")?,
             cache: dir("cache")?,
             keep: dir("keep")?,
+            engine: PathBuf::new(), // `choose_dirs`
+        };
+        let cache_limit = match m.remove("cacheLimit") {
+            None => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|n| (LEAST_CACHE..=settings::MAX_CACHE).contains(n))
+                    .ok_or("cacheLimit must be a number of bytes, 1 GB or more")?,
+            ),
         };
         if let Some(k) = m.keys().next() {
             return Err(format!("unknown key {k:?}"));
@@ -99,6 +124,8 @@ impl Config {
                 cache: Some(dirs.cache),
                 keep: Some(dirs.keep),
             },
+            device,
+            cache_limit,
         })
     }
 }
@@ -181,11 +208,18 @@ pub(crate) struct Link {
     host: &'static Host,
     pub origin: String,
     pub site: String,
+    pub device: Option<String>,
+    cache_limit: Option<u64>,
     stop: watch::Receiver<bool>,
     first: mpsc::Sender<First>,
 }
 
 impl Link {
+    pub fn cache_default(&self, cache: &Path) -> u64 {
+        self.cache_limit
+            .unwrap_or_else(|| default_limit(space::free(cache), space::taken(cache)))
+    }
+
     /// The API's port is bound.
     pub fn listening(&self, port: u16, token: &str) {
         if self.host.running(port) {
@@ -263,6 +297,8 @@ impl Host {
             host: self,
             origin: config.origin,
             site: config.site,
+            device: config.device,
+            cache_limit: config.cache_limit,
             stop,
             first,
         };
@@ -475,6 +511,28 @@ mod tests {
             g.as_object_mut().unwrap().remove(k);
             Config::parse(&g.to_string())
         };
+        assert_eq!((c.device, c.cache_limit), (None, None));
+        assert_eq!(
+            with("name", json!(" My\u{202e} phone "))
+                .unwrap()
+                .device
+                .as_deref(),
+            Some("My phone")
+        );
+        assert_eq!(with("name", json!("localhost")).unwrap().device, None);
+        assert!(with("name", json!(7)).is_err());
+        let limit = |v| with("cacheLimit", v).map(|c| c.cache_limit);
+        assert_eq!(limit(json!(1_000_000_000)), Ok(Some(1_000_000_000)));
+        for bad in [
+            json!(999_999_999),
+            json!(-1),
+            json!(2e9),
+            json!("2GB"),
+            json!(null),
+            json!(u64::MAX),
+        ] {
+            assert!(limit(bad.clone()).is_err(), "{bad}");
+        }
         assert_eq!(without("site").unwrap().site, SITE.trim_end_matches('/'));
         for k in ["v", "origin", "data", "cache", "keep"] {
             assert!(without(k).unwrap_err().starts_with(k), "{k}");
@@ -531,6 +589,21 @@ mod tests {
     }
 
     #[test]
+    fn a_small_disk_gets_a_small_cache() {
+        const GB: u64 = 1_000_000_000;
+        assert_eq!(default_limit(Some(40 * GB), 0), 10 * GB);
+        assert_eq!(
+            default_limit(Some(32 * GB), 8 * GB),
+            10 * GB,
+            "the same as it fills"
+        );
+        assert_eq!(default_limit(Some(500 * GB), 0), 20 * GB);
+        assert_eq!(default_limit(Some(GB), 0), GB);
+        assert_eq!(default_limit(None, 100 * GB), GB, "unknown");
+        assert_eq!(default_limit(Some(u64::MAX), u64::MAX), 20 * GB);
+    }
+
+    #[test]
     fn a_failure_names_no_path() {
         let f = Failure::new(
             "start",
@@ -581,8 +654,8 @@ mod tests {
     mod whole {
         use super::*;
         use crate::settings::{Settings, FILE};
+        use crate::SESSION_DIR;
         use std::io::{Read, Write};
-        use std::path::Path;
 
         /// A bridge logs, and counts panics, for the whole process: one test with one at a time.
         static ALONE: Mutex<()> = Mutex::new(());
@@ -605,6 +678,7 @@ mod tests {
             let c = json!({
                 "v": 1, "origin": ORIGIN, "site": "https://mote.example",
                 "data": d.join("data"), "cache": d.join("cache"), "keep": d.join("keep"),
+                "name": "A phone", "cacheLimit": 3_000_000_000u64,
             });
             (d, c.to_string())
         }
@@ -694,6 +768,16 @@ mod tests {
             assert_eq!(b["site"], "https://mote.example");
             assert_eq!(b["origins"], json!([ORIGIN]));
             assert_eq!(b["persistent"], true);
+            assert_eq!(b["cacheDefault"], 3_000_000_000u64);
+            assert_eq!(b["cacheLimit"], 3_000_000_000u64);
+            let share = ask(port, &token, "GET", "/share", ORIGIN).1;
+            assert_eq!(
+                (&share["name"], &share["site"]),
+                (&json!("A phone"), &json!("https://mote.example"))
+            );
+            // what the engine trusts is out of other apps' reach
+            assert!(d.join("data").join(SESSION_DIR).is_dir());
+            assert!(!d.join("cache").join(SESSION_DIR).exists());
             // one origin, and neither the site nor a built-in one
             for o in ["https://mote.example", SITE, "null"] {
                 assert_eq!(ask(port, &token, "GET", "/bridge", o).0, 403, "{o}");

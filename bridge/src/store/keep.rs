@@ -698,7 +698,7 @@ async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Ge
     store.mark_dirty();
     store.save_soon();
     if let Some(have) = &out.resume {
-        if let Err(e) = put_resume_off(&store.dirs.cache, &hx, have).await {
+        if let Err(e) = put_resume_off(&store.dirs.engine, &hx, have).await {
             elogln!("cache: resume data of {hx}: {e}");
         }
     }
@@ -837,7 +837,7 @@ async fn keep_batch(
     let mut out = take_out(session, store, id, Resume::Keep).await;
     // on disk at once: a crash before the first file lands costs no check of every piece
     if let Some(have) = &out.resume {
-        if let Err(e) = put_resume_off(&store.dirs.cache, hx, have).await {
+        if let Err(e) = put_resume_off(&store.dirs.engine, hx, have).await {
             elogln!("cache: resume data of {hx}: {e}");
         }
     }
@@ -1636,7 +1636,7 @@ pub(super) async fn move_from_keep(app: &App, hx: &str, i: usize) -> Result<(), 
     take_out(&app.session, &app.store, id, Resume::Discard)
         .await
         .discard();
-    forget_pieces(&app.store.unloaded, &app.store.dirs.cache, hx);
+    forget_pieces(&app.store.unloaded, &app.store.dirs.engine, hx);
     let moved = move_file(&src, &dst);
     if moved.is_ok() {
         prune_keep_dirs(app, &src);
