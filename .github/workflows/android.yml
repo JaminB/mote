@@ -126,7 +126,9 @@ jobs:
           ls -l mote-debug.apk
           sha256sum mote-debug.apk
       # Without the library the app can only say that it has no bridge, so its name says it too; also when it is a pull request's.
+      # none of a stranger's code: it would be signed with the test key and install over a real test build
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: ${{ needs.native.outputs.have == 'yes' && 'mote-android-debug' || 'mote-android-debug-WITHOUT-BRIDGE' }}${{ github.event_name == 'pull_request' && format('-pr{0}', github.event.number) || '' }}
           path: mote-debug.apk

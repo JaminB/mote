@@ -765,7 +765,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
 * `android/debug.keystore` is public on purpose: it signs debug builds alone (`watch.mote.app.debug`, never the real app), protects nothing and says
-  only "a test build", so that one installs over another and keeps the library. A release (`watch.mote.app`) is not built without its own key
+  only "a test build", so that one installs over another and keeps the library. Beside every APK goes: "Anyone can build an app that installs over this one and then reads everything in it, including saved keys. Install only the file we give you, and check its SHA-256." with that sum. A release (`watch.mote.app`) is not built without its own key
   and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
   the first and looks for the library.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
