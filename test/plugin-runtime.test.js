@@ -161,6 +161,23 @@ describe('plugin-sandbox', () => {
     expect(frameHtml('n1')).toContain('<script nonce="n1">' + BOOTSTRAP)
   })
 
+  it('starts one worker, hands it the port and leaves its address alone', () => {
+    const did = []
+    const parent = { postMessage: m => did.push(m) }
+    let hear = null
+    class Worker { constructor (u) { did.push(u) } postMessage (m, ports) { did.push([m, ports]) } }
+    const URL = { createObjectURL: b => 'blob:' + b.parts[0], revokeObjectURL: () => did.push('revoked') }
+    class Blob { constructor (parts) { this.parts = parts } }
+    // eslint-disable-next-line no-new-func
+    new Function('addEventListener', 'parent', 'URL', 'Worker', 'Blob', BOOTSTRAP)((t, f) => { hear = f }, parent, URL, Worker, Blob)
+    hear({ source: {}, data: { t: 'boot', src: 'x' }, ports: ['port'] }) // not the page
+    const boot = { source: parent, data: { t: 'boot', src: 'code' }, ports: ['port'] }
+    hear(boot)
+    hear(boot)
+    // revoked at once, the WebView would find nothing there: it reads the address later
+    expect(did).toEqual([{ t: 'loaded' }, 'blob:code', [{ t: 'port' }, ['port']]])
+  })
+
   const env = () => {
     const listeners = new Set()
     const win = { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) }

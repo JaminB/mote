@@ -35,6 +35,8 @@ export function frameCsp (nonce) {
 
 // The bootstrap: accepts exactly one boot message from the parent window, starts the worker, hands it
 // the port. Written as source text, so it uses nothing from outside itself.
+// The worker's blob: address is never revoked: Android's WebView reads it only after `new Worker` has returned, and a
+// revoked one starts no plugin. It ends with the frame, and the worker has no Worker left to use it with (lockdown).
 export const BOOTSTRAP = `(function () {
   'use strict';
   var started = false;
@@ -45,7 +47,6 @@ export const BOOTSTRAP = `(function () {
     var url = URL.createObjectURL(new Blob([d.src], { type: 'text/javascript' }));
     var w;
     try { w = new Worker(url); } catch (e) { parent.postMessage({ t: 'error', m: 'the worker did not start: ' + String(e && e.message) }, '*'); return; }
-    URL.revokeObjectURL(url);
     w.onerror = function (e) { e.preventDefault(); parent.postMessage({ t: 'error', m: String(e.message || 'error').slice(0, 300) }, '*'); };
     w.postMessage({ t: 'port' }, [ev.ports[0]]);
   });
