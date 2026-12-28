@@ -3581,7 +3581,10 @@ async function dropRow (keep) {
   LV.held = null
   m.row.classList.remove('held')
   if (keep && m.at !== m.from) await changeList(m.id, lib.moveInPlaylist(m.id, { at: m.from, h: m.entry.h, i: m.entry.i }, m.at), { from: m.from, to: m.at })
-  else refreshSection(true)
+  else {
+    if (m.row.isConnected) shiftRow(m.row, m.from) // a dialog the press opened keeps the page from being drawn again
+    refreshSection(true)
+  }
 }
 addEventListener('hashchange', () => { LV.held = null })
 
