@@ -145,7 +145,18 @@ describe('sweeps() counts at least what changes', () => {
   })
   it('letters by their strokes, as measured in a browser: the test above draws words as blocks and cannot see them', () => {
     const l = { shape: 'text', align: 'left' }; const count = say => sweeps(l, ...[0, 0.1].map(x => formOf(l, { x, y: 0.5 }, W, H, { say, long: 40, size: 20 })), W, H) / (20 * 0.1 * W)
-    for (const [say, n] of [['a', 4], ['Tide', 16], ['\u0e17', 4], ['\u2019', 4], ['\u0bf5', 16], ['\u0914', 16], ['\u102a', 16], ['\u24fe', 16], ['\u2500', 16], ['\u2593', 16], ['\u6f6e', 16], ['a\u6f6e', 20], ['\u{1f30a}', 16]]) expect(count(say), say).toBeCloseTo(n, 6)
+    for (const say of ['a', 'é', 'ß', 'я', 'ω', '7', '\u0e17', '\u2019', '\u05d0']) expect(count(say), say).toBeCloseTo(4, 6)
+    for (const say of ['M', 'É', 'Ŵ', 'Ẁ', 'Ж', 'Ω']) expect(count(say), say).toBeCloseTo(6, 6)
+    for (const say of ['\u0bf5', '\u0914', '\u102a', '\u24fe', '\u2500', '\u2593', '\u6f6e', '\uff2d', '\u{1f30a}']) expect(count(say), say).toBeCloseTo(21, 6)
+    expect(count('Tide a\u6f6e')).toBeCloseTo(6 + 5 * 4 + 21, 6) // letter by letter, the space too
+  })
+  it('a title all in capitals: drawn in lower case, and no faster than the same in lower case', () => {
+    const l = { shape: 'text', field: 'title', color: 'ink', x: go('beat', 0.5), y: 0.5, size: 0.3 }; const s = [{}, {}]
+    const [low, high] = ['mmmm wwww', 'MMMM WWWW'].map((title, k) => played([l], { n: 20, on: { ...song, title }, s: s[k] }).calls)
+    expect(high).toEqual(low)
+    const x = s[1].shown[0][0].x; expect(x).toBeGreaterThan(0)
+    const { say, size } = s[1].text[0][300]; expect(say).toBe('mmmm wwww')
+    expect(x * 1280 * size * 9 * 4).toBeLessThanOrEqual(SWEPT * 20 / 60) // 9 signs of 4 edges each
   })
   it('and around() and paints() at least what is drawn', () => {
     for (const shape of Object.keys(SHAPES).filter(s => s !== 'cover' && s !== 'text')) {
