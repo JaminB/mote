@@ -21,15 +21,7 @@ root () { # adb as root; right after the start its connection can still close un
   echo '::error::adb does not become root'
   return 1
 }
-settled () { # Android answers
-  local i
-  for i in $(seq 60); do
-    if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && adb shell pm path android > /dev/null 2>&1 && adb shell am get-current-user > /dev/null 2>&1; then return 0; fi
-    sleep 3
-  done
-  echo '::error::Android does not come back'
-  return 1
-}
+settled () { bash android/ready.sh; }
 
 # The Android 10 emulator sometimes starts its system before that has been told how much memory Java may have. It then runs with 16 MB
 # instead of 512 and can die of that, whatever the tests do. Started once more it knows. (The emulator action's heap-size would not
@@ -47,6 +39,7 @@ adb logcat > "$out/log.txt" &
 logs=$!
 trap 'kill $logs 2> /dev/null || true' EXIT
 
+settled # the emulator action goes on at "boot completed", which is too early for an install
 adb install -r "$apks/github/debug/app-github-debug.apk"
 adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk"
 bash android/quiet.sh
