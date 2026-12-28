@@ -95,7 +95,7 @@ A wrong match is still possible when the site's answer holds only an unrelated w
 - A song whose torrent you removed keeps its row and says **not in this library**. **add it back** adds the torrent again and opens its page. The song can play once its list of files has arrived, so somebody has to share the torrent.
 - A song that only a linked library has says which one. Playing it adds its torrent to yours.
 
-Your lists are part of the library: with the bridge every paired browser has them, and a library file saves them under **edits**. If two browsers change the same list at the same moment, one of the two changes is lost. There can be 200 lists of 1,000 songs each, as far as the browser's storage has room. When it has none, the page says so: such a list is gone when you close the page, unless you use the bridge.
+Your lists are part of the library: with the bridge every paired browser has them, and a library file saves them under **edits**. If two browsers change the same list at the same moment, one of the two changes is lost. There can be 200 lists of 1,000 songs each, as far as the browser's storage has room. When it has none, the page says so: such a list is gone when you close the page, unless you use the bridge. The torrents go first: when your library grows and takes the room of a list that was stored, Mote tells you once, wherever you are, and offers the **backup** page. A library file keeps the list; removing torrents or songs makes room.
 
 ## What it does not do
 

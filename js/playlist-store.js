@@ -35,6 +35,7 @@ export class PlaylistStore {
     this.docs = new Map() // id -> document, tombstones too; a document is never changed in place
     this.dirty = new Set() // ids whose document is not on disk as it is here
     this.waiting = new Set() // of those, the ones there was no room for
+    this.pushed = new Set() // lists that were on disk and lost their place to the library, here or in another tab
     this.seen = new Map() // id -> the text on disk this tab last read or wrote
     this.aside = new Map() // key -> text taken off the disk by withRoom and not back yet
     this.unread = new Set() // ids of what was put back that this tab has not read
@@ -61,6 +62,19 @@ export class PlaylistStore {
   }
 
   async read (id, text) { try { return listDoc(id, await decode(text)) } catch { return null } }
+  // Its key is gone, the document is still here.
+  lost (id) {
+    this.seen.delete(id); this.dirty.add(id); this.waiting.add(id)
+    if (!D.isTomb(this.docs.get(id))) this.pushed.add(id)
+  }
+
+  /** The lists pushed out since the last call that still have no place on disk. */
+  takePushed () {
+    const ids = [...this.pushed].filter(id => this.waiting.has(id) && !D.isTomb(this.docs.get(id)))
+    this.pushed.clear()
+    return ids
+  }
+
   onDisk (id, text) { this.seen.set(id, text); this.dirty.delete(id); this.waiting.delete(id) }
 
   async load () {
@@ -129,7 +143,7 @@ export class PlaylistStore {
     const raw = this.storage.getItem(key)
     if (!D.isPlaylistId(id) || raw === (this.seen.get(id) ?? null)) return false
     const ours = this.docs.get(id)
-    if (raw == null) { this.seen.delete(id); this.dirty.add(id); this.waiting.add(id); return false } // no room there: this tab still has it
+    if (raw == null) { this.lost(id); return false } // no room there: this tab still has it
     const other = await this.read(id, raw)
     if (!other || this.docs.get(id) !== ours || this.storage.getItem(key) !== raw) return false // the next save or event settles it
     const same = !!ours && D.canon(other) === D.canon(ours)
@@ -142,7 +156,7 @@ export class PlaylistStore {
   drop (id) {
     const key = LIST_PREFIX + id
     if (this.storage.getItem(key) === this.seen.get(id)) this.storage.removeItem(key)
-    for (const m of [this.docs, this.dirty, this.waiting, this.seen]) m.delete(id)
+    for (const m of [this.docs, this.dirty, this.waiting, this.pushed, this.seen]) m.delete(id)
   }
 
   /**
@@ -184,7 +198,7 @@ export class PlaylistStore {
       if (this.storage.getItem(key) == null && !this.write(key, text)) {
         // what this tab does not have in memory (another tab's change, one it cannot read) stays aside for the next try
         if (this.seen.get(id) !== text) continue
-        this.seen.delete(id); this.dirty.add(id); this.waiting.add(id)
+        this.lost(id)
       }
       this.aside.delete(key)
       if (this.seen.has(id) ? this.seen.get(id) !== text : !this.dirty.has(id)) this.unread.add(id)

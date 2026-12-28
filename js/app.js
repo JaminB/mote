@@ -39,7 +39,7 @@ import { openIdb } from './idb.js'
 import { BOX_ONLY } from './front.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
-import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, gripKey, songsOfRows, keepPlace, standAt, idsAfter, spareNo, everyEntry } from './listview.js'
+import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, pushedLine, gripKey, songsOfRows, keepPlace, standAt, idsAfter, spareNo, everyEntry } from './listview.js'
 import { songsOfItem, songOfTrack, chooserRows, newWhy, newOnes, askAgain as askTwice, addedWords, addedRefs, farLine, sameSongs } from './adding.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
@@ -9362,6 +9362,13 @@ lib.onError(kind => {
   // the player's state is the first thing to give when the library does not fit (once: nothing is written after it)
   if ((kind === 'index' || lib.status().legacy) && NOW.giveWay()) return void lib.flush()
   const k = STORE_WORDS[kind] ? kind : 'index'; if (!warned.has(k)) { warned.add(k); toast(STORE_WORDS[k], 'bad') }
+})
+// Seen, not only shown: with the page hidden it waits until the user is back.
+lib.onPushedOut(names => {
+  const tell = () => toast(pushedLine(names), 'bad', { label: 'backup', run: () => { location.hash = href.backup() } })
+  if (!document.hidden) return tell()
+  const back = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', back); tell() } }
+  document.addEventListener('visibilitychange', back)
 })
 // Above the start: from here on the module waits, and what runs meanwhile finds every const and let ready (lint:
 // names/ready-before-start).
