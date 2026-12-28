@@ -236,6 +236,7 @@ describe('plugin-view: review fixes', () => {
 })
 
 describe('plugin-view: what Mote\'s own shelves may name', () => {
+  const all = (el, tag) => el.all().filter(e => e.tagName === tag.toUpperCase())
   const own = { ...ctx, own: true }
   const look = (tree, poster = id => 'https://images.example/' + id) => render(check(tree, own), { h, icon: () => null, emit: () => {}, href: a => a.route != null ? '#' + a.route : null, image: () => null, poster, label: 'P' })
   it('a poster by its IMDb id: over the title, gone when it does not load, only the title while lookups are off', () => {
