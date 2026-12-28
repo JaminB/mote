@@ -128,6 +128,83 @@ export function neighbors (cat, ref) {
 }
 
 /**
+ * The songs an order goes through (playorder.js), in album order: { id, h, i, by }. ctx: 'album:<id>', 'artist:<id>' or
+ * 'music'. by: whose song it is, for shuffle to spread them; in an artist's own songs that is the album. Of an album
+ * held in several recordings it is the one picks names, whichever song plays: a pass that changed over would play some
+ * titles twice and leave others out; only when ref is in another one, its album goes on in that. When ctx is gone or does
+ * not have ref (an edit or a tag moved it), the list is ref's own album. No songs (a book, a film): [].
+ */
+export function songsOf (cat, ctx, { ref = null, picks = [] } = {}) {
+  if (!ref) return songsUnder(cat, ctx, new Set(picks))
+  const list = songsWith(cat, ctx, ref, picks)
+  if (list) return list
+  const hit = refOf(cat, ref.h, ref.i)
+  return hit?.kind === 'album' ? songsIn(hit.item, new Set([fileId(recordingOf(hit.item, ref).parts[0])])) : []
+}
+// The songs of ctx when ref is one of them, else null.
+function songsWith (cat, ctx, ref, picks) {
+  const has = list => list.some(s => sameRef(s, ref))
+  const list = songsUnder(cat, ctx, new Set(picks))
+  if (has(list)) return list
+  const hit = refOf(cat, ref.h, ref.i)
+  if (hit?.kind !== 'album') return null
+  const its = new Set(hit.item.versions.flatMap(v => v.parts.map(fileId)))
+  const again = songsUnder(cat, ctx, new Set([...picks.filter(id => !its.has(id)), fileId(recordingOf(hit.item, ref).parts[0])]))
+  return has(again) ? again : null
+}
+/**
+ * The songs of an order (playorder.js), and the order standing at one of them: when the song it stood at has left, at the
+ * one that plays, else at the last one played that is still there. -> { songs, order }
+ */
+export function songsAround (cat, order) {
+  const { ctx, picks, at, now, back } = order
+  // at the list's own entry of that file: a queued song has an id no list knows
+  const standing = (s, songs) => {
+    if (s === at) return order
+    const { id, h, i } = songs.find(x => sameRef(x, s))
+    return { ...order, at: { id, h, i } }
+  }
+  for (const s of [at, now]) {
+    const songs = songsWith(cat, ctx, s, picks)
+    if (songs) return { songs, order: standing(s, songs) }
+  }
+  const songs = songsOf(cat, ctx, { picks })
+  const there = new Set(songs.map(s => s.id))
+  const last = back.findLast(s => there.has(s.id))
+  if (last) return { songs, order: standing(last, songs) }
+  for (const s of [at, now]) {
+    const own = songsOf(cat, ctx, { ref: s, picks })
+    if (own.length) return { songs: own, order: standing(s, own) }
+  }
+  return { songs: [], order }
+}
+/**
+ * For every album of ctx one file of the recording to play: the one ref is in, else its first. Also for an album held only
+ * once: a second recording can come while the order is in use.
+ */
+export function picksOf (cat, ctx, ref) {
+  const item = cat.byId.get(ctx)
+  const albums = ctx === 'music' ? cat.albums : item?.kind === 'artist' ? [...item.albums, ...item.appearsOn] : item?.kind === 'album' ? [item] : []
+  return albums.map(al => fileId(recordingOf(al, ref).parts[0]))
+}
+const fileId = r => r.h + ':' + r.i
+const sameRef = (a, b) => a.h === b.h && a.i === b.i
+const recordingOf = (al, ref) => al.versions.find(v => v.parts.some(p => p.h === ref.h && p.i === ref.i)) || al.versions[0]
+const songsIn = (al, picked) => (al.versions.find(v => v.parts.some(p => picked.has(fileId(p)))) || al.versions[0]).tracks
+  .map(t => ({ id: fileId(t.ref), h: t.ref.h, i: t.ref.i, by: (al.compilation && slug(t.artist)) || al.artistId }))
+function songsUnder (cat, ctx, picked) {
+  if (ctx === 'music') return sortItems(cat.artists).flatMap(a => a.albums.flatMap(al => songsIn(al, picked)))
+  const item = cat.byId.get(ctx) // its ids are named the same way
+  if (item?.kind === 'album') return songsIn(item, picked)
+  if (item?.kind !== 'artist') return []
+  // their albums, then their tracks on the compilations their page shows
+  return [
+    ...item.albums.flatMap(al => songsIn(al, picked).map(s => ({ ...s, by: al.id }))),
+    ...item.appearsOn.flatMap(al => songsIn(al, picked).filter(s => s.by === item.id).map(s => ({ ...s, by: al.id })))
+  ]
+}
+
+/**
  * A shelf of a linked library's page: the torrents the catalog files as a film, show, album or book, each in its own
  * shape (a poster, a square) in one grid of poster or square columns, as a home shelf mixes them; the rest apart, as
  * wide tiles, so one torrent the catalog does not file never turns the others wide.

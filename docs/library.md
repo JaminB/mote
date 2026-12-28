@@ -15,7 +15,7 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **home**: continue (what you are part way through, and the next episode), recently added and recently played.
 - **movies**: all, unwatched, collections (a torrent of several films), other videos, and the **needs a look** and **no details** tabs when they have something.
 - **shows**: all, unwatched, then each show by season and episode.
-- **music**: artists, albums and your playlists (below).
+- **music**: artists, albums and your playlists (below). **shuffle all** plays all of it in a random order (see [Playing](playing.md#music)).
 - **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
 - **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 

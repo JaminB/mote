@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { build, find } from '../js/catalog.js'
 import {
   onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, playlist, versionFor,
-  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf
+  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf, songsOf, songsAround, picksOf
 } from '../js/shelves.js'
+import { newOrder, next, prev } from '../js/playorder.js'
 import { entry } from './fixtures.js'
 
 const DAY = 86400
@@ -179,6 +180,116 @@ describe('neighbors / playlist', () => {
     expect(versionFor(ep, { h: a.h, i: 9 }).resolution).toBe('720p')
     expect(versionFor(ep, null).resolution).toBe('1080p')
     expect(find(build([a]), 'show', 's')).toBeTruthy()
+  })
+})
+
+describe('songsOf: the songs an order goes through', () => {
+  const salt = entry(['Ada Wren/Salt Roads (2015)/01 - Open.mp3', 'Ada Wren/Salt Roads (2015)/02 - Close.mp3'])
+  const early = entry(['Ada Wren/Early Tides (2009)/01 - Ebb.mp3'])
+  const vale = entry(['Tamsin Vale/Glass Orchard (2020)/01 - Seed.mp3'])
+  const mix = entry(['Harbour Mix/01.mp3', 'Harbour Mix/02.mp3', 'Harbour Mix/03.mp3'], {
+    x: Object.fromEntries(['Ada Wren', 'Tamsin Vale', 'Oren Pike'].map((artist, i) => [i, { tg: 1, title: 'Song ' + i, artist, album: 'Harbour Mix', albumArtist: 'Various Artists', comp: true, track: i + 1 }]))
+  })
+  const book = entry(['An Author - A Tale/Chapter 01.mp3', 'An Author - A Tale/Chapter 02.mp3'], { ov: { 0: { type: 'chapter' }, 1: { type: 'chapter' } } })
+  const cat = build([vale, salt, mix, early, book])
+  const at = list => list.map(s => s.h + ':' + s.i)
+  const refs = (e, ...is) => is.map(i => e.h + ':' + i)
+  const albumOf = e => cat.byRef.get(e.h + ':0').item
+
+  it('an album: its tracks', () => {
+    expect(at(songsOf(cat, 'album:' + albumOf(salt).id))).toEqual(refs(salt, 0, 1))
+  })
+  it('an artist: album by album, then their tracks on compilations, each with its album', () => {
+    const list = songsOf(cat, 'artist:' + albumOf(salt).artistId)
+    expect(at(list)).toEqual([...refs(early, 0), ...refs(salt, 0, 1), ...refs(mix, 0)])
+    expect(list.map(s => s.by)).toEqual([early, salt, salt, mix].map(e => albumOf(e).id))
+  })
+  it('all the music: every song once, by artist, a compilation\'s by its own artists, never a book', () => {
+    const list = songsOf(cat, 'music')
+    expect(at(list).sort()).toEqual([...refs(early, 0), ...refs(salt, 0, 1), ...refs(vale, 0), ...refs(mix, 0, 1, 2)].sort())
+    const by = new Map(list.map(s => [s.h + ':' + s.i, s.by]))
+    expect(by.get(mix.h + ':0')).toBe(by.get(salt.h + ':0'))
+    expect(by.get(mix.h + ':1')).toBe(by.get(vale.h + ':0'))
+  })
+  it('a context that is gone, or lost the song, gives the song\'s own album', () => {
+    const ref = { h: salt.h, i: 1 }
+    for (const ctx of [null, 'album:gone', 'artist:gone', 'album:' + albumOf(vale).id]) expect(at(songsOf(cat, ctx, { ref }))).toEqual(refs(salt, 0, 1))
+    expect(songsOf(cat, 'album:gone')).toEqual([])
+  })
+  it('a book has no songs, asked for in any way', () => {
+    expect(cat.byRef.get(book.h + ':0').kind).toBe('book')
+    for (const ctx of ['music', 'book:' + cat.books[0].id, null]) expect(at(songsOf(cat, ctx, { ref: { h: book.h, i: 0 } })).filter(x => x.startsWith(book.h))).toEqual([])
+  })
+  it('an album in two recordings gives the one being played, in every context', () => {
+    const flac = entry(['Ada Wren - Salt Roads [FLAC]/01 - Open.flac', 'Ada Wren - Salt Roads [FLAC]/02 - Close.flac'])
+    const two = build([salt, flac])
+    for (const e of [salt, flac]) {
+      const ref = { h: e.h, i: 0 }
+      for (const ctx of ['music', 'artist:' + two.artists[0].id, 'album:' + two.albums[0].id]) {
+        const picks = picksOf(two, ctx, ref)
+        expect(picks).toEqual([e.h + ':0'])
+        expect(at(songsOf(two, ctx, { ref, picks }))).toEqual(refs(e, 0, 1))
+      }
+      expect(at(songsOf(two, 'gone', { ref }))).toEqual(refs(e, 0, 1))
+    }
+    expect(picksOf(two, 'gone', { h: salt.h, i: 0 })).toEqual([])
+  })
+  it('a second recording that comes later does not change the one an order goes through', () => {
+    const ctx = 'music'
+    const order = newOrder(ctx, 1, { h: vale.h, i: 0 }, picksOf(build([salt, vale]), ctx, { h: vale.h, i: 0 }))
+    const flac = entry(['Ada Wren - Salt Roads [FLAC]/01 - Open.flac', 'Ada Wren - Salt Roads [FLAC]/02 - Close.flac'])
+    for (const both of [[salt, flac, vale], [flac, salt, vale]]) expect(at(songsAround(build(both), order).songs).sort()).toEqual([...refs(salt, 0, 1), ...refs(vale, 0)].sort())
+    // the picked one left, the other plays: its album goes on in that, with the rest of the music
+    expect(at(songsOf(build([flac, vale]), ctx, { ref: { h: flac.h, i: 1 }, picks: order.picks })).sort()).toEqual([...refs(flac, 0, 1), ...refs(vale, 0)].sort())
+  })
+  it('an order whose song left stands at the one that plays, else at the last one played', () => {
+    const song = (e, i) => ({ id: e.h + ':' + i, h: e.h, i })
+    const start = newOrder('music', 1, song(salt, 0), picksOf(cat, 'music', { h: salt.h, i: 0 }))
+    const order = { ...start, at: song(vale, 0), now: song(salt, 0), back: [song(early, 0)], ahead: [song(vale, 0)] }
+    expect(songsAround(cat, order).order).toBe(order)
+    const less = build([salt, early])
+    const moved = songsAround(less, order)
+    expect(moved.order).toEqual({ ...order, at: song(salt, 0) })
+    expect(at(moved.songs)).toEqual([...refs(early, 0), ...refs(salt, 0, 1)])
+    expect(next(moved.songs, moved.order).song.i).toBe(1)
+    // the one that plays came from the queue: the list's own entry of its file, else the order had nowhere to go on
+    const queued = { id: 'q1', h: salt.h, i: 0, q: true }
+    for (const ctx of ['music', 'gone']) {
+      const from = songsAround(less, { ...order, ctx, now: queued })
+      expect(from.order.at).toEqual(song(salt, 0))
+      expect(next(from.songs, from.order).song.i).toBe(1)
+    }
+    // the one that plays was filed elsewhere, or is gone as well
+    const { order: last } = songsAround(build([early]), order)
+    expect(last.at).toEqual(song(early, 0))
+    // nothing of it is left where the order plays: the song's own album, else nothing
+    expect(at(songsAround(cat, { ...order, ctx: 'gone', at: song(salt, 1) }).songs)).toEqual(refs(salt, 0, 1))
+    expect(songsAround(build([book]), order)).toEqual({ songs: [], order })
+  })
+  it('an album in two torrents, one of which holds another album too: every title once, whichever it began with', () => {
+    // as app.js does it: the catalog is built again after every song, since a song just heard puts its recording first
+    const one = ['Ada Wren/Salt Roads (2015)/01 - Open.mp3', 'Ada Wren/Salt Roads (2015)/02 - Close.mp3', 'Ada Wren/Salt Roads (2015)/03 - Ferry.mp3']
+    const both = [...one, 'Ada Wren/Early Tides (2009)/01 - Ebb.mp3', 'Ada Wren/Early Tides (2009)/02 - Neap.mp3']
+    const T1 = '1'.repeat(40); const T2 = '2'.repeat(40)
+    const posOf = (heard, h) => Object.fromEntries(heard.map((s, n) => [s, n]).filter(([s]) => s.h === h).map(([s, n]) => [s.i, [20, 200, 100 + n]]))
+    const catalog = heard => build([entry(one, { h: T1, pos: posOf(heard, T1) }), entry(both, { h: T2, pos: posOf(heard, T2) })])
+    const title = s => (s.h === T1 ? one : both)[s.i]
+    const artist = 'artist:' + catalog([]).artists[0].id
+    for (const ctx of ['music', artist]) for (const shuffle of [false, true]) for (let seed = 0; seed < 25; seed++) {
+      for (const ref of [{ h: T1, i: 0 }, { h: T2, i: 0 }, { h: T2, i: 3 }]) {
+        const heard = [ref]
+        const list = o => songsOf(catalog(heard), ctx, { ref: o.at, picks: o.picks })
+        let to = { song: ref, order: newOrder(ctx, seed, ref, picksOf(catalog([]), ctx, ref)) }
+        if (!shuffle) { // from the top
+          const s = list(to.order)[0]
+          heard[0] = s; to = { song: s, order: newOrder(ctx, seed, s, to.order.picks) }
+        }
+        while ((to = next(list(to.order), to.order, { shuffle }))) { heard.push(to.song); if (heard.length > 20) break; heard.order = to.order }
+        expect(heard.map(title).sort()).toEqual([...both].sort())
+        let o = heard.order
+        for (let n = heard.length - 2; n >= 0; n--) { const b = prev(list(o), o, { shuffle }); expect(title(b.song)).toBe(title(heard[n])); o = b.order }
+      }
+    }
   })
 })
 

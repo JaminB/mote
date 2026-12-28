@@ -115,6 +115,41 @@ Browsers cannot decode AC3, E-AC3, DTS or TrueHD sound, common in `.mkv` files. 
 
 In the dock the same converter plays audio the browser cannot (WMA, APE, WavPack and similar) without asking.
 
+## Music
+
+A song you press plays in the dock, and its album goes on after it. An album's and an artist's page have **play**, which starts at the first song and goes on in order, and **shuffle**. **shuffle all**, at the top of the music view, plays all the music in your library in a random order.
+
+- **Shuffle** in the dock (or `S`) mixes what you are listening to: the album, the artist or all your music. Every song plays once before the end, also when songs are added or their tags are read meanwhile. Mote tries to play no more than two songs of one artist in a row; when most of the songs are by one artist, more can follow each other. In an artist's own songs, the same holds for albums. The song that plays goes on, and a new order starts from it.
+- **Repeat** (or `R`) goes from **Repeat off** to **Repeat all** to **Repeat one**. **Repeat all** starts again at the end, with shuffle in a new order that does not begin with the song you just heard. **Repeat one** plays the same song again when it ends; next still goes on to another.
+- **Previous track** starts the song again after its first 3 seconds, and goes back to the song before when pressed earlier than that. With shuffle it goes back through the last 50 songs as you heard them, and next then plays them again in the same order. A song that never started is not among them.
+- **F** opens the full-screen player. On a window up to 900 pixels wide, Shuffle, Repeat and the queue's button are only there; while one of them is on, its sign stands before the song's title in the bar.
+- **Previous track** and **Next track** also work while a song is still loading, so you can go past one that nobody shares. Mote does not skip it by itself.
+
+### The queue
+
+The queue holds songs you want to hear before the music goes on. The button with the three dots at the end of a song's row, on an album's page and in search results, has two entries:
+
+- **play next** puts the song in front of the queue.
+- **add to queue** puts it at the end.
+
+With nothing in the dock, or when the music has ended, both play the song at once. With **Repeat one** on, press next to get to the queue. The queue takes up to 200 songs.
+
+Queued songs play in the queue's own order, also with shuffle on, and each from its beginning. Then the album, artist or shuffled music goes on where it was. **Repeat all** does not repeat them. **Previous track** goes back to them too, and one you go back from returns to the front of the queue.
+
+**Queue** in the dock shows what is playing, what is queued and the next songs after that. There you can move a queued song up or down, remove it, or **clear** the queue; **undo** brings the cleared songs back.
+
+The queue stays when you press another song or stop the music. It does not play into an audiobook: queued songs wait until you play music again. Reloading the page empties it. A queued song that only a linked library has is added to yours when its turn comes. While that library is not connected, its songs are passed over and stay in the queue. Songs that are in no library any more leave the queue, and Mote says how many.
+
+### What is remembered
+
+**play** turns shuffle off; a song you press leaves it as it is. This browser remembers whether shuffle and repeat are on. The order itself is forgotten when you reload the page.
+
+With shuffle or repeat on, each song that follows starts at its beginning. With both off, a song you left half way goes on from there, as it does when you press it.
+
+Only music in your library is played this way. Songs that only a linked library has are left out until you add them; **play** or **shuffle** on an album of a linked library adds the torrent it starts with. Audiobooks, other sound files and files a plugin has claimed are never shuffled or repeated.
+
+The previous and next buttons of a [remote](remotes.md), a headset or a keyboard, and of a plugin that controls the player, follow the same order. The order is covered by tests; the buttons, keys and layout have not been checked in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+
 ## Audiobooks
 
 A book plays in the dock as one recording, whatever the number of files: one length, one seek bar, one place. It resumes a little earlier the longer you were away. Each book keeps its own speed (0.75 to 3 times).
@@ -138,12 +173,17 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Video player | `Left`, `Right` | back or ahead 10 seconds |
 | Video player | `F` | full screen |
 | Video player | `N`, `P` | the next or previous file |
+| Music in the dock | `Space` or `K` | play or pause |
+| Music in the dock | `Shift+Left`, `Shift+Right` | the previous or next song |
+| Music in the dock | `S` | shuffle on or off |
+| Music in the dock | `R` | repeat: off, all, one |
+| Music in the dock | `F` | the full-screen player, and back |
 | Audiobook in the dock | `Space` or `K` | play or pause |
 | Audiobook in the dock | `Left`, `Right` | back or ahead 30 seconds |
 | Audiobook in the dock | `Shift+Left`, `Shift+Right` | the previous or next chapter |
 | Audiobook in the dock | `F` | the full-screen player, and back |
 
-On a button or the video's own controls, `Space` and the arrows do what those controls do.
+On a button or the video's own controls, `Space` and the arrows do what those controls do. The letters for music work on the page's buttons too, but not while a video is open: there the video's own keys count.
 
 ## Why a file may not play
 

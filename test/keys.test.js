@@ -270,12 +270,16 @@ describe('SHORTCUT_KEYS: every key keyAction answers, by where (docs/playing.md 
     // Escape closes the topmost layer, so with nothing open it does nothing (below)
     ['everywhere', {}, k => same(SHORTCUT_KEYS.everywhere, k) && k !== 'Escape'],
     ['in the video player', { theater: true }, k => anyCase(SHORTCUT_KEYS.theater, k) || k === 'Escape'],
-    ['with a book in the dock', { book: true }, k => same(SHORTCUT_KEYS.book, k) || (same(SHORTCUT_KEYS.everywhere, k) && k !== 'Escape')]
+    ['with a book in the dock', { book: true }, k => same(SHORTCUT_KEYS.book, k) || (same(SHORTCUT_KEYS.everywhere, k) && k !== 'Escape')],
+    ['with a song in the dock', { music: true }, k => anyCase(SHORTCUT_KEYS.music, k) || (same(SHORTCUT_KEYS.everywhere, k) && k !== 'Escape')]
   ])('%s: the list and keyAction agree', (_, ctx, listed) => {
     for (const k of CANDIDATES) expect([k, keyAction(ev(k), ctx) !== null]).toEqual([k, listed(k)])
   })
   it('with Shift, a book takes exactly bookShift', () => {
     for (const k of CANDIDATES.filter(k => k.length > 1 && k !== 'Escape')) expect([k, keyAction(ev(k, { shiftKey: true }), { book: true }) !== null]).toEqual([k, SHORTCUT_KEYS.bookShift.includes(k)])
+  })
+  it('with Shift, a song takes exactly musicShift', () => {
+    for (const k of CANDIDATES.filter(k => k !== 'Escape' && k !== '/')) expect([k, keyAction(ev(k, { shiftKey: true }), { music: true }) !== null]).toEqual([k, SHORTCUT_KEYS.musicShift.includes(k)])
   })
   it('Escape closes whichever layer is open', () => {
     expect(SHORTCUT_KEYS.everywhere).toContain('Escape')
@@ -284,6 +288,41 @@ describe('SHORTCUT_KEYS: every key keyAction answers, by where (docs/playing.md 
   it('is frozen', () => {
     expect(Object.isFrozen(SHORTCUT_KEYS)).toBe(true)
     expect(Object.isFrozen(SHORTCUT_KEYS.theater)).toBe(true)
+  })
+})
+
+describe('keys while a song is in the dock', () => {
+  const on = (key, ctx = {}, ev = {}) => keyAction({ key, ...ev }, { music: true, ...ctx })
+  it('play, full screen, shuffle, repeat, and the songs around it', () => {
+    expect([' ', 'k', 'K', 'f', 's', 'S', 'r'].map(key => on(key))).toEqual(['music-toggle', 'music-toggle', 'music-toggle', 'dock-full', 'music-shuffle', 'music-shuffle', 'music-repeat'])
+    expect(on('ArrowLeft', {}, { shiftKey: true })).toBe('music-prev')
+    expect(on('ArrowRight', {}, { shiftKey: true })).toBe('music-next')
+    expect(on('ArrowLeft')).toBeNull() // the page scrolls
+    expect(on('s', { full: true })).toBe('music-shuffle')
+  })
+  it('a focused control keeps Space and the arrows, not the letters', () => {
+    expect(on(' ', { onControl: true })).toBeNull()
+    expect(on('ArrowRight', { onControl: true }, { shiftKey: true })).toBeNull()
+    for (const key of ['k', 'f', 's', 'r']) expect(on(key, { onControl: true })).not.toBeNull()
+  })
+  it('nothing while typing, under a dialog, with a modifier, or while the remote has the keys', () => {
+    for (const key of [' ', 'k', 'f', 's', 'r']) {
+      for (const ctx of [{ typing: true }, { modal: true }, { remote: 'in' }, { remote: 'none' }, { menu: true }]) expect(on(key, ctx)).toBeNull()
+      for (const mod of ['ctrlKey', 'metaKey', 'altKey']) expect(on(key, {}, { [mod]: true })).toBeNull()
+    }
+    expect(on('s', { remote: 'out' })).toBe('music-shuffle')
+  })
+  it('the video player above it has its own keys', () => {
+    expect(on('k', { theater: true })).toBe('toggle')
+    expect(on('s', { theater: true })).toBeNull()
+  })
+  it('a key held down acts once', () => {
+    expect(on('s', {}, { repeat: true })).toBe('held')
+    expect(on('ArrowRight', {}, { shiftKey: true, repeat: true })).toBe('held')
+    expect(on('x', {}, { repeat: true })).toBeNull()
+  })
+  it('a book has no shuffle or repeat', () => {
+    for (const key of ['s', 'r']) expect(keyAction({ key }, { book: true })).toBeNull()
   })
 })
 
