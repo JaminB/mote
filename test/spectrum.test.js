@@ -22,6 +22,14 @@ describe('bandsOf', () => {
     expect(bandsOf(new Float32Array(FFT / 2).fill(0), RATE).every(v => v === 1)).toBe(true)
     expect(bandsOf(new Float32Array(FFT / 2).fill(-20), 8000).at(-1)).toBe(0)
   })
+  it('the lowest band hears at any rate, though its bins are wider than the band', () => {
+    const at = rate => bandsOf(new Float32Array(FFT / 2).fill(-50), rate)
+    for (const rate of [96000, 192000, 384000]) {
+      const bands = at(rate)
+      for (let i = 0; i < 6; i++) expect(Math.abs(bands[i + 1] - bands[i])).toBeLessThan(0.06)
+      expect(bands[0]).toBeGreaterThan(0)
+    }
+  })
   it('louder is higher', () => {
     const at = db => bandsOf(new Float32Array(FFT / 2).fill(db), RATE)[12]
     expect(at(-80)).toBeLessThan(at(-60))
@@ -91,6 +99,15 @@ describe('calm', () => {
     run(t => ({ bands: flat(0).map((_, i) => i < 5 ? Math.exp(-(t * 2 % 1) * 6) : 0.2) }), 10, f => { if (f.beat < was && rising) tops++; rising = f.beat > was; was = f.beat })
     expect(tops).toBeGreaterThanOrEqual(18)
     expect(tops).toBeLessThanOrEqual(21)
+  })
+  it('the beat never falls at once, also when the clock takes over from the sound or gives it back', () => {
+    const s = newCalm(); let was = 0; let steep = 0; let k = 0
+    const go = (raw, n) => { for (; n--; k++) { const f = calm(s, raw(k / 60), 1 / 60); steep = Math.max(steep, was - f.beat); was = f.beat } }
+    const drum = t => ({ bands: flat(Math.exp(-(t * 2 % 1) * 6)) })
+    for (let n = 0; n < 12; n++) { go(drum, 40 + n * 7); go(() => ({ ...clockForm(2.6, 100) }), 90) } // its beat is 1 there
+    expect(was).toBeGreaterThan(0.9)
+    go(() => ({ bands: flat(0) }), 5)
+    expect(steep).toBeLessThan(1.05 / 60 / BEAT.fall)
   })
   it('nothing broken gets through: wrong numbers, no wave, a long gap, a clock that runs back', () => {
     const s = newCalm()

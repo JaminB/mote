@@ -22,11 +22,16 @@ describe('which sound', () => {
   it('only an unprefixed captureStream counts', () => {
     expect([canCapture({ captureStream () {} }), canCapture({ mozCaptureStream () {} }), canCapture({}), canCapture(null)]).toEqual([true, false, false, false])
   })
+  it('Firefox gives none: nobody has tried there whether the song stays to be heard', () => {
+    expect(canCapture({ captureStream () {}, mozCaptureStream () {} })).toBe(false)
+    expect(canCapture({ captureStream () {} }, 'Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0')).toBe(false)
+    expect(canCapture({ captureStream () {} }, 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0 Safari/537.36')).toBe(true)
+  })
 })
 
 // a stand-in for WebAudio that remembers what is connected to what
 function browser ({ state = 'running', tracks = 1, fails = false } = {}) {
-  const made = { contexts: [], streams: [] }
+  const made = { contexts: [], streams: [], tracks, fails }
   class Ctx {
     constructor () { this.state = state; this.sampleRate = 48000; this.destination = { output: true }; this.links = []; this.resumed = 0; made.contexts.push(this) }
     node (what) { const n = { what, connect: to => { this.links.push([n, to]) }, disconnect: to => { this.links = this.links.filter(l => l[0] !== n || l[1] !== to) } }; return n }
@@ -37,8 +42,8 @@ function browser ({ state = 'running', tracks = 1, fails = false } = {}) {
   }
   const el = {
     captureStream () {
-      if (fails) throw new Error('refused')
-      const list = Array.from({ length: tracks }, () => ({ stopped: false, stop () { this.stopped = true } }))
+      if (made.fails) throw new Error('refused')
+      const list = Array.from({ length: made.tracks }, () => ({ readyState: 'live', stopped: false, stop () { this.stopped = true; this.readyState = 'ended' } }))
       const stream = { list, getAudioTracks: () => list, getTracks: () => list }
       made.streams.push(stream)
       return stream
@@ -99,10 +104,64 @@ describe('the tap', () => {
     b.made.contexts[0].state = 'running'
     expect(tap.read()).not.toBeNull()
   })
+  it('a song played again from its end: the browser ended the tracks and says nothing, so they are taken anew', () => {
+    for (const how of ['read', 'set']) {
+      const b = browser(); const tap = b.make()
+      tap.set(on)
+      b.made.streams[0].list[0].readyState = 'ended'
+      if (how === 'set') tap.set(on)
+      expect(tap.read()).not.toBeNull()
+      expect(b.made.streams).toHaveLength(2)
+      expect(b.made.contexts).toHaveLength(1)
+      expect(b.made.contexts[0].links.filter(([from]) => from.what === 'stream').map(([from]) => from.stream)).toEqual([b.made.streams[1]])
+    }
+  })
+  it('tracks that come a little later are found, without asking in every frame', () => {
+    const b = browser({ tracks: 0 }); const tap = b.make()
+    tap.set(on)
+    for (let k = 0; k < 60; k++) expect(tap.read()).toBeNull()
+    expect(b.made.streams.length).toBeGreaterThan(2)
+    expect(b.made.streams.length).toBeLessThan(15)
+    b.made.tracks = 1
+    for (let k = 0; k < 15; k++) tap.read()
+    expect(tap.read()).not.toBeNull()
+    tap.set({ ...on, hidden: true })
+    const n = b.made.streams.length
+    for (let k = 0; k < 60; k++) expect(tap.read()).toBeNull()
+    expect(b.made.streams).toHaveLength(n)
+  })
+  it('a context held back later is asked again, now and then', () => {
+    const b = browser(); const tap = b.make()
+    tap.set(on); tap.read()
+    const [ctx] = b.made.contexts
+    ctx.state = 'suspended'
+    for (let k = 0; k < 120; k++) expect(tap.read()).toBeNull()
+    expect(ctx.resumed).toBeGreaterThan(0)
+    expect(ctx.resumed).toBeLessThan(6)
+    ctx.state = 'running'
+    expect(tap.read()).not.toBeNull()
+  })
+  it('a refusal counts for the song: the next one is asked again', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const b = browser({ fails: true }); const tap = b.make()
+    tap.set(on); tap.set(on)
+    expect(b.made.contexts).toHaveLength(1)
+    b.made.fails = false; tap.fresh()
+    expect(tap.read()).not.toBeNull()
+  })
+  it('the context of a capture closes when a converted song follows', () => {
+    const b = browser(); let player = null
+    const tap = b.make({ converter: () => player })
+    tap.set(on)
+    const ctx = new b.Ctx(); player = { ctx, bus: ctx.node('bus') }
+    tap.set(on)
+    expect(b.made.contexts.map(c => c.state)).toEqual(['closed', 'running'])
+    expect(tap.read()).not.toBeNull()
+  })
   it('a browser that refuses is asked once', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const b = browser({ fails: true }); const tap = b.make()
-    tap.set(on); tap.fresh(); tap.set(on)
+    tap.set(on); tap.set(on); tap.read()
     expect(warn).toHaveBeenCalledTimes(1)
     expect(tap.read()).toBeNull()
     expect(b.made.contexts.map(c => c.state)).toEqual(['closed'])

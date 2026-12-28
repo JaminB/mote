@@ -80,18 +80,24 @@ it('words begin where they are read from, and cover the width as they go round',
 describe('the budget', () => {
   it('halves the resolution, then the rate, and only after 30 slow frames', () => {
     const add = createBudget()
-    for (let n = 0; n < 200; n++) expect(add(8)).toEqual({ scale: 1, every: 1 })
+    for (let n = 0; n < 200; n++) expect(add(8)).toMatchObject({ scale: 1, every: 1 })
     let n = 0
     while (add(40).scale === 1) n++
     expect(n).toBeGreaterThanOrEqual(29)
     while (add(40).every === 1) n++
-    expect(add(40)).toEqual({ scale: 0.5, every: 2 })
+    expect(add(20)).toMatchObject({ scale: 0.5, every: 2 })
+  })
+  it('gives up a picture only when it stays far over it at half the size and half the rate', () => {
+    const slow = createBudget(); const hopeless = createBudget(); let n = 0
+    for (let k = 0; k < 2000; k++) expect(slow(20).off).toBeFalsy()
+    while (!hopeless(100).off && n < 500) n++
+    expect(n).toBeGreaterThan(85); expect(n).toBeLessThan(150)
   })
   it('one slow frame changes nothing', () => {
     const add = createBudget()
     add(100)
     for (let n = 0; n < 100; n++) add(2)
-    expect(add(2)).toEqual({ scale: 1, every: 1 })
+    expect(add(2)).toMatchObject({ scale: 1, every: 1 })
   })
 })
 
@@ -102,7 +108,8 @@ describe('the stage', () => {
     const at = { shown: true, playing: true, at: 0, dur: 100 }
     const on = { now: song, still: false, strong: false, sound: null, cost: 0 }
     let asked = null; let time = 0; let clock = 0; const seen = []
-    const visuals = [{ id: 'one', name: 'one', draw: (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title, a: song.pal.a }); clock += on.cost } }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
+    const draw = (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title, a: song.pal.a }); clock += on.cost }
+    const visuals = [{ id: 'one', name: 'one', draw }, { id: 'two', name: 'two', draw }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
     const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, strong: () => on.strong, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
     const run = (n = 1) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += 1000 / 60) } return k }
     return { c, canvas, at, on, seen, stage, run, asleep: () => !asked }
@@ -131,6 +138,20 @@ describe('the stage', () => {
     const more = s.run(1000)
     expect(more).toBeGreaterThan(115); expect(more).toBeLessThan(125)
   })
+  it('paused, what was heard falls silent: the bars come down and do not rise into the clock form', () => {
+    const s = setup()
+    s.at.at = 30; s.on.sound = { db: new Float32Array(FFT / 2).fill(-20), time: new Float32Array(FFT), rate: 48000 }
+    s.stage.show('one'); s.run(60)
+    s.at.playing = false; s.on.sound = null
+    const n = s.seen.length; s.run(1000)
+    const after = s.seen.slice(n).map(x => x.f.bands[3])
+    expect(after.length).toBeGreaterThan(100)
+    for (let k = 1; k < after.length; k++) expect(after[k]).toBeLessThanOrEqual(after[k - 1])
+    expect(after.at(-1)).toBeLessThan(0.01)
+    // one that went by the clock stays where it is
+    const c = setup(); c.at.at = 30; c.stage.show('one'); c.run(200); c.at.playing = false; c.run(100)
+    expect(c.seen.at(-1).f.bands[3]).toBeCloseTo(clockForm(30, 100).bands[3], 2)
+  })
   it('with reduced motion one picture per song, size and choice', () => {
     const s = setup(); s.on.still = true
     s.stage.show('one'); s.run(9); s.stage.wake(); s.run(9)
@@ -138,6 +159,10 @@ describe('the stage', () => {
     s.on.now = { ...song, key: 'y' }; s.stage.wake(); s.run(9)
     s.canvas.clientHeight = 200; s.stage.wake(); s.run(9)
     expect(s.seen).toHaveLength(3)
+    // the cover came, or the tags were read: the song is the same, the picture is not
+    s.on.now = { ...s.on.now, art: { width: 64, height: 64 } }; s.stage.wake(); s.run(9)
+    s.on.now = { ...s.on.now, title: 'Its own name' }; s.stage.wake(); s.run(9); s.stage.wake(); s.run(9)
+    expect(s.seen).toHaveLength(5)
     expect(s.seen[0].f).toEqual(s.seen[1].f)
   })
   it('hears when there is sound, and goes by the song\'s place when there is none', () => {
@@ -172,10 +197,24 @@ describe('the stage', () => {
     expect(s.asleep()).toBe(true)
   })
   it('a slow one is drawn smaller, then every second frame', () => {
-    const s = setup(); s.on.cost = 40
+    const s = setup(); s.on.cost = 20
     s.stage.show('one'); s.run(45)
     expect(s.canvas.width).toBe(200)
     s.run(45); const was = s.seen.length; s.run(20)
     expect(s.seen.length - was).toBe(10)
+    s.stage.show('two'); s.run(1) // another one is not to pay for it
+    expect(s.canvas.width).toBe(400)
+  })
+  it('one that stays far over the budget is stopped, and nothing but the ground is left', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = setup(); s.on.cost = 200
+    s.stage.show('one'); s.run(1000)
+    expect(s.asleep()).toBe(true)
+    expect(s.seen.length).toBeLessThan(200)
+    expect(warn).toHaveBeenCalledTimes(1)
+    s.stage.wake(); const n = s.seen.length; s.run(5)
+    expect(s.seen).toHaveLength(n)
+    s.on.cost = 1; s.stage.show('two'); s.run(5)
+    expect(s.seen).toHaveLength(n + 5)
   })
 })
