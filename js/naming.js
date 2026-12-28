@@ -7,7 +7,7 @@
 //
 // Rules marked "Plex" follow support.plex.tv naming; the rest are for real-world scene and torrent
 // names. Each rule is a named constant or a single regex so a correction is a one-line change.
-import { parseFile, kindOf, RX, clean, title as titleCase } from './infer.js'
+import { parseFile, kindOf, RX, clean, title as titleCase, encodings, bareEncoding } from './infer.js'
 import { TAG_KEYS } from './tags.js'
 // used inside functions only: books.js imports this module too
 import { DISC_DIR, NUM_WORDS } from './books.js'
@@ -462,39 +462,48 @@ const dirsOf = p => dirOf(p) ? dirOf(p).split('/') : []
 const flag = (m, k) => { if (!m.unsure?.includes(k)) m.unsure = [...(m.unsure || []), k] }
 
 export function identifyAll (files, torrentName = '') {
-  const ms = files.map(f => identify(f.p, f.l, torrentName))
+  // one film in several formats: each is named after the film, not "Film 512kb"
+  const enc = encodings(files)
+  const ms = files.map((f, i) => identify(enc.has(i) ? bareEncoding(f.p) : f.p, f.l, torrentName))
   const vids = ms.map((m, i) => ({ m, i, f: files[i] })).filter(x => x.m.kind === 'video')
   seasonDigits(vids)
   absolute(vids)
   parts(vids)
 
-  // A small video beside a bigger one with the same title is a sample (episodes share a title).
+  // A small video beside a bigger one with the same title is a sample (episodes share a title), unless it is
+  // the same film in another format.
   const biggest = new Map()
   const titleKey = m => slug(m.title) + '~' + (m.year ?? '')
-  for (const y of vids) if (y.m.type !== 'extra') { const k = titleKey(y.m); biggest.set(k, Math.max(biggest.get(k) || 0, y.f.l)) }
+  for (const y of vids) if (y.m.type !== 'extra') { const k = titleKey(y.m); if (!(biggest.get(k)?.f.l >= y.f.l)) biggest.set(k, y) }
   for (const x of vids) {
     if (x.m.sample || x.m.part || x.m.type === 'episode' || x.m.type === 'extra' || x.f.l >= SAMPLE_MAX_BYTES) continue
-    if (biggest.get(titleKey(x.m)) > x.f.l) { x.m.sample = true; x.m.type = 'other' }
+    const top = biggest.get(titleKey(x.m))
+    if (top?.f.l > x.f.l && !enc.get(x.i)?.includes(top.i)) { x.m.sample = true; x.m.type = 'other' }
   }
 
   junk(vids)
+  // the big original is a film by its size: so are the smaller formats beside it
+  for (const { m, i } of vids) if (m.type === 'other' && !m.sample && enc.get(i)?.some(j => ms[j].type === 'movie')) m.type = 'movie'
+  // videos counted once however many formats each comes in
+  const units = list => new Set(list.map(x => enc.get(x.i)?.[0] ?? x.i)).size
   // a short undated video in a folder of songs is a music video, never the torrent's film
   // (several of them beside several songs: a film beside its own theme stays the film)
   const songs = new Map()
   for (const f of files) if (kindOf(f.p) === 'audio') songs.set(dirOf(f.p), (songs.get(dirOf(f.p)) || 0) + 1)
-  const maybe = vids.filter(x => x.m.type !== 'episode' && x.m.type !== 'extra' && !x.m.sample && !x.m.year && x.f.l < MOVIE_MIN_BYTES && songs.get(dirOf(x.f.p)) >= 2)
-  const clips = new Set(maybe.length >= 2 ? maybe : [])
+  const maybe = vids.filter(x => x.m.type !== 'episode' && x.m.type !== 'extra' && !x.m.sample && !x.m.year && (enc.get(x.i) || [x.i]).every(j => files[j].l < MOVIE_MIN_BYTES) && songs.get(dirOf(x.f.p)) >= 2)
+  const clips = new Set(units(maybe) >= 2 ? maybe : [])
   for (const x of clips) x.m.type = 'other'
 
   // A torrent's only feature video is a film, however short and whether or not its name has a year
   // (a short such as "Sintel/Sintel.mp4"). Samples, extras and music videos do not count as features.
   const features = vids.filter(x => !x.m.sample && x.m.type !== 'extra' && !clips.has(x))
-  if (features.length === 1 && features[0].m.type === 'other') features[0].m.type = 'movie'
+  const count = units(features)
+  if (count === 1) for (const { m } of features) if (m.type === 'other') m.type = 'movie'
   ordinals(vids)
   for (const { m } of features) {
     if (m.type !== 'movie') continue
     // a film only because it is big, among other videos: it may be an episode or a part
-    if (!m.year && !m.part && features.length > 1) flag(m, 'size-only')
+    if (!m.year && !m.part && count > 1) flag(m, 'size-only')
     if (techIn(m.title)) flag(m, 'noise')
   }
 

@@ -344,7 +344,8 @@ it). `js/source-fields.js` is the reference.
   or pictures, and the user's own identify still overrides it.
 * **The catalog** uses the stored record. The order of precedence is: **the file name < what the source
   supplied < the files' embedded tags < the user's own identify**. A `movie` record names a torrent with
-  one feature film (title, year, ids, and an *about*: summary, genres, directors, runtime). `show` /
+  one feature film (title, year, ids, and an *about*: summary, genres, directors, runtime); one film in several
+  formats, files of one folder with the same name (`film.mpeg`, `film.mp4`, `film_512kb.mp4`), counts as one. `show` /
   `season` name its episodes' show. `episode` names a single video. `album` / `audiobook` name the audio
   files' album and album artist (an audiobook's author, with genre *Audiobook*); an
   `audiobook` record also puts the files in the audiobooks section, with its narrator and series. `track` names a single

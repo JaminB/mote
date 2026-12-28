@@ -222,7 +222,7 @@ export function derive (e) {
   if (!e.files) { delete e.cls; return }
   const md = e.pa ? suppliedOf(e.pa, { by: e.by })?.md : null
   if (!e.partial) {
-    const ms = applySupplied(identifyAll(e.files, e.n || ''), md)
+    const ms = applySupplied(identifyAll(e.files, e.n || ''), md, e.files)
     e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
     books(e, e.files, i => i, md)
     e.cls = classifyTorrent(e.files)
@@ -230,7 +230,7 @@ export function derive (e) {
   }
   const idx = []; const list = []
   e.files.forEach((f, i) => { idx.push(i); list.push(f) })
-  const ms = applySupplied(identifyAll(list, e.n || ''), md)
+  const ms = applySupplied(identifyAll(list, e.n || ''), md, list)
   ms.forEach((m, k) => {
     if (m.ownerIdx != null) m.ownerIdx = idx[m.ownerIdx]
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])

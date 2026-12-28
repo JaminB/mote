@@ -4,7 +4,7 @@
 //
 // A Ref is { h, i }: torrent hash + file index. Items keep `refs` (every file that makes them up).
 import { slug, sortTitle, subtitlesFor, applyOverride, discNo } from './naming.js'
-import { clean, RX, extOf } from './infer.js'
+import { clean, RX, extOf, encodings, encodingOrder } from './infer.js'
 import { chapterOrder, chapterTitle, realChapters, bookMarks, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
 import { validPick } from './matchpick.js'
 
@@ -199,7 +199,8 @@ const hereFirst = (prefer, a, b) => prefer ? !!prefer(b.parts[0]) - !!prefer(a.p
 function versions (list, prefer = null) {
   const byKey = new Map()
   for (const x of list) push(byKey, x.e.h + '|' + (x.m.stack ?? x.i), x)
-  return [...byKey.values()].map(xs => {
+  const { of, label } = formats(list)
+  const out = [...byKey.values()].map(xs => {
     xs.sort((a, b) => (a.m.part || 0) - (b.m.part || 0) || natural(a.f.p, b.f.p))
     const m = xs[0].m
     return {
@@ -208,12 +209,36 @@ function versions (list, prefer = null) {
       source: m.source,
       vcodec: m.vcodec,
       hdr: m.hdr,
-      label: m.version,
+      label: m.version || label(xs[0]),
       size: xs.reduce((s, x) => s + (x.f.l || 0), 0),
       dur: xs.reduce((s, x) => s + (x.m.dur || 0), 0) || undefined,
       subs: subtitlesFor(xs[0].e.files, xs[0].i).map(s => ({ ...s, h: xs[0].e.h }))
     }
   }).sort((a, b) => hereFirst(prefer, a, b) || resN(b.resolution) - resN(a.resolution) || b.size - a.size)
+  // among the formats of one film, the ones a browser plays take the first of the places they hold together
+  for (const group of of) {
+    const at = v => group.get(refKey(v.parts[0].h, v.parts[0].i))
+    const places = out.flatMap((v, n) => v.parts.length === 1 && at(v) ? [n] : [])
+    const sorted = places.map(n => out[n]).sort((a, b) => encodingOrder(at(a), at(b)))
+    places.forEach((n, k) => { out[n] = sorted[k] })
+  }
+  return out
+}
+// The encodings (infer.js) among these files: of: one Map (file -> { p, l }) per film that has several; label: a
+// file's format, "MP4", for a file that is one of them.
+function formats (list) {
+  const byTorrent = new Map()
+  for (const x of list) push(byTorrent, x.e.h, x)
+  const of = []
+  const named = new Set()
+  for (const xs of byTorrent.values()) {
+    if (xs.length < 2) continue
+    for (const group of new Set(encodings(xs.map(x => x.f)).values())) {
+      of.push(new Map(group.map(n => [refKey(xs[n].e.h, xs[n].i), xs[n].f])))
+      for (const n of group) named.add(xs[n])
+    }
+  }
+  return { of, label: x => named.has(x) ? extOf(x.f.p).toUpperCase() : undefined }
 }
 
 /* ------------------------------------------------------------------ movies */
@@ -738,13 +763,15 @@ function art (cat) {
 /* -------------------------------------------------------------- per torrent */
 
 // What to play when a whole torrent is chosen: the first episode of a season pack, the main
-// film, the first track of an album, else the biggest picture.
+// film, the first track of an album, else the biggest picture. A video that comes in several formats: the one a
+// browser plays.
 export function defaultRef (e) {
   const fs = (e?.files || []).map((f, i) => ({ f, i, m: f.m || {} }))
   const main = fs.filter(x => x.m.kind === 'video' && !x.m.sample && x.m.type !== 'extra').sort((a, b) => b.f.l - a.f.l)
   if (main.length) {
-    if (main[0].m.type !== 'episode') return main[0].i
-    return main.filter(x => x.m.type === 'episode').sort((a, b) => episodeOrder(a.m, b.m) || natural(a.f.p, b.f.p))[0].i
+    const pick = main[0].m.type !== 'episode' ? main[0] : main.filter(x => x.m.type === 'episode').sort((a, b) => episodeOrder(a.m, b.m) || natural(a.f.p, b.f.p))[0]
+    const group = encodings(main.map(x => x.f)).get(main.indexOf(pick))
+    return group ? group.map(n => main[n]).sort((a, b) => encodingOrder(a.f, b.f))[0].i : pick.i
   }
   const audio = fs.filter(x => x.m.kind === 'audio').sort(fileOrder)
   if (audio.length) return audio[0].i
