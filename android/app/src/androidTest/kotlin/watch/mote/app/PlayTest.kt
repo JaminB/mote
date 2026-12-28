@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import watch.mote.core.Background
 import watch.mote.core.Page
 import java.net.HttpURLConnection
 import java.net.Socket
@@ -204,7 +205,7 @@ class PlayTest : OnScreen() {
     val clock = work.clock
     shell("input keyevent KEYCODE_SLEEP")
     try {
-      until("no service", 10) { "isForeground=true" in shell("dumpsys activity services watch.mote.app.debug/watch.mote.app.WorkService") }
+      until("no service", 10) { Background.Kind.DOWNLOAD in work.state.kinds && "isForeground=true" in shell("dumpsys activity services watch.mote.app.debug/watch.mote.app.WorkService") }
       val at = time()
       device.runOnMainSync { work.clock = { clock() + 31 * 60_000 }; work.playing(true, at.toLong() + 1) }
       until("the download goes on: ${listed("Fifth")}") { " paused " in listed("Fifth") }

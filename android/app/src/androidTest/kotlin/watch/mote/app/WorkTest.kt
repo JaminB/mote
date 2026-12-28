@@ -15,7 +15,7 @@ import watch.mote.core.Page
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Out of sight: Android's service and notification are there only while the user's film or download goes on. */
+/** Android's service and notification are there while a film plays, and out of sight while a download goes on; no longer. */
 @RunWith(AndroidJUnit4::class)
 class WorkTest : OnScreen() {
   private val notes get() = device.targetContext.getSystemService(NotificationManager::class.java).activeNotifications.filter { it.id == WorkService.ONGOING }
@@ -23,6 +23,16 @@ class WorkTest : OnScreen() {
   private fun runs() = "isForeground=true" in service()
   private fun types() = Regex("types=0?x?([0-9a-fA-F]+)").find(service())?.groupValues?.get(1)?.toInt(16)
   private fun title() = notes.single().notification.extras.getString("android.title")
+  private fun buttons() = notes.single().notification.actions.map { it.title.toString() }
+  private fun button(name: String) = notes.single().notification.actions.single { it.title == name }.actionIntent.send()
+  private val work get() = (device.targetContext.applicationContext as MoteApp).work
+
+  /** What the app says to the page from now on. */
+  private fun hears() {
+    now("window.__said = []; import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').on('now', v => { window.__said.push(v.do) })); 0")
+    until("nobody listens") { now("window.__said.length") == "0" }
+    Thread.sleep(500)
+  }
 
   // the page says once by itself, within five seconds, that it plays nothing
   @Before fun quiet() = Thread.sleep(6000)
@@ -35,7 +45,7 @@ class WorkTest : OnScreen() {
     device.targetContext.startActivity(Intent(device.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     until("it did not come back") { screen.hasWindowFocus() }
   }
-  private fun playing(yes: Boolean) = assertEquals("null", later("import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').ask('now.state', { playing: $yes, at: 0 }))"))
+  private fun playing(yes: Boolean, held: Boolean = false) = assertEquals("null", later("import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').ask('now.state', { playing: $yes, at: 0, held: $held }))"))
   private fun fetching() {
     FakeBridge.downloads = """{"items":[{"files":[{"why":"keep","status":"fetching","down":2500000}]}]}"""
     FakeBridge.seen.clear()
@@ -52,22 +62,83 @@ class WorkTest : OnScreen() {
   }
 
   @Test fun aFilmGoesOnAndIsStoppedInTheNotification() {
-    now("window.__stopped = 0; import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').on('now', v => { if (v.do === 'pause') window.__stopped++ })); 0")
+    hears()
     playing(true)
-    assertFalse("it runs in sight", runs())
-    home()
-    until("no service") { runs() && notes.isNotEmpty() }
+    // Android refuses the sound to a service that begins too late on the way out (outside.mjs leaves on a slow phone)
+    until("no service in sight", 5) { runs() && notes.isNotEmpty() }
     assertEquals(2, types()) // mediaPlayback
     assertEquals("Playing", title())
-    back()
-    until("the service stayed") { !runs() && notes.isEmpty() }
+    assertEquals(listOf("Pause", "Stop"), buttons())
     home()
-    until("no service the second time") { runs() && notes.isNotEmpty() }
-    val n = notes.single().notification
-    assertEquals(1, n.actions.size)
-    n.actions[0].actionIntent.send()
+    Thread.sleep(2000)
+    assertTrue("the service went", runs())
+    back()
+    Thread.sleep(6000) // a look in sight
+    assertTrue("the service went although it plays", runs())
+    home()
+    button("Stop")
     until("stop did not end it") { !runs() && notes.isEmpty() }
-    assertEquals("1", now("window.__stopped"))
+    assertEquals("\"leave,seen,leave,pause\"", now("window.__said.join()"))
+    back()
+    Thread.sleep(6000)
+    assertFalse("it began again by itself", runs())
+  }
+
+  @Test fun aPauseIsPlayedOnFromTheNotification() {
+    hears()
+    playing(true)
+    home()
+    until("no service") { runs() && notes.isNotEmpty() }
+    button("Pause")
+    until("the page was not told") { "pause" in now("window.__said.join()") }
+    playing(false, held = true)
+    until("it says that it plays") { title() == "Paused" }
+    assertEquals(listOf("Play", "Stop"), buttons())
+    val clock = work.clock
+    try {
+      device.runOnMainSync { work.clock = { clock() + 9 * 60_000 } }
+      Thread.sleep(17_000) // a look
+      assertTrue("nine minutes are too long", runs())
+      button("Play")
+      until("the page was not told to play") { now("window.__said.join()") == "\"leave,pause,play\"" }
+      playing(true)
+      until("it says that it is paused") { title() == "Playing" }
+      playing(false, held = true)
+      device.runOnMainSync { work.clock = { clock() + 20 * 60_000 } }
+      until("it stays for ever") { !runs() && notes.isEmpty() }
+    } finally { work.clock = clock }
+    back()
+  }
+
+  @Test fun stopInSightEndsWhatPlaysAndNotTheDownload() {
+    fetching()
+    playing(true)
+    until("no service") { runs() && notes.isNotEmpty() }
+    assertEquals("only what plays has one in sight", 2, types())
+    FakeBridge.seen.clear()
+    button("Stop")
+    until("stop did not end it", 10) { !runs() && notes.isEmpty() }
+    Thread.sleep(6000)
+    assertFalse(runs())
+    assertFalse("the download was stopped", FakeBridge.seen.any { it.endsWith("/downloads/stop") })
+    playing(false, held = true)
+    playing(true)
+    until("the next film has none") { runs() && notes.isNotEmpty() }
+    playing(false)
+    until("it stayed after the film") { !runs() && notes.isEmpty() }
+  }
+
+  // of two notifications right after each other Android can lose the second
+  @Test fun closingIsSaidAlsoRightAfterALook() {
+    fetching()
+    home()
+    until("no service") { runs() && notes.isNotEmpty() }
+    FakeBridge.answerTakes = 8000
+    device.runOnMainSync { WorkService.show(work.state); work.stop() }
+    Thread.sleep(2500)
+    assertTrue("the service went before the bridge had its answer", runs())
+    assertEquals("Closing", title())
+    until("the service stayed") { !runs() && notes.isEmpty() }
     back()
   }
 
@@ -82,7 +153,7 @@ class WorkTest : OnScreen() {
     until("no service") { runs() && notes.isNotEmpty() }
     Thread.sleep(3000)
     assertEquals("false", now("document.hidden"))
-    notes.single().notification.actions[0].actionIntent.send()
+    button("Stop")
     until("it stayed after stop") { now("document.hidden") == "true" }
     back()
     until("the page is still hidden after stop") { now("document.hidden") == "false" }
@@ -91,14 +162,15 @@ class WorkTest : OnScreen() {
   // Android ends an app whose service is stopped before it could show its notification
   @Test fun aGlanceAwayDoesNoHarm() {
     playing(true)
-    val work = (device.targetContext.applicationContext as MoteApp).work
     for (i in 1..5) device.runOnMainSync { work.visible(screen, false); work.visible(screen, true); work.visible(screen, false); work.visible(screen, true) }
     Thread.sleep(3000)
+    assertTrue("no service afterwards", runs())
+    playing(false)
     until("a service stayed") { !runs() && notes.isEmpty() }
-    home()
-    until("no service afterwards") { runs() && notes.isNotEmpty() }
-    back()
-    until("the service stayed") { !runs() && notes.isEmpty() }
+    for (i in 1..5) device.runOnMainSync { work.playing(true, 0); work.visible(screen, false); work.stop(); work.visible(screen, true) }
+    Thread.sleep(3000)
+    until("a service stayed after stop") { !runs() && notes.isEmpty() }
+    assertTrue(loaded())
   }
 
   @Test fun aPageThatIsGonePlaysNothing() {
@@ -121,9 +193,7 @@ class WorkTest : OnScreen() {
   }
 
   @Test fun thePageHearsThatItIsLeft() {
-    now("window.__said = []; import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').on('now', v => { window.__said.push(v.do) })); 0")
-    until("nobody listens") { now("window.__said.length") == "0" }
-    Thread.sleep(500)
+    hears()
     home()
     until("it was not said") { now("window.__said.join()") == "\"leave\"" }
     back()
@@ -146,7 +216,7 @@ class WorkTest : OnScreen() {
     until("it looks no more") { FakeBridge.seen.any { it.endsWith("/downloads") } }
     Thread.sleep(1000)
     device.runOnMainSync { WorkService.shown = says }
-    notes.single().notification.actions[0].actionIntent.send()
+    button("Stop")
     until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
     Thread.sleep(3000)
     assertTrue("the service went before the bridge had closed", runs())
@@ -186,7 +256,7 @@ class WorkTest : OnScreen() {
     home()
     until("no service") { runs() && notes.isNotEmpty() }
     FakeBridge.seen.clear()
-    notes.single().notification.actions[0].actionIntent.send()
+    button("Stop")
     until("the bridge stayed") { !(device.targetContext.applicationContext as MoteApp).bridgeAlive() }
     assertEquals("it asks twice", 2, FakeBridge.seen.count { it.endsWith("/downloads/stop") })
     until("the service stayed") { !runs() }
@@ -214,7 +284,6 @@ class WorkTest : OnScreen() {
 
   // Android has taken the service while Mote still waits for the bridge: leaving again needs a new one, not a wake lock alone
   @Test fun leavingAgainWhileTheLastEndGoesOnHasAService() {
-    val work = (device.targetContext.applicationContext as MoteApp).work
     fetching()
     home()
     until("no service") { runs() && notes.isNotEmpty() }
@@ -234,7 +303,6 @@ class WorkTest : OnScreen() {
 
   // "stop everything" would hold the film as well (PlayTest has both with the real bridge)
   @Test fun aDownloadThatGetsNothingEndsWithoutTheFilm() {
-    val work = (device.targetContext.applicationContext as MoteApp).work
     FakeBridge.downloads = """{"items":[{"files":[{"why":"keep","status":"fetching","down":0},{"why":"watching","status":"fetching","down":9}]}]}"""
     fun stops(how: String) = FakeBridge.seen.count { it.endsWith("/downloads/stop$how") }
     val spares = """{"except":"watched"}"""
@@ -242,8 +310,7 @@ class WorkTest : OnScreen() {
     until("nobody asked for the downloads") { FakeBridge.seen.count { it.endsWith("/downloads") } > 1 }
     playing(true)
     home()
-    until("no service") { runs() && notes.isNotEmpty() }
-    assertEquals(3, types())
+    until("no service for both") { types() == 3 && notes.isNotEmpty() } // the film has one in sight already
     val clock = work.clock
     FakeBridge.refusesStop = true
     try {
@@ -290,7 +357,7 @@ class WorkTest : OnScreen() {
     home()
     until("no service") { runs() && notes.isNotEmpty() }
     FakeBridge.seen.clear()
-    notes.single().notification.actions[0].actionIntent.send()
+    button("Stop")
     until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
     until("stop did not end it") { !runs() }
     back()

@@ -242,7 +242,7 @@ describe('what another app handed over', () => {
 
 describe('what plays, for the app', () => {
   const line = (answer = () => Promise.resolve()) => {
-    const heard = []; const c = { heard, ask: (what, args) => { heard.push([what, args.playing, args.at]); return answer() }, on: (_, fn) => { c.say = fn } }
+    const heard = []; const c = { heard, ask: (what, args) => { heard.push([what, args.playing, args.at, ...(args.held ? ['held'] : [])]); return answer() }, on: (_, fn) => { c.say = fn } }
     return c
   }
   it('is said when it changes, and once at first: the page before this one may have played', () => {
@@ -259,11 +259,16 @@ describe('what plays, for the app', () => {
     tell(true, 5.7); at += 59999; tell(true, 65); at += 1; tell(true, 66.2); at += 60000; tell(true, 66.9); tell(false, 80); at += 60000; tell(false, 90); tell(true, NaN)
     expect(c.heard.map(h => h.slice(1))).toEqual([[true, 5], [true, 66], [false, 80], [true, 0]])
   })
-  it('hears the user\'s stop, and that the page is out of sight and back; nothing else', () => {
-    const on = { pause: vi.fn(), leave: vi.fn(), seen: vi.fn() }; const c = line(); createNow(c, on)
+  it('says of a pause whether it can be played on from there, and when that is over', () => {
+    const c = line(); const tell = createNow(c, {})
+    tell(true, 5, true); tell(false, 6, true); tell(false, 6, true); tell(false, 0, false); tell(false, 0)
+    expect(c.heard.map(h => h.slice(1))).toEqual([[true, 5], [false, 6, 'held'], [false, 0]])
+  })
+  it('hears the user\'s stop and play, and that the page is out of sight and back; nothing else', () => {
+    const on = { pause: vi.fn(), play: vi.fn(), leave: vi.fn(), seen: vi.fn() }; const c = line(); createNow(c, on)
     for (const v of [null, {}, { do: 'dance' }, { do: 'constructor' }]) c.say(v)
-    expect([on.pause, on.leave, on.seen].flatMap(f => f.mock.calls)).toEqual([])
-    c.say({ do: 'pause' }); c.say({ do: 'leave' }); c.say({ do: 'seen' })
+    expect([on.pause, on.play, on.leave, on.seen].flatMap(f => f.mock.calls)).toEqual([])
+    c.say({ do: 'pause' }); c.say({ do: 'play' }); c.say({ do: 'leave' }); c.say({ do: 'seen' })
     for (const f of Object.values(on)) expect(f).toHaveBeenCalledTimes(1)
   })
 })

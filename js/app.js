@@ -7108,7 +7108,7 @@ function viewingNext () {
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
-const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
+const tellNow = nowLine && createNow(nowLine, { pause: rest, play: playOn, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
 // The user's stop in the app's notification: also a film or a song that is still being fetched, held or converted must not begin.
 let restedAt = 0
 function rest () {
@@ -7124,6 +7124,16 @@ function rest () {
   pauseAudio()
   updateViewing()
 }
+// What the app's notification can play on: a film, else what the dock holds. Not one that ended, failed or is not loaded.
+const inTheater = () => !!tv && (tv.kind === 'video' || tv.kind === 'audio')
+const canGoOn = () => inTheater() ? !tv.error && !tv.video?.ended : !!S.play && !audio.ended && dc?.fx?.phase !== 'failed'
+function playOn () {
+  if (!canGoOn()) return
+  if (!inTheater()) playElement()
+  else if (tv.video) tv.video.play().catch(() => {}) // one that is not ready remembers it
+  else tv.wantPlay = true
+  updateViewing()
+}
 function keepPlaces () {
   const v = tv?.video
   if (v && v.currentTime > 0 && isFinite(v.duration)) lib.setProgress(tv.hash, tv.idx, v.currentTime, v.duration)
@@ -7131,12 +7141,12 @@ function keepPlaces () {
 }
 function goesOn () {
   const v = tv?.video
-  return !!S.opening || (dockOn() && dc?.fx?.phase !== 'failed') || (!!tv && (tv.kind === 'video' || tv.kind === 'audio') &&
+  return !!S.opening || (dockOn() && dc?.fx?.phase !== 'failed') || (inTheater() &&
     wishes({ failed: !!tv.error, phase: tv.phase, wantPlay: tv.wantPlay, seek: tv.seek, player: tv.player && !tv.player.closed ? tv.player : null, paused: v?.paused, ended: v?.ended }))
 }
 function updateViewing () {
   tidyNext()
-  tellNow?.(goesOn(), (tv?.video?.currentTime || 0) + (audio.currentTime || 0))
+  tellNow?.(goesOn(), (tv?.video?.currentTime || 0) + (audio.currentTime || 0), canGoOn())
   if (engine.mode !== 'bridge') return
   const { held } = decks // the other element reads it already
   VW.sender.update(leaseFor([...viewingPlayers(), ...(held ? [{ hash: held.h, idx: held.i, playing: true }] : [])], viewingNext()))

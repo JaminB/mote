@@ -130,8 +130,9 @@ class MainActivity : Activity() {
     app.work.visible(this, true)
   }
 
-  // What goes on out of sight begins here, while Mote is still in sight: Android allows it no later than on the way out,
-  // and onStop may come late. Behind a dialog, or beside another app, it is there as well, and ends with onResume.
+  // A download that goes on out of sight has its service from here on, while Mote is still in sight: Android allows it no later than on the
+  // way out, and onStop may come late. Behind a dialog, or beside another app, it is there as well, and ends with onResume. What plays has
+  // one all the time (Background): on a slow phone even this comes too late for the sound.
   override fun onPause() {
     app.work.visible(this, false)
     super.onPause()
@@ -261,7 +262,7 @@ class MainActivity : Activity() {
         line = reply
         reply.postMessage(
           if (call.what == "now.state") {
-            app.work.playing(call.args["playing"] == true, call.args["at"] as? Long ?: 0)
+            app.work.playing(call.args["playing"] == true, call.args["at"] as? Long ?: 0, call.args["held"] == true)
             call.ok(null)
           } else arrivals.call(call) ?: app.extras?.call(call) ?: f.call(call),
         )
