@@ -5712,8 +5712,8 @@ audio.addEventListener('timeupdate', wantFull)
 /* a picture that moves with the music, in the cover's place (visuals.js). While the cover is chosen there is no canvas, no
    drawing and no listening. Only what is on the stage is drawn: not in a hidden page, behind the queue or under the theater */
 // now: the song's words; art: its cover as a bitmap, no larger than the window, turn: which one was asked for last, from: what it was made of; pal: its colours;
-// off: { id, song } a picture given up for that song; told: those the user heard of; conv: the converter listened to
-const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null, turn: 0 }
+// off: { id, song } a picture given up for that song; told: those the user heard of; conv: the converter listened to; at: the name last brought into sight
+const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null, turn: 0, at: null }
 const CONTRAST = matchMedia('(prefers-contrast: more)')
 const hearOn = () => lib.pref('hear') !== 0
 const pictureNow = () => pictureOf(lib.pref('picture'), { off: VZ.off?.song === PV.song ? VZ.off.id : null })
@@ -5737,6 +5737,16 @@ function picturing (fn) {
 function markPicture (id) {
   for (const b of PV.picks) b.setAttribute('aria-pressed', String(b.dataset.pic === id))
   PV.stage.classList.toggle('drawn', id !== COVER)
+  showChosen(id)
+}
+// On a narrow screen the row of names runs off the edge: the chosen one comes into sight when the view opens and when it
+// changes, and else stays where a swipe put it.
+function showChosen (id) {
+  if (!PV.on) { VZ.at = null; return }
+  if (id === VZ.at || !PV.vis.clientWidth) return
+  const d = revealBy(PV.picks.find(b => b.dataset.pic === id)?.getBoundingClientRect(), PV.vis.getBoundingClientRect(), 24)
+  if (d) PV.vis.scrollBy({ left: d, behavior: VZ.at && !calm() ? 'smooth' : 'instant' })
+  VZ.at = id
 }
 const dressStage = () => picturing(layStage)
 function layStage () {
