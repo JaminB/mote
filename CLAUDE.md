@@ -922,10 +922,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   screen is the browser's: the page only learns that it ended, and closes the topmost layer, so with nothing over the view one
   Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The next song is loaded into a second element 20 s before the end
   (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
-  plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes.
-  The pictures learn of the new element from `decks.turned`; in the app they also stop when its screen is gone (`outOfSight`). Never for a book, a
+  plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
   converted file, an iPhone or an Android page out of sight. The song after it is named in the lease's `next` in the last
-  90 s of the one that plays. Seen in
+  90 s of the one that plays.
+  The pictures learn of the new element from `decks.turned`; in the app they also stop when its screen is gone (`outOfSight`). Seen in
   headless Chrome only, not tried on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
