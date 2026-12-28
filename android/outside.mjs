@@ -123,7 +123,7 @@ const checks = {
     picture('outside-recents')
     shell('input swipe 160 320 160 10 150')
     await until('the service stayed', () => !serves(), 120)
-    await until('its screen is still there', () => !shell(`dumpsys activity activities`).includes(`${APP}/watch.mote.app.MainActivity`), 10)
+    await until('its screen is still there', () => !/\* Hist .*watch\.mote\.app\.MainActivity/.test(shell('dumpsys activity activities')), 10) // it names the last one also when that is gone
     key('HOME')
     front()
     await connected()
