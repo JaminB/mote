@@ -22,7 +22,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    browser holds and which of them are a file's own cover, never synced or exported; a file's override may hold `use`,
    the source the user chose for the item's details, and `pick`, the work the user picked by hand at a lookup site as that
    site's own short id, checked by `matchpick.js` (`movie:tt…`, `show:tm…`/`show:tt…`, `album:<digits>`, `book:OL…W`); both
-   sync and export as an edit), the bridge pairing
+   sync and export as an edit; the playlists beside it, one key each,
+   `mote:pl:<id>` with the id `_pl` + 12 letters, never in the library's segments: `playlist-store.js`, `playlists.js`: `{ h, u, n, c, r, e }`, at most
+   200 lists of 1,000 songs, 240 KiB of UTF-8 each, 1.25 million stored characters together; checked again when read, synced like a torrent's
+   document (two browsers changing one list at once: the last writer wins), exported with the edits. Its keys must never be one of `LOCAL` in
+   `docs.js`, nor `x`: pages already out there strip `LOCAL` from every document. A list is never why the library cannot be saved: when it needs
+   the room, list keys are taken away and put back as far as they fit in one synchronous step, and the rest wait in memory, `playlistState()`), the bridge pairing
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
@@ -303,7 +308,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
-   (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
+   (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; the worker's script names nothing before that (`runtimeSource`), since a file can leave the function around it; plugin code is never evaluated
    in the page, never given the DOM, the URL fragment, the bridge token or address, library storage or
    Cache Storage. It reaches the page only through the RPC channel (`plugin-rpc.js`: size, rate and
    in-flight limits, timeouts) and the API table in `plugin-api.js`, one permission per call; its UI is
@@ -425,9 +430,11 @@ js/dockaudio.js the dock's undecodable audio: which files convert at once, where
 js/pcm.js       the converter's decisions: ffmpeg arguments (speed with the pitch kept), where chunks play (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
-js/libfile.js   library files (.mote): gzip'd v2 JSON, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
+js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
+js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
+js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
 js/idb.js       thin IndexedDB adapter behind detail.js       (tested with a fake)
 js/docs.js      sync documents: ids, stamps, tombstones, last-writer-wins (tested)
@@ -440,6 +447,8 @@ js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub
 js/topbar.js    the header's marks and words: which are shown, what each says, their order, wide or narrow (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
+js/playorder.js the order songs play in: shuffle by a seed, repeat, next, previous and its history; which songs, `songsOf` in
+                shelves.js (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
 js/host.js      the Android app around the page: its bridge's address, saving a copy, the back button, its updates; null in a browser (tested)
@@ -514,6 +523,7 @@ js/plugin-repo.js      repositories: addresses, mote-plugins.json, assembling a 
 js/plugin-disksync.js  copies on the bridge's disk: reconcile, offers, removals (tested against a fake)
 js/plugin-hints.js     hints of where a plugin could come from: what your other Motes say they run, the repository a library file names (tested)
 js/plugin-page.js      the plugins section's decisions: consent, rows, results, classify pass (tested)
+js/shelf-search.js     a plugin tab: the day's part of a long list, titles found without a request (tested)
 js/plugin-sources.js   a plugin's source definitions as providers, shelves tabs, resolve (tested in the host)
 js/source-def.js       source definitions: the format, validation with plain-language errors (tested)
 js/source-run.js       the interpreter: requests, rows, fields, transforms, paging, detail (tested)
@@ -623,13 +633,14 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 `Files` (Android's
                 dialogs), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
                 emulator's WebView against a stand-in server that is only in the test APK
+scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -645,6 +656,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   hostile plugin in `test/fixtures/hostile-plugin` installed from a zip on a port of your own; its tab
   lists every escape it tried, and every line must say blocked. `test/fixtures/throws-plugin` shows the
   page starting normally with a plugin that throws at load.
+  `node scripts/plugin-check.mjs [chrome|edge|<path>]` does this check: the hostile plugin's tab and views, files that leave the
+  function around them, then that Free to Share, Subtitles and Cast and facts start and answer (every site is stubbed, no bridge).
+  By hand, never in CI. Without a bridge the three `mote.health.check` lines are blocked for want of one: they need a stand-in.
 * **Source definitions**: every definition needs fixtures (saved answers + expected rows) in its plugin's
   `fixtures/`; `npm run plugins` runs them. Build hostile definitions and answers in the test
   (`test/source-run.test.js`). `node scripts/plugin.mjs live …` asks a real site; never in CI or tests.
@@ -785,6 +799,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   file list arrives are unit-tested only, and real OS full screen was refused in headless Chrome, so only the in-page
   view was seen. Opening another file pauses the one in the dock while it connects; Stop there brings it back paused. iOS ignores the volume a page sets, so
   there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
+* Shuffle and repeat (`playorder.js`, `S.order` and `stepSong` in app.js) are for files the catalog files in an album and
+  nothing else: `isSong` decides, and a book, a chapter, a loose sound file or one a plugin's media type claimed goes
+  through `aroundPlaying` as before. A song's place comes from the seed and the song alone, so an added song leaves the
+  others' order; only where three songs of one artist would meet does `spread` hold one back, so an edit can move songs
+  there. The order names only the library's own songs (`localCat`), never another bridge's. Seed and history are in memory
+  only; the preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  has played (`heard`), so a catalog that changes under it repeats and drops nothing.
+  Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
+  come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
+  is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys and
+  layout have not been seen in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
 * Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
   tests, never against the sites. Films are asked at Cinemeta (`v3-cinemeta.strem.io`), shows at TVmaze (`api.tvmaze.com`)
   and, when TVmaze has no picture for one or does not know it, at Cinemeta; albums at Apple (itunes.apple.com). Each request
@@ -998,7 +1023,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * A plugin's shelves (`plugin-sources.js`): the screen is there at once and is drawn again as each list arrives
   (`pageActions.changed`). A list with `reuse` keeps its answer in the host's notes about the plugin (`source-keep.js`,
   `PL.store.host`), under `navigator.locks`, the pause written before the request goes out; with `onPress` only a press
-  asks. `poster:` pictures and `{ page }` links are allowed in views Mote makes itself from definitions (`own` in
+  asks. The field over the shelves (when a definition has a `search`) puts its words into the address
+  (`#/x/<pid>/<tab>?q=`, `pageActions.words`); the search runs from the address, so a redraw must never ask again
+  (`finds`), and a stopped one tells nobody. `shelf-search.js`: what is found without asking, and `show`, the part of a
+  longer list that a day shows. A torrent opened from a shelf leads back to it (`S.shelf`). `poster:` pictures and `{ page }` links are allowed in views Mote makes itself from definitions (`own` in
   `plugin-view.js` `check`), never in a code plugin's. How many share an item (`pageActions.sharing`) is asked only for
   torrents without trackers of their own: the bridge asks public trackers, which would say "nobody" of the others.
   Free to Share (`plugins/archive-search`, the id stays) reads etree.org with the site's agreement, within the limits in
@@ -1353,9 +1381,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-4`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-5`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
-  `crates/librqbit/src` (after the tag one more: on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
+  `crates/librqbit/src` (the last one: on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
   since the platform verifier panics there without Java). Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
   dependencies in that workspace: their code there is the published code, and `librqbit-utp` and
