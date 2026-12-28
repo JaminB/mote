@@ -5918,7 +5918,10 @@ function songButtons () {
 // In place, not with the whole dock: the focus stays on the button pressed.
 // On a first visit play is often pressed before the page has read the song's picture: the dock takes it when it comes.
 function coverCame () {
-  const now = SB && songNow()
+  const on = SB && DO.about(S)
+  const own = on && lib.get(on.h)?.files?.[on.i]?.th
+  if (!on || (own && own === SB.cover)) return // its own already: no look into the catalog, which is built again after every change
+  const now = songNow()
   const e = now && lib.get(now.h)
   const cover = e && dockPicture({ file: e.files?.[now.i], hit: localCat().byRef.get(key(now.h, now.i)), entry: e })
   if (!cover || cover === SB.cover) return
@@ -5926,6 +5929,13 @@ function coverCame () {
   if (dk && !now.loading && !S.kept) dk.cover = cover
   dock.querySelector('.ficon')?.replaceWith(h('div', { class: 'ficon audio', ...artProps(cover, now.h) }))
   dressFull()
+  systemCover(cover)
+}
+// The lock screen's picture for the song in the element, when it comes after the dock was drawn.
+async function systemCover (cover) {
+  const art = cover.startsWith('data:') ? cover : await lib.thumb(cover)
+  const card = navigator.mediaSession?.metadata
+  if (art && card && S.play && !onItsWay() && SB?.cover === cover) card.artwork = [{ src: art }]
 }
 function drawModes () {
   keepMusic()
