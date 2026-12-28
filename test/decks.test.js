@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { createDecks, deviceOf, loadedTo, mayLoad } from '../js/decks.js'
-
-const ranges = (...r) => ({ length: r.length, start: n => r[n][0], end: n => r[n][1] })
+import { createDecks, deviceOf, loadedTo, mayLoad, volumeWords } from '../js/decks.js'
+import { Deck, ranges, standInClock } from './fakedeck.js'
 
 describe('when the next song may be loaded', () => {
   const near = { device: 'windows', hidden: false, book: false, converting: false, paused: false, at: 185, duration: 200, rate: 1, buffered: ranges([0, 200]) }
@@ -34,17 +33,6 @@ describe('when the next song may be loaded', () => {
   })
 })
 
-// an <audio> as far as it is used here
-class Deck extends EventTarget {
-  volume = 1; currentTime = 0; duration = 200; ended = false; buffered = ranges([0, 200]); refuse = null; preservesPitch = true; defaultPlaybackRate = 1; playbackRate = 1; muted = false; readyState = 0; error = null; paused = true; attr = null; onloadedmetadata = null
-  set src (v) { this.attr = v; this.readyState = 0 }
-  get src () { return this.attr }
-  removeAttribute () { this.attr = null }
-  load () { this.readyState = 0; this.error = null }
-  pause () { this.paused = true }
-  async play () { this.paused = false; if (this.refuse) { this.paused = true; throw Object.assign(new Error('no'), { name: this.refuse }) } }
-  say (type) { this.dispatchEvent(new Event(type)) }
-}
 describe('the two elements', () => {
   const one = { h: 'a', i: 1 }; const two = { h: 'a', i: 2 }
   let made, decks, first
@@ -249,5 +237,35 @@ describe('two songs at once', () => {
     const d = createDecks(() => Object.defineProperty(new Deck(), 'volume', { get: () => 1, set () {} }))
     d.volume = 0.3
     expect([d.can, d.settable, d.volume]).toEqual([false, false, 1])
+  })
+})
+
+describe('the volume', () => {
+  let made, decks, time
+  beforeEach(() => { made = []; time = standInClock(); decks = createDecks(() => { const d = new Deck(); made.push(d); return d }) })
+  it('is told while it is below full', () => {
+    const at = (volume, muted = false, settable = true) => volumeWords({ volume, muted, settable })
+    expect([at(1), at(0.4), at(0.999), at(0), at(1, true), at(0.4, false, false)]).toEqual(['', 'volume 40%', 'volume 99%', 'volume 0%', 'volume 0%', ''])
+  })
+  it('rises to full in a second, by the clock', () => {
+    const told = []; decks.volumed(() => told.push(decks.volume))
+    decks.volume = 0.4; decks.rise(1, time)
+    time.run(500); expect(decks.volume).toBeCloseTo(0.7); expect(made[0].volume).toBeCloseTo(0.7)
+    time.run(600, 600); expect([decks.volume, made[0].volume, told.at(-1), time.waiting]).toEqual([1, 1, 1, 0])
+  })
+  it('muted: from silence', () => {
+    decks.muted = true; decks.rise(1, time)
+    expect([decks.muted, made[0].volume]).toEqual([false, 0])
+    time.run(1100); expect(made[0].volume).toBe(1)
+  })
+  it('one set meanwhile stays, and so does the page’s own part', () => {
+    decks.volume = 0.2; decks.level = 0.5; decks.rise(1, time); time.run(300); decks.volume = 0.3
+    time.run(2000); expect([decks.volume, made[0].volume, time.waiting]).toEqual([0.3, 0.15, 0])
+  })
+  it('a song left by hand that fails to get quieter is silent all the same, and nothing stays so', async () => {
+    const done = decks.leave(0.25, () => { throw new Error('x') }, time)
+    try { time.run(25) } catch { /* the page's fault */ }
+    await done
+    expect([made[0].paused, made[0].volume, decks.leaving, time.waiting]).toEqual([true, 1, null, 0])
   })
 })

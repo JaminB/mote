@@ -129,6 +129,8 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 
 A song fades into the next one: for 4 seconds both are heard, one getting quieter, the other louder. **settings**, then **playback**, has other lengths and **off**. Songs that follow each other on an album do not fade, nor do audiobooks, files Mote has to convert, or songs under 20 seconds. On a phone or tablet songs fade only while Mote is in sight. When you press **next** or another song, the one that plays goes quiet at once and the new one starts.
 
+A [remote](remotes.md) can set the volume, and it stays for what plays next, audiobooks too. While it is below full, the dock and its full screen show it, such as **volume 40%**. Press that to go back to full volume over a second.
+
 Mote gets the next song ready shortly before the end, so it starts sooner also where nothing fades. Album tracks that run into each other can still have a very short gap. On an Android phone this happens only while Mote is in sight, and on an iPhone or iPad not at all: there the next song is loaded when the last one has ended. It has not been checked in a browser yet.
 
 ### The playing view

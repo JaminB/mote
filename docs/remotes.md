@@ -89,7 +89,7 @@ It shows the picture, the title and the time of what plays on the TV, and its co
 - **subtitles** for a film, to choose a track or **off**;
 - for an audiobook, the speed;
 - **fill**, which fills the TV's window with the video. Real full screen needs a press on the TV itself.
-- volume and mute. The volume is Mote's own on the TV, not the TV's or the computer's.
+- volume and mute. The volume is Mote's own on the TV, not the TV's or the computer's. For music and audiobooks it stays until you change it; on the TV the player shows it while it is below full, and a press there brings it back.
 
 When nothing plays it says "Nothing playing."
 
