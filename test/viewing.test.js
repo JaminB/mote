@@ -235,11 +235,22 @@ describe('createLeaseSender', () => {
     s.update(w) // the browser tells a page that leaves that it is hidden only after pagehide
     expect(send).toHaveBeenCalledTimes(1)
     expect(s.holds()).toBe(false)
-    s.back() // from the back/forward cache
+    s.back(false) // from the back/forward cache
     const again = s.update(w)
     wait[0]('failed'); await first
     expect(send).toHaveBeenCalledTimes(2)
     wait[1]('ok'); await again
     expect(s.holds()).toBe(true)
+  })
+  it('a page that lives on after pagehide sends again once it is in sight, and not while it is hidden', async () => {
+    const send = vi.fn(async () => 'ok')
+    const s = createLeaseSender({ send })
+    await s.update(w)
+    s.released()
+    s.back(true); await s.update(w)
+    expect(send).toHaveBeenCalledTimes(1)
+    s.back(false); await s.update(w)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1][0]).toEqual(w)
   })
 })

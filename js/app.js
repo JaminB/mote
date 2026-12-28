@@ -42,7 +42,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { HOST, HOST_TEXT, channelFor, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
+import { HOST, HOST_TEXT, channelFor, createSaver, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
@@ -237,6 +237,8 @@ const key = (hash, idx) => hash + ':' + idx
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 const cmpFiles = (a, b) => fileOrder({ m: a.m, f: a }, { m: b.m, f: b })
 const fsa = 'showSaveFilePicker' in window
+const saveLine = channelFor(window, 'save')
+const saver = saveLine && createSaver(saveLine) // inside the Android app
 
 /* ------------------------------------------------------------------ torrents */
 
@@ -3992,7 +3994,7 @@ function openTheater (hash, idx) {
   const close = ib('close', 'Close', () => closeTheater(true), { tip: 'Close (Esc)' })
   theater.replaceChildren(
     h('header', {}, close,
-      h('div', { style: { minWidth: 0, flex: 1 } }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
+      h('div', { class: 'tname' }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
@@ -4946,6 +4948,19 @@ addEventListener('keydown', e => {
   KEY_ACTIONS[action]()
 })
 
+// Android's back button: the app asks here first, and goes back by itself only where nobody answers.
+if (HOST) {
+  addEventListener('moteback', ev => {
+    const act = backStep({
+      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
+      depth: NAV.depth
+    })
+    if (!act) return
+    ev.preventDefault()
+    if (act === 'back') history.back(); else KEY_ACTIONS[act]()
+  })
+}
+
 /* ---- a book is one recording, whatever files it came in (books.js) ---- */
 
 // The book a file belongs to, as it plays: the recording holding the file, and where in it that is.
@@ -5414,6 +5429,7 @@ async function readFull (ask, file) {
   if (!plan) return
   const bmp = await createImageBitmap(new Blob([bytes], { type: plan.type }), { resizeWidth: plan.width, resizeQuality: 'high' })
   if (signal.aborted || !PV.img || !samePicture(tiny(PV.img), tiny(bmp))) return bmp.close()
+  Object.assign(PV.full, { width: bmp.width, height: bmp.height }) // its shape: a canvas is 300 x 150 until it is told, and would stretch the picture
   PV.full.getContext('bitmaprenderer').transferFromImageBitmap(bmp)
   PV.full.hidden = false // in the small one's box: nothing moves
 }
@@ -6029,7 +6045,10 @@ function songButtons () {
 // In place, not with the whole dock: the focus stays on the button pressed.
 // On a first visit play is often pressed before the page has read the song's picture: the dock takes it when it comes.
 function coverCame () {
-  const now = SB && songNow()
+  const on = SB && DO.about(S)
+  const own = on && lib.get(on.h)?.files?.[on.i]?.th
+  if (!on || (own && own === SB.cover)) return // its own already: no look into the catalog, which is built again after every change
+  const now = songNow()
   const e = now && lib.get(now.h)
   const cover = e && dockPicture({ file: e.files?.[now.i], hit: localCat().byRef.get(key(now.h, now.i)), entry: e })
   if (!cover || cover === SB.cover) return
@@ -6037,6 +6056,13 @@ function coverCame () {
   if (dk && !now.loading && !S.kept) dk.cover = cover
   dock.querySelector('.ficon')?.replaceWith(h('div', { class: 'ficon audio', ...artProps(cover, now.h) }))
   dressFull()
+  systemCover(cover)
+}
+// The lock screen's picture for the song in the element, when it comes after the dock was drawn.
+async function systemCover (cover) {
+  const art = cover.startsWith('data:') ? cover : await lib.thumb(cover)
+  const card = navigator.mediaSession?.metadata
+  if (art && card && S.play && !onItsWay() && SB?.cover === cover) card.artwork = [{ src: art }]
 }
 function drawModes () {
   keepMusic()
@@ -6302,7 +6328,7 @@ function updateViewing () {
 // the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
 setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) hear(ev, () => updateViewing())
-addEventListener('visibilitychange', () => updateViewing())
+addEventListener('visibilitychange', () => { VW.sender.back(document.hidden); updateViewing() })
 // Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
 engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handing() || viewingPlayers().some(p => p.playing && !p.ended))
 setInterval(engine.settle, 1000) // playing in a tab out of sight began or ended
@@ -6314,9 +6340,10 @@ addEventListener('visibilitychange', () => { engine.settle(); if (!document.hidd
 let startOver = false
 addEventListener('pagehide', ev => { if (ev.persisted) startOver = !!(engine.putAway(engine.mode === 'bridge' && handing()) || (engine.mode === 'bridge' && (tv || S.play))) })
 addEventListener('pageshow', ev => {
-  if (!ev.persisted) return
+  VW.sender.back()
+  if (!ev.persisted) { updateViewing(); return }
   if (startOver) { location.reload(); return }
-  VW.sender.back(); engine.comeBack(); if (engine.mode === 'bridge') refreshCache()
+  engine.comeBack(); updateViewing(); if (engine.mode === 'bridge') refreshCache()
 })
 addEventListener('pagehide', () => {
   if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
@@ -6403,6 +6430,15 @@ async function saveNow (hash, idx, dirHandle) {
     return false
   }
   const f = t.files[idx]
+  if (saver) {
+    const st = { written: 0, total: f.length, abort: new AbortController() }
+    S.dl.set(k, st)
+    try {
+      const done = await saver.file({ hash, index: idx, name: f.name }, { started: () => toast(HOST_TEXT.saving(f.name)), progress: n => { st.written = n }, signal: st.abort.signal })
+      if (done) toast(HOST_TEXT.saved(f.name)); else if (st.abort.signal.aborted) toast('Download cancelled.') // else the user went back
+    } catch (err) { toast(saveFailed(err), 'bad') } finally { S.dl.delete(k) }
+    return
+  }
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
@@ -9089,10 +9125,13 @@ const coarse = () => matchMedia('(pointer: coarse)').matches
 // one painted frame; a hidden tab paints none, so a timer stands in
 const frame = () => new Promise(resolve => { requestAnimationFrame(() => setTimeout(resolve, 0)); setTimeout(resolve, 100) })
 
-function downloadBytes (bytes, name) {
+// -> false when the user did not want it after all: only the app can know that
+async function downloadBytes (bytes, name) {
+  if (saver) return saver.bytes(bytes, name)
   const a = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), download: name, hidden: true })
   document.body.append(a); a.click(); a.remove()
   setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+  return true
 }
 
 /** A library file from anywhere: read here, or kept until the backup page opens. */
@@ -9190,10 +9229,17 @@ function exportColumn () {
     h('fieldset', { class: 'ioparts' }, h('legend', { class: 'sr' }, 'what to include'), shown.map(opt)),
     h('p', { class: 'small never' }, IO_TEXT.never),
     h('div', { class: 'iosave' },
-      h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: () => {
+      h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: async () => {
         if (!IO.ex.bytes) return
-        downloadBytes(IO.ex.bytes, name)
-        IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
+        if (saver) {
+          let said
+          try { said = await downloadBytes(IO.ex.bytes, name) ? HOST_TEXT.saved(name) : '' } catch (err) { said = saveFailed(err) }
+          IO.ex.status = said; IO.ex.alert = false
+          if (said !== HOST_TEXT.saved(name)) { updateSave(); return }
+        } else {
+          downloadBytes(IO.ex.bytes, name)
+          IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
+        }
         // the keys were asked for in that file only
         // (the button is off while the next file is made: the focus comes back to it then)
         if (parts.keys) { parts.keys = false; showBackup({ quiet: true }); repack(); IO.ex.refocus = true }
@@ -9290,7 +9336,7 @@ async function runImport () {
       try {
         // a backup that is too large to import again would be no backup: packBackup keeps it under the limit
         const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || [], { settings: true }))
-        downloadBytes(bytes, libFileName(new Date(), 'before-import'))
+        if (!await downloadBytes(bytes, libFileName(new Date(), 'before-import'))) throw new Error('not saved') // nothing is replaced without it
       } catch {
         Object.assign(IO, { stage: 'preview', status: '', error: IO_TEXT.backupFailed, progress: null })
         showBackup({ quiet: true }); return

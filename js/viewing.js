@@ -130,8 +130,11 @@ export function createLeaseSender ({ send, clock = Date.now }) {
      * browser says "hidden" only after pagehide, while a song still counts as playing: that took the lease again.
      */
     released () { away = true; gen++; busy = false; doubt = false; last = emptyLease(); next = emptyLease() },
-    /** The browser kept the page and shows it again (pageshow). */
-    back () { away = false }
+    /**
+     * The page is here after all: shown again (pageshow), or in sight (hidden false). Not only a page the browser kept: one
+     * that lives on after pagehide must keep the bridge fetching what it plays.
+     */
+    back (hidden = false) { if (!hidden) away = false }
   }
 }
 
