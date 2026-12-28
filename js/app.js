@@ -33,8 +33,8 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
-import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, strayTab, overPart, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
-import { tryLink, samePairing, linkQuestion, LINK_TEXT } from './pairlink.js'
+import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
+import { linkKeeper, samePairing, linkQuestion, LINK_TEXT } from './pairlink.js'
 import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -197,12 +197,14 @@ const pageRoute = () => parseRoute(pageHash())
 // URL, history or a later request (rule 7). bootUrl is kept for launchQueue (see launchEntry).
 const bootUrl = location.href
 let held = null // a Mote link with a key (motelink.js), taken out of the address at once; route opens its dialog
-function holdLink () {
+function holdLink (from = null) {
   const at = addressLink(location.hash)
   if (!at) return
   held = at.link
-  history.replaceState(history.state, '', location.pathname + location.search + at.hash)
+  // a bridge's link is no page: the one it was opened over stays
+  history.replaceState(history.state, '', location.pathname + location.search + ((from && at.link.kind === 'bridge' && new URL(from).hash) || at.hash))
 }
+addEventListener('hashchange', e => holdLink(e.oldURL)) // before everything else that hears it
 {
   const moved = launchHash(location.search)
   if (moved) history.replaceState(history.state, '', location.pathname + moved.search + (moved.hash || location.hash))
@@ -1286,7 +1288,12 @@ function confirmBox (title, body, buttons, no = 'cancel') {
       h('span', { class: 'acts' },
         h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? no : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
-        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', id: b.id || null, data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
+        // later: it acts only after so many ms, for a dialog that comes by itself
+        ...buttons.map(b => {
+          const el = h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', id: b.id || null, data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)
+          if (b.later) { el.disabled = true; setTimeout(() => { el.disabled = false }, b.later) }
+          return el
+        }))))
   return close
 }
 
@@ -1755,7 +1762,7 @@ let lastRoute = null
 async function route () {
   holdLink()
   const link = held; held = null
-  if (link?.kind !== 'bridge') await drawRoute() // a new pairing draws the page itself, once the bridge answered
+  if (link?.kind !== 'bridge') await drawRoute() // handlePairing draws once it is decided, and only where nothing is drawn yet
   if (link) await openLink(link)
 }
 // Each link has its own dialog or page; none is ever a search.
@@ -1806,43 +1813,11 @@ async function drawRoute () {
   } catch (err) { toast(err.message || String(err), 'bad') }
 }
 
+// A pairing link (pairlink.js). The page under it stays; drawn here only when the page began with the link.
 async function handlePairing (str) {
-  if (HOST) { putPage(''); toast(HOST_TEXT.noPairing); return showSection(parseRoute('')) }
   const [port, token] = str.split('.')
-  putPage('') // the token never lingers in the URL
-  const run = ++linkRun; const was = engine.savedPairing()
-  const { what, later } = await tryLink({ link: { port, token }, saved: was, touch: engine.inTouch, vain: lookedInVain, answers: engine.answers })
-  if (run !== linkRun) return // a newer link
-  if (!samePairing(was, engine.savedPairing())) return handlePairing(str) // paired or parted in another tab meanwhile
-  if (what === 'take' || (what === 'same' && !engine.inTouch())) return takeLink(port, token)
-  showSection(parseRoute(''))
-  if (what === 'same') { doorDone(token); return toast('Bridge connected') }
-  if (what === 'ask') return askLink(port, token)
-  toast(LINK_TEXT.stays, 'bad')
-  engine.refuses({ port, token }).then(yes => { if (yes && run === linkRun) toast(refusedWords(platform), 'bad') })
-  later?.then(then => {
-    if (!then || run !== linkRun || !mayUse() || !samePairing(was, engine.savedPairing())) return
-    if (then === 'ask') askLink(port, token); else takeLink(port, token)
-  })
-}
-let linkRun = 0
-let lookedInVain = false // while the page starts: the pairing this browser has was asked and did not answer
-function askLink (port, token) {
-  const q = linkQuestion(overLan(location))
-  confirmBox(q.title, [h('p', {}, q.body)], [{ label: LINK_TEXT.connect, padNo: true, run: () => takeLink(port, token) }], LINK_TEXT.stay)
-}
-async function takeLink (port, token) {
-  try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
-  doorDone(token) // the link counts, whatever the button or a new pairing still waits for
-  const was = engine.mode
-  await engine.init()
-  if (was !== engine.mode) moveOver()
-  await refreshCache()
-  toast(engine.mode === 'bridge' ? 'Bridge connected' : 'The bridge has not answered yet. Check that it is running; Mote keeps looking.', engine.mode === 'bridge' ? '' : 'bad')
-  renderMode()
-  LOOK.start()
-  loadRemotes()
-  showSection(parseRoute(''))
+  if (HOST) toast(HOST_TEXT.noPairing); else await LINKS.open({ port, token })
+  if (lastRoute === null) await drawRoute()
 }
 
 function renderMode () {
@@ -1953,7 +1928,7 @@ let joinWaits = null // { j, el }: a scanned link whose dialog waits for the bri
 const joinHere = () => joinWaits?.el.isConnected ? joinWaits.j : null
 const mayUse = () => mayLook({ busy: inPage(), typing: typing(), dialog: !$('#modal').hidden, waits: !!joinHere() })
 let refusesUs = false // the last look found a bridge that answers only Mote's old address
-const lookText = () => lookWords({ waited: LOOK.waited(), held: inPage(), refused: refusesUs ? refusedWords(platform) : '', silent: HOST ? HOST_TEXT.silent : '' })
+const lookText = () => LINKS.waits() && !inPage() ? LINK_TEXT.both : lookWords({ waited: LOOK.waited(), held: inPage(), refused: refusesUs ? refusedWords(platform) : '', silent: HOST ? HOST_TEXT.silent : '' })
 const LOOK = createLooker({
   paired: engine.paired,
   connected: () => engine.mode === 'bridge',
@@ -1961,8 +1936,67 @@ const LOOK = createLooker({
   look: async () => { const found = await recheckBridge(LOOK_MS, mayUse); refusesUs = !found && await engine.refuses(); return found },
   changed: () => { if (engine.mode !== 'bridge' && ($('#mode').textContent === LOOK_TEXT.pill) !== (LOOK.on && !inPage())) renderMode(); for (const el of document.querySelectorAll('.looking')) setText(el, lookText()) }
 })
-addEventListener('visibilitychange', () => { if (!document.hidden) LOOK.wake() })
-addEventListener('online', () => LOOK.wake())
+// A pairing link waits here until it is decided (pairlink.js), beside the search for the bridge this browser had
+const LINK_KEY = 'mote:link' // sessionStorage: this tab's, over a reload
+const LINKS = linkKeeper({
+  saved: engine.savedPairing,
+  touch: engine.inTouch,
+  answers: engine.answers,
+  doubt: async link => { const proof = PROOF.read(); return proof !== null && !await fitsProof(link.token, proof) },
+  kept: () => { try { return JSON.parse(sessionStorage.getItem(LINK_KEY)) } catch { return null } },
+  keep: link => { try { if (link) sessionStorage.setItem(LINK_KEY, JSON.stringify(link)); else sessionStorage.removeItem(LINK_KEY) } catch { /* then only until a reload */ } },
+  blocked: () => document.hidden || !mayUse(),
+  free: asked => mayUse() && (!asked || $('#modal').hidden),
+  ask: askLink,
+  take: takeLink,
+  save: saveLink,
+  say: (what, link) => {
+    toast(LINK_TEXT[what], what === 'held' ? '' : 'bad')
+    if (what !== 'held') engine.refuses(link).then(yes => { if (yes) toast(refusedWords(platform), 'bad') })
+  }
+})
+async function askLink (link, signal) {
+  if (lastRoute === null) await drawRoute()
+  const q = linkQuestion(overLan(location))
+  return new Promise(resolve => {
+    let yes = false
+    const close = confirmBox(q.title, [h('p', {}, q.body)], [{ label: LINK_TEXT.connect, padNo: true, later: 500, run: () => { yes = true } }], LINK_TEXT.stay)
+    $('#modal').firstElementChild.addEventListener('closed', () => queueMicrotask(() => resolve(yes || ($('#modal').hidden ? false : null)))) // null: another dialog took its place
+    signal.addEventListener('abort', close)
+  })
+}
+// Puts back what was there before, only over what was written here; and the message that offers it
+const putBack = (wrote, was) => { const may = mayRestore({ wrote, saved: engine.savedPairing() }); if (may) engine.restorePairing(was); return may }
+const offerUndo = (text, wrote, was, closed) => {
+  D.undo = toast(text, '', { label: DOOR_TEXT.undo, stay: true, closed, run: async () => { if (putBack(wrote, was)) { await sayOver(wrote.token, 'undone'); location.reload() } else { closed?.(); toast(DOOR_TEXT.notUndone) } } })
+}
+async function takeLink ({ port, token }, { was, asked, moved }) {
+  if (rechecking && !rechecking.quiet) { await rechecking; return null } // it is looked at afresh after that
+  const wrote = { port, token }
+  try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return false }
+  doorDone(token) // the link counts, whatever the button or a new pairing still waits for
+  const found = await recheckBridge(5000, undefined, asked || moved || !was ? undefined : () => { holdSync(); offerUndo(LINK_TEXT.changed, wrote, was, () => { SYNC_HOLD.until = 0 }) })
+  if (found && engine.liveToken() === token) return true
+  D.linked = null
+  putBack(wrote, was); LOOK.start()
+  return false
+}
+// Nothing to lose, or the pairing it has: saved at once, and looked for until it is there
+async function saveLink ({ port, token }) {
+  if (engine.inTouch()) { doorDone(token); return toast('Bridge connected') }
+  if (rechecking && !rechecking.quiet) await rechecking
+  try { engine.pair(port, token) } catch (e) { return toast(e.message, 'bad') }
+  doorDone(token)
+  if (!await recheckBridge()) toast('The bridge has not answered yet. Check that it is running; Mote keeps looking.', 'bad')
+  LOOK.start()
+}
+// After a change nobody was asked about, the library and the plugins go to that bridge only once the message is closed, or after this long
+const SYNC_HOLD = { until: 0 }
+const SYNC_HOLD_MS = 30000
+const syncHeld = () => Date.now() < SYNC_HOLD.until
+function holdSync () { SYNC_HOLD.until = Date.now() + SYNC_HOLD_MS; sync.disconnect() }
+addEventListener('visibilitychange', () => { if (!document.hidden) { LOOK.wake(); LINKS.wake() } })
+addEventListener('online', () => { LOOK.wake(); LINKS.wake() })
 // The words where a view has no bridge: this page is looking for it, or (never paired) what the view says itself.
 const setupLink = (text = 'get the bridge') => !HOST && h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, text) // never inside the app
 const noBridge = (...said) => h('p', { class: 'quietline' }, ...(LOOK.on || HOST ? [h('span', { class: 'looking', role: 'status' }, lookText())] : said), ' ',
@@ -2067,15 +2101,14 @@ async function takeDoor (answer, mended = false) {
   if (!samePairing(was, engine.savedPairing())) { sayDoor(''); return false } // a link opened in another tab meanwhile
   if (!take) { sayDoor('other'); return false }
   const wrote = { port: String(answer.port), token: answer.token }
-  const restore = () => { const may = mayRestore({ wrote, saved: engine.savedPairing() }); if (may) engine.restorePairing(was); return may }
   engine.pair(wrote.port, wrote.token)
-  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => { D.undo = toast(DOOR_TEXT.connected, '', { label: DOOR_TEXT.undo, stay: true, run: async () => { if (restore()) { await sayOver(wrote.token, 'undone'); location.reload() } else toast(DOOR_TEXT.notUndone) } }) })
+  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => offerUndo(DOOR_TEXT.connected, wrote, was))
   if (found && engine.liveToken() === wrote.token) {
     if (await PROOF.connected(wrote.token)) { sayOver(D.old, 'renewed'); D.old = null }
     return true
   }
   if (found || run !== D.run) return false
-  restore()
+  putBack(wrote, was)
   if (mine()) sayDoor('none')
   return false
 }
@@ -8165,7 +8198,7 @@ function repoInfo (id) {
 
 // The bridge's plugin store (bridge/API.md, "Plugin packages"): mirror installs and removals, offer
 // what is there and not here. Nothing from it is installed without the consent dialog.
-const diskTransport = () => engine.mode === 'bridge' && C.state?.plugins?.available ? { list: bridgePlugins.list, put: bridgePlugins.put, del: bridgePlugins.del } : null
+const diskTransport = () => engine.mode === 'bridge' && !syncHeld() && C.state?.plugins?.available ? { list: bridgePlugins.list, put: bridgePlugins.put, del: bridgePlugins.del } : null
 let diskSyncing = false
 // the periodic reconciliation and every mirror of a user's change take turns, each reading PL.sync and the
 // installed plugins when its turn comes: a listing taken before a removal can then not upload it again
@@ -10070,10 +10103,10 @@ function storeLine () {
 }
 function updateStoreLine () { const el = $('#syncline'); if (el) el.textContent = storeLine() }
 async function connectSync (st) {
-  if (engine.mode !== 'bridge') { sync.disconnect(); return }
+  if (engine.mode !== 'bridge' || syncHeld()) { sync.disconnect(); return }
   await sync.connect(st?.library ?? null)
 }
-lookedInVain = !await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
+await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
 comeBack() // not before: a press on play goes to the bridge, or to the page when there is none
 await soon(refreshCache()) // what is on disk, so the first view already marks it; a bridge that does not answer never holds the view back
 platform = await currentPlatform()
@@ -10092,7 +10125,7 @@ if (!engine.supported() && !HOST && held?.kind !== 'bridge') {
 } else {
   await route()
 }
-lookedInVain = false
+LINKS.resume()
 // covers and tags from inside the files: whatever is in the library and still has something to read
 lib.onChange(schedulePeekScan)
 schedulePeekScan()

@@ -71,9 +71,12 @@ The link always works, in every browser. Without the button above, only the link
 
 A link does not take a working pairing away. In a browser that is paired already, the page first asks the bridge of the link:
 
-- It does not answer: the browser keeps the pairing it had, and the page says so.
-- It answers and the old bridge does not (you made a new pairing, or installed the bridge anew): the page connects to it.
-- Both answer: the page asks once, **connect** or **stay**.
+- Only the old bridge answers: the browser keeps its pairing, and the page says so.
+- Only the bridge of the link answers (you made a new pairing, or installed the bridge anew): the page connects to it. Where that is another bridge than before, it says so and offers **undo**; your library and plugins go there once you close that message, or after half a minute.
+- Neither answers yet: the page looks for both until one is there, also after a reload of that tab. It does not switch while something plays or downloads, while you type, or while a dialog is open.
+- Both answer: the page asks once, **connect** or **stay**. Connect only if the link comes from your own bridge. After a **new pairing** made in this browser it also asks when the link is not that bridge's.
+
+The page you are on stays open.
 
 The pairing is kept on both sides: the bridge keeps its port and token across starts, and the browser keeps the pairing. Every browser profile pairs once, from the link.
 

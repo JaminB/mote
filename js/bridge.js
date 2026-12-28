@@ -134,11 +134,13 @@ function baseOf ({ port, token }) {
   return `http://${lan ? location.hostname : '127.0.0.1'}:${port}/${token}`
 }
 /** Does a bridge with this pairing ({ port, token }) answer? Asked as probe asks, but nothing is saved and the bridge in use stays. */
-export const answers = (pairing, ms = FIRST_MS) => new Promise(resolve => {
+export const answers = (pairing, ms = FIRST_MS, signal = null) => new Promise(resolve => {
   let es = null; let timer = null
-  const over = yes => { clearTimeout(timer); es?.close(); resolve(yes) }
+  if (signal?.aborted) return resolve(false)
+  const over = yes => { clearTimeout(timer); es?.close(); signal?.removeEventListener('abort', stop); resolve(yes) }
+  const stop = () => over(false)
   try { es = new EventSource(baseOf(pairing) + '/events') } catch { return over(false) }
-  timer = setTimeout(over, ms, false)
+  timer = setTimeout(over, ms, false); signal?.addEventListener('abort', stop)
   es.onopen = () => over(true); es.onerror = () => over(false)
 })
 /** Is this page connected with the pairing this browser has saved, as far as the open stream tells? */
