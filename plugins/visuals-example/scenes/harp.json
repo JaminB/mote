@@ -1,0 +1,26 @@
+{
+  "mote": "visual",
+  "id": "harp",
+  "name": "harp",
+  "layers": [
+    {
+      "shape": "line", "repeat": 36, "color": "a",
+      "x": 0.1, "y": { "base": 0.08, "step": 0.0235 },
+      "x2": { "base": 0.125, "step": 0.0225 }, "y2": 0.92,
+      "width": { "base": 0.002, "from": "band", "by": 0.02 }
+    },
+    {
+      "shape": "line", "color": "ink", "width": 0.014,
+      "x": 0.1, "y": 0.05, "x2": 0.1, "y2": 0.92
+    },
+    {
+      "shape": "line", "color": "b", "width": 0.014,
+      "x": 0.1, "y": 0.92, "x2": 0.94, "y2": 0.92
+    },
+    {
+      "shape": "disc", "repeat": 36, "color": "ink",
+      "x": { "base": 0.125, "step": 0.0225 }, "y": 0.92,
+      "r": { "base": 0.003, "from": "band", "by": 0.009 }
+    }
+  ]
+}

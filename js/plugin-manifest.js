@@ -3,13 +3,14 @@
 // returns plain-language errors and never throws.
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 8
+export const API_LEVEL = 9
 // characters a text setting holds; a key may be a long token
 export const TEXT_MAX = 200
 export const SECRET_MAX = 1000
 const SECRET_API = 4 // the level that added "secret" settings
 const ITEM_API = 6 // the level that added actions on a film's or a show's page
-const VISUALS_API = 8 // the level that added pictures for the music player
+const VISUALS_API = 8 // the level that added pictures for the music player, four in a plugin
+const MORE_VISUALS_API = 9 // the level that takes twelve
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -293,9 +294,10 @@ function contrib (c, P, errors, files, api) {
   jsonFiles('sources', 8)
   if (out.sources.length) need('sources', 'net')
   // visuals: the scene files, read and drawn by Mote (visual-def.js, checked by plugin-package.js)
-  jsonFiles('visuals', 4)
+  jsonFiles('visuals', 12)
   if (out.visuals.length) need('visuals', 'visuals')
   if ((out.visuals.length || P.has('visuals')) && !(api >= VISUALS_API)) errors.push(`pictures for the music player need "api": ${VISUALS_API}`)
+  else if (out.visuals.length > 4 && !(api >= MORE_VISUALS_API)) errors.push(`more than 4 pictures need "api": ${MORE_VISUALS_API}`)
   const sourceRef = (e, name) => {
     if (e.source == null) return null
     if (typeof e.source !== 'string' || !LOCAL_ID.test(e.source)) { errors.push(`"contributes.${name}.source" must be the id of one of the plugin's source definitions`); return null }

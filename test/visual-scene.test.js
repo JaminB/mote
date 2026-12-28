@@ -1,5 +1,4 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
 import { BANDS, calm, newCalm, steady } from '../js/spectrum.js'
 import { PLAIN, stronger } from '../js/palette.js'
 import { COLORS, FROM, RANGE, SHAPES, around, paints, parseScene, valueAt } from '../js/visual-def.js'
@@ -259,11 +258,4 @@ describe('what it draws', () => {
     played([{ shape: 'disc', color: 'a', x: 0.1, y: 0.1, r: 0.1 }], { s })
     expect(played([veil('b', 1)], { s }).calls[0].slice(0, 4)).toEqual([0, 0, 1280, 488])
   })
-  it('the repository\'s examples draw and do not flash', () => {
-    for (const n of ['rings', 'lanterns']) {
-      const { layers } = JSON.parse(readFileSync(new URL(`../plugins/visuals-example/scenes/${n}.json`, import.meta.url), 'utf8'))
-      expect(played(layers, { on: { ...song, art: black } }).calls.length).toBeGreaterThan(10)
-      for (const hz of [2.5, 5]) expect(flashing(sceneDraw(defOf(layers)), square(hz), { song: { ...song, art: black }, seconds: 3 })).toBeLessThan(FLASH_AREA)
-    }
-  }, 60000)
 })

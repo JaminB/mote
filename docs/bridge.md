@@ -69,6 +69,15 @@ To turn it off, press **turn it off** on the notice or clear **browsers on this 
 
 The link always works, in every browser. Without the button above, only the link pairs a browser. **I’ve started it** on the home page does not: it only looks again for a bridge this browser is already paired with (after you started one that was not running).
 
+A link does not take a working pairing away. In a browser that is paired already, the page first asks the bridge of the link:
+
+- Only the old bridge answers: the browser keeps its pairing, and the page says so.
+- The bridge of the link answers: the page asks once, **connect** or **stay**, and says so if the old bridge does not answer (you made a new pairing elsewhere, or installed the bridge anew). Connect only if the link comes from your own bridge: it gets your library. After a **new pairing** made in this browser, the new bridge's own link needs no question.
+- Neither answers yet: the page looks for both until one is there, also after a reload of that tab. The question waits while something plays or downloads, while you type, or while a dialog is open.
+- The bridge only changed its port: the page connects without a question.
+
+The page you are on stays open.
+
 The pairing is kept on both sides: the bridge keeps its port and token across starts, and the browser keeps the pairing. Every browser profile pairs once, from the link.
 
 Starting the program again (without flags) while a bridge runs prints the running bridge's pairing link, opens it in your default browser, and exits. To pair another browser later, copy that link into it.

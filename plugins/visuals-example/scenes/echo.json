@@ -1,0 +1,35 @@
+{
+  "mote": "visual",
+  "id": "echo",
+  "name": "echo",
+  "layers": [
+    {
+      "shape": "text", "field": "title", "color": "a",
+      "x": { "base": 0.05, "from": "bass", "by": 0.04 }, "y": 0.39, "size": 0.2,
+      "strength": 1
+    },
+    {
+      "shape": "text", "field": "title", "color": "a",
+      "x": { "base": 0.05, "from": "bass", "by": 0.1 }, "y": 0.56, "size": 0.2,
+      "strength": 0.72
+    },
+    {
+      "shape": "text", "field": "title", "color": "a",
+      "x": { "base": 0.05, "from": "bass", "by": 0.18 }, "y": 0.73, "size": 0.2,
+      "strength": 0.48
+    },
+    {
+      "shape": "text", "field": "title", "color": "a",
+      "x": { "base": 0.05, "from": "bass", "by": 0.28 }, "y": 0.9, "size": 0.2,
+      "strength": 0.28
+    },
+    {
+      "shape": "text", "field": "title", "color": "ink",
+      "x": 0.05, "y": 0.22, "size": 0.2
+    },
+    {
+      "shape": "text", "field": "artist", "color": "b",
+      "x": 0.95, "y": 0.96, "size": 0.045, "align": "right", "weight": "bold"
+    }
+  ]
+}

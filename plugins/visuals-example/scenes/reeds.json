@@ -1,0 +1,52 @@
+{
+  "mote": "visual",
+  "id": "reeds",
+  "name": "reeds",
+  "layers": [
+    {
+      "shape": "line", "repeat": 28, "color": "a",
+      "x": { "base": 0.01, "step": 0.037 }, "y": 1.02,
+      "x2": { "base": -0.005, "step": 0.037, "from": "time", "by": 0.03 },
+      "y2": { "base": 0.5, "step": 0.006, "from": "band", "by": -0.12 },
+      "width": 0.005, "strength": 0.45
+    },
+    {
+      "shape": "line", "repeat": 22, "color": "a",
+      "x": { "base": 0.03, "step": 0.045 }, "y": 1.02,
+      "x2": { "base": 0.02, "step": 0.045, "from": "time", "by": 0.04 },
+      "y2": { "base": 0.68, "from": "band", "by": -0.2 },
+      "width": 0.006, "strength": 0.7
+    },
+    {
+      "shape": "line", "repeat": 34, "color": "a",
+      "x": { "base": -0.01, "step": 0.031 }, "y": 1.02,
+      "x2": { "base": -0.03, "step": 0.031, "from": "time", "by": 0.06 },
+      "y2": { "base": 0.8, "step": -0.006, "from": "band", "by": -0.15 },
+      "width": 0.007
+    },
+    {
+      "shape": "disc", "repeat": 34, "color": "a",
+      "x": { "base": -0.03, "step": 0.031, "from": "time", "by": 0.06 },
+      "y": { "base": 0.8, "step": -0.006, "from": "band", "by": -0.15 },
+      "r": 0.011
+    },
+    {
+      "shape": "disc", "color": "b",
+      "x": 0.8, "y": 0.22, "r": 0.1
+    },
+    {
+      "shape": "disc", "color": "bg",
+      "x": 0.83, "y": 0.19, "r": 0.09
+    },
+    {
+      "shape": "disc", "repeat": 5, "color": "ink",
+      "x": { "base": 0.12, "step": 0.13 }, "y": { "base": 0.42, "step": -0.05 },
+      "r": { "base": 0.003, "from": "treble", "by": 0.006 }
+    },
+    {
+      "shape": "disc", "repeat": 4, "color": "ink",
+      "x": { "base": 0.2, "step": 0.19 }, "y": { "base": 0.2, "step": 0.08 },
+      "r": { "base": 0.003, "from": "mid", "by": 0.005 }
+    }
+  ]
+}

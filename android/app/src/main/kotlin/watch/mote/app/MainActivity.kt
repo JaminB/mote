@@ -170,14 +170,17 @@ class MainActivity : Activity() {
     super.onDestroy()
   }
 
+  private var opening = 0 // counts up; an answer for one that was overtaken opens nothing
+
   private fun open() {
     drop()
     root.removeAllViews()
-    val wait = Runnable { root.addView(line(getString(R.string.starting))) } // a second or two needs no words
+    val mine = ++opening
+    val wait = Runnable { if (mine == opening) root.addView(line(getString(R.string.starting))) } // a second or two needs no words
     root.postDelayed(wait, 3000)
     app.openBridge(this) { r, hangs ->
       root.removeCallbacks(wait)
-      if (isDestroyed) return@openBridge
+      if (isDestroyed || mine != opening) return@openBridge
       when (r) {
         is Started.Running -> show(r.pairing)
         is Started.Failed -> if (hangs) {
@@ -275,15 +278,19 @@ class MainActivity : Activity() {
   private var place = "" // where in the page to begin
   private val front = object : Front {
     private var away = false
+    private var gone: () -> Unit = {}
     override fun say(message: String) = tell(message)
-    override fun aside(text: Int, button: Int) {
+    override fun aside(text: Int, button: Int, back: () -> Unit) {
       if (isDestroyed) return
       away = true
-      this@MainActivity.say(getString(text), button, ::back)
+      gone = back
+      opening++ // a page that is only on its way does not come either
+      this@MainActivity.say(getString(text), button) { this.back() }
     }
     override fun back() {
       if (!away || isDestroyed) return
       away = false
+      gone()
       place = "#/settings/bridge"
       open()
     }

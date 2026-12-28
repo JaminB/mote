@@ -288,6 +288,16 @@ describe('sync: changes', () => {
     await vi.waitFor(() => expect(bridge.docs.get(H(1))?.n).toBe('a'))
   })
 
+  it('another bridge with a higher revision: only a session begun anew gives it this library', async () => {
+    lib.upsert(H(1), { n: 'mine' }); await lib.flush(); await sync.flush()
+    const other = () => { bridge.reset(); for (let i = 0; i < 20; i++) bridge.put({ h: H(9), u: i + 1, n: 'theirs', added: 1, opened: 1 }) }
+    other(); await sync.remoteRev(bridge.rev)
+    expect(lib.has(H(9))).toBe(true); expect(bridge.docs.has(H(1))).toBe(false) // only read from
+    sync.disconnect(); expect(sync.status().state).toBe('off') // app.js takeLink; its next look at /state connects
+    await sync.connect({ available: true, rev: bridge.rev })
+    expect(bridge.docs.get(H(1)).n).toBe('mine')
+  })
+
   it('two tabs: the second one pulling the first one\'s push does not push it back', async () => {
     lib.upsert(H(1), { n: 'a' }); await lib.flush(); await sync.flush()
     const tabA = { lib, sync }
