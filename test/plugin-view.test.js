@@ -396,4 +396,138 @@ describe('plugin-view: drawing a screen again', () => {
     uses()[0].focus()
     expect(draw({ type: 'button', label: 'use', action: { event: 'use', value: 1 }, disabled: true })).toBe(false)
   })
+  // things of 50 px, one under the other, in a box of 200 px; what scrolls is the dialog, or the page
+  const laidOut = (inDialog, pageAt = 0, height = 200) => {
+    const root = h('div')
+    const box = h('div', {}, root)
+    const page = doc(box)
+    Object.assign(page.documentElement, { scrollTop: pageAt })
+    const el = inDialog ? box : page.documentElement
+    el.scrollTop = 0
+    page.defaultView = { innerHeight: height, getComputedStyle: e => ({ overflowY: inDialog && e === box ? 'auto' : 'visible' }) }
+    page.scrollingElement = page.documentElement
+    for (const e of [root, box]) Object.defineProperty(e, 'parentElement', { get () { return e.parent } })
+    box.getBoundingClientRect = () => ({ top: 0, bottom: height })
+    // 'a': a button, '"a': a text, 'a+': a row of a list with two buttons
+    const node = n => n[0] === '"' ? { type: 'text', text: n.slice(1) } : n[1] === '+' ? { type: 'item', title: n[0], action: { event: 'open', value: n }, actions: [{ type: 'button', label: 'play', action: { event: 'play', value: n } }] } : { type: 'button', label: n, action: { event: n } }
+    const things = () => root.elements[0].elements
+    const draw = names => redraw(root, () => {
+      root.replaceChildren(render(check({ type: 'stack', children: names.map(node) }, ctx), { h, icon: () => null, href: () => null, image: () => null, label: 'P', emit () {} }))
+      things().forEach((e, i) => { for (const x of [e, ...e.all()]) x.getBoundingClientRect = () => ({ top: i * 50 - el.scrollTop, bottom: i * 50 - el.scrollTop + 50 }) })
+    })
+    const thing = name => things().find(e => e.textContent.startsWith(name.replace(/["+]/, '')))
+    const press = name => { const b = thing(name); b.dispatch('click', { currentTarget: b }) }
+    return { el, page: page.documentElement, draw, thing, press, top: name => thing(name).getBoundingClientRect().top }
+  }
+  const ROWS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+  const LIST = ROWS.map(n => n + '+')
+
+  it('what the user looks at stays where it was when something comes or goes above it, in a dialog and on the page', () => {
+    for (const inDialog of [true, false]) {
+      const { el, draw, top } = laidOut(inDialog)
+      draw(ROWS)
+      el.scrollTop = 120
+      draw(['new', 'too', ...ROWS])
+      expect([el.scrollTop, top('d')]).toEqual([220, 30])
+      draw(ROWS.slice(1))
+      expect([el.scrollTop, top('d')]).toEqual([70, 30])
+    }
+  })
+  it('at the very top nothing is held: news there is seen', () => {
+    const { el, draw } = laidOut(true)
+    draw(ROWS)
+    draw(['new', ...ROWS])
+    expect(el.scrollTop).toBe(0)
+  })
+  it('what comes in above a pressed button, in sight, does not take the reader past it', () => {
+    const { el, draw, thing } = laidOut(true)
+    const end = ['more', 'x', 'y', 'z', 'v', 'w']
+    draw(['"one', '"two', '"three', ...end])
+    el.scrollTop = 60
+    thing('more').focus()
+    draw(['"one', '"two', '"three', '"four', '"five', '"six', '"seven', ...end])
+    expect(el.scrollTop).toBe(60)
+    draw(['"one', '"two', '"three', '"four', '"five', '"six', '"seven', '"eight', ...end.slice(1)]) // and it is gone
+    expect(el.scrollTop).toBe(60)
+  })
+  it('the same when the pressed button is all there is in sight', () => {
+    const { el, draw } = laidOut(true)
+    const gap = ['g', 'g', 'g', 'g'] // drawn more than once: never held
+    draw(['"one', 'more', ...gap])
+    el.scrollTop = 55
+    draw(['"one', '"two', '"three', 'more', ...gap])
+    expect(el.scrollTop).toBe(55)
+    el.scrollTop = 155
+    draw(['new', '"one', '"two', '"three', 'more', ...gap]) // above both: held
+    expect(el.scrollTop).toBe(205)
+  })
+  it('what a press brings comes in under the reader: nothing is scrolled while what stood above the button stays', () => {
+    const under = ['made', 'by', 'x']
+    for (const gone of [true, false]) {
+      const { el, draw, press } = laidOut(true)
+      draw(['"one', '"two', 'more', ...under])
+      el.scrollTop = 100 // the button is the first in sight, "two" just above it
+      press('more')
+      draw(['"one', '"two', ...(gone ? [] : ['more']), '"looking', ...under])
+      expect(el.scrollTop).toBe(100)
+      draw(['"one', '"two', '"three', '"four', '"five', '"six', ...(gone ? [] : ['more']), ...under]) // the rest of the same press
+      expect(el.scrollTop).toBe(100)
+    }
+  })
+  it('a press is over after a while, with the next one, and where the reader has gone on', () => {
+    const now = Date.now
+    const rows = n => ['"one', '"two', ...Array.from({ length: n }, (_, i) => '"n' + i), ...'abcdefgh']
+    const start = () => { const l = laidOut(true); l.draw(['"one', '"two', 'more', ...'abcdefgh']); l.el.scrollTop = 100; l.press('more'); return l }
+    try {
+      const old = start()
+      Date.now = () => now() + 60000
+      old.draw(rows(4))
+      expect(old.el.scrollTop).toBe(250) // three more above what is in sight
+    } finally { Date.now = now }
+    const next = start()
+    next.press('a')
+    next.draw(['new', '"one', '"two', 'more', ...'abcdefgh'])
+    expect(next.el.scrollTop).toBe(150)
+    const on = start()
+    on.draw(rows(1))
+    on.el.scrollTop = 300 // read on
+    on.draw(rows(3))
+    expect(on.el.scrollTop).toBe(400)
+  })
+  it('two that happen to go the same way decide nothing among many', () => {
+    const { el, draw } = laidOut(true, 0, 400)
+    draw(LIST)
+    el.scrollTop = 20
+    draw([...'bcfhaegd'].map(n => n + '+')) // the first and one other went 4 down, no way was taken by more than two, one stayed
+    expect(el.scrollTop).toBe(20)
+  })
+  it('a row that changes its place takes nobody with it', () => {
+    const { el, draw, thing } = laidOut(true)
+    draw(LIST)
+    el.scrollTop = 120 // the third is the first in sight
+    thing('d').querySelector('button').focus()
+    const without = n => LIST.filter(x => x !== n)
+    draw(['d+', ...without('d+')])
+    expect(el.scrollTop).toBe(170) // the row above and the first in sight went down by one
+    draw(LIST)
+    expect(el.scrollTop).toBe(120)
+    draw([...without('c+'), 'c+'])
+    expect(el.scrollTop).toBe(70)
+  })
+  it('never holds one of two alike; with nothing left the page stays', () => {
+    const { el, draw, top } = laidOut(true)
+    draw(['a', 'b', 'c', 'd', 'e', 'f'])
+    el.scrollTop = 100
+    draw(['c', 'n', 'a', 'b', 'c', 'n', 'd', 'e', 'f'])
+    expect(top('d')).toBe(50)
+    const at = el.scrollTop
+    draw(['p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x'])
+    expect(el.scrollTop).toBe(at)
+  })
+  it('a sheet too short to scroll does not scroll the page behind it', () => {
+    const { page, draw } = laidOut(true, 900)
+    draw(['b'])
+    draw(['"new', '"too', 'b'])
+    expect(page.scrollTop).toBe(900)
+  })
 })

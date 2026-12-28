@@ -161,24 +161,57 @@ export function check (tree, ctx = {}) {
 
 // A field drawn by render(): what it held when it was drawn or its value last went to the plugin.
 const told = new WeakMap()
-// What a drawn field or button is, to find it again on the next screen: its name, or its label and action.
+// What a drawn field, button, text or heading is, to find it again on the next screen: its name, its label and action, its words.
 const keyOf = new WeakMap()
 const BLANKS = 6 // empty tiles of a shelf still being read
 const heldBy = f => f.type === 'checkbox' ? !!f.checked : String(f.value ?? '')
 const putBack = new WeakSet() // fields whose text redraw() wrote back
 
+// What `root` scrolls in: a dialog of its own, also one too short to scroll now, or the page. null where nothing is laid out.
+function scrollerOf (root) {
+  const page = root.ownerDocument
+  const win = page?.defaultView
+  if (!win) return null
+  for (let el = root; el && el !== page.body && el !== page.documentElement; el = el.parentElement) {
+    if (/auto|scroll/.test(win.getComputedStyle(el).overflowY)) return { el, box: el.getBoundingClientRect() }
+  }
+  return page.scrollingElement && { el: page.scrollingElement, box: { top: 0, bottom: win.innerHeight } }
+}
+
+const ROW = '.row' // a list row moves as one: its title and its buttons count once
+/**
+ * How far what the user looks at has moved. things: [{ moved, of }], the nearest thing above what is in sight, then what is in sight,
+ * from the top down; of: the row a thing is part of. The first way that a third of them went together, and at least two: a row that changed
+ * its place takes nobody with it, and two rows of one height are no more than chance. No such way: the shortest.
+ */
+function shift (things) {
+  const most = Math.max(2, new Set(things.map(t => t.of)).size / 3)
+  const way = things.find(a => new Set(things.filter(b => Math.abs(a.moved - b.moved) < 1).map(b => b.of)).size >= most)
+  return way ? way.moved : things.reduce((least, a) => Math.abs(a.moved) < Math.abs(least) ? a.moved : least, things[0]?.moved ?? 0)
+}
+
+// The control pressed last: { el, above, until }. What it brings may take a few redraws, "looking up" and then the rows. While nothing that stood
+// right above it moved, all of it came in under the reader, and nothing is scrolled. above: the key of that thing, from the first redraw on.
+// Over with the next press, or after PRESSED ms; and once that thing is out of sight it says nothing.
+let pressed = null
+const PRESSED = 15000
+const pressing = el => { pressed = el ? { el, above: null, until: Date.now() + PRESSED } : null }
+
 /**
  * Draw a plugin's screen again without losing the user's place. swap() puts the new screen into `root`.
  * A field the user changed since its value last went to the plugin keeps that value (when the new
- * screen still has it); focus goes back to the same field, button or link.
+ * screen still has it); focus goes back to the same field, button or link. What the user was looking at stays
+ * where it was, whatever came or went above it; at the very top nothing is held, so that news there is seen.
+ * Setting scrollTop ends a smooth scroll that is under way, such as a TV remote's.
  * -> true: focus is back; false: it was in root and has nowhere to go; null: it was not in root.
  */
 export function redraw (root, swap) {
+  const seen = new Map() // how often each thing is drawn
   const find = () => {
-    const seen = new Map()
+    seen.clear()
     const out = new Map()
     // the same thing drawn twice is told apart by its place among the two
-    for (const el of root.querySelectorAll('input, select, button, a')) {
+    for (const el of root.querySelectorAll('input, select, button, a, p, h1, h2, .rt')) {
       const k = keyOf.get(el)
       if (k == null) continue
       const n = seen.get(k) || 0
@@ -191,7 +224,8 @@ export function redraw (root, swap) {
   let focus = null
   let caret = null
   const kept = []
-  for (const [k, el] of find()) {
+  const before = find()
+  for (const [k, el] of before) {
     if (el === at) {
       focus = k
       if (el.selectionStart != null) caret = [el.selectionStart, el.selectionEnd]
@@ -199,6 +233,23 @@ export function redraw (root, swap) {
     if (told.has(el) && heldBy(el) !== told.get(el)) kept.push([k, el.type, heldBy(el)])
   }
   const inside = !!at && root.contains(at)
+  // Only what is there once: of two alike nobody can say afterwards which was which.
+  const scroller = scrollerOf(root)
+  let held = []
+  if (scroller?.el.scrollTop > 0) {
+    const { top, bottom } = scroller.box
+    for (const [k, el] of before) {
+      const r = el.getBoundingClientRect()
+      if (seen.get(keyOf.get(el)) === 1 && r.bottom > r.top && r.top < bottom) held.push({ k, el, top: r.top, bottom: r.bottom })
+    }
+    const above = held.filter(t => t.bottom <= top).sort((a, b) => b.bottom - a.bottom).slice(0, 1)
+    held = [...above, ...held.filter(t => t.bottom > top).sort((a, b) => a.top - b.top)]
+    if (pressed && Date.now() > pressed.until) pressed = null
+    if (pressed && root.contains(pressed.el)) {
+      const from = pressed.el.getBoundingClientRect().top
+      pressed.above = held.filter(t => t.bottom <= from + 1).sort((a, b) => b.bottom - a.bottom)[0]?.k ?? null
+    }
+  }
   swap()
   const now = find()
   for (const [k, type, value] of kept) {
@@ -207,6 +258,14 @@ export function redraw (root, swap) {
     if (type === 'checkbox') el.checked = value
     else if (el.tagName !== 'SELECT' || [...el.querySelectorAll('option')].some(o => o.getAttribute('value') === value)) { el.value = value; putBack.add(el) }
   }
+  const after = held.flatMap(t => {
+    const el = now.get(t.k)
+    const r = el && seen.get(keyOf.get(el)) === 1 && el.getBoundingClientRect()
+    return r && r.bottom > r.top ? [{ k: t.k, moved: r.top - t.top, of: t.el.closest(ROW) || t.el }] : []
+  })
+  const under = pressed?.above != null && after.some(t => t.k === pressed.above && Math.abs(t.moved) < 1)
+  const moved = under ? 0 : shift(after)
+  if (Math.abs(moved) >= 1) scroller.el.scrollTop += moved
   if (!inside) return null
   const to = focus && now.get(focus)
   if (!to || to.getAttribute('disabled') != null) return false
@@ -227,8 +286,9 @@ export function render (tree, ctx) {
     const link = action?.route != null ? ctx.href(action) : null
     if (link) { if (ctx.go) ctx.go(link) } else ctx.emit(action, values)
   }
-  const press = (action, values) => () => dispatch(action, values)
+  const press = (action, values) => ev => { pressing(ev?.currentTarget); dispatch(action, values) }
   const known = (key, el) => { keyOf.set(el, key); return el }
+  const words = (el, text) => known('words ' + text, el)
   // A field, and what the plugin hears of it. A change counts as the user's (and as a press) only when
   // the field is still on the page once the event is over: Chrome also fires change on an edited field
   // that is being removed, and a plugin can have its own screen redrawn whenever it likes.
@@ -277,20 +337,20 @@ export function render (tree, ctx) {
       case 'stack': return h('div', { class: 'pstack' }, kids())
       case 'row': return h('div', { class: 'prow' }, kids())
       case 'heading': return n.level === 1
-        ? h('h1', { class: 'display' }, n.text)
-        : h('div', {}, h('div', { class: 'sec-h' }, h('h2', {}, n.text), n.count != null && h('span', { class: 'n' }, String(n.count))), n.about && h('p', { class: 'shabout' }, n.about))
-      case 'text': return h('p', { class: ['ptext', n.tone && n.tone !== 'normal' ? n.tone : '', n.size === 'small' ? 'small' : '', n.mono ? 'mono' : ''].filter(Boolean).join(' ') }, n.text)
+        ? words(h('h1', { class: 'display' }, n.text), n.text)
+        : h('div', {}, h('div', { class: 'sec-h' }, words(h('h2', {}, n.text), n.text), n.count != null && h('span', { class: 'n' }, String(n.count))), n.about && h('p', { class: 'shabout' }, n.about))
+      case 'text': return words(h('p', { class: ['ptext', n.tone && n.tone !== 'normal' ? n.tone : '', n.size === 'small' ? 'small' : '', n.mono ? 'mono' : ''].filter(Boolean).join(' ') }, n.text), n.text)
       case 'back': return target(n.action, { class: 'back' }, icon('back'), ' ' + n.label)
       // no picture: no empty box where a wide one would be
       case 'detail': return h('section', { class: 'detail' + (n.square ? ' album' : n.portrait ? ' pt' : n.image ? '' : ' bare') },
         (n.image || n.square || n.portrait) && h('div', { class: 'dart' + shape(n) }, img(n.image, '', 'pimg')),
         h('div', { class: 'dmain' },
-          h('h1', { class: 'display' }, n.title),
+          words(h('h1', { class: 'display' }, n.title), n.title),
           n.subtitle && h('p', { class: 'edition' }, n.subtitle),
           (n.lines || []).map(l => h('p', { class: 'small' }, l)),
           n.children?.length > 0 && h('div', { class: 'actions' }, kids())))
       case 'shelf': return h('section', { class: 'shelf' },
-        h('div', { class: 'sec-h' }, h('h2', {}, n.title), n.count != null && h('span', { class: 'n' }, String(n.count))),
+        h('div', { class: 'sec-h' }, words(h('h2', {}, n.title), n.title), n.count != null && h('span', { class: 'n' }, String(n.count))),
         n.about && h('p', { class: 'shabout' }, n.about),
         n.waiting && h('p', { class: 'sr' }, n.waiting),
         h('div', { class: 'grid' + shape(n) }, n.waiting && !n.children?.length ? Array.from({ length: BLANKS }, () => h('div', { class: 'tile blank' + shape(n), 'aria-hidden': 'true' }, h('div', { class: 'art' }))) : kids()))
@@ -305,10 +365,10 @@ export function render (tree, ctx) {
             h('div', { class: pic ? 't' : 't vh' }, n.title, n.progress != null && h('span', { class: 'sr' }, `, ${Math.round(n.progress * 100)}% done`)),
             n.subtitle && h('div', { class: 's' }, n.subtitle)))
       }
-      case 'list': return h('section', { class: 'dsec' }, n.title && h('h2', {}, n.title), h('div', { class: 'list' }, kids()))
+      case 'list': return h('section', { class: 'dsec' }, n.title && words(h('h2', {}, n.title), n.title), h('div', { class: 'list' }, kids()))
       case 'item': {
         const pic = img(n.image, '', 'pimg')
-        const main = n.action ? target(n.action, { class: 'rt' }, n.title) : h('div', { class: 'rt' }, n.title)
+        const main = n.action ? target(n.action, { class: 'rt' }, n.title) : words(h('div', { class: 'rt' }, n.title), n.title)
         return h('div', { class: 'row' + (n.number != null ? ' trk' : '') + (n.current ? ' now' : '') },
           n.number != null ? h('span', { class: 'num' }, n.number) : h('div', { class: 'ficon' }, pic, !pic && icon(n.icon || 'file')),
           h('div', { class: 'rmain' }, main,
@@ -337,6 +397,7 @@ export function render (tree, ctx) {
           onsubmit: ev => {
             ev.preventDefault()
             for (const f of form.querySelectorAll('input, select')) told.set(f, heldBy(f))
+            pressing(ev.submitter)
             dispatch(n.submit.action, values(form))
           }
         }, kids(), h('div', { class: 'actions' }, known(JSON.stringify(['submit', n.submit]), h('button', { class: 'btn', type: 'submit' }, n.submit.label))), n.about && h('p', { class: 'shabout' }, n.about))
