@@ -73,6 +73,7 @@ class UpdaterTest : Screen() {
 
   /** Back to the page while it is put away, by the button or by opening Mote anew: then nothing is installed, and Mote goes on. */
   @Test fun staysWhenWanted() {
+    app.getSharedPreferences("updates", Context.MODE_PRIVATE).edit().clear().commit() // the tests before it had today's look
     TestApp.extrasFor = { updates("good", key) }
     start()
     until("the page did not load") { loaded() }
