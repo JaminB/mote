@@ -13,7 +13,7 @@ pub const TEXT: &str = concat!(
     // the commit is `rev` in Cargo.toml (tested)
     "It contains a modified copy of librqbit. The modified source and a list of the changes\n",
     "(MOTE-CHANGES.md):\n",
-    "https://github.com/JaminB/rqbit/tree/2c372c703f33c16ad1cbe251b2a6aada88474663\n\n",
+    "https://github.com/JaminB/rqbit/tree/a13446951354d63c7b618b5cb8d12cb9e41b810f\n\n",
     "Copyright 2021 Igor Katson\n",
     "Copyright 2025 Igor Katson (librqbit-dualstack-sockets)\n\n",
     "Licensed under the Apache License, Version 2.0; its full text follows.\n\n",
