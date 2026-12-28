@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import watch.mote.core.Page
 
 /** Out of sight: Android's service and notification are there only while the user's film or download goes on. */
 @RunWith(AndroidJUnit4::class)
@@ -27,7 +28,7 @@ class WorkTest : OnScreen() {
     device.targetContext.startActivity(Intent(device.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     until("it did not come back") { screen.hasWindowFocus() }
   }
-  private fun playing(yes: Boolean) = assertEquals("null", later("import('/js/host.js').then(m => m.channelFor(window, 'now').ask('now.state', { playing: $yes }))"))
+  private fun playing(yes: Boolean) = assertEquals("null", later("import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').ask('now.state', { playing: $yes }))"))
   private fun fetching() {
     FakeBridge.downloads = """{"items":[{"files":[{"why":"keep","status":"fetching","down":2500000}]}]}"""
     FakeBridge.seen.clear()
@@ -44,7 +45,7 @@ class WorkTest : OnScreen() {
   }
 
   @Test fun aFilmGoesOnAndIsStoppedInTheNotification() {
-    now("window.__stopped = 0; import('/js/host.js').then(m => m.channelFor(window, 'now').on('now', v => { if (v.do === 'pause') window.__stopped++ })); 0")
+    now("window.__stopped = 0; import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').on('now', v => { if (v.do === 'pause') window.__stopped++ })); 0")
     playing(true)
     assertFalse("it runs in sight", runs())
     home()
