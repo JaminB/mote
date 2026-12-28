@@ -14,7 +14,8 @@ import { rowMenu, actAfter } from './rowmenu.js'
 import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
+import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
+import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -2718,7 +2719,7 @@ const rerender = () => route()
 let refreshTimer = null
 lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => {
   refreshSection()
-  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else { drawModes(); coverCame() } // it was filed as something else
+  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else { drawModes(); coverCame(); if (PV.on) drawView() } // it was filed as something else
 }, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
   if (LV.held) return // a playlist's row is being moved: drawn when it is let go (dropRow)
@@ -5683,7 +5684,8 @@ const PV = { on: false, rest: false, guard: false, quiet: false, input: 0, timer
 PV.src = h('h2', { class: 'pvsrc', dir: 'auto' })
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
 PV.head = h('div', { class: 'pvhead' }, PV.src, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
-PV.pic = h('div', { class: 'pvcover', hidden: true })
+PV.full = h('canvas', { hidden: true }) // the embedded cover in full, over the small one
+PV.pic = h('div', { class: 'pvcover', hidden: true }, PV.full)
 PV.words = { artist: h('div', { class: 'pvw artist', dir: 'auto' }), title: h('div', { class: 'pvw title', dir: 'auto' }), album: h('div', { class: 'pvw album', dir: 'auto' }) }
 PV.line = h('p', { class: 'pvline', dir: 'auto' })
 PV.stage = h('div', { class: 'pvstage', 'aria-hidden': 'true' }, PV.pic, Object.values(PV.words), PV.line)
@@ -5838,20 +5840,23 @@ function dressFull () {
       shutQueue(false)
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
+      if (!FC.done) freeFull() // what is read already stays, for when the view opens again with the same song
       PV.guard = false
       LAYERS.shut(leaveView, [shutModal]) // a dialog may be about something else
     }
   }
-  if (on) drawView()
+  if (on) drawView(); else if (FC.ask && !(S.play && !onItsWay() && key(S.play.hash, S.play.idx) === PV.song)) freeFull()
 }
 function drawView () {
   const now = songNow()
+  if (!now && S.play && PV.song === key(S.play.hash, S.play.idx)) return // removed from the library while it plays: what is shown stays
   const e = now && lib.get(now.h)
   const v = playingModel({ file: e?.files?.[now.i], name: e?.n, source: now ? sourceName(now.order) : '' }) || { source: '', title: '', artist: '', album: '', line: '' } // its torrent is gone
   setText(PV.src, v.source); setText(PV.line, v.line)
   for (const k in PV.words) setText(PV.words[k], v[k])
   const song = now ? key(now.h, now.i) : ''
   if (song !== PV.song && ROW.menu?.btn === PV.menu) closeRowMenu() // it was the other song's
+  if (song !== PV.song) freeFull()
   PV.song = song
   const cover = v.title ? SB.cover || null : null
   if (cover !== PV.cover) viewCover(cover)
@@ -5860,6 +5865,7 @@ function drawView () {
 }
 // The picture before stays until this one is read.
 async function viewCover (k) {
+  freeFull()
   PV.cover = k
   const url = !k ? null : k.startsWith('data:') ? k : await lib.thumb(k)
   let img = null
@@ -5872,6 +5878,65 @@ async function viewCover (k) {
   PV.pic.style.backgroundImage = img ? `url(${url})` : ''
   fitStage()
 }
+/* the embedded cover in full, for the song the view shows: read again as the tag reader reads it, with its caps for one file,
+   once the song has loaded. One at a time, in memory only, until the song changes (fullcover.js) */
+// ask: { gone } of the song shown, kept when it is done, so it is asked once; done: it was answered; after: when it may be tried again
+const FC = { ask: null, done: false, after: 0, run: Promise.resolve() }
+function freeFull () {
+  FC.after = 0
+  if (!FC.ask) return
+  FC.ask.gone.abort(); FC.ask = null; FC.done = false
+  PV.full.hidden = true
+  PV.full.getContext('bitmaprenderer')?.transferFromImageBitmap(null)
+}
+function wantFull () {
+  if (!wantsFull({
+    asked: !!FC.ask,
+    shown: PV.on && !!PV.img && !document.hidden,
+    may: peekOn(),
+    wait: onItsWay() || !!S.kept || DS.busy,
+    connection: navigator.connection,
+    at: audio.currentTime,
+    after: FC.after,
+    now: Date.now(),
+    hold: backgroundHold
+  })) return
+  const now = songNow()
+  const file = now && key(now.h, now.i) === PV.song && S.live.get(now.h)?.files?.[now.i]
+  if (!file) return
+  const ask = FC.ask = { gone: new AbortController() }
+  FC.run = FC.run.then(() => readFull(ask, file)).catch(err => {
+    // a stream began meanwhile: once more later. Anything else: the small one stays
+    if (FC.ask === ask && (err?.status === 503 || err instanceof ShortRead)) { FC.ask = null; FC.after = Date.now() + RETRY }
+  }).then(() => { if (FC.ask === ask) FC.done = true })
+}
+async function readFull (ask, file) {
+  const { signal } = ask.gone
+  if (signal.aborted) return
+  const raw = async (start, want) => {
+    const b = await readRange(file, start, start + want - 1, LIMITS.readMs, signal, true)
+    if (b.length < want) throw new ShortRead(want, b.length)
+    return b
+  }
+  const r = await readTags(file, { read: metered(raw, { length: file.length }, { meter: meter(LIMITS.fileBytes, 'file') }) })
+  if (signal.aborted || !r?.picture || !PV.img) return
+  const bytes = new Uint8Array(await r.picture.arrayBuffer())
+  const plan = fullPlan(bytes, Math.min(PV.img.naturalWidth, PV.img.naturalHeight))
+  if (!plan) return
+  const bmp = await createImageBitmap(new Blob([bytes], { type: plan.type }), { resizeWidth: plan.width, resizeQuality: 'high' })
+  if (signal.aborted || !PV.img || !samePicture(tiny(PV.img), tiny(bmp))) return bmp.close()
+  Object.assign(PV.full, { width: bmp.width, height: bmp.height }) // its shape: a canvas is 300 x 150 until it is told, and would stretch the picture
+  PV.full.getContext('bitmaprenderer').transferFromImageBitmap(bmp)
+  PV.full.hidden = false // in the small one's box: nothing moves
+}
+function tiny (picture) {
+  const c = document.createElement('canvas'); c.width = c.height = ALIKE
+  const x = c.getContext('2d', { willReadFrequently: true })
+  x.imageSmoothingQuality = 'high'
+  x.drawImage(picture, 0, 0, ALIKE, ALIKE)
+  return x.getImageData(0, 0, ALIKE, ALIKE).data
+}
+audio.addEventListener('timeupdate', wantFull)
 function fitView () {
   if (!PV.on) return
   dock.dataset.lay = playingLayout(innerWidth, innerHeight)
@@ -5897,9 +5962,9 @@ addEventListener('resize', fitView, { passive: true })
 new ResizeObserver(fitStage).observe(PV.stage)
 function playingMenu () {
   const now = songNow()
-  if (!now) return
+  if (!now) return openRowMenu(PV.menu, { title: 'this song' }, { kind: 'playing', gone: true })
   const e = lib.get(now.h)
-  openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || '', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate })
+  openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || 'this song', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate })
 }
 function pickRate () {
   const close = modal(h('h2', {}, 'speed'), h('div', { class: 'picks' }, rateChoices(audio.playbackRate).map(r =>
@@ -6547,7 +6612,7 @@ const namedSong = (ref, t) => songOfTrack({ ref, title: t?.title, artist: t?.art
 const NEXT_SHOWN = 20
 let QP = null // the open dialog's content
 // What an order plays: its album or artist, or all the music.
-const sourceName = ({ ctx }) => { const from = ctx.startsWith(LIST_CTX) ? lib.playlist(ctx.slice(LIST_CTX.length)) : localCat().byId.get(ctx); return ctx === 'music' ? 'all your music' : from?.title || from?.name || 'its album' }
+const sourceName = ({ ctx }) => { const list = ctx.startsWith(LIST_CTX); return sourceWords({ music: ctx === 'music', list, from: list ? lib.playlist(ctx.slice(LIST_CTX.length)) : localCat().byId.get(ctx) }) }
 // In the playing view: beside the stage, or over all but the head.
 function shutQueue (refocus = true) {
   if (PV.panel.hidden) return

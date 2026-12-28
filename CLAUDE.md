@@ -475,6 +475,8 @@ js/queue.js     what the queue's buttons and dialog do and say: can a song be pl
 js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library and the playlists (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/playing.js   the playing view (the dock's full screen for music): its words, layout, the stage's cover and lines, when its rows leave (tested)
+js/imagesize.js what kind of picture bytes are and its size, from the header, before anything is decoded (tested)
+js/fullcover.js the embedded cover in full, in the playing view: when it is read, caps, is it the one shown (tested)
 js/layers.js    what Back closes: a history entry for each sheet and for the playing view (tested)
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
@@ -661,6 +663,7 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: four funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
                 core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
@@ -679,7 +682,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -815,7 +818,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
 * The job `playing` plays films (`android/films.sh` makes them, `films.py` is tracker and only peer, nothing asks anybody outside): `PlayTest`
   in the app, then `outside.mjs` through `adb` alone, since Android allows an app under test more than a real one. It runs once more only when
-  the emulator itself died and no check had failed; a film that stands still is a failure.
+  the emulator itself died, or lost its connection before the test said a word, and no check had failed; a film that stands still is a failure.
 * A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
 
 ## Known gaps (do not paper over them)
@@ -872,8 +875,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   title can come twice. A playlist's pass is stored over all its entries (`everyEntry`), not over those that play now: linked libraries answer only after
   the reload. The list itself is not stored: one changed meanwhile is read as it is, so where it holds a file twice, the place may be at the other copy. Its full screen is the playing view (`playing.js`, `PV` in app.js; a book
   keeps the dock's own): the parts in `PV_PARTS` stay in the dock for the whole visit and are hidden without `.pv`, the rest
-  of the dock is its foot. Its stage shows the cover from the stored picture (at most 320 px, so small on a dense display)
-  and the words, both still. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
+  of the dock is its foot. Its stage shows the cover from the stored picture (at most 320 px, so soft on a dense display)
+  and the words, both still. Over it comes the song's embedded cover in full (`fullcover.js`, `FC` in app.js), read a second
+  time from the head of the playing file with the tag reader's caps, once nothing streams any more (`backgroundHold`), in memory only,
+  until the song changes; not when the file has none, when it is another picture than the stored one, with the setting for reading
+  files off, or where the browser says that data costs. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
   screen is the browser's: the page only learns that it ended, and closes the topmost layer, so with nothing over the view one
   Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
