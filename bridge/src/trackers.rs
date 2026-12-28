@@ -62,10 +62,7 @@ async fn resolve_all<'a>(
             let TrackerTarget::Name(h, port) = &n else {
                 return None;
             };
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((h.as_str(), *port))
-                .await
-                .ok()?
-                .collect();
+            let addrs = crate::names::lookup(h, *port).await.ok()?;
             Some((n, addrs))
         });
     }

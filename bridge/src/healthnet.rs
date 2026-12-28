@@ -454,10 +454,7 @@ impl Health {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return self.dns.lock().unwrap().get(name).cloned();
         }
-        tokio::net::lookup_host((name, port))
-            .await
-            .ok()
-            .map(|it| it.collect())
+        crate::names::lookup(name, port).await.ok()
     }
 
     /// One datagram out, its answer back (from `to` only, the same transaction), or nothing by the

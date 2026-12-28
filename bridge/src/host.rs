@@ -20,7 +20,7 @@ use std::{
 use tokio::sync::watch;
 
 /// Names every thread a bridge in here runs on: a panic on one of them is that bridge's end.
-const THREAD: &str = "mote-host";
+pub(crate) const THREAD: &str = "mote-host";
 
 /// What `run` says when another process holds the data directory.
 pub(crate) const IN_USE: &str = "another process uses the data directory";
@@ -1032,11 +1032,22 @@ mod tests {
             (status, serde_json::from_str(body).unwrap_or(Value::Null))
         }
 
-        /// Waits for `want` after the change `since`, by `wait_for_change` as the app does.
-        fn until(h: &Host, want: &str, since: i64) -> Value {
+        /// The next change after `v`, by `wait_for_change` as the app does. That one has no limit;
+        /// a test has, or it holds `ALONE` for ever.
+        fn next(h: &'static Host, v: &Value, want: &str) -> Value {
+            let (seq, (tx, rx)) = (v["seq"].as_i64().unwrap(), mpsc::channel());
+            std::thread::spawn(move || tx.send(h.wait_for_change(seq)));
+            match rx.recv_timeout(Duration::from_secs(90)) {
+                Ok(s) => of(&s),
+                Err(_) => panic!("waited for {want}, and it stays {v}"),
+            }
+        }
+
+        /// Waits for `want` after the change `since`.
+        fn until(h: &'static Host, want: &str, since: i64) -> Value {
             let mut v = of(&h.status());
             while v["state"] != want || v["seq"].as_i64() <= Some(since) {
-                v = of(&h.wait_for_change(v["seq"].as_i64().unwrap()));
+                v = next(h, &v, want);
             }
             v
         }
@@ -1121,7 +1132,10 @@ mod tests {
             let since = s["seq"].as_i64().unwrap();
             // the port is never free for somebody else meanwhile
             #[cfg(unix)]
+            let t = Instant::now();
+            #[cfg(unix)]
             while of(&h.status())["seq"].as_i64() < Some(since + 2) {
+                assert!(t.elapsed() < Duration::from_secs(90), "no other run");
                 // not asked by connecting: one that comes just as the old listener closes is reset
                 assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
                 std::thread::sleep(Duration::from_millis(1));
@@ -1263,6 +1277,37 @@ mod tests {
             let _ = std::fs::remove_dir_all(&d);
         }
 
+        /// The network answers no name (a phone in a tunnel): the trackers' names, asked for at each
+        /// start, hold up neither an end nor a restart.
+        #[test]
+        fn names_without_an_answer_do_not_hold_up_an_end() {
+            let _one = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let (d, config) = bed("names");
+            let two = Duration::from_secs(2);
+            let h = with(Duration::from_secs(20), two, two);
+            let stuck = crate::names::tests::Stuck::new();
+            let asked = |more_than: usize| {
+                let t = Instant::now();
+                while stuck.count() <= more_than {
+                    assert!(t.elapsed() < Duration::from_secs(30), "no name asked for");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                stuck.count()
+            };
+            let (port, token) = up(&h.start(&config));
+            let first = asked(0);
+            let before = seq(h);
+            assert!(ask(port, &token, "POST", "/restart", ORIGIN).0 < 300);
+            let v = until(h, "restarting", before);
+            let v = next(h, &v, "running");
+            assert_eq!(v["state"], "running", "{v}");
+            asked(first);
+            assert_eq!(of(&h.stop()), json!({ "v": 1, "ok": true }));
+            assert_eq!(state(h), "stopped");
+            drop(stuck);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
         /// The runtime's `build` panics when the system gives no thread.
         #[test]
         fn a_start_without_a_thread_fails_and_can_be_tried_again() {
@@ -1312,7 +1357,9 @@ mod tests {
             // also while the app waits on in another `start`
             let again = config.clone();
             let second = std::thread::spawn(move || h.start(&again));
+            let t = Instant::now();
             while h.lock().slow.is_some() {
+                assert!(t.elapsed() < Duration::from_secs(30), "nobody waits on");
                 std::thread::sleep(Duration::from_millis(1));
             }
             let t = Instant::now();

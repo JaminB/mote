@@ -100,7 +100,7 @@ async fn destination(
 /// At most this many OS name lookups at once, across all fetches.
 const MAX_LOOKUPS: usize = 8;
 
-/// The OS lookup runs on a blocking thread that nothing can cancel. The permit lives in a task
+/// The OS lookup runs on a thread that nothing can cancel (`names`). The permit lives in a task
 /// that waits for the lookup to finish, so a fetch that times out still counts against
 /// `MAX_LOOKUPS` until its thread is free again. A name that does not resolve gets the same
 /// answer as one that resolves somewhere refused.
@@ -113,9 +113,9 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchErr> {
         .map_err(|_| FetchErr::Busy)?;
     let h = host.to_string();
     let task = tokio::spawn(async move {
-        let r = tokio::net::lookup_host((h.as_str(), port)).await;
+        let r = crate::names::lookup(&h, port).await;
         drop(permit);
-        r.map(|it| it.collect::<Vec<_>>())
+        r
     });
     match task.await {
         Ok(Ok(a)) => Ok(a),
