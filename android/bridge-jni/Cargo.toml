@@ -1,0 +1,20 @@
+[package]
+name = "mote-bridge-jni"
+version = "0.0.0" # the bridge's own version counts
+edition = "2021"
+description = "The Mote bridge as a library for Mote's Android app"
+license = "MIT"
+publish = false
+# One lock file, one set of versions and the patched librqbit (bridge/Cargo.toml).
+workspace = "../../bridge"
+
+[lib]
+name = "mote_bridge_jni"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+mote-bridge = { path = "../../bridge" }
+# Already in the tree on Android, through reqwest's certificate check.
+jni = { version = "0.22", default-features = false }

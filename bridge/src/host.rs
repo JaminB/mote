@@ -189,6 +189,16 @@ impl Failure {
     }
 }
 
+/// `Host::start` without a text to read, for the library around this one.
+pub fn no_config() -> String {
+    Failure::new("config", "the configuration is missing").answer()
+}
+
+/// A panic on the way in or out of here, for the library around this one.
+pub fn broken() -> String {
+    Failure::panic().answer()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Stopped,
@@ -809,6 +819,15 @@ mod tests {
         );
         assert!(!f.message.contains("/data"), "{}", f.message);
         assert!(f.message.contains("os error 13"));
+    }
+
+    #[test]
+    fn what_the_library_says_by_itself_is_an_answer_like_the_others() {
+        for (text, code) in [(no_config(), "config"), (broken(), "panic")] {
+            let v = of(&text);
+            assert_eq!((&v["v"], &v["ok"]), (&json!(1), &json!(false)));
+            assert_eq!(v["error"]["code"], code);
+        }
     }
 
     #[test]
