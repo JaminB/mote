@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
 import {
-  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, songsOfRows, keepPlace, standAt, gripKey
+  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, songsOfRows, keepPlace, standAt, idsAfter, renamed, gripKey
 } from '../js/listview.js'
 import { newOrder, next } from '../js/playorder.js'
 import { entry } from './fixtures.js'
@@ -140,6 +140,62 @@ describe('an order in a playlist (playorder.js)', () => {
     expect(standAt(list, { ...order, at: s('c') }).at.id).toBe('c')
     const lost = { at: s('z'), now: s('z'), back: [] }
     expect(standAt(list, lost)).toBe(lost)
+  })
+})
+
+describe('the ids after an edit', () => {
+  // A and its copies are one file; the letters are the files
+  const list = text => [...text].map(c => ({ h: H(c.charCodeAt(0) - 64), i: 0 }))
+  const id = (c, n = 0) => H(c.charCodeAt(0) - 64) + ':0#' + n
+  let k = 1000
+  const after = (was, now, edit) => idsAfter(list(was), list(now), edit, () => k++)
+  const songs = text => entriesOf(list(text)).map(e => ({ id: e.id, h: e.h, i: e.i, by: e.id }))
+  // what plays next, when the entry `at` of `was` plays and the list becomes `now`
+  const goesOn = (was, now, at, edit) => {
+    const ids = after(was, now, edit)
+    const order = renamed(newOrder('playlist:x', 7, songs(was)[at]), ids)
+    const kept = keepPlace(songs(was).map(s => ({ ...s, id: ids.get(s.id) })), songs(now), order.at)
+    return { order, to: next(kept.songs, standAt(kept.songs, order), {}, () => true) }
+  }
+  it('the first copy removed: the second still plays, and C follows it, known or found out', () => {
+    for (const edit of [{ out: [0] }, null]) {
+      const { order, to } = goesOn('ABAC', 'BAC', 2, edit)
+      expect(order.now.id).toBe(id('A'))
+      expect(to.song.id).toBe(id('C'))
+    }
+  })
+  it('the first copy moved to the end', () => {
+    for (const edit of [{ from: 0, to: 3 }, null]) {
+      const { order, to } = goesOn('ABAC', 'BACA', 2, edit)
+      expect(order.now.id).toBe(id('A'))
+      expect(to.song.id).toBe(id('C'))
+      expect(next(songs('BACA'), to.order, {}, () => true).song.id).toBe(id('A', 1))
+    }
+  })
+  it('the copy that plays removed: no other is taken for it, and what followed it follows', () => {
+    const { order, to } = goesOn('AAC', 'AC', 0, { out: [0] })
+    expect(songs('AC').map(s => s.id)).not.toContain(order.now.id)
+    expect(+order.now.id.split('#')[1]).toBeGreaterThan(999)
+    expect(to.song.id).toBe(id('A'))
+    // undone: it is that entry again
+    const back = idsAfter(list('AC'), list('AAC'), { in: 0, as: order.now.id }, () => k++)
+    expect(renamed(order, back).now.id).toBe(id('A'))
+    expect(back.get(id('A'))).toBe(id('A', 1))
+  })
+  it('what was heard and played before is renamed too, the queue is not', () => {
+    const ids = after('ABAC', 'BAC', { out: [0] })
+    const q = { id: 'q1', h: H(9), i: 0, q: true }
+    const [a, b, a2] = songs('ABAC')
+    const order = renamed({ ...newOrder('playlist:x', 7, a), heard: [a.id, b.id, a2.id], at: a2, now: q, back: [a, b, a2], ahead: [q] }, ids)
+    expect(order.heard).toEqual([ids.get(a.id), id('B'), id('A')])
+    expect(order.first).toBe(ids.get(a.id))
+    expect(order.back.map(s => s.id)).toEqual([ids.get(a.id), id('B'), id('A')])
+    expect([order.at.id, order.now, order.ahead]).toEqual([id('A'), q, [q]])
+  })
+  it('an edit that does not explain the change is not believed', () => {
+    expect(after('ABAC', 'ABA', { out: [0] }).get(id('A', 1))).toBe(id('A', 1))
+    expect(after('ABC', 'XCAB', null).get(id('C'))).toBe(id('C'))
+    expect(after('AB', '', null).size).toBe(2)
   })
 })
 

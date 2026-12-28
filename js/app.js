@@ -5,12 +5,12 @@ import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
-import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
+import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved, isolate } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf } from './shelves.js'
 import * as PO from './playorder.js'
-import { rowMenu } from './rowmenu.js'
+import { rowMenu, actAfter } from './rowmenu.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -37,8 +37,8 @@ import { openIdb } from './idb.js'
 import { BOX_ONLY } from './front.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
-import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, gripKey, songsOfRows, keepPlace, standAt } from './listview.js'
-import { songsOfItem, songOfTrack, chooserRows, newOnes, askAgain as askTwice, addedWords, addedRefs } from './adding.js'
+import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, gripKey, songsOfRows, keepPlace, standAt, idsAfter, renamed } from './listview.js'
+import { songsOfItem, songOfTrack, chooserRows, newWhy, newOnes, askAgain as askTwice, addedWords, addedRefs, farLine, sameSongs } from './adding.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
@@ -1129,7 +1129,7 @@ function openRowMenu (btn, t, ctx = { kind: 'song' }) {
   const list = rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX })
   ROW.menu = { btn, k: btn.dataset.k }
   btn.setAttribute('aria-expanded', 'true')
-  const act = a => { if (a.why) return; closeRowMenu(); (ctx.acts?.[a.id] || ROW_ACTS[a.id])(t) }
+  const act = a => { if (!a.why) actAfter({ sheet: onSheetEntry(), close: closeRowMenu, left: fn => addEventListener('popstate', () => fn(), { once: true }), run: () => (ctx.acts?.[a.id] || ROW_ACTS[a.id])(t) }) }
   rowMenuEl.replaceChildren(
     h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
     h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why)))))
@@ -2513,6 +2513,7 @@ function byFocusKey (fk) {
 let wantFocusKey = null // set when the theater returns to a catalog screen
 
 function markNowPlaying () {
+  followLists()
   if (QP) drawQueue()
   const k = S.play ? key(S.play.hash, S.play.idx) : null
   // a playlist may hold a song twice: of its own order, only the row that plays
@@ -3356,7 +3357,8 @@ function albumVersionRow (v) {
 /* ---- playlists (listview.js: what is said and drawn of one; library.js keeps them) ---- */
 
 // rows: a list's rows (rowsOf), until the library or a linked one changes. held: the row being moved, { id, entry, row, from, at, by, y }
-const LV = { key: null, rows: new Map(), held: null }
+// was: list id -> its songs when the order's ids were last looked at; rev: when that was; edit: the change being made
+const LV = { key: null, rows: new Map(), held: null, pressing: false, was: new Map(), rev: null, edit: null, gone: new Map() }
 const LIST_CTX = 'playlist:' // + its id: where an order's songs come from (playorder.js)
 const listRev = () => [SRC.loud, SRC.seen, listsKey(), PL.rev, BI.rev, MI.rev].join('|')
 function listRows (id) {
@@ -3371,7 +3373,7 @@ function mosaicOf (rows, name, cls) {
   if (pics.length === 1) return h('div', { class: cls, ...artProps(pics[0].th, pics[0].id) })
   return h('div', { class: cls + ' mosaic' }, pics.map(p => h('div', { class: 'pic', ...artProps(p.th, p.id) })))
 }
-const songsInList = id => songsOfRows(listRows(id), r => inReach({ h: r.h, i: r.i, q: true }) === true)
+const songsInList = id => songsOfRows(listRows(id), r => inReach({ h: r.h, i: r.i, q: true }, false) === true)
 function playList (id, shuffle) {
   const song = PO.firstOf(songsInList(id), newSeed(), shuffle)
   if (!song) return toast('No song of this playlist can be played now.', 'bad')
@@ -3379,7 +3381,33 @@ function playList (id, shuffle) {
   S.start.set(key(song.h, song.i), 0)
   playEntry(id, song)
 }
-const playEntry = (id, { id: entry, h: hh, i }) => openFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
+function playEntry (id, { id: entry, h: hh, i }) {
+  followLists()
+  LV.was.set(id, lib.playlist(id)?.songs || [])
+  openFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
+}
+// A list that plays has changed: its entries may have other ids now (listview.js idsAfter). Before anything reads the order.
+function followLists () {
+  const rev = listRev()
+  if (LV.rev === rev) return
+  LV.rev = rev
+  const was = LV.was; const maps = new Map()
+  LV.was = new Map()
+  for (const o of [S, S.opening]) {
+    if (!o?.order?.ctx.startsWith(LIST_CTX)) continue
+    const id = o.order.ctx.slice(LIST_CTX.length)
+    if (!maps.has(id)) {
+      const now = lib.playlist(id)?.songs || []; const before = was.get(id) || now
+      LV.was.set(id, now)
+      const same = before.length === now.length && before.every((s, n) => s.h === now[n].h && s.i === now[n].i)
+      maps.set(id, same ? null : idsAfter(before, now, LV.edit?.id === id ? LV.edit : null, () => 1000 + newSeed()))
+      if (!same) LV.edit = null
+      LV.gone = maps.get(id) || LV.gone
+      if (!same && listed.ctx === o.order.ctx) listed = { ...listed, rev: null, songs: listed.songs.map(s => ({ ...s, id: maps.get(id).get(s.id) ?? s.id })) }
+    }
+    if (maps.get(id)) o.order = renamed(o.order, maps.get(id))
+  }
+}
 const waitingNote = () => { const line = waitingLine(lib.playlistState().waiting); return line && h('p', { class: 'notice' }, line) }
 
 // The user's own, whatever library the views are narrowed to
@@ -3424,7 +3452,7 @@ function playlistRow ({ id, name, songs }, r) {
   const { artist, album } = r
   const note = rowNote(r, r.state === 'far' ? badgeFor({ refs: [r] }) : '')
   const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone'), data: { ref: key(r.h, r.i), entry: r.id } },
-    h('button', { class: 'ib grip', type: 'button', 'aria-label': 'Move ' + r.title, title: 'Drag to move', data: { k: 'grip:' + r.id }, onkeydown: ev => gripPressed(ev, id, r, row), onpointerdown: ev => dragRow(ev, id, r, row), onblur: () => { if (LV.held?.by === 'keys') dropRow(false) } }, icon('grip')),
+    h('button', { class: 'ib grip', type: 'button', 'aria-label': 'Move ' + r.title, title: 'Drag to move', data: { k: 'grip:' + r.id }, onkeydown: ev => gripPressed(ev, id, r, row), onpointerdown: ev => dragRow(ev, id, r, row), onblur: gripLeft }, icon('grip')),
     h('span', { class: 'num' }, r.at + 1),
     h('div', { class: 'ficon audio', ...artProps(album?.th, album?.id) }, !album?.th && icon('audio')),
     h('div', { class: 'rmain' },
@@ -3458,15 +3486,18 @@ const entryNow = (id, entry) => listRows(id).find(r => r.id === entry)
 async function moveEntry (id, entry, d) {
   const r = entryNow(id, entry)
   if (!r) return refreshSection(true)
-  const res = await changeList(lib.moveInPlaylist(id, r, r.at + d))
+  const res = await changeList(id, lib.moveInPlaylist(id, r, r.at + d), { from: r.at, to: r.at + d })
   if (res.ok) say(`${r.title}: ${r.at + d + 1} of ${listRows(id).length}`)
 }
 async function dropEntry (id, entry) {
   const r = entryNow(id, entry)
   if (!r) return refreshSection(true)
-  const res = await changeList(lib.removeFromPlaylist(id, [r]))
+  const { name, songs } = lib.playlist(id)
+  const res = await changeList(id, lib.removeFromPlaylist(id, [r]), { out: [r.at] })
   if (!res.ok) return
-  say('Removed ' + r.title)
+  followLists()
+  const as = LV.gone.get(r.id) // the song may still play: brought back, it is this entry again
+  toast(`Removed ${isolate(r.title)} from ${isolate(name)}`, '', { label: 'undo', run: () => changeList(id, lib.addToPlaylist(id, [songs[r.at]], r.at), { in: r.at, as }) })
   if (pageRoute().id !== id) return
   const next = listRows(id)[Math.min(r.at, listRows(id).length - 1)] // the row went with the focus
   ;((next && byFocusKey('k:m:' + next.id)) || view).focus({ preventScroll: true })
@@ -3479,6 +3510,14 @@ function addBack (hh) {
 }
 
 /* moving a row: by the grip, dragged or with the keyboard (listview.js gripKey) */
+document.addEventListener('pointerdown', () => { LV.pressing = true }, true)
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => setTimeout(() => { LV.pressing = false; if (LV.held?.left) dropRow(false) }), true)
+// The focus left a row picked up with the keyboard: it goes back. Pressed away, only once that press has done what it was
+// for: the rows are drawn again, and a button that is gone by then is never clicked.
+function gripLeft () {
+  if (LV.held?.by !== 'keys') return
+  if (LV.pressing) LV.held.left = true; else dropRow(false)
+}
 // The others go round it: a row taken out of the page, even for a moment, loses the focus and the pointer.
 function shiftRow (row, to) {
   let at = [...row.parentElement.children].indexOf(row)
@@ -3536,13 +3575,15 @@ async function dropRow (keep) {
   if (!m) return
   LV.held = null
   m.row.classList.remove('held')
-  if (keep && m.at !== m.from) await changeList(lib.moveInPlaylist(m.id, { at: m.from, h: m.entry.h, i: m.entry.i }, m.at))
+  if (keep && m.at !== m.from) await changeList(m.id, lib.moveInPlaylist(m.id, { at: m.from, h: m.entry.h, i: m.entry.i }, m.at), { from: m.from, to: m.at })
   else refreshSection(true)
 }
 addEventListener('hashchange', () => { LV.held = null })
 
-// Every change to a list: a refusal is said in its own words, and the page shows what is so now.
-async function changeList (change) {
+// Every change to a list: a refusal is said in its own words, and the page shows what is so now. edit: as idsAfter has it.
+async function changeList (id, change, edit = null) {
+  followLists() // what changed before this
+  LV.edit = edit && { id, ...edit }
   const res = await change
   if (!res.ok) toast(res.text, 'bad')
   refreshSection(true)
@@ -3557,12 +3598,19 @@ function askListName (title, value, label, run) {
 }
 function newPlaylist (songs = []) {
   askListName('new playlist', '', 'make', async name => {
-    const res = await changeList(lib.createPlaylist(name, songs))
+    const res = await changeList(null, lib.createPlaylist(name, songs))
     if (!res.ok) return
     if (!songs.length) { location.hash = href.playlist(res.id); return }
-    // undo: the whole list, unless something else was put into it since
-    toast(addedWords(songs.length, lib.playlist(res.id).name), '', { label: 'undo', run: () => { if (lib.playlist(res.id)?.songs.length === songs.length) changeList(lib.deletePlaylist(res.id)); else toast(PLAYLIST_TEXT.moved, 'bad') } })
+    // undo: the whole list, unless its songs are others by now
+    sayAdded(res.id, songs, () => { if (sameSongs(lib.playlist(res.id)?.songs || [], songs)) changeList(res.id, lib.deletePlaylist(res.id)); else toast(PLAYLIST_TEXT.moved, 'bad') })
   })
+}
+const farOf = songs => songs.filter(s => !lib.has(s.h)).length
+// Once it is saved, or could not be: then it says that the list is only in memory.
+async function sayAdded (id, songs, undo) {
+  const { name } = lib.playlist(id); const far = farOf(songs)
+  const kept = await lib.playlistKept(id)
+  toast(addedWords(songs.length, name, { far, kept }), '', undo && { label: 'undo', run: undo })
 }
 // Into which list? songs: [{ h, i, title, artist }]; what: their name, a song's, an album's or an artist's
 function chooseList (songs, what) {
@@ -3570,29 +3618,31 @@ function chooseList (songs, what) {
   const row = (k, pic, name, line, why, run) => h('div', { role: 'listitem' },
     h('button', { class: 'cand', type: 'button', 'aria-disabled': why ? 'true' : null, data: { k }, onclick: () => { if (why) return; close(); run() } }, pic,
       h('span', { class: 'ct' }, h('span', { class: 'cn', dir: 'auto' }, name), (why || line) && h('span', { class: 'csub' }, why || line))))
+  const far = farLine(farOf(songs), songs.length); const over = newWhy(songs.length)
   const close = modal(h('h3', {}, 'add to playlist'),
     h('p', { class: 'small', dir: 'auto' }, what + (songs.length > 1 ? ' · ' + plural(songs.length, 'song') : '')),
+    far && h('p', { class: 'small' }, far),
     h('div', { class: 'cands', role: 'list' },
-      row('add:new', h('span', { class: 'cph sq' }, icon('plus')), 'new playlist…', '', '', () => newPlaylist(songs)),
-      chooserRows(lib.playlists(), songs.length).map(l => row('add:' + l.id, mosaicOf(listRows(l.id), l.name, 'cph sq'), l.name, l.line, l.why, () => addTo(l.id, songs)))),
+      row('add:new', h('span', { class: 'cph sq' }, icon('plus')), 'new playlist…', '', over, () => newPlaylist(songs)),
+      chooserRows(lib.playlists().map(l => ({ ...l, songs: listRows(l.id) })), songs).map(l => row('add:' + l.id, mosaicOf(listRows(l.id), l.name, 'cph sq'), l.name, l.line, l.why, () => addTo(l.id, songs)))),
     h('div', { class: 'foot' }, h('span', {}), h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'cancel')))
 }
 function addTo (id, songs) {
   const l = lib.playlist(id)
   if (!l) return toast(PLAYLIST_TEXT.gone, 'bad')
   const put = async list => {
-    if (!(await changeList(lib.addToPlaylist(id, list))).ok) return
+    if (!(await changeList(id, lib.addToPlaylist(id, list))).ok) return
     const refs = addedRefs(lib.playlist(id)?.songs || [], list)
-    toast(addedWords(list.length, l.name), '', refs && { label: 'undo', run: () => changeList(lib.removeFromPlaylist(id, refs)) })
+    sayAdded(id, list, refs && (() => changeList(id, lib.removeFromPlaylist(id, refs), { out: refs.map(r => r.at) })))
   }
   const fresh = newOnes(l.songs, songs)
-  const ask = askTwice(songs, fresh)
+  const ask = askTwice(songs, fresh, PLAYLIST_LIMITS.songs - l.songs.length)
   if (!ask) return put(songs)
-  confirmBox('add to ' + l.name + '?', [h('p', {}, ask.text)], [ask.rest && { label: ask.rest, quiet: true, run: () => put(fresh) }, { label: ask.all, run: () => put(songs) }].filter(Boolean))
+  confirmBox('add to ' + isolate(l.name) + '?', [h('p', {}, ask.text)], [ask.rest && { label: ask.rest, quiet: true, run: () => put(fresh) }, ask.all && { label: ask.all, run: () => put(songs) }].filter(Boolean))
 }
 const addAllButton = (item, name) => h('button', { class: 'btn sec', type: 'button', data: { k: 'add-all' }, onclick: () => chooseList(songsOfItem(item), name) }, 'add to playlist…')
 
-const renameList = id => askListName('rename playlist', lib.playlist(id)?.name || '', 'rename', name => changeList(lib.setPlaylistName(id, name)))
+const renameList = id => askListName('rename playlist', lib.playlist(id)?.name || '', 'rename', name => changeList(id, lib.setPlaylistName(id, name)))
 function deleteList (id) {
   const l = lib.playlist(id)
   if (!l) return refreshSection(true)
@@ -5807,6 +5857,7 @@ const orderOf = (hash, idx) => isSong(hash, idx) ? orderFrom('album:' + localCat
 const onItsWay = () => !!S.opening && !sameRecording(S.opening)
 // The song the dock is about, on its way or in the element, with its order; null for anything else.
 function songNow () {
+  followLists()
   const o = S.opening
   if (o?.order) return { h: o.hash, i: o.idx, order: o.order, loading: onItsWay() }
   if (!S.play || !isSong(S.play.hash, S.play.idx)) return null
@@ -5841,7 +5892,8 @@ function listSongsFor (order) {
   return { songs: listed.songs, order: to }
 }
 // A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
-const inReach = ({ h: hh, i, q }) => {
+// revive false: goes past one whose torrent the user removed here, which a linked Mote still has.
+const inReach = ({ h: hh, i, q }, revive = true) => {
   const here = isSong(hh, i)
   return reach({
     here,
@@ -5850,11 +5902,12 @@ const inReach = ({ h: hh, i, q }) => {
     held: lib.has(hh),
     listed: !!lib.get(hh)?.files?.length,
     removed: !lib.has(hh) && lib.stampOf(hh) != null,
-    linked: remotesOn() && R.list.every(r => R.status.get(r.id) === 'online')
+    linked: remotesOn() && R.list.every(r => R.status.get(r.id) === 'online'),
+    revive
   })
 }
 // ... and so in a playlist
-const reachIn = order => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }) : inReach
+const reachIn = order => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }, !!s.q) : s => inReach(s)
 const songStep = (why, now) => PO.step(why, {
   ...songsFor(now.order),
   queue: S.queue,
@@ -5870,7 +5923,7 @@ function stepSong (why, now) {
   S.queue = to.queue // taken out at the press: what is changed in the queue while the song loads stays changed
   if (to.song?.q) cleared = null
   if (to.gone) toast(goneWords(to.gone))
-  if (to.again) { setOrder(to.order); drawModes(); audio.currentTime = 0; if (to.play) playElement(); return }
+  if (to.again) { setOrder(to.order); drawModes(); markNowPlaying(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
   openFile(to.song.h, to.song.i, to.order)
 }

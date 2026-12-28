@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { rowMenu } from '../js/rowmenu.js'
+import { rowMenu, actAfter } from '../js/rowmenu.js'
 
 describe('rowMenu', () => {
   it('a song can be played next, put at the end of the queue or added to a playlist', () => {
@@ -18,6 +18,20 @@ describe('rowMenu', () => {
   })
   it('a song that cannot be played offers only what is left', () => {
     expect(rowMenu({ kind: 'song', plays: false, list: { name: 'Kitchen' } }).map(a => a.id)).toEqual(['list-add', 'move-up', 'move-down', 'list-remove'])
+  })
+  it('a list named from right to left does not turn the words before it', () => {
+    expect(rowMenu({ kind: 'song', list: { name: 'שיר' } }).at(-1).label).toBe('remove from \u2068שיר\u2069')
+  })
+  it('an entry of a sheet acts only once the browser has gone back, any other at once', () => {
+    const log = []; let back = null
+    const press = sheet => actAfter({ sheet, close: () => log.push('close'), left: fn => { back = fn }, run: () => log.push('run') })
+    press(false)
+    expect(log).toEqual(['close', 'run'])
+    log.length = 0
+    press(true)
+    expect(log).toEqual(['close'])
+    back()
+    expect(log).toEqual(['close', 'run'])
   })
   it('nothing for a chapter, a book or anything else', () => {
     for (const kind of ['chapter', 'book', 'episode', undefined]) expect(rowMenu({ kind })).toEqual([])

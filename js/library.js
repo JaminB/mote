@@ -1072,8 +1072,13 @@ export function createPlaylist (name, songs = []) {
   }, true)
 }
 export const setPlaylistName = (id, name) => editPlaylist(id, doc => renamePlaylist(doc, name))
-/** Songs ({ h, i, title, artist }) at the end, all or none. */
-export const addToPlaylist = (id, songs) => editPlaylist(id, doc => addSongs(doc, songs), true)
+/** Songs ({ h, i, title, artist }) at the end, or before the one at `at`; all or none. */
+export const addToPlaylist = (id, songs, at) => editPlaylist(id, doc => addSongs(doc, songs, at), true)
+/** Saves, and says whether this browser now has the list as it is here (see playlistState). */
+export async function playlistKept (id) {
+  await flush()
+  return !!liveList(id) && lists.stored(id) && !lists.waiting.has(id)
+}
 /** refs: [{ at, h, i }], the places and the songs expected there. */
 export const removeFromPlaylist = (id, refs) => editPlaylist(id, doc => removeSongs(doc, refs))
 export const moveInPlaylist = (id, ref, to) => editPlaylist(id, doc => moveSong(doc, ref, to))

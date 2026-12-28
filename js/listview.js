@@ -128,6 +128,51 @@ export function standAt (songs, order) {
   return at ? { ...order, at } : order
 }
 
+// Where the songs of `was` stand in `now`: [place in now, or null]. By the edit, when it explains the change; else (another
+// browser's, or several at once) by the longest run of songs both have, and what is left over by its file.
+function placesAfter (was, now, edit) {
+  const file = s => s.h + ':' + s.i
+  const same = (a, b) => file(was[a]) === file(now[b])
+  if (edit) {
+    let from = was.map((_, at) => at) // place in now -> place in was, -1: it was not there
+    if (edit.out) from = from.filter(at => !edit.out.includes(at))
+    else if (edit.in != null) from.splice(edit.in, 0, -1)
+    else from.splice(edit.to, 0, ...from.splice(edit.from, 1))
+    if (from.length === now.length && from.every((at, k) => at < 0 || same(at, k))) return was.map((_, at) => { const k = from.indexOf(at); return k < 0 ? null : k })
+  }
+  const to = was.map(() => null)
+  const n = was.length; const m = now.length
+  const best = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let a = n - 1; a >= 0; a--) for (let b = m - 1; b >= 0; b--) best[a][b] = same(a, b) ? best[a + 1][b + 1] + 1 : Math.max(best[a + 1][b], best[a][b + 1])
+  const left = new Map() // file -> its places in now nothing stands at yet
+  const rest = b => { const f = file(now[b]); left.set(f, [...(left.get(f) || []), b]) }
+  let b = 0
+  for (let a = 0; a < n; a++) {
+    while (b < m && best[a][b] === best[a][b + 1]) rest(b++)
+    if (b < m && same(a, b)) to[a] = b++
+  }
+  while (b < m) rest(b++)
+  return to.map((at, a) => at ?? left.get(file(was[a]))?.shift() ?? null)
+}
+/**
+ * The ids count copies from the top (entriesOf), so an edit can give an entry the id another copy had. was, now: the
+ * list's songs before and after. edit: what was done, when it is known: { out: [places] } | { from, to } | { in: place,
+ * as: the id that song had been given when it was taken out }. spare(): a number from 1,000 on, which no entry of a list
+ * has, for the id of one that is gone. -> Map: old id -> new id, of every entry there was
+ */
+export function idsAfter (was, now, edit, spare) {
+  const after = entriesOf(now); const to = placesAfter(was, now, edit)
+  const ids = new Map(entriesOf(was).map(e => [e.id, to[e.at] == null ? `${e.h}:${e.i}#${spare()}` : after[to[e.at]].id]))
+  if (edit?.as && after[edit.in]?.id.split('#')[0] === edit.as.split('#')[0]) ids.set(edit.as, after[edit.in].id)
+  return ids
+}
+/** The order with its entries' new ids. A song of the queue is of no list. */
+export function renamed (order, ids) {
+  const id = x => ids.get(x) ?? x
+  const song = s => s.q ? s : { ...s, id: id(s.id) }
+  return { ...order, first: id(order.first), heard: order.heard.map(id), at: song(order.at), now: song(order.now), back: order.back.map(song), ahead: order.ahead.map(song) }
+}
+
 /* ------------------------------------------------------------------- moving a row */
 
 const spot = (at, n) => `${at + 1} of ${n}`
