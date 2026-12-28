@@ -1014,17 +1014,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `PcmPlayer.progress()` is the one progress shape, for the words (`fixStep`) and for a picture of it; its comment names
   every field. The vendored core says `time=` every half second, or as `-stats_period` asks (0.1 s here); a run of 10 s
   takes 25 to 100 ms on a PC, so `t` moves only on a slow device.
-  Run in headless Chrome, the films on a local server that hands out 2 MB pieces (1 MB for the playing test) at a set
-  rate: ten films cached, sound after 0.36 s (median, start and resume; 2.2 s before); four at 1 MB/s, 6 to 27 s from the
-  start and 12 to 17 s resuming; three at 1.2 times their bitrate for a minute, no stop, starting as late as with 20 s; one
-  below its bitrate, one stop. A made tone listened to sample by sample: no gap or tick at the joins at 0.75, 1, 1.25, 1.5,
+  Run in headless Chrome against 10 s chunks, four films on a local server that hands out 1 MB pieces at a set rate, runs
+  that all held 20 s: for a minute at 1.1 times the film's bitrate 6 of 12 runs stopped with 10 s chunks (8 to 10 s each),
+  none of 12 with short runs; at 1.2 times one did, in a disturbed run, and none in its repeat; the sound started 0.2 s
+  sooner (median) in both. A made tone listened to sample by sample: no gap or tick at the joins at 0.75, 1, 1.25, 1.5,
   1.75 and 2 times, past converter restarts, after seeks and two bursts of seeks. Short runs against 10 s chunks on nine
   real and six made films: whole length, the same sound but for the decoder's own noise; 44.1 kHz tracks sit up to about a
   millisecond off from run to run (Matroska's times are whole milliseconds), as they did from chunk to chunk. In the page
   with a stand-in bridge: start, far seek, a burst of seeks, play without sound, an MP4 copied whole, a WMA in the dock.
-  Three of about 100 starts stood 15 to 20 s for the converter's file from the local server, as whole downloads did in a
-  test without this code, and one start at 1 MB/s took 39 s (25 to 27 s in its other runs) as a slice's read stood still;
-  neither is explained, and the times above leave these four out. Never run: the real bridge, a swarm, in-page WebTorrent, other browsers, a slow
+  `new AudioContext()` blocks the page: 30 to 80 ms as a rule, 0.8 s once on a busy PC, and nothing is read or
+  converted meanwhile. Never run: the real bridge, a swarm, in-page WebTorrent, other browsers, a slow
   device (where converting counts), a real failing converter with cells, by ear.
 * Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read first, and the hidden player
   probes only once that gave no answer or the video knows its metadata: a header read that hangs must not hold up a film
