@@ -181,16 +181,21 @@ function scrollerOf (root) {
 const ROW = '.row' // a list row moves as one: its title and its buttons count once
 /**
  * How far what the user looks at has moved. things: [{ moved, of }], the nearest thing above what is in sight, then what is in sight,
- * from the top down; of: the row a thing is part of. The first way that two of them went together: a single row that changed its place takes
- * nobody with it, and what came in between, such as the rest of a text where its "more" was, stands where the reader is.
- * No two went together: the shortest way.
+ * from the top down; of: the row a thing is part of. The first way that a third of them went together, and at least two: a row that changed
+ * its place takes nobody with it, and two rows of one height are no more than chance. No such way: the shortest.
  */
 function shift (things) {
-  for (const [i, a] of things.entries()) {
-    if (things.some((b, j) => j > i && a.of !== b.of && Math.abs(a.moved - b.moved) < 1)) return a.moved
-  }
-  return things.reduce((least, a) => Math.abs(a.moved) < Math.abs(least) ? a.moved : least, things[0]?.moved ?? 0)
+  const most = Math.max(2, new Set(things.map(t => t.of)).size / 3)
+  const way = things.find(a => new Set(things.filter(b => Math.abs(a.moved - b.moved) < 1).map(b => b.of)).size >= most)
+  return way ? way.moved : things.reduce((least, a) => Math.abs(a.moved) < Math.abs(least) ? a.moved : least, things[0]?.moved ?? 0)
 }
+
+// The control pressed last: { el, above, until }. What it brings may take a few redraws, "looking up" and then the rows. While nothing that stood
+// right above it moved, all of it came in under the reader, and nothing is scrolled. above: the key of that thing, from the first redraw on.
+// Over with the next press, or after PRESSED ms; and once that thing is out of sight it says nothing.
+let pressed = null
+const PRESSED = 15000
+const pressing = el => { pressed = el ? { el, above: null, until: Date.now() + PRESSED } : null }
 
 /**
  * Draw a plugin's screen again without losing the user's place. swap() puts the new screen into `root`.
@@ -239,6 +244,11 @@ export function redraw (root, swap) {
     }
     const above = held.filter(t => t.bottom <= top).sort((a, b) => b.bottom - a.bottom).slice(0, 1)
     held = [...above, ...held.filter(t => t.bottom > top).sort((a, b) => a.top - b.top)]
+    if (pressed && Date.now() > pressed.until) pressed = null
+    if (pressed && root.contains(pressed.el)) {
+      const from = pressed.el.getBoundingClientRect().top
+      pressed.above = held.filter(t => t.bottom <= from + 1).sort((a, b) => b.bottom - a.bottom)[0]?.k ?? null
+    }
   }
   swap()
   const now = find()
@@ -248,11 +258,13 @@ export function redraw (root, swap) {
     if (type === 'checkbox') el.checked = value
     else if (el.tagName !== 'SELECT' || [...el.querySelectorAll('option')].some(o => o.getAttribute('value') === value)) { el.value = value; putBack.add(el) }
   }
-  const moved = shift(held.flatMap(t => {
+  const after = held.flatMap(t => {
     const el = now.get(t.k)
     const r = el && seen.get(keyOf.get(el)) === 1 && el.getBoundingClientRect()
-    return r && r.bottom > r.top ? [{ moved: r.top - t.top, of: t.el.closest(ROW) || t.el }] : []
-  }))
+    return r && r.bottom > r.top ? [{ k: t.k, moved: r.top - t.top, of: t.el.closest(ROW) || t.el }] : []
+  })
+  const under = pressed?.above != null && after.some(t => t.k === pressed.above && Math.abs(t.moved) < 1)
+  const moved = under ? 0 : shift(after)
   if (Math.abs(moved) >= 1) scroller.el.scrollTop += moved
   if (!inside) return null
   const to = focus && now.get(focus)
@@ -274,7 +286,7 @@ export function render (tree, ctx) {
     const link = action?.route != null ? ctx.href(action) : null
     if (link) { if (ctx.go) ctx.go(link) } else ctx.emit(action, values)
   }
-  const press = (action, values) => () => dispatch(action, values)
+  const press = (action, values) => ev => { pressing(ev?.currentTarget); dispatch(action, values) }
   const known = (key, el) => { keyOf.set(el, key); return el }
   const words = (el, text) => known('words ' + text, el)
   // A field, and what the plugin hears of it. A change counts as the user's (and as a press) only when
@@ -385,6 +397,7 @@ export function render (tree, ctx) {
           onsubmit: ev => {
             ev.preventDefault()
             for (const f of form.querySelectorAll('input, select')) told.set(f, heldBy(f))
+            pressing(ev.submitter)
             dispatch(n.submit.action, values(form))
           }
         }, kids(), h('div', { class: 'actions' }, known(JSON.stringify(['submit', n.submit]), h('button', { class: 'btn', type: 'submit' }, n.submit.label))), n.about && h('p', { class: 'shabout' }, n.about))
