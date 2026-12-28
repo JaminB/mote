@@ -874,6 +874,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .pimage.sq { max-width: 320px; aspect-ratio: 1; }
 .pmeter { display: grid; gap: var(--s1); max-width: 480px; }
 .pform { display: grid; gap: var(--s2); max-width: 560px; }
+.pform.inline { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s2) var(--s3); max-width: 720px; }
+.pform.inline > .field { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); flex: 1 1 280px; }
+.pform.inline > .actions { margin: 0; }
+.pform.inline > .shabout { flex-basis: 100%; margin: 0; }
 .pform .field small { grid-column: 2; color: var(--faint); }
 .ptabs { padding: 0; }
 .psearch .sec-h .n { text-transform: lowercase; }
