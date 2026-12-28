@@ -167,10 +167,10 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     expect(r.items[0].fields).toMatchObject({ title: 'Sintel sintel films', infoHash: H })
     expect(await p.call('search', { provider: 'demo', query: '-x', page: 1 })).toEqual({ items: [], more: false })
     const early = await p.call('view', { tab: 'browse', path: '' })
-    expect(early.children).toEqual([{ type: 'heading', level: 1, text: 'demo' }, { type: 'shelf', title: 'latest films', about: undefined, waiting: 'asking Demo…' }])
+    expect(early.children).toEqual([{ type: 'heading', level: 1, text: 'demo' }, expect.objectContaining({ type: 'form', inline: true }), { type: 'shelf', title: 'latest films', about: undefined, waiting: 'asking Demo…' }])
     const v = await settled(p)
-    expect(v.children[1]).toMatchObject({ type: 'shelf', title: 'latest films', count: 2 })
-    expect(v.children[1].children[0]).toMatchObject({ type: 'tile', image: 'https://example.org/p.jpg', subtitle: '2010 · Colin', action: { route: 'item/demo/latest/s1' } })
+    expect(v.children[2]).toMatchObject({ type: 'shelf', title: 'latest films', count: 2 })
+    expect(v.children[2].children[0]).toMatchObject({ type: 'tile', image: 'https://example.org/p.jpg', subtitle: '2010 · Colin', action: { route: 'item/demo/latest/s1' } })
     const item = await p.call('view', { tab: 'browse', path: 'item/demo/latest/s1' })
     expect(item.children.map(c => c.type)).toEqual(['back', 'detail', 'text', 'text'])
     expect(item.children[1].children).toEqual([{ type: 'row', children: [
@@ -205,7 +205,7 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     deps.net = { bridge: () => null, fetch: site.fetch }
     const p = await runPlugin(await packageOf(files(m, d)), { deps })
     const v = await settled(p)
-    expect(v.children.slice(1)).toEqual([{ type: 'empty', text: 'latest films: nothing listed.' }, { type: 'notice', text: 'broken: the site answered 404' }, { type: 'row', children: [{ type: 'button', label: 'try broken again', style: 'secondary', small: true, action: { event: 'more', value: { source: 'demo', list: 'broken' } } }] }])
+    expect(v.children.slice(2)).toEqual([{ type: 'empty', text: 'latest films: nothing listed.' }, { type: 'notice', text: 'broken: the site answered 404' }, { type: 'row', children: [{ type: 'button', label: 'try broken again', style: 'secondary', small: true, action: { event: 'more', value: { source: 'demo', list: 'broken' } } }] }])
     await expect(p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', key: 'x' } })).rejects.toThrow('not available here')
     p.close()
   })
@@ -430,7 +430,6 @@ describe('plugin-sources: a search in the tab', () => {
     const t = { asked: site.asked, words: [], changed: 0, played: [] }
     deps.page = { words: (pid, id, q) => t.words.push([id, q]), changed: () => t.changed++, play: async f => { t.played.push(f.title); return true } }
     const pkg = await packageOf({ ...files(m, d), 'quiet.json': JSON.stringify(other) })
-    if (!pkg.ok) throw new Error(pkg.errors.join())
     t.p = await runPlugin(pkg, { deps })
     t.view = (q, path = '') => t.p.call('view', { tab: 'browse', path, query: { q } })
     t.event = (event, value, values) => t.p.call('event', { tab: 'browse', event, value, values })

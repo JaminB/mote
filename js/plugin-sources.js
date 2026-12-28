@@ -462,7 +462,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const byId = list == null && OWN_KEY.test(key) && pkg.sources[src].detail.length > 0
     if (kept) {
       // an address asks a site that is read on a press only for nothing: only what is kept counts
-      if (!r.opened && !r.loading) await readKept(src, list, false).catch(() => {})
+      if (!r.opened) await (r.loading || readKept(src, list, false)).catch(() => {})
       if (listed() || kept.onPress) return listed() || null
     } else if (!r.page && !r.err && !byId && (list != null || at.words)) {
       try { await (list == null ? readFind(src, at.words) : readList(src, list)) } catch (err) { if (wasStopped(err, scope)) throw halted() }
