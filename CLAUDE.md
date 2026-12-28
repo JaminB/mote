@@ -284,7 +284,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -555,6 +555,10 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
+                owner.rs whether the program at the other end of a loopback connection is this user's (Linux, Windows): the
+                system's table of connections, looked at twice; on Windows the process must be older than the
+                connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
+                its own CI job). Nothing calls it yet
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
                 never waited for, the last known value or null (tested)
@@ -626,6 +630,15 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: four funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/android-manifest.mjs  holds a built APK to its permissions, its one exported screen and no backup (tested; CI)
+android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
+                core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
+                branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
+                nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
+                `Json`, `Redact`
+                app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
+                `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                emulator's WebView against a stand-in server that is only in the test APK
 scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
@@ -727,8 +740,35 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 Never commit to `main` after the initial import. Branch, push, `gh pr create`. CI must be green
 before merge; merging to `main` deploys the site to GitHub Pages.
 
+## The Android app (`android/`)
+
+* The page's origin there is `https://appassets.androidplatform.net`, for good: the library is stored under it. Its files come
+  from the APK, what is not in the APK is a 404, and no service worker registers.
+* The bridge's token is new at each start, in memory only. It reaches the page through a document-start script for that one
+  origin's top window; never `addJavascriptInterface`, never an address, a log, a saved state or an intent. `Pairing` prints
+  nothing, the page's console reaches the device's log only in debug builds and without addresses (`Redact`).
+* The page is loaded only while its bridge runs (another app could take the port): page away, then `stop`; `start`, then page. When
+  the bridge breaks down the page goes before a word is shown, and nothing starts again until the user presses.
+* Up to Android 10 other apps can change files on the shared storage, so the cache and kept files lie in `filesDir` there while it
+  has room (`Place`); the choice is made once and written in `filesDir/place`. With the chosen one away nothing starts:
+  the bridge would forget its files.
+* The top window opens only the pages in the APK (`Links.decide`); other https sites open in the browser, http and
+  everything else nowhere, frames open nothing.
+* A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
+  Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
+* `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
+  for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
+* A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
+
 ## Known gaps (do not paper over them)
 
+* The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
+  frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
+  A hostile plugin, a title's links and Android 10's old WebView were tried there too.
+  Played there once, by a test that is not kept: short mp4, webm and AC-3 (converted) clips through the bridge, turned, with
+  subtitles from a stand-in source, and with the screen off for 8 s (the film stands nearly still, then goes on). Nobody listened.
+  Never tried in it: a long film, a real swarm, saving, other Android versions, a device with 16 KB pages. Not in it yet: choosing a file, **save**, full screen, the camera, the back button inside the page, playing or
+  downloading while the app is not on screen, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses

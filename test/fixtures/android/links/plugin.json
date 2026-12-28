@@ -1,0 +1,17 @@
+{
+  "mote": 1,
+  "id": "test.mote.links",
+  "name": "Links test plugin for the Android app",
+  "version": "1.0.0",
+  "description": "Not a real plugin: titles with a page and a license, to press their links. Used only by the emulator tests.",
+  "author": "Mote tests",
+  "license": "MIT",
+  "api": 5,
+  "files": ["sources/demo.json"],
+  "permissions": ["net", "ui"],
+  "hosts": ["archive.org"],
+  "contributes": {
+    "sources": ["sources/demo.json"],
+    "tabs": [{ "id": "browse", "label": "links", "shelves": [{ "source": "demo", "list": "all" }] }]
+  }
+}
