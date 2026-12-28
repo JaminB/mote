@@ -5906,7 +5906,7 @@ function updateViewing () {
 // the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
 setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
-addEventListener('visibilitychange', () => updateViewing())
+addEventListener('visibilitychange', () => { VW.sender.back(document.hidden); updateViewing() })
 // Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
 engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handing() || viewingPlayers().some(p => p.playing && !p.ended))
 setInterval(engine.settle, 1000) // playing in a tab out of sight began or ended
@@ -5918,9 +5918,10 @@ addEventListener('visibilitychange', () => { engine.settle(); if (!document.hidd
 let startOver = false
 addEventListener('pagehide', ev => { if (ev.persisted) startOver = !!(engine.putAway(engine.mode === 'bridge' && handing()) || (engine.mode === 'bridge' && (tv || S.play))) })
 addEventListener('pageshow', ev => {
-  if (!ev.persisted) return
+  VW.sender.back()
+  if (!ev.persisted) { updateViewing(); return }
   if (startOver) { location.reload(); return }
-  VW.sender.back(); engine.comeBack(); if (engine.mode === 'bridge') refreshCache()
+  engine.comeBack(); updateViewing(); if (engine.mode === 'bridge') refreshCache()
 })
 addEventListener('pagehide', () => {
   if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
