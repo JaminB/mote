@@ -187,7 +187,7 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     await p.call('event', { tab: 'browse', event: 'add', value: { source: 'demo', list: 'latest', key: 's1' } })
     expect(await p.call('event', { tab: 'browse', event: 'other' })).toBe(undefined)
     await expect(p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', key: 'no key' } })).rejects.toThrow('no longer listed')
-    expect(acted).toEqual([['open', 'NoHash', 'd'.repeat(40), 'org.example.demo'], ['play', 'NoHash', 'd'.repeat(40), 'org.example.demo'], ['add', 'Sintel sintel films', H, 'org.example.demo']])
+    expect(acted).toEqual([['open', 'NoHash', 'd'.repeat(40), 'org.example.demo'], ['play', 'NoHash', 'd'.repeat(40), 'org.example.demo'], ['add', 'Sintel', H, 'org.example.demo']])
     expect(await p.call('resolve', { provider: 'demo', fields: { title: 'X', id: 'n1' } })).toMatchObject({ infoHash: 'd'.repeat(40), summary: 'More' })
     await expect(p.call('resolve', { provider: 'demo', fields: { title: 'X', id: 's1' } })).rejects.toThrow('gives no torrent')
     await expect(p.call('view', { tab: 'nope', path: '' })).rejects.toThrow('no such tab')

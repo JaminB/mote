@@ -37,7 +37,7 @@ describe('source-def: the shipped definition', () => {
   it('the Internet Archive definition is valid on its hosts and not on others', () => {
     const r = validateDefinition(archive, { hosts: ['archive.org', '*.archive.org'], trackers: true })
     expect(r.errors).toEqual([])
-    expect(Object.keys(r.def.lists)).toEqual(['films', 'librivox'])
+    expect(r.def.lists).toEqual({}) // a search only: the shelves are in the definitions beside it
     expect(validateDefinition(archive, { hosts: ['example.org'], trackers: true }).errors[0]).toContain('not one of the plugin\'s declared hosts')
     // it names its trackers, so it needs the permission
     expect(validateDefinition(archive, { hosts: ['archive.org'] }).errors).toEqual(['the field "trackers" needs the plugin to ask for the "trackers" permission and declare its hosts'])
