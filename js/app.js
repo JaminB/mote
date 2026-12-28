@@ -35,6 +35,7 @@ import { BOX_ONLY } from './front.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
 import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, gripKey } from './listview.js'
+import { songsOfItem, chooserRows, newOnes, askAgain, addedWords } from './adding.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
@@ -3205,6 +3206,7 @@ function artistView (c, id) {
     h('a', { class: 'back', href: href.list('music') }, icon('back'), ' music'),
     h('h1', { class: 'display' }, a.name),
     h('p', { class: 'small' }, plural(a.albums.length, 'album')),
+    h('div', { class: 'actions' }, addAllButton(a, a.name)),
     h('div', { class: 'grid sq gap-top' }, a.albums.map(al => albumTile(al))),
     ...appearsOn(a)
   ]
@@ -3229,6 +3231,7 @@ function albumView (c, id) {
         mediaAbout('album', al),
         h('div', { class: 'actions' },
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
+          first && addAllButton(al, al.title),
           first && remoteOnly(al.refs) && addButton(al.refs),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')),
@@ -3419,9 +3422,34 @@ function askListName (title, value, label, run) {
 function newPlaylist (songs = []) {
   askListName('new playlist', '', 'make', async name => {
     const res = await changeList(lib.createPlaylist(name, songs))
-    if (res.ok) location.hash = href.playlist(res.id)
+    if (!res.ok) return
+    if (songs.length) toast(addedWords(songs.length, lib.playlist(res.id).name)); else location.hash = href.playlist(res.id)
   })
 }
+// Into which list? songs: [{ h, i, title, artist }]; what: their name, a song's, an album's or an artist's
+function chooseList (songs, what) {
+  if (!songs.length) return
+  const row = (k, pic, name, line, why, run) => h('div', { role: 'listitem' },
+    h('button', { class: 'cand', type: 'button', 'aria-disabled': why ? 'true' : null, data: { k }, onclick: () => { if (why) return; close(); run() } }, pic,
+      h('span', { class: 'ct' }, h('span', { class: 'cn', dir: 'auto' }, name), (why || line) && h('span', { class: 'csub' }, why || line))))
+  const close = modal(h('h3', {}, 'add to playlist'),
+    h('p', { class: 'small', dir: 'auto' }, what + (songs.length > 1 ? ' · ' + plural(songs.length, 'song') : '')),
+    h('div', { class: 'cands', role: 'list' },
+      row('add:new', h('span', { class: 'cph sq' }, icon('plus')), 'new playlist…', '', '', () => newPlaylist(songs)),
+      chooserRows(lib.playlists(), songs.length).map(l => row('add:' + l.id, mosaicOf(listRows(l.id), l.name, 'cph sq'), l.name, l.line, l.why, () => addTo(l.id, songs)))),
+    h('div', { class: 'foot' }, h('span', {}), h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'cancel')))
+}
+function addTo (id, songs) {
+  const l = lib.playlist(id)
+  if (!l) return toast(PLAYLIST_TEXT.gone, 'bad')
+  const put = async list => { if ((await changeList(lib.addToPlaylist(id, list))).ok) toast(addedWords(list.length, l.name)) }
+  const fresh = newOnes(l.songs, songs)
+  const ask = askAgain(songs, fresh)
+  if (!ask) return put(songs)
+  confirmBox('add to ' + l.name + '?', [h('p', {}, ask.text)], [ask.rest && { label: ask.rest, quiet: true, run: () => put(fresh) }, { label: ask.all, run: () => put(songs) }].filter(Boolean))
+}
+const addAllButton = (item, name) => h('button', { class: 'btn sec', type: 'button', data: { k: 'add-all' }, onclick: () => chooseList(songsOfItem(item), name) }, 'add to playlist…')
+
 const renameList = id => askListName('rename playlist', lib.playlist(id)?.name || '', 'rename', name => changeList(lib.setPlaylistName(id, name)))
 function deleteList (id) {
   const l = lib.playlist(id)

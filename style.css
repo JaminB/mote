@@ -1185,6 +1185,9 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .mosaic.none span { font: var(--w-light) 40cqw/1 var(--font-display); }
 .newlist .art { display: grid; place-items: center; background: none; outline: 1px dashed var(--ctl); color: var(--dim); font-size: 28px; }
 .newlist:hover .art { color: var(--text); }
+.cand .cph.mosaic { box-shadow: none; }
+.cand .cph.mosaic.none { padding: var(--s1) var(--s2); }
+.cand[aria-disabled=true] { cursor: default; } .cand[aria-disabled=true] .cn { color: var(--faint); }
 /* one playlist's rows: grip, number, cover, title and artist, album, length */
 .row.trk.pl { grid-template-columns: 28px 28px 40px minmax(0, 1fr) minmax(0, .6fr) auto; padding-top: var(--s2); padding-bottom: var(--s2); }
 .pl .grip { position: relative; z-index: 1; min-width: 28px; min-height: 40px; padding: 0; color: var(--faint); cursor: grab; touch-action: none; }
