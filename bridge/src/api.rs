@@ -1773,7 +1773,7 @@ async fn ticket_issue(
             }
             crate::tickets::local_ip_toward(SocketAddr::V4(a))
         }
-        None => crate::lan_ip(),
+        None => lan_address(),
     };
     let Some(std::net::IpAddr::V4(ip)) = ip else {
         return jerr(

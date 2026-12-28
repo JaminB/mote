@@ -206,9 +206,25 @@ fn named_virtual(name: &str) -> bool {
     SWITCHES.iter().any(|s| n.starts_with(s))
 }
 
+/// Is `i` a VPN's? Not told by the default route, which a VPN need not take, nor by the address: a VPN may
+/// give a /16 or a /24 like a home's. A tunnel has no hardware address, where the system says those of the
+/// others (Android says none); OpenVPN's TAP adapter has one that begins with 00-FF; else by the name.
+fn is_tunnel(ifaces: &[Iface], i: &Iface) -> bool {
+    const BEGIN: [&str; 6] = ["utun", "tun", "tap", "wg", "ppp", "ipsec"];
+    const WITHIN: [&str; 5] = ["vpn", "wintun", "wireguard", "nordlynx", "mullvad"];
+    let n = i.name.to_ascii_lowercase();
+    BEGIN.iter().any(|t| n.starts_with(t))
+        || WITHIN.iter().any(|t| n.contains(t))
+        || match &i.mac {
+            Some(m) => m.starts_with("00ff"),
+            None => ifaces.iter().any(|o| !o.internal && o.mac.is_some()),
+        }
+}
+
 /// The home networks this machine is on: a private (RFC 1918) address with a /16 to /30 mask, on an
 /// interface that is neither internal nor Tailscale's. Every address inside such a network is
-/// private too, which `on_link` relies on. Virtual switches come last, then networks this machine
+/// private too, which `on_link` relies on. Real networks come first, then VPNs (`is_tunnel`; the owner's
+/// own may be where his other devices are), then virtual switches; within each, last those this machine
 /// is the router of (it holds the subnet's first address: Windows' connection sharing always takes
 /// `192.168.137.1`, a hotspot does the same): when the default route leads elsewhere (a VPN, an exit
 /// node) the first network is taken for the home (`here`).
@@ -223,7 +239,11 @@ pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
         })
         .collect();
     let routes = |i: &Iface| u32::from(i.ip) == (u32::from(i.ip) & u32::from(i.mask)) + 1;
-    real.sort_by_key(|i| (named_virtual(&i.name), routes(i)));
+    let kind = |i: &Iface| match named_virtual(&i.name) {
+        true => 2,
+        false => u8::from(is_tunnel(ifaces, i)),
+    };
+    real.sort_by_key(|i| (kind(i), routes(i)));
     real.iter()
         .map(|i| Net {
             ip: i.ip,
@@ -290,9 +310,17 @@ pub fn ifaces() -> Option<Vec<Iface>> {
 }
 
 /// The home network this machine is on, as the page and nearby.json name it. `default_route`: the
-/// address the OS uses toward the internet.
+/// address the OS uses toward the internet; a VPN's own does not count.
 pub fn home(ifaces: &[Iface], default_route: Option<IpAddr>) -> Option<Net> {
-    here(&home_nets(ifaces), default_route)
+    let dr = default_route.filter(|_| !tunnel_routes(ifaces, default_route));
+    here(&home_nets(ifaces), dr)
+}
+
+/// Does the default route lead through a VPN? Then it does not tell which home network is in use.
+fn tunnel_routes(ifaces: &[Iface], default_route: Option<IpAddr>) -> bool {
+    ifaces
+        .iter()
+        .any(|i| default_route == Some(IpAddr::V4(i.ip)) && is_tunnel(ifaces, i))
 }
 
 /// The home network the default route uses (`lan`), else the first one.
@@ -321,9 +349,10 @@ impl ShareAddrs {
 /// the OS uses toward the internet, which is a VPN's own (often a /32 nobody else can reach) while one
 /// runs. So the home address is, in this order: the home network the default route uses; a private
 /// default-route address on a wider network than `home_nets` takes (a `10.0.0.0/8` office), unless it is
-/// a point-to-point (/31, /32), Tailscale's or a tunnel's (`utun`, `tun`, `wg`, `ppp`, `ipsec`: macOS
-/// gives those a /8 mask); else the first home network (`home_nets` puts virtual switches last). With no
-/// list of interfaces, a private default-route address is all there is.
+/// a point-to-point (/31, /32) or Tailscale's. While a VPN has the default route (`tunnel_routes`) that
+/// says nothing, and it is the first real home network, else such a wider one. Else the first of
+/// `home_nets`, a VPN's or a virtual switch only when there is nothing better. With no list of interfaces,
+/// a private default-route address is all there is.
 pub fn share_addrs_from(ifaces: Option<&[Iface]>, default_route: Option<IpAddr>) -> ShareAddrs {
     let dr = match default_route {
         Some(IpAddr::V4(v)) if v4_private(v) => Some(v),
@@ -335,21 +364,26 @@ pub fn share_addrs_from(ifaces: Option<&[Iface]>, default_route: Option<IpAddr>)
             tailscale: None,
         };
     };
-    const TUNNELS: [&str; 5] = ["utun", "tun", "wg", "ppp", "ipsec"];
-    let wide = dr.filter(|d| {
-        ifs.iter().any(|i| {
-            let n = i.name.to_ascii_lowercase();
-            i.ip == *d
-                && !i.internal
-                && !named_tailscale(&i.name)
-                && !TUNNELS.iter().any(|t| n.starts_with(t))
-                && prefix(i.mask).is_some_and(|p| (8..=30).contains(&p))
-        })
-    });
+    let real = |i: &Iface| {
+        !i.internal
+            && !named_tailscale(&i.name)
+            && !is_tunnel(ifs, i)
+            && v4_private(i.ip)
+            && prefix(i.mask).is_some_and(|p| (8..=30).contains(&p))
+    };
     let nets = home_nets(ifs);
-    let on_route = nets.iter().find(|n| dr == Some(n.ip)).map(|n| n.ip);
+    let first = nets.first().map(|n| n.ip);
+    let lan = if tunnel_routes(ifs, default_route) {
+        let solid = |i: &&Iface| real(i) && !named_virtual(&i.name);
+        let is_solid = |a: &Ipv4Addr| ifs.iter().filter(solid).any(|i| i.ip == *a);
+        first
+            .filter(is_solid)
+            .or(ifs.iter().find(solid).map(|i| i.ip))
+    } else {
+        dr.filter(|d| nets.iter().any(|n| n.ip == *d) || ifs.iter().any(|i| i.ip == *d && real(i)))
+    };
     ShareAddrs {
-        lan: on_route.or(wide).or(nets.first().map(|n| n.ip)),
+        lan: lan.or(first),
         tailscale: tailscale_ip(ifs),
     }
 }
