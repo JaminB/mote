@@ -219,6 +219,7 @@ it('the cover is what one gets: without a choice, with one that is not there any
 
 it('a picture given up is tried again with the next song; a plugin\'s that was too slow only when it is chosen again', () => {
   const off = createGivenUp()
+  expect([off.has(undefined, 'one'), off.has(null, 'one')]).toEqual([false, false]) // nothing given up, and none ever chosen
   off.add('disc', 'one', { late: true })
   expect([off.has('disc', 'one'), off.has('disc', 'two'), off.has('bars', 'one')]).toEqual([true, false, false])
   off.add('p/x', 'one', { plugin: true }) // broken, not slow

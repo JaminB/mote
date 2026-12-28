@@ -54,18 +54,6 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
     }
   }
 
-  /**
-   * Android ends this process hard, and the WebView may hold what the page wrote for up to a minute before it goes to disk. Closing the page
-   * makes it write at once (Chromium: LocalStorageImpl, OnNoBindings); it does not say when it has, so it gets [WRITES] more.
-   */
-  private fun settle(t: Try) {
-    onMain {
-      trying = t
-      front()?.aside(R.string.updating, R.string.back_to_page, t::stop)
-    }
-    t.pass(WRITES)
-  }
-
   private var trying: Try? = null // main thread's
 
   /** Mote was opened anew: who did that wants it to stay. */
@@ -94,22 +82,19 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
       val id = installer.createSession(asked)
       installer.openSession(id).use { s ->
         val whole = s.openWrite("mote.apk", 0, size).use { to -> fill(to).also { s.fsync(to) } }
-        val t = Try()
-        if (whole && !busy()) settle(t)
         if (!whole) {
           s.abandon()
           return over("signature")
         }
         val change = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0 // Android writes its answer into it
         val answer = PendingIntent.getBroadcast(app, id, Intent(app, InstallAnswer::class.java), PendingIntent.FLAG_UPDATE_CURRENT or change)
-        // where presses come in: none falls between the last look and the install
-        val then = onMain {
-          t.then(busy()).also {
-            if (it == Try.Then.INSTALL) {
-              InstallAnswer.waits = id to over
-              s.commit(answer.intentSender)
-            }
-          }
+        val t = Try()
+        val then = t.go(WRITES, ::onMain, ::busy, {
+          trying = t
+          front()?.aside(R.string.updating, R.string.back_to_page, t::stop)
+        }) {
+          InstallAnswer.waits = id to over
+          s.commit(answer.intentSender)
         }
         if (then != Try.Then.INSTALL) {
           s.abandon()
@@ -125,6 +110,10 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
   }
 
   private companion object {
+    /**
+     * Android ends this process hard, and the WebView may hold what the page wrote for up to a minute before it goes to disk. Closing the page
+     * makes it write at once (Chromium: LocalStorageImpl, OnNoBindings); it does not say when it has, so it gets this long, in ms.
+     */
     const val WRITES = 3000L
 
     // Android 9 fills in the newer one for a file only when asked for both
