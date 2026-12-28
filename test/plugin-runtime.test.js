@@ -189,6 +189,23 @@ describe('a plugin file that leaves its function', () => {
     expect(w.type('Worker')).toBe('undefined')
     expect(started(w)).toEqual([{ t: 'ready', provides: ['search'] }])
   })
+  it('cannot keep the real navigator open by naming something navigator', () => {
+    const w = worker('function navigator () {}\nfunction WorkerNavigator () {}')
+    const names = ['storage', 'storageBuckets', 'locks', 'serviceWorker', 'usb', 'hid', 'serial', 'permissions', 'connection']
+    // as in a browser: a getter on a prototype of the global, and the names on a prototype of what it gives
+    vm.runInContext(`(() => {
+      class Real { get userAgent () { return 'x' } }
+      for (const k of ${JSON.stringify(names)}) Object.defineProperty(Real.prototype, k, { get () { return {} }, configurable: true, enumerable: true })
+      const real = new Real()
+      Object.defineProperty(Object.prototype, 'navigator', { get () { return real }, configurable: true })
+    })()`, w.g)
+    const real = vm.runInContext("Object.getOwnPropertyDescriptor(Object.prototype, 'navigator').get.call(globalThis)", w.g)
+    expect(names.filter(k => k in real)).toEqual(names)
+    w.run()
+    expect(names.filter(k => real[k] !== undefined)).toEqual([])
+    expect(real.userAgent).toBe('x')
+    expect(started(w)).toEqual([{ t: 'ready', provides: ['search'] }])
+  })
   it('that takes away what the lockdown needs starts nothing', () => {
     const w = worker('function Object () {}')
     expect(w.run).toThrow()
