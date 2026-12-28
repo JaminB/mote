@@ -174,13 +174,13 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ ...ui, contributes: { actions: [{ id: 'a', label: 'b', on: 'dock' }] } })).join()).toMatch('must be "torrent", "player" or "item"')
   })
 
-  it('takes an action on a film or show page only with ui, library.read and host API 5', () => {
-    const on = (permissions, api = 5) => validateManifest(base({ permissions, api, contributes: { actions: [{ id: 'a', label: 'b', on: 'item' }] } }))
+  it('takes an action on a film or show page only with ui, library.read and host API 6', () => {
+    const on = (permissions, api = 6) => validateManifest(base({ permissions, api, contributes: { actions: [{ id: 'a', label: 'b', on: 'item' }] } }))
     expect(on(['ui', 'library.read']).errors).toEqual([])
     expect(on(['ui', 'library.read']).manifest.contributes.actions).toEqual([{ id: 'a', label: 'b', on: 'item' }])
     expect(on(['ui']).errors.join()).toMatch('needs the "library.read" permission')
     expect(on(['library.read']).errors.join()).toMatch('needs the "ui" permission')
-    expect(on(['ui', 'library.read'], 4).errors.join()).toMatch('needs "api": 5')
+    expect(on(['ui', 'library.read'], 5).errors.join()).toMatch('needs "api": 6')
   })
 
   it('takes an action on the player only with ui and player.read', () => {
@@ -370,20 +370,20 @@ describe('plugin-manifest: settings a file brings', () => {
 
 describe('plugin-manifest: the health permission', () => {
   const base = { mote: 1, id: 'org.example.t', name: 'Health', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], contributes: {} }
-  it('says what it sends where, needs code, and an update that adds it asks again', () => {
+  it('says what it sends where, and an update that adds it asks again', () => {
     expect(PERMISSIONS.health).toBe('Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about.')
     const m = validateManifest({ ...base, permissions: ['health'], api: 3 }).manifest
     expect(m.permissions).toEqual(['health'])
     expect(consentLines(m).permissions).toEqual([{ id: 'health', text: PERMISSIONS.health }])
     expect(grantDiff({ permissions: [], hosts: [] }, m)).toMatchObject({ consent: true, permissions: ['health'] })
-    // a plugin of source definitions only (no code) cannot ask for it
+    // a plugin of source definitions only (no code) may: its items' screens say how many share them
     const dataOnly = { ...base, main: undefined, files: ['s.json'], permissions: ['net', 'search', 'health'], hosts: ['archive.org'], contributes: { sources: ['s.json'], search: [{ id: 's', label: 'S' }] } }
-    expect(validateManifest(dataOnly).errors.join()).toMatch('permission "health" needs code')
+    expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(5)
+    expect(API_LEVEL).toBe(6)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 6 }).errors.join()).toMatch('needs a newer Mote (host API 6; this page has 5)')
+    expect(validateManifest({ ...base, api: 7 }).errors.join()).toMatch('needs a newer Mote (host API 7; this page has 6)')
   })
 })
 

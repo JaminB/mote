@@ -512,6 +512,7 @@ js/plugin-page.js      the plugins section's decisions: consent, rows, results, 
 js/plugin-sources.js   a plugin's source definitions as providers, shelves tabs, resolve (tested in the host)
 js/source-def.js       source definitions: the format, validation with plain-language errors (tested)
 js/source-run.js       the interpreter: requests, rows, fields, transforms, paging, detail (tested)
+js/source-keep.js      a list whose site is asked rarely: one kept answer for all tabs, pauses after errors (tested)
 js/source-fields.js    the standard metadata fields, normal forms, stored record, precedence (tested)
 js/source-regex.js     linear-time pattern engine (Pike VM) for definitions (tested)
 js/source-dom.js       HTML/XML parser + CSS selectors, same in the page and Node (tested)
@@ -921,6 +922,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   card and its count were run in headless Chrome at 1280 and 390 px with invented data and no bridge or peers:
   the card was raised by hand (`__mote.offerNext`, automated browsers only), never by a video that really ended,
   and never with the bridge, a phone or a TV remote.
+* A plugin's shelves (`plugin-sources.js`): the screen is there at once and is drawn again as each list arrives
+  (`pageActions.changed`). A list with `reuse` keeps its answer in the host's notes about the plugin (`source-keep.js`,
+  `PL.store.host`), under `navigator.locks`, the pause written before the request goes out; with `onPress` only a press
+  asks. `poster:` pictures and `{ page }` links are allowed in views Mote makes itself from definitions (`own` in
+  `plugin-view.js` `check`), never in a code plugin's. How many share an item (`pageActions.sharing`) is asked only for
+  torrents without trackers of their own: the bridge asks public trackers, which would say "nobody" of the others.
+  Free to Share (`plugins/archive-search`, the id stays) reads etree.org with the site's agreement, within the limits in
+  SOURCES.md: do not add requests there. Playing from a shelf was not run with a bridge.
 * Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
   record were run in headless Chrome without the bridge; playback of a torrent found through a source
   was not run (no bridge). Archive results carry the Archive's two trackers (the definition's `trackers`
@@ -2007,8 +2016,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   run: a real library of hundreds of titles (the reading of more than 100 items is tested only with the real search
   in Node), the sites' own limits over a long pass, two tabs at once, a bridge carrying the requests, a playing
   video, a phone, a screen reader. Beyond the 100th item of exactly the same size added on one day, items are not
-  found by the pass. A `detail` with a picture in a plugin's view covers the whole page (`.dart` has no position), and
-  a `back` that is an event is drawn as the browser's grey button: the plugin draws both another way.
+  found by the pass. A `back` that is an event is drawn as the browser's grey button, so the plugin uses a small button.
 * Library files (`#/settings/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
   `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
   plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard

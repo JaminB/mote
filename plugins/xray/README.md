@@ -17,7 +17,7 @@ and what is known about it. Press **cast & facts** under a playing video, or on 
 
 Nothing is timed to the scene: no free source says who is on the screen at a given moment.
 
-It needs a Mote with plugin API level 5; an older one refuses to install it and says so.
+It needs a Mote with plugin API level 6; an older one refuses to install it and says so.
 
 ## The whole library
 

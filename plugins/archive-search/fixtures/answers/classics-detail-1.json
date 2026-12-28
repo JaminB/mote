@@ -1,0 +1,24 @@
+{
+  "files": [
+    {
+      "name": "suddenly.mp4",
+      "size": "472229483",
+      "length": "4533.5"
+    },
+    {
+      "name": "suddenly.mpeg",
+      "size": "4478615556"
+    },
+    {
+      "name": "suddenly_archive.torrent",
+      "size": "113000",
+      "btih": "70ce9c26def52f376d22d9f38a8e899422a92737"
+    }
+  ],
+  "item_size": 5613000000,
+  "metadata": {
+    "identifier": "suddenly",
+    "title": "Another title",
+    "year": "1955"
+  }
+}
