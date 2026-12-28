@@ -458,7 +458,6 @@ body.dock-full { overflow: hidden; }
 .dock.full .ctl .ib.fullb, .dock.full.book .ctl .ib.fullb { position: absolute; top: calc(var(--s4) + var(--safe-t)); right: var(--gutter); width: 44px; height: 44px; }
 
 /* the queue: a dialog */
-.queue h3 { margin: var(--s5) 0 var(--s2); font-size: var(--t-body); line-height: 1.3; font-weight: var(--w-bold); color: var(--dim); }
 .queue .rmain > div { overflow-wrap: anywhere; }
 .queue .rmain.gone { color: var(--faint); }
 .qact { display: flex; }
@@ -682,6 +681,7 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 .dlg h3 { margin: 0 0 var(--s2); }
+.queue h3 { margin: var(--s5) 0 var(--s2); font-size: var(--t-body); line-height: 1.3; font-weight: var(--w-bold); color: var(--dim); }
 .dlg p { color: var(--dim); margin: 0 0 var(--s4); }
 .dlg .url { width: 100%; font: var(--t-small) var(--mono); }
 .dlg .url.plain { font: inherit; }
