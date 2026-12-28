@@ -2396,7 +2396,7 @@ registers start at login (as saved, on by default) and starts the installed copy
 one that ever listens. If a program is installed already it is asked its version (`--version`): the
 same or a newer one is started instead (never downgraded), an older one is replaced, and one that does
 not answer is left alone (this copy then runs where it is; `--uninstall` clears the way). Installs and
-updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start. A copy started with other flags, `--no-install`,
+updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start (from 0.10.2 only one that left `mote-bridge.swap`, and not with `--no-install`; a program somebody removed is not put back). A copy started with other flags, `--no-install`,
 `MOTE_NO_INSTALL`, a restart, a debug build, or Android runs where it is. If a bridge is already
 running, the new version is installed and the console says to quit that one and then start the installed
 one (a restart from the page starts the program it ran from, which may be another path).
@@ -2481,6 +2481,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
 <install dir>/mote-bridge.new[.exe]      transient: a staged update
+<install dir>/mote-bridge.swap           transient, empty: a swap is between its two renames (0.10.2, Windows)
 <install dir>/mote-bridge.setup[.exe]    transient: a staged install; deleted at the next start
 <install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)

@@ -228,11 +228,11 @@ pub fn same_path(a: &Path, b: &Path, windows: bool) -> bool {
 }
 
 /// A sibling of the program in its own directory: `mote-bridge.new[.exe]` (staged by the updater),
-/// `.setup` (staged by an install), `.old`, `.lock`.
+/// `.setup` (staged by an install), `.old`, `.lock`, `.swap` (there between the two renames of a swap).
 pub fn sibling(target: &Path, what: &str) -> PathBuf {
     let exe = target.extension().is_some_and(|e| e == "exe");
     let name = match (what, exe) {
-        ("lock", _) => "mote-bridge.lock".to_string(),
+        ("lock" | "swap", _) => format!("mote-bridge.{what}"),
         (w, true) => format!("mote-bridge.{w}.exe"),
         (w, false) => format!("mote-bridge.{w}"),
     };
@@ -320,7 +320,8 @@ type Rename<'a> = dyn FnMut(&Path, &Path) -> std::io::Result<()> + 'a;
 
 /// Put a staged file in place of the program. With `aside` (Windows, where a running program cannot
 /// be overwritten but can be renamed) the old one is renamed to `.old` first and put back if the new
-/// one cannot be moved in. Only ever called with the computed `target` (or, in tests, a temp dir).
+/// one cannot be moved in; `.swap` is there until either is done. Only ever called with the computed `target`
+/// (or, in tests, a temp dir).
 fn swap_with(target: &Path, from: Staged, aside: bool, rename: &mut Rename) -> Result<(), String> {
     let new = from.path(target);
     if !new.is_file() {
@@ -330,18 +331,18 @@ fn swap_with(target: &Path, from: Staged, aside: bool, rename: &mut Rename) -> R
         return rename(&new, target).map_err(|e| e.to_string());
     }
     let old = sibling(target, "old");
+    let mark = sibling(target, "swap");
     let had = target.exists();
     if had {
         let _ = std::fs::remove_file(&old);
+        std::fs::write(&mark, "").map_err(|e| format!("marking the swap: {e}"))?;
         rename(target, &old).map_err(|e| format!("setting the old program aside: {e}"))?;
     }
-    if let Err(e) = rename(&new, target) {
-        if had {
-            let _ = rename(&old, target);
-        }
-        return Err(format!("moving the new program in: {e}"));
+    let moved = rename(&new, target);
+    if moved.is_ok() || (had && rename(&old, target).is_ok()) {
+        let _ = std::fs::remove_file(&mark);
     }
-    Ok(())
+    moved.map_err(|e| format!("moving the new program in: {e}"))
 }
 
 /// Write the staged file beside the target (fsync, mode 755). Shared by install and update.
@@ -364,18 +365,19 @@ fn stage_files(target: &Path, from: Staged, bytes: &[u8]) -> Result<PathBuf, Str
     Ok(new)
 }
 
-/// Was a swap cut off between its two renames? Then the program is under `.old` and the new one still staged. Without a
-/// staged one the swap went through, and somebody (the person, a virus scanner) took the program away since.
+/// Was a swap cut off between its two renames, or could not be taken back? Without its `.swap` it went through, and
+/// somebody (the person, a virus scanner) took the program away since. A bridge before 0.10.2 leaves no `.swap`.
 fn cut_off(target: &Path) -> bool {
-    let staged = |s: Staged| s.path(target).is_file();
-    !target.exists()
-        && sibling(target, "old").is_file()
-        && (staged(Staged::Update) || staged(Staged::Setup))
+    !target.exists() && ["old", "swap"].map(|w| sibling(target, w).is_file()) == [true; 2]
 }
 
 /// Puts the program of a swap that was cut off back.
 fn repair_files(target: &Path) -> bool {
-    cut_off(target) && std::fs::rename(sibling(target, "old"), target).is_ok()
+    let done = cut_off(target) && std::fs::rename(sibling(target, "old"), target).is_ok();
+    if done {
+        let _ = std::fs::remove_file(sibling(target, "swap"));
+    }
+    done
 }
 
 /// Delete leftovers. The caller holds the install lock, so no swap or install is under way: `.old`
@@ -384,11 +386,11 @@ fn repair_files(target: &Path) -> bool {
 /// next update writes over it.
 fn tidy_files(target: &Path) {
     if target.is_file() {
-        let _ = std::fs::remove_file(sibling(target, "old"));
+        for w in ["old", "swap"] {
+            let _ = std::fs::remove_file(sibling(target, w));
+        }
     }
-    if !cut_off(target) {
-        let _ = std::fs::remove_file(Staged::Setup.path(target));
-    }
+    let _ = std::fs::remove_file(Staged::Setup.path(target));
 }
 
 /// One install, swap or clean-up at a time, over every bridge process of this user. Released when
@@ -651,7 +653,7 @@ pub fn uninstall(env: &Env, exe: &Path, running: Option<u32>) -> Result<(), Stri
     if autostart_supported(env) {
         set_autostart(env, &target, false)?;
     }
-    for w in ["old", "new", "setup", "lock"] {
+    for w in ["old", "new", "setup", "swap", "lock"] {
         let _ = std::fs::remove_file(sibling(&target, w));
     }
     let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -1072,6 +1074,7 @@ mod tests {
             b"running",
             "the old program is back"
         );
+        assert!(!sibling(&t, "swap").exists());
         assert!(!sibling(&t, "old").exists());
         // setting the old one aside fails: nothing moved at all
         let mut stuck = |_: &Path, _: &Path| Err(std::io::Error::other("in use"));
@@ -1131,8 +1134,7 @@ mod tests {
             tidy_files(&t);
             assert!(repair_files(&t), "{from:?}");
             assert_eq!(std::fs::read(&t).unwrap(), b"old");
-            assert!(!sibling(&t, "old").exists());
-            std::fs::remove_file(from.path(&t)).unwrap();
+            assert!(!sibling(&t, "old").exists() && !sibling(&t, "swap").exists());
         }
         // a program that is there is never overwritten by `.old`, and nothing to repair is no repair
         std::fs::write(sibling(&t, "old"), b"older").unwrap();
@@ -1153,7 +1155,9 @@ mod tests {
         swap_with(&t, Staged::Update, true, &mut |a, b| std::fs::rename(a, b)).unwrap();
         // the update went through; then the person, or a virus scanner, removes the program
         std::fs::remove_file(&t).unwrap();
-        assert!(sibling(&t, "old").is_file());
+        // whatever is staged by then
+        stage_files(&t, Staged::Update, b"three").unwrap();
+        assert!(sibling(&t, "old").is_file() && !sibling(&t, "swap").exists());
         assert!(!repair_files(&t));
         assert!(!t.exists());
         std::fs::remove_dir_all(&d).unwrap();
