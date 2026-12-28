@@ -105,6 +105,7 @@ pub(super) fn test_store(d: &Path) -> Store {
             data: d.join("index"),
             cache: d.to_path_buf(),
             keep: d.join("keep"),
+            engine: d.to_path_buf(),
         },
         false,
         1000,
@@ -139,6 +140,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         data: d.join("index"),
         cache: d.to_path_buf(),
         keep: d.join("keep"),
+        engine: d.to_path_buf(),
     };
     let sem = tokio::sync::Semaphore::new;
     Arc::new(App {
@@ -146,6 +148,9 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         token: String::new(),
         port: 0,
         origins: Vec::new(),
+        device: None,
+        cache_default: crate::cache::DEFAULT_CACHE_LIMIT,
+        limit_due: Default::default(),
         lan: false,
         site_port: None,
         store: Store::new(dirs, true, limit),

@@ -1,15 +1,18 @@
 // Holds each released bridge file to its number in bridge/size-budget.txt. No dependencies.
 //
-//   node scripts/bridge-size.mjs <dir with the built files> [--over-warns]
+//   node scripts/bridge-size.mjs <dir with the built files> [--over-warns] [--budget <file>]
 //
 // Prints one row per file, to the job's summary too when run by GitHub Actions, and exits 1 when a file is
 // over its budget, missing, empty or not in the budget file, or when a budget line cannot be read.
+// --budget: another budget file, named from the repository's root (the Android app's library: android/size-budget.txt).
 // --over-warns (tag builds): a file over its budget is only a warning, everything else still fails.
 import { readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const BUDGET_FILE = fileURLToPath(new URL('../bridge/size-budget.txt', import.meta.url))
+const BUDGET = 'bridge/size-budget.txt'
+const fromRoot = p => fileURLToPath(new URL('../' + p, import.meta.url))
+export const BUDGET_FILE = fromRoot(BUDGET)
 
 // '<file name> <bytes>' lines -> { budget: Map(name -> bytes), problems: [text] }
 export function parseBudget (text) {
@@ -50,14 +53,14 @@ export function table (rows) {
 }
 
 // What to say about the rows that are not ok -> { errors, warnings }
-export function verdict (rows, overWarns = false) {
+export function verdict (rows, overWarns = false, file = BUDGET) {
   const errors = []
   const warnings = []
   for (const r of rows) {
     if (r.state === 'over') {
-      (overWarns ? warnings : errors).push(`${r.name} is ${num(r.size - r.max)} bytes over its budget. Make it smaller, or write ${withSlack(r.size)} in bridge/size-budget.txt and give the reason in the pull request.`)
-    } else if (r.state === 'missing') errors.push(`${r.name} is in bridge/size-budget.txt but was not built (or is empty). Did its build fail, or was it renamed?`)
-    else if (r.state === 'unlisted') errors.push(`${r.name} was built but has no line in bridge/size-budget.txt.`)
+      (overWarns ? warnings : errors).push(`${r.name} is ${num(r.size - r.max)} bytes over its budget. Make it smaller, or write ${withSlack(r.size)} in ${file} and give the reason in the pull request.`)
+    } else if (r.state === 'missing') errors.push(`${r.name} is in ${file} but was not built (or is empty). Did its build fail, or was it renamed?`)
+    else if (r.state === 'unlisted') errors.push(`${r.name} was built but has no line in ${file}.`)
   }
   return { errors, warnings }
 }
@@ -74,14 +77,17 @@ function sizesIn (dir) {
 }
 
 function main (args) {
-  const [dir, flag, ...rest] = args
-  if (!dir || dir.startsWith('--') || rest.length || (flag && flag !== '--over-warns')) {
-    console.error('usage: node scripts/bridge-size.mjs <dir> [--over-warns]')
+  const rest = [...args]
+  const at = rest.indexOf('--budget')
+  const [, file = BUDGET] = at < 0 ? [] : rest.splice(at, 2)
+  const [dir, flag] = rest
+  if (!dir || dir.startsWith('--') || rest.length > 2 || (flag && flag !== '--over-warns') || args.at(-1) === '--budget') {
+    console.error('usage: node scripts/bridge-size.mjs <dir> [--over-warns] [--budget <file>]')
     return 2
   }
-  const { budget, problems } = parseBudget(readFileSync(BUDGET_FILE, 'utf8'))
+  const { budget, problems } = parseBudget(readFileSync(fromRoot(file), 'utf8'))
   const rows = compare(budget, sizesIn(dir))
-  const { errors, warnings } = verdict(rows, flag === '--over-warns')
+  const { errors, warnings } = verdict(rows, flag === '--over-warns', file)
   const text = table(rows)
   console.log(text)
   for (const w of warnings) console.log('::warning::' + w)

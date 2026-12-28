@@ -21,6 +21,7 @@ import {
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
 import { detectPlatform } from '../js/platform.js'
+import { HOST } from '../js/host.js'
 
 const TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const STORE = 'mote:pad'
@@ -965,8 +966,8 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   /* ---- start ---- */
   // Only at remote/: the worker, and the pairing link in the address, which inside Mote is Mote's own.
   function bootPage () {
-    // the same service worker as the page (one scope, ../), so the remote opens offline too
-    if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
+    // the same service worker as the page (one scope, ../), so the remote opens offline too; none inside the Android app
+    if (!HOST && workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
       const controlled = !!navigator.serviceWorker.controller
       navigator.serviceWorker.register('../sw.js', { scope: '../', updateViaCache: 'none' }).then(async () => {
         // a first visit loaded before the worker controlled it: it is told what was loaded, as the page does
