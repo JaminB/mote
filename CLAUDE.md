@@ -617,10 +617,11 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
                 branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
-                `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie)
+                `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
+                `Background` (what goes on out of sight)
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
                 `Files` (Android's
-                dialogs), `FullScreen`, `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                dialogs), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
                 emulator's WebView against a stand-in server that is only in the test APK
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
@@ -736,6 +737,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
+* Out of sight Mote works on only for what the user started: a film that plays, files to keep or warm, copies being written (`Background` decides,
+  `Work` looks, `WorkService` is Android's notification with **Stop**). It never starts out of sight, at boot, or again by itself; with nothing
+  arriving for 30 minutes, or after Android's six hours, it ends and says so. The notification names no title: it is read on a locked phone.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
   Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
@@ -750,8 +754,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
   Played there once, by a test that is not kept: short mp4, webm and AC-3 (converted) clips through the bridge, turned, with
   subtitles from a stand-in source, and with the screen off for 8 s (the film stands nearly still, then goes on). Nobody listened.
-  Never tried in it: a long film, a real swarm, saving, other Android versions, a device with 16 KB pages. Not in it yet: the camera (no page asks for one), playing or saving or
-  downloading while the app is not on screen, opening links from other apps, updates. Nothing is copied to a new phone.
+  Never tried in it: a long film, a real swarm, saving, other Android versions, a device with 16 KB pages. Not in it yet: the camera (no page asks for one), the lock screen's
+  and a headset's buttons, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses

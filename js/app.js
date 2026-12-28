@@ -31,7 +31,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { HOST, HOST_TEXT, channelFor, createSaver, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
+import { HOST, HOST_TEXT, channelFor, createSaver, createNow, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
@@ -5478,7 +5478,10 @@ function viewingNext () {
   const v = pageRoute().view
   return !document.hidden && (v === 'movie' || v === 'show') ? S.next : []
 }
+const nowLine = channelFor(window, 'now')
+const tellNow = nowLine && createNow(nowLine, () => { tv?.video?.pause(); if (dockOn()) toggleDock() })
 function updateViewing () {
+  tellNow?.(viewingPlayers().some(p => p.playing && !p.ended))
   if (engine.mode !== 'bridge') return
   VW.sender.update(leaseFor(viewingPlayers(), viewingNext()))
 }

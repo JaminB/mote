@@ -32,9 +32,10 @@ describe('scripts/android-manifest.mjs', () => {
   it('accepts what the manifest promises', () => {
     for (const c of ['github', 'play']) for (const b of ['debug', 'release']) expect(problems(tree(), c, b)).toEqual([])
     expect(problems(tree({ app: part('receiver', 'false') }), 'play', 'release')).toEqual([])
+    expect(problems(tree({ more: permission('android.permission.FOREGROUND_SERVICE_DATA_SYNC') }), 'play', 'release')).toEqual([])
   })
   it('refuses a permission nobody listed, an updater\'s above all', () => {
-    for (const p of ['android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.CAMERA']) expect(problems(tree({ more: permission(p) }), 'play', 'release')).toEqual([`asks for ${p}`])
+    for (const p of ['android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.CAMERA', 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE', 'android.permission.RECEIVE_BOOT_COMPLETED']) expect(problems(tree({ more: permission(p) }), 'play', 'release')).toEqual([`asks for ${p}`])
   })
   it('refuses another exported part, also one that does not say', () => {
     for (const x of ['true', '']) expect(problems(tree({ app: part('provider', x) }), 'github', 'debug')).toEqual(['exports the provider x.Y'])

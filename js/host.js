@@ -132,6 +132,20 @@ export function createSaver (channel) {
     }
   }
 }
+/**
+ * Tells the app whether something plays, so that it may go on out of sight, and pauses when the user stops it there.
+ * -> tell(playing), which says only what is new
+ */
+export function createNow (channel, pause) {
+  let last = false
+  channel.on('now', v => { if (v?.do === 'pause') pause() })
+  return playing => {
+    if (playing === last) return
+    last = playing
+    channel.ask('now.state', { playing }).catch(() => { last = null }) // said again at the next look
+  }
+}
+
 const SAVE_FAILED = { busy: 'Some copies are still being made. Wait for them, then try again.', read: 'The file did not arrive whole.', write: 'Android could not write the file. Is there room for it?', timeout: 'The app did not answer.' }
 /** Why a copy was not made, in words. */
 export const saveFailed = err => 'Not saved. ' + ((Object.hasOwn(SAVE_FAILED, err?.message || '') && SAVE_FAILED[err.message]) || 'The app refused it.')

@@ -16,4 +16,14 @@
     <string name="old_webview">Android System WebView is too old for Mote. Update it, then try again.</string>
     <string name="page_gone">The page stopped, perhaps because the device ran out of memory.</string>
     <string name="no_browser">No app here opens this link.</string>
+    <string name="channel">Working in the background</string>
+    <string name="note_playing">Playing</string>
+    <plurals name="note_fetching">
+        <item quantity="one">Fetching %1$d file, %2$s</item>
+        <item quantity="other">Fetching %1$d files, %2$s</item>
+    </plurals>
+    <string name="note_saving">Saving a copy</string>
+    <string name="stop">Stop</string>
+    <string name="ended_six_hours">Fetching ended: Android allows six hours a day in the background. Open Mote to go on.</string>
+    <string name="ended_nothing_comes">Fetching ended: nothing arrived for half an hour. Open Mote to go on.</string>
 </resources>

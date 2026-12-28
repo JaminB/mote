@@ -54,6 +54,7 @@ class SavesTest {
     assertEquals(emptyList<String>(), said)
     assertTrue(saves.chosen("there"))
     assertEquals(listOf(asked[0] to "there"), copies)
+    assertEquals(1, saves.writing)
     saves.progress(asked[0], 5)
     saves.finished(asked[0], null)
     saves.finished(asked[0], "read")
@@ -107,6 +108,12 @@ class SavesTest {
     saves.finished(asked[1], "cancelled")
     assertFalse(saves.chosen("x"))
     assertEquals(n, said.size)
+  }
+
+  @Test fun `all of them can be stopped at once`() {
+    repeat(2) { file(); saves.chosen("x") }
+    saves.stop()
+    assertTrue(asked.all { it.cancelled })
   }
 
   @Test fun `the page's own bytes come in pieces, whole or not at all`() {

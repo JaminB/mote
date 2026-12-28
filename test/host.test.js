@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow, createSaver, saveFailed, backStep } from '../js/host.js'
+import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow, createSaver, createNow, saveFailed, backStep } from '../js/host.js'
 import { readFileSync } from 'node:fs'
 import { linkBase } from '../js/remotes.js'
 import { bridgeNotice } from '../js/onboard.js'
@@ -188,6 +188,18 @@ describe('save a copy', () => {
   })
   it('a backup is there before anything is replaced', () => {
     expect(readFileSync('js/app.js', 'utf8')).toMatch(/if \(!await downloadBytes\(bytes, libFileName\(new Date\(\), 'before-import'\)\)\) throw/)
+  })
+})
+
+describe('what plays, for the app', () => {
+  it('is said when it changes, again when the app did not hear it, and paused from there', async () => {
+    const heard = []; let ok = true; let pause
+    const channel = { ask: vi.fn((what, args) => { heard.push([what, args.playing]); return ok ? Promise.resolve() : Promise.reject(new Error('timeout')) }), on: (_, fn) => { pause = fn } }
+    const paused = vi.fn(); const tell = createNow(channel, paused)
+    tell(false); tell(true); tell(true); tell(false)
+    expect(heard).toEqual([['now.state', true], ['now.state', false]])
+    ok = false; tell(true); await new Promise(resolve => setTimeout(resolve, 0)); tell(true); expect(heard).toHaveLength(4)
+    pause({ do: 'dance' }); pause(null); expect(paused).not.toHaveBeenCalled(); pause({ do: 'pause' }); expect(paused).toHaveBeenCalledTimes(1)
   })
 })
 

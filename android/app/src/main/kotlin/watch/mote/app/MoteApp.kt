@@ -21,6 +21,8 @@ open class MoteApp : Application() {
   private val main = Handler(Looper.getMainLooper())
   private val worker = Executors.newSingleThreadExecutor { Thread(it, "mote-bridge") } // starts and stops in the order asked
 
+  val work by lazy { Work(this) }
+
   private val keeper by lazy { BridgeKeeper(::library, ::config) }
 
   /** Only the emulator tests replace this, in their own APK. */
