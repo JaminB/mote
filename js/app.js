@@ -17,7 +17,7 @@ import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT 
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { frontModel, appFrontModel, pluginIn, elsewhere, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
+import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
@@ -1731,8 +1731,8 @@ async function bridgeHelp (pick, got = false) {
   const body = id === 'ios'
     ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
     : [bridgeGuide(id, repick)]
-  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), id !== 'ios' && elsewhere(location.hostname) && h('p', { class: 'notice' }, elsewhere(location.hostname)), ...body,
-    h('p', { class: 'hint' }, id !== 'ios' && !elsewhere(location.hostname) && [words(FRONT_TEXT.corner), ' '], frontDoc(FRONT_TEXT.bridgeHow)),
+  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
+    h('p', { class: 'hint' }, id !== 'ios' && [words(FRONT_TEXT.corner), ' '], frontDoc(FRONT_TEXT.bridgeHow)),
     ['ios', 'android'].includes(id) && h('p', { class: 'hint' }, FRONT_TEXT.remote.before, frontDoc(FRONT_TEXT.remote.link), FRONT_TEXT.remote.after),
     h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
@@ -1856,7 +1856,7 @@ function frontBridge (p) {
   if (p.state === 'ios') return [...top, remote]
   if (p.state === 'connected') return [...top, line(FRONT_TEXT.connected, h('a', { class: 'link', href: href.bridge(), data: { pad: 'target' } }, FRONT_TEXT.connectedLink))]
   if (p.state === 'looking') return [...top, noBridge()]
-  if (p.state === 'folded') return [...top, line(getBridge()), p.place && line(p.place)]
+  if (p.state === 'folded') return [...top, line(getBridge())]
   const { again, msg } = startedButton()
   const b = p.button
   return [...top,
@@ -1864,7 +1864,6 @@ function frontBridge (p) {
       // the file, and what to do with it: the steps come with the press
       ? h('a', { class: 'btn', href: b.href, download: '', data: { pad: 'no', k: 'front-go' }, onclick: () => { bridgeHelp(platform, true) } }, b.text)
       : h('button', { class: 'btn', type: 'button', data: { pad: 'target', k: 'front-go' }, onclick: () => bridgeHelp() }, b.text)),
-    p.place && line(p.place),
     line(p.others && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), p.started && again, p.decline && withoutBridge(FRONT_TEXT.decline)),
     p.started && h('p', { class: 'fr-msg' }, msg)]
 }
@@ -1906,11 +1905,11 @@ function drawFrontButtons () {
 
 const nothingHere = () => !lib.all().length && !merged().remote.size
 const frontFacts = about => ({
-  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), host: location.hostname, cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
+  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
-  const m = (HOST ? appFrontModel : frontModel)(frontFacts(about))
+  const m = HOST ? appFrontModel(frontFacts(about), HOST.channel) : frontModel(frontFacts(about))
   return m && drawFront(m, quiet, about)
 }
 function drawFront (m, quiet, about = false) {

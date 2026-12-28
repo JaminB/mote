@@ -7,15 +7,6 @@ import { BUILDS, downloadUrl } from './platform.js'
 // How many tiles stand side by side from which width of the window on: a tile is never under 260 px.
 export const FRONT_COLS = [[1200, 4], [900, 3], [640, 2]]
 
-// Until bridge 0.10.1 is out: the bridge people download pairs with Mote's first address only. Goes with that release,
-// and with it `elsewhere` below and its callers.
-export const ELSEWHERE = {
-  host: 'mote.watch',
-  text: 'For now the bridge opens its tab at jaminb.github.io/mote, already paired: carry on there.'
-}
-/** What to say about the bridge at this address, or ''. host: location.hostname. */
-export const elsewhere = host => host === ELSEWHERE.host ? ELSEWHERE.text : ''
-
 const doc = (text, page) => ({ text, page }) // a page of docs/
 
 export const FRONT_TEXT = {
@@ -67,10 +58,10 @@ export const FRONT_TEXT = {
   privacyLink: doc('what Mote sends', 'privacy')
 }
 
-/** The plugins of Mote's own repository, a tile each (a test compares them with mote-plugins.json). */
+/** The plugins of Mote's own repository, a tile each (a test compares them with mote-plugins.json). noPlay: not offered here in the app from Google Play. */
 export const FRONT_PLUGINS = [
   { id: 'io.github.jaminb.archive-search', name: 'Internet Archive', tagline: 'Films, music and audiobooks from archive.org. Needs the bridge; not every title is being shared.' },
-  { id: 'io.github.jaminb.subtitles', name: 'Subtitles', tagline: 'Find subtitles while a film plays. Twenty languages, no account.' }
+  { id: 'io.github.jaminb.subtitles', name: 'Subtitles', noPlay: true, tagline: 'Find subtitles while a film plays. Twenty languages, no account.' }
 ]
 
 /**
@@ -104,21 +95,19 @@ function button (platform) {
   return platform === 'windows' ? { text: FRONT_TEXT.download(b.label), href: downloadUrl(platform) } : { text: FRONT_TEXT.install(b.label) }
 }
 
-function bridgePart ({ about, notice, bridge, looking, platform, webrtc, host }) {
+function bridgePart ({ about, notice, bridge, looking, platform, webrtc }) {
   const part = { title: FRONT_TEXT.bridge, lead: FRONT_TEXT.bridgeLead }
   if (about && bridge) return { ...part, state: 'connected' }
   if (about && looking) return { ...part, state: 'looking' }
   if (platform === 'ios') return { ...part, state: 'ios', lead: webrtc ? FRONT_TEXT.ios : NOTICE_TEXT.required, remote: FRONT_TEXT.remote }
-  const place = elsewhere(host)
-  if (!about && notice === 'front-folded') return { ...part, state: 'folded', place }
+  if (!about && notice === 'front-folded') return { ...part, state: 'folded' }
   return {
     ...part,
     state: 'offer',
     required: !webrtc && NOTICE_TEXT.required,
     button: button(platform),
     others: !!BUILDS[platform],
-    place, // no bridge will answer here then: nothing says that it could
-    started: !place,
+    started: true,
     decline: webrtc && !about
   }
 }
@@ -136,7 +125,6 @@ export const BOX_ONLY = { whole: false, box: true, bridge: null, plugins: null }
  *   about:      #/about: the whole page, whatever the library and the bridge are
  *   bridge, looking, platform, declined, webrtc: as bridgeNotice takes them (onboard.js)
  *   empty:      nothing in the library, and no linked library lists anything
- *   host:       location.hostname
  *   cols:       how many tiles fit side by side (FRONT_COLS)
  *   installed:  ids of the installed plugins, or null where plugins cannot run
  * }
@@ -145,7 +133,7 @@ export const BOX_ONLY = { whole: false, box: true, bridge: null, plugins: null }
  *    only the box with its line (a paired bridge); box: the field for a link (left out where this page cannot play
  *    one); bridge: its panel, or null; plugins: their tiles, or null.
  */
-export function frontModel ({ about = false, bridge = false, looking = false, platform = null, declined = false, webrtc = true, empty = true, host = '', cols = 4, installed = [] } = {}, plugins = FRONT_PLUGINS) {
+export function frontModel ({ about = false, bridge = false, looking = false, platform = null, declined = false, webrtc = true, empty = true, cols = 4, installed = [] } = {}, plugins = FRONT_PLUGINS) {
   const notice = bridgeNotice({ bridge, looking, platform, view: 'home', declined, webrtc, empty })
   const whole = about || notice.startsWith('front')
   if (!whole && !empty) return null
@@ -155,12 +143,13 @@ export function frontModel ({ about = false, bridge = false, looking = false, pl
     whole,
     lead: FRONT_TEXT.lead(['android', 'ios'].includes(platform) ? FRONT_TEXT.device : FRONT_TEXT.computer),
     box: bridge || webrtc,
-    bridge: bridgePart({ about, notice, bridge, looking, platform, webrtc, host }),
+    bridge: bridgePart({ about, notice, bridge, looking, platform, webrtc }),
     plugins: tiles
   }
 }
 
-/** The same inside the Android app, which has its bridge: the headline, the field and the plugins, no word about the bridge. */
-export function appFrontModel (facts, plugins = FRONT_PLUGINS) {
+/** The same inside the Android app, which has its bridge: the headline, the field and the plugins, no word about the bridge. channel: host.js. */
+export function appFrontModel (facts, channel, all = FRONT_PLUGINS) {
+  const plugins = channel === 'play' ? all.filter(p => !p.noPlay) : all
   return facts.about || facts.empty ? { ...frontModel({ ...facts, about: true }, plugins), lead: FRONT_TEXT.leadApp, box: true, bridge: null } : null
 }
