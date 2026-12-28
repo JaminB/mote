@@ -1389,7 +1389,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `crates/librqbit/src` (on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
   since the platform verifier panics there without Java). In the fork the file regex, uTP, UPnP port forwarding and the
   block and allow lists are features (`file-regex`, `utp`, `upnp`, `blocklist`), on by default there and all left out
-  here: together 1.2 MB of the Windows program. librqbit refuses an option whose feature is not built with an error
+  here: together 1.2 MB of the Windows program. For them the patch also touches three `Cargo.toml` files, librqbit's own
+  and those of the fork's two programs, which name the four. librqbit refuses an option whose feature is not built with an error
   that names both, never in silence. `utp_opts` can then only be `None`.
   Cargo then takes librqbit's 9 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms; all 9.1.0) from that commit too, since they are path
