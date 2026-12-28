@@ -620,6 +620,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 no_update.rs in its place in the Android app (built without the feature `self-update`): /bridge says it cannot, and why
                 update.rs signed self-update: verify, manifest, unpack, phases (tested with in-test keys and an
                 openssl fixture in testdata/); release-keys.txt holds the public keys it trusts
+                signature.rs is a text signed by one of the release keys? (tested in update.rs)
                 licenses.rs the texts `--licenses` prints, built in (../licenses/ holds the Apache License) (tested)
                 share.rs sharing the list with other bridges: links, share.json, the guest checks (tested)
                 remotes.rs other bridges: remotes.json, addresses, asking for their lists (tested in
@@ -728,7 +729,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
   `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `servable` / `spans` / `have_bits` / `layout` / `query` / `relay_request_ok` / `Lender::admit` in `relay_host.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in), all of `meet.rs` and `steady.rs`,
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
-  `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
+  `desktop_entry` / `swap_with` in `install.rs`, `verify` in `signature.rs`, `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
   `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `lib.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `to_say` / `say_due` / `waiting` / `piece_at` / `oldest` / `selected` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
