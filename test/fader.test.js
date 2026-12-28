@@ -92,6 +92,11 @@ describe('the dock while songs fade', () => {
     go(4 - at - 1); a.ended = true; go(0.1)
     alone(b); expect(d.stepped).toBe(1)
   })
+  it.each([['the timer', () => time.run(50, 50)], ['the end', () => { fader.over() }]])('the first ended while the page hung: the second starts at its beginning, %s first', (_, tell) => {
+    start(0.2); a.currentTime = 200; a.ended = true; b.currentTime = 6.2; time.run(0)
+    tell(); if (decks.held) d.stepped || fader.over()
+    expect([decks.fading, b.currentTime, time.waiting]).toEqual([false, 0, 0])
+  })
   it('a held-back tab: cut, and not begun again in this song', () => {
     d.hidden = true; start(1); time.run(401, 401)
     alone(a); a.say('timeupdate'); expect(decks.fading).toBe(false)

@@ -7,6 +7,7 @@ import { gains } from './fades.js'
 const LEAD = 20 // seconds before the end, or before the fade
 const FAILS = 3 // songs in a row that the second element could not load: then it is left alone
 const LATE = 400 // ms between two steps of a fade: a hidden tab that is held back makes no curve; a page in sight has hung
+const CATCH_UP = 200 // ms in which the volumes go to their place after a page hung
 const STILL = 500 // ms without a move: the song that goes quiet has stopped, though it never ended
 const RISE = 0.1 // of full: a tab that is held back must not come back loud all at once
 const TICK = 25 // ms between two steps of what is set in motion here
@@ -44,7 +45,7 @@ export function createDecks (make) {
   let off = false // this browser refused to play it, or it failed too often
   let fails = 0
   let bad = null // the song that could not be loaded there
-  let fade = null // { out, into, from, length, whole, half, last, seen }: both sound. From take on, `now` is into
+  let fade = null // { out, into, from, length, whole, half, last, seen, p, loud, hung, waited }: both sound. From take on, `now` is into
   let volume = 1; let level = 1 // the listener's, and what the page makes of it (a sleep timer)
   let quit = null // { gain, done }: the song that plays is left by hand and goes quiet
   let rising = null // the timer of the volume on its way back to full
@@ -61,8 +62,11 @@ export function createDecks (make) {
   const sound = () => {
     const loud = (el, gain) => { el.volume = Math.min(1, Math.max(0, volume * level * gain)) }
     if (!fade) return loud(now, quit ? quit.gain : 1)
-    const g = gains(part())
-    loud(fade.out, g.out); loud(fade.into, g.into)
+    fade.p = part()
+    const to = gains(fade.p)
+    const { from, done } = fade.hung || { from: to, done: 1 }
+    fade.loud = { out: from.out + (to.out - from.out) * done, into: from.into + (to.into - from.into) * done }
+    loud(fade.out, fade.loud.out); loud(fade.into, fade.loud.into)
   }
   // the speed's default too, since loading a file goes back to that
   const alike = (el, as) => { for (const k of ['muted', 'preservesPitch', 'defaultPlaybackRate', 'playbackRate']) if (as[k] !== undefined) el[k] = as[k] }
@@ -175,6 +179,8 @@ export function createDecks (make) {
 
     /** Both sound now. */
     get fading () { return !!fade },
+    /** The first ended while the page hung, and too little of the second was loud enough to be heard: it is to begin anew. */
+    get unheard () { return !!fade && !!held && fade.out.ended && fade.p < 1 / 3 },
     /** The song held starts beside the one that plays, for the `length` seconds that are left of that. -> false: it is not ready for it */
     join (length) {
       if (!held || fade || other.readyState < 3 || !loadedTo(other.buffered, held.at, held.at + length)) return false
@@ -189,7 +195,8 @@ export function createDecks (make) {
     },
     /**
      * Makes them as loud as they are to be now, at the place the first has come to. t: ms, any clock. A page in sight that hung
-     * goes on from there. -> 'late': the page is hidden and the steps come too seldom, so the fade is to be cut; 'half': the
+     * goes on from there, in CATCH_UP. -> 'late': the page is hidden and the steps come too seldom, or the second is unheard, so
+     * the fade is to be cut; 'half': the
      * second is to be taken (said once); 'silent': the second does not move, so the fade is to be cut; 'over': the first has
      * ended, or once the second is taken it stopped in any other way; else null
      */
@@ -201,12 +208,18 @@ export function createDecks (make) {
       const { out } = fade
       if (fade.seen?.at !== out.currentTime) fade.seen = { at: out.currentTime, t }
       else if (late && !fade.seen.hung) Object.assign(fade.seen, { t, hung: true }) // while the page hung nobody looked whether it moves
-      if (late && hidden) return 'late'
+      if ((late && hidden) || this.unheard) return 'late'
+      if (late && !(fade.hung?.done < 1)) fade.hung = { from: fade.loud, t }
+      if (fade.hung) fade.hung.done = Math.min(1, (t - fade.hung.t) / CATCH_UP)
       sound()
       if (!held && (out.error || (out.paused && !out.ended) || t - fade.seen.t >= STILL)) return 'over'
       const p = part()
       if (held && !fade.half && p >= 0.5) {
-        if (fade.into.currentTime <= held.at) return late || first ? null : 'silent' // it had no time to begin
+        if (fade.into.currentTime <= held.at) {
+          if (!(late || first) || fade.waited) return 'silent'
+          fade.waited = true // it had no time to begin: one step more
+          return null
+        }
         fade.half = true
         return 'half'
       }
@@ -239,7 +252,7 @@ export function createDecks (make) {
      */
     leave (seconds, wanted = () => true, by) {
       if (quit) return quit.done
-      const from = fade ? gains(part())[now === fade.out ? 'out' : 'into'] : 1
+      const from = fade ? fade.loud[now === fade.out ? 'out' : 'into'] : 1
       const mine = quit = { gain: from, done: null }
       mine.done = new Promise(resolve => {
         during(seconds, p => {

@@ -213,8 +213,10 @@ describe('two songs at once', () => {
     decks.join(1.5); to(198.5); a.currentTime = 198.6; expect(decks.step(t += 400, true)).toBe(null) // a new fade counts anew
   })
   it('a page in sight that hangs for a while: as loud as the place the first has come to', () => {
-    decks.join(4); to(196.5); t += 900
-    expect(to(197.4)).toBe(null)
+    decks.join(4); to(196.5); const was = loud(); t += 900
+    expect(to(197.4)).toBe(null); expect(loud()).toEqual(was) // never by a leap
+    let last = a.volume
+    for (let n = 0; n < 4; n++) { to(197.4); expect(last - a.volume).toBeLessThan(0.08); expect(a.volume).toBeLessThan(last); last = a.volume }
     const power = loud().reduce((s, v) => s + v * v, 0)
     expect(power).toBeCloseTo(1, 1); expect(a.volume).toBeCloseTo(gains(0.35).out)
   })
@@ -222,6 +224,29 @@ describe('two songs at once', () => {
     decks.join(4); to(196.1, 0); t += 2500
     expect(to(198.6, 0)).toBe(null)
     expect(to(198.7, 0.1)).toBe('half')
+  })
+  it('a page that hangs at every step still comes to the place', () => {
+    decks.join(4); to(196.5); t += 500; to(197); t += 500; to(197.6)
+    expect(a.volume).toBeCloseTo(gains(0.4).out)
+  })
+  it('one step more, not one after every hang', () => {
+    decks.join(4); to(196.1, 0); t += 2500
+    expect(to(198.6, 0)).toBe(null); t += 500
+    expect(to(198.7, 0)).toBe('silent')
+  })
+  it('a first step that comes past half way gives it one more too', () => {
+    decks.join(4)
+    expect([to(198.5, 0), to(198.6, 0.1)]).toEqual([null, 'half'])
+  })
+  it('the first ended while the page hung and little of the second was heard: it begins anew', () => {
+    decks.join(4); to(196.2); expect(decks.unheard).toBe(false)
+    a.ended = true; b.currentTime = 6.2; t += 6000
+    expect([decks.unheard, decks.step(t)]).toEqual([true, 'late'])
+    decks.cut(); expect([b.paused, b.currentTime]).toEqual([true, 0])
+  })
+  it('... but not once a third of the fade was heard, nor when it is taken already', () => {
+    decks.join(4); to(197.5); a.ended = true; expect(decks.unheard).toBe(false)
+    decks.take(one, 'u1'); expect(decks.unheard).toBe(false)
   })
   it('one that hung: the first counts as stopped only once it is seen to stand still', () => {
     decks.join(4); to(196.5); to(198); decks.take(one, 'u1')
