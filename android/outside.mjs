@@ -62,6 +62,18 @@ async function open (name) {
   await until('no file to play', () => page("!!document.querySelector('.row .go')"))
   await page("document.querySelector('.row .go').click()", true)
 }
+/** Opens a film of films.py as from a .torrent file and presses play. */
+async function file (name) {
+  const torrent = Buffer.from(await (await fetch(`http://127.0.0.1:8081/${name}.torrent`)).arrayBuffer()).toString('base64')
+  await page("location.hash = '#/'")
+  await sleep(500)
+  await page(`(() => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob('${torrent}'), c => c.charCodeAt(0))], 'film.torrent'))
+    const i = document.querySelector('#file-input'); i.files = d.files; i.dispatchEvent(new Event('change')) })()`)
+  await until('the torrent did not open', () => page("location.hash.startsWith('#/t/') && !!document.querySelector('.row .go')"))
+  await page("document.querySelector('.row .go').click()", true)
+}
+/** [there, whole] of the film that is watched, in bytes. */
+const have = () => page('fetch(`http://127.0.0.1:${moteHost.port}/${moteHost.token}/downloads`).then(r => r.json()).then(d => d.items.flatMap(t => t.files).filter(f => f.why === "watching").map(f => [f.have, f.length])[0] ?? [])')
 async function play () {
   await open('Other.Film')
   await until('it does not play', async () => await time() > 2)
@@ -94,6 +106,22 @@ const checks = {
     await until('the service stayed', () => !serves(), 15)
     return went
   },
+  async 'a large film that still comes from its peer, locked for a minute' () {
+    await file('long')
+    await until('it does not play', async () => await time() > 2)
+    key('SLEEP')
+    await until('no service', serves, 10)
+    const [from] = await have(); const at = await time()
+    await sleep(60000)
+    const [to, whole] = await have(); const off = await time()
+    key('WAKEUP'); shell('wm dismiss-keyguard')
+    await until('the service stayed', () => !serves(), 15)
+    if (off - at < 50) throw new Error(`it stood still: ${at} to ${off}`)
+    if (!(to > from + 10e6 && to < whole)) throw new Error(`it did not come meanwhile: ${from} to ${to} of ${whole}`)
+    await page("location.hash = '#/'")
+    await play()
+    return `${at.toFixed(1)} to ${off.toFixed(1)} s, ${(from / 1e6).toFixed(1)} to ${(to / 1e6).toFixed(1)} of ${(whole / 1e6).toFixed(1)} MB`
+  },
   async 'Stop in the notification' () {
     key('HOME')
     await until('no service', serves, 10)
@@ -112,6 +140,9 @@ const checks = {
   },
   async 'swiped away while it plays: the place is kept' () {
     await play()
+    // a low place first, so that what is found afterwards cannot be an old one
+    await page("document.querySelector('.theater video').currentTime = 2")
+    await until('the low place was not kept', async () => { const p = await place(); return p >= 2 && p < 12 }, 30)
     await page("document.querySelector('.theater video').currentTime = 20")
     await sleep(1500)
     const before = pid()
@@ -128,16 +159,11 @@ const checks = {
     front()
     await connected()
     const kept = await place()
-    if (kept < 19) throw new Error('the place is lost: ' + kept)
+    if (kept < 20 || kept > 32) throw new Error('the place is lost: ' + kept) // it plays on until the swipe
     return `at ${kept} s; the process ${pid() === before ? 'stayed' : 'is new'}`
   },
   async 'a film that nobody has does not keep Mote awake' () {
-    const torrent = Buffer.from(await (await fetch('http://127.0.0.1:8081/none.torrent')).arrayBuffer()).toString('base64')
-    await page("location.hash = '#/'")
-    await page(`(() => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob('${torrent}'), c => c.charCodeAt(0))], 'film.torrent'))
-      const i = document.querySelector('#file-input'); i.files = d.files; i.dispatchEvent(new Event('change')) })()`)
-    await until('the torrent did not open', () => page("!!document.querySelector('.row .go')"))
-    await page("document.querySelector('.row .go').click()", true)
+    await file('none')
     await until('no player', () => page("!document.querySelector('#theater').hidden"))
     await sleep(3000)
     picture('outside-nobody')

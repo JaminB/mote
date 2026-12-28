@@ -784,7 +784,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
   Played there in each CI run (job `playing`): short mp4, webm and AC-3 (converted) clips through the bridge from one peer, turned, in full
   screen, with subtitles from a stand-in source, a minute behind another app and a minute locked (the clock went on; nobody listened), a
-  copy saved through Android's real dialog, byte for byte, and a film nobody has, which let go after five minutes. On the image without
+  copy saved through Android's real dialog, byte for byte, and a film nobody has, which let go after five minutes; a large film that came from its peer at little more than its own speed
+  while the phone was locked; and a film that went on when a download beside it was given up. On the image without
   Google's apps (WebView `com.android.webview`, same version) the AC-3 converter hung each time: it stayed at "preparing audio, 0 s of 20 s",
   and the console said nothing. Not looked into. Never tried in it: a long film, a real swarm, a night in deep
   sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be

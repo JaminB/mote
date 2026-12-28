@@ -18,6 +18,7 @@ films () {
   adb root && adb wait-for-device || return 1
   adb shell iptables -t nat -A OUTPUT -p tcp -d 93.184.216.35 --dport 80 -j DNAT --to-destination 10.0.2.2:8081 || return 1
   adb shell "iptables -A OUTPUT -o lo -j ACCEPT && iptables -A OUTPUT -d 10.0.2.2 -j ACCEPT && iptables -A OUTPUT -d 10.0.2.15 -j ACCEPT && iptables -A OUTPUT -j REJECT && ip6tables -A OUTPUT -o lo -j ACCEPT && ip6tables -A OUTPUT -j REJECT" || return 1
+  adb shell 'toybox nc -w 5 10.0.2.2 8081 < /dev/null' || { echo '::error::the films are not in reach'; return 1; } # or the next line would prove nothing
   if adb shell 'toybox nc -w 5 1.1.1.1 80 < /dev/null'; then echo '::error::the outside is still in reach'; return 1; fi
 }
 
@@ -34,7 +35,7 @@ test_it () {
   films || return 1
   adb logcat > "$out/log.txt" &
   (while sleep 15; do pictures; done) & # as they come: the emulator may not live to the end
-  timeout 600 adb shell am instrument -w -e bridge real -e class watch.mote.app.PlayTest $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/PlayTest.txt"
+  timeout 900 adb shell am instrument -w -e bridge real -e class watch.mote.app.PlayTest $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/PlayTest.txt"
   pictures
   grep -Eq '^OK \(1 test\)' "$out/PlayTest.txt" || return 1
   timeout 1200 node android/outside.mjs "$out" | tee "$out/outside.txt"
