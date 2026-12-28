@@ -10,8 +10,13 @@ export function createLayers (history, later = fn => setTimeout(fn, 0)) {
   if (at(history)) history.go(-at(history)) // a reload with one open
   const goBack = () => {
     const n = left; left = 0
-    // an address opened in the same breath: going back now would undo it
-    if (n && at(history) === open.length + n) history.go(-n)
+    // elsewhere already (an address opened in the same breath, a quicker Back): going back now would undo that
+    if (n && at(history) === open.length + n) history.go(-n); else settle()
+  }
+  const settle = () => {
+    const to = at(history)
+    if (to > open.length) return history.back()
+    while (open.length > to) open.pop()()
   }
   return {
     /** close(): closes it, and may call shut. Opened again while open: nothing. */
@@ -32,10 +37,7 @@ export function createLayers (history, later = fn => setTimeout(fn, 0)) {
     },
     /** On popstate. */
     popped () {
-      if (left) return
-      const to = at(history)
-      if (to > open.length) return history.back()
-      while (open.length > to) open.pop()()
+      if (!left) settle() // else goBack looks, in a moment
     }
   }
 }

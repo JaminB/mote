@@ -14,6 +14,8 @@ function browser () {
     history,
     entries,
     start () { layers = createLayers(history, fn => jobs.push(fn)); return layers },
+    step () { const now = jobs; jobs = []; now.forEach(f => f()) }, // only what is waiting now
+    quick (d) { n += d; layers.popped() }, // the user's own Back, done before anything that waits
     settle () { while (jobs.length) { const now = jobs; jobs = []; now.forEach(f => f()) } },
     navigate (page) { history.pushState({ page }); layers.popped() }, // an address opened
     get at () { return n }
@@ -61,6 +63,30 @@ describe('what Back closes', () => {
   })
   it('an address opened under it closes it', () => {
     view.open(); b.navigate('b'); b.settle()
+    expect([shown.size, b.history.state.page]).toEqual([0, 'b'])
+  })
+  it('opened while the entry of the one before is being gone back from', () => {
+    menu.open(); menu.close(); b.step(); view.open(); b.settle()
+    expect([[...shown], b.history.state.moteLayer]).toEqual([['view'], 1])
+    back(); expect([shown.size, b.at]).toEqual([0, 0])
+  })
+  it('Forward onto an entry left behind steps back off it', () => {
+    view.open(); back()
+    b.history.go(1); b.settle()
+    expect([shown.size, b.at]).toEqual([0, 0])
+  })
+  it('two Backs before the first has settled', () => {
+    view.open(); queue.open(); b.history.back(); b.history.back(); b.settle()
+    expect([shown.size, b.at]).toEqual([0, 0])
+  })
+  it('Back while a closed one still has its entry', () => {
+    view.open(); menu.open(); menu.close(); b.quick(-1); b.settle()
+    expect([[...shown], b.at]).toEqual([['view'], 1])
+    menu.open(); menu.close(); b.quick(-2); b.settle()
+    expect([shown.size, b.at]).toEqual([0, 0])
+  })
+  it('an address opened from a menu over the view closes both', () => {
+    view.open(); menu.open(); menu.close(); b.navigate('b'); b.settle()
     expect([shown.size, b.history.state.page]).toEqual([0, 'b'])
   })
   it('a reload with one open goes back to the page', () => {

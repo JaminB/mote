@@ -45,6 +45,23 @@ export const REST_AFTER = 30000
 export const restAt = ({ last, playing = false, loading = false, over = false }) => !playing || loading || over ? null : last + REST_AFTER
 
 const GOES_ON = new Set(['music-toggle', 'music-prev', 'music-next'])
+/**
+ * What an input does to the resting rows. ev: { type, detail }; rest: they are away; guard: the press under way woke them;
+ * quiet: the page itself moves the focus. -> { stir: bring them back and count from now, guard, swallow }
+ * A tap that wakes them must not press what appears under the finger, nor the seek bar (it answers mousedown). A click with
+ * no press before it (detail 0: a screen reader's, a key's) always counts.
+ */
+export function onInput ({ type, detail = 0 }, { rest = false, guard = false, quiet = false } = {}) {
+  switch (type) {
+    case 'pointerdown': return { stir: true, guard: rest, swallow: false }
+    case 'mousedown': case 'mouseup': return { stir: false, guard, swallow: guard }
+    case 'click': return { stir: true, guard: false, swallow: guard && detail > 0 }
+    case 'pointermove': return { stir: rest, guard, swallow: false }
+    case 'focusin': return { stir: !quiet, guard, swallow: false }
+    default: return { stir: true, guard: false, swallow: false } // a key, the wheel
+  }
+}
+
 /** A key while the rows are away only brings them back, unless it plays, pauses or steps. action: keys.js keyAction. */
 export function onlyWakes ({ key = '', ctrlKey, metaKey, altKey }, action) {
   if (ctrlKey || metaKey || altKey || GOES_ON.has(action)) return false
