@@ -1002,7 +1002,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   retired by id in `plugin-manifest.js`.
 * Films, shows and music (`naming.js`, `catalog.js`, `review.js`, `watching.js`): told apart by names and sizes
   only; season packs, parts ("part 1 of 3"), anime specials and openings, trailers and site junk, box-set numbers
-  and disc folders follow rules tested on invented names. Names are title-cased word by word: a word in small letters is
+  and disc folders follow rules tested on invented names. One film in several formats (`encodings` in `infer.js`: the same
+  folder and the same name but for the extension, `_512kb` or `.ia`) is one film with a version per format. `identifyAll`
+  alone decides that and marks the files with `m.enc`; it drops a group of samples or trailers, one whose edits differ,
+  and an album's bonus clip, and reads those as if the names had nothing in common. An edit in the app
+  goes to every format. Of the formats a kept one counts for keep, one left halfway (since any was finished) for play; else play takes the
+  biggest a browser may play (`encodingOrder`: mpeg, avi, ogv and the like last; mkv and mov keep their place by size). Names are title-cased word by word: a word in small letters is
   capitalised, except small words (of, at, over, ...) inside the name (not first or last, a number aside, nor after a colon or
   a dash); a word that already has a capital is kept as it is (`title` in `infer.js`). Lookup questions and item ids go through `slug`, so a change of case asks nothing again. An
   album's running time is shown only when every track's length is known, or worked out from the file sizes at the bit
