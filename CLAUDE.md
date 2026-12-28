@@ -512,6 +512,7 @@ js/front.js     the front page (home with no bridge and an empty library, and `#
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
 js/swarm.js     the picture of the peers in the loader: the bridge's `swarm` read as a stranger's data, where each peer stands,
                 what a sample changes, one frame on a 2d context, whether it is there (tested)
+js/peersicon.js the peers' icon beside the details of what plays: when it is there and moves, what its panel says and where it stands (tested)
 js/motemark.js  the Mote mark in the player: its words, held still against flicker, when it lies over the film (tested)
 js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, which may go, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
@@ -719,7 +720,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -2015,6 +2016,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   by / alone, a bridge without `swarm`, malformed data, hide and show, a reload, a hidden tab, cancel, the start of playback, a seek,
   reduced motion, forced colours, 390, 844, 1280 and 1920 px, and in-page WebTorrent with made-up connections. Never run:
   a real swarm, a bridge that sends `swarm` (only the stand-in does), a phone, a TV, another browser.
+* **The peers' icon** (`js/peersicon.js`; `PEERS`, `togglePeers`, `filmPeers`, `dockPeers` in `app.js`): for every film, song and book.
+  Its panel holds a `makeSwarm` of its own, made when it opens and ended when it closes, on `body` over player and dock. While a
+  film starts, the loader has the picture and the icon is its switch, so there is never a second canvas. A song in the dock is
+  watched by the page's lease, so the bridge sends its `swarm`; paused for 5 minutes it is not, and the dots are a count
+  (`fromCount`). The panel closes with its player, when the dock goes in or out of full screen, and under the queue's sheet.
+  Hidden, the icon keeps its room (`visibility`). The player changes the address through `LAYERS.settled`: a step back still
+  under way, from the panel closed just before it, would undo the change and open the film again. `peersRoom` says what the panel may cover: never a button. Seen in headless
+  Chrome with a stand-in bridge only.
 * **The Mote mark** in the player (`js/motemark.js`, drawn by `renderMark` in `app.js`): a diamond and the lender's
   name, hollow while a Mote only holds part (`/state` `fromMotes.attached`), filled while it sends (`moteWatch`). One place at
   a time: the loader's head while loading (after a seek only when the player fills the window), the header while playing, and

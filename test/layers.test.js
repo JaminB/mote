@@ -33,6 +33,18 @@ describe('what Back closes', () => {
   beforeEach(() => { b = browser(); layers = b.start(); shown = new Set(); view = layer('view'); queue = layer('queue'); menu = layer('menu') })
   const back = () => { b.history.back(); b.settle() }
 
+  it('an address opened while its own step back is under way waits for it, else the step would undo it', () => {
+    b.navigate('film'); menu.open(); menu.close(); b.step() // the step is asked for, and has not landed
+    layers.settled(() => b.navigate('list'))
+    expect(b.entries[b.at].page).toBe('film')
+    b.settle(); expect([b.entries.map(e => e.page), b.at]).toEqual([['a', 'film', 'list'], 2])
+    let ran = false; layers.settled(() => { ran = true }); expect(ran).toBe(true) // nothing under way: at once
+  })
+  it('and it is opened though the step never lands', () => {
+    menu.open(); b.first(); menu.close(); b.step()
+    let ran = 0; layers.settled(() => { ran++ }); b.settle(); expect(ran).toBe(1)
+  })
+
   it('the topmost, one at a time, then the page', () => {
     view.open(); queue.open()
     expect(b.entries.map(e => e.moteLayer)).toEqual([undefined, 1, 2])
