@@ -217,6 +217,13 @@ async fn read(s: &mut TcpStream, d: &Desk) -> Option<Ask> {
     timeout(d.rest, rest).await.ok()?
 }
 
+/// Whether the connection is one of this user's.
+async fn allowed(d: &Arc<Desk>, asker: SocketAddr, here: SocketAddr) -> Option<()> {
+    let check = d.clone();
+    let ours = tokio::task::spawn_blocking(move || (check.ours)(asker, here));
+    ours.await.ok()?.map_err(|why| d.refused(why)).ok()
+}
+
 /// One connection, one request. `None`: it closes without a word.
 async fn one(mut s: TcpStream, d: Arc<Desk>) -> Option<()> {
     // both ends of the very connection the answer goes to, never from what it says
@@ -224,13 +231,11 @@ async fn one(mut s: TcpStream, d: Arc<Desk>) -> Option<()> {
     if here != SocketAddr::from((Ipv4Addr::LOCALHOST, d.port)) {
         return None;
     }
+    // at once, or another account could take all places with silent connections and answer elsewhere in the
+    // bridge's stead; and again when it counts
+    allowed(&d, asker, here).await?;
     let ask = read(&mut s, &d).await?;
-    let check = d.clone();
-    let ours = tokio::task::spawn_blocking(move || (check.ours)(asker, here));
-    if let Err(why) = ours.await.ok()? {
-        d.refused(why);
-        return None;
-    }
+    allowed(&d, asker, here).await?;
     let body = match ask {
         Ask::Preflight => String::new(),
         Ask::Hello if d.may(Instant::now()) => (d.give)()?,
@@ -300,17 +305,20 @@ fn exclusive(s: &TcpSocket) -> std::io::Result<()> {
 }
 
 /// The first of `ports` that is free, and those before it that were not. Until `until` each is tried again.
-/// `wants` going false ends it.
+/// `wants` going false ends it: `None`.
 async fn first_free(
     ports: &[u16],
     until: Option<Instant>,
     wants: impl Fn() -> bool,
-) -> (Option<(u16, TcpListener)>, Vec<u16>) {
+) -> Option<(Option<(u16, TcpListener)>, Vec<u16>)> {
     let mut used = Vec::new();
     for p in ports {
-        while wants() {
+        loop {
+            if !wants() {
+                return None;
+            }
             match bind(*p) {
-                Ok(l) => return (Some((*p, l)), used),
+                Ok(l) => return Some((Some((*p, l)), used)),
                 Err(_) if until.is_some_and(|t| Instant::now() < t) => {
                     tokio::time::sleep(Duration::from_millis(100)).await
                 }
@@ -321,7 +329,7 @@ async fn first_free(
             }
         }
     }
-    (None, used)
+    Some((None, used))
 }
 
 /// Ports where the door may be: not those the bridge itself has, or will have at the next start.
@@ -342,16 +350,37 @@ fn own_ports(app: &App) -> Vec<u16> {
 /// Opens or closes the door as the owner has it now. `restarted`: the program before may still have the port.
 pub async fn follow(app: &Arc<App>, restarted: bool) {
     let Some(door) = &app.door else { return };
+    let until = restarted.then(|| Instant::now() + AGAIN);
     let wants = || door.lock().unwrap().wanted();
-    let _one = if wants() {
-        // somebody is at it already
-        let Ok(g) = app.door_op.try_lock() else {
-            return;
+    let waits = || door.lock().unwrap().waits();
+    one_at_a_time(&app.door_op, wants, waits, || pass(app, door, until)).await
+}
+
+/// Does `pass`, unless it is wanted open and somebody is at it already. That one looks again once it has let
+/// go: what was turned off and on meanwhile was left to it.
+async fn one_at_a_time<F: std::future::Future<Output = ()>>(
+    op: &tokio::sync::Mutex<()>,
+    wants: impl Fn() -> bool,
+    waits: impl Fn() -> bool,
+    pass: impl Fn() -> F,
+) {
+    loop {
+        let one = if wants() {
+            let Ok(g) = op.try_lock() else { return };
+            g
+        } else {
+            op.lock().await
         };
-        g
-    } else {
-        app.door_op.lock().await
-    };
+        pass().await;
+        drop(one);
+        if !waits() {
+            return;
+        }
+    }
+}
+
+async fn pass(app: &Arc<App>, door: &Mutex<crate::door::Door>, until: Option<Instant>) {
+    let wants = || door.lock().unwrap().wanted();
     if !wants() {
         door.lock().unwrap().close();
         return;
@@ -360,11 +389,9 @@ pub async fn follow(app: &Arc<App>, restarted: bool) {
         return;
     }
     let ports = free_of(&own_ports(app));
-    let until = restarted.then(|| Instant::now() + AGAIN);
-    let (found, used) = first_free(&ports, until, wants).await;
-    if !wants() {
+    let Some((found, used)) = first_free(&ports, until, wants).await else {
         return;
-    }
+    };
     for p in &used {
         logln!("Door: port {p} was in use by another program");
     }
@@ -635,6 +662,102 @@ mod tests {
         }
     }
 
+    /// Places are for this user's programs only: nobody else's keep one, however silent.
+    #[tokio::test]
+    async fn a_stranger_takes_no_place() {
+        static MINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let mine = || MINE.load(Ordering::Relaxed).then_some(()).ok_or(No::Other);
+        let r = run(mine, |_| {});
+        let t = Instant::now();
+        let mut held = Vec::new();
+        for _ in 0..AT_ONCE {
+            held.push(TcpStream::connect(("127.0.0.1", r.port)).await.unwrap());
+        }
+        for s in &mut held {
+            assert_eq!(all(s).await, "");
+        }
+        assert!(t.elapsed() < r.desk.first / 6, "at once");
+        MINE.store(true, Ordering::Relaxed);
+        assert!(send(r.port, &post(r.port)).await.ends_with(SAYS));
+    }
+
+    /// Asked again when the request is here: it was this user's when it came, and is not now.
+    #[tokio::test]
+    async fn it_is_asked_again_before_the_answer() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let r = run(
+            || Ok(()),
+            |d| {
+                let n = n.clone();
+                d.ours = Box::new(move |_, _| match n.fetch_add(1, Ordering::Relaxed) {
+                    0 => Ok(()),
+                    _ => Err(No::Changed),
+                });
+            },
+        );
+        assert_eq!(send(r.port, &post(r.port)).await, "");
+        assert_eq!(n.load(Ordering::Relaxed), 2);
+        assert_eq!(r.gave.load(Ordering::Relaxed), 0);
+    }
+
+    /// What `follow` puts together: the real check, and the pairing, not while a new one is being made.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_desk_of_the_bridge() {
+        let d = crate::relay_host::testkit::dir("door-desk");
+        std::fs::create_dir_all(d.0.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d.0, u64::MAX).await;
+        let mut door = crate::door::Door::load(&d.0, true, 5);
+        door.change(br#"{"told":true}"#).unwrap();
+        Arc::get_mut(&mut app).unwrap().door = Some(Mutex::new(door));
+        let l = bind(0).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let desk = Arc::new(desk(&app, port));
+        let task = tokio::spawn(serve(l, desk.clone()));
+        // this very program is the bridge
+        assert_eq!(send(port, &post(port)).await, "");
+        assert_eq!(*desk.said.lock().unwrap(), [No::Bridge]);
+        task.abort();
+        let says = (desk.give)().unwrap();
+        let says: serde_json::Value = serde_json::from_str(&says).unwrap();
+        assert_eq!(says, json!({ "v": 1, "port": 0, "token": "" }));
+        *app.next_token.lock().unwrap() = Some("new".into());
+        assert_eq!((desk.give)(), None);
+        *app.next_token.lock().unwrap() = None;
+        assert!((desk.give)().is_some());
+        let door = app.door.as_ref().unwrap();
+        door.lock().unwrap().change(br#"{"on":false}"#).unwrap();
+        assert_eq!((desk.give)(), None, "turned off");
+    }
+
+    /// Off and on again while somebody is at it: who comes with the "on" leaves it to that one.
+    #[tokio::test]
+    async fn who_was_at_it_looks_again() {
+        use std::sync::atomic::AtomicBool;
+        let op = tokio::sync::Mutex::new(());
+        let (open, passes, others) = (
+            AtomicBool::new(false),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        let waits = || !open.load(Ordering::Relaxed);
+        let other = || async {
+            others.fetch_add(1, Ordering::Relaxed);
+        };
+        let pass = || async {
+            if passes.fetch_add(1, Ordering::Relaxed) == 0 {
+                // it saw the "off" and gave up; now the "on" comes
+                one_at_a_time(&op, || true, waits, other).await;
+            } else {
+                open.store(true, Ordering::Relaxed);
+            }
+        };
+        one_at_a_time(&op, || true, waits, pass).await;
+        assert_eq!(others.load(Ordering::Relaxed), 0, "one at a time");
+        assert_eq!(passes.load(Ordering::Relaxed), 2);
+        assert!(open.load(Ordering::Relaxed));
+    }
+
     /// With the real check: this very program is the bridge.
     #[tokio::test]
     async fn the_real_check_is_asked() {
@@ -709,15 +832,22 @@ mod tests {
         let p = r.port;
         assert!(bind(p).is_err());
         assert!(std::net::TcpListener::bind(("127.0.0.1", p)).is_err());
+        // nor who asks to share it, which Windows allows unless the first one refuses
+        let shares = TcpSocket::new_v4().unwrap();
+        shares.set_reuseaddr(true).unwrap();
+        let here = SocketAddr::from((Ipv4Addr::LOCALHOST, p));
+        assert!(shares.bind(here).and_then(|_| shares.listen(1)).is_err());
         assert!(send(p, &post(p)).await.ends_with(SAYS));
         let yes = || true;
         // taken: said, and the next one
         let other = bind(0).unwrap();
-        let q = other.local_addr().unwrap().port();
+        let at = other.local_addr().unwrap();
+        assert_eq!(at.ip(), Ipv4Addr::LOCALHOST, "this computer only");
+        let q = at.port();
         drop(other);
-        let (found, used) = first_free(&[p, q], None, yes).await;
+        let (found, used) = first_free(&[p, q], None, yes).await.unwrap();
         assert_eq!((found.map(|f| f.0), used), (Some(q), vec![p]));
-        let (found, used) = first_free(&[p], None, yes).await;
+        let (found, used) = first_free(&[p], None, yes).await.unwrap();
         assert_eq!((found.is_none(), used), (true, vec![p]));
         // the one before lets go a little later, just after it answered somebody
         let task = r.task;
@@ -726,15 +856,14 @@ mod tests {
             task.abort();
         });
         let until = Some(Instant::now() + AGAIN);
-        let (found, used) = first_free(&[p, q], until, yes).await;
+        let (found, used) = first_free(&[p, q], until, yes).await.unwrap();
         assert_eq!((found.map(|f| f.0), used), (Some(p), vec![]));
         // turned off while it waits
         let held = bind(0).unwrap();
         let p = held.local_addr().unwrap().port();
         let t = Instant::now();
         let off = || t.elapsed() < Duration::from_millis(300);
-        let (found, used) = first_free(&[p], until, off).await;
-        assert_eq!((found.is_none(), used), (true, vec![]));
+        assert!(first_free(&[p], until, off).await.is_none(), "not tried");
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 }

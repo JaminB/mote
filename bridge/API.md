@@ -1454,11 +1454,11 @@ preflight (`OPTIONS /hello`) answers `204`. One request per connection, `Connect
   4 KiB, anything that is not exactly this;
 - any `Origin` but `https://mote.watch`;
 - a connection whose other end is not a program of the user the bridge runs as, or where the system does not say so
-  without doubt (`owner.rs`), checked after the whole request was read, for the preflight too;
+  without doubt (`owner.rs`), checked at the start and again before the answer, for the preflight too;
 - nothing sent for 60 s, or not all of it 2 s after the first byte;
 - more than 16 connections at once, more than 12 answers a minute (only given ones count), or a new pairing under way.
 
-What passes: any program of the same user that sends this request, and what comes through a proxy or tunnel of that user.
+What passes: any program of the same user that sends this request, a sandboxed one that shares the host's network too, and what comes through a proxy or tunnel of that user.
 Each time is a line in the log and in `last`, without saying who asked.
 
 ### Incoming connections

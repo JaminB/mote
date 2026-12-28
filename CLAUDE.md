@@ -140,7 +140,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    **The door** (`hello.rs`, issue 173) is the one exception that gives the token itself, never another: a listener of its own,
    `127.0.0.1` only (never `::1` or another address; exclusive on Windows), at the first free one of three fixed ports, for exactly `POST /hello` and its preflight
    from `https://mote.watch`, and only after `owner::ours` said that the connection is a program of the bridge's own user. The two addresses come from the
-   accepted stream, never from the request; the check comes after the whole request is read; the answer goes to that stream only. Every refusal closes
+   accepted stream, never from the request; it is checked at the start, so that another account cannot fill the places, and again before the answer; the answer goes to that stream only. Every refusal closes
    without a byte, so it reads the request itself (hyper answers what it cannot parse), and whatever cannot be told is a refusal.
    Open only while `door.json` says `on` and `told` (the owner saw the notice: only a page of a paired browser says so, once it was on the
    screen, never a plugin or a remote). Never on macOS or Android, in an app, without the data directory, in a development build, as root, elevated or as a

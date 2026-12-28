@@ -54,7 +54,7 @@ If you downloaded the macOS file with a browser instead, macOS blocks it. Clear 
 
 A page of `https://mote.watch` in any browser of **your** user account can get the pairing from the bridge on the same computer, without the link. It is on by default, but it opens only after a page here has told you about it. The bridge listens for it on your own computer only (port 16683, 21683 or 26683), and asks the system whose program is connecting: a program of another account on this computer gets nothing, and neither does one the system says nothing certain about. It does not work while the bridge runs as root or as administrator. A web shield or proxy that runs as the system makes it refuse too; use the link then.
 
-Any program you run yourself can get the pairing this way, as it could read it from the bridge's files before. Anyone who can use a proxy or tunnel you run on this computer can get the pairing too, and so can whoever is handed a connection by a program of yours.
+Any program you run yourself can get the pairing this way. Most could read it from the bridge's files before. A sandboxed one that may not read your files, but shares this computer's network, could not, and now it can: a Flatpak, for example, or a container on the host's network that runs as your user. Anyone who can use a proxy or tunnel you run on this computer can get the pairing too, and so can whoever is handed a connection by a program of yours.
 
 ### With the link
 
