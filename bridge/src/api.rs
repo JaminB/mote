@@ -1393,9 +1393,10 @@ fn install_json(app: &App) -> Value {
     use crate::install::State;
     let env = crate::paths::Env::current();
     let installed = app.install == State::Installed;
-    let path = match (&app.install_target, installed) {
-        (Some(t), true) => t.display().to_string(),
-        _ => app.exe.display().to_string(),
+    let path = match (&app.install_target, app.install) {
+        (Some(t), State::Installed) => Some(t.display().to_string()),
+        (_, State::Embedded) => None, // the app's own process: no program of the bridge's
+        _ => Some(app.exe.display().to_string()),
     };
     let supported = installed && crate::install::autostart_supported(&env);
     let on = supported
@@ -1520,10 +1521,20 @@ async fn restart(State(app): S) -> Response {
 /// `/quit`, `/update` and `/pairing/rotate` carry nothing.
 const NO_BODY_LIMIT: usize = 16;
 
+/// Inside an app (`host.rs`) the app ends the bridge, updates it and hands out its token: a page asking for
+/// that is refused.
+fn host_owns(app: &App) -> Option<Response> {
+    (!crate::PROGRAM && app.install == crate::install::State::Embedded)
+        .then(|| jerr(StatusCode::CONFLICT, "the app owns this bridge"))
+}
+
 /// Answer first, then shut down as Ctrl+C does.
 async fn quit(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    if let Some(r) = host_owns(&app) {
+        return r;
     }
     let a = app.clone();
     tokio::spawn(async move {
@@ -1549,6 +1560,9 @@ fn update_json(app: &App) -> Value {
 async fn update(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    if let Some(r) = host_owns(&app) {
+        return r;
     }
     if let Err(why) = update_can(&app) {
         return jerr(StatusCode::CONFLICT, why);
@@ -1579,6 +1593,9 @@ async fn update(State(app): S, body: Bytes) -> Response {
 async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    if let Some(r) = host_owns(&app) {
+        return r;
     }
     let saved = crate::pairing::rotate(&app.next_token, |t| {
         if !app.store.persistent {
