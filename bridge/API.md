@@ -468,7 +468,7 @@ a restart (of the page or of the bridge).
   whether a paired bridge that lends holds a piece of it now. `pieces`, `bytes`: what this run took from such bridges.
   `used` and `of` (0.10): of the bytes the torrent took from everybody since it last started (`of`), those that came
   from such bridges (`used`); both 0 while not `attached` or not running. `why` (0.10): why it is not played from another
-  bridge, or `null` when it is, when that is still being asked, and when no bridge's list names the torrent:
+  bridge, or `null` when it is, when that is still being asked, and when no bridge's list names the torrent (but see `no-list`):
 
   | `why` | Meaning |
   | --- | --- |
@@ -478,6 +478,7 @@ a restart (of the page or of the bridge).
   | `off-here` | one allows it, and `fromMotes` is off here |
   | `unreachable` | one allows it, and does not answer (or failed too often) |
   | `not-held` | one allows it and answered, and holds no piece of it; or it refuses it after it held some, and its list, read again since, still allows it |
+  | `no-list` (0.10.1) | no list names it, and that of a paired bridge could not be had in this run, so nobody can say whether that one has it; only for a torrent that was played (or kept, or resumed) meanwhile |
 
   The first that fits, in that order, over all bridges whose list names it. A page may know `not-here` too; this bridge
   never sends it (there is no system any more where it cannot). A page must take a word it does not know as `null`.
