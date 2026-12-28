@@ -47,6 +47,7 @@ const PIVOT_OF = {
   bridge: null,
   network: null,
   backup: null,
+  playback: null,
   about: null, // the front page, at any time (front.js)
   remote: null // a layer over whatever page is open (pad-mount.js overPage)
 }
@@ -170,6 +171,7 @@ export function parseRoute (hash = '') {
     case 'settings':
       if (n === 1 || (n === 2 && a === 'plugins')) return { view: 'plugins', query }
       if (n === 2 && (a === 'bridge' || a === 'network')) return { view: a, query }
+      if (n === 2 && a === 'playback') return { view: 'playback', query: {} } // what the page does when it plays
       if (n === 2 && a === 'backup') return { view: 'backup', query: {} } // export and import the library
       return home()
     case 'remote': return n === 1 ? { view: 'remote', query: {} } : home() // this device as another Mote's remote
@@ -291,6 +293,7 @@ export const href = {
   bridges: () => '#/devices',
   on: id => '#/devices/' + id,
   backup: () => '#/settings/backup',
+  playback: () => '#/settings/playback',
   // q: the words of a search in the tab
   plugin: (pid, tab, path = '', q = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '') + (q ? '?q=' + enc(q) : '')
 }

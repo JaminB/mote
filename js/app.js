@@ -14,7 +14,9 @@ import { rowMenu, actAfter } from './rowmenu.js'
 import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { createAhead, createDecks, deviceOf, mayLoad } from './decks.js'
+import { createAhead, createDecks, deviceOf, mayLoad, volumeWords } from './decks.js'
+import { FADES, fadeOf, fadePref, fadeWords } from './fades.js'
+import { createFader, fadeDock } from './fader.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
 import { COVER, VISUALS, artSize, createGivenUp, createStage, givenUpLine, pictureOf, pictureWords } from './visuals.js'
 import { sceneDraw } from './visual-scene.js'
@@ -165,7 +167,7 @@ const PAD_ACTIONS = {
   'offer-close': () => { const b = tv?.upCard?.querySelector('.un-stop'); b?.click(); return !!b },
   'vol-up': () => padVolume('vol-up'),
   'vol-down': () => padVolume('vol-down'),
-  mute: () => { const m = padMedia(); if (!m) return false; m.muted = !m.muted; return true }
+  mute: () => { const m = padSound(); if (!m) return false; m.muted = !m.muted; return true }
 }
 // Up here because a page opened at the remotes pane draws it at boot (padSay, near the end of the file).
 // Only the time in it moves, once a minute: written in place, so a link in it keeps the focus, and not read
@@ -1808,6 +1810,7 @@ async function drawRoute () {
       case 'on': return showRemote()
       case 'apps': return showApps()
       case 'backup': return showBackup()
+      case 'playback': return showPlayback()
       case 'plugin': return await showPluginTab(r)
       default: return showSection(r)
     }
@@ -4414,7 +4417,7 @@ async function openFile (hash, idx, order) {
   const endOpening = () => {
     if (!opening || S.opening !== opening) return
     DO.failed(S)
-    decks.drop() // it may be the one that waits
+    dropNext()
     renderDock()
     gc(true)
   }
@@ -5579,7 +5582,7 @@ function goBack () {
   moveBook(at, t, { quiet: true })
 }
 function setSleep (choice) {
-  audio.volume = 1
+  decks.level = 1
   if (choice) lib.setPref('sleep', String(choice))
   sleeper.set(choice, { time: bookNow() || 0, chapter: dk.mark })
   drawTime()
@@ -5601,11 +5604,11 @@ function tickBook () {
   const left = markLeft(marks, dk.mark, chapters, bookNow())
   const r = sleeper.tick({ chapter: dk.mark, chapterLeft: left == null ? Infinity : left / (audio.playbackRate || 1) })
   if (!r) return
-  audio.volume = r.gain
+  decks.level = r.gain
   if (!r.stop) return
   const now = bookNow()
   audio.pause()
-  audio.volume = 1
+  decks.level = 1
   if (now != null && r.time != null && now - r.time > 60) { wayBack.keep(r.time); lib.setPref('awake', dk.book.b.id + '|' + Math.floor(r.time)) }
   drawTime()
 }
@@ -5671,6 +5674,15 @@ const DS = { waiting: false, recv: -1, recvAt: 0, busy: false, said: '', ownFs: 
 DS.lab = h('span', { class: 'dl' }); DS.det = h('span', { class: 'dd' })
 DS.box = h('div', { class: 'dstate' }, h('span', { class: 'dspin', 'aria-hidden': 'true' }), DS.lab, DS.det)
 DS.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
+// a volume below full, from a remote: the page has no other way to undo it
+DS.vol = h('button', { class: 'volb', type: 'button', hidden: true, title: 'Back to full volume', onclick: () => { decks.rise(1) } })
+decks.volumed(() => {
+  const words = volumeWords(decks)
+  if (words) { setText(DS.vol, words); DS.vol.setAttribute('aria-label', words + ', back to full') }
+  else if (document.activeElement === DS.vol) quietly(() => dock.querySelector('.ctl > .go')?.focus({ preventScroll: true }))
+  DS.vol.hidden = !words
+  padSoon()
+})
 DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('full')), { cls: 'fullb', tip: 'Full screen (f)' })
 
 /* the playing view: the dock's full screen for music (playing.js). Its parts stay for the whole visit, so a new song neither
@@ -5709,7 +5721,9 @@ function sameRecording (o) {
 // torrent has connected. Something else in the dock stops where it is (its place is kept).
 function startOpening (hash, idx, order = orderOf(hash, idx)) {
   if (S.play && !sameRecording({ hash, idx })) {
-    savePlace(); lib.flush(); pauseAudio(); sleeper.set(0); wayBack.clear(); audio.volume = 1
+    savePlace(); lib.flush()
+    if (!fader.own) fader.leave(!!order)
+    sleeper.set(0); wayBack.clear(); decks.level = 1
     dk = null // the paused dock's handlers must not act on the book coming in
   }
   S.over = null
@@ -5720,7 +5734,7 @@ function startOpening (hash, idx, order = orderOf(hash, idx)) {
   gc(true)
   return o
 }
-function cancelOpening () { DO.failed(S, true); decks.drop(); renderDock(); gc(true) }
+function cancelOpening () { DO.failed(S, true); dropNext(); renderDock(); gc(true) }
 function drawOpening () {
   const { hash, idx } = S.opening
   const e = lib.get(hash); const f = e?.files?.[idx]
@@ -6077,7 +6091,7 @@ function makeArt () {
 }
 for (const type of ['play', 'pause', 'playing', 'seeked']) hear(type, lookStage)
 hear('loadedmetadata', () => { VZ.tap?.fresh(); lookStage() })
-// The next song took over in the other element (decks.js): from here on it is the one to listen to. Loaded ahead, it is not yet.
+// The next song took over in the other element (decks.js): from here on it is the one to listen to. Loaded ahead, or not yet half way through a fade, it is not.
 decks.turned(el => { picturing(() => VZ.tap?.turn(el)); lookStage() })
 document.addEventListener('visibilitychange', lookStage)
 for (const q of [CALM, CONTRAST, FORCED]) q.addEventListener('change', lookStage)
@@ -6167,20 +6181,23 @@ let audioAsk = 0 // the latest request to play (or stop): an older one still wai
 async function playAudio (t, idx, opening = null) {
   const ask = ++audioAsk
   await engine.readyToStream().catch(() => {})
+  await decks.leaving // the song left by hand goes quiet first
   if (ask !== audioAsk || (opening && S.opening !== opening)) return
   const hash = t.infoHash
   const e = lib.get(hash)
   const f = t.files[idx]
   const book = bookAt(hash, idx)
   // leaving for something else keeps the place; within a book the place is where it goes next
-  if (dk?.book && dk.book.b.id !== book?.b.id) { savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1 }
+  if (dk?.book && dk.book.b.id !== book?.b.id) { savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1 }
   S.over = null
   S.going = null
   pausedAt = 0
   DO.plays(S, { hash, idx, kept: nowSec() }, opening?.order)
   if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
   S.wayBack = null; early = null
+  if (!sameSong(decks.held, { h: hash, i: idx })) fader.end()
   dud = null; decks.settle()
+  const faded = decks.fading
   const taken = decks.take({ h: hash, i: idx }, f.streamURL) // it waits in the other element: that one plays now
   audio = decks.now
   updateViewing()
@@ -6207,13 +6224,18 @@ async function playAudio (t, idx, opening = null) {
     // a place worked out from estimated lengths can lie just past the real end
     if (book && want.exact != null && isFinite(audio.duration)) want.exact = Math.min(want.exact, Math.max(0, audio.duration - 1))
     const at = startAt({ ...want, duration: audio.duration })
-    if (at != null) audio.currentTime = at
+    // one taken stands at its start already, or is past it
+    if (taken ? (at ?? 0) !== taken.at : at != null) audio.currentTime = at ?? 0
     audio.onloadedmetadata = null
     if (S.play) delete S.play.from
     if (dk?.book) { dk.book = bookAt(hash, idx) || dk.book; dk.mark = -1; drawTime() }
   }
   if (!taken) audio.onloadedmetadata = placed
-  else {
+  else if (faded) {
+    DS.waiting = false
+    placed()
+    decks.sounds()
+  } else {
     DS.waiting = false // that was the other one's
     placed()
     // it did not play after all: the element that played before loads the song, as it always did
@@ -6229,7 +6251,8 @@ async function playAudio (t, idx, opening = null) {
     }
   }
   const mine = dud
-  if (hold || convert) { dud = null; decks.settle() } else {
+  if (faded && taken) setTimeout(() => { if (!audio.paused) audio.dispatchEvent(new Event('play')) }) // it began while nobody listened to it
+  else if (hold || convert) { dud = null; decks.settle() } else {
     audio.play().then(() => { if (mine && dud === mine) { dud = null; decks.sounds() } }, err => {
       if (!mine || dud !== mine) return
       if (err.name === 'AbortError') { dud = null; decks.settle() } else dud(err.name === 'NotAllowedError') // AbortError: stopped, or something else came
@@ -6255,6 +6278,7 @@ const heldPause = () => !!dc?.player?.expectPause
 function pauseAudio () {
   if (dc) { dc.want = false; dc.player?.pause() }
   audio.pause()
+  fader.end() // silent already: it makes what is left as loud as ever
   syncPlayIcon(); drawState()
 }
 function playElement () {
@@ -6346,15 +6370,15 @@ async function startConverter (c) {
 }
 
 // A song's dock is built anew at each step: the button pressed keeps the focus, once it can be pressed again.
-const dockKey = b => b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.keys(SB).find(k => SB[k] === b)
+const dockKey = b => b === DS.vol ? 'vol' : !SB ? null : b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.keys(SB).find(k => SB[k] === b)
 function renderDock () {
-  if (SB && dock.contains(document.activeElement)) DS.focus = dockKey(document.activeElement)
+  if (dock.contains(document.activeElement)) DS.focus = dockKey(document.activeElement) || DS.focus
   drawDock()
   drawSounds()
   dressFull()
   if (!DS.focus) return
-  const b = SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
-  if (b && document.activeElement === document.body) { if (b.disabled) return; quietly(() => b.focus({ preventScroll: true })) }
+  const b = DS.focus === 'vol' ? DS.vol : SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
+  if (b && document.activeElement === document.body) { if (b.disabled || !b.isConnected) return; quietly(() => b.focus({ preventScroll: true })) }
   DS.focus = null
 }
 function drawDock () {
@@ -6403,7 +6427,7 @@ function drawDock () {
       book
         ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
         : h('div', { class: 'ar' }, playingLine(m) || e.n),
-      h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
+      h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur, DS.vol)),
     h('div', { class: 'ctl' },
       // .tp: the transport a remote reaches in the full-screen dock (pad-focus.js)
       SB?.shuffle,
@@ -6588,7 +6612,7 @@ function songAfter () {
   if (!S.play || S.opening || S.kept || dk?.book) return null
   const now = songNow()
   const to = now && songStep('end', now)
-  return to?.song && acts(to.song.h) ? to.song : null
+  return to?.song && acts(to.song.h) ? { ...to.song, fresh: to.fresh } : null
 }
 // Shortly before the end it is loaded into the other element. What waits there is looked at again when it is wanted
 // (decks.take): a queue, an order or a torrent that changed costs nothing but the head start.
@@ -6597,16 +6621,16 @@ const ahead = createAhead()
 let early = null // the torrent opened for it, until its turn
 function readyNext () {
   // a last timeupdate comes after the browser says paused, and before ended; what is on its way may be what waits
-  if (audio.ended || S.opening) return
+  if (audio.ended || S.opening || (decks.fading && !decks.held)) return
   if (Date.now() - readyAt < 1000) return
   readyAt = Date.now()
   const { paused, duration, buffered } = audio
-  const may = mayLoad({ device: DEVICE, hidden: document.hidden || away, book: !!dk?.book, converting: !!dc, paused, at: audio.currentTime, duration, rate: audio.playbackRate, buffered })
+  const may = mayLoad({ device: DEVICE, hidden: document.hidden || away, book: !!dk?.book, converting: !!dc, paused, at: audio.currentTime, duration, rate: audio.playbackRate, buffered, fade: fadeOf(lib.pref('fade')) })
   const to = may ? songAfter() : null
   if (!to) return decks.drop()
   const t = S.live.get(to.h)
   const f = t?.ready && t.files[to.i]
-  if (f && !convertFirst(f.path, type => audio.canPlayType(type))) decks.load(to, f.streamURL); else decks.drop()
+  if (f && !convertFirst(f.path, type => audio.canPlayType(type))) decks.load(to, f.streamURL, duration => startAt({ start: to.fresh ? 0 : null, saved: lib.get(to.h)?.pos?.[to.i]?.[0], duration })); else decks.drop()
   if (ahead(S.play, to, t)) openEarly(to.h) // its torrent is not open yet: what the end of this song would do
 }
 // One that fails is let go of without a word: at the song's turn it is opened anew, and that says what is wrong.
@@ -6626,8 +6650,33 @@ function tidyNext () {
 const sameSong = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
 decks.changed(() => updateViewing())
 hear('timeupdate', readyNext)
-hear('pause', () => { if (!audio.ended) decks.drop() })
-addEventListener('visibilitychange', () => { if (document.hidden && DEVICE === 'android') decks.drop() })
+addEventListener('visibilitychange', () => {
+  if (!awayPhone()) return
+  fader.end(); decks.drop()
+})
+// What was asked for does not come: it may be the one that waits, or sounds already under the last seconds of this one.
+function dropNext () {
+  if (decks.fading) audio.pause()
+  decks.drop()
+}
+
+/* ---- songs that run into each other (fader.js; when and how loud: fades.js; the two elements: decks.js) ---- */
+const awayPhone = () => (document.hidden || away) && (DEVICE === 'android' || DEVICE === 'ios')
+const fader = createFader(decks, fadeDock({
+  S,
+  around,
+  song: () => songNow(),
+  next: () => songAfter(),
+  film: () => !theater.hidden,
+  book: () => dk?.book,
+  converting: () => dc,
+  away: awayPhone,
+  hidden: () => document.hidden || away,
+  setting: () => fadeOf(lib.pref('fade')),
+  step: song => stepSong('end', song),
+  pause: () => pauseAudio(),
+  progress: (...heard) => lib.setProgress(...heard)
+}))
 function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
@@ -6902,7 +6951,7 @@ function drawQueue () {
   const k = queueFocus(had, at, S.queue)
   ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
-function stopAudio () { dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); gc(true); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
+function stopAudio () { audio.pause(); fader.end(); dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1; audioAsk++; dropConversion(false); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); gc(true); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 hear('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
@@ -6916,7 +6965,7 @@ hear('pause', () => {
   if (heldPause()) return // the converter waits for sound: not the listener's pause (a fading timer keeps its volume)
   if (!dk?.book || !S.play || S.play.from != null) return
   pausedAt = Date.now()
-  audio.volume = 1
+  decks.level = 1
   // the next device should find this place now, not in a minute
   lib.flush().then(() => sync.flush()).catch(() => {})
 })
@@ -6955,7 +7004,7 @@ function viewingNext () {
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
-const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
+const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
 // The user's stop in the app's notification: also a film or a song that is still being fetched, held or converted must not begin.
 let restedAt = 0
 function rest () {
@@ -7012,7 +7061,7 @@ addEventListener('pagehide', () => {
   if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
   VW.sender.released()
 })
-hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song) stepSong('end', song); else stepAudio(1) } } })
+hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false
@@ -7046,6 +7095,7 @@ async function reloadAudio (delay = 0) {
 setInterval(() => { if (S.play && !heldFor(dlSnap(), S.play.hash, S.play.idx) && audioGuard.sample({ t: audio.currentTime, playing: !audio.paused && !audio.ended && !audio.seeking && !audio.error, now: Date.now() })) reloadAudio() }, 1000)
 hear('error', () => {
   if (dud) return void dud(false)
+  fader.end()
   if (!S.play || dc) return // a converted file's stand-in is in memory; the converter reports its own failures
   const wait = audioGuard.error()
   if (wait != null) return void reloadAudio(wait)
@@ -7724,8 +7774,7 @@ function setBookRate (r) {
 }
 function setRate (r) {
   if (!playingBook()) musicRate = r
-  audio.defaultPlaybackRate = r
-  audio.playbackRate = r
+  decks.rate = r
   // a speed that is not a preset (a plugin may set 1.1) gets its own option, so the dock shows it
   if (dk?.rate) { dk.rate.replaceChildren(...rateChoices(r, dk.book ? BOOK_RATES : undefined).map(x => h('option', { value: String(x) }, x + '×'))); dk.rate.value = String(r) }
 }
@@ -9793,6 +9842,27 @@ function showPlugins ({ quiet = false } = {}) {
   }
 }
 
+/* ---- settings, playback: what the page itself does when it plays, with or without a bridge ---- */
+function showPlayback ({ quiet = false } = {}) {
+  const r = pageRoute()
+  if (r.view !== 'playback') return
+  if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
+  renderTabs(r); renderSubnav(null)
+  if (document.activeElement !== qInput) qInput.value = ''
+  document.title = 'playback · Mote'
+  const now = decks.can ? fadeOf(lib.pref('fade')) : 0
+  const fk = focusKeyOf(document.activeElement)
+  view.replaceChildren(
+    h('h1', { class: 'display' }, 'playback'),
+    h('p', { class: 'small' }, 'Kept in this browser.'),
+    h('div', { class: 'bset' }, h('div', { class: 'bfield' },
+      h('label', { class: 'field', for: 'set-fade' }, 'fade between songs', h('span', {},
+        h('select', { id: 'set-fade', data: { k: 'set-fade' }, disabled: !decks.can || null, 'aria-describedby': 'set-fade-n', onchange: ev => { lib.setPref('fade', fadePref(+ev.target.value)); showPlayback({ quiet: true }) } },
+          FADES.map(n => h('option', { value: String(n), selected: n === now || null }, n ? n + ' seconds' : 'off'))))),
+      h('small', { id: 'set-fade-n', 'aria-live': 'polite' }, fadeWords(now, decks).map(t => h('span', { class: 'bnote' }, t))))))
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+}
+
 /* ------------------------------------------------------------------- backup */
 // Export and import the library as one file. Every decision and every word is in libfile.js and
 // libplan.js; this only draws them. The pending file and the undo record live here, in memory: a
@@ -10829,7 +10899,9 @@ addEventListener('transitionend', () => padRing(), true) // a tile's lift
 
 function padMedia () { return !theater.hidden ? tv?.video : S.play ? audio : null }
 
-function padVolume (k) { const m = padMedia(); if (!m) return false; m.muted = false; m.volume = nextVolume(m.volume, k); return true }
+// what has the listener's volume: the dock's is not that of its element, which may be fading
+function padSound () { return !theater.hidden ? tv?.video : S.play ? decks : null }
+function padVolume (k) { const m = padSound(); if (!m) return false; m.muted = false; m.volume = nextVolume(m.volume, k); return true }
 
 function padKey (k) {
   PAD.land = '' // a press after a search or home: focus on its start is no longer wanted (they ask again)
@@ -10877,7 +10949,7 @@ function padDo (s, m) {
     else if (S.play && bookNow() != null) seekBook(seekTarget(m.to, +dk.seek.max))
     else if (S.play) audio.currentTime = seekTarget(m.to, audio.duration)
     else ok = false
-  } else if (m.t === 'vol') { const v = padMedia(); if (v) { v.muted = false; v.volume = m.v } else ok = false } else if (m.t === 'go') ok = padGoTo(m.to)
+  } else if (m.t === 'vol') { const v = padSound(); if (v) { v.muted = false; v.volume = m.v } else ok = false } else if (m.t === 'go') ok = padGoTo(m.to)
   else if (m.t === 'sub') ok = padSub(m.i)
   else if (m.t === 'rate') ok = padRate(m.v)
   if (movedFocus(m, ok)) PAD.focusAt = Date.now()
@@ -10953,7 +11025,7 @@ function padPlay () {
     const e = lib.get(hh); const f = e?.files?.[i]
     const place = S.kept && comePlace()
     return playState({
-      kind: 'audio', title: f?.m.title || f?.p.split('/').pop() || '', sub: f?.m.artist || e?.n || '', pos: place?.at || 0, dur: place?.dur || 0, paused: true, loading: !place, vol: audio.volume, muted: audio.muted,
+      kind: 'audio', title: f?.m.title || f?.p.split('/').pop() || '', sub: f?.m.artist || e?.n || '', pos: place?.at || 0, dur: place?.dur || 0, paused: true, loading: !place, vol: decks.volume, muted: decks.muted,
       art: padPic(SB.cover), prev: true, next: SB.next
     }, now)
   }
@@ -10965,7 +11037,7 @@ function padPlay () {
   const marks = book?.marks || []
   const n = marks.length > 1 ? (dk.mark >= 0 ? dk.mark : markAt(marks, book.at, playhead())) : -1
   return playState({
-    kind: book ? 'book' : 'audio', title, sub, pos: bt ?? audio.currentTime, dur: bt != null ? +dk.seek.max : audio.duration, paused: audio.paused, rate: audio.playbackRate, vol: audio.volume, muted: audio.muted,
+    kind: book ? 'book' : 'audio', title, sub, pos: bt ?? audio.currentTime, dur: bt != null ? +dk.seek.max : audio.duration, paused: audio.paused, rate: audio.playbackRate, vol: decks.volume, muted: decks.muted,
     art: padPic(dk?.cover), shape: 'square', prev: book ? marks.length > 1 : !!SB || !!dk?.prev, next: book ? marks.length > 1 : SB ? SB.next : !!dk?.next,
     chap: n >= 0 ? { i: n, n: marks.length, title: marks[n].title || '' } : null,
     rates: book ? phoneRates(audio.playbackRate) : []
@@ -11009,7 +11081,7 @@ function padSend (force = false) {
 function padSoon () { if (PAD.host?.sessions().length) { clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 80) } }
 for (const ev of ['play', 'pause', 'seeked', 'volumechange', 'ratechange', 'loadedmetadata', 'emptied']) {
   document.addEventListener(ev, padSoon, true) // the theater's video (media events do not bubble; capture reaches them)
-  hear(ev, padSoon) // the dock's element is not in the document
+  hear(ev, () => { if (ev !== 'volumechange' || !decks.fading) padSoon() }) // the dock's element is not in the document
 }
 for (const ev of ['focusin', 'focusout', 'hashchange']) addEventListener(ev, padSoon)
 // a mouse or a key here ends remote focus mode: the focus ring goes back to the page's own

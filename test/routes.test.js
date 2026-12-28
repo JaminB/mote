@@ -266,7 +266,7 @@ describe('plugins', () => {
     expect(parseRoute('#/x/org.example.books/shelf')).toEqual({ view: 'plugin', pid: 'org.example.books', tab: 'shelf', path: '', query: {} })
     expect(parseRoute('#/x/org.example.books/shelf/book/abc')).toMatchObject({ path: 'book/abc' })
     // a plugin tab called as one of the settings tabs: each has an address of its own
-    for (const t of ['network', 'backup']) {
+    for (const t of ['network', 'backup', 'playback']) {
       expect(parseRoute('#/settings/' + t).view).toBe(t)
       expect(parseRoute(`#/x/org.example.${t}/${t}`)).toEqual({ view: 'plugin', pid: 'org.example.' + t, tab: t, path: '', query: {} })
     }
@@ -347,6 +347,8 @@ describe('bridge', () => {
     expect(href.network()).toBe('#/settings/network')
     expect(parseRoute('#/settings/network')).toEqual({ view: 'network', query: {} })
     expect(parseRoute('#/settings/network/x').view).toBe('home')
+    expect(href.playback()).toBe('#/settings/playback')
+    expect(parseRoute('#/settings/playback/x').view).toBe('home')
     expect(pivotOf(parseRoute('#/settings/network'))).toBeNull()
   })
   it('has its own page under settings, under no pivot', () => {
