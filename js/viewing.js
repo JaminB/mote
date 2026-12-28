@@ -20,6 +20,9 @@ export function newClientId (rand = n => crypto.getRandomValues(new Uint8Array(n
 
 const HASH = /^[0-9a-f]{40}$/
 
+/** The dock's file for the lease: only what is in the audio element. A song that came back after a reload (kept) holds nothing before play. */
+export const dockFile = ({ play }) => play ? { hash: play.hash, idx: play.idx } : null
+
 /**
  * players: [{ hash, idx, playing, pausedFor, ended, hidden }] -> { watch, idle }: lists of [hash, idx],
  * deduplicated, a file watched by one player never idle because of another, at most MAX_ENTRIES each.
@@ -113,7 +116,7 @@ export function wishes ({ failed = false, phase = 'playing', wantPlay = false, s
  * either lease, so the next update() sends whatever is wanted then, an empty one included.
  */
 export function createLeaseSender ({ send, clock = Date.now }) {
-  let last = null; let sentAt = 0; let doubt = false; let busy = false; let next = emptyLease(); let gen = 0
+  let last = null; let sentAt = 0; let doubt = false; let busy = false; let next = emptyLease(); let gen = 0; let away = false
   async function pump () {
     if (busy) return
     busy = true
@@ -128,11 +131,19 @@ export function createLeaseSender ({ send, clock = Date.now }) {
     if (mine === gen) busy = false
   }
   return {
-    update (lease) { next = lease; return pump() },
+    update (lease) { if (away) return; next = lease; return pump() },
     /** The bridge may hold a lease of this page. */
     holds: () => busy || doubt || !isEmpty(last),
-    /** The page let go by other means (pagehide): whatever is in flight no longer counts. */
-    released () { gen++; busy = false; doubt = false; last = emptyLease(); next = emptyLease() }
+    /**
+     * The page let go by other means (pagehide): whatever is in flight no longer counts, and nothing more is sent. The
+     * browser says "hidden" only after pagehide, while a song still counts as playing: that took the lease again.
+     */
+    released () { away = true; gen++; busy = false; doubt = false; last = emptyLease(); next = emptyLease() },
+    /**
+     * The page is here after all: shown again (pageshow), or in sight (hidden false). Not only a page the browser kept: one
+     * that lives on after pagehide must keep the bridge fetching what it plays.
+     */
+    back (hidden = false) { if (!hidden) away = false }
   }
 }
 
