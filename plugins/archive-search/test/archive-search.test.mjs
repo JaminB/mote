@@ -39,6 +39,11 @@ describe('archive-search: the definition against saved answers', () => {
       expect(f.imdb, f.title).toMatch(/^tt\d+$/)
     }
   })
+  it('has no film twice, and shows each of them within three days', () => {
+    const { items, show } = pkg.sources.classics.lists.classics
+    for (const k of ['id', 'imdb', 'infoHash']) expect(new Set(items.map(f => f[k])).size).toBe(items.length)
+    expect(show * 3).toBeGreaterThanOrEqual(items.length)
+  })
   it('reads etree\'s feed on a press only and at most every half hour', () => {
     expect(pkg.sources.etree.lists.concerts).toMatchObject({ onPress: true, reuse: 1800, bridge: true })
     expect(Object.values(pkg.sources.etree.requests).map(r => r.url)).toEqual(['https://bt.etree.org/rss/bt_etree_org.rdf'])
@@ -105,7 +110,8 @@ describe('archive-search: in the host', () => {
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     check(v, { hosts: pkg.manifest.hosts, own: true })
-    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 7, true]])
+    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 30, true]])
+    expect(v.children.find(c => c.title === 'classic films').children).toHaveLength(14)
     expect(v.children.at(-1)).toMatchObject({ type: 'row', children: [{ label: 'show live concerts' }] })
     expect(net.asked).toEqual([])
     const item = await p.call('view', { tab: 'browse', path: 'item/classics/classics/suddenly' })
