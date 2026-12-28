@@ -1,7 +1,24 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createDecks } from '../js/decks.js'
-import { createFader } from '../js/fader.js'
+import { createFader, fadeDock } from '../js/fader.js'
 import { Deck, standInClock } from './fakedeck.js'
+
+describe('what the page tells it of the dock', () => {
+  const S = { play: { hash: 'a', idx: 1, kept: 5 }, opening: null }
+  let book = null; let dc = null; const heard = []
+  const film = () => true
+  const dock = fadeDock({ S, film, around: (hash, idx) => ({ prev: null, next: { h: hash, i: idx + 1 } }), book: () => book, converting: () => dc, progress: (...x) => heard.push(x) })
+  it('the play, the neighbour, what is on its way, and the rest as given', () => {
+    expect([dock.play() === S.play, dock.neighbour(), dock.opening(), dock.film === film]).toEqual([true, { h: 'a', i: 2 }, null, true])
+    S.opening = { hash: 'b', idx: 3 }; expect(dock.opening()).toEqual({ h: 'b', i: 3 })
+  })
+  it('a converted file is as little a song as a book', () => {
+    expect(dock.book()).toBe(false)
+    dc = {}; expect(dock.book()).toBe(true)
+    dc = null; book = {}; expect(dock.book()).toBe(true)
+  })
+  it('how far a play was heard, by its file', () => { dock.heard(S.play, 12, 200); expect(heard).toEqual([['a', 1, 12, 200]]) })
+})
 
 // The dock as far as it matters: two songs, "one" plays and "two" waits.
 describe('the dock while songs fade', () => {

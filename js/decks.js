@@ -8,6 +8,7 @@ const LEAD = 20 // seconds before the end, or before the fade
 const FAILS = 3 // songs in a row that the second element could not load: then it is left alone
 const LATE = 400 // ms between two steps of a fade: a tab that is held back makes no curve
 const STILL = 500 // ms without a move: the song that goes quiet has stopped, though it never ended
+const RISE = 0.1 // of full: a tab that is held back must not come back loud all at once
 const TICK = 25 // ms between two steps of what is set in motion here
 const TO_END = 1 // seconds: a length worked out from the bit rate can lie past what there is
 
@@ -88,13 +89,13 @@ export function createDecks (make) {
     sound()
     for (const fn of told) fn(now)
   }
-  // step(p) from 0 to 1 in so many seconds by the clock, however seldom the timer comes; it stops when step says false
+  // step(p): p from 0 to 1 in so many seconds by the clock, however seldom the timer comes, until step says false
   const during = (seconds, step, { clock = () => performance.now(), timers = globalThis } = {}) => {
     const from = clock()
     const timer = timers.setInterval(() => {
       const p = Math.min(1, (clock() - from) / 1000 / seconds)
       let on = false
-      try { on = step(p) && p < 1 } finally { if (!on) stop() }
+      try { on = step(p) } finally { if (!on) stop() }
     }, TICK)
     const stop = () => timers.clearInterval(timer)
     return stop
@@ -114,16 +115,15 @@ export function createDecks (make) {
     get volume () { return settable ? volume : now.volume },
     set volume (v) { stay(); volume = v; sound(); volumed() },
     get muted () { return now.muted },
-    set muted (v) { now.muted = v; if (fade) alike(other, now); volumed() },
+    set muted (v) { if (v) stay(); now.muted = v; if (fade) alike(other, now); volumed() },
     /** fn(): the listener's volume changed, or whether it is muted. */
     volumed (fn) { volumed = fn },
-    /** The listener's volume goes back to full in so many seconds, from silence when it was muted. Setting one stops it. */
+    /** The listener's volume goes back to full in so many seconds, from silence when it was muted, and never by a leap. Setting one stops it, and so does muting. */
     rise (seconds, by) {
       stay()
-      if (now.muted) { this.muted = false; volume = 0 }
+      if (now.muted) { volume = 0; sound(); this.muted = false }
       const from = volume
-      sound(); volumed()
-      rising = during(seconds, p => { volume = from + (1 - from) * p; sound(); volumed(); return true }, by)
+      rising = during(seconds, p => { volume = Math.min(volume + RISE, from + (1 - from) * p); sound(); volumed(); return volume < 1 }, by)
     },
     set level (v) { level = v; sound() },
     set rate (r) { now.defaultPlaybackRate = r; now.playbackRate = r; if (fade) alike(other, now) },

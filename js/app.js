@@ -16,7 +16,7 @@ import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
 import { createDecks, deviceOf, mayLoad, volumeWords } from './decks.js'
 import { FADES, fadeOf, fadePref, fadeWords } from './fades.js'
-import { createFader } from './fader.js'
+import { createFader, fadeDock } from './fader.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
@@ -5660,14 +5660,14 @@ async function startConverter (c) {
 }
 
 // A song's dock is built anew at each step: the button pressed keeps the focus, once it can be pressed again.
-const dockKey = b => b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.keys(SB).find(k => SB[k] === b)
+const dockKey = b => b === DS.vol ? 'vol' : !SB ? null : b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.keys(SB).find(k => SB[k] === b)
 function renderDock () {
-  if (SB && dock.contains(document.activeElement)) DS.focus = dockKey(document.activeElement)
+  if (dock.contains(document.activeElement)) DS.focus = dockKey(document.activeElement) || DS.focus
   drawDock()
   dressFull()
   if (!DS.focus) return
-  const b = SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
-  if (b && document.activeElement === document.body) { if (b.disabled) return; quietly(() => b.focus({ preventScroll: true })) }
+  const b = DS.focus === 'vol' ? DS.vol : SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
+  if (b && document.activeElement === document.body) { if (b.disabled || !b.isConnected) return; quietly(() => b.focus({ preventScroll: true })) }
   DS.focus = null
 }
 function drawDock () {
@@ -5931,20 +5931,20 @@ function dropNext () {
 
 /* ---- songs that run into each other (fader.js; when and how loud: fades.js; the two elements: decks.js) ---- */
 const awayPhone = () => document.hidden && (DEVICE === 'android' || DEVICE === 'ios')
-const fader = createFader(decks, {
-  play: () => S.play,
+const fader = createFader(decks, fadeDock({
+  S,
+  around,
   song: () => songNow(),
   next: () => songAfter(),
-  neighbour: () => around(S.play.hash, S.play.idx).next,
-  opening: () => S.opening && { h: S.opening.hash, i: S.opening.idx },
   film: () => !theater.hidden,
-  book: () => !!dk?.book || !!dc,
+  book: () => dk?.book,
+  converting: () => dc,
   away: awayPhone,
   setting: () => fadeOf(lib.pref('fade')),
   step: song => stepSong('end', song),
   pause: () => pauseAudio(),
-  heard: (play, at, duration) => lib.setProgress(play.hash, play.idx, at, duration)
-})
+  progress: (...heard) => lib.setProgress(...heard)
+}))
 function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
