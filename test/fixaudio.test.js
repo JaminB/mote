@@ -72,14 +72,15 @@ function sound (args) {
 }
 const place = (cell, k = 0, rate = 1) => (Math.round(cell * 2 / rate * 48000) + k) % 30000
 const left = (player, cell, k = 0) => Math.round(player.chunks.get(cell).buf.getChannelData(0)[k] * 32768)
-function playing ({ gate = () => {}, read = () => {}, make = sound, report = () => {} } = {}) {
+const NO_SOUND = [DTS, 'Cannot determine format of input stream 0:1 after EOF']
+function playing ({ gate = () => {}, read = () => {}, make = sound, report = () => {}, cells = true, hole = () => false } = {}) {
   vi.stubGlobal('AudioContext', Output)
   vi.stubGlobal('AudioBuffer', class { constructor ({ length, sampleRate }) { this.length = length; this.duration = length / sampleRate; this.data = [new Float32Array(length), new Float32Array(length)] } getChannelData (i) { return this.data[i] } })
   const runs = []; const reads = []
-  converter(async args => { runs.push(args); await gate(args); return { out: make(args) } })
+  converter(async args => { runs.push(args); await gate(args); return hole(+args[args.indexOf('-ss') + 1]) ? { code: 1, log: NO_SOUND } : { out: make(args) } })
   const slicer = { start: 0, duration: 600, header: async () => new Uint8Array(1), body: async (a, b, o) => { reads.push({ a, b, ...o }); await read(reads.at(-1), reads.length); const n = (b - a) * 1000; o.onBytes(n, n); return new Uint8Array(n) } }
   const video = new Video()
-  const player = new PcmPlayer({ slicer }, video, report, { cells: true })
+  const player = new PcmPlayer({ slicer }, video, report, { cells })
   return { player, video, runs, reads }
 }
 const aborted = signal => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))))
@@ -136,6 +137,18 @@ describe('PcmPlayer with cells', () => {
     await player.start(true); await until(() => has(player, 0, 10))
     expect(tails(reads)).toEqual([0.25, 1, 4, 0.25])
     player.destroy()
+  })
+  it('makes nothing twice in 10 s chunks, where the slice holds no sound, and at the end of the film', async () => {
+    const short = args => sound(args).slice(0, 48000 * 4)
+    const whole = playing({ make: short, cells: false })
+    await whole.player.start(true); await until(() => has(whole.player, 0, 2))
+    expect(whole.reads[1].a).not.toBe(whole.reads[0].a); whole.player.destroy()
+    const none = playing({ hole: ss => ss < 2 })
+    await none.player.start(true); await until(() => has(none.player, 0, 10))
+    expect(tails(none.reads)).toEqual([0.25]); none.player.destroy()
+    const end = playing({ make: args => sound(args).slice(0, Math.max(4, Math.round((599 - +args[args.indexOf('-ss') + 1]) * 48000) * 4)) })
+    end.video.at = 590; await end.player.start(true); await until(() => has(end.player, 295, 300))
+    expect(tails(end.reads)).toEqual([0.25]); end.player.destroy()
   })
   it('a second seek into what is being read keeps the read, one elsewhere drops it, which is no failure', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
