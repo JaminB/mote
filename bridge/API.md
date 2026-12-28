@@ -1418,8 +1418,8 @@ version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 Added in 0.10.2 (`door.rs`), Windows and Linux: the owner's choice whether browsers on this computer may get the
 pairing by themselves, at [the door](#the-door-post-hello). Body, at most 64 bytes: `{"on": true|false}`,
 `{"told": true}` or both, nothing else. It is saved, then the door is opened or closed, then this answers with
-`GET /bridge`'s body; `400` for another body, `409` where `door` of `GET /bridge` is `null`, `500` when it could not
-be saved (nothing changes then).
+`GET /bridge`'s body; `400` for another body, `409` where `door` of `GET /bridge` is `null`, and for `"on": true` between
+a [new pairing](#post-tokenpairingrotate) and the restart, `500` when it could not be saved (nothing changes then).
 
 `open`, `port`: whether it is open, and where. `inUse`: ports that another program had when it was opened. `why`: why it
 is shut although `on` is `true` and `unreadable` `null`: `untold`, or `ports` (none of the three was free; the next
@@ -1608,7 +1608,7 @@ measurement and the DHT sample weigh against it).
 
 Answers `202 {"restarting": true}`, then shuts down as Ctrl+C does (library saved, torrents paused)
 and starts the same executable again (the program path it read once at start, so after an update it
-is the new program at the same path), with the arguments it was started with plus `--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token, so
+is the new program at the same path), with the arguments it was started with plus `--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token (the new process takes it out of its environment at once: nothing it starts gets it), so
 the page stays paired; the new process waits up to 10 s for the old one to release the port and the
 data directory lock. Nothing from the page reaches the command line. With LAN mode turned on in the
 settings, the new process listens on every interface and its console says the setting came from the
@@ -1626,11 +1626,20 @@ start and brings a new version with itself.
 
 ### `POST /{token}/pairing/rotate`
 
-Added in 0.6. No body. Makes a new token, saves it in `pairing.json`, answers
+Added in 0.6. No body, or since 0.10.2 `{"door":false}` (below). Makes a new token, saves it in `pairing.json`, answers
 `202 {"rotating": true}` and restarts (as `POST /restart`, same port). Every page holding the old
 link, this one included, loses the bridge; the new process opens its new pairing link on its own
-computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart). A second request before the
+computer (environment `MOTE_NEW_PAIRING=1` and `MOTE_OPEN_PAIRING=1`, set only by this restart), unless
+[the door](#the-door-post-hello) was open: then it opens no tab, and browsers there connect again through the door (a
+browser that cannot: start the bridge program again, it opens the link). Links to a share, paired bridges and remotes
+have keys of their own and stay. A second request before the
 restart joins the first: there is one new token, the one saved. If it cannot be saved: `500`, nothing changes.
+
+With `{"door":false}` browsers on this computer no longer get the pairing by themselves either: first the door is saved
+as off and closed, then the token is made, so what a crash leaves in between lets in fewer, not more. If "off" cannot
+be saved: `500`, nothing changes. If the token cannot be saved after that: `500` with `"door": false` beside `error`:
+the pairing is the old one, but the door is off. `409` where `door` of `GET /bridge` is `null`, `400` for any other body.
+A bridge before 0.10.2 answers `400` to it and changes nothing.
 
 ### `POST /{token}/update`
 

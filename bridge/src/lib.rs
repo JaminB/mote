@@ -298,6 +298,8 @@ struct Flags {
     /// `MOTE_RESUME`, set only by a bridge that restarted itself (`POST /restart`): the same port and
     /// token, so the page stays paired.
     resume: Option<(u16, String)>,
+    /// `NEW_PAIRING`.
+    new_pairing: bool,
     /// `OPEN_PAIRING`.
     open_pairing: bool,
 }
@@ -324,7 +326,8 @@ impl Flags {
             no_open: on("--no-open"),
             autostart: on("--autostart"),
             background: on("--background"),
-            resume: var("MOTE_RESUME").and_then(|s| settings::parse_resume(&s)),
+            resume: var(RESUME).and_then(|s| settings::parse_resume(&s)),
+            new_pairing: var(NEW_PAIRING).is_some(),
             open_pairing: var(OPEN_PAIRING).is_some(),
         }
     }
@@ -372,8 +375,16 @@ struct Restart {
     exe: PathBuf,
     port: u16,
     token: String,
-    /// A new token (`POST /pairing/rotate`): the new process opens its pairing link.
+    /// `token` is a new one (`POST /pairing/rotate`).
+    new_pairing: bool,
+    /// The new process opens its pairing link.
     open: bool,
+}
+
+/// After a restart: only for a new token, and not when the door (`door.rs`) was open. Browsers here find that
+/// token by themselves then: no tab nobody asked for.
+fn opens_tab(new_token: bool, door_was_open: bool) -> bool {
+    new_token && !door_was_open
 }
 
 /// What a run must not let go of before its runtime, and so every task and open file, has ended: another
@@ -462,8 +473,21 @@ impl<'a> Start<'a> {
     }
 }
 
-/// Set only by a restart after `POST /pairing/rotate`: open the new pairing link.
+/// Set only by a restart: the port and token (`settings::parse_resume`).
+const RESUME: &str = "MOTE_RESUME";
+/// Set only by a restart after `POST /pairing/rotate`: the token is a new one.
+const NEW_PAIRING: &str = "MOTE_NEW_PAIRING";
+/// Set only by such a restart: open the new pairing link (`opens_tab`).
 const OPEN_PAIRING: &str = "MOTE_OPEN_PAIRING";
+const HANDED_OVER: [&str; 3] = [RESUME, NEW_PAIRING, OPEN_PAIRING];
+
+/// What a restart handed over is for this process only: the browser it opens, and a bridge somebody starts from
+/// there, must not have it. Only while there is one thread: others may read the environment.
+fn forget_handed_over() {
+    for name in HANDED_OVER {
+        std::env::remove_var(name);
+    }
+}
 
 /// The process id of a bridge holding this data directory's lock, if one runs (0: unknown).
 /// Opens an existing lock file only; creates nothing.
@@ -498,6 +522,7 @@ pub fn program() -> Result<(), String> {
     let flags = Flags::read(&args, |k| {
         std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
     });
+    forget_handed_over(); // from here on `flags` alone knows of the restart
     log::panic_hook();
     log::tap();
     // Before any runtime, socket or lock: the first run of a release build installs itself and
@@ -633,7 +658,7 @@ pub fn program() -> Result<(), String> {
     log::flush(Duration::from_secs(1));
     if let Some(r) = restart? {
         held.free();
-        if let Err(e) = relaunch(&r.exe, r.port, &r.token, r.open) {
+        if let Err(e) = relaunch(&r) {
             // nothing else will say why the bridge did not come back
             log::line(log::Level::Error, &e);
             log::flush(Duration::from_secs(1));
@@ -975,7 +1000,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
 
     let link = format!("{site}/#b={port}.{token}");
     if resume.is_some() {
-        if flags.open_pairing {
+        if flags.new_pairing {
             logln!("Restarted with a new pairing: pages paired before must pair again.");
         } else {
             logln!("Restarted by the page, which stays paired.");
@@ -1060,9 +1085,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
     }
-    if let Some(d) = &app.door {
-        d.lock().unwrap().close();
-    }
+    let door_was_open = app.door.as_ref().is_some_and(|d| d.lock().unwrap().close());
     if let Some(h) = app_only(host) {
         h.ending(restart);
     }
@@ -1088,11 +1111,13 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     }
     // the path read once at start: after an update swapped the file, this is the new program; on
     // Linux /proc/self/exe would now say "(deleted)"
-    let next = app.next_token.lock().unwrap().take();
+    // it stays set until the process ends: connections still live, and `door_put` looks at it
+    let next = app.next_token.lock().unwrap().clone();
     Ok(Some(Restart {
         exe: app.exe.clone(),
         port,
-        open: next.is_some(),
+        new_pairing: next.is_some(),
+        open: opens_tab(next.is_some(), door_was_open),
         token: next.unwrap_or(token),
     }))
 }
@@ -1185,14 +1210,17 @@ fn sharing_moved_line(at: &str) -> String {
 /// Start this same program again, from the same path, with the arguments it was started with
 /// (never anything from the page) and the port and token, so the page stays paired (or, after a
 /// new pairing, opens the new link).
-fn relaunch(exe: &Path, port: u16, token: &str, open: bool) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(exe);
+fn relaunch(r: &Restart) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(&r.exe);
     cmd.args(std::env::args().skip(1).filter(|a| a != "--no-open"))
         .arg("--no-open")
-        .env("MOTE_RESUME", format!("{port}.{token}"))
-        .env_remove(OPEN_PAIRING);
-    if open {
-        cmd.env(OPEN_PAIRING, "1");
+        .env(RESUME, format!("{}.{}", r.port, r.token));
+    for (name, set) in [(NEW_PAIRING, r.new_pairing), (OPEN_PAIRING, r.open)] {
+        if set {
+            cmd.env(name, "1");
+        } else {
+            cmd.env_remove(name);
+        }
     }
     #[cfg(windows)]
     if std::env::args().any(|a| a == "--background") {
@@ -1896,6 +1924,36 @@ mod tests {
         let start = code.split("pub fn program()").nth(1).unwrap();
         let at = |s: &str| start.find(s).unwrap();
         assert!(at("check_args(&args)?") < at("paths::Env::current()"));
+        // and before there is a second thread
+        assert!(at("Flags::read(&args") < at("forget_handed_over();"));
+        assert!(at("forget_handed_over();") < at("log::panic_hook();"));
+    }
+
+    /// This test program again as the restarted bridge, and from there as the browser it opens.
+    #[test]
+    fn what_a_restart_hands_over_goes_no_further() {
+        const PART: &str = "MOTE_TEST_PART";
+        let run = |part: &str, env: &[&str]| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--test-threads=1"])
+                .arg("tests::what_a_restart_hands_over_goes_no_further")
+                .env(PART, part)
+                .envs(env.iter().map(|k| (*k, "1")))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        };
+        let there = || HANDED_OVER.map(|k| std::env::var_os(k).is_some());
+        match std::env::var(PART).as_deref() {
+            Ok("bridge") => {
+                assert_eq!(there(), [true; 3]);
+                forget_handed_over();
+                run("browser", &[]);
+            }
+            Ok(_) => assert_eq!(there(), [false; 3]),
+            Err(_) => run("bridge", &HANDED_OVER),
+        }
     }
 
     /// The one place that reads the flags. A value is the word after its flag, whatever it is
@@ -1914,7 +1972,11 @@ mod tests {
         let all = of(
             "--site https://a.example --data-dir /d --cache-dir /c --keep-dir /k --cache-limit 5GB \
              --no-cache --lan --share --no-open --autostart --background",
-            &[("MOTE_RESUME", &resume), (OPEN_PAIRING, "1")],
+            &[
+                ("MOTE_RESUME", &resume),
+                (NEW_PAIRING, "1"),
+                (OPEN_PAIRING, "1"),
+            ],
         );
         let want = Flags {
             site: Some("https://a.example".into()),
@@ -1931,9 +1993,12 @@ mod tests {
             autostart: true,
             background: true,
             resume: Some((50123, token.into())),
+            new_pairing: true,
             open_pairing: true,
         };
         assert_eq!(all, want);
+        let quiet = of("", &[(NEW_PAIRING, "1")]);
+        assert!(quiet.new_pairing && !quiet.open_pairing, "each for itself");
         // the first of two counts; the last word has nothing after it
         assert_eq!(of("--site a --site b", &[]).site.as_deref(), Some("a"));
         assert_eq!(of("--lan --cache-limit", &[]).cache_limit, None);
@@ -2933,6 +2998,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_only_for_a_new_pairing_nobody_here_finds() {
+        assert!(opens_tab(true, false));
+        assert!(!opens_tab(true, true));
+        assert!(!opens_tab(false, false));
+        assert!(!opens_tab(false, true));
+    }
+
+    #[test]
     fn a_quit_lets_the_next_bridge_in_at_once_and_a_restart_does_not() {
         let d = std::env::temp_dir().join(format!("mote-after-run-{}", std::process::id()));
         let open = || std::fs::File::create(&d).unwrap();
@@ -2949,6 +3022,7 @@ mod tests {
             exe: PathBuf::new(),
             port: 1,
             token: String::new(),
+            new_pairing: false,
             open: false,
         };
         let mut h = held();
@@ -2966,6 +3040,10 @@ mod tests {
             .unwrap();
         let at = |s: &str| start.find(s).unwrap();
         assert!(at("held.after_run(&restart)") < at("rt.shutdown_timeout("));
+        // a page still connected while it ends must find that a new pairing is being made
+        let code = start.split("mod tests {").next().unwrap();
+        assert!(code.contains("next_token.lock().unwrap().clone()"));
+        assert!(!code.contains("next_token.lock().unwrap().take()"));
         let _ = std::fs::remove_file(&d);
     }
 

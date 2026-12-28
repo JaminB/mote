@@ -64,7 +64,9 @@ The pairing is kept on both sides: the bridge keeps its port and token across st
 
 Starting the program again (without flags) while a bridge runs prints the running bridge's pairing link, opens it in your default browser, and exits. To pair another browser later, copy that link into it.
 
-If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer.
+If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer. Sharing links, paired Motes and remotes stay: remove those under **devices**.
+
+While browsers there connect by themselves, it opens no link. If a browser does not get back in (it may not reach programs on this device, or it is at Mote's first address), start the bridge program again on its computer: that opens the link.
 
 ## Start at login
 

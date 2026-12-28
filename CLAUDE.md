@@ -191,7 +191,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    turned on from the page only for the next start, and the console says so when it starts that way.
    `POST /restart` re-executes only the bridge's own executable (the path it read once at start) with its own
    original arguments (plus `--no-open`) and `MOTE_RESUME=<port>.<token>`; never anything from the page.
-   `POST /quit`, `POST /update` and `POST /pairing/rotate` take no body. The pairing is per install, not per
+   `POST /quit` and `POST /update` take no body, `POST /pairing/rotate` none or exactly `{"door":false}` (the door
+   is saved as off before there is a new token, and nobody turns it on until the restart). The pairing is per install, not per
    run: `<data>/pairing.json` (owner-only, the bridge's own `{"v":1,"port","token"}`) keeps the port and token
    across starts, and only `POST /pairing/rotate` changes the token. `PUT /viewing` (`viewers.rs`) holds
    leases in memory only (4 KiB, exactly `client`/`watch`/`idle` and an optional `next`, 8 entries each, `next` 2,

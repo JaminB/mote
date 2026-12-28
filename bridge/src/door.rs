@@ -171,12 +171,10 @@ impl Door {
         }
     }
 
-    /// Ends the listener and every connection it has.
-    pub fn close(&mut self) {
-        if let Some((_, task)) = self.open.take() {
-            task.abort();
-        }
+    /// Ends the listener and every connection it has. Whether there was one.
+    pub fn close(&mut self) -> bool {
         (self.tried, self.in_use) = (false, Vec::new());
+        self.open.take().map(|(_, task)| task.abort()).is_some()
     }
 
     /// A browser is about to be given the pairing; `None`: it is not to be. That the time could not be saved
@@ -205,6 +203,11 @@ impl Door {
         }
     }
 
+    /// Whether this asks for a door that is on.
+    pub fn asks_on(body: &[u8]) -> bool {
+        serde_json::from_slice::<Value>(body).is_ok_and(|v| v["on"] == true)
+    }
+
     /// What the page asks for, saved before it counts. `Err(None)`: not a request.
     pub fn change(&mut self, body: &[u8]) -> Result<(), Option<std::io::Error>> {
         let (next, chosen) = self.saved.ask(body).ok_or(None)?;
@@ -218,6 +221,19 @@ impl Door {
             self.shut = None;
         }
         self.saved = next;
+        Ok(())
+    }
+
+    /// Off, on the disk first, and closed. Not saved: nothing changes, and it stays open.
+    pub fn turn_off(&mut self) -> std::io::Result<()> {
+        let next = Saved {
+            on: false,
+            ..self.saved.clone()
+        };
+        save(&self.dir, &next)?;
+        self.unread = false;
+        self.saved = next;
+        self.close();
         Ok(())
     }
 
@@ -324,6 +340,23 @@ mod tests {
         }
         assert_eq!(told(&door), (true, Value::Null));
         assert!(!d.0.join(FILE).exists());
+    }
+
+    #[test]
+    fn who_asks_for_an_open_door() {
+        for on in [r#"{"on":true}"#, r#"{"told":true,"on":true}"#] {
+            assert!(Door::asks_on(on.as_bytes()), "{on}");
+        }
+        for not in [
+            "",
+            "[]",
+            "true",
+            r#"{"on":false}"#,
+            r#"{"told":true}"#,
+            r#"{"on":false,"told":true}"#,
+        ] {
+            assert!(!Door::asks_on(not.as_bytes()), "{not}");
+        }
     }
 
     #[test]
@@ -486,7 +519,8 @@ mod tests {
         // turned off, and what is opened too late is closed again
         door.change(br#"{"on":false}"#).unwrap();
         assert_eq!((door.wanted(), door.gave(11)), (false, None));
-        door.close();
+        assert!(door.close(), "it was open");
+        assert!(!door.close(), "and is not now");
         assert!(!door.waits(), "off");
         assert_eq!(says(&door), shut(Value::Null));
         let late = task();
