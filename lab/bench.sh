@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/bench"
 exe=""; case "${OS:-}" in Windows*) exe=.exe; export RUSTFLAGS="-C target-feature=+crt-static" ;; esac
-variants="aws:z: aws:s: aws:3: aws:z:small ring:z: ring:s:"
+variants="aws:z: aws:s: aws:3: ring:z: ring,rcsha1:z:"
 for v in $variants; do
   IFS=: read -r feat opt small <<< "$v"
   label="$feat-$opt${small:+-small}"

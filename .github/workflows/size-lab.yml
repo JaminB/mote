@@ -27,25 +27,23 @@ jobs:
       max-parallel: 20
       matrix:
         include:
-          - { id: win-base, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: base linkargs }
-          - { id: win-bstd, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd }
-          - { id: win-bstd-imm, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd imm }
-          - { id: win-ucrt-bstd, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt bstd }
-          - { id: win-ucrt-bstd-imm, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt bstd imm }
-          - { id: win-fork, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork" }
-          - { id: win-trim, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:trim" }
-          - { id: win-ring, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring" }
-          - { id: win-traceoff, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: traceoff }
-          - { id: lin-sym, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: sym, bloat: true }
-          - { id: lin-nounwind-rs, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: nounwind-rs }
-          - { id: lin-link, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind-c nobuildid }
-          - { id: lin-link-bstd, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind-c nobuildid bstd }
-          - { id: lin-fork, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork" }
-          - { id: lin-trim, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:trim" }
-          - { id: lin-ring, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring" }
-          - { id: lin-traceoff, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: traceoff }
-          - { id: arm-link, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, knobs: relr icf nounwind-c nobuildid }
+          - { id: win-outline, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: outline }
+          - { id: win-inl0, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: inl0 }
+          - { id: win-bstd0, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd0 }
+          - { id: win-bstd-loc, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd loc }
+          - { id: win-ring2, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring patch:ring2" }
+          - { id: win-all0, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring patch:ring2 patch:trim ucrt bstd imm loc fmt" }
+          - { id: lin-outline, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: outline }
+          - { id: lin-inl0, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: inl0 }
+          - { id: lin-bstd0, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: bstd0 }
+          - { id: lin-bstd-loc, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: bstd loc }
+          - { id: lin-ring2, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring patch:ring2" }
+          - { id: lin-all0, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring patch:ring2 patch:trim relr icf nounwind-c nobuildid bstd imm loc fmt" }
+          - { id: mac-bstd, os: macos-latest, target: universal-apple-darwin, knobs: bstd }
+          - { id: mac-outline, os: macos-latest, target: universal-apple-darwin, knobs: outline }
+          - { id: arm-link-bstd, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, knobs: icf nounwind-c nobuildid bstd }
           - { id: and-link, os: ubuntu-latest, target: aarch64-linux-android, knobs: packrel icfa }
+          - { id: and-bstd, os: ubuntu-latest, target: aarch64-linux-android, knobs: bstdu }
     defaults:
       run:
         shell: bash
@@ -110,7 +108,7 @@ jobs:
           sudo apt-get update -q >/dev/null && sudo apt-get install -y -q zopfli zstd brotli >/dev/null
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo install cargo-ndk --version 4.1.2 --locked 2>&1 | tail -1
-          cargo ndk --target arm64-v8a --platform 24 build --release $LAB_LOCKED $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
+          cargo ndk --target arm64-v8a --platform 24 build --release $LAB_LOCKED $LAB_CARGO_ARGS 2>&1 | tail -60 | cut -c1-1500
           bash ../lab/report.sh ${{ matrix.id }} ${{ matrix.target }} target/${{ matrix.target }}/release/mote-bridge
 
       # As the release job's scan: on demand, nothing sent to Microsoft. A find is printed, it does not fail the job.
@@ -167,6 +165,17 @@ jobs:
             echo "== DUPLICATES"
             cargo tree $LAB_LOCKED --target ${{ matrix.target }} -e normal -d 2>&1 | grep -E '^[a-z]' | sort -u
           fi
+
+  diag:
+    name: diag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: bash lab/diag.sh
 
   bench:
     name: bench-${{ matrix.os }}

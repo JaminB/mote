@@ -38,6 +38,22 @@ fn hash(alg: &'static c::digest::Algorithm, buf: &[u8], piece: usize) -> f64 {
     })
 }
 
+#[cfg(feature = "rcsha1")]
+fn rc_sha1(buf: &[u8], piece: usize) -> f64 {
+    use sha1::Digest;
+    best(5, || {
+        let t = Instant::now();
+        for p in buf.chunks(piece) {
+            let mut h = sha1::Sha1::new();
+            for part in p.chunks(16 * 1024) {
+                h.update(part);
+            }
+            black_box(h.finalize());
+        }
+        buf.len() as f64 / MIB as f64 / t.elapsed().as_secs_f64()
+    })
+}
+
 fn configs(suite: Option<rustls::SupportedCipherSuite>) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     let mut p = prov::default_provider();
     if let Some(s) = suite {
@@ -154,6 +170,8 @@ fn main() {
     let chacha = download(prov::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256, 256 * MIB);
     let hs = handshakes(200);
     let ed = ed25519(2000);
+    #[cfg(feature = "rcsha1")]
+    println!("BENCH {label} sha1-crate={:.0}MiB/s", rc_sha1(&buf, MIB));
     println!(
         "BENCH {label} sha1={sha1:.0}MiB/s sha256={sha256:.0}MiB/s tls13-aes256gcm={aes:.0}MiB/s tls13-chacha20={chacha:.0}MiB/s handshakes={hs:.0}/s ed25519-verify={ed:.0}/s"
     );

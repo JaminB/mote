@@ -8,10 +8,12 @@ publish = false
 [features]
 aws = ["dep:aws-lc-rs", "rustls/aws_lc_rs"]
 ring = ["dep:ring", "rustls/ring"]
+rcsha1 = ["dep:sha1"]
 
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"], optional = true }
 ring = { version = "0.17", optional = true }
+sha1 = { version = "0.10", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 
 [workspace]

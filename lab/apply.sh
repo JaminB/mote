@@ -27,6 +27,10 @@ for k in "$@"; do
     icfa) rf+=" -C link-arg=-Wl,--icf=all" ;;
     # a stable compiler that takes the unstable options: the version can be pinned like any stable one
     bstd) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size" ;;
+    bstd0) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort" ;;
+    bstdu) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_unwind,panic_abort -Zbuild-std-features=optimize_for_size,panic-unwind" ;;
+    outline) rf+=" -C llvm-args=-enable-machine-outliner" ;;
+    inl0) rf+=" -C llvm-args=-inline-threshold=0" ;;
     traceoff) sed -i 's/release_max_level_info/release_max_level_off/' Cargo.toml; grep -n release_max Cargo.toml ;;
     icf) rf+=" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=all" ;;
     nobuildid) rf+=" -C link-arg=-Wl,--build-id=none" ;;
