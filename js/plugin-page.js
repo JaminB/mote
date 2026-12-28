@@ -462,21 +462,43 @@ export function removeModel (row) {
 }
 
 /**
- * The blob: URLs made for one plugin screen (or one search provider's section). start() begins a new
- * screen: the last one's URLs are revoked and its generation retired. keep(gen, url) keeps a URL that
- * belongs to the current screen and revokes it at once when it arrives for a screen already replaced or
- * cleared (a slow picture answering after the user moved on). clear() revokes everything (a result set
- * evicted or dropped).
+ * The pictures of one place that plugins draw in (a tab, a panel, a provider's section of a search), as
+ * blob: URLs by address. A place is often drawn again, when a shelf arrives or more is loaded, and a site is
+ * asked for each picture once, not once per drawing: also while the first answer is still on its way.
+ * begin(owner) starts a drawing; another owner (another tab) frees what the last one had. get(address, load)
+ * gives the picture's blob: URL, or null when there is none to show; load() fetches it and is called only for an
+ * address not held. An answer without a picture is held too; a fetch that failed is not, so the next drawing tries
+ * again. At most max are held: the longest unused goes first, never one of the present drawing (which has at most
+ * IMAGE_LIMITS.perView). clear() frees everything, and what arrives after that is revoked at once.
  */
-export function blobBucket (revoke) {
-  let gen = 0
-  let urls = []
-  const start = () => { for (const u of urls) revoke(u); urls = []; return ++gen }
+export function pictureStore (revoke, max = 2 * IMAGE_LIMITS.perView) {
+  const held = new Map() // address -> { url, draw, pic }, the longest unused first
+  let owner = null
+  let draw = 0
+  const free = (address, e) => { held.delete(address); if (e.url) revoke(e.url) }
+  const clear = () => { for (const [address, e] of held) free(address, e) }
   return {
-    start,
-    keep (g, url) { if (g !== gen) { revoke(url); return false } urls.push(url); return true },
-    clear () { start() },
-    size: () => urls.length
+    begin (who = null) { if (who !== owner) clear(); owner = who; draw++ },
+    get (address, load) {
+      const e = held.get(address) || { url: null }
+      e.draw = draw
+      held.delete(address)
+      held.set(address, e)
+      if (e.pic) return e.pic
+      const mine = () => held.get(address) === e
+      e.pic = load().then(url => {
+        if (url && !mine()) { revoke(url); return null }
+        e.url = url || null
+        return e.url
+      }, err => { if (mine()) held.delete(address); throw err })
+      for (const [a, x] of held) {
+        if (held.size <= max || x.draw === draw) break
+        free(a, x)
+      }
+      return e.pic
+    },
+    clear,
+    size: () => held.size
   }
 }
 

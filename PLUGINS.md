@@ -314,8 +314,9 @@ components or properties are refused: there is no `style`, `class`, `html` or ev
 Images are `data:` images, `asset:<file>` from the package, `thumb:<hash>[:<file>]` (library thumbnails,
 with `library.read`), or https images on the declared hosts on the default port. Raster types only.
 At most 120 pictures a screen. With a bridge that fetches, pictures come through it (no cookies exist
-there; at most 1 MiB, PNG, JPEG, WebP or GIF) into `blob:` addresses that are released when the screen
-changes. Without one they load with `crossorigin="anonymous"` and no referrer: no cookies are sent,
+there; at most 1 MiB, PNG, JPEG, WebP or GIF) into `blob:` addresses. A tab, a panel or a
+search's section that is drawn again asks for each picture once (at most 240 are held, an address whose fetch failed is
+tried again); they are released when it closes. Without a bridge they load with `crossorigin="anonymous"` and no referrer: no cookies are sent,
 and a site that does not allow cross-origin use (the Internet Archive's thumbnails, for one) shows no
 picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
