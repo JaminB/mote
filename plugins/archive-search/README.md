@@ -36,10 +36,9 @@ whose own page carries the Creative Commons Public Domain Dedication, checked on
 Prelinger Archives films are in the public domain" and that the dedications they made stand (panix.com/~footage/prelarch.html).
 Left out, though somebody shared them: A Right to Health and Babies and Breadwinners (another account uploaded them),
 Experiments in the Revival of Organisms (a Soviet film whose rights in the United States we could not settle), two collections of
-television
-commercials (many makers, the years up to 1969), two films of sex education and an army film on washing (by their
-descriptions, not for a front page). Duck and Cover is out too: Chrome played its sound
-without a picture (its .mp4 is not H.264; that of the 15 on the shelf is, by the archive's own file list). The search still finds them.
+television commercials (many makers, the years up to 1969), two films of sex education and an army film on washing (by their
+descriptions, not for a front page). Duck and Cover is out too: Chrome played its sound without a picture. Its `.mp4` is not
+H.264; that of every film on the shelf is, by the Archive's own file list. The search still finds them.
 
 **Audiobooks.** LibriVox reads only texts that are in the public domain in the United States, and gives its recordings to the
 public domain (librivox.org/pages/public-domain). In other countries a book's text or its translation may still be protected.
@@ -66,8 +65,8 @@ field says so, and a title's page shows the license.
 ## What it asks, and when
 
 * A shelf with more titles than it shows picks today's by the date, without a request. **show all** and the tab's search have the
-  rest. A list that is no longer than that is shown whole. The classic films are always all shown.
-  The more titles a list has beyond that, the more change from one day to the next; twice as many as are shown, and all of them do.
+  rest. A list that is no longer than that is shown whole. The classic films are always all shown. The longer a list is, the
+  more of its shelf changes from one day to the next: all of it once the list has twice as many titles as are shown.
 * Opening the tab loads the pictures of the Prelinger films and the audiobooks from archive.org, up to 16 (more with **show
   all**), also when Mote's lookups are off. That site sees your address. Posters of the other films come from where Mote's own do,
   only while its lookups are on. The titles themselves are in the plugin and are not asked for.
