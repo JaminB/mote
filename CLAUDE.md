@@ -306,7 +306,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and index from the bridge's own index and carry no body; they write only the `held` flag in index.json. `--lan` is opt-in and
    widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
-   contract is `bridge/API.md`; change it with the code.
+   contract is `bridge/API.md`; change it with the code. A new place that opens a socket, looks a name up, makes an HTTP client
+   or starts a program needs a row in the tables of `egress/sources.rs`, with whose traffic it is; code under `bridge/src/net/` never gets one.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
    check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
@@ -598,13 +599,16 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 store/ is one module in files: mod.rs (`Store`, the index, add, forget, apply, tick, reconcile,
                 the per-torrent record `Runtime` (`private`, bytes fetched) and `forget_runtime`, the one place a
                 dropped or forgotten torrent's runtime state is cleared (a test names every `Store` field), the
-                `Held:` line (`note_held`), the source scans, which read every file of `store/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
+                `Held:` line (`note_held`), the source scans, which read every file of `store/` and `egress/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
                 resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
+                egress/ one gate for all traffic, built up in steps and not in use yet: rules.rs (every rule that can be turned, one
+                constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
+                new crates and functions of the system too), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
