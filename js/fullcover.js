@@ -1,8 +1,9 @@
 // The embedded cover of the song that plays, as large as it is, for the playing view: which picture may be decoded, how
 // large, and whether it is the one that is shown already. Pure; app.js reads and draws it. It lives in memory only.
-import { imageType, imageSize, MAX_PIXELS } from './imagesize.js'
+import { imageType, imageSize } from './imagesize.js'
 
 export const FULL_BYTES = 6 << 20
+export const FULL_PIXELS = 24e6 // decoded at its own size, at four bytes a pixel: 96 MB
 export const FULL_SIDE = 1024 // its shorter side as kept: 440 px on a display of twice the density, and some
 const LONGEST = 4 // times its shorter side
 
@@ -11,7 +12,7 @@ export function fullPlan (b, side = 0) {
   if (b.length > FULL_BYTES) return null
   const type = imageType(b)
   const s = imageSize(b, type)
-  if (!s || s.w * s.h > MAX_PIXELS) return null
+  if (!s || s.w * s.h > FULL_PIXELS) return null
   const own = Math.min(s.w, s.h)
   if (Math.max(s.w, s.h) > LONGEST * own) return null
   if (own <= side) return null // nothing to gain

@@ -33,7 +33,7 @@ describe('the size of a picture, from its header', () => {
 
 describe('too many pixels', () => {
   it('is known without decoding, and such a picture makes no thumbnail', async () => {
-    expect([png(6000, 5000), jpeg(4000, 4000), pad(text('BM'))].map(tooLarge)).toEqual([true, false, false])
+    expect([png(8001, 8000), jpeg(8000, 8000), jpeg(8200, 6000), pad(text('BM'))].map(tooLarge)).toEqual([true, false, false, false])
     let decoded = 0
     globalThis.createImageBitmap = async () => { decoded++; throw new Error('not here') }
     try {

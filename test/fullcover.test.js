@@ -13,6 +13,8 @@ describe('which embedded cover is decoded', () => {
   it('never one that is no larger, too large, or no picture', () => {
     expect(fullPlan(jpeg(240, 240), 240)).toBeNull()
     expect(fullPlan(png(60000, 60000), 240)).toBeNull() // few bytes, very many pixels
+    expect(fullPlan(jpeg(6000, 4000), 240)).not.toBeNull()
+    expect(fullPlan(jpeg(6001, 4000), 240)).toBeNull() // still small enough for a thumbnail
     expect(fullPlan(png(0xffffffff, 1), 0)).toBeNull()
     expect(fullPlan(pad(jpeg(1400, 1400), FULL_BYTES + 1), 240)).toBeNull()
     expect(fullPlan(pad(text('plain text')))).toBeNull()
