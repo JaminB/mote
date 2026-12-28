@@ -41,8 +41,8 @@ function world ({ saved = OLD, up = {}, slow = {}, connected = false, proof = nu
     keep: x => { w.tab = x },
     blocked: () => w.hidden || !w.free || w.dialog,
     free: () => w.free && !w.dialog,
-    ask: (link, signal) => { w.asked++; w.dialog = true; return new Promise(resolve => { w.asks = yes => { w.dialog = false; w.asks = null; resolve(yes) }; signal.addEventListener('abort', () => w.asks?.(false)) }) },
-    take: async (link, how) => { const ok = w.answer(link); w.takes.push({ at: now(), asked: how.asked, moved: how.moved, ok }); if (ok) { w.saved = link; w.live = link } return ok },
+    ask: (link, gone, signal) => { w.asked++; w.gone = gone; w.dialog = true; return new Promise(resolve => { w.asks = yes => { w.dialog = false; w.asks = null; resolve(yes) }; signal.addEventListener('abort', () => w.asks?.(false)) }) },
+    take: async (link, was) => { const ok = w.answer(link); w.takes.push({ was, ok }); if (ok) { w.saved = link; w.live = link } return ok },
     save: link => { w.saved = link; w.saves = (w.saves || 0) + 1 },
     say: what => { w.said.push(what) }
   }
@@ -58,48 +58,47 @@ describe('what a link does', () => {
     for (const saved of [null, {}]) { const w = world({ saved }); await w.keeper.open(NEW); expect([w.saves, w.tab, w.takes, w.now()]).toEqual([1, null, [], 0]) }
     const w = world({ connected: true }); await w.keeper.open({ port: 50123, token: T1 }); expect([w.saves, w.said, w.tab]).toEqual([1, [], null])
   })
-  it('the usual new pairing: the old one is refused at once, connected without a question', async () => {
-    const w = world({ up: { next: [0] } }); w.keeper.open(NEW); await pass(20)
-    expect(w.takes).toEqual([{ at: 10, asked: false, moved: false, ok: true }]); expect([w.asked, w.tab]).toEqual([0, null])
+  it('only the link’s bridge answers: never saved without a question, which says that the old one is silent', async () => {
+    for (const slow of [{}, { old: 'silent' }]) {
+      const w = world({ up: { next: [0] }, slow }); w.keeper.open(NEW); await pass(FIRST_MS + 100); expect([w.asked, w.gone, w.takes, w.saved, w.tab]).toEqual([1, true, [], OLD, NEW])
+      w.asks(true); await pass(20); expect([w.takes, w.saved, w.tab]).toEqual([[{ was: OLD, ok: true }], NEW, null])
+    }
   })
   it('only the old one is there: it stays, the link goes', async () => {
     const w = world({ up: { old: [0] }, connected: true }); w.keeper.open(NEW); await pass(60000)
     expect([w.said, w.tab, w.takes, w.saved]).toEqual([['stays'], null, [], OLD])
   })
   it('both are there: asked once; stay takes the link away, connect takes the new one', async () => {
-    let w = world({ up: { old: [0], next: [0] }, connected: true }); w.keeper.open(NEW); await pass(20); expect(w.asked).toBe(1); expect(w.saved).toBe(OLD)
+    let w = world({ up: { old: [0], next: [0] }, connected: true }); w.keeper.open(NEW); await pass(20); expect([w.asked, w.gone, w.saved]).toEqual([1, false, OLD])
     w.asks(false); await pass(60000); expect([w.asked, w.tab, w.saved]).toEqual([1, null, OLD])
     w = world({ up: { old: [0], next: [0] }, connected: true }); w.keeper.open(NEW); await pass(20); w.asks(true); await pass(20)
-    expect([w.saved, w.tab]).toEqual([NEW, null]); expect(w.takes[0]).toMatchObject({ asked: true })
+    expect([w.saved, w.tab]).toEqual([NEW, null])
   })
   it('the old one answers after 400 ms, the new one after 5: asked', async () => {
-    const w = world({ up: { old: [0], next: [0] }, slow: { old: 400 } }); w.keeper.open(NEW); await pass(5000); expect([w.asked, w.takes]).toEqual([1, []])
-  })
-  it('a silent old one gets the full time before the change', async () => {
-    const w = world({ up: { next: [0] }, slow: { old: 'silent' } }); w.keeper.open(NEW); await pass(FIRST_MS); expect(w.takes).toEqual([]); await pass(10); expect(w.takes).toHaveLength(1)
+    const w = world({ up: { old: [0], next: [0] }, slow: { old: 400 } }); w.keeper.open(NEW); await pass(5000); expect([w.asked, w.gone, w.takes]).toEqual([1, false, []])
   })
   it('its bridge listens a second later', async () => {
     const w = world({ up: { next: [1000] } }); w.keeper.open(NEW); await pass(900); expect([w.said, w.tab]).toEqual([['both'], NEW])
-    await pass(3000); expect([w.saved, w.tab, w.asked]).toEqual([NEW, null, 0])
+    await pass(3000); expect([w.asked, w.takes]).toEqual([1, []]); w.asks(true); await pass(20); expect([w.saved, w.tab]).toEqual([NEW, null])
   })
   it('more than 30 s later, and more than an hour', async () => {
-    for (const at of [45000, 3600000]) { const w = world({ up: { next: [at] } }); w.keeper.open(NEW); await pass(at - 10); expect(w.tab).toEqual(NEW); await pass(40000); expect(w.saved).toEqual(NEW) }
+    for (const at of [45000, 3600000]) { const w = world({ up: { next: [at] } }); w.keeper.open(NEW); await pass(at - 10); expect(w.tab).toEqual(NEW); await pass(40000); expect([w.asked, w.saved]).toEqual([1, OLD]) }
   })
-  it('it answers while a dialog is open, something plays or the tab is out of sight: taken once that is over', async () => {
+  it('it answers while a dialog is open, something plays or the tab is out of sight: asked once that is over', async () => {
     for (const [k, on, off] of [['dialog', true, false], ['free', false, true], ['hidden', true, false]]) {
       const w = world({ up: { next: [2000] } }); w.keeper.open(NEW); await pass(100); w[k] = on; await pass(120000)
-      expect([k, w.takes, w.tab]).toEqual([k, [], NEW]); w[k] = off; await pass(2000); expect([k, w.saved, w.tab]).toEqual([k, NEW, null])
+      expect([k, w.asked, w.tab]).toEqual([k, 0, NEW]); w[k] = off; await pass(2000); expect([k, w.asked]).toEqual([k, 1])
     }
     const w = world({ up: { next: [0] } }); w.free = false; w.keeper.open(NEW); await pass(100); expect([w.said, w.tab]).toEqual([['held'], NEW])
   })
-  it('the old one came back meanwhile: asked afresh, never taken without a question', async () => {
-    const w = world({ up: { next: [0], old: [5000] } }); w.free = false; w.keeper.open(NEW); await pass(10000); w.free = true; await pass(2000); expect([w.asked, w.takes]).toEqual([1, []])
+  it('the old one came back meanwhile: the question knows', async () => {
+    const w = world({ up: { next: [0], old: [5000] } }); w.free = false; w.keeper.open(NEW); await pass(10000); w.free = true; await pass(2000); expect([w.asked, w.gone]).toEqual([1, false])
   })
   it('the old one back after 2 s, another at 4 s: never taken without a question', async () => {
     const w = world({ up: { old: [2000], next: [4000] } }); w.keeper.open(NEW); await pass(60000); expect([w.takes, w.saved, w.said, w.tab]).toEqual([[], OLD, ['both', 'stays'], null])
   })
   it('a reload meanwhile: the tab still has the link', async () => {
-    const w = world({ stored: NEW, up: { next: [3000] } }); w.keeper.resume(); expect(w.keeper.waits()).toBe(true); await pass(10000); expect([w.saved, w.tab]).toEqual([NEW, null])
+    const w = world({ stored: NEW, up: { next: [3000] } }); w.keeper.resume(); expect(w.keeper.waits()).toBe(true); await pass(10000); expect([w.asked, w.tab]).toEqual([1, NEW])
     const none = world({ stored: { port: 'x' }, up: { next: [0] } }); none.keeper.resume(); expect(none.keeper.waits()).toBe(false)
   })
   it('another tab pairs meanwhile: looked at anew with that one', async () => {
@@ -117,12 +116,12 @@ describe('what a link does', () => {
     w.dialog = false; await pass(2000); expect(w.asked).toBe(2)
   })
   it('its token at another port is the same bridge, moved', async () => {
-    const moved = { port: '50999', token: T1 }; const w = world({ up: { next: [0] } }); w.keeper.open(moved); await pass(20); expect(w.takes[0]).toMatchObject({ asked: false, moved: true })
+    const moved = { port: '50999', token: T1 }; const w = world({ up: { next: [0] } }); w.keeper.open(moved); await pass(20); expect([w.asked, w.takes, w.saved]).toEqual([0, [{ was: OLD, ok: true }], moved])
+    const both = world({ up: { old: [0], next: [0] }, connected: true, proof: T2 }); both.keeper.open(moved); await pass(20); expect([both.asked, both.saved]).toEqual([0, moved])
   })
   it('after a new pairing made here: a link that does not fit its proof asks, also without a pairing; the real one does not', async () => {
-    let w = world({ saved: null, proof: T1, up: { next: [0] } }); w.keeper.open(NEW); await pass(20); expect([w.asked, w.saves]).toEqual([1, undefined])
+    let w = world({ saved: null, proof: T1, up: { next: [0] } }); w.keeper.open(NEW); await pass(20); expect([w.asked, w.gone, w.saves]).toEqual([1, false, undefined])
     w = world({ saved: null, proof: T2, up: { next: [0] } }); w.keeper.open(NEW); await pass(20); expect([w.asked, w.saves]).toEqual([0, 1])
-    w = world({ proof: T1, up: { next: [0] } }); w.keeper.open(NEW); await pass(20); expect(w.asked).toBe(1)
     w = world({ saved: null, proof: T1 }); w.keeper.open(NEW); await pass(20); expect([w.said, w.tab]).toEqual([['waits'], NEW])
   })
   it('a newer link takes the older one’s place, ends its stream and closes its question', async () => {
@@ -135,8 +134,9 @@ describe('what a link does', () => {
     const w = world({ up: { old: [0], next: [0] }, connected: true }); let done = false; w.keeper.open(NEW).then(() => { done = true }); await pass(20); expect([w.asked, done]).toEqual([1, true])
   })
   it('the words', () => {
-    expect(linkQuestion(false).title).toBe('Connect this browser to another bridge on this computer?')
-    expect(linkQuestion(true).title).toBe('Connect this browser to another bridge?')
+    expect(linkQuestion(false, false).title).toBe('Connect this browser to another bridge on this computer?')
+    expect(linkQuestion(false, true).title).toBe('Connect this browser to another bridge?')
+    expect(linkQuestion(true, false).body).toBe('The bridge this browser had does not answer. ' + linkQuestion(false, false).body)
     expect(LINK_TEXT.stays).toBe('No bridge answers at this link. This browser stays with the one it had.')
   })
 })

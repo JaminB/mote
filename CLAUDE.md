@@ -545,7 +545,7 @@ js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/oldbridge.js  at mote.watch, a bridge from before 0.10.1 (it answers the old address only) told from no bridge, and the words (tested)
 js/door.js      the door from the page's side: who may ask, asking the three ports, one press, what an answer means, coming back
                 after a new pairing, when the notice counts as seen, the words. Imported by app.js alone, never by remote/ (tested)
-js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, saved only when its own does, asked where both do (tested)
+js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
 js/audioguard.js  whether a film's sound plays (header or probe), and keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
