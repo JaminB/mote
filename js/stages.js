@@ -341,6 +341,7 @@ export const DOCK = {
   peers: 'finding peers',
   meta: 'getting file details',
   buffer: 'buffering',
+  held: 'paused while it is on its way',
   seek: 'buffering at the new place',
   // the dock has no silent fallback: sound is all it plays
   convertFailed: 'Could not convert the audio. Download it to play elsewhere.'
@@ -350,6 +351,7 @@ export const DOCK = {
  * The audio dock's state, so a listener always sees whether sound is coming or being waited for.
  * facts: {
  *   opening   a file was asked for and has not reached the element yet (connecting, or its file list on the way)
+ *   held      it was paused meanwhile, and will arrive so
  *   peers, mote, metadata, waited (s since opening), mode, offline   as for pipeline()
  *   loaded    the element has a source (S.play is set)
  *   paused    the element is paused and nobody asked it to play
@@ -369,6 +371,10 @@ export const DOCK = {
 export function dockState (s = {}) {
   const f = { opening: false, peers: 0, mote: null, metadata: false, waited: 0, mode: 'webrtc', offline: false, loaded: false, paused: true, ready: false, waiting: false, seeking: false, speed: 0, idle: 0, local: null, source: null, ahead: null, error: null, ...s }
   const out = (phase, label, detail = '', warn = false) => ({ phase, busy: phase === 'connect' || phase === 'buffer', label, detail, warn, announce: label + (warn ? '. ' + detail : '') })
+  if (f.opening && f.held) {
+    const r = dockState({ ...s, held: false })
+    return r.warn ? r : out('pause', DOCK.held)
+  }
   if (f.error) return out('error', 'cannot play', f.error, true)
   if (f.convert && !f.opening) {
     const c = f.convert

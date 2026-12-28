@@ -30,6 +30,13 @@ export function asked (s, o) {
 /** Pause, or play after it, while what was asked for is on its way. */
 export function hold (s, yes) { if (s.opening) s.opening.held = yes }
 
+/** Play for what was held on its way: it comes and plays. -> was there any? */
+export function letCome (s) {
+  if (!s.opening?.held) return false
+  hold(s, false)
+  return true
+}
+
 /** A file is in the element, also one that was never announced (a link to a torrent not known yet): nothing else is left. */
 export function plays (s, play, order = null) {
   s.opening = s.kept = null

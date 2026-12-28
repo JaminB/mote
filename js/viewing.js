@@ -117,12 +117,14 @@ export function wishes ({ failed = false, phase = 'playing', wantPlay = false, s
 /**
  * What the app around the page is told, and shows with a button: does something play or is wished to, or is it paused and can be played on
  * (held)? Neither when it ended, failed or was closed. opening: a song on its way to the dock, { held: paused meanwhile }; film: the
- * theater's, as for wishes(); dock: { on, failed, ended }. Each null when there is none.
+ * theater's, as for wishes(); dock: { on, failed, ended }. Each null when there is none. -> { playing, held, on: what play goes on with,
+ * 'film' | 'opening' | 'dock' | null }. An open film comes first: a song that was held on its way arrives paused in the dock beside it.
  */
 export function toldOf ({ opening = null, film = null, dock = null } = {}) {
   const playing = (!!opening && !opening.held) || (!!dock?.on && !dock.failed) || (!!film && wishes(film))
-  const last = film || dock
-  return { playing, held: !playing && (!!opening || (!!last && !last.failed && !last.ended)) }
+  const can = x => !!x && !x.failed && !x.ended
+  const on = playing ? null : can(film) ? 'film' : opening ? 'opening' : !film && can(dock) ? 'dock' : null
+  return { playing, held: !!on, on }
 }
 
 /**

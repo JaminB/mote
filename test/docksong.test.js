@@ -39,7 +39,7 @@ describe('which song the dock is about', () => {
     hold(s, true); expect(letCome(s)).toBe(true); expect(s.opening.held).toBe(false); expect(letCome(s)).toBe(false)
     // app.js: the dock's button and a remote (toggleDock), a headset and a book's page (resumeDock), a plugin, the notification
     const app = readFileSync('js/app.js', 'utf8')
-    expect(app).toMatch(/const toggleDock = \(\) => \{ if \(playComing\(\)\) return\n/)
+    expect(app).toMatch(/const toggleDock = \(\) => \{ if \(playComing\(\)\) return; /)
     expect(app).toMatch(/function resumeDock \(\) \{\n {2}if \(playComing\(\)\) return\n/)
     expect(app).toMatch(/resume: \(\) => \{ if \(!S\.play && !S\.opening\?\.held\) return false; resumeDock\(\)/)
     expect(app).toMatch(/'dock-toggle': \(\) => \{ if \(SB && onItsWay\(\) && !S\.opening\.held\) return false/)
