@@ -14,6 +14,7 @@
 // what quick() lets through that is 20,000, under the 21,824 of WCAG 2.3.1.
 import { BANDS, QUICK, pace, quick } from './spectrum.js'
 import { luminance, tint } from './palette.js'
+import { RANGE, around, clamp, unit } from './visual-def.js'
 import { RTL, covering, fitted, ground, round } from './visuals.js'
 
 export const SWEPT = 50000
@@ -21,10 +22,6 @@ export const FADE = 0.15
 const SWING = 12 // seconds that `time` takes from 0 to 1 and back
 const NEAR = 0.1 // luminance
 
-const clamp = (v, lo, hi) => v > lo ? Math.min(hi, v) : lo // NaN: lo
-const RANGE = { x: [-1, 2], y: [-1, 2], x2: [-1, 2], y2: [-1, 2], w: [0, 2], h: [0, 2], r: [0, 2], width: [0, 0.5], strength: [0, 1] }
-// x and w count in the stage's width, y and h in its height, the others in the shorter of the two
-const unit = (k, w, h) => k === 'strength' ? 1 : k === 'x' || k === 'x2' || k === 'w' ? w : k === 'y' || k === 'y2' || k === 'h' ? h : Math.min(w, h)
 
 // Every shape as the edges it has, in px: v the layer's values, all in px but strength.
 const edges = (shape, v, w, h) => {
@@ -51,17 +48,8 @@ function reach (l, w, h) {
   const names = Object.keys(l.values)
   if (!names.some(k => l.values[k].by)) return 0
   if (l.shape === 'text') return Infinity
-  const px = (k, i, to) => { const v = l.values[k]; const ends = [0, v.by].map(by => clamp(v.base + v.step * i + by, ...RANGE[k]) * unit(k, w, h)); return to ? Math.max(...ends) : Math.min(...ends) }
   let sum = 0
-  for (let i = 0; i < l.repeat; i++) {
-    const lo = k => px(k, i, false); const hi = k => px(k, i, true)
-    const [left, right, top, bottom] = l.shape === 'ring' || l.shape === 'disc'
-      ? (r => [lo('x') - r, hi('x') + r, lo('y') - r, hi('y') + r])(hi('r') + (l.shape === 'ring' ? hi('width') / 2 : 0))
-      : l.shape === 'line'
-        ? [Math.min(lo('x'), lo('x2')) - hi('width'), Math.max(hi('x'), hi('x2')) + hi('width'), Math.min(lo('y'), lo('y2')) - hi('width'), Math.max(hi('y'), hi('y2')) + hi('width')]
-        : [lo('x'), hi('x') + hi('w'), lo('y') - (l.shape === 'bar' ? hi('h') : 0), hi('y') + (l.shape === 'bar' ? 0 : hi('h'))]
-    sum += Math.max(0, clamp(right, 0, w) - clamp(left, 0, w)) * Math.max(0, clamp(bottom, 0, h) - clamp(top, 0, h))
-  }
+  for (let i = 0; i < l.repeat; i++) sum += around(l, i, w, h).area
   return sum
 }
 // how many of the first layers lie on the bare ground, all in `a` and `bg`

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BANDS, FFT, WAVE, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
 import { PLAIN, contrast, paletteOf, stronger, tint } from '../js/palette.js'
-import { COVER, VISUALS, artSize, createBudget, createStage, picture, pictureOf } from '../js/visuals.js'
+import { COVER, VISUALS, artSize, createBudget, createGivenUp, createStage, givenUpLine, picture, pictureOf, pictureWords } from '../js/visuals.js'
 import { FLASH_AREA, cover, flashing, gridCanvas } from './flash.js'
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -215,6 +215,26 @@ it('the cover is what one gets: without a choice, with one that is not there any
     expect(pictureOf(id, { off: 'other' })).toBe(id)
   }
   expect(VISUALS.map(v => v.id)).not.toContain(COVER)
+})
+
+it('a picture given up is tried again with the next song; a plugin\'s that was too slow only when it is chosen again', () => {
+  const off = createGivenUp()
+  off.add('disc', 'one', { late: true })
+  expect([off.has('disc', 'one'), off.has('disc', 'two'), off.has('bars', 'one')]).toEqual([true, false, false])
+  off.add('p/x', 'one', { plugin: true }) // broken, not slow
+  expect([off.has('p/x', 'one'), off.has('p/x', 'two')]).toEqual([true, false])
+  off.add('p/x', 'one', { late: true, plugin: true }); off.add('disc', 'two')
+  expect([off.has('p/x', 'one'), off.has('p/x', 'two'), off.has('p/x', 'three')]).toEqual([true, true, true])
+  off.again('disc'); expect(off.has('p/x', 'two')).toBe(true)
+  off.again('p/x'); expect(off.has('p/x', 'two')).toBe(false)
+})
+
+it('a plugin\'s picture says whose it is: read aloud, and seen when two have the same name', () => {
+  const list = [{ id: 'cover', name: 'cover' }, { id: 'a/rings', name: 'Rings', from: 'Alpha' }, { id: 'a/sea', name: 'sea', from: 'Alpha' }, { id: 'b/rings', name: 'rings', from: 'Beta' }]
+  expect(pictureWords(list).map(w => [w.text, w.label])).toEqual([['cover', null], ['Rings (Alpha)', null], ['sea', 'sea, from the plugin Alpha'], ['rings (Beta)', null]])
+  expect(givenUpLine(list[1], true)).toBe('The picture “Rings” of the plugin Alpha is too slow on this device. It stays off until you choose it again.')
+  expect(givenUpLine(list[1], false)).toBe('The picture “Rings” of the plugin Alpha does not work here. This song shows its cover.')
+  expect(givenUpLine({ name: 'disc' }, true)).toBe('The picture “disc” is too slow on this device. This song shows its cover.')
 })
 
 it('the cover\'s bitmap has the size of the window at most, whatever the stage has: behind the queue that is nothing', () => {

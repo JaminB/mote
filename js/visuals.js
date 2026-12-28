@@ -222,6 +222,25 @@ export const VISUALS = Object.entries({ words, tiles, bars, disc, ridge }).map((
 export const COVER = 'cover'
 /** chosen: the preference; off: a picture given up for this song; list: the pictures there are. -> the id to show */
 export const pictureOf = (chosen, { off = null, list = VISUALS } = {}) => chosen !== off && list.some(v => v.id === chosen) ? chosen : COVER
+/**
+ * The pictures given up. One is tried again with the next song, but a plugin's that was too slow stays off until it is chosen
+ * again: a scene can keep the graphics chip busy on every song.
+ */
+export function createGivenUp () {
+  const slow = new Set(); let last = null
+  return {
+    add (id, song, { late = false, plugin = false } = {}) { last = { id, song }; if (late && plugin) slow.add(id) },
+    again (id) { last = null; slow.delete(id) },
+    has: (id, song) => slow.has(id) || (last?.id === id && last.song === song)
+  }
+}
+/** The words on a picture's button. list: { id, name, from: its plugin's name, none for Mote's own }. label: what is read aloud, when that is more than the text. */
+export const pictureWords = list => list.map(({ id, name, from }) => {
+  const twice = list.filter(v => v.name.toLowerCase() === name.toLowerCase()).length > 1
+  return { id, from, text: from && twice ? `${name} (${from})` : name, label: from && !twice ? `${name}, from the plugin ${from}` : null }
+})
+/** What the user is told, once for each picture. */
+export const givenUpLine = ({ name, from }, late) => `The picture “${name}”${from ? ` of the plugin ${from}` : ''} ${late ? 'is too slow on this device' : 'does not work here'}. ${late && from ? 'It stays off until you choose it again.' : 'This song shows its cover.'}`
 
 /**
  * What a picture may cost: over 12 ms a frame to draw, or under 25 frames a second whoever is slow (what is drawn is painted

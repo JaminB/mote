@@ -58,8 +58,7 @@ The dialog names the plugin, who made it, its version, its license and where it 
 - "Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download."
   Torrents from it keep up to 4 of its own trackers, on those sites.
 - "Sort library items into a new kind, which then moves out of its usual section."
-- "Add pictures to the music player, drawn by Mote from shapes it describes. It cannot hear your music or see what you play."
-  Only these pictures are meant: a plugin that also asks to see what is playing can see that.
+- "Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play."
 
 A plugin that may check how well torrents would stream (the **health** permission) asks only about torrents it showed you itself, or about your library's items when it may also see your library, at most 50 torrents a request, 6 requests a minute and 200 requests a day (counted from when the page was loaded). It gets the score and how many people share each torrent, never how fast your own connection is. [Privacy](privacy.md#plugins) has the details.
 
@@ -93,6 +92,8 @@ Most search plugins need the bridge's **plugin requests** setting (see [The brid
 ## The apps section
 
 A plugin that adds a tab puts it under **apps** in the row of sections. With one such tab, **apps** opens it; with more, it lists them by plugin. Each tab says which plugin it is from.
+
+A tab made of shelves can have a search field at the top. Type and press Enter: it looks through the shelves of that tab first, then asks the sites that plugin searches, and nobody else. The line under the field says which they are, and which shelves can only be searched as far as they are loaded. The search box at the top of Mote still searches everything.
 
 ## Sources
 

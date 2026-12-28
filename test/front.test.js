@@ -1,9 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
-import { frontModel, tileGrid, pluginIn, FRONT_TEXT, FRONT_PLUGINS, FRONT_COLS } from '../js/front.js'
+import { frontModel, BOX_ONLY, tileGrid, pluginIn, FRONT_TEXT, FRONT_PLUGINS, FRONT_COLS } from '../js/front.js'
 import { NOTICE_TEXT } from '../js/onboard.js'
 import { BUILDS, downloadUrl } from '../js/platform.js'
-import { BOX_ONLY } from '../js/front.js'
 import { docsHref, href, parseRoute, pivotOf } from '../js/routes.js'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')

@@ -58,7 +58,10 @@ describe('no scene flashes, whoever wrote it', () => {
       expect(flashing((c, w, h, f, ...rest) => draw(c, w, h, steady(f), ...rest), square(3.1), { song: more, seconds: 3 })).toBeLessThan(FLASH_AREA)
     }, 60000)
   }
-  for (let seed = 1; seed <= 12; seed++) {
+  // those that are accepted: many of these paint too much
+  const lucky = Array.from({ length: 200 }, (_, k) => k + 1).filter(seed => parseScene({ mote: 'visual', id: 'x', name: 'x', layers: chance(seed * 7919) }).def).slice(0, 12)
+  it('enough of them are left', () => { expect(lucky).toHaveLength(12) })
+  for (const seed of lucky) {
     it('one put together by chance, number ' + seed, () => {
       const draw = sceneDraw(defOf(chance(seed * 7919)))
       for (const sound of [square(2.5), noise()]) expect(flashing(draw, sound, { song, seconds: 2.5 })).toBeLessThan(FLASH_AREA)
@@ -149,7 +152,7 @@ describe('what it draws', () => {
   })
   it('only real numbers and nothing see-through, however far a scene goes, on every size of stage', () => {
     const far = { base: -10, step: 10, from: 'band', by: 10 }
-    const wild = ['ring', 'disc', 'rect', 'bar', 'line'].map(shape => ({ shape, color: 'ink', repeat: 5, ...Object.fromEntries({ ring: ['x', 'y', 'r', 'width'], disc: ['x', 'y', 'r'], rect: ['x', 'y', 'w', 'h'], bar: ['x', 'y', 'w', 'h'], line: ['x', 'y', 'x2', 'y2', 'width'] }[shape].map(k => [k, far])), strength: far }))
+    const wild = ['ring', 'disc', 'rect', 'bar', 'line'].map(shape => ({ shape, color: 'ink', ...Object.fromEntries({ ring: ['x', 'y', 'r', 'width'], disc: ['x', 'y', 'r'], rect: ['x', 'y', 'w', 'h'], bar: ['x', 'y', 'w', 'h'], line: ['x', 'y', 'x2', 'y2', 'width'] }[shape].map(k => [k, far])), strength: far }))
     for (const [w, h] of [[1280, 488], [390, 340], [2000, 40], [1, 1]]) {
       for (const layers of [wild, ...Object.values(HOSTILE)]) {
         const { calls, c } = played(layers, { w, h, n: 5, dt: 0.3, on: { ...song, art: black } })

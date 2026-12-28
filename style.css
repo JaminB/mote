@@ -195,6 +195,7 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .bridgebar.wide { max-width: none; }
 .fr-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2) var(--s5); padding-top: var(--s4); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--t-small); }
 .fr-credits { flex: 1 0 100%; }
+.fr-top.alone { grid-template-columns: minmax(0, 720px); } /* inside the Android app: no bridge panel */
 @media (max-width: 900px) {
   .front { gap: var(--s6); }
   .fr-top { grid-template-columns: minmax(0, 1fr); }
@@ -972,6 +973,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .pimage.sq { max-width: 320px; aspect-ratio: 1; }
 .pmeter { display: grid; gap: var(--s1); max-width: 480px; }
 .pform { display: grid; gap: var(--s2); max-width: 560px; }
+.pform.inline { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s2) var(--s3); max-width: 720px; }
+.pform.inline > .field { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); flex: 1 1 280px; }
+.pform.inline > .actions { margin: 0; }
+.pform.inline > .shabout { flex-basis: 100%; margin: 0; }
 .pform .field small { grid-column: 2; color: var(--faint); }
 .ptabs { padding: 0; }
 .psearch .sec-h .n { text-transform: lowercase; }

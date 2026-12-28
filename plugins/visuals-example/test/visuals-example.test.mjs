@@ -14,7 +14,7 @@ describe('Rings and Lanterns', () => {
     expect(pkg.manifest).toMatchObject({ main: null, api: 8, permissions: ['visuals'], hosts: [] })
     expect(pkg.visuals.map(v => [v.id, v.layers.length])).toEqual([['rings', 5], ['lanterns', 5]])
     const c = consentModel(pkg.manifest, { kind: 'zip' })
-    expect(c.permissions.map(p => p.text)).toEqual(['Add pictures to the music player, drawn by Mote from shapes it describes. It cannot hear your music or see what you play.'])
+    expect(c.permissions.map(p => p.text)).toEqual(['Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play.'])
     expect(c.note).toBe('This plugin contains no code: it describes pictures that Mote draws itself. It contacts no site and learns nothing.')
   })
 })

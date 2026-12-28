@@ -58,13 +58,29 @@ describe('a picture of a plugin', () => {
     expect(why(scene([]))).toMatch('1 to 16 layers'); expect(why(scene('x'))).toMatch('1 to 16 layers')
     expect(why(scene(Array(layers + 1).fill(disc())))).toMatch('1 to 16 layers')
     for (const n of [0, 1.5, repeat + 1, '3']) expect(why(scene([disc({ repeat: n })]))).toMatch('"repeat" must be a whole number from 1 to 64')
-    const full = Array(marks / repeat).fill(disc({ repeat }))
+    const full = Array(marks / repeat).fill(disc({ repeat, r: 0.05 }))
     expect(parseScene(scene(full)).errors).toEqual([])
-    expect(why(scene([...full, disc()]))).toMatch('it draws 257 shapes in a frame')
+    expect(why(scene([...full, disc({ r: 0.05 })]))).toMatch('it draws 257 shapes in a frame')
     for (const v of [number + 1, -number - 1, NaN, Infinity]) expect(why(scene([disc({ x: v })]))).toMatch('must be a number from -10 to 10')
     expect(why(scene([disc({ x: { base: 0, step: 99 } })]))).toMatch('"step" of layer 1: "x"')
     expect(why(scene([disc({ x: { base: 0, from: 'bass' } })]))).toMatch('"from" and "by" together')
     expect(why(scene([disc({ x: { base: 0, by: 1 } })]))).toMatch('"from" and "by" together')
+  })
+  it('refuses what would paint the stage again and again, and names the layer', () => {
+    const big = disc({ repeat: 16, r: 2 })
+    expect(why(scene(Array(16).fill(big)))).toBe('it can paint the whole picture 256 times over in a frame; 8 times are allowed. The most is layer 1, a disc: 16 times')
+    const small = disc({ r: 0.05 })
+    // whatever makes it large: a step, a swing, a turn from off the stage
+    for (const l of [
+      disc({ repeat: 16, r: { base: 0, step: 0.2 } }), disc({ repeat: 16, r: { base: 0, from: 'bass', by: 2 } }),
+      { shape: 'rect', color: 'ink', repeat: 12, x: { base: -1, from: 'time', by: 1 }, y: 0, w: 1, h: 1, strength: 0 },
+      { shape: 'bar', color: 'b', repeat: 64, x: 0, y: 1, w: 1, h: { base: 0.05, from: 'beat', by: 0.4 } },
+      { shape: 'line', color: 'b', repeat: 64, x: 0, y: 0, x2: 1, y2: 1, width: 0.3 }, { shape: 'ring', color: 'a', repeat: 64, x: 0.5, y: 0.5, r: 0.5, width: 0.4 }
+    ]) expect(why(scene([small, l]))).toMatch(`The most is layer 2, a ${l.shape}`)
+    expect(why(scene(Array(16).fill({ shape: 'cover', x: 0.5, y: 0.5, size: 2 })))).toMatch('a cover: 1 times')
+    // off the stage it costs nothing; many small ones are as cheap as they look
+    expect(parseScene(scene([disc({ repeat: 64, x: 9, r: 0.9 })])).errors).toEqual([])
+    expect(parseScene(scene([{ shape: 'bar', color: 'a', repeat: 64, x: { base: 0, step: 1 / 64 }, y: 1, w: 1 / 64, h: 1 }])).errors).toEqual([])
   })
   it('needs a name that can be shown and is not one of Mote\'s own', () => {
     expect(OWN_NAMES).toEqual([COVER, ...VISUALS.map(v => v.id)])

@@ -291,5 +291,6 @@ export const href = {
   bridges: () => '#/devices',
   on: id => '#/devices/' + id,
   backup: () => '#/settings/backup',
-  plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
+  // q: the words of a search in the tab
+  plugin: (pid, tab, path = '', q = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '') + (q ? '?q=' + enc(q) : '')
 }

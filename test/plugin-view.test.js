@@ -263,6 +263,15 @@ describe('plugin-view: what Mote\'s own shelves may name', () => {
     expect(() => check(link('https://archive.org/'), ctx)).toThrow('links out are for')
     expect(() => check({ type: 'link', label: 'x', action: { page: 'https://archive.org/', value: 1 } }, own)).toThrow('links out are for')
   })
+  it('words of a search in an address, and a field with its button in one row', () => {
+    const tree = { type: 'stack', children: [{ type: 'back', label: 'search', action: { route: '', q: 'low tide' } }, { type: 'form', inline: true, about: 'Searches Demo.', submit: { label: 'search', action: 'search' }, children: [{ type: 'input', name: 'q', label: 'search demo', kind: 'search', value: 'low tide' }] }] }
+    const el = render(check(tree, own), { h, icon: () => null, emit: () => {}, href: a => '#' + a.route + '?' + a.q, image: () => null, poster: () => null, label: 'P' })
+    expect(all(el, 'a')[0].attrs.href).toBe('#?low tide')
+    expect(all(el, 'form')[0].attrs.class).toBe('pform inline')
+    expect(el.textContent).toContain('Searches Demo.')
+    expect(() => check({ type: 'back', label: 'x', action: { route: '', q: 'a' } }, ctx)).toThrow('route must be')
+    for (const q of [5, 'x'.repeat(201)]) expect(() => check({ type: 'back', label: 'x', action: { route: '', q } }, own)).toThrow('route must be')
+  })
   it('a shelf still being read shows empty tiles and says so; a line under its heading', () => {
     const el = look({ type: 'shelf', title: 'Films', about: 'Free to share.', portrait: true, waiting: 'asking Demo…' })
     const blank = el.all().filter(e => /\bblank\b/.test(e.attrs.class || ''))

@@ -166,6 +166,7 @@ This is a rule of the design, checked by automatic tests, not a medical promise.
 - 4 pictures in a plugin, 16 KiB for each file.
 - 16 layers, and 256 shapes in all, each `repeat` counted.
 - Numbers from -10 to 10.
+- All shapes together may cover the whole picture at most 8 times over, each counted at its largest: 16 discs as large as the picture are refused.
 - Titles are shortened to fit, and written in small letters.
 
 A file with a mistake is refused as a whole, and Mote says which layer and what is wrong. That includes every word it does not know. There is no way to add text, pictures or addresses of your own.

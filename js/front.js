@@ -13,6 +13,7 @@ export const FRONT_TEXT = {
   // the headline and its paragraph: one pair
   title: 'paste a link. press play.',
   lead: place => `Mote turns a magnet link into something you watch, and keeps your library ${place}. This site hosts nothing of its own.`,
+  leadApp: 'Mote turns a magnet link into something you watch, and keeps your library on this device. It hosts nothing of its own.',
   computer: 'on your computer',
   device: 'on this device',
   choose: 'choose a .torrent',
@@ -57,10 +58,10 @@ export const FRONT_TEXT = {
   privacyLink: doc('what Mote sends', 'privacy')
 }
 
-/** The plugins of Mote's own repository, a tile each (a test compares them with mote-plugins.json). */
+/** The plugins of Mote's own repository, a tile each (a test compares them with mote-plugins.json). noPlay: not offered here in the app from Google Play. */
 export const FRONT_PLUGINS = [
   { id: 'io.github.jaminb.archive-search', name: 'Free to Share', tagline: 'Open movies, classic films and live concerts. Needs the bridge; not every title is being shared.' },
-  { id: 'io.github.jaminb.subtitles', name: 'Subtitles', tagline: 'Find subtitles while a film plays. Twenty languages, no account.' },
+  { id: 'io.github.jaminb.subtitles', name: 'Subtitles', noPlay: true, tagline: 'Find subtitles while a film plays. Twenty languages, no account.' },
   { id: 'io.github.jaminb.xray', name: 'Cast and facts', tagline: 'Who is in a film or show, and where else you have them. No account.' },
   { id: 'io.github.jaminb.visuals-example', name: 'Rings and Lanterns', tagline: 'Two more pictures that move with your music, and files to copy for your own.' }
 ]
@@ -147,4 +148,10 @@ export function frontModel ({ about = false, bridge = false, looking = false, pl
     bridge: bridgePart({ about, notice, bridge, looking, platform, webrtc }),
     plugins: tiles
   }
+}
+
+/** The same inside the Android app, which has its bridge: the headline, the field and the plugins, no word about the bridge. channel: host.js. */
+export function appFrontModel (facts, channel, all = FRONT_PLUGINS) {
+  const plugins = channel === 'play' ? all.filter(p => !p.noPlay) : all
+  return facts.about || facts.empty ? { ...frontModel({ ...facts, about: true }, plugins), lead: FRONT_TEXT.leadApp, box: true, bridge: null } : null
 }

@@ -122,7 +122,11 @@ describe('plugin-manifest: validation', () => {
     expect(errs({ ...none, main })).toEqual([])
     expect(errs({ ...none, api: 7 }).join()).toMatch('need "api": 8')
     expect(errs({ ...none, permissions: [] }).join()).toMatch('"contributes.visuals" needs the "visuals" permission')
-    expect(errs({ ...none, permissions: ['visuals', 'player.read'] }).join()).toMatch('needs code')
+    // the install dialog says it contacts no site and learns nothing: so it may ask for nothing else
+    for (const more of [{ permissions: ['visuals', 'player.read'] }, { permissions: ['visuals', 'health'] }, { permissions: ['visuals', 'net'], hosts: ['example.org'] }, { hosts: ['example.org'] }]) {
+      expect(errs({ ...none, ...more }).join()).toMatch('made only of pictures can ask only for "visuals"')
+    }
+    expect(errs({ ...none, contributes: { ...none.contributes, settings: [{ key: 'a', type: 'toggle', label: 'a' }] } }).join()).toMatch('needs code')
     expect(errs({ ...none, contributes: { visuals: ['c.json'] } }).join()).toMatch('not in "files"')
     expect(errs({ ...none, contributes: { visuals: ['a.json', 'a.json'] } }).join()).toMatch('twice')
     expect(errs({ ...none, contributes: { visuals: ['main.js'] } }).join()).toMatch('must be .json files')

@@ -29,7 +29,7 @@ export const PERMISSIONS = {
   search: 'Add results from its sources when you search.',
   trackers: 'Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download.',
   media: 'Sort library items into a new kind, which then moves out of its usual section.',
-  visuals: 'Add pictures to the music player, drawn by Mote from shapes it describes. It cannot hear your music or see what you play.'
+  visuals: 'Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play.'
 }
 // Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
 export const RESERVED = {
@@ -224,12 +224,15 @@ export function validateManifest (json) {
   }
 
   const contributes = contrib(json.contributes, P, errors, files || [], json.api)
-  if (noCode) {
+  // what the install dialog says of it, that it contacts no site and learns nothing, has to be so
+  if (noCode && !hasSources) {
+    if ([...P].some(p => p !== 'visuals') || hosts?.length) errors.push('a plugin made only of pictures can ask only for "visuals", and names no "hosts"')
+  } else if (noCode) {
     for (const p of P) if (!DATA_ONLY_PERMISSIONS.includes(p)) errors.push(`permission "${p}" needs code: a plugin without "main" can ask only for ${DATA_ONLY_PERMISSIONS.join(', ')}`)
     if (hasSources && !P.has('net')) errors.push('a plugin made of source definitions needs the "net" permission and its sites in "hosts"')
     if (contributes.tabs.some(t => !t.shelves)) errors.push('a plugin without "main" can only have tabs made of "shelves" of its sources\' lists')
-    for (const k of ['media', 'actions', 'settings']) if (contributes[k].length) errors.push(`"contributes.${k}" needs code: a plugin without "main" cannot have it`)
   }
+  if (noCode) for (const k of ['media', 'actions', 'settings']) if (contributes[k].length) errors.push(`"contributes.${k}" needs code: a plugin without "main" cannot have it`)
   if (P.has('media') && !P.has('library.read')) errors.push('the "media" permission needs "library.read" (a media type lists the items it claims)')
 
   if (errors.length) return { manifest: null, errors }
