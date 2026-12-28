@@ -31,6 +31,8 @@ pub enum No {
     Closed,
     /// The owner started after the connection was made: another process had that number.
     Younger,
+    /// The connection is from the future, or older than a door lets one wait.
+    Time,
     /// The bridge's own: it asks nothing of itself, so something was sent through it.
     Bridge,
     /// Another user's.
@@ -50,6 +52,7 @@ impl No {
             No::Twin => "the IPv6 table has these ports too",
             No::Closed => "the program could not be asked whose it is",
             No::Younger => "the program is younger than its connection",
+            No::Time => "the connection's age does not fit",
             No::Bridge => "the connection is the bridge's own",
             No::Other => "the program is another user's",
             No::Changed => "the connection changed owners meanwhile",
@@ -74,14 +77,39 @@ struct Row {
 /// Local and remote port of a row in the IPv6 table.
 type Ports = (u16, u16);
 
+/// What Windows says besides, all in the 100 ns of `Row::socket`.
+#[derive(Clone, Copy, Debug)]
+struct Times {
+    /// When the process started, 0 when that is not known.
+    started: u64,
+    now: u64,
+}
+
+impl Times {
+    const SECOND: u64 = 10_000_000;
+    /// A process has to be this much older than its connection: clocks tick, and no browser asks as it starts.
+    const MARGIN: u64 = Self::SECOND / 20;
+    /// Nobody waits longer than this between connecting and being checked.
+    const OLDEST: u64 = 30 * Self::SECOND;
+
+    fn check(self, made: u64) -> Result<(), No> {
+        if self.started == 0 || self.started.saturating_add(Self::MARGIN) > made {
+            return Err(No::Younger);
+        }
+        match self.now.checked_sub(made) {
+            Some(age) if age <= Self::OLDEST => Ok(()),
+            _ => Err(No::Time),
+        }
+    }
+}
+
 /// Whose a row is.
 struct Owner<H> {
     /// Keeps the owner from being replaced by another with the same number.
     held: H,
     /// This user's.
     mine: bool,
-    /// Windows: when the process started, in the time of `Row::socket`, 0 when that is not known.
-    started: Option<u64>,
+    times: Option<Times>,
 }
 
 /// What is asked of the system.
@@ -131,9 +159,8 @@ fn check(system: &impl System, asker: SocketAddr, door: SocketAddr) -> Result<()
     if !owner.mine {
         return Err(No::Other);
     }
-    // at the same tick is not told apart, and no browser asks in the tick it starts in
-    if owner.started.is_some_and(|t| t == 0 || t >= first.socket) {
-        return Err(No::Younger);
+    if let Some(t) = owner.times {
+        t.check(first.socket)?;
     }
     // while it is held, its number is nobody else's
     let again = row(system, asker, door)?;
@@ -265,7 +292,7 @@ mod os {
             (owner != proc::NOBODY).then_some(Owner {
                 held: (),
                 mine: owner == me,
-                started: None,
+                times: None,
             })
         }
     }
@@ -326,7 +353,7 @@ mod table {
 
 #[cfg(windows)]
 mod os {
-    use super::{table, Owner, Ports, Row, System};
+    use super::{table, Owner, Ports, Row, System, Times};
     use std::ffi::c_void;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::ptr::null_mut;
@@ -358,6 +385,7 @@ mod os {
     extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> RawHandle;
         fn GetCurrentProcess() -> RawHandle;
+        fn GetSystemTimePreciseAsFileTime(now: *mut [u32; 2]);
         fn GetExitCodeProcess(process: RawHandle, code: *mut u32) -> i32;
         fn GetProcessTimes(
             process: RawHandle,
@@ -412,8 +440,19 @@ mod os {
             GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0
                 && GetExitCodeProcess(process, &mut code) != 0
         };
-        let [low, high] = created.map(u64::from);
-        (ok && code == STILL_ACTIVE).then_some(high << 32 | low)
+        (ok && code == STILL_ACTIVE).then_some(whole(created))
+    }
+
+    fn whole(time: [u32; 2]) -> u64 {
+        let [low, high] = time.map(u64::from);
+        high << 32 | low
+    }
+
+    pub fn now() -> u64 {
+        let mut t = [0; 2];
+        // SAFETY: `t` is a `FILETIME` and lives through the call.
+        unsafe { GetSystemTimePreciseAsFileTime(&mut t) };
+        whole(t)
     }
 
     /// The user a process runs as: its SID's bytes.
@@ -477,11 +516,14 @@ mod os {
             // SAFETY: it takes nothing; what it returns needs no closing.
             let me = user(unsafe { GetCurrentProcess() })?;
             let mine = user(h.as_raw_handle())? == me;
-            let started = Some(started(h.as_raw_handle())?);
+            let started = started(h.as_raw_handle())?;
             Some(Owner {
                 held: h,
                 mine,
-                started,
+                times: Some(Times {
+                    started,
+                    now: now(),
+                }),
             })
         }
     }
@@ -527,8 +569,7 @@ mod tests {
         v6: Option<Vec<Ports>>,
         /// `None`: a process that cannot be opened.
         mine: fn(u32) -> Option<bool>,
-        /// `honest`'s connections are from 7.
-        started: Option<u64>,
+        times: Option<Times>,
         own: Option<bool>,
         seen: Cell<usize>,
     }
@@ -539,7 +580,7 @@ mod tests {
                 looks: vec![Some(honest())],
                 v6: Some(vec![(50_000, 443), (631, 0)]),
                 mine: |o| Some(o == ME),
-                started: None,
+                times: None,
                 own: Some(false),
                 seen: Cell::new(0),
             }
@@ -562,7 +603,7 @@ mod tests {
             (self.mine)(owner).map(|mine| Owner {
                 held: (),
                 mine,
-                started: self.started,
+                times: self.times,
             })
         }
     }
@@ -615,20 +656,29 @@ mod tests {
 
     /// Its number was another process's when the connection was made.
     #[test]
-    fn a_process_younger_than_its_connection_is_refused() {
-        let from = |started| {
-            asked(&Fake {
-                started: Some(started),
-                ..Default::default()
-            })
+    fn times_that_do_not_fit_are_refused() {
+        const S: u64 = Times::SECOND;
+        let made = 100 * S;
+        let table = || Some(with(|r| r.socket = made));
+        let from = |started, now| {
+            let mut f = looks(vec![table()]);
+            f.times = Some(Times { started, now });
+            asked(&f)
         };
-        assert_eq!(from(6), Ok(()));
-        for t in [7, 8, u64::MAX, 0] {
-            assert_eq!(from(t), Err(No::Younger), "{t}");
+        for started in [1, made - S, made - Times::MARGIN] {
+            for now in [made, made + S, made + 30 * S] {
+                assert_eq!(from(started, now), Ok(()), "{started} {now}");
+            }
+        }
+        for started in [0, made - Times::MARGIN + 1, made, made + S, u64::MAX] {
+            assert_eq!(from(started, made + S), Err(No::Younger), "{started}");
+        }
+        for now in [0, made - 1, made + 30 * S + 1] {
+            assert_eq!(from(S, now), Err(No::Time), "{now}");
         }
         // no time of the connection
         let mut f = looks(vec![Some(with(|r| r.socket = 0))]);
-        f.started = Some(6);
+        f.times = Some(Times { started: 1, now: S });
         assert_eq!(asked(&f), Err(No::Missing));
     }
 
@@ -863,7 +913,13 @@ mod tests {
             let (what, n) = what.split_once(' ').unwrap();
             let until_closed = |mut s: TcpStream| drop(s.read(&mut [0]));
             match what {
-                "ask" => until_closed(TcpStream::connect(format!("127.0.0.1:{n}")).unwrap()),
+                "ask" => {
+                    // no browser asks as it starts, and one that did would be refused
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    until_closed(TcpStream::connect(format!("127.0.0.1:{n}")).unwrap())
+                }
+                #[cfg(windows)]
+                "make" | "late" => win::play(what, n),
                 #[cfg(windows)]
                 "hand" => {
                     use std::os::windows::io::AsRawSocket;
@@ -952,7 +1008,8 @@ mod tests {
             assert!(row(c.id()).is_some(), "it stands, and names the first one");
             assert_eq!(ours(asker, door), Err(No::Closed), "over, but still known");
             drop(c);
-            assert_eq!(ours(asker, door), Err(No::Closed), "forgotten");
+            // its number may be anybody's by now
+            assert!(ours(asker, door).is_err(), "forgotten");
             drop(kept);
         }
 
@@ -981,11 +1038,216 @@ mod tests {
                 }
             }
             let (first, _one, asker, door) = visit("ask");
-            std::thread::sleep(std::time::Duration::from_millis(100));
             let (later, _two, ..) = visit("ask");
             let named = |c: &Child| check(&Again(asker, c.id()), asker, door);
             assert_eq!(named(&first), Ok(()));
             assert_eq!(named(&later), Err(No::Younger));
+        }
+
+        /// Sockets as Windows has them, made, bound and connected one step after the other and by different
+        /// programs.
+        #[cfg(windows)]
+        mod win {
+            use super::*;
+            use std::ffi::c_void;
+            use std::io::Write;
+            use std::ptr::{null, null_mut};
+            use std::time::Duration;
+
+            #[repr(C)]
+            struct Address {
+                family: u16,
+                port: [u8; 2],
+                ip: [u8; 4],
+                zero: [u8; 8],
+            }
+
+            #[repr(C)]
+            struct Overlapped {
+                kept: [usize; 2],
+                offset: u64,
+                event: usize,
+            }
+
+            type ConnectEx = unsafe extern "system" fn(
+                usize,
+                *const Address,
+                i32,
+                *const c_void,
+                u32,
+                *mut u32,
+                *mut Overlapped,
+            ) -> i32;
+
+            #[link(name = "ws2_32")]
+            extern "system" {
+                fn WSASocketW(
+                    f: i32,
+                    t: i32,
+                    p: i32,
+                    info: *const c_void,
+                    g: u32,
+                    fl: u32,
+                ) -> usize;
+                fn bind(s: usize, a: *const Address, len: i32) -> i32;
+                fn connect(s: usize, a: *const Address, len: i32) -> i32;
+                fn WSAGetLastError() -> i32;
+                fn WSAIoctl(
+                    s: usize,
+                    code: u32,
+                    input: *const c_void,
+                    in_len: u32,
+                    output: *mut c_void,
+                    out_len: u32,
+                    got: *mut u32,
+                    o: *mut c_void,
+                    done: *const c_void,
+                ) -> i32;
+                fn WSAGetOverlappedResult(
+                    s: usize,
+                    o: *mut Overlapped,
+                    got: *mut u32,
+                    wait: i32,
+                    flags: *mut u32,
+                ) -> i32;
+            }
+
+            fn address(ip: [u8; 4], port: u16) -> Address {
+                Address {
+                    family: 2,
+                    port: port.to_be_bytes(),
+                    ip,
+                    zero: [0; 8],
+                }
+            }
+
+            const LEN: i32 = 16;
+
+            fn connect_ex(s: usize, to: &Address) {
+                // {25A207B9-DDF3-4660-8EE9-76E58C74063E}
+                let id: [u8; 16] = [
+                    0xB9, 0x07, 0xA2, 0x25, 0xF3, 0xDD, 0x60, 0x46, 0x8E, 0xE9, 0x76, 0xE5, 0x8C,
+                    0x74, 0x06, 0x3E,
+                ];
+                let mut f: Option<ConnectEx> = None;
+                let mut n = 0u32;
+                let mut o = Overlapped {
+                    kept: [0; 2],
+                    offset: 0,
+                    event: 0,
+                };
+                // SAFETY: every buffer is as long as said and lives until the connection stands.
+                unsafe {
+                    let r = WSAIoctl(
+                        s,
+                        0xC800_0006,
+                        id.as_ptr().cast(),
+                        16,
+                        (&raw mut f).cast(),
+                        8,
+                        &mut n,
+                        null_mut(),
+                        null(),
+                    );
+                    assert_eq!(r, 0, "{}", WSAGetLastError());
+                    let ok = f.unwrap()(s, to, LEN, null(), 0, &mut n, &mut o);
+                    assert!(ok != 0 || WSAGetLastError() == 997, "{}", WSAGetLastError());
+                    let ok = WSAGetOverlappedResult(s, &mut o, &mut n, 1, &mut 0);
+                    assert_ne!(ok, 0, "{}", WSAGetLastError());
+                }
+            }
+
+            /// "make": `PORT HOW HAND`. "late": the same and what the first one did, with its socket.
+            pub fn play(what: &str, n: &str) {
+                use std::os::windows::io::FromRawSocket;
+                drop(TcpListener::bind("127.0.0.1:0")); // sets the library up
+                let mut f: Vec<String> = n.split(' ').map(String::from).collect();
+                if what == "make" {
+                    let made = os::now();
+                    // SAFETY: numbers, then an address that lives through the call.
+                    let s = unsafe { WSASocketW(2, 1, 6, null(), 0, 1) };
+                    assert_ne!(s, usize::MAX);
+                    std::thread::sleep(Duration::from_millis(200));
+                    let bound = os::now();
+                    if f[1] != "plain" {
+                        let a = address([0; 4], 0);
+                        // SAFETY: as above.
+                        assert_eq!(unsafe { bind(s, &a, LEN) }, 0);
+                    }
+                    let me = std::process::id();
+                    f.extend([
+                        s.to_string(),
+                        me.to_string(),
+                        made.to_string(),
+                        bound.to_string(),
+                    ]);
+                    if f[2] == "hand" {
+                        again(&format!("late {}", f.join(" ")));
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                let s: usize = f[3].parse().unwrap();
+                let to = address([127, 0, 0, 1], f[0].parse().unwrap());
+                let asks = os::now();
+                if f[1] == "ex" {
+                    connect_ex(s, &to);
+                } else {
+                    // SAFETY: `s` is open here, and `to` lives through the call.
+                    assert_eq!(unsafe { connect(s, &to, LEN) }, 0);
+                }
+                // SAFETY: nobody else's in this process.
+                let mut s = unsafe { TcpStream::from_raw_socket(s as _) };
+                let say = format!("{} {} {} {} {asks}\n", f[4], f[5], f[6], std::process::id());
+                s.write_all(say.as_bytes()).unwrap();
+                drop(s.read(&mut [0]));
+            }
+
+            /// Whom the table names, and with which time. Shown, for the design to go by.
+            #[test]
+            fn whom_the_table_names() {
+                use std::io::BufRead;
+                for hand in ["hand", "keep"] {
+                    for how in ["plain", "bind", "ex"] {
+                        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                        let door = l.local_addr().unwrap();
+                        let mut c = again(&format!("make {} {how} {hand}", door.port()));
+                        let ended = (hand == "hand").then(|| {
+                            assert!(c.wait().unwrap().success());
+                            os::now()
+                        });
+                        let (kept, asker) = accept(&l);
+                        kept.set_nonblocking(false).unwrap();
+                        let mut said = String::new();
+                        std::io::BufReader::new(&kept).read_line(&mut said).unwrap();
+                        let n: Vec<u64> = said
+                            .split_whitespace()
+                            .map(|n| n.parse().unwrap())
+                            .collect();
+                        let [a, made, bound, b, asks] = n[..] else {
+                            panic!("{said}")
+                        };
+                        let rows = os::This.v4().unwrap();
+                        let r = rows
+                            .iter()
+                            .find(|r| SocketAddr::V4(r.from) == asker)
+                            .unwrap();
+                        let who = match u64::from(r.owner) {
+                            o if o == b && a == b => "the only one",
+                            o if o == a => "A, who made it",
+                            o if o == b => "B, who connected",
+                            _ => "somebody else",
+                        };
+                        let ms = |t: u64| (r.socket as i64 - t as i64) / 10_000;
+                        println!(
+                            "ROW {hand} {how}: names {who}; its time is {} ms after making, {} after binding, {} after connecting, {} after A ended; ours: {:?}",
+                            ms(made), ms(bound), ms(asks),
+                            ended.map_or("-".into(), |e| ms(e).to_string()),
+                            ours(asker, door)
+                        );
+                    }
+                }
+            }
         }
 
         /// CI has another account and says how to connect as it, with `PORT` for the port.

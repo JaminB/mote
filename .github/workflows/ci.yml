@@ -79,6 +79,7 @@ jobs:
         with:
           workspaces: bridge
       - run: 'cargo test --locked owner::'
+      - run: 'cargo test --locked whom_the_table_names -- --nocapture'
       # an account of this runner only, gone with it
       - name: A program of another account is refused
         shell: pwsh
