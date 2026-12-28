@@ -193,6 +193,9 @@ const disc = picture({
 // the hills stand in front of the sun and of each other.
 const WALK = 0.7 // seconds from one hill to the next
 const HILLS = [0.22, 1, 0.6, 0.34] // strength of `a`, the near one first
+// Which band stands where, from left to right: four times through the spectrum and back, so that every quarter of the width
+// has some of the low and middle ones. The upper ones say little, and side by side they made the right half a straight line.
+const SPREAD = [0, 3, 2, 1].flatMap((n, turn) => { const way = Array.from({ length: BANDS / 4 }, (_, i) => i * 4 + n); return turn % 2 ? way.reverse() : way })
 const ridge = picture({
   rest (c, w, h, f, t, s, { pal }) {
     s.past ||= HILLS.map(() => f.bands)
@@ -204,7 +207,7 @@ const ridge = picture({
     const x = i => i / (BANDS - 1) * w
     for (let n = HILLS.length - 1; n >= 0; n--) {
       const foot = h * (0.94 - n * 0.15); const high = h * (0.34 - n * 0.04)
-      const y = i => foot - high * (n ? s.past[n][i] + (s.past[n - 1][i] - s.past[n][i]) * gone : f.bands[i])
+      const y = i => { const b = SPREAD[i]; return foot - high * (n ? s.past[n][b] + (s.past[n - 1][b] - s.past[n][b]) * gone : f.bands[b]) }
       c.fillStyle = tint(pal.a, pal.bg, HILLS[n])
       c.beginPath(); c.moveTo(0, h); c.lineTo(0, y(0))
       for (let i = 1; i < BANDS; i++) c.quadraticCurveTo(x(i - 1), y(i - 1), (x(i - 1) + x(i)) / 2, (y(i - 1) + y(i)) / 2)
