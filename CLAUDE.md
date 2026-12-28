@@ -933,7 +933,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A film does not stop the dock (it never did); it ends a fade. The song after it is named in the lease's `next` in the last
   90 s of the one that plays.
   The pictures learn of the new element from `decks.turned`; in the app they also stop when its screen is gone (`outOfSight`). Seen in
-  headless Chrome only, not tried on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  headless Chrome, and tried together with the fades in the test app on one Android phone; Bluetooth, the lock screen and calls were not gone into. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song

@@ -127,7 +127,7 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 
 ### From one song to the next
 
-A song fades into the next one: for 4 seconds both are heard, one getting quieter, the other louder. **settings**, then **playback**, has other lengths and **off**. Songs that follow each other on an album do not fade, nor do audiobooks, files Mote has to convert, or songs under 20 seconds. On a phone or tablet songs fade only while Mote is in sight. When you press **next** or another song, the one that plays goes quiet at once and the new one starts.
+A song fades into the next one: for 4 seconds both are heard, one getting quieter, the other louder. **settings**, then **playback**, has other lengths and **off**. Songs that follow each other on an album do not fade, nor do audiobooks, files Mote has to convert, or songs under 20 seconds. On a phone or tablet songs fade only while Mote is in sight. When you press **next** or another song, the one that plays goes quiet at once and the new one starts. Fades have been checked in headless Chrome and tried in the Android test app, on one phone; Bluetooth, the lock screen and phone calls have not been looked at closely.
 
 A [remote](remotes.md) can set the volume, and it stays for what plays next, audiobooks too. While it is below full, the dock and its full screen show it, such as **volume 40%**. Press that to go back to full volume over a second.
 
@@ -153,7 +153,7 @@ The pictures are made so that no large part of them flashes more than three time
 
 A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen nothing is drawn, and nothing of the sound is captured until you choose a picture that moves.
 
-An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome only, not on a phone or with a remote.
+An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome. The moving pictures have also been tried in the Android test app, on one phone. Other phones and a remote have not been tried.
 
 ### The queue
 
