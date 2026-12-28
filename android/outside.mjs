@@ -89,6 +89,21 @@ async function moves (seconds) {
 }
 
 const checks = {
+  // Android refuses the sound to a service that began when the app was already out of sight: at the film's second start it stood still
+  async 'left on a slow phone when it has only just begun' () {
+    await open('Other.Film')
+    await until('it does not play', async () => await time() > 0)
+    await page("document.querySelector('.theater video').loop = true")
+    const p = pid()
+    shell(`kill -STOP ${p}`) // what the app does on the way out comes too late
+    try { key('HOME'); await sleep(2000) } finally { shell(`kill -CONT ${p}`) }
+    await until('no service', serves, 10)
+    const went = await moves(60)
+    front()
+    await sleep(2000)
+    await page("location.hash = '#/'")
+    return went
+  },
   async 'another app in front for a minute' () {
     await play()
     key('HOME')
