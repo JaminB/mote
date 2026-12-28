@@ -1,8 +1,12 @@
 package watch.mote.app
 
+import android.content.ContentValues
 import android.content.Intent
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -12,16 +16,20 @@ import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import watch.mote.core.Page
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** What a test needs to look at the app's screen and into its page. */
 abstract class Screen {
   protected val device = InstrumentationRegistry.getInstrumentation()
   protected lateinit var screen: MainActivity
 
-  protected fun until(why: String, ok: () -> Boolean) {
-    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+  protected fun until(why: String, seconds: Long = 60, ok: () -> Boolean) {
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
     while (!ok()) {
       if (System.nanoTime() > end) throw AssertionError(why)
       Thread.sleep(100)
@@ -94,6 +102,48 @@ abstract class Screen {
       document.body.append(f)
     })""",
   )
+
+  /** A file that a content provider answers for, gone again after the test's look at it. */
+  protected fun file(bytes: ByteArray, look: (Uri) -> Unit) {
+    val resolver = device.targetContext.contentResolver
+    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, "mote-test-${System.nanoTime()}.bin") })!!
+    resolver.openOutputStream(uri)!!.use { it.write(bytes) }
+    try { look(uri); Thread.sleep(1500) } finally { resolver.delete(uri, null, null) }
+  }
+
+  /** A plugin of test/fixtures/android, added as a user does it: the zip, then the question. */
+  protected fun install(folder: String, names: List<String>, edit: (String) -> String) {
+    val zip = ByteArrayOutputStream()
+    ZipOutputStream(zip).use { z ->
+      for (name in names) {
+        val bytes = edit(device.context.assets.open("$folder/$name").reader().use { it.readText() }).toByteArray()
+        // stored: only then does Java write the sizes where Mote wants them, before the file
+        z.putNextEntry(ZipEntry(name).apply { method = ZipEntry.STORED; size = bytes.size.toLong(); crc = CRC32().apply { update(bytes) }.value })
+        z.write(bytes)
+        z.closeEntry()
+      }
+    }
+    now("location.hash = '#/settings/plugins'; 0")
+    until("no place to add a plugin") { now("!!document.querySelector('input[type=file][accept^=\".zip\"]')") == "true" }
+    now(
+      """(() => {
+        const bytes = Uint8Array.from(atob('${Base64.encodeToString(zip.toByteArray(), Base64.NO_WRAP)}'), c => c.charCodeAt(0))
+        const files = new DataTransfer()
+        files.items.add(new File([bytes], 'plugin.zip', { type: 'application/zip' }))
+        const input = document.querySelector('input[type=file][accept^=".zip"]')
+        input.files = files.files
+        input.dispatchEvent(new Event('change'))
+      })()""",
+    )
+    try {
+      until("no question before the install") { now("!!document.querySelector('#pin-go')") == "true" }
+    } catch (e: AssertionError) {
+      throw AssertionError(e.message + "; the page says: " + now("document.body.innerText.slice(-600)"))
+    }
+    now("document.querySelector('#pin-go').click()")
+    until("the plugin was not installed") { now("!document.querySelector('#pin-go')") == "true" }
+    Thread.sleep(2000)
+  }
 }
 
 /** A test with the app's screen open and its page loaded. */

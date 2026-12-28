@@ -123,6 +123,10 @@ describe('what Back closes', () => {
     layers = b.start(); b.settle()
     expect(b.at).toBe(0)
   })
+  it('says what is open', () => {
+    view.open(); expect([layers.has(view.close), layers.has(menu.close)]).toEqual([true, false])
+    view.close(); expect(layers.has(view.close)).toBe(false)
+  })
   it('shut when it is not open does nothing', () => {
     view.close(); b.settle()
     expect(b.at).toBe(0)

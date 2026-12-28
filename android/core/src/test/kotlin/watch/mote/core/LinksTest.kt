@@ -20,7 +20,7 @@ class LinksTest {
 
   @Test fun `other sites open in the browser`() {
     for (u in listOf("https://github.com/JaminB/mote", "https://example.org/a|b?c=^", "https://example.org:8443#x", "https://a127.example.org./",
-      "https://localhost.example.org/", "https://[2001:db8::1]/")) assertEquals(u, BROWSER, go(u))
+      "https://localhost.example.org/", "https://[2001:db8::1]/", "http://example.org/", "http://192.168.1.5:8080/a")) assertEquals(u, BROWSER, go(u))
   }
 
   @Test fun `a script by itself opens no browser`() {
@@ -47,7 +47,7 @@ class LinksTest {
   @Test fun `no other scheme goes anywhere`() {
     for (u in listOf(
       "", "javascript:alert(1)", "file:///data/data/x", "content://a/b", "intent://a#Intent;scheme=http;end", "market://details?id=a", "data:text/html,a", "blob:https://a/b", "blob:https://appassets.androidplatform.net/1",
-      "http://example.org/", "about:blank", "HTTPS://example.org/", "https:example.org", "https://", "https://a b/", "tel:1", "ftp://example.org/", "https://a\\b/",
+      "about:blank", "HTTPS://example.org/", "https:example.org", "https://", "https://a b/", "tel:1", "ftp://example.org/", "https://a\\b/",
     )) assertEquals(u, NOWHERE, go(u))
   }
 

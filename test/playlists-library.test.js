@@ -102,6 +102,15 @@ describe('playlists in the library', () => {
     expect(await lib.deletePlaylist(P('a'))).toEqual(refuse('readonly'))
   })
 
+  it('take a song at a place, as undo puts one back, and say whether they are saved', async () => {
+    const { id } = await lib.createPlaylist('Kitchen', [song(1), song(2)])
+    expect((await lib.addToPlaylist(id, [song(3)], 1)).ok).toBe(true)
+    expect(lib.playlist(id).songs).toEqual([song(1), song(3), song(2)])
+    expect(await lib.playlistKept(id)).toBe(true)
+    expect(Object.keys(await listsOnDisk())).toEqual([id]) // it saved first
+    expect(await lib.playlistKept(P('z'))).toBe(false)
+  })
+
   it('refuse in the old single-blob mode, where lists that arrive are only in memory', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const KEY = 'mote:library:v1'
@@ -114,6 +123,7 @@ describe('playlists in the library', () => {
     expect(await lib.deletePlaylist(P('a'))).toEqual(refuse('legacy'))
     lib.applyRemote([remote(P('a'), 5)])
     expect(lib.playlistState()).toEqual({ kept: false, waiting: 1 })
+    expect(await lib.playlistKept(lib.playlists()[0].id)).toBe(false)
     expect(await lib.flush()).toBe(true)
     expect(await decode('z' + localStorage.getItem(KEY))).not.toHaveProperty('lists')
   })
@@ -319,12 +329,14 @@ describe('playlists: room in localStorage', () => {
     expect(await lib.flush()).toBe(true)
     localStorage.quota = used() + 20000
     const said = vi.fn(); lib.onError(said)
+    const names = []; lib.onPushedOut(n => names.push(...n))
     const seen = []
     for (let round = 0; round < 12; round++) {
       for (let i = 0; i < 40; i++) lib.upsert(hex(), torrent(i))
       expect(await lib.flush()).toBe(true)
       expect(Object.keys(await onDisk())).toHaveLength(60 + 40 * (round + 1))
       expect(waitingOf(lib)).toBe(24 - listKeys().length)
+      expect(names).toHaveLength(waitingOf(lib)) // each told once, though all wait on
       expect(lib.playlists()).toHaveLength(24)
       seen.push(listKeys().length)
     }
@@ -349,6 +361,50 @@ describe('playlists: room in localStorage', () => {
     expect(Object.keys(await onDisk())).toHaveLength(402)
     expect(lib.playlists()).toHaveLength(200)
   }, 60000)
+
+  it('tells of a list the library pushed out, not of one that never fitted; once, until it had a place again', async () => {
+    const told = vi.fn(); const off = lib.onPushedOut(told)
+    lib.applyRemote([{ ...list(idAt(1), 300, 300), n: 'Kitchen' }])
+    lib.upsert(H(1), { n: 'One' }); await lib.flush()
+    const room = used()
+    localStorage.quota = room + 500
+    lib.applyRemote([{ ...list(idAt(2), 300, 300), n: 'Car' }]); await lib.flush()
+    expect(waitingOf(lib)).toBe(1)
+    expect(told).not.toHaveBeenCalled()
+    for (let i = 0; i < 30; i++) lib.upsert(hex(), torrent(i))
+    expect(await lib.flush()).toBe(true)
+    expect(told.mock.calls).toEqual([[['Kitchen']]])
+    for (let i = 0; i < 3; i++) { lib.upsert(hex(), torrent(i)); await lib.flush() }
+    expect(told).toHaveBeenCalledTimes(1)
+    localStorage.quota = Infinity; lib.upsert(H(1), { n: 'Uno' }); await lib.flush()
+    expect(waitingOf(lib)).toBe(0)
+    localStorage.quota = used() + 200
+    for (let i = 0; i < 90; i++) lib.upsert(hex(), torrent(i))
+    expect(await lib.flush()).toBe(true)
+    expect(told.mock.calls.flat(2).filter(n => n === 'Kitchen')).toHaveLength(2)
+    const n = told.mock.calls.length; off()
+    localStorage.quota = used(); for (let i = 0; i < 60; i++) lib.upsert(hex(), torrent(i))
+    await lib.flush(); expect(told).toHaveBeenCalledTimes(n)
+  })
+
+  it('writes what waits as soon as it is asked, and nothing when nothing waits', async () => {
+    await lib.flush(); const put = vi.spyOn(localStorage, 'setItem')
+    await lib.flushSoon(); expect(put).not.toHaveBeenCalled()
+    const { id } = await lib.createPlaylist('Kitchen', [])
+    await lib.flushSoon(); expect(localStorage.getItem(LIST_PREFIX + id)).not.toBeNull()
+  })
+
+  it('tells of a list whose key another tab took away, and not when it finds a place again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const told = vi.fn(); lib.onPushedOut(told)
+    lib.applyRemote([{ ...list(idAt(1), 20, 20), n: 'Kitchen' }]); await lib.flush()
+    const key = LIST_PREFIX + idAt(1)
+    localStorage.removeItem(key); await lib.refreshList(key); await lib.flush()
+    expect(listKeys()).toEqual([key])
+    expect(told).not.toHaveBeenCalled()
+    localStorage.removeItem(key); localStorage.quota = used() + 10; await lib.refreshList(key); await lib.flush()
+    expect(told.mock.calls).toEqual([[['Kitchen']]])
+  })
 
   it('with little room left a song more is saved, a whole list more is not', async () => {
     const id = idAt(1)
@@ -409,7 +465,7 @@ describe('playlists: room in localStorage', () => {
     expect(lib.playlistState().kept).toBe(true)
   })
 
-  it('spare keys go first and for good, before any list, and only when the library needs the room', async () => {
+  it('spare keys go first and for good, before any list, and only when that makes the room', async () => {
     const now = 'n'.repeat(20000)
     const withSpare = async () => {
       vi.resetModules()
@@ -423,11 +479,18 @@ describe('playlists: room in localStorage', () => {
     localStorage.setItem('mote:now', now); localStorage.setItem('mote:bridge', 'kept')
     localStorage.quota = used() + 1000
     const said = vi.fn(); lib.onError(said)
-    // a list that does not fit is no reason to drop them
-    lib.applyRemote([list(idAt(9), 300, 300)])
+    // a list that does not fit even without them is no reason to drop them
+    lib.applyRemote([list(idAt(9), 1000, 1000)])
     lib.setPref('a', 1)
     expect(await lib.flush()).toBe(true)
+    expect(waitingOf(lib)).toBe(1)
     expect(localStorage.getItem('mote:now')).toBe(now)
+    // one that does is
+    lib.applyRemote([list(idAt(8), 20, 20)])
+    expect(await lib.flush()).toBe(true)
+    expect(waitingOf(lib)).toBe(1)
+    expect(localStorage.getItem('mote:now')).toBeNull()
+    localStorage.quota = Infinity; localStorage.setItem('mote:now', now); localStorage.quota = used() + 1000
     // the library is: they go, no list does, and nothing is said
     const took = vi.spyOn(localStorage, 'removeItem')
     for (let i = 0; i < 40; i++) lib.upsert(hex(), torrent(i))
