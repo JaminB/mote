@@ -512,9 +512,10 @@ export const itemActions = (contrib, remoteOnly) => remoteOnly ? [] : contrib.ac
 
 /**
  * What every call of a plugin's panel says. p: the open panel (openPanel); e: the library entry of its file;
- * showing: the plugin's own subtitles on the video, or null. `at` says where the panel was opened.
+ * showing: the plugin's own subtitles on the video, or null. `at` says where the panel was opened, `opened` counts
+ * the openings since the page was loaded, so that a plugin can tell a panel opened anew from one drawn again.
  */
-export const panelArgs = (p, e, showing) => ({ panel: p.id, at: p.at, h: p.h, i: p.i, media: playerMedia(e, p.i), showing: p.at === 'player' ? showing ?? null : null })
+export const panelArgs = (p, e, showing) => ({ panel: p.id, at: p.at, h: p.h, i: p.i, opened: p.opened, media: playerMedia(e, p.i), showing: p.at === 'player' ? showing ?? null : null })
 
 /**
  * What a plugin's panel is told about its video, the one playing (needs player.read) or the one a page's play button

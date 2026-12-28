@@ -6545,11 +6545,12 @@ function drawPlayerActions (mine) {
 
 // Its view tree in a dialog: the theater stays open under it (a plugin's tab would close it), and keys
 // typed in it never reach the player (keys.js, modal). One at a time; it goes when the file changes.
+let panelsOpened = 0
 function openPanel (a, hash, idx) {
   closePanel()
   const root = h('div', {}, h('p', { class: 'quietline', role: 'status' }, 'loading…'))
   const bucket = blobBucket(u => URL.revokeObjectURL(u))
-  const p = { pid: a.pid, id: a.id, name: a.name, at: a.on, h: hash, i: idx, root, bucket, gen: 0 }
+  const p = { pid: a.pid, id: a.id, name: a.name, at: a.on, h: hash, i: idx, root, bucket, gen: 0, opened: ++panelsOpened }
   p.close = modal(h('h3', {}, a.label), h('p', { class: 'pfrom' }, icon('plug'), ` from ${a.name}, a plugin`), root,
     h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn sec sm', type: 'button', onclick: () => closePanel() }, 'close')))
   PL.panel = p

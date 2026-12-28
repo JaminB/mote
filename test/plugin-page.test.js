@@ -562,8 +562,9 @@ describe('plugin-page: the player panel', () => {
   it('tells a panel where it was opened and about which file', () => {
     const e = { n: 'Sintel', files: [{ p: 'Sintel.2010.mkv', l: 9, m: { type: 'movie', title: 'Sintel', year: 2010 } }] }
     const showing = { label: 'x', offset: 0 }
-    const p = { id: 'facts', h: 'a'.repeat(40), i: 0, at: 'player', root: {}, pid: 'x' }
-    expect(panelArgs(p, e, showing)).toEqual({ panel: 'facts', at: 'player', h: p.h, i: 0, media: playerMedia(e, 0), showing })
+    const p = { id: 'facts', h: 'a'.repeat(40), i: 0, at: 'player', root: {}, pid: 'x', opened: 3 }
+    // opened: which opening this is, the same for every drawing and press of it
+    expect(panelArgs(p, e, showing)).toEqual({ panel: 'facts', at: 'player', h: p.h, i: 0, opened: 3, media: playerMedia(e, 0), showing })
     expect(panelArgs(p, e, undefined).showing).toBeNull()
     // on a page nothing plays: another video's subtitles are not this file's
     expect(panelArgs({ ...p, at: 'item' }, e, showing)).toMatchObject({ at: 'item', media: { title: 'Sintel' }, showing: null })
