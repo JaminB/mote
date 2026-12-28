@@ -5,30 +5,30 @@
   "layers": [
     {
       "shape": "ring", "repeat": 6, "color": "a",
-      "x": 0.5, "y": 0.42,
-      "r": { "base": 0.1, "step": 0.07, "from": "bass", "by": 0.06 },
+      "x": 0.5, "y": 0.4,
+      "r": { "base": 0.07, "step": 0.05, "from": "bass", "by": 0.05 },
       "width": { "base": 0.006, "from": "level", "by": 0.03 },
       "strength": { "base": 1, "step": -0.13 }
     },
     {
       "shape": "disc", "color": "b",
-      "x": 0.5, "y": 0.42,
-      "r": { "base": 0.04, "from": "beat", "by": 0.02 }
+      "x": 0.5, "y": 0.4,
+      "r": { "base": 0.03, "from": "beat", "by": 0.015 }
     },
     {
       "shape": "bar", "repeat": 24, "color": "ink",
-      "x": { "base": 0.04, "step": 0.0385 }, "y": 0.8,
-      "w": 0.03,
-      "h": { "base": 0.004, "from": "band", "by": 0.05 },
+      "x": { "base": 0.05, "step": 0.0387 }, "y": 0.83,
+      "w": 0.01,
+      "h": { "base": 0.004, "from": "band", "by": 0.04 },
       "strength": 0.7
     },
     {
       "shape": "text", "field": "title", "color": "ink",
-      "x": 0.5, "y": 0.9, "size": 0.08, "align": "center"
+      "x": 0.5, "y": 0.92, "size": 0.07, "align": "center"
     },
     {
       "shape": "text", "field": "artist", "color": "b",
-      "x": 0.5, "y": 0.96, "size": 0.045, "align": "center", "weight": "bold"
+      "x": 0.5, "y": 0.97, "size": 0.04, "align": "center", "weight": "bold"
     }
   ]
 }

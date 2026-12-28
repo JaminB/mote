@@ -5774,9 +5774,14 @@ DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('fu
    takes the focus nor clears the stage; the dock's own parts are its foot */
 const PV = { on: false, rest: false, guard: false, quiet: false, input: 0, timer: 0, at: '', song: '', cover: null, img: null }
 PV.src = h('p', { class: 'pvsrc', dir: 'auto' })
-const pickButton = ({ id, text, label, from }) => h('button', { type: 'button', 'aria-pressed': 'false', 'aria-label': label, class: from ? 'plug' : null, title: from ? 'From the plugin ' + from : null, data: { pic: id }, onclick: () => choosePicture(id) }, text)
+const pickButton = ({ id, text, label, from }) => h('button', { type: 'button', 'aria-pressed': 'false', 'aria-label': label, title: from ? 'From the plugin ' + from : null, data: { pic: id }, onclick: () => choosePicture(id) }, text)
 PV.picks = pictureWords([{ id: COVER, name: 'cover' }, ...VISUALS]).map(pickButton)
 PV.vis = h('div', { class: 'pvvis', role: 'group', 'aria-label': 'Picture' }, PV.picks)
+PV.vis.addEventListener('scroll', markPicEdges, { passive: true })
+// the scrollbar is hidden, and a mouse has no other way sideways
+PV.vis.addEventListener('wheel', ev => { const d = sidewaysWheel(ev, PV.vis); if (d) { ev.preventDefault(); PV.vis.scrollLeft += d } })
+PV.vis.addEventListener('focusin', ev => { if (ev.target.matches('button:focus-visible')) revealPic(ev.target, 'instant') })
+new ResizeObserver(markPicEdges).observe(PV.vis)
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
 PV.head = h('div', { class: 'pvhead' }, h('h2', { class: 'sr' }, 'Now playing'), PV.vis, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
 PV.full = h('canvas', { hidden: true }) // the embedded cover in full, over the small one
@@ -6080,8 +6085,7 @@ function markPicture (id) {
 function showChosen (id) {
   if (!PV.on) { VZ.at = null; return }
   if (id === VZ.at || !PV.vis.clientWidth) return
-  const d = revealBy(PV.picks.find(b => b.dataset.pic === id)?.getBoundingClientRect(), PV.vis.getBoundingClientRect(), 24)
-  if (d) PV.vis.scrollBy({ left: d, behavior: VZ.at && !calm() ? 'smooth' : 'instant' })
+  revealPic(PV.picks.find(b => b.dataset.pic === id), VZ.at && !calm() ? 'smooth' : 'instant')
   VZ.at = id
 }
 const dressStage = () => picturing(layStage)
@@ -6116,6 +6120,15 @@ async function takeScenes () {
   VZ.key = whole ? key : ''
   putScenes(found.flat())
 }
+const PIC_FADE = 56 // px, style.css .pvvis.more-*
+function markPicEdges () {
+  const e = scrollEdges(PV.vis)
+  PV.vis.classList.toggle('more-l', e.left); PV.vis.classList.toggle('more-r', e.right)
+}
+function revealPic (button, behavior) {
+  const d = revealBy(button?.getBoundingClientRect(), PV.vis.getBoundingClientRect(), PIC_FADE)
+  if (d) PV.vis.scrollBy({ left: d, behavior })
+}
 function putScenes (list) {
   if (!list.length && !VZ.extra.length) return
   VZ.extra = list
@@ -6123,6 +6136,7 @@ function putScenes (list) {
   for (const b of PV.picks.splice(1 + VISUALS.length)) b.remove()
   const more = pictureWords(list).map(pickButton)
   PV.picks.push(...more); PV.vis.append(...more)
+  markPicEdges()
   if (at && PV.on && document.activeElement === document.body) (PV.picks.find(b => b.dataset.pic === at) || PV.picks[0]).focus()
   dressStage()
 }

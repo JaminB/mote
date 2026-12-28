@@ -1,0 +1,40 @@
+{
+  "mote": "visual",
+  "id": "comets",
+  "name": "comets",
+  "layers": [
+    {
+      "shape": "line", "repeat": 5, "color": "a", "width": 0.006,
+      "x": { "base": 0.34, "step": 0.14 }, "y": { "base": 0.3, "step": 0.13 },
+      "x2": { "base": 0.28, "step": 0.14, "from": "band", "by": -0.36 }, "y2": { "base": 0.25, "step": 0.13, "from": "band", "by": -0.3 },
+      "strength": 0.5
+    },
+    {
+      "shape": "line", "repeat": 5, "color": "a", "width": 0.016,
+      "x": { "base": 0.34, "step": 0.14 }, "y": { "base": 0.3, "step": 0.13 },
+      "x2": { "base": 0.31, "step": 0.14, "from": "band", "by": -0.16 }, "y2": { "base": 0.275, "step": 0.13, "from": "band", "by": -0.133 }
+    },
+    {
+      "shape": "line", "repeat": 4, "color": "a", "width": 0.005,
+      "x": { "base": 0.2, "step": 0.21 }, "y": { "base": 0.78, "step": -0.14 },
+      "x2": { "base": 0.16, "step": 0.21, "from": "band", "by": -0.24 }, "y2": { "base": 0.747, "step": -0.14, "from": "band", "by": -0.2 },
+      "strength": 0.4
+    },
+    {
+      "shape": "line", "repeat": 4, "color": "a", "width": 0.012,
+      "x": { "base": 0.2, "step": 0.21 }, "y": { "base": 0.78, "step": -0.14 },
+      "x2": { "base": 0.18, "step": 0.21, "from": "band", "by": -0.1 }, "y2": { "base": 0.763, "step": -0.14, "from": "band", "by": -0.083 },
+      "strength": 0.8
+    },
+    {
+      "shape": "disc", "repeat": 5, "color": "ink",
+      "x": { "base": 0.34, "step": 0.14 }, "y": { "base": 0.3, "step": 0.13 },
+      "r": 0.013
+    },
+    {
+      "shape": "disc", "repeat": 4, "color": "b",
+      "x": { "base": 0.2, "step": 0.21 }, "y": { "base": 0.78, "step": -0.14 },
+      "r": 0.008
+    }
+  ]
+}

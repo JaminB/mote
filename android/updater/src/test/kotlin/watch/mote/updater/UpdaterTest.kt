@@ -155,6 +155,11 @@ class UpdaterTest {
     fun read(t: String) = Note.read(signed(t), check)
     assertEquals("2026-12-03", read(text())!!.date)
     assertEquals("0.2.0", read(text() + "x-later something this app does not know\nx-2 b\n")!!.version) // room for later
+    // as many bytes as the note may have, and one more (scripts/app-release.mjs has the same limit)
+    fun long(size: Int) = generateSequence(text()) { it + "x-a " + "b".repeat(minOf(200, size - 137 - it.length - 5).coerceAtLeast(1)) + "\n" }.first { it.length + 137 >= size }
+    assertEquals(listOf(4096, 4097), listOf(4096, 4097).map { signed(long(it)).size })
+    assertEquals("0.2.0", read(long(4096))!!.version)
+    assertNull(read(long(4097)))
     for (t in listOf(
       "mote-bridge-manifest 1\nversion 0.2.0\n", text() + "more\n", text().dropLast(1), "\n" + text(), text().replace("\n", "\r\n"),
       text(code = 2001), text(file = "0.3.0"), text(version = "0.02.0"), text(version = "0.2"), text(version = "0.0.0", code = 0), text(size = 0), text(date = "2026-02-30"), text(date = "2026-13-01"), text(date = "2026-1-01"), text(date = ""), text().replace("date 2026-12-03\n", ""),

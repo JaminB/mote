@@ -30,7 +30,7 @@ This page is for people who write such a file. How to install a plugin is in [Pl
 2. Put the first example below beside it, as `rings.json`.
 3. Pack both files into a zip, with `plugin.json` at its top and not inside a folder.
 4. In Mote, open **settings**, then **plugins**, and press **add from zip**.
-5. Play a song, open the playing view with `F`, and choose **rings** in the row at the top. A picture from a plugin has a small square before its name.
+5. Play a song, open the playing view with `F`, and choose **rings** in the row at the top.
 
 To change it, raise `version`, pack it again and add the zip again. With Mote's source code at hand, `node scripts/plugin.mjs validate <folder>` checks the files, names every mistake, and says of each layer whether it follows the sound at once or slowly.
 
@@ -44,30 +44,30 @@ To change it, raise `version`, pack it again and add the zip again. With Mote's 
   "layers": [
     {
       "shape": "ring", "repeat": 6, "color": "a",
-      "x": 0.5, "y": 0.42,
-      "r": { "base": 0.1, "step": 0.07, "from": "bass", "by": 0.06 },
+      "x": 0.5, "y": 0.4,
+      "r": { "base": 0.07, "step": 0.05, "from": "bass", "by": 0.05 },
       "width": { "base": 0.006, "from": "level", "by": 0.03 },
       "strength": { "base": 1, "step": -0.13 }
     },
     {
       "shape": "disc", "color": "b",
-      "x": 0.5, "y": 0.42,
-      "r": { "base": 0.04, "from": "beat", "by": 0.02 }
+      "x": 0.5, "y": 0.4,
+      "r": { "base": 0.03, "from": "beat", "by": 0.015 }
     },
     {
       "shape": "bar", "repeat": 24, "color": "ink",
-      "x": { "base": 0.04, "step": 0.0385 }, "y": 0.8,
-      "w": 0.03,
-      "h": { "base": 0.004, "from": "band", "by": 0.05 },
+      "x": { "base": 0.05, "step": 0.0387 }, "y": 0.83,
+      "w": 0.01,
+      "h": { "base": 0.004, "from": "band", "by": 0.04 },
       "strength": 0.7
     },
     {
       "shape": "text", "field": "title", "color": "ink",
-      "x": 0.5, "y": 0.9, "size": 0.08, "align": "center"
+      "x": 0.5, "y": 0.92, "size": 0.07, "align": "center"
     },
     {
       "shape": "text", "field": "artist", "color": "b",
-      "x": 0.5, "y": 0.96, "size": 0.045, "align": "center", "weight": "bold"
+      "x": 0.5, "y": 0.97, "size": 0.04, "align": "center", "weight": "bold"
     }
   ]
 }
@@ -82,35 +82,35 @@ To change it, raise `version`, pack it again and add the zip again. With Mote's 
   "name": "lanterns",
   "layers": [
     {
-      "shape": "disc", "repeat": 12, "color": "a",
-      "x": { "base": 0.045, "step": 0.083 },
-      "y": { "base": 0.2, "from": "time", "by": 0.05 },
-      "r": { "base": 0.03, "from": "band", "by": 0.12 }
+      "shape": "disc", "repeat": 10, "color": "a",
+      "x": { "base": 0.05, "step": 0.1 },
+      "y": { "base": 0.17, "from": "time", "by": 0.05 },
+      "r": { "base": 0.02, "from": "band", "by": 0.045 }
     },
     {
-      "shape": "disc", "repeat": 12, "color": "a",
-      "x": { "base": 0.045, "step": 0.083 },
+      "shape": "disc", "repeat": 10, "color": "a",
+      "x": { "base": 0.05, "step": 0.1 },
       "y": { "base": 0.8, "from": "time", "by": -0.05 },
-      "r": { "base": 0.03, "from": "band", "by": 0.12 }
+      "r": { "base": 0.02, "from": "band", "by": 0.045 }
     },
     {
       "shape": "line", "color": "b", "width": 0.004,
-      "x": { "base": 0.4, "from": "level", "by": -0.35 }, "y": 0.5,
-      "x2": { "base": 0.6, "from": "level", "by": 0.35 }, "y2": 0.5
+      "x": { "base": 0.4, "from": "level", "by": -0.35 }, "y": 0.485,
+      "x2": { "base": 0.6, "from": "level", "by": 0.35 }, "y2": 0.485
     },
     {
       "shape": "cover",
-      "x": 0.5, "y": 0.5, "size": 0.42
+      "x": 0.5, "y": 0.485, "size": 0.4
     },
     {
       "shape": "text", "field": "title", "color": "ink",
-      "x": 0.04, "y": 0.96, "size": 0.07
+      "x": 0.05, "y": 0.95, "size": 0.07
     }
   ]
 }
 ```
 
-Both are in Mote's repository as the plugin **Rings and Lanterns**, in [plugins/visuals-example](../plugins/visuals-example/plugin.json).
+Both are in Mote's repository, in the plugin **Music Visuals** ([plugins/visuals-example](../plugins/visuals-example/plugin.json)), with ten more to learn from: a skyline, reeds in the wind, a title that echoes.
 
 ## What a file holds
 
@@ -163,7 +163,7 @@ This is a rule of the design, checked by automatic tests, not a medical promise.
 
 ## Limits
 
-- 4 pictures in a plugin, 16 KiB for each file.
+- 12 pictures in a plugin, 16 KiB for each file. More than 4 need `"api": 9` in `plugin.json`.
 - 16 layers, and 256 shapes in all, each `repeat` counted.
 - Numbers from -10 to 10, and a text or a cover needs a `size` over 0. What comes out in the end, with `step` and `by` added, is cut to a range:
 

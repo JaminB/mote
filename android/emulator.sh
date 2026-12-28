@@ -75,7 +75,13 @@ once () { # <what> <command> [arguments]
 tests () { # <class> [more arguments]
   local name=$1; shift
   adb shell am instrument -w "$@" -e class "watch.mote.app.$name" $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/$name.txt" || true
-  grep -Eq '^OK \([1-9][0-9]* tests?\)' "$out/$name.txt"
+  if grep -Eq '^OK \([1-9][0-9]* tests?\)' "$out/$name.txt"; then return 0; fi
+  windows "$name"
+  return 1
+}
+windows () { # after a failure: what lies over Mote, and who has the focus. Kept whole as <what>-windows.txt
+  { timeout 30 adb shell dumpsys window; timeout 30 adb shell dumpsys input; } 2>&1 | tr -d '\r' > "$out/$1-windows.txt" || true
+  grep -iE 'mCurrentFocus|mFocusedApp|FocusedApplication|FocusedWindow|FocusRequest|Not Responding' "$out/$1-windows.txt" | sort -u | head -20 || true
 }
 run () { once "$1" tests "$@"; }
 
@@ -104,7 +110,7 @@ offers () {
   "$tools/apksigner" sign --ks "$dir/other.p12" --ks-pass pass:throwaway --out "$dir/foreign/app-v$version/mote-$version.apk" android/next.apk
   cp "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" "$dir/other/app-v$version/mote-$version.apk"
   for c in good foreign other; do
-    MOTE_APP_NOTE_KEY=$(cat "$dir/note.pem") node scripts/app-release.mjs note "$dir/$c/app-v$version/mote-$version.apk" "$version" 2026-12-03 > "$dir/$c/app-latest/mote-app.manifest"
+    MOTE_APP_NOTE_KEY=$(cat "$dir/note.pem") node scripts/app-release.mjs note "$dir/$c/app-v$version/mote-$version.apk" "$version" 2026-12-03 "x-later a line that this app does not know" > "$dir/$c/app-latest/mote-app.manifest"
   done
   rm "$dir/note.pem" "$dir/other.p12"
   python3 -m http.server 8899 --bind 127.0.0.1 --directory "$dir" > "$out/offers.txt" 2>&1 &
@@ -117,13 +123,14 @@ offers () {
 updates () {
   local i
   adb shell am instrument -w -e bridge real -e key "$key" -e class "watch.mote.app.UpdaterTest#installs" $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/installs.txt" || true
-  if grep -q 'FAILURES!!!' "$out/installs.txt"; then return 1; fi
+  if grep -q 'FAILURES!!!' "$out/installs.txt"; then windows installs; return 1; fi
   for i in $(seq 30); do
     adb shell dumpsys package $app > "$out/updated.txt"
     if grep -q "versionCode=$code " "$out/updated.txt"; then return 0; fi
     sleep 2
   done
   echo '::error::Mote did not update itself'
+  windows installs
   return 1
 }
 
@@ -166,8 +173,10 @@ else
     offers
     run UpdaterTest#refuses -e bridge real -e key "$key" || bad=1
     run UpdaterTest#comesBack -e bridge real -e key "$key" || bad=1
-    adb shell pm clear $app
     adb shell appops set $app REQUEST_INSTALL_PACKAGES allow # the user's yes in Android's settings
+    run UpdaterTest#staysWhenWanted -e bridge real -e key "$key" || bad=1
+    adb shell pm clear $app
+    adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
     run UpdateTest#before "${with[@]}" || bad=1
     updates || bad=1
     run UpdateTest#after "${with[@]}" || bad=1
