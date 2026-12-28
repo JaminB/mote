@@ -737,6 +737,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
+  A hostile plugin, a title's links and Android 10's old WebView were tried there too.
   Never tried in it: playing or downloading anything, other Android versions, a device with 16 KB pages. Not in it yet: choosing a file, **save**, full screen, the camera, the back button inside the page, playing or
   downloading while the app is not on screen, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the

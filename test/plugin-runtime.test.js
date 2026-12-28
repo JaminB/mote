@@ -168,7 +168,6 @@ describe('plugin-sandbox', () => {
     class Worker { constructor (u) { did.push(u) } postMessage (m, ports) { did.push([m, ports]) } }
     const URL = { createObjectURL: b => 'blob:' + b.parts[0], revokeObjectURL: () => did.push('revoked') }
     class Blob { constructor (parts) { this.parts = parts } }
-    // eslint-disable-next-line no-new-func
     new Function('addEventListener', 'parent', 'URL', 'Worker', 'Blob', BOOTSTRAP)((t, f) => { hear = f }, parent, URL, Worker, Blob)
     hear({ source: {}, data: { t: 'boot', src: 'x' }, ports: ['port'] }) // not the page
     const boot = { source: parent, data: { t: 'boot', src: 'code' }, ports: ['port'] }
