@@ -5,7 +5,8 @@
 // The library goes first. Lists are written after it, each on its own, the smallest first; one that does not
 // fit stays in memory (`waiting`) and is tried again later. When the library needs the room (withRoom), list
 // keys are taken away, the library is written, and what still fits is put back, all in one synchronous step:
-// no other tab and no closing tab ever sees the time between.
+// no other tab and no closing tab ever sees the time between. Only when the process of this tab (or the whole
+// browser) dies inside that step can lists taken away be missing afterwards; the library is whole even then.
 //
 // Another tab writes the same keys. What it wrote is taken over unless this tab has a newer change of its own
 // (by `u`); a key that is missing never means a list was deleted, since that leaves a tombstone.
@@ -15,8 +16,8 @@ import * as D from './docs.js'
 
 export const LIST_PREFIX = 'mote:pl:'
 const SPARE_KEY = 'mote:pl-spare' // written and removed at once, to see that a list leaves some room
-const SPARE = ' '.repeat(16 * 1024) // what lists leave free for the page's other small keys (its pairings)
-const SMALL = 1000 // a list or tombstone this short may use that room
+const SPARE = ' '.repeat(16 * 1024) // what new and much larger lists leave free for the page's other small keys (its pairings)
+const SMALL = 1000 // growth up to this may use that room: a tombstone, a short list, some songs more
 
 /** A document for playlist `id` as this page keeps it (cleaned, or a bare tombstone), or null. */
 export function listDoc (id, d) {
@@ -82,7 +83,7 @@ export class PlaylistStore {
     const was = s.getItem(key)
     try {
       s.setItem(key, text)
-      if (text.length > SMALL && text.length > (was?.length ?? 0)) { s.setItem(SPARE_KEY, SPARE); s.removeItem(SPARE_KEY) }
+      if (text.length - (was?.length ?? 0) > SMALL) { s.setItem(SPARE_KEY, SPARE); s.removeItem(SPARE_KEY) }
       return true
     } catch {
       try { if (was == null) s.removeItem(key); else s.setItem(key, was) } catch { /* it held this before */ }
@@ -146,8 +147,8 @@ export class PlaylistStore {
 
   /**
    * Run write() (synchronous; it leaves nothing behind when it throws) with the room of the lists if it needs
-   * that: full, it drops the spare keys for good and runs it again; still full, it takes list keys away, the largest first and each time twice as many, and runs it again.
-   * What fits goes back before this returns or throws.
+   * that: full, it drops the spare keys for good and runs it again; still full, it takes list keys away, the
+   * largest first and each time twice as many, and runs it again. What fits goes back before this returns or throws.
    */
   withRoom (write) {
     try {

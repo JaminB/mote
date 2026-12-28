@@ -560,12 +560,15 @@ export function flush () {
   return flushing
 }
 
+// What the store took from another tab. An edit made here meanwhile stays: the next save stamps it over theirs.
+// The rest is read from the store as it is now, since the bridge may have delivered a newer copy meanwhile.
+function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) adopt(id, store.get(id)) }
+
 async function doFlush () {
   settleAll()
   purge()
   if (mode === 'legacy') return writeLegacy()
-  // an edit made here while the other tab's documents were read stays: the next save stamps it over theirs
-  const take = merged => { for (const [id, doc] of merged) if (!dirty.has(id)) adopt(id, doc); if (merged.length) { rev++; emit() } }
+  const take = merged => { takeMerged(merged); if (merged.length) { rev++; emit() } }
   try {
     try { take(await store.commit(metaOf())) } catch (err) {
       // full, with lists an older page left in the index: they are in memory, so they make way too
@@ -617,9 +620,7 @@ export async function refresh () {
   let merged
   try { merged = await store.refresh() } catch (err) { console.warn('library index unreadable after another tab saved', err); return 0 }
   if (!merged.length) return 0
-  // an edit made here while the other tab's segments were read is newer than them: keep it, the
-  // next save stamps it over theirs
-  for (const [id, doc] of merged) if (!dirty.has(id)) adopt(id, doc)
+  takeMerged(merged)
   if (indexedLists().length) schedule(400) // an older page in the other tab
   rev++; emit()
   return merged.length
