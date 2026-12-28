@@ -119,10 +119,11 @@ In the dock the same converter plays audio the browser cannot (WMA, APE, WavPack
 
 A song you press plays in the dock, and its album goes on after it. An album's and an artist's page have **play**, which starts at the first song and goes on in order, and **shuffle**. **shuffle all**, at the top of the music view, plays all the music in your library in a random order.
 
-- **Shuffle** in the dock (or `S`) mixes what you are listening to: the album, the artist or all your music. Every song plays once before the end. No artist comes more than twice in a row while there are others to put between; in an artist's own songs, the same holds for albums. The song that plays goes on, and a new order starts from it.
+- **Shuffle** in the dock (or `S`) mixes what you are listening to: the album, the artist or all your music. Every song plays once before the end, also when songs are added or their tags are read meanwhile. No artist comes more than twice in a row while there are others to put between; in an artist's own songs, the same holds for albums. The song that plays goes on, and a new order starts from it.
 - **Repeat** (or `R`) goes from **Repeat off** to **Repeat all** to **Repeat one**. **Repeat all** starts again at the end, with shuffle in a new order that does not begin with the song you just heard. **Repeat one** plays the same song again when it ends; next still goes on to another.
-- **Previous track** starts the song again after its first 3 seconds, and goes back to the song before when pressed earlier than that. With shuffle it goes back through the last 50 songs as you heard them.
-- **F** opens the full-screen player. On a window up to 900 pixels wide, Shuffle and Repeat are only there.
+- **Previous track** starts the song again after its first 3 seconds, and goes back to the song before when pressed earlier than that. With shuffle it goes back through the last 50 songs as you heard them, and next then plays them again in the same order.
+- **F** opens the full-screen player. On a window up to 900 pixels wide, Shuffle and Repeat are only there; while one of them is on, its sign stands before the song's title in the bar.
+- **Previous track** and **Next track** also work while a song is still loading, so you can go past one that nobody shares. Mote does not skip it by itself.
 
 **play** turns shuffle off; a song you press leaves it as it is. This browser remembers whether shuffle and repeat are on. The order itself is forgotten when you reload the page.
 

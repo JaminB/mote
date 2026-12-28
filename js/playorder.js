@@ -1,14 +1,20 @@
 // The order music plays in: shuffle, repeat, next, previous. Pure; app.js holds the one order in use and plays what
 // is named here, shelves.js (songsOf) lists the songs. Only for songs: an audiobook is never given to this module.
 //
-// A song is { h, i, by }: its file, and whose it is for spreading (its artist; in an artist's own songs, the album).
-// An order is a plain value, never changed in place, so a step that comes to nothing (the torrent does not connect)
-// leaves the one in use as it was: { ctx, seed, first, back }
+// A song is { id, h, i, by }: which entry of the list it is, its file, and whose it is for spreading (its artist; in an
+// artist's own songs, the album). In the library a file is one entry and its id is "hash:idx"; a list that may hold a
+// file twice has to give each entry an id of its own, since everything here goes by the id.
+// An order is a plain value, never changed in place, so a song that never comes leaves the one in use as it was:
 //   ctx    where the songs come from: 'album:<id>', 'artist:<id>' or 'music'
-//   seed   a 32-bit number. A song's place comes from the seed and the song alone, so nothing else has to be kept: a
-//          song added lands somewhere, and the others keep their order
-//   first  "hash:idx" of the song this pass began with: the pass goes round from its place, so it plays every song once
-//   back   what was played before, oldest first, each with the seed and first of its pass
+//   picks  which recording of an album held twice this order goes through (shelves.js picksOf)
+//   seed   a 32-bit number. A song's place comes from the seed and its id alone: a song added lands somewhere, and the
+//          others keep their order
+//   first  the id of the song this pass began with: the pass goes round from its place
+//   heard  the ids this pass has played: whatever changes meanwhile (tags read, songs added), none comes twice and none
+//          is left out
+//   at     the song of the list where the order stands: the next one follows it
+//   now    the song that plays: `at`, or one gone back to
+//   back   what was played before, oldest first; ahead: the songs gone back from, played again before the order goes on
 
 export const BACK_MAX = 50
 export const RESTART_AFTER = 3 // seconds into a song: from there, previous goes to its beginning
@@ -22,8 +28,9 @@ export const cycleRepeat = r => REPEATS[(REPEATS.indexOf(r) + 1) % REPEATS.lengt
 /** Does previous start this song again, rather than go to the one before? */
 export const restarts = seconds => seconds > RESTART_AFTER
 
-const keyOf = r => r.h + ':' + r.i
-const same = (a, b) => a.h === b.h && a.i === b.i
+const bare = ({ id, h, i }) => ({ id: id ?? h + ':' + i, h, i })
+const sameFile = (a, b) => a.h === b.h && a.i === b.i
+const inside = songs => song => songs.some(s => s.id === song.id)
 
 // 32 bits from a seed and a text: FNV-1a, then murmur3's finish, so songs that differ in one digit land far apart.
 function place (seed, text) {
@@ -36,8 +43,8 @@ function place (seed, text) {
 
 // The songs by their place, going round from `from`.
 const byPlace = (songs, seed, from = 0) => songs
-  .map(s => ({ s, at: (place(seed, keyOf(s)) - from) >>> 0 }))
-  .sort((a, b) => a.at - b.at || (keyOf(a.s) < keyOf(b.s) ? -1 : 1))
+  .map(s => ({ s, at: (place(seed, s.id) - from) >>> 0 }))
+  .sort((a, b) => a.at - b.at || (a.s.id < b.s.id ? -1 : 1))
   .map(x => x.s)
 
 /**
@@ -87,55 +94,91 @@ export function passOf (songs, order, shuffle) {
   return memo.list
 }
 
-/** The order around a song somebody pressed. */
-export const newOrder = (ctx, seed, ref) => ({ ctx, seed, first: keyOf(ref), back: [] })
-/** Shuffle was turned on: a new pass from the song that plays, which goes on; previous still finds what was played. */
-export const reshuffle = (order, seed, ref) => ({ ...order, seed, first: keyOf(ref) })
-/** Play a whole album, artist or library. -> { ref, order }, null without songs */
-export function start (songs, ctx, seed, shuffle) {
-  if (!songs.length) return null
-  const ref = shuffle ? byPlace(songs, seed)[0] : songs[0]
-  return { ref, order: newOrder(ctx, seed, ref) }
+/** The order around a song that was pressed. */
+export function newOrder (ctx, seed, ref, picks = []) {
+  const now = bare(ref)
+  return { ctx, picks, seed, first: now.id, heard: [now.id], at: now, now, back: [], ahead: [] }
 }
-
-/** After ref, by a press or because it ended (repeat one is the caller's: that song goes on). -> { ref, order } | null */
-export function next (songs, order, ref, { shuffle = false, repeat = 'off' } = {}) {
-  const list = passOf(songs, order, shuffle)
-  const at = list.findIndex(s => same(s, ref))
-  if (at < 0) return null
-  const back = [...order.back, { h: ref.h, i: ref.i, seed: order.seed, first: order.first }].slice(-BACK_MAX)
-  if (at + 1 < list.length) return { ref: list[at + 1], order: { ...order, back } }
-  if (repeat !== 'all') return null
-  if (!shuffle) return { ref: list[0], order: { ...order, back } }
-  // Round again in a new order, not beginning with the song just heard. Its seed comes from the last one, so going
-  // back into the pass before and on again finds the same songs.
-  const seed = place(order.seed, 'again')
-  const [a, b = a] = byPlace(songs, seed)
-  const to = same(a, ref) ? b : a
-  return { ref: to, order: { ...order, seed, first: keyOf(to), back } }
+/** Shuffle was turned on or off: the order goes on from the song that plays; previous still finds what was played. */
+export function reshuffle (order, seed, ref = order.now) {
+  const now = sameFile(ref, order.now) ? order.now : bare(ref)
+  return { ...order, seed, first: now.id, heard: [now.id], at: now, now, ahead: [] }
 }
+/** The song a whole album, artist or library begins with, undefined without songs. */
+export const firstOf = (songs, seed, shuffle) => shuffle ? byPlace(songs, seed)[0] : songs[0]
+/** Did b come out of a by steps (rather than from another press)? */
+export const continues = (a, b) => !!a && !!b && a.picks === b.picks
 
-/** Before ref: what was played, then the order itself. -> { ref, order } | null (nothing before it) */
-export function prev (songs, order, ref, { shuffle = false, repeat = 'off' } = {}) {
-  const back = [...order.back]
-  while (back.length) {
-    const was = back.pop()
-    const song = songs.find(s => same(s, was)) // one that left the library since is passed over
-    if (song && !same(song, ref)) return { ref: song, order: { ...order, seed: was.seed, first: was.first, back } }
+/**
+ * After the song that plays. -> { song, order } | null. Repeat one is not looked at: it is only for a song that ended.
+ * has(song): can it still be played? Asked of songs gone back to, which need not be in the list any more.
+ */
+export function next (songs, order, { shuffle = false, repeat = 'off' } = {}, has = inside(songs)) {
+  const ahead = [...order.ahead]
+  const go = (song, moved) => ({ song, order: { ...order, ...moved, ahead, now: bare(song), back: [...order.back, order.now].slice(-BACK_MAX) } })
+  while (ahead.length) {
+    const to = ahead.pop()
+    if (has(to)) return go(to)
   }
   const list = passOf(songs, order, shuffle)
-  const at = list.findIndex(s => same(s, ref))
-  const to = at > 0 ? list[at - 1] : at === 0 && !shuffle && repeat === 'all' && list.length > 1 ? list.at(-1) : null
-  return to && { ref: to, order: { ...order, back } }
+  const at = list.findIndex(s => s.id === order.at.id)
+  if (!shuffle) {
+    const to = at < 0 ? null : list[at + 1] || (repeat === 'all' ? list[0] : null)
+    return to && go(to, { at: bare(to) })
+  }
+  const heard = new Set(order.heard)
+  const fresh = s => !heard.has(s.id)
+  // what the pass went past without playing (it was added, or changed its place) comes before the end
+  const to = list.slice(at + 1).find(fresh) || list.find(fresh)
+  if (to) return go(to, { at: bare(to), heard: [...order.heard, to.id] })
+  if (repeat !== 'all' || !list.length) return null
+  // round again in a new order, not beginning with the song just heard
+  const seed = place(order.seed, 'again')
+  const [a, b = a] = byPlace(songs, seed)
+  const first = a.id === order.now.id ? b : a
+  return go(first, { seed, first: first.id, heard: [first.id], at: bare(first) })
+}
+
+/** Before the song that plays: what was played, then in album order the song above it. -> { song, order } | null */
+export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, has = inside(songs)) {
+  const back = [...order.back]
+  const go = (song, moved) => ({ song, order: { ...order, ...moved, back, now: bare(song) } })
+  while (back.length) {
+    const was = back.pop()
+    if (was.id !== order.now.id && has(was)) return go(was, { ahead: [...order.ahead, order.now] })
+  }
+  if (shuffle) return null
+  const at = songs.findIndex(s => s.id === order.now.id)
+  const to = at > 0 ? songs[at - 1] : at === 0 && repeat === 'all' && songs.length > 1 ? songs.at(-1) : null
+  return to && go(to, { at: bare(to), ahead: [] })
+}
+
+/**
+ * What a press does, or the end of a song. why: 'next' | 'previous' | 'end'. loading: the song is still on its way, so
+ * there is nothing to start again and a press goes on from it. seconds: how far into it; ended: it had played out.
+ * -> null: nothing
+ *    { again: true, play, order }: the same song from its beginning; play: start it, else leave it paused or playing
+ *    { song, order, fresh }: this song; fresh: from its beginning, wherever it was left some other time. In album
+ *      order such a song goes on where it was left, as it always did.
+ */
+export function step (why, { songs, order, modes, loading = false, seconds = 0, ended = false, has }) {
+  const again = (play, to = order) => ({ again: true, play, order: to })
+  if (why === 'end' && modes.repeat === 'one') return again(true)
+  if (why === 'previous' && !loading && restarts(seconds)) return again(ended)
+  const to = (why === 'previous' ? prev : next)(songs, order, modes, has)
+  if (!to) return why === 'previous' && !loading ? again(ended) : null
+  if (!loading && sameFile(to.song, order.now)) return again(true, to.order)
+  return { ...to, fresh: modes.shuffle || modes.repeat !== 'off' }
 }
 
 /** The next n songs as they will play, fewer when the order ends before. */
-export function upcoming (songs, order, ref, modes, n) {
+export function upcoming (songs, order, modes, n) {
   const out = []
-  for (let at = { ref, order }; out.length < n;) {
-    at = next(songs, at.order, at.ref, modes)
-    if (!at) break
-    out.push(at.ref)
+  while (out.length < n) {
+    const to = next(songs, order, modes)
+    if (!to) break
+    out.push(to.song)
+    order = to.order
   }
   return out
 }

@@ -307,7 +307,7 @@ describe('keys while a song is in the dock', () => {
   })
   it('nothing while typing, under a dialog, with a modifier, or while the remote has the keys', () => {
     for (const key of [' ', 'k', 'f', 's', 'r']) {
-      for (const ctx of [{ typing: true }, { modal: true }, { remote: 'in' }, { remote: 'none' }]) expect(on(key, ctx)).toBeNull()
+      for (const ctx of [{ typing: true }, { modal: true }, { remote: 'in' }, { remote: 'none' }, { menu: true }]) expect(on(key, ctx)).toBeNull()
       for (const mod of ['ctrlKey', 'metaKey', 'altKey']) expect(on(key, {}, { [mod]: true })).toBeNull()
     }
     expect(on('s', { remote: 'out' })).toBe('music-shuffle')

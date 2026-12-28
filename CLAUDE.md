@@ -715,12 +715,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   view was seen. Opening another file pauses the one in the dock while it connects; Stop there brings it back paused. iOS ignores the volume a page sets, so
   there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
 * Shuffle and repeat (`playorder.js`, `S.order` and `stepSong` in app.js) are for files the catalog files in an album and
-  nothing else: `songPlaying` decides, and a book, a chapter, a loose sound file or one a plugin's media type claimed goes
+  nothing else: `isSong` decides, and a book, a chapter, a loose sound file or one a plugin's media type claimed goes
   through `aroundPlaying` as before. A song's place comes from the seed and the song alone, so an added song leaves the
   others' order; only where three songs of one artist would meet does `spread` hold one back, so an edit can move songs
   there. The order names only the library's own songs (`localCat`), never another bridge's. Seed and history are in memory
-  only; the preferences `shuffle` and `repeat` are kept. Unit-tested; the buttons, keys and layout have not been seen in a
-  browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+  only; the preferences `shuffle` and `repeat` are kept. The order fixes one recording per album (`picksOf`) and what the pass
+  has played (`heard`), so a catalog that changes under it repeats and drops nothing. `step` decides every press; while a song
+  is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys and
+  layout have not been seen in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
 * Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
   tests, never against the sites. Films are asked at Cinemeta (`v3-cinemeta.strem.io`), shows at TVmaze (`api.tvmaze.com`)
   and, when TVmaze has no picture for one or does not know it, at Cinemeta; albums at Apple (itunes.apple.com). Each request

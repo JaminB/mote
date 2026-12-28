@@ -14,13 +14,14 @@ export const isTypingTarget = el => !!el && (TYPING_TAGS.has(el.tagName) || el.i
 const BOOK_KEYS = { ' ': 'book-toggle', k: 'book-toggle', f: 'dock-full', ArrowLeft: 'book-back', ArrowRight: 'book-ahead' }
 const BOOK_SHIFT = { ArrowLeft: 'book-prev', ArrowRight: 'book-next' }
 
-//   music      a song is in the dock: the same, and its letters work with the focus on a control too, since the
-//              press that started a song leaves the focus on its title. A key held down acts once ('held' does nothing)
+//   music      a song is in the dock, or on its way there: the same, and its letters work with the focus on a control
+//              too, since the press that started a song leaves the focus on its title. Not while a menu is open. A key
+//              held down acts once ('held' does nothing)
 const MUSIC_KEYS = { ' ': 'music-toggle', k: 'music-toggle', f: 'dock-full', s: 'music-shuffle', r: 'music-repeat' }
 const MUSIC_SHIFT = { ArrowLeft: 'music-prev', ArrowRight: 'music-next' }
 function musicKey (ev, ctx) {
   const letter = ev.key !== ' ' && ev.key.length === 1
-  if ((ctx.onControl && !letter) || ctx.remote === 'none') return null
+  if ((ctx.onControl && !letter) || ctx.menu || ctx.remote === 'none') return null
   const action = ev.shiftKey ? MUSIC_SHIFT[ev.key] : MUSIC_KEYS[ev.key.toLowerCase()] // caps lock changes nothing
   return action ? (ev.repeat ? 'held' : action) : null
 }

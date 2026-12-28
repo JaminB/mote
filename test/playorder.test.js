@@ -1,23 +1,25 @@
 import { describe, it, expect } from 'vitest'
-import { passOf, newOrder, reshuffle, start, next, prev, upcoming, repeatOf, cycleRepeat, restarts, BACK_MAX } from '../js/playorder.js'
+import { passOf, newOrder, reshuffle, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX } from '../js/playorder.js'
+import { cpuTime } from './cpu.js'
 
 const H = 'a'.repeat(40)
-const id = s => s.h + ':' + s.i
-const ids = list => list.map(id)
+const ids = list => list.map(s => s.id)
 // n songs, whose given by the index
-const songs = (n, by = () => 'ada') => Array.from({ length: n }, (_, i) => ({ h: H, i, by: by(i) }))
-const ON = { shuffle: true }
+const songs = (n, by = () => 'ada') => Array.from({ length: n }, (_, i) => ({ id: H + ':' + i, h: H, i, by: by(i) }))
+const ON = { shuffle: true, repeat: 'off' }
+const ALL = { shuffle: true, repeat: 'all' }
 const SEEDS = Array.from({ length: 40 }, (_, i) => (i * 2654435761) >>> 0)
-// plays on until the order ends, at most `max` songs
-function playOn (list, order, ref, modes, max = 1000) {
-  const out = [{ ref, order }]
+// plays on until the order ends, at most `max` songs, the one that plays first
+function playOn (list, order, modes, max = 1000) {
+  const out = [{ song: order.now, order }]
   while (out.length < max) {
-    const to = next(list, out.at(-1).order, out.at(-1).ref, modes)
+    const to = next(list, out.at(-1).order, modes)
     if (!to) break
     out.push(to)
   }
   return out
 }
+const nums = steps => steps.map(x => x.song.i)
 function longestRun (list) {
   let most = 0; let row = 0; let last = null
   for (const s of list) { row = s.by === last ? row + 1 : 1; last = s.by; most = Math.max(most, row) }
@@ -28,30 +30,38 @@ describe('in order', () => {
   const list = songs(4)
   it('goes from the song pressed to the end and stops, and back to the first', () => {
     const o = newOrder('album:x', 1, list[1])
-    expect(playOn(list, o, list[1], {}).map(x => x.ref.i)).toEqual([1, 2, 3])
-    expect(prev(list, o, list[1]).ref.i).toBe(0)
-    expect(prev(list, o, list[0])).toBeNull()
+    expect(nums(playOn(list, o, {}))).toEqual([1, 2, 3])
+    const first = prev(list, o)
+    expect(first.song.i).toBe(0)
+    expect(prev(list, first.order)).toBeNull()
+    expect(nums(playOn(list, first.order, {}))).toEqual([0, 1, 2, 3])
+  })
+  it('back over the song it began with, and on again', () => {
+    let o = next(list, newOrder('album:x', 1, list[2])).order
+    for (const i of [2, 1, 0]) { const to = prev(list, o); expect(to.song.i).toBe(i); o = to.order }
+    expect(nums(playOn(list, o, {}))).toEqual([0, 1, 2, 3])
   })
   it('repeat all goes round, both ways; repeat one leaves next as it is', () => {
-    const o = newOrder('album:x', 1, list[3])
-    expect(next(list, o, list[3], { repeat: 'all' }).ref.i).toBe(0)
-    expect(prev(list, o, list[0], { repeat: 'all' }).ref.i).toBe(3)
-    expect(next(list, o, list[3], { repeat: 'one' })).toBeNull()
-    expect(next(list, o, list[2], { repeat: 'one' }).ref.i).toBe(3)
+    const at = i => newOrder('album:x', 1, list[i])
+    expect(next(list, at(3), { repeat: 'all' }).song.i).toBe(0)
+    expect(prev(list, at(0), { repeat: 'all' }).song.i).toBe(3)
+    expect(next(list, at(3), { repeat: 'one' })).toBeNull()
+    expect(next(list, at(2), { repeat: 'one' }).song.i).toBe(3)
   })
   it('the only song repeats itself, and has nothing before it', () => {
     const one = songs(1)
     const o = newOrder('album:x', 1, one[0])
     for (const shuffle of [false, true]) {
-      expect(next(one, o, one[0], { shuffle, repeat: 'all' }).ref.i).toBe(0)
-      expect(prev(one, o, one[0], { shuffle, repeat: 'all' })).toBeNull()
+      expect(next(one, o, { shuffle, repeat: 'all' }).song.i).toBe(0)
+      expect(prev(one, o, { shuffle, repeat: 'all' })).toBeNull()
     }
   })
-  it('a song that is not in the list has nothing around it', () => {
-    const gone = { h: H, i: 99 }
-    const o = newOrder('music', 1, gone)
-    for (const m of [{}, ON]) { expect(next(list, o, gone, m)).toBeNull(); expect(prev(list, o, gone, m)).toBeNull() }
-    expect(next([], o, gone, ON)).toBeNull()
+  it('a song that is not in the list has nothing around it in order; a shuffled pass plays the list', () => {
+    const o = newOrder('music', 1, { h: H, i: 99 })
+    expect(next(list, o)).toBeNull()
+    expect(prev(list, o)).toBeNull()
+    expect(nums(playOn(list, o, ON)).slice(1).sort()).toEqual([0, 1, 2, 3])
+    for (const m of [ON, ALL]) expect(next([], o, m)).toBeNull()
   })
 })
 
@@ -60,8 +70,8 @@ describe('shuffle', () => {
     const list = songs(50, i => 'artist ' + i % 7)
     for (const seed of SEEDS) {
       const first = list[seed % 50]
-      const heard = playOn(list, newOrder('music', seed, first), first, ON).map(x => id(x.ref))
-      expect(heard[0]).toBe(id(first))
+      const heard = playOn(list, newOrder('music', seed, first), ON).map(x => x.song.id)
+      expect(heard[0]).toBe(first.id)
       expect([...heard].sort()).toEqual(ids(list).sort())
     }
   })
@@ -80,7 +90,7 @@ describe('shuffle', () => {
   it('is fair: over many seeds each song comes first about as often as another', () => {
     const list = songs(8)
     const firsts = new Array(8).fill(0)
-    for (let s = 0; s < 4000; s++) firsts[start(list, 'music', s, true).ref.i]++
+    for (let s = 0; s < 4000; s++) firsts[firstOf(list, s, true).i]++
     for (const n of firsts) { expect(n).toBeGreaterThan(400); expect(n).toBeLessThan(600) }
   })
   it('a song added or removed leaves the order of the others', () => {
@@ -90,7 +100,7 @@ describe('shuffle', () => {
       const all = ids(passOf(list, o, true))
       for (const gone of [0, 17, 39]) {
         const less = list.filter(s => s.i !== gone)
-        expect(ids(passOf(less, o, true))).toEqual(all.filter(x => x !== id(list[gone])))
+        expect(ids(passOf(less, o, true))).toEqual(all.filter(x => x !== list[gone].id))
       }
     }
   })
@@ -115,21 +125,33 @@ describe('shuffle', () => {
       expect(longestRun(passOf(list, newOrder('music', seed, list[23]), true))).toBe(5)
     }
   })
-  it('20,000 songs are ordered at once', () => {
+  it('20,000 songs are ordered in half a second, and a step in that order takes 20 ms at most', () => {
     const list = songs(20000, i => i % 3 ? 'ada' : 'artist ' + i % 900)
-    const pass = passOf(list, newOrder('music', 9, list[0]), true)
+    const o = newOrder('music', 9, list[0])
+    let pass
+    expect(cpuTime(() => { pass = passOf(list, o, true) })).toBeLessThan(500)
     expect(new Set(ids(pass)).size).toBe(20000)
     expect(longestRun(pass)).toBeLessThanOrEqual(2)
+    expect(cpuTime(() => playOn(list, o, ON, 101))).toBeLessThan(2000)
+  })
+  it('the list changes in mid-pass: nothing comes twice, nothing is left out', () => {
+    // songs come, and tags read meanwhile say other artists, which moves songs about
+    const before = songs(30, () => 'unknown')
+    const after = [...songs(36, i => 'artist ' + i % 3)].reverse()
+    for (const seed of SEEDS) {
+      const half = playOn(before, newOrder('artist:x', seed, before[seed % 30]), ON, 15)
+      const rest = playOn(after, half.at(-1).order, ON).slice(1)
+      expect([...nums(half), ...nums(rest)].sort((a, b) => a - b)).toEqual(Array.from({ length: 36 }, (_, i) => i))
+    }
   })
 })
 
 describe('repeat all with shuffle', () => {
   const list = songs(6, i => 'artist ' + i)
-  const ALL = { shuffle: true, repeat: 'all' }
   it('each pass plays every song, in a new order, and never begins with the song that ended the last', () => {
     const seen = new Set()
     for (const seed of SEEDS) {
-      const heard = playOn(list, newOrder('music', seed, list[0]), list[0], ALL, 30).map(x => x.ref.i)
+      const heard = nums(playOn(list, newOrder('music', seed, list[0]), ALL, 30))
       for (let p = 0; p < 30; p += 6) {
         const pass = heard.slice(p, p + 6)
         expect([...pass].sort()).toEqual([0, 1, 2, 3, 4, 5])
@@ -141,62 +163,144 @@ describe('repeat all with shuffle', () => {
   })
   it('two songs take turns', () => {
     const two = songs(2)
-    for (const seed of SEEDS) expect(playOn(two, newOrder('music', seed, two[0]), two[0], ALL, 6).map(x => x.ref.i)).toEqual([0, 1, 0, 1, 0, 1])
+    for (const seed of SEEDS) expect(nums(playOn(two, newOrder('music', seed, two[0]), ALL, 6))).toEqual([0, 1, 0, 1, 0, 1])
   })
 })
 
 describe('previous', () => {
   const list = songs(12, i => 'artist ' + i % 3)
   it('after next returns, song by song, over the end of a pass, and next finds the same songs again', () => {
-    for (const modes of [{}, { repeat: 'all' }, ON, { shuffle: true, repeat: 'all' }]) {
-      const there = playOn(list, newOrder('music', 77, list[0]), list[0], modes, 30)
+    for (const modes of [{}, { repeat: 'all' }, ON, ALL]) {
+      const there = playOn(list, newOrder('music', 77, list[0]), modes, 30)
       let at = there.at(-1)
       for (let n = there.length - 2; n >= 0; n--) {
-        at = prev(list, at.order, at.ref, modes)
-        expect(id(at.ref)).toBe(id(there[n].ref))
+        at = prev(list, at.order, modes)
+        expect(at.song.id).toBe(there[n].song.id)
       }
-      expect(ids(playOn(list, at.order, at.ref, modes, 30).map(x => x.ref))).toEqual(ids(there.map(x => x.ref)))
+      expect(nums(playOn(list, at.order, modes, 40))).toEqual(nums(playOn(list, newOrder('music', 77, list[0]), modes, 40)))
     }
   })
-  it('finds the song heard before shuffle was turned on', () => {
-    const o = next(list, newOrder('music', 1, list[4]), list[4])
-    const on = reshuffle(o.order, 2, o.ref)
-    expect(on.seed).toBe(2)
-    expect(passOf(list, on, true)[0]).toEqual(list[5]) // the song that plays begins the new pass
-    expect(prev(list, on, o.ref, ON).ref.i).toBe(4)
+  it('shuffle turned on in mid-album: back to the song before, on to the one that played, then the rest once', () => {
+    const o = next(list, newOrder('album:x', 1, list[4])).order
+    const on = reshuffle(o, 2)
+    const back = prev(list, on, ON)
+    expect(back.song.i).toBe(4)
+    const heard = nums(playOn(list, back.order, ON))
+    expect(heard.slice(0, 2)).toEqual([4, 5])
+    expect([...new Set(heard.slice(1))]).toHaveLength(12)
+    expect(heard).toHaveLength(13) // the fourth was heard before shuffle; the new pass has it once
   })
-  it('passes over a song that has left the library', () => {
-    const at = playOn(list, newOrder('music', 1, list[4]), list[4], {}, 3).at(-1)
-    expect(prev(list.filter(s => s.i !== 5), at.order, at.ref).ref.i).toBe(4)
+  it('shuffle turned off goes on in album order from the song that plays', () => {
+    const o = playOn(list, newOrder('album:x', 3, list[0]), ON, 4).at(-1).order
+    const off = reshuffle(prev(list, o, ON).order, 4)
+    expect(nums(playOn(list, off, {}))).toEqual(Array.from({ length: 12 - off.now.i }, (_, n) => off.now.i + n))
+  })
+  it('passes over a song that can no longer be played, both ways', () => {
+    const o = playOn(list, newOrder('music', 1, list[4]), {}, 3).at(-1).order
+    const less = list.filter(s => s.i !== 5)
+    const back = prev(less, o)
+    expect(back.song.i).toBe(4)
+    expect(next(less, back.order).song.i).toBe(6)
+    expect(next(less, back.order, {}, s => s.i !== 6).song.i).toBe(7) // what `has` says goes
+  })
+  it('goes back to a song that has left the list but can still be played', () => {
+    const o = playOn(list, newOrder('artist:x', 1, list[4]), ON, 3).at(-1).order
+    const was = o.back.at(-1)
+    expect(prev(list.filter(s => s.id !== was.id), o, ON, () => true).song).toEqual(was)
   })
   it('without a history a shuffled pass has nothing before its first song', () => {
-    expect(prev(list, newOrder('music', 1, list[4]), list[4], { shuffle: true, repeat: 'all' })).toBeNull()
+    expect(prev(list, newOrder('music', 1, list[4]), ALL)).toBeNull()
   })
   it(`remembers ${BACK_MAX} songs`, () => {
-    const at = playOn(list, newOrder('music', 1, list[0]), list[0], { shuffle: true, repeat: 'all' }, BACK_MAX + 20).at(-1)
-    expect(at.order.back).toHaveLength(BACK_MAX)
+    const o = playOn(list, newOrder('music', 1, list[0]), ALL, BACK_MAX + 20).at(-1).order
+    expect(o.back).toHaveLength(BACK_MAX)
   })
   it('a step changes nothing in the order it was asked of', () => {
-    const o = Object.freeze({ ...newOrder('music', 1, list[0]), back: Object.freeze([]) })
-    const to = next(list, o, list[0], ON)
-    expect(prev(list, Object.freeze({ ...to.order, back: Object.freeze(to.order.back) }), to.ref, ON).ref).toEqual(list[0])
-    expect(o.back).toEqual([])
+    const freeze = o => { for (const v of Object.values(o)) if (typeof v === 'object') Object.freeze(v); return Object.freeze(o) }
+    const to = next(list, freeze(newOrder('music', 1, list[0])), ON)
+    expect(prev(list, freeze(to.order), ON).song.id).toBe(list[0].id)
   })
 })
 
-describe('start, upcoming and the modes', () => {
+describe('entries with ids of their own (a list that holds a file twice)', () => {
+  const [a, b, c] = songs(3)
+  const list = [{ ...a, id: 'e1' }, { ...b, id: 'e2' }, { ...a, id: 'e3' }, { ...c, id: 'e4' }]
+  it('A B A C plays through and stops', () => {
+    expect(nums(playOn(list, newOrder('list', 1, list[0]), {}))).toEqual([0, 1, 0, 2])
+    for (const seed of SEEDS) expect(playOn(list, newOrder('list', seed, list[2]), ON).map(x => x.song.id).sort()).toEqual(['e1', 'e2', 'e3', 'e4'])
+  })
+  it('a song from outside the list between two of its songs does not move the order', () => {
+    // as a queue will do it: it plays, `at` stays
+    const o = newOrder('list', 1, list[1])
+    const guest = { id: 'q1', h: 'b'.repeat(40), i: 7 }
+    const during = { ...o, now: guest, back: [o.now] }
+    expect(next(list, during).song.id).toBe('e3')
+    const back = prev(list, during)
+    expect(back.song.id).toBe('e2')
+    expect(next(list, back.order, {}, () => true).song).toEqual(guest)
+  })
+})
+
+describe('step: what a press or the end of a song does', () => {
+  const list = songs(5)
+  const OFF = { shuffle: false, repeat: 'off' }
+  const at = (i, more = {}) => ({ songs: list, order: newOrder('album:x', 1, list[i]), modes: OFF, ...more })
+  it('next and the end go on, at the end of the list nothing happens', () => {
+    for (const why of ['next', 'end']) {
+      expect(step(why, at(1, { seconds: 90 }))).toMatchObject({ song: { i: 2 }, fresh: false })
+      expect(step(why, at(4))).toBeNull()
+    }
+  })
+  it('previous starts the song again after 3 seconds, and goes back before', () => {
+    expect(step('previous', at(1, { seconds: 3.1 }))).toMatchObject({ again: true, play: false })
+    expect(step('previous', at(1, { seconds: 3 }))).toMatchObject({ song: { i: 0 } })
+    expect(step('previous', at(0, { seconds: 1 }))).toMatchObject({ again: true, play: false }) // nothing before it
+    expect(step('previous', at(4, { seconds: 200, ended: true }))).toMatchObject({ again: true, play: true })
+  })
+  it('while a song loads, a press goes on from it, whatever the element still says', () => {
+    expect(step('next', at(1, { loading: true }))).toMatchObject({ song: { i: 2 } })
+    expect(step('previous', at(1, { loading: true, seconds: 90 }))).toMatchObject({ song: { i: 0 } })
+    expect(step('previous', at(0, { loading: true }))).toBeNull()
+    // two presses: two songs on
+    expect(step('next', { ...at(1), loading: true, order: step('next', at(1)).order }).song.i).toBe(3)
+  })
+  it('repeat one: the end plays it again, next still goes on', () => {
+    const one = { modes: { shuffle: false, repeat: 'one' } }
+    expect(step('end', at(1, one))).toMatchObject({ again: true, play: true })
+    expect(step('next', at(1, one))).toMatchObject({ song: { i: 2 }, fresh: true })
+  })
+  it('the only song with repeat all starts again, or is asked for again while it loads', () => {
+    const only = { songs: list.slice(0, 1), modes: { shuffle: false, repeat: 'all' } }
+    expect(step('end', at(0, only))).toMatchObject({ again: true, play: true })
+    expect(step('next', at(0, { ...only, loading: true }))).toMatchObject({ song: { i: 0 } })
+  })
+  it('shuffled, the next song starts at its beginning', () => {
+    expect(step('next', at(1, { modes: ON })).fresh).toBe(true)
+  })
+})
+
+describe('the first song, upcoming and the modes', () => {
   const list = songs(9, i => 'artist ' + i % 4)
-  it('starts at the first song, or with shuffle at the seed\'s first; nothing without songs', () => {
-    expect(start(list, 'album:x', 3, false)).toEqual({ ref: list[0], order: newOrder('album:x', 3, list[0]) })
-    const s = start(list, 'music', 3, true)
-    expect(playOn(list, s.order, s.ref, ON)).toHaveLength(9)
-    expect(start([], 'music', 3, true)).toBeNull()
+  it('begins at the first song, or with shuffle at the seed\'s first; nothing without songs', () => {
+    expect(firstOf(list, 3, false)).toBe(list[0])
+    expect(playOn(list, newOrder('music', 3, firstOf(list, 3, true)), ON)).toHaveLength(9)
+    for (const shuffle of [false, true]) expect(firstOf([], 3, shuffle)).toBeUndefined()
   })
   it('upcoming names the songs next will play', () => {
-    const { ref, order } = start(list, 'music', 3, true)
-    expect(ids(upcoming(list, order, ref, ON, 4))).toEqual(ids(passOf(list, order, true).slice(1, 5)))
-    expect(upcoming(list, order, ref, ON, 50)).toHaveLength(8)
-    expect(upcoming(list, order, ref, { shuffle: true, repeat: 'all' }, 50)).toHaveLength(50)
+    const o = newOrder('music', 3, firstOf(list, 3, true))
+    expect(ids(upcoming(list, o, ON, 4))).toEqual(ids(passOf(list, o, true).slice(1, 5)))
+    expect(upcoming(list, o, ON, 50)).toHaveLength(8)
+    expect(upcoming(list, o, ALL, 50)).toHaveLength(50)
+  })
+  it('an order continues another when steps lead there, not when a song was pressed', () => {
+    const o = newOrder('music', 3, list[0])
+    expect(continues(o, next(list, next(list, o, ON).order, ON).order)).toBe(true)
+    expect(continues(o, newOrder('music', 3, list[0]))).toBe(false)
+    expect(continues(null, o)).toBe(false)
+    expect(continues(o, undefined)).toBe(false)
+  })
+  it('turning shuffle on from another song than the order\'s takes that one', () => {
+    expect(reshuffle(newOrder('music', 3, list[0]), 4, { h: H, i: 5 })).toMatchObject({ seed: 4, first: list[5].id, now: { i: 5 }, at: { i: 5 } })
   })
   it('repeat goes off, all, one; anything stored that is none of them is off', () => {
     expect(cycleRepeat('off')).toBe('all')
@@ -206,7 +310,6 @@ describe('start, upcoming and the modes', () => {
     for (const v of [undefined, null, 1, 'twice']) expect(repeatOf(v)).toBe('off')
   })
   it('previous starts a song again after 3 seconds', () => {
-    expect(restarts(0)).toBe(false)
     expect(restarts(3)).toBe(false)
     expect(restarts(3.1)).toBe(true)
   })

@@ -128,25 +128,38 @@ export function neighbors (cat, ref) {
 }
 
 /**
- * The songs an order goes through (playorder.js), in album order: { h, i, by }. ctx: 'album:<id>', 'artist:<id>' or
- * 'music'. by: whose song it is, for shuffle to spread them; in an artist's own songs that is the album. An album
- * held in several recordings gives one: the one ref is in, else its first. When ctx is gone or
- * does not have ref (an edit moved it), the list is ref's own album. No songs (a book, a film): [].
+ * The songs an order goes through (playorder.js), in album order: { id, h, i, by }. ctx: 'album:<id>', 'artist:<id>' or
+ * 'music'. by: whose song it is, for shuffle to spread them; in an artist's own songs that is the album. Of an album
+ * held in several recordings it is the one picks names, whichever song plays: a pass that changed over would play some
+ * titles twice and leave others out. When ctx is gone or does not have ref (an edit or a tag moved it), the list is
+ * ref's own album. No songs (a book, a film): [].
  */
-export function songsOf (cat, ctx, ref = null) {
-  const item = cat.byId.get(ctx) // its ids are named the same way
-  const list = ctx === 'music'
-    ? sortItems(cat.artists).flatMap(a => a.albums.flatMap(al => songsIn(al, ref)))
-    : item?.kind === 'artist' ? artistSongs(item, ref) : item?.kind === 'album' ? songsIn(item, ref) : []
+export function songsOf (cat, ctx, { ref = null, picks = [] } = {}) {
+  const list = songsUnder(cat, ctx, new Set(picks))
   if (!ref || list.some(s => s.h === ref.h && s.i === ref.i)) return list
   const hit = refOf(cat, ref.h, ref.i)
-  return hit?.kind === 'album' ? songsIn(hit.item, ref) : []
+  return hit?.kind === 'album' ? songsIn(hit.item, new Set([fileId(recordingOf(hit.item, ref).parts[0])])) : []
 }
-const songsIn = (al, ref) => versionFor(al, ref).tracks.map(t => ({ h: t.ref.h, i: t.ref.i, by: (al.compilation && slug(t.artist)) || al.artistId }))
-// their albums, then their tracks on the compilations their page shows
-function artistSongs (a, ref) {
-  const own = a.albums.flatMap(al => songsIn(al, ref).map(s => ({ ...s, by: al.id })))
-  return own.concat(a.appearsOn.flatMap(al => songsIn(al, ref).filter(s => s.by === a.id).map(s => ({ ...s, by: al.id }))))
+/** For every album of ctx held in several recordings one file of the recording to play: the one ref is in, else its first. */
+export function picksOf (cat, ctx, ref) {
+  const item = cat.byId.get(ctx)
+  const albums = ctx === 'music' ? cat.albums : item?.kind === 'artist' ? [...item.albums, ...item.appearsOn] : item?.kind === 'album' ? [item] : []
+  return albums.filter(al => al.versions.length > 1).map(al => fileId(recordingOf(al, ref).parts[0]))
+}
+const fileId = r => r.h + ':' + r.i
+const recordingOf = (al, ref) => al.versions.find(v => v.parts.some(p => p.h === ref.h && p.i === ref.i)) || al.versions[0]
+const songsIn = (al, picked) => (al.versions.find(v => v.parts.some(p => picked.has(fileId(p)))) || al.versions[0]).tracks
+  .map(t => ({ id: fileId(t.ref), h: t.ref.h, i: t.ref.i, by: (al.compilation && slug(t.artist)) || al.artistId }))
+function songsUnder (cat, ctx, picked) {
+  if (ctx === 'music') return sortItems(cat.artists).flatMap(a => a.albums.flatMap(al => songsIn(al, picked)))
+  const item = cat.byId.get(ctx) // its ids are named the same way
+  if (item?.kind === 'album') return songsIn(item, picked)
+  if (item?.kind !== 'artist') return []
+  // their albums, then their tracks on the compilations their page shows
+  return [
+    ...item.albums.flatMap(al => songsIn(al, picked).map(s => ({ ...s, by: al.id }))),
+    ...item.appearsOn.flatMap(al => songsIn(al, picked).filter(s => s.by === item.id).map(s => ({ ...s, by: al.id })))
+  ]
 }
 
 /**

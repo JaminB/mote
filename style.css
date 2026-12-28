@@ -407,7 +407,14 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .dock .mode { position: relative; }
 .dock .mode.on::after { content: ''; position: absolute; left: calc(50% - 2px); bottom: 2px; width: 4px; height: 4px; background: var(--accent); }
 .dock .mode:not(.one) .n, .dock .brk { display: none; }
-@media (max-width: 900px) { .dock:not(.full) .mode { display: none; } }
+/* there the title begins with what is on */
+.modemark { display: none; color: var(--accent); margin-right: var(--s1); }
+.modemark .rep { position: relative; }
+.modemark.one .rep::after { content: '1'; font-size: 8px; font-weight: var(--w-bold); vertical-align: super; }
+@media (max-width: 900px) {
+  .dock:not(.full) .mode { display: none; }
+  .dock:not(.full) .modemark:not([hidden]) { display: inline; }
+}
 .dock .nextbook { text-transform: none; min-width: 0; max-width: 40vw; } .dock .nextbook span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* waiting for sound: the line under the title says what for, the play button spins */
 .dock .dstate { display: none; align-items: center; gap: var(--s2); min-width: 0; font-size: var(--t-small); line-height: 1.3; white-space: nowrap; }
