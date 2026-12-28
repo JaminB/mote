@@ -5272,7 +5272,7 @@ function dressFull () {
       wakeView(); clearTimeout(PV.timer)
       if (!FC.done) freeFull() // what is read already stays, for when the view opens again with the same song
       PV.guard = false
-      LAYERS.shut(leaveView, close => close === shutModal) // a dialog may be about something else
+      LAYERS.shut(leaveView, [shutModal]) // a dialog may be about something else
     }
   }
   if (on) drawView(); else if (FC.ask && !(S.play && !onItsWay() && key(S.play.hash, S.play.idx) === PV.song)) freeFull()
