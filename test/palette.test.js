@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { PLAIN, contrast, luminance, paletteOf, saturatedRed } from '../js/palette.js'
+import { PLAIN, contrast, luminance, paletteOf, saturatedRed, stronger } from '../js/palette.js'
 
 const pixels = (...parts) => new Uint8ClampedArray(parts.flatMap(([n, r, g, b, a = 255]) => Array(n).fill([r, g, b, a]).flat()))
 const hue = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return r >= g && r >= b ? 'red' : g >= b ? 'green' : 'blue' }
@@ -48,6 +48,17 @@ describe('paletteOf', () => {
     const next = () => (x = Math.imul(x, 48271) >>> 1) % 256
     for (let n = 0; n < 200; n++) holds(paletteOf(pixels([40, next(), next(), next()], [25, next(), next(), next()], [10, next(), next(), next()])))
   })
+})
+
+it('more contrast: a at 4.5:1, of the same hue, the rest as it was', () => {
+  const p = paletteOf(pixels([600, 20, 40, 120], [300, 250, 190, 80]))
+  for (const pal of [p, PLAIN]) {
+    const s = stronger(pal)
+    expect(contrast(s.a, s.bg)).toBeGreaterThanOrEqual(4.5)
+    expect(saturatedRed(s.a)).toBe(false)
+    expect({ ...s, a: pal.a }).toEqual(pal)
+  }
+  expect(hue(stronger(p).a)).toBe('blue')
 })
 
 describe('the numbers', () => {

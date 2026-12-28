@@ -30,7 +30,7 @@ function browser ({ state = 'running', tracks = 1, fails = false } = {}) {
   class Ctx {
     constructor () { this.state = state; this.sampleRate = 48000; this.destination = { output: true }; this.links = []; this.resumed = 0; made.contexts.push(this) }
     node (what) { const n = { what, connect: to => { this.links.push([n, to]) }, disconnect: to => { this.links = this.links.filter(l => l[0] !== n || l[1] !== to) } }; return n }
-    createAnalyser () { return Object.assign(this.node('analyser'), { get frequencyBinCount () { return this.fftSize / 2 }, getFloatFrequencyData: a => a.fill(-30), getFloatTimeDomainData: a => a.fill(0.5) }) }
+    createAnalyser () { return Object.assign(this.node('analyser'), { frequencyBinCount: FFT / 2, getFloatFrequencyData: a => a.fill(-30), getFloatTimeDomainData: a => a.fill(0.5) }) }
     createMediaStreamSource (stream) { return Object.assign(this.node('stream'), { stream }) }
     resume () { this.resumed++; return Promise.resolve() }
     close () { this.state = 'closed'; return Promise.resolve() }
@@ -60,6 +60,7 @@ describe('the tap', () => {
     expect([b.made.contexts.length, b.made.streams.length]).toEqual([1, 1])
     const [ctx] = b.made.contexts
     expect(ctx.links.map(([from, to]) => [from.what, to.what])).toEqual([['stream', 'analyser']])
+    expect(ctx.links[0][1]).toMatchObject({ fftSize: FFT, smoothingTimeConstant: 0 })
     const got = tap.read()
     expect([got.db.length, got.time.length, got.rate]).toEqual([FFT / 2, FFT, 48000])
     expect([got.db[0], got.time[0]]).toEqual([-30, 0.5])

@@ -56,6 +56,12 @@ function paint (hue, chroma, want) {
   }
 }
 
+/** For a system that asks for more contrast: `a` at 4.5:1 on the ground. It may not jump then (spectrum.js steady). */
+export function stronger (pal) {
+  const [, a, b] = toLab(parse(pal.a))
+  return { ...pal, a: paint(Math.atan2(b, a), Math.hypot(a, b), 0.2) }
+}
+
 /** Without a cover: Mote's own (style.css --bg, --accent, --text), and the accent darkened. */
 export const PLAIN = { bg: '#0d0f10', a: '#17645d', b: '#2dd4bf', ink: '#eceff0' }
 

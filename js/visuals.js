@@ -4,8 +4,8 @@
 // A picture is { id, name, draw(c, w, h, f, t, s, song) }: c a 2D context in CSS pixels, f the frame (spectrum.js calm), read
 // through pace() and quick(), t seconds it has moved, s its own memory, new with each song, song { title, artist, album, art,
 // pal }. test/visuals.test.js counts its flashes.
-import { BANDS, bandAt, bandsOf, calm, clockForm, newCalm, pace, quick, stillFrame, waveOf } from './spectrum.js'
-import { PLAIN } from './palette.js'
+import { BANDS, bandAt, bandsOf, calm, clockForm, newCalm, pace, quick, steady, stillFrame, waveOf } from './spectrum.js'
+import { PLAIN, stronger } from './palette.js'
 
 const FONT = '"Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Roboto, "Noto Sans", sans-serif'
 const clamp = v => v > 0 ? Math.min(1, v) : 0
@@ -46,7 +46,7 @@ function bars (c, w, h, f, t, s, { pal }) {
   const wide = (w * 0.92 - gap * (BANDS - 1)) / BANDS
   const base = h * 0.82; const top = h * 0.64
   const line = quick(f, BANDS * wide * 2 * 2)
-  s.peaks ||= Array(BANDS).fill(0)
+  s.peaks ||= Array(BANDS).fill(0); s.till ||= Array(BANDS).fill(0)
   const fall = Math.max(0, t - (s.t ?? t)) * 0.36
   s.t = t
   for (let i = 0; i < BANDS; i++) {
@@ -55,7 +55,8 @@ function bars (c, w, h, f, t, s, { pal }) {
     c.fillStyle = pal.a; c.fillRect(x, base - high, wide, high)
     const inner = pace(f, 'b').bands[i] ** 1.5 * 0.7 * top
     c.fillStyle = pal.b; c.fillRect(x, base - inner, wide, inner)
-    s.peaks[i] = Math.max(line.bands[i], s.peaks[i] - fall)
+    // it stays a while before it falls: going down and up with each beat, it would sweep a strip that flashes
+    if (line.bands[i] >= s.peaks[i]) { s.peaks[i] = line.bands[i]; s.till[i] = t + 0.6 } else if (t > s.till[i]) s.peaks[i] = Math.max(line.bands[i], s.peaks[i] - fall)
     c.fillStyle = pal.ink; c.fillRect(x, base - s.peaks[i] * top - 4, wide, 2)
   }
   c.font = `400 ${Math.round(Math.max(11, h * 0.03))}px ${FONT}`
@@ -89,10 +90,11 @@ const SETTLE = 2 // seconds it goes on after a pause: the bars come down
 /**
  * canvas: any, sized by the page's CSS. visuals(): the pictures there are. song(): { key, title, artist, album, art, pal }.
  * state(): { shown, playing, at, dur }. read(): the sound (soundtap.js) or null. still(): reduced motion, one picture per song.
+ * strong(): the system asks for more contrast.
  * frame, cancel, now, ratio: the browser's requestAnimationFrame, cancelAnimationFrame, performance.now, devicePixelRatio.
  * -> { show(id), wake(), stop() }. It stops by itself when there is nothing to move; wake() after anything has changed.
  */
-export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, frame, cancel, now, ratio = () => 1 }) {
+export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, strong = () => false, frame, cancel, now, ratio = () => 1 }) {
   const c = canvas.getContext('2d')
   const spend = createBudget()
   let budget = { scale: 1, every: 1 }
@@ -121,6 +123,8 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     const v = visuals().find(x => x.id === id)
     if (!st.shown || !v || v === broken || !(w > 0 && h > 0)) return stop()
     const on = { ...song() }; on.pal ||= PLAIN
+    const bold = strong()
+    if (bold) on.pal = stronger(on.pal)
     if (still()) {
       const face = [id, on.key, w, h, ratio(), on.pal.a, on.pal.b].join('|')
       if (face !== drawn) { own = {}; t = 12.3; paint(v, w, h, stillFrame(), on) }
@@ -135,9 +139,9 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     rest = st.playing ? 0 : rest + dt
     if (st.playing) t += dt
     const heard = read()
-    const f = calm(calmed, heard ? { bands: bandsOf(heard.db, heard.rate), wave: waveOf(heard.time) } : clockForm(st.at, st.dur), dt)
+    const values = calm(calmed, heard ? { bands: bandsOf(heard.db, heard.rate), wave: waveOf(heard.time) } : clockForm(st.at, st.dur), dt)
     const from = now()
-    paint(v, w, h, f, on)
+    paint(v, w, h, bold ? steady(values) : values, on)
     budget = spend(now() - from)
     if (rest < SETTLE) next(); else stop()
   }

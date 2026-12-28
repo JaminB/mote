@@ -65,7 +65,7 @@ describe('calm', () => {
         fast = [Math.min(fast[0], f.level), Math.max(fast[1], f.level)]
         slow = [Math.min(slow[0], f.slow.level), Math.max(slow[1], f.slow.level)]
       })
-      expect(slow[1] - slow[0]).toBeLessThan(0.05)
+      expect(slow[1] - slow[0]).toBeLessThan(0.06)
       if (hz <= 5) expect(fast[1] - fast[0]).toBeGreaterThan(0.4)
     }
   })

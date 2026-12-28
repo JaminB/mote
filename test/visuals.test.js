@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { BANDS, FFT, clockForm, pace } from '../js/spectrum.js'
-import { PLAIN } from '../js/palette.js'
+import { BANDS, FFT, clockForm, pace, steady } from '../js/spectrum.js'
+import { PLAIN, stronger } from '../js/palette.js'
 import { VISUALS, createBudget, createStage } from '../js/visuals.js'
 import { FLASH_AREA, flashing, gridCanvas } from './flash.js'
 
@@ -13,11 +13,19 @@ describe('no picture flashes', () => {
   for (const { id, draw } of VISUALS) {
     it(id + ', whatever the sound does', () => {
       for (const hz of [3.1, 4, 6, 10, 20]) expect(flashing(draw, square(hz), { song })).toBeLessThan(FLASH_AREA / 2)
+      // on a large window everything is larger, the limit is not
+      for (const [w, h] of [[1920, 860], [2560, 1300]]) expect(flashing(draw, square(3.1), { song, w, h, seconds: 4 })).toBeLessThan(FLASH_AREA)
       let x = 7
       const noise = () => ({ bands: all(0).map(() => (x = Math.imul(x, 48271) >>> 1) % 1000 / 1000) })
       expect(flashing(draw, noise, { song })).toBeLessThan(FLASH_AREA / 2)
     }, 60000)
   }
+  it('with more contrast asked for, a is further from the ground and nothing jumps', () => {
+    const on = { ...song, pal: stronger(PLAIN) }
+    for (const { draw } of VISUALS) {
+      for (const hz of [3.1, 5, 10]) expect(flashing((c, w, h, f, ...rest) => draw(c, w, h, steady(f), ...rest), square(hz), { song: on })).toBeLessThan(FLASH_AREA / 2)
+    }
+  }, 60000)
   it('the counter does count: a wall that lights up, and one bar that is not in a, are found', () => {
     const wall = (c, w, h, f) => { c.fillStyle = f.level > 0.5 ? '#ffffff' : '#000000'; c.fillRect(0, 0, w, h) }
     expect(flashing(wall, square(4), { song })).toBeGreaterThan(FLASH_AREA)
@@ -70,10 +78,10 @@ describe('the stage', () => {
     const c = { ...gridCanvas(10, 10), save () {}, restore () {}, setTransform () {} }
     const canvas = { clientWidth: 400, clientHeight: 300, width: 0, height: 0, getContext: () => c }
     const at = { shown: true, playing: true, at: 0, dur: 100 }
-    const on = { now: song, still: false, sound: null, cost: 0 }
+    const on = { now: song, still: false, strong: false, sound: null, cost: 0 }
     let asked = null; let time = 0; let clock = 0; const seen = []
-    const visuals = [{ id: 'one', name: 'one', draw: (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title }); clock += on.cost } }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
-    const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
+    const visuals = [{ id: 'one', name: 'one', draw: (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title, a: song.pal.a }); clock += on.cost } }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
+    const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, strong: () => on.strong, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
     const run = (n = 1) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += 1000 / 60) } return k }
     return { c, canvas, at, on, seen, stage, run, asleep: () => !asked }
   }
@@ -123,6 +131,12 @@ describe('the stage', () => {
     const s = setup()
     s.stage.show('one'); s.run(4); s.on.now = { key: 'z', title: 'Other' }; s.run(1)
     expect(s.seen.map(x => x.n)).toEqual([1, 2, 3, 4, 1])
+  })
+  it('gives slow values and a brighter a when the system asks for more contrast', () => {
+    const s = setup(); s.on.strong = true
+    s.stage.show('one'); s.run(10)
+    const { f, a } = s.seen.at(-1)
+    expect([a, f.bands, f.level]).toEqual([stronger(PLAIN).a, f.slow.bands, f.slow.level])
   })
   it('one that breaks leaves the bare ground and stops, another can be chosen', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})

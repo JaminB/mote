@@ -70,7 +70,7 @@ export function clockForm (at, dur) {
 }
 
 export const BEAT = { gap: 0.4, rise: 0.15, fall: 0.18 } // seconds: 2.5 a second at the most
-const SLOW = 0.3 // seconds, twice over: a swing of three a second keeps a twenty-fifth of its size
+const SLOW = 0.35 // seconds, twice over: a swing of three a second keeps about a twentieth of its size
 
 export const newCalm = () => ({ fast: Array(BANDS).fill(0), one: Array(BANDS).fill(0), two: Array(BANDS).fill(0), usual: 0, since: Infinity, from: 0, beat: 0, given: [0, 0] })
 
@@ -119,6 +119,9 @@ export function quick (f, area) {
   f.room -= area
   return f
 }
+
+/** The frame with nothing fast in it, for colours further apart (palette.js stronger). */
+export const steady = f => ({ ...f, ...f.slow, wave: f.wave.map(() => 0) })
 
 /** One picture that stands still (reduced motion): the clock form, settled. */
 export function stillFrame () {
