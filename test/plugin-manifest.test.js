@@ -171,7 +171,16 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'text', options: [] }] } })).join()).toMatch('only a "select"')
     expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'number', default: 'x' }] } })).join()).toMatch('does not fit')
     expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'text', color: 1 }] } })).join()).toMatch('unknown field "color"')
-    expect(errs(base({ ...ui, contributes: { actions: [{ id: 'a', label: 'b', on: 'dock' }] } })).join()).toMatch('must be "torrent" or "player"')
+    expect(errs(base({ ...ui, contributes: { actions: [{ id: 'a', label: 'b', on: 'dock' }] } })).join()).toMatch('must be "torrent", "player" or "item"')
+  })
+
+  it('takes an action on a film or show page only with ui, library.read and host API 6', () => {
+    const on = (permissions, api = 6) => validateManifest(base({ permissions, api, contributes: { actions: [{ id: 'a', label: 'b', on: 'item' }] } }))
+    expect(on(['ui', 'library.read']).errors).toEqual([])
+    expect(on(['ui', 'library.read']).manifest.contributes.actions).toEqual([{ id: 'a', label: 'b', on: 'item' }])
+    expect(on(['ui']).errors.join()).toMatch('needs the "library.read" permission')
+    expect(on(['library.read']).errors.join()).toMatch('needs the "ui" permission')
+    expect(on(['ui', 'library.read'], 5).errors.join()).toMatch('needs "api": 6')
   })
 
   it('takes an action on the player only with ui and player.read', () => {
@@ -372,9 +381,9 @@ describe('plugin-manifest: the health permission', () => {
     expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(6)
+    expect(API_LEVEL).toBe(7)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 7 }).errors.join()).toMatch('needs a newer Mote (host API 7; this page has 6)')
+    expect(validateManifest({ ...base, api: 8 }).errors.join()).toMatch('needs a newer Mote (host API 8; this page has 7)')
   })
 })
 

@@ -155,7 +155,7 @@ A **list** takes these as well:
 | `label` | required: its name, ≤ 32 characters |
 | `kind` | the kind of what it holds |
 | `about` | a line under its heading, ≤ 200 characters: say why its titles may be shared |
-| `show` | 4 to 50: how many of its titles are shown on one day (below). Needs `items`, or `reuse` without `onPress`; API level 6 |
+| `show` | 4 to 50: how many of its titles are shown on one day (below). Needs `items`, or `reuse` without `onPress`; API level 7 |
 | `reuse` | 60 to 86400 seconds: how long one answer serves (below). Such a list has one page |
 | `onPress` | `true`: the site is asked only when the user presses the shelf's button. Needs `reuse` |
 | `bridge` | `true`: the site cannot be read from a web page (no CORS); without the bridge the shelf says so and asks nothing |
