@@ -18,6 +18,8 @@ pub enum Tie {
     IfSwapped,
     /// Both.
     IfAddr,
+    /// As If, and the adapter for group calls too.
+    Group,
     /// Linux: by name.
     Dev,
 }
@@ -302,12 +304,16 @@ fn note(what: &'static str) {
 }
 
 /// The options only; an address is bound by the caller.
-pub fn tie(s: &Socket, fam: Fam, tie: Tie, i: &Info) -> io::Result<()> {
-    match tie {
+pub fn tie(s: &Socket, fam: Fam, by: Tie, i: &Info) -> io::Result<()> {
+    match by {
         Tie::None | Tie::Addr => Ok(()),
         Tie::Dev => os::tie_name(s, i),
         Tie::If6 => os::tie_v6(s, i),
         Tie::IfSwapped => os::tie_v4(s, i, true),
+        Tie::Group => {
+            self::tie(s, fam, if cfg!(target_os = "macos") && fam == Fam::Mapped { Tie::If6 } else { Tie::If }, i)?;
+            s.set_multicast_if_v4(&i.v4).map_err(|e| io::Error::other(format!("IP_MULTICAST_IF: {e}")))
+        }
         Tie::If | Tie::IfAddr => match fam {
             Fam::V4 => os::tie_v4(s, i, false),
             Fam::V6 => os::tie_v6(s, i),

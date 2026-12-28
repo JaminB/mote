@@ -291,7 +291,7 @@ async fn near(i: &Info) {
         }
     });
     for fam in [Fam::V4, Fam::Mapped] {
-        for tie in ties(fam) {
+        for tie in ties(fam).into_iter().chain([Tie::Group]) {
             let l = |what, to| Line { scene: "near", step: "", fam, tie, what, to };
             let (t, p) = (now(), port());
             let r = match socket(fam, false, tie, i, Some(0)).and_then(|s| UdpSocket::from_std(s.into())) {
@@ -346,6 +346,51 @@ async fn odd(tie: Tie) {
         }
     }
     println!("# number {} was not given out again in 12 tries", i.index);
+}
+
+/// The adapter stays and is given another address, as when a VPN connects anew.
+async fn readdress(tie: Tie) {
+    let scene = &format!("address-{tie:?}");
+    let (zero, one) = both(true).await;
+    let mut i = zero.info.clone();
+    let mut open = Vec::new();
+    for to in ["one", "two"] {
+        let p = port();
+        match connect(Fam::V4, tie, &i, SocketAddr::new(dst(Fam::V4, to), p)).await {
+            Ok(s) => open.push((to, p, s)),
+            Err(e) => println!("# no connection to net {to}: {e}"),
+        }
+    }
+    let old = UdpSocket::from_std(socket(Fam::V4, false, tie, &i, Some(0)).unwrap().into()).unwrap();
+    let (ls, lu) = listeners(Fam::V4, tie, &i).unwrap();
+    if cfg!(windows) {
+        sh(&format!("netsh interface ipv4 set address name={} static {L0B} 255.255.255.0 store=active", i.index));
+    } else if cfg!(target_os = "macos") {
+        sh(&format!("ifconfig {0} inet {L0B} {L0B} netmask 255.255.255.0 alias; ifconfig {0} inet {L0} delete; ifconfig {0}", i.name));
+    } else {
+        sh(&format!("ip addr add {L0B}/24 dev {0}; ip addr del {L0}/24 dev {0}; ip -br addr show {0}", i.name));
+    }
+    sleep(MS(4000)).await;
+    defaults(true, &i);
+    sleep(MS(500)).await;
+    for step in ["old address kept", "told the new address"] {
+        let l = |what, to| Line { scene, step, fam: Fam::V4, tie, what, to };
+        for (to, p, s) in &mut open {
+            let t = now();
+            let w = s.write_all(b"hello").await;
+            let mut b = [0; 64];
+            let r = timeout(MS(1500), s.read(&mut b)).await;
+            l("open TCP: write", to).print(&format!("{}, {:?}", say(&w, |_| "written".into()), r.map(|r| r.map_err(|e| e.kind()))), *p, t);
+        }
+        for to in ["one", "two"] {
+            send(&old, l("open UDP: send", to), port()).await;
+            try_udp(l("new UDP send", to), &i).await;
+            try_connect(l("new TCP connect", to), &i).await;
+        }
+        call_in(l("TCP in by lab1 to lab1", "one"), &ls, &lu, &one, L1.into()).await;
+        call_in(l("TCP in by lab0 to lab0", "one"), &ls, &lu, &zero, L0B.into()).await;
+        i.v4 = L0B;
+    }
 }
 
 async fn incoming(scene: &str, zero: &Tun, one: &Tun) {
@@ -572,7 +617,7 @@ async fn names() {
 #[tokio::main]
 async fn main() {
     let what = std::env::args().nth(1).unwrap();
-    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev"];
+    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev", "address-addr", "address-if", "address-ifaddr"];
     let n = list.iter().position(|l| *l == what).expect("which?") as u16;
     PORT.store(20001 + n * 1000, Ordering::Relaxed);
     println!("# ==== {what}");
@@ -602,6 +647,9 @@ async fn main() {
             let (zero, _one) = both(true).await;
             near(&zero.info).await;
         }
+        "address-addr" => readdress(Tie::Addr).await,
+        "address-if" => readdress(Tie::If).await,
+        "address-ifaddr" => readdress(Tie::IfAddr).await,
         "odd-if" => odd(Tie::If).await,
         "odd-dev" => odd(Tie::Dev).await,
         "best" => best().await,
