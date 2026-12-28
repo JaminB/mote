@@ -4,7 +4,8 @@
 // calm() is the limit on flashing (WCAG 2.3.1: at most three flashes a second, a flash being a pair of opposite changes of
 // 10 % in luminance over 21,824 px² or more). Every picture gets its values from it, a plugin's too. A large shape that grows
 // and shrinks is a flash as much as one that lights up, so a value comes at two paces:
-//   fast    only what is painted in `a` on the bare `bg` (palette.js keeps those two under 10 % apart): pace(f, 'a')
+//   fast    only what is painted in `a` straight on the bare `bg` (palette.js keeps those two under 10 % apart), with nothing
+//           see-through over it, which would move them apart: pace(f, 'a')
 //   slow    everything else, size and place as well as brightness: pace(f, 'b')
 //   quick   thin marks in any colour are fast too, while all of them in a frame together stay under QUICK px²: quick(f, area)
 // The beat is the same at both: never more than 2.5 a second.
@@ -26,7 +27,8 @@ function shares (bins, rate) {
   const hz = rate / 2 / bins
   return Array.from({ length: BANDS }, (_, i) => {
     const mid = LOW * STEP ** i / hz
-    const lo = mid / Math.sqrt(STEP); const hi = mid * Math.sqrt(STEP)
+    // the first bin is 0 Hz and hears nothing: at a high rate the lowest bands lie in it, and listen to the one above
+    const lo = Math.max(0.5, mid / Math.sqrt(STEP)); const hi = lo + mid * (Math.sqrt(STEP) - 1 / Math.sqrt(STEP))
     const of = []
     for (let k = Math.max(1, Math.round(lo)); k <= Math.round(hi) && k < bins; k++) of.push([k, Math.min(hi, k + 0.5) - Math.max(lo, k - 0.5)])
     return of
@@ -92,11 +94,12 @@ export function calm (s, raw, dt) {
   }
   const heard = raw.beat == null
   if (heard) {
-    const now = mean(raw.bands.map(clamp), 0, 4)
+    const now = mean(Array.from({ length: 5 }, (_, i) => clamp(raw.bands[i])), 0, 4)
     s.since += d
     if (now > s.usual + 0.08 && s.since >= BEAT.gap) { s.since = 0; s.from = s.beat }
     s.usual += (now - s.usual) * (1 - Math.exp(-d / 0.8))
-    s.beat = s.since < BEAT.rise ? s.from + (1 - s.from) * s.since / BEAT.rise : Math.exp(-(s.since - BEAT.rise) / BEAT.fall)
+    const to = s.since < BEAT.rise ? s.from + (1 - s.from) * s.since / BEAT.rise : Math.exp(-(s.since - BEAT.rise) / BEAT.fall)
+    s.beat = Math.max(to, s.beat * Math.exp(-d / BEAT.fall)) // the clock may have left it high
     s.given = [s.beat, s.beat]
   } else {
     s.given[0] += (clamp(raw.beat) - s.given[0]) * k

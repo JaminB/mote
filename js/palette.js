@@ -56,6 +56,13 @@ function paint (hue, chroma, want) {
   }
 }
 
+/** A colour as it looks at this strength on another, itself opaque. */
+export function tint (color, on, k) {
+  const much = k > 0 ? Math.min(1, k) : 0 // NaN: 0
+  const [x, y] = [color, on].map(c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)))
+  return '#' + x.map((v, i) => Math.round(y[i] + (v - y[i]) * much).toString(16).padStart(2, '0')).join('')
+}
+
 /** For a system that asks for more contrast: `a` at 4.5:1 on the ground. It may not jump then (spectrum.js steady). */
 export function stronger (pal) {
   const [, a, b] = toLab(parse(pal.a))

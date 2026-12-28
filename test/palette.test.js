@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { PLAIN, contrast, luminance, paletteOf, saturatedRed, stronger } from '../js/palette.js'
+import { PLAIN, contrast, luminance, paletteOf, saturatedRed, stronger, tint } from '../js/palette.js'
 
 const pixels = (...parts) => new Uint8ClampedArray(parts.flatMap(([n, r, g, b, a = 255]) => Array(n).fill([r, g, b, a]).flat()))
 const hue = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return r >= g && r >= b ? 'red' : g >= b ? 'green' : 'blue' }
@@ -75,4 +75,10 @@ describe('the numbers', () => {
     expect(contrast('#000000', '#ffffff')).toBeCloseTo(21, 5)
     expect([saturatedRed('#ff0000'), saturatedRed('#ff9090'), saturatedRed('#000000')]).toEqual([true, false, false])
   })
+})
+
+it('tint: a colour as it looks at that strength on another', () => {
+  expect(['#000000', '#336699', '#ffffff'].map(c => tint(c, c, 0.3))).toEqual(['#000000', '#336699', '#ffffff'])
+  expect([0, 0.5, 1, 2, NaN].map(k => tint('#ffffff', '#000000', k).length)).toEqual([7, 7, 7, 7, 7])
+  expect([-1, 0, 0.5, 1, 2].map(k => tint('#ff8000', '#000000', k))).toEqual(['#000000', '#000000', '#804000', '#ff8000', '#ff8000'])
 })

@@ -1,11 +1,11 @@
 // The pictures of the playing view: the stage that draws one of them, frame by frame, and the pictures themselves. The stage
 // knows no page: canvas, clock and sound are handed in.
 //
-// A picture is { id, name, draw(c, w, h, f, t, s, song) }: c a 2D context in CSS pixels, f the frame (spectrum.js calm), read
-// through pace() and quick(), t seconds it has moved, s its own memory, new with each song, song { title, artist, album, art,
-// pal }. test/visuals.test.js counts its flashes.
+// A picture is { id, name, draw(c, w, h, f, t, s, song) }: c a 2D context in CSS pixels, f the frame (spectrum.js calm), t seconds
+// it has moved, s its own memory, new with each song, song { title, artist, album, art, pal }. picture() makes the draw, so
+// that what jumps cannot flash; test/visuals.test.js counts all the same.
 import { BANDS, bandAt, bandsOf, calm, clockForm, newCalm, pace, quick, steady, stillFrame, waveOf } from './spectrum.js'
-import { PLAIN, stronger } from './palette.js'
+import { PLAIN, stronger, tint } from './palette.js'
 
 const FONT = '"Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Roboto, "Noto Sans", sans-serif'
 const clamp = v => v > 0 ? Math.min(1, v) : 0
@@ -18,74 +18,97 @@ function ground (c, w, h, pal) {
   c.fillRect(0, 0, w, h)
 }
 
-// The song's own words, three lines at three sizes and speeds, cut off by the edge.
-function words (c, w, h, f, t, s, { title, artist, album, pal }) {
+/**
+ * A picture in two layers, over the ground. Both get (c, w, h, f, t, s, song).
+ *   low    may jump with the sound. It lies straight on the ground and has one colour: song.a(strength), from the ground to `a`.
+ *   rest   everything else, in front: f holds the slow values, song.pal all four colours, song.quick(area) the values for thin
+ *          marks. Nothing here is see-through: over a `low` that jumps it would flash. tint() makes a fainter colour.
+ */
+export const picture = ({ low, rest }) => (c, w, h, f, t, s, { pal, ...song }) => {
   ground(c, w, h, pal)
-  c.textBaseline = 'alphabetic'; c.textAlign = 'left'
-  s.width ||= {}
-  const line = (text, weight, size, y, speed, color, alpha) => {
-    const say = [...String(text || '')].slice(0, LETTERS).join('').toLowerCase().trim()
-    if (!say) return
-    c.font = `${weight} ${Math.round(size)}px ${FONT}`
-    const long = s.width[c.font + say] ??= c.measureText(say).width
-    const step = long + size * 0.6
-    const off = (((t * speed * w) % step) + step) % step
-    c.globalAlpha = clamp(alpha); c.fillStyle = pal[color]
-    // each begins at its own edge, and goes round from there
-    const rtl = RTL.test(say)
-    c.direction = rtl ? 'rtl' : 'ltr'
-    if (rtl) for (let x = w - long + off; x > -long; x -= step) c.fillText(say, x, y)
-    else for (let x = -off; x < w; x += step) c.fillText(say, x, y)
-  }
-  line(artist, 600, h * 0.15, h * 0.27, -0.01, 'b', 0.45 + 0.7 * pace(f, 'b').bass)
-  line(title, 300, h * 0.44, h * 0.66, 0.018, 'ink', 0.65 + 0.45 * pace(f, 'ink').mid)
-  line(album, 300, h * 0.1, h * 0.88, 0.03, 'a', 0.7 + 0.5 * pace(f, 'a').treble)
-  const thick = Math.min(4, Math.max(1, h * 0.004))
-  c.globalAlpha = 1; c.fillStyle = pal.b
-  c.fillRect(0, h * 0.755, clamp(quick(f, w * thick).level * 1.5) * w, thick)
+  c.fillStyle = pal.a
+  low?.(c, w, h, pace(f, 'a'), t, s, { ...song, a: k => tint(pal.a, pal.bg, k) })
+  rest?.(c, w, h, f.slow, t, s, { ...song, pal, quick: area => quick(f, area) })
 }
+
+// The song's own words, three lines at three sizes and speeds, cut off by the edge.
+function wordLine (c, w, t, s, { text, weight, size, y, speed, color }) {
+  const say = [...String(text || '')].slice(0, LETTERS).join('').toLowerCase().trim()
+  if (!say) return
+  c.textBaseline = 'alphabetic'; c.textAlign = 'left'
+  c.font = `${weight} ${Math.round(size)}px ${FONT}`
+  s.width ||= {}
+  const long = s.width[c.font + say] ??= c.measureText(say).width
+  const step = long + size * 0.6
+  const off = (((t * speed * w) % step) + step) % step
+  c.fillStyle = color
+  // each begins at its own edge, and goes round from there
+  const rtl = RTL.test(say)
+  c.direction = rtl ? 'rtl' : 'ltr'
+  if (rtl) for (let x = w - long + off; x > -long; x -= step) c.fillText(say, x, y)
+  else for (let x = -off; x < w; x += step) c.fillText(say, x, y)
+}
+const words = picture({
+  low (c, w, h, f, t, s, { album, a }) {
+    wordLine(c, w, t, s, { text: album, weight: 300, size: h * 0.1, y: h * 0.88, speed: 0.03, color: a(0.7 + 0.5 * f.treble) })
+  },
+  rest (c, w, h, f, t, s, { title, artist, pal, quick }) {
+    wordLine(c, w, t, s, { text: artist, weight: 600, size: h * 0.15, y: h * 0.27, speed: -0.01, color: tint(pal.b, pal.bg, 0.45 + 0.7 * f.bass) })
+    wordLine(c, w, t, s, { text: title, weight: 300, size: h * 0.44, y: h * 0.66, speed: 0.018, color: tint(pal.ink, pal.bg, 0.65 + 0.45 * f.mid) })
+    const thick = Math.min(4, Math.max(1, h * 0.004))
+    c.fillStyle = pal.b
+    c.fillRect(0, h * 0.755, clamp(quick(w * thick).level * 1.5) * w, thick)
+  }
+})
 
 // The equalizer, said plainly: flat blocks that jump, a slower one inside each, and a line where it last peaked.
 const MARKS = [[60, '60'], [250, '250'], [1000, '1k'], [4000, '4k'], [16000, '16k']].map(([hz, say]) => [Math.round(bandAt(hz)), say])
-function bars (c, w, h, f, t, s, { pal }) {
-  ground(c, w, h, pal)
+function columns (w, h) {
   const left = w * 0.04; const gap = Math.max(2, w * 0.004)
   const wide = (w * 0.92 - gap * (BANDS - 1)) / BANDS
-  const base = h * 0.82; const top = h * 0.64
-  const line = quick(f, BANDS * wide * 2 * 2)
-  s.peaks ||= Array(BANDS).fill(0); s.till ||= Array(BANDS).fill(0)
-  const fall = Math.max(0, t - (s.t ?? t)) * 0.36
-  s.t = t
-  for (let i = 0; i < BANDS; i++) {
-    const x = left + i * (wide + gap)
-    const high = Math.max(2, pace(f, 'a').bands[i] * top)
-    c.fillStyle = pal.a; c.fillRect(x, base - high, wide, high)
-    const inner = pace(f, 'b').bands[i] ** 1.5 * 0.7 * top
-    c.fillStyle = pal.b; c.fillRect(x, base - inner, wide, inner)
-    // it stays a while before it falls: going down and up with each beat, it would sweep a strip that flashes
-    if (line.bands[i] >= s.peaks[i]) { s.peaks[i] = line.bands[i]; s.till[i] = t + 0.6 } else if (t > s.till[i]) s.peaks[i] = Math.max(line.bands[i], s.peaks[i] - fall)
-    c.fillStyle = pal.ink; c.fillRect(x, base - s.peaks[i] * top - 4, wide, 2)
-  }
-  c.font = `400 ${Math.round(Math.max(11, h * 0.03))}px ${FONT}`
-  c.textBaseline = 'alphabetic'; c.globalAlpha = 0.6; c.fillStyle = pal.ink
-  for (const [i, say] of MARKS) c.fillText(say, left + i * (wide + gap), base + h * 0.07)
-  c.globalAlpha = 1
+  return { wide, base: h * 0.82, top: h * 0.64, x: i => left + i * (wide + gap) }
 }
+const bars = picture({
+  low (c, w, h, f) {
+    const { wide, base, top, x } = columns(w, h)
+    for (let i = 0; i < BANDS; i++) {
+      const high = Math.max(2, f.bands[i] * top)
+      c.fillRect(x(i), base - high, wide, high)
+    }
+  },
+  rest (c, w, h, f, t, s, { pal, quick }) {
+    const { wide, base, top, x } = columns(w, h)
+    const line = quick(BANDS * wide * 2 * 2)
+    s.peaks ||= Array(BANDS).fill(0); s.till ||= Array(BANDS).fill(0)
+    const fall = Math.max(0, t - (s.t ?? t)) * 0.36
+    s.t = t
+    for (let i = 0; i < BANDS; i++) {
+      const inner = f.bands[i] ** 1.5 * 0.7 * top
+      c.fillStyle = pal.b; c.fillRect(x(i), base - inner, wide, inner)
+      // it stays a while before it falls: going down and up with each beat, it would sweep a strip that flashes
+      if (line.bands[i] >= s.peaks[i]) { s.peaks[i] = line.bands[i]; s.till[i] = t + 0.6 } else if (t > s.till[i]) s.peaks[i] = Math.max(line.bands[i], s.peaks[i] - fall)
+      c.fillStyle = pal.ink; c.fillRect(x(i), base - s.peaks[i] * top - 4, wide, 2)
+    }
+    c.font = `400 ${Math.round(Math.max(11, h * 0.03))}px ${FONT}`
+    c.textBaseline = 'alphabetic'; c.textAlign = 'left'; c.direction = 'ltr'; c.fillStyle = tint(pal.ink, pal.bg, 0.6)
+    for (const [i, say] of MARKS) c.fillText(say, x(i), base + h * 0.07)
+  }
+})
 
 export const VISUALS = [{ id: 'words', name: 'words', draw: words }, { id: 'bars', name: 'bars', draw: bars }]
 
 /**
  * What a frame may cost: over 12 ms on average for 30 frames, the picture is drawn at half the resolution, then on every
- * second frame. -> add(ms) -> { scale, every }
+ * second frame. off: even so it stays at three times that, and is not worth the battery. -> add(ms) -> { scale, every, off }
  */
 export function createBudget ({ limit = 12, frames = 30 } = {}) {
   let avg = 0; let over = 0
-  const now = { scale: 1, every: 1 }
+  const now = { scale: 1, every: 1, off: false }
   return ms => {
     avg += (ms - avg) * 0.1
-    over = avg > limit ? over + 1 : 0
+    over = avg > (now.every > 1 ? limit * 3 : limit) ? over + 1 : 0
     if (over >= frames) {
-      if (now.scale === 1) now.scale = 0.5; else now.every = 2
+      if (now.scale === 1) now.scale = 0.5; else if (now.every === 1) now.every = 2; else now.off = true
       over = 0; avg = 0
     }
     return now
@@ -103,10 +126,10 @@ const SETTLE = 2 // seconds it goes on after a pause: the bars come down
  */
 export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, strong = () => false, frame, cancel, now, ratio = () => 1 }) {
   const c = canvas.getContext('2d')
-  const spend = createBudget()
+  let spend = createBudget()
   let budget = { scale: 1, every: 1 }
   let id = null; let raf = 0; let last = null; let t = 0; let rest = 0; let count = 0
-  let calmed = newCalm(); let own = {}; let drawn = ''; let broken = null
+  let calmed = newCalm(); let own = {}; let drawn = ''; let art = null; let broken = null; let hears = false
   const stop = () => { if (raf) cancel(raf); raf = 0; last = null }
   const next = () => { raf = frame(step) }
 
@@ -133,9 +156,9 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     const bold = strong()
     if (bold) on.pal = stronger(on.pal)
     if (still()) {
-      const face = [id, on.key, w, h, ratio(), on.pal.a, on.pal.b].join('|')
-      if (face !== drawn) { own = {}; t = 12.3; paint(v, w, h, stillFrame(), on) }
-      drawn = face
+      const face = [id, on.key, on.title, on.artist, on.album, w, h, ratio(), on.pal.a, on.pal.b].join('|')
+      if (face !== drawn || on.art !== art) { own = {}; t = 12.3; paint(v, w, h, stillFrame(), on) }
+      drawn = face; art = on.art
       return stop()
     }
     drawn = ''
@@ -146,15 +169,24 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     rest = st.playing ? 0 : rest + dt
     if (st.playing) t += dt
     const heard = read()
-    const values = calm(calmed, heard ? { bands: bandsOf(heard.db, heard.rate), wave: waveOf(heard.time) } : clockForm(st.at, st.dur), dt)
+    if (st.playing) hears = !!heard
+    // paused, what was heard falls silent: the clock form would rise instead
+    const raw = heard ? { bands: bandsOf(heard.db, heard.rate), wave: waveOf(heard.time) } : hears ? { bands: Array(BANDS).fill(0) } : clockForm(st.at, st.dur)
+    const values = calm(calmed, raw, dt)
     const from = now()
     paint(v, w, h, bold ? steady(values) : values, on)
     budget = spend(now() - from)
+    if (budget.off && broken !== v) {
+      console.warn('picture off, too slow:', v.id)
+      broken = v
+      ground(c, canvas.width, canvas.height, on.pal)
+    }
+    if (broken === v) return stop()
     if (rest < SETTLE) next(); else stop()
   }
   return {
     show (to) {
-      if (to !== id) { id = to; broken = null; own = {}; calmed = newCalm() }
+      if (to !== id) { id = to; broken = null; own = {}; calmed = newCalm(); spend = createBudget(); budget = { scale: 1, every: 1 } }
       this.wake()
     },
     wake () { rest = 0; if (!raf) next() },

@@ -18,7 +18,10 @@ export function tapFor ({ hear, shown, hidden, still, playing, converted, captur
   // the element beside the converter plays silence: nothing to capture
   return { source: converted ? 'converted' : capture ? 'capture' : null, linger: false }
 }
-export const canCapture = el => typeof el?.captureStream === 'function'
+/** Not in Firefox until somebody has tried it there: its older mozCaptureStream takes the sound away from the ear. */
+export const canCapture = (el, agent = globalThis.navigator?.userAgent || '') => typeof el?.captureStream === 'function' && !('mozCaptureStream' in el) && !/firefox\//i.test(agent)
+const live = stream => stream.getAudioTracks().some(t => t.readyState !== 'ended')
+const AGAIN = { capture: 6, resume: 60 } // calls of read() between two tries
 
 /**
  * The browser's part. el: the audio element. converter(): the PcmPlayer that plays it ({ ctx, bus }), or null. AudioContext,
@@ -27,7 +30,7 @@ export const canCapture = el => typeof el?.captureStream === 'function'
  *      read(): { db, time, rate }, or null while it does not listen; close() }
  */
 export function createTap ({ el, converter = () => null, AudioContext, later = (fn, ms) => setTimeout(fn, ms), never = t => clearTimeout(t) }) {
-  let facts = {}; let tap = null; let own = null; let timer = null; let refused = false
+  let facts = {}; let tap = null; let own = null; let timer = null; let refused = false; let waits = false; let calls = 0
   const drop = () => {
     if (!tap) return
     try { tap.from.disconnect(tap.node) } catch { /* its context is closed */ }
@@ -35,7 +38,7 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
     tap = null
   }
   const close = () => {
-    never(timer); timer = null
+    never(timer); timer = null; waits = false
     drop()
     own?.close().catch(() => {}); own = null
   }
@@ -49,7 +52,8 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
     own ||= new AudioContext()
     if (own.state === 'suspended') own.resume().catch(() => {})
     const stream = el.captureStream()
-    if (stream.getAudioTracks().length) hang('capture', own, own.createMediaStreamSource(stream), stream) // else: fresh() comes with the file
+    waits = !live(stream) // no file yet, or it is only just starting again: read() asks once more
+    if (!waits) hang('capture', own, own.createMediaStreamSource(stream), stream)
   }
   function look () {
     const player = converter()
@@ -61,8 +65,10 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
     }
     never(timer); timer = null
     // the converter opens another context when its output got stuck
-    if (tap?.source === source && (source === 'capture' || tap.ctx === player.ctx)) return
+    // a song that has ended ends its tracks, and playing it again makes new ones, with no word of it
+    if (tap?.source === source && (source === 'capture' ? live(tap.stream) : tap.ctx === player.ctx)) return
     drop()
+    if (source === 'converted') close() // the context of a capture before it
     try {
       if (source === 'capture') capture(); else if (player.bus) hang(source, player.ctx, player.bus)
     } catch (e) {
@@ -73,10 +79,16 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
   }
   return {
     set (f) { facts = f; look() },
-    fresh () { if (tap?.source === 'capture') drop(); look() },
+    fresh () { refused = false; if (tap?.source === 'capture') drop(); look() },
     read () {
-      if (tap?.source === 'converted' && tap.ctx !== converter()?.ctx) look()
-      if (!tap || timer != null || tap.ctx.state !== 'running') return null
+      calls++
+      if (timer != null) return null
+      if (tap ? tap.source === 'converted' ? tap.ctx !== converter()?.ctx : !live(tap.stream) : waits && calls % AGAIN.capture === 0) look()
+      if (!tap) return null
+      if (tap.ctx.state !== 'running') {
+        if (tap.ctx === own && calls % AGAIN.resume === 0) own.resume().catch(() => {})
+        return null
+      }
       tap.node.getFloatFrequencyData(tap.db)
       tap.node.getFloatTimeDomainData(tap.time)
       return { db: tap.db, time: tap.time, rate: tap.ctx.sampleRate }

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BANDS, FFT, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
-import { PLAIN, stronger } from '../js/palette.js'
-import { VISUALS, createBudget, createStage } from '../js/visuals.js'
+import { PLAIN, stronger, tint } from '../js/palette.js'
+import { VISUALS, createBudget, createStage, picture } from '../js/visuals.js'
 import { FLASH_AREA, flashing, gridCanvas } from './flash.js'
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -26,6 +26,22 @@ describe('no picture flashes', () => {
       for (const hz of [3.1, 5, 10]) expect(flashing((c, w, h, f, ...rest) => draw(c, w, h, steady(f), ...rest), square(hz), { song: on })).toBeLessThan(FLASH_AREA / 2)
     }
   }, 60000)
+  it('a layer gets only the values and the colours it may use', () => {
+    const f = calm(newCalm(), { bands: all(1) }, 1 / 60); let low; let rest
+    picture({ low: (c, w, h, f, t, s, song) => { low = { f, song } }, rest: (c, w, h, f, t, s, song) => { rest = { f, song } } })(gridCanvas(99, 99), 99, 99, f, 0, {}, song)
+    expect(low.f).toBe(f)
+    expect([low.song.pal, low.song.a(1), low.song.a(9), low.song.a(0)]).toEqual([undefined, PLAIN.a, PLAIN.a, PLAIN.bg])
+    expect(rest.f).toBe(f.slow)
+    expect(rest.song.quick(6000)).toBe(f)
+    expect(rest.song.quick(6000)).toBe(f.slow)
+  })
+  it('why nothing may be see-through over what jumps: the same veil in one opaque colour does not flash', () => {
+    const jump = (c, w, h, f) => { c.fillStyle = PLAIN.bg; c.fillRect(0, 0, w, h); c.fillStyle = PLAIN.a; c.fillRect(0, 0, w, f.level * h) }
+    const veil = (c, w, h, f) => { jump(c, w, h, f); c.globalAlpha = 0.5; c.fillStyle = PLAIN.ink; c.fillRect(0, 0, w, h); c.globalAlpha = 1 }
+    const solid = (c, w, h, f) => { jump(c, w, h, f); c.fillStyle = tint(PLAIN.ink, PLAIN.bg, 0.5); c.fillRect(0, 0, w, h / 2) }
+    expect(flashing(veil, square(4), { song })).toBeGreaterThan(FLASH_AREA)
+    expect(flashing(solid, square(4), { song })).toBe(0)
+  }, 60000)
   it('the counter does count: a wall that lights up, and one bar that is not in a, are found', () => {
     const wall = (c, w, h, f) => { c.fillStyle = f.level > 0.5 ? '#ffffff' : '#000000'; c.fillRect(0, 0, w, h) }
     expect(flashing(wall, square(4), { song })).toBeGreaterThan(FLASH_AREA)
@@ -45,7 +61,10 @@ describe('each picture', () => {
         for (const on of [song, { pal: PLAIN }, { ...song, title: 'x'.repeat(5000), artist: ' ', album: null }]) {
           const c = gridCanvas(w, h); const own = {}
           const f = { bands: all(1), wave: [], level: 1, bass: 1, mid: 1, treble: 1, beat: 1, room: 10000, slow: { bands: all(1), level: 1, bass: 1, mid: 1, treble: 1, beat: 1 } }
+          let faint = 0
+          Object.defineProperty(c, 'globalAlpha', { get: () => 1, set: v => { if (v !== 1) faint++ } })
           for (const t of [0, 0.02, 500]) draw(c, w, h, { ...f }, t, own, on)
+          expect(faint).toBe(0)
           expect(c.calls.length).toBeGreaterThan(0)
           expect(c.calls.length).toBeLessThan(600)
           expect(c.calls.flat().every(Number.isFinite)).toBe(true)
