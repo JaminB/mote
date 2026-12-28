@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream
 /**
  * What a plugin gets when it tries to reach the app, the bridge or other apps, in a real WebView: as a plugin installed the way
  * a user does it (test/fixtures/hostile-android), and as code that has already escaped into the sandbox's frame.
- * The test's output lists the result of every try. Runs with the stand-in server and with the real bridge.
+ * The test's output lists the result of every try. Runs with the test server and with the real bridge.
  */
 @RunWith(AndroidJUnit4::class)
 class HostileTest : OnScreen() {
