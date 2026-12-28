@@ -76,6 +76,8 @@ describe('the dialog', () => {
   it('words', () => {
     expect(goneWords(1)).toBe('1 song left the queue: no longer in a library')
     expect(goneWords(3)).toContain('3 songs')
-    expect(lostWords('away')).not.toBe(lostWords(false))
+    expect(lostWords('away')).toBe('Not here right now')
+    expect(lostWords(false)).toBe('No longer in a library')
+    expect(lostWords(false, true)).toBe('Loading')
   })
 })

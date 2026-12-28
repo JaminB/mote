@@ -35,8 +35,8 @@ export const unclear = (queue, was) => [...was, ...queue].slice(0, QUEUE_MAX)
 
 export const goneWords = n => (n === 1 ? '1 song' : n + ' songs') + ' left the queue: no longer in a library'
 
-/** What a row says of a song without a title. */
-export const lostWords = there => there === 'away' ? 'Not here now: its Mote is not connected' : 'No longer in a library'
+/** What a row says of a song without a title. there: as reach says; loading: it is on its way, its file list still to come. */
+export const lostWords = (there, loading = false) => loading ? 'Loading' : there === 'away' ? 'Not here right now' : 'No longer in a library'
 
 /** The songs that follow, each named once: the order may go round, or be shorter than what is asked for. */
 export function once (songs) {

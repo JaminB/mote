@@ -158,18 +158,23 @@ function songsWith (cat, ctx, ref, picks) {
  */
 export function songsAround (cat, order) {
   const { ctx, picks, at, now, back } = order
-  const standing = s => s === at ? order : { ...order, at: s }
+  // at the list's own entry of that file: a queued song has an id no list knows
+  const standing = (s, songs) => {
+    if (s === at) return order
+    const { id, h, i } = songs.find(x => sameRef(x, s))
+    return { ...order, at: { id, h, i } }
+  }
   for (const s of [at, now]) {
     const songs = songsWith(cat, ctx, s, picks)
-    if (songs) return { songs, order: standing(s) }
+    if (songs) return { songs, order: standing(s, songs) }
   }
   const songs = songsOf(cat, ctx, { picks })
   const there = new Set(songs.map(s => s.id))
   const last = back.findLast(s => there.has(s.id))
-  if (last) return { songs, order: standing(last) }
+  if (last) return { songs, order: standing(last, songs) }
   for (const s of [at, now]) {
     const own = songsOf(cat, ctx, { ref: s, picks })
-    if (own.length) return { songs: own, order: standing(s) }
+    if (own.length) return { songs: own, order: standing(s, own) }
   }
   return { songs: [], order }
 }
