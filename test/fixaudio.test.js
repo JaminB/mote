@@ -159,6 +159,35 @@ describe('PcmPlayer with cells', () => {
     expect(tails(reads.slice(at))).toEqual([1]) // the same places again
     player.destroy()
   })
+  it('the sound is over: three places tried, then no more, until there is sound again', async () => {
+    const { there, ...how } = film(1.5, [[20, 400]]); const { player, video, reads } = playing(how)
+    await player.start(true); await until(() => has(player, 0, 30))
+    player.tail = 1; const at = reads.length // as if nothing had been found behind
+    for (const t of [60, 90, 120]) { video.currentTime = t; await until(() => has(player, t / 2, t / 2 + 25)) }
+    const after = reads.slice(at); const again = after.filter((r, i) => i && r.a === after[i - 1].a && r.b === after[i - 1].b && r.b - r.a > 2)
+    expect(player.silent).toBeGreaterThanOrEqual(3); expect(again.length).toBeLessThanOrEqual(3); expect(after.length).toBeGreaterThan(10)
+    video.currentTime = 396; await until(() => has(player, 198, 220))
+    expect(player.silent).toBe(0); expect(player.tail).toBe(4)
+    for (let i = 200; i < 220; i++) expect(left(player, i, 95000), `cell ${i}`).toBe(place(i, 95000))
+    expect(there(401)).toBe(true); player.destroy()
+  })
+  it('after three silent places a run of one cell is still tried; a place with some sound does not count', async () => {
+    const { player } = playing(); await player.start(true); await until(() => has(player, 0, 30)); player.closed = true; await tick(20)
+    const place = (idx, n, secs) => { let times = 1; while (player.readOn({ idx, n }, new Uint8Array(4), secs)) times++; return times }
+    player.tail = 1
+    expect(place(100, 5, 6)).toBe(2); expect(player.silent).toBe(0)
+    expect([110, 120, 130, 140].map(i => place(i, 5, 0))).toEqual([2, 2, 2, 1])
+    expect(place(150, 1, 0)).toBe(2)
+    expect(place(160, 5, 6)).toBe(2); expect(place(170, 5, 0)).toBe(2)
+    player.destroy()
+  })
+  it('a run made again keeps its length, though the film has played on', async () => {
+    const how = film(0, [[16, 400]]); const read = how.read; let v = null
+    const { player, video, reads } = playing({ ...how, read: r => { read(r); if (r.a === 16) v.at = 1 } }); v = video // from there it holds for more
+    player.start(true); await until(() => reads.filter(r => r.tail === 4).length > 1)
+    for (const [i, r] of reads.entries()) if (reads[i + 1]?.tail > r.tail) expect([reads[i + 1].a, reads[i + 1].b]).toEqual([r.a, r.b])
+    player.destroy()
+  })
   it('a jump elsewhere while it reads on: that try is over, and the place is not taken for tried', async () => {
     let stuck = null
     const how = film(0.1, [[1, 5]]); const read = how.read

@@ -1102,12 +1102,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   same moment can lie some samples off (DTS, TrueHD, 44.1 kHz): each run makes 0.1 s past its end (`OVER`), and the next
   one goes over from that in its first 4 ms (`joinRuns`), whichever of the two came first. A slice
   is read 0.25 s past its last cell; sound can be stored further behind its picture, so a run that ends early is made
-  again with 1 s, then 4 s (`readOn`), once a place. The film keeps the least that brought the most, never under 1 s
+  again with 1 s, then 4 s (`readOn`), once a place; after three places in a row without any sound no more, until there
+  is some. The film keeps the least that brought the most, never under 1 s
   again, which is what 10 s chunks read. Measured with the real converter on nine made AC3 films, index every 0.5 s: with
   the sound 0.7, 1.5 or 3 s behind, with holes in it or beginning late, no sound was missing; 10 s chunks lost 0.5 s a
   chunk at 1.5 s behind and 2 s at 3 s. At 5 s behind it lost about 7 s in the first minute, 10 s chunks 20 s. A hole
-  can pass for sound that was found (ffmpeg fills it up to what comes after): then 4 s stay, and 1.4 to 1.6 times the
-  film's bytes were read instead of 1.2.
+  can pass for sound that was found (ffmpeg fills it up to what comes after): then 4 s stay. The price: films with
+  holes read 1.4 to 1.7 times their bytes instead of 1.2 (10 s chunks 1.1); one whose sound ends at 20 s of 60 about 1.8,
+  of five minutes 1.5.
   Timed in an earlier version, before the joins and `readOn`: headless Chrome against 10 s chunks, four films on a
   local server that hands out 1 MB pieces at a set rate, runs
   that all held 20 s: for a minute at 1.1 times the film's bitrate 6 of 12 runs stopped with 10 s chunks (8 to 10 s each),

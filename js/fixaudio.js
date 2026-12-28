@@ -24,6 +24,7 @@ const MIN_CELLS = 1 // the same with cells: their next run is short
 const OVER = 0.1 // s a run makes past its last cell: cut off again, the next run is joined over them
 const CELL_TAIL = 0.25 // s read past the last cell: the slicer checks where the next cluster begins (mkv.js)
 const MIN_TAIL = 1; const MAX_TAIL = 4 // the same once a run ended early: its sound may be stored further behind the picture (readOn)
+const SILENT = 3 // places in a row without any sound: no more tries until there is some, the film's sound may be over
 
 let ff = null
 let booting = null // the instance being loaded, so cancel() can stop it too
@@ -183,6 +184,7 @@ export class PcmPlayer {
     this.tail = CELL_TAIL
     this.short = null // the run that ended early and is being made again: { idx, n, secs, tail } with the best so far
     this.tried = new Set() // where runs ended early and are done with: tried once a place
+    this.silent = 0 // tries in a row that brought no sound at all
     this.step = { phase: this.src ? 'read' : 'convert', at: Date.now() }
     this.reading = null // the slice being read: { idx, n, got, total, at, stop (an AbortController), dropped }
     this.speed = null; this.fell = false
@@ -384,8 +386,9 @@ export class PcmPlayer {
       for (const k of this.chunks.keys()) if (!keepChunk(k, pi, { back: BACK, ahead: AHEAD, chunk: this.cell })) this.chunks.delete(k)
       const job = nextRun({ t, has: i => this.chunks.has(i), last: this.lastIdx, cell: this.cell, waiting: this.holding || this.v.paused, need: this.needed() })
       if (!job) { await this.nap(300); continue }
+      if (this.short?.idx === job.idx) job.n = this.short.n // made again as it was
+      else this.settle()
       const { idx, n } = job
-      if (this.short && (this.short.idx !== idx || this.short.n !== n)) this.settle()
       let made; let rate; let pad = true
       try {
         if (this.plan.needsRestart()) this.restart()
@@ -418,15 +421,19 @@ export class PcmPlayer {
   }
 
   // A run that ended early may lack sound stored further on: made again with more read. The film keeps the least that
-  // brought the most, never under MIN_TAIL again. -> true: make this run again
+  // brought the most, never under MIN_TAIL again. A run of one cell is tried whatever came before: it can be too short
+  // to show sound that is there. -> true: make this run again
   readOn ({ idx, n }, data, secs) {
     if (!this.cells) return false
     const early = data !== GAP && idx + n <= this.lastIdx && secs < n * this.cell + JOIN
+    if (secs > JOIN) this.silent = 0
     if (!this.short) {
+      if (this.silent >= SILENT && n > 1) return false
       if (!early || this.tail >= MAX_TAIL || this.tried.has(idx + n)) return false
       this.short = { idx, n, secs, tail: Math.max(this.tail, MIN_TAIL) }
     } else if (secs > this.short.secs) Object.assign(this.short, { secs, tail: this.tail })
     if (early && this.tail < MAX_TAIL) { this.tail *= 4; return true }
+    if (secs <= JOIN) this.silent++
     this.tried.add(idx + n); this.settle()
     return false
   }
