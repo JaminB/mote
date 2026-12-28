@@ -5,6 +5,7 @@
 // Each function changes s in place: an opening is known by its identity.
 import { continues, missed } from './playorder.js'
 import { without } from './comeback.js'
+import { renamed } from './listview.js'
 
 /** -> { from: 'opening' | 'kept' | 'play', h, i, order } | null. A book on its way is not a song: what it follows still counts. */
 export function about ({ opening, kept, play, order }) {
@@ -44,6 +45,19 @@ export function failed (s, stopped = false) {
   s.kept = continues(kept.order, order) && order.now.id !== kept.order.now.id ? { order: missed(order, kept.order) } : kept
 }
 
+// Everything here that holds an order.
+const holders = s => [s, s.opening, s.kept, s.opening?.kept].filter(x => x?.order)
+
+/** A playlist changed: its entries' new ids, in every order here that goes through it. idsOf(ctx) -> Map | null, asked once each. */
+export function rename (s, idsOf) {
+  const maps = new Map()
+  for (const o of holders(s)) {
+    const { ctx } = o.order
+    if (!maps.has(ctx)) maps.set(ctx, idsOf(ctx))
+    if (maps.get(ctx)) o.order = renamed(o.order, maps.get(ctx))
+  }
+}
+
 /** The song of before the reload, unless something was asked for already. */
 export function cameBack (s, order) {
   if (!s.play && !s.opening) s.kept = { order }
@@ -55,7 +69,7 @@ export function cameBack (s, order) {
  */
 export function heldOf (s, has) {
   const held = new Set()
-  for (const list of [s.queue, ...[s, s.opening, s.kept, s.opening?.kept].map(x => x?.order).filter(Boolean).map(o => [o.now, o.at, ...o.back, ...o.ahead])]) {
+  for (const list of [s.queue, ...holders(s).map(({ order: o }) => [o.now, o.at, ...o.back, ...o.ahead])]) {
     for (const { h } of list) if (!held.has(h) && has(h)) held.add(h)
   }
   return held

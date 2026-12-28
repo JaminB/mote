@@ -53,6 +53,9 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
     else -> c.refused("unknown")
   }
 
+  /** Copies that are being written. */
+  val writing get() = running.size
+
   private fun busy() = asked != null || running.size >= MOST
 
   private fun file(c: Call): String {
@@ -124,6 +127,9 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
       else -> tell(s, "failed", error = error)
     }
   }
+
+  /** The user stops them all; each then ends as cancelled. */
+  fun stop() = running.values.toList().forEach(Save::cancel)
 
   /** The page is gone, and its bridge may be: nothing goes on, and nobody is told. */
   fun end() {

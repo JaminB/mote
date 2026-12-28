@@ -153,12 +153,14 @@ export function renamePlaylist (doc, name) {
 }
 
 /** Songs at the end, all or none: [{ h, i, title, artist }]. The same song may be in a list twice. */
-export function addSongs (doc, songs) {
+export function addSongs (doc, songs, at = doc.e.length) {
   if (!songs.length) return { ok: true, doc }
   if (doc.e.length + songs.length > PLAYLIST_LIMITS.songs) return refuse('full')
   const more = songs.map(songOf)
   if (more.includes(null)) return refuse('song')
-  return { ok: true, doc: docOf(doc, [...songsOf(doc), ...more]) }
+  const all = songsOf(doc)
+  all.splice(at, 0, ...more)
+  return { ok: true, doc: docOf(doc, all) }
 }
 
 // A row is named by its place and the song expected there ({ at, h, i }), so a press on a list that another
