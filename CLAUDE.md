@@ -622,7 +622,11 @@ test/           vitest unit tests, one file per module; test/docs-content.test.j
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
+android/bridge-jni/  the bridge as the library in Mote's Android app: four functions over `host.rs`, a member of bridge/'s
+                workspace (one Cargo.lock); built with panic=unwind; its budget is android/size-budget.txt, and it is
+                never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
+scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
