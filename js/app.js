@@ -36,7 +36,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { HOST, HOST_TEXT, channelFor, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
+import { HOST, HOST_TEXT, channelFor, createSaver, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
 import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, pushedLine, gripKey, songsOfRows, keepPlace, standAt, idsAfter, spareNo, everyEntry } from './listview.js'
@@ -234,6 +234,8 @@ const key = (hash, idx) => hash + ':' + idx
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 const cmpFiles = (a, b) => fileOrder({ m: a.m, f: a }, { m: b.m, f: b })
 const fsa = 'showSaveFilePicker' in window
+const saveLine = channelFor(window, 'save')
+const saver = saveLine && createSaver(saveLine) // inside the Android app
 
 /* ------------------------------------------------------------------ torrents */
 
@@ -4302,7 +4304,7 @@ function openTheater (hash, idx) {
   const close = ib('close', 'Close', () => closeTheater(true), { tip: 'Close (Esc)' })
   theater.replaceChildren(
     h('header', {}, close,
-      h('div', { style: { minWidth: 0, flex: 1 } }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
+      h('div', { class: 'tname' }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
@@ -5252,6 +5254,19 @@ addEventListener('keydown', e => {
   e.preventDefault()
   KEY_ACTIONS[action]()
 })
+
+// Android's back button: the app asks here first, and goes back by itself only where nobody answers.
+if (HOST) {
+  addEventListener('moteback', ev => {
+    const act = backStep({
+      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu, theater: !theater.hidden, modal: !$('#modal').hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
+      depth: NAV.depth
+    })
+    if (!act) return
+    ev.preventDefault()
+    if (act === 'back') history.back(); else KEY_ACTIONS[act]()
+  })
+}
 
 /* ---- a book is one recording, whatever files it came in (books.js) ---- */
 
@@ -6357,6 +6372,15 @@ async function saveNow (hash, idx, dirHandle) {
     return false
   }
   const f = t.files[idx]
+  if (saver) {
+    const st = { written: 0, total: f.length, abort: new AbortController() }
+    S.dl.set(k, st)
+    try {
+      const done = await saver.file({ hash, index: idx, name: f.name }, { started: () => toast(HOST_TEXT.saving(f.name)), progress: n => { st.written = n }, signal: st.abort.signal })
+      if (done) toast(HOST_TEXT.saved(f.name)); else if (st.abort.signal.aborted) toast('Download cancelled.') // else the user went back
+    } catch (err) { toast(saveFailed(err), 'bad') } finally { S.dl.delete(k) }
+    return
+  }
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
@@ -9023,10 +9047,13 @@ const coarse = () => matchMedia('(pointer: coarse)').matches
 // one painted frame; a hidden tab paints none, so a timer stands in
 const frame = () => new Promise(resolve => { requestAnimationFrame(() => setTimeout(resolve, 0)); setTimeout(resolve, 100) })
 
-function downloadBytes (bytes, name) {
+// -> false when the user did not want it after all: only the app can know that
+async function downloadBytes (bytes, name) {
+  if (saver) return saver.bytes(bytes, name)
   const a = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), download: name, hidden: true })
   document.body.append(a); a.click(); a.remove()
   setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+  return true
 }
 
 /** A library file from anywhere: read here, or kept until the backup page opens. */
@@ -9124,10 +9151,17 @@ function exportColumn () {
     h('fieldset', { class: 'ioparts' }, h('legend', { class: 'sr' }, 'what to include'), shown.map(opt)),
     h('p', { class: 'small never' }, IO_TEXT.never),
     h('div', { class: 'iosave' },
-      h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: () => {
+      h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: async () => {
         if (!IO.ex.bytes) return
-        downloadBytes(IO.ex.bytes, name)
-        IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
+        if (saver) {
+          let said
+          try { said = await downloadBytes(IO.ex.bytes, name) ? HOST_TEXT.saved(name) : '' } catch (err) { said = saveFailed(err) }
+          IO.ex.status = said; IO.ex.alert = false
+          if (said !== HOST_TEXT.saved(name)) { updateSave(); return }
+        } else {
+          downloadBytes(IO.ex.bytes, name)
+          IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
+        }
         // the keys were asked for in that file only
         // (the button is off while the next file is made: the focus comes back to it then)
         if (parts.keys) { parts.keys = false; showBackup({ quiet: true }); repack(); IO.ex.refocus = true }
@@ -9224,7 +9258,7 @@ async function runImport () {
       try {
         // a backup that is too large to import again would be no backup: packBackup keeps it under the limit
         const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || [], { settings: true }))
-        downloadBytes(bytes, libFileName(new Date(), 'before-import'))
+        if (!await downloadBytes(bytes, libFileName(new Date(), 'before-import'))) throw new Error('not saved') // nothing is replaced without it
       } catch {
         Object.assign(IO, { stage: 'preview', status: '', error: IO_TEXT.backupFailed, progress: null })
         showBackup({ quiet: true }); return
