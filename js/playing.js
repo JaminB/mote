@@ -58,7 +58,7 @@ export function onInput ({ type, detail = 0 }, { rest = false, guard = false, qu
     case 'click': return { stir: true, guard: false, swallow: guard && detail > 0 }
     case 'pointermove': return { stir: rest, guard, swallow: false }
     case 'focusin': return { stir: !quiet, guard, swallow: false }
-    default: return { stir: true, guard: false, swallow: false } // a key, the wheel
+    default: return { stir: true, guard: false, swallow: false } // a key, the wheel; a press that became a scroll or a menu has no click
   }
 }
 

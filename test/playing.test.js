@@ -101,7 +101,7 @@ describe('when the rows leave', () => {
   it('a waking press that became no click does not cost the next click', () => {
     expect(onInput({ type: 'click', detail: 0 }, { guard: true })).toMatchObject({ stir: true, swallow: false }) // a screen reader's
     expect(onInput({ type: 'pointerdown' }, { guard: true }).guard).toBe(false)
-    expect(onInput({ type: 'keydown' }, { guard: true })).toEqual({ stir: true, guard: false, swallow: false })
+    for (const type of ['keydown', 'pointercancel', 'contextmenu']) expect(onInput({ type }, { guard: true })).toEqual({ stir: true, guard: false, swallow: false })
   })
   it('a move brings them back and otherwise only counts; so does the focus, unless the page moves it', () => {
     expect(onInput({ type: 'pointermove' }, { rest: true }).stir).toBe(true)

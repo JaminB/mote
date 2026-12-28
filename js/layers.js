@@ -1,23 +1,35 @@
 // What Back closes: a sheet or a view over the page has a history entry of its own, of the same address, while it is open.
 // However it closes, its entry goes with it. One left behind (another page came while it was open, a reload) is stepped
 // over when it is met. history: the window's or a stand-in; later: setTimeout.
+// A step back that this module asked for lands some time later: until its popstate, history.state is not to be trusted.
 
 const at = history => history.state?.moteLayer || 0
 
-export function createLayers (history, later = fn => setTimeout(fn, 0)) {
+export function createLayers (history, later = (fn, ms) => setTimeout(fn, ms)) {
   const open = [] // how each is closed, the topmost last; the n-th stands on the entry with moteLayer n
   let left = 0 // entries of closed layers still to go back from
-  if (at(history)) history.go(-at(history)) // a reload with one open
+  let due = false // goBack is about to look
+  let going = null // the step under way
+  const go = n => {
+    const step = going = {}
+    history.go(-n)
+    // with nowhere to go there is no popstate
+    later(() => { if (going === step) { going = null; if (left) look() } }, 1000)
+  }
+  const look = () => { if (!due) { due = true; later(goBack, 0) } }
   const goBack = () => {
+    due = false
+    if (going) return // popped looks again
     const n = left; left = 0
     // elsewhere already (an address opened in the same breath, a quicker Back): going back now would undo that
-    if (n && at(history) === open.length + n) history.go(-n); else settle()
+    if (n && at(history) === open.length + n) go(n); else settle()
   }
   const settle = () => {
     const to = at(history)
-    if (to > open.length) return history.back()
+    if (to > open.length) return go(1)
     while (open.length > to) open.pop()()
   }
+  if (at(history)) go(at(history)) // a reload with one open
   return {
     /** close(): closes it, and may call shut. Opened again while open: nothing. */
     open (close) {
@@ -26,18 +38,21 @@ export function createLayers (history, later = fn => setTimeout(fn, 0)) {
       if (left && at(history) >= open.length) left-- // the entry of the one just closed serves
       else history.pushState({ ...history.state, moteLayer: open.length }, '')
     },
-    /** It closed by other means than Back. What was opened over it closes too. */
-    shut (close) {
+    /** It closed by other means than Back. What was opened over it closes too, unless stays(its close). */
+    shut (close, stays = () => false) {
       const n = open.indexOf(close)
       if (n < 0) return
-      const over = open.splice(n)
-      if (!left) later(goBack)
-      left += over.length
-      for (const c of over.slice(1).reverse()) c()
+      const over = open.splice(n).slice(1)
+      open.push(...over.filter(stays))
+      const shut = over.filter(c => !stays(c))
+      left += 1 + shut.length
+      look()
+      for (const c of shut.reverse()) c()
     },
     /** On popstate. */
     popped () {
-      if (!left) settle() // else goBack looks, in a moment
+      going = null
+      if (left) look(); else settle()
     }
   }
 }
