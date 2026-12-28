@@ -2472,7 +2472,10 @@ const rerender = () => route()
 // thumbnail, a finished episode), keeping keyboard focus on the same control. Never while the
 // theater or a dialog is open: that would pull the page out from under them.
 let refreshTimer = null
-lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { refreshSection(); drawModes() }, 300) }) // a song added can give next something to go to
+lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => {
+  refreshSection()
+  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else drawModes() // it was filed as something else
+}, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
   if (force) clearTimeout(refreshTimer)
   const r = pageRoute()
@@ -2507,7 +2510,7 @@ function byFocusKey (fk) {
 let wantFocusKey = null // set when the theater returns to a catalog screen
 
 function markNowPlaying () {
-  saveNow()
+  keepMusic()
   if (QP) drawQueue()
   const k = S.play ? key(S.play.hash, S.play.idx) : null
   for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k)
@@ -5629,7 +5632,7 @@ function songButtons () {
 }
 // In place, not with the whole dock: the focus stays on the button pressed.
 function drawModes () {
-  saveNow()
+  keepMusic()
   const now = SB && songNow()
   if (!now) return
   const { shuffle, repeat } = modes()
@@ -5658,7 +5661,7 @@ function passNow (order) {
   const stands = songsFor(order)
   return PO.passOf(stands.songs, stands.order, true)
 }
-function saveNow () {
+function keepMusic () {
   if (!cameBack) return
   const order = songNow()?.order || null
   NOW.save({ order, queue: S.queue }, () => ({ pass: passNow(order), picks: picksThatCount(localCat(), order.picks) }))
@@ -5675,7 +5678,7 @@ function comeBack () {
   }
   if (was && left === was && !!was.order === !!S.kept) NOW.seen({ order: S.kept?.order || null, queue: S.queue })
   cameBack = true
-  if (S.kept) renderDock(); else saveNow()
+  if (S.kept) renderDock(); else keepMusic()
 }
 function playKept () { const { order } = S.kept; openFile(order.now.h, order.now.i, order) }
 // As far into the song as play will start it.
@@ -5703,17 +5706,16 @@ function drawKept () {
 // A torrent that leaves the library takes its songs along: from the queue, the history and the song that came back.
 lib.onChange(() => {
   if (!cameBack) return
-  const now = songNow()
-  const left = without({ order: now?.order || null, queue: S.queue }, leftUs)
-  const back = !!S.kept
+  // not songNow: that asks the catalog, which is built again after every change
+  const left = without({ order: S.opening?.order || S.kept?.order || (S.play && S.order) || null, queue: S.queue }, leftUs)
   if (left) {
     if (left.queue.length < S.queue.length) toast(goneWords(S.queue.length - left.queue.length))
     S.queue = left.queue
     if (left.order) setOrder(left.order)
   }
-  if (back && ((left && !left.order) || !isSong(now.h, now.i))) S.kept = null // or it was filed as something else
-  if (back && !S.kept) renderDock(); else if (left) drawModes()
+  if (S.kept && left && !left.order) dropKept(); else if (left) drawModes()
 })
+function dropKept () { S.kept = null; renderDock() }
 
 /* the queue (playorder.js): what plays before the order goes on, and the dialog that shows both */
 const queueId = () => 'q' + newSeed().toString(36) + Date.now().toString(36)
