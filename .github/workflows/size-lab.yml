@@ -27,19 +27,10 @@ jobs:
       max-parallel: 20
       matrix:
         include:
-          - { id: win-A, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt bstd srcmap }
-          - { id: win-C2, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring patch:ring2 ucrt bstd srcmap" }
+          - { id: win-base, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: base }
           - { id: win-utf8, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:utf8" }
-          - { id: win-ucrt, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt }
-          - { id: lin-A, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind nobuildid bstd srcmap }
-          - { id: lin-B2, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind nobuildid bstd srcmap loc }
-          - { id: lin-C2, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring patch:ring2 relr icf nounwind nobuildid bstd srcmap" }
-          - { id: lin-utf8, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:utf8" }
-          - { id: lin-bstd, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: bstd srcmap }
-          - { id: mac-A, os: macos-latest, target: universal-apple-darwin, knobs: bstd nounwind srcmap }
-          - { id: mac-D, os: macos-latest, target: universal-apple-darwin, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 bstd nounwind loc" }
-          - { id: arm-A, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, knobs: icf nounwind nobuildid bstd srcmap }
-          - { id: and-A2, os: ubuntu-latest, target: aarch64-linux-android, knobs: packrel icfa bstdu srcmap }
+          - { id: win-all2, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 patch:utf8 ucrt bstd imm loc fmt" }
+          - { id: lin-all2, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 patch:utf8 relr icf nounwind nobuildid bstd imm loc fmt" }
     defaults:
       run:
         shell: bash
