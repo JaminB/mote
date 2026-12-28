@@ -4,6 +4,8 @@
 // The pairing (#b=), share (#m=) and magnet (#magnet:) hashes predate the catalog and are part
 // of links already handed out; their shapes must not change.
 
+import { isPlaylistId } from './docs.js'
+
 const HEX40 = /^[0-9a-f]{40}$/i
 const QUERY_KEYS = ['sort', 'f', 'q']
 
@@ -28,6 +30,7 @@ const PIVOT_OF = {
   music: 'music',
   artist: 'music',
   album: 'music',
+  playlist: 'music',
   audiobooks: 'audiobooks',
   book: 'audiobooks',
   files: 'files',
@@ -217,6 +220,7 @@ export function parseRoute (hash = '') {
       if (n === 2) return { view: 'artist', id: a, query }
       if (n === 3) return { view: 'album', artistId: a, id: b, query }
       return home()
+    case 'playlist': return n === 2 && isPlaylistId(a) ? { view: 'playlist', id: a, query: {} } : home()
     case 'audiobooks':
       if (n === 1) return { view: 'audiobooks', query }
       if (n === 2) return { view: 'book', id: a, query }
@@ -275,6 +279,7 @@ export const href = {
   show: (id, season) => '#/shows/' + enc(id) + (season != null ? '/' + season : ''),
   artist: id => '#/music/' + enc(id),
   album: (artistId, albumId) => '#/music/' + enc(artistId) + '/' + enc(albumId),
+  playlist: id => '#/playlist/' + id,
   book: id => '#/audiobooks/' + enc(id),
   disk: () => '#/files/disk',
   search: q => '#/search' + qs({ q }),

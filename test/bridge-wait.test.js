@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { whenFree, mayLook, holdsStream, bounded, waitWords, soon, createLooker, handOvers, IDLE_SAVE_MS, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
+import { whenFree, mayLook, underWay, holdsStream, bounded, waitWords, soon, createLooker, handOvers, IDLE_SAVE_MS, lookGap, lookWords, toldLately, TOUCH_MS, READ_MS, WRITE_MS, BOOT_MS, FIRST_MS, LOOK_MS, LOOK_TEXT } from '../js/bridge-wait.js'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules() })
@@ -215,5 +215,16 @@ describe('the bridge\'s connections', () => {
     const p = Promise.all([bridge.remotes.list(), bridge.info()].map(x => x.catch(e => e.message)))
     await vi.advanceTimersByTimeAsync(READ_MS)
     expect(await p).toEqual([waitWords(false), waitWords(false)])
+  })
+})
+
+describe('underWay: what a switch to the bridge would break', () => {
+  const live = new Map([['read', { ready: true }], ['waits', { ready: false }]])
+  it('is a player whose torrent has given its file list', () => {
+    expect(underWay([null, { hash: 'read' }], live)).toBe(true)
+  })
+  it('is not one that still waits for it, or has no torrent yet: it may wait for ever without the bridge', () => {
+    expect(underWay([{ hash: 'waits' }, { hash: 'none' }, null, undefined], live)).toBe(false)
+    expect(underWay([], live)).toBe(false)
   })
 })

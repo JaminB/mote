@@ -20,6 +20,7 @@ describe('parseRoute: the A4 table', () => {
     ['#/music', { view: 'music' }],
     ['#/music/bjork', { view: 'artist', id: 'bjork' }],
     ['#/music/bjork/bjork~homogenic', { view: 'album', artistId: 'bjork', id: 'bjork~homogenic' }],
+    ['#/playlist/_plabcdefghijkl', { view: 'playlist', id: '_plabcdefghijkl' }],
     ['#/files', { view: 'files' }],
     ['#/videos', { view: 'movies' }]
   ])('%s', (hash, want) => expect(parseRoute(hash)).toEqual({ query: {}, ...want }))
@@ -27,7 +28,7 @@ describe('parseRoute: the A4 table', () => {
 
 describe('parseRoute: unknown and malformed', () => {
   it.each([
-    '#/nope', '#view', 'movies', '#/movies/a/b', '#/movies/c/x/y', '#/movies/x/y', '#/shows/lost/two',
+    '#/nope', '#/playlist', '#/playlist/x', '#/playlist/_plABCDEFGHIJKL', '#/playlist/_plabcdefghijkl/x', '#view', 'movies', '#/movies/a/b', '#/movies/c/x/y', '#/movies/x/y', '#/shows/lost/two',
     '#/shows/a/1/2', '#/music/a/b/c', '#/files/x', '#/videos/x', '#//movies', '#/movies//x',
     '#/movies/%E0%', '#/music/%zz', '#magnet:%E0%A4%A'
   ])('%s routes home', hash => expect(parseRoute(hash)).toEqual({ view: 'home', query: {} }))
@@ -94,6 +95,8 @@ describe('href', () => {
     expect(href.show('lost', 0)).toBe('#/shows/lost/0')
     expect(href.artist('bjork')).toBe('#/music/bjork')
     expect(href.album('bjork', 'bjork~homogenic')).toBe('#/music/bjork/bjork~homogenic')
+    expect(href.playlist('_plabcdefghijkl')).toBe('#/playlist/_plabcdefghijkl')
+    expect(pivotOf(parseRoute('#/playlist/_plabcdefghijkl'))).toBe('music')
     expect(href.torrent(HASH)).toBe('#/t/' + HASH)
     expect(href.torrent(HASH, 0)).toBe('#/t/' + HASH + '/0')
     expect(href.disk()).toBe('#/files/disk')

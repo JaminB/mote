@@ -1,5 +1,6 @@
 package watch.mote.app
 
+import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -41,6 +43,20 @@ class RealBridgeTest : OnScreen() {
     connected()
     assertEquals("null", now("localStorage.getItem('mote:bridge')"))
     assertEquals("\"embedded false\"", later("fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/bridge`).then(r => r.json()).then(b => b.install.state + ' ' + b.update.can)"))
+  }
+
+  /** Longer than one message to the page, and nobody has it. */
+  @Test fun aTorrentFileFromAnotherAppOpensItsTitle() {
+    connected()
+    val info = "d6:lengthi32768000e4:name8:Test.mp412:piece lengthi16384e6:pieces40000:${"x".repeat(40000)}7:privatei1ee".toByteArray()
+    val hash = MessageDigest.getInstance("SHA-1").digest(info).joinToString("") { "%02x".format(it) }
+    file("d8:announce20:http://127.0.0.1:1/a4:info".toByteArray() + info + "e".toByteArray()) {
+      device.runOnMainSync { device.callActivityOnNewIntent(screen, Intent(Intent.ACTION_VIEW).setDataAndType(it, "application/x-bittorrent")) }
+      until("no question") { now("document.querySelector('#modal:not([hidden]) h3')?.textContent") == "\"Open Test.mp4?\"" }
+      until("\"open\" stays off") { now("document.querySelector('#handed-open')?.disabled") == "false" }
+      now("document.querySelector('#handed-open').click(); 0")
+      until("the title did not open; the page is at ${now("location.hash")}") { now("location.hash") == "\"#/t/$hash\"" }
+    }
   }
 
   @Test fun onlyTheTokenOpensTheBridge() {
