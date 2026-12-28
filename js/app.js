@@ -34,7 +34,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { handedText, torrentName } from './handed.js'
+import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
@@ -9232,15 +9232,23 @@ if ('launchQueue' in window) {
 // The same from the Android app: what another app handed to it, never a link that carries a key (handed.js).
 // Any app in front can send something without a press here, so: one question, a newer one in its place, and before the answer nothing is in
 // the library, no tracker is asked, no swarm joined, and what plays goes on. A dialog the user has open is not taken away for it.
-function askHanded (name, run) {
+// The name is the sender's word, so the hash stands beside it; and since the question can come, or change, under a finger, "open" waits a second.
+function askHanded (it, run) {
   const open = $('#modal').firstElementChild
   if (open && open !== HANDED.dlg) {
     if (!HANDED.next) open.addEventListener('closed', () => setTimeout(() => { const next = HANDED.next; HANDED.next = null; askHanded(...next) }), { once: true })
-    HANDED.next = [name, run]
+    HANDED.next = [it, run]
     return
   }
-  confirmBox(`Open ${name}?`, [h('p', {}, 'Another app sent it.')], [{ label: 'open', run, padNo: true }])
+  const short = it.hash?.slice(0, 12)
+  confirmBox(`Open ${it.name || short}?`, [
+    h('p', {}, it.hash && it.name ? 'Another app sent it and calls it so.' : 'Another app sent it.'),
+    short && it.name ? h('p', {}, 'Its hash begins with ', h('code', { class: 'mono' }, short), '.') : null
+  ], [{ label: 'open', id: 'handed-open', run, padNo: true }])
   HANDED.dlg = $('#modal').firstElementChild
+  const press = $('#handed-open')
+  press.disabled = true
+  setTimeout(() => { press.disabled = false }, 1000)
 }
 const takeLine = channelFor(window, 'take')
 if (takeLine) {
@@ -9248,11 +9256,11 @@ if (takeLine) {
     async text (text) {
       const it = await handedText(text)
       if (!it) return toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
-      askHanded(it.name || it.hash.slice(0, 12), () => { if (location.hash === it.target) route(); else location.hash = it.target })
+      askHanded(it, () => { if (location.hash === it.target) route(); else location.hash = it.target })
     },
     async file (f) {
-      if (fileKind(f.name) === 'library') return askHanded('a library file', () => openLibraryFiles([f]))
-      askHanded(await torrentName(new Uint8Array(await f.arrayBuffer())) || 'a .torrent file', () => openTorrentFile(f))
+      if (fileKind(f.name) === 'library') return askHanded({ name: 'a library file' }, () => openLibraryFiles([f]))
+      askHanded(await handedTorrent(new Uint8Array(await f.arrayBuffer())) || { name: 'a .torrent file' }, () => openTorrentFile(f))
     },
     failed: () => toast('Could not read what the other app sent. Try again.', 'bad')
   })

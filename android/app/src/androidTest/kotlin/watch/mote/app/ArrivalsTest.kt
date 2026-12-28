@@ -31,7 +31,10 @@ class ArrivalsTest : OnScreen() {
   }
 
   private fun known(hash: String) = later("import('${Page.ORIGIN}/js/library.js').then(m => m.all().some(e => e.h === '$hash'))")
-  private fun yes() = now("[...document.querySelectorAll('#modal button')].find(b => b.textContent === 'open').click(); 0")
+  private fun yes() {
+    until("\"open\" stays off", 5) { now("$OPEN?.disabled") == "false" }
+    now("$OPEN.click(); 0")
+  }
 
   private fun opened(hash: String) = until("the title did not open; the page is at ${now("location.hash")}") { now("location.hash") == "\"#/t/$hash\"" }
 
@@ -79,6 +82,27 @@ class ArrivalsTest : OnScreen() {
     assertEquals("\"\"", now(question))
     for (c in listOf("1", "2", "3")) assertEquals("false", known(c + hash.drop(1)))
     assertEquals("\"#/\"", now("location.hash"))
+  }
+
+  /** The question changes under the finger that was about to press the one before it. */
+  @Test fun aPressRightAfterASwapOpensNothing() {
+    home()
+    val other = "e" + hash.drop(1)
+    give(Intent(Intent.ACTION_VIEW, Uri.parse("magnet:?xt=urn:btih:$hash")))
+    asked(short)
+    until("\"open\" stays off", 5) { now("$OPEN?.disabled") == "false" }
+    now("""(() => {
+      const box = document.querySelector('#modal')
+      new MutationObserver((_, o) => { o.disconnect(); window.__at = $OPEN.disabled; $OPEN.click() }).observe(box, { childList: true })
+      window.__at = null
+    })()""")
+    give(Intent(Intent.ACTION_VIEW, Uri.parse("magnet:?xt=urn:btih:$other")))
+    asked(other.take(12), other)
+    until("no swap was seen") { now("window.__at") == "true" }
+    assertEquals("the press counted", "\"#/\"", now("location.hash"))
+    assertEquals("\"Open ${other.take(12)}?\"", now(question))
+    yes()
+    opened(other)
   }
 
   /** An app whose file never ends holds the place for half a minute, no longer. */
@@ -151,5 +175,9 @@ class ArrivalsTest : OnScreen() {
     give(Intent(Intent.ACTION_VIEW, Uri.parse("magnet:?xt=urn:btih:$hash")).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
     Thread.sleep(2000)
     assertEquals("\"#/\"", now("location.hash"))
+  }
+
+  private companion object {
+    const val OPEN = "document.querySelector('#handed-open')"
   }
 }

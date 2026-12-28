@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { handedText, torrentName } from '../js/handed.js'
+import { createHash } from 'node:crypto'
+import { handedText, handedTorrent } from '../js/handed.js'
 import { encodeLink, encodeShare, decodeLink, decodeShare } from '../js/codec.js'
 
 const hash = 'ab'.repeat(20)
@@ -27,9 +28,10 @@ describe('what another app handed over, read for the question', () => {
     const key = '0'.repeat(32)
     for (const t of ['', null, 'hello', 'magnet:?dn=a', 'magnet:?xt=urn:btih:zz', `https://mote.watch/#b=43117.${key}`, `https://mote.watch/#p=${key}`, 'https://mote.watch/#m=AAAA', 'https://mote.watch/#' + 'A'.repeat(28) + '_____']) expect(await handedText(t), String(t)).toBeNull()
   })
-  it('a .torrent file\'s name, and none of what is not one', async () => {
+  it('a .torrent file\'s name and hash, and none of what is not one', async () => {
     const te = new TextEncoder()
-    expect(await torrentName(te.encode('d4:infod6:lengthi1e4:name7:Made-up12:piece lengthi1e6:pieces20:' + 'x'.repeat(20) + 'ee'))).toBe('Made-up')
-    for (const t of ['', 'd8:', 'hello']) expect(await torrentName(te.encode(t))).toBe('')
+    const info = 'd6:lengthi1e4:name7:Made-up12:piece lengthi1e6:pieces20:' + 'x'.repeat(20) + 'e'
+    expect(await handedTorrent(te.encode('d4:info' + info + 'e'))).toEqual({ hash: createHash('sha1').update(info).digest('hex'), name: 'Made-up' })
+    for (const t of ['', 'd8:', 'hello']) expect(await handedTorrent(te.encode(t))).toBeNull()
   })
 })

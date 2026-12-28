@@ -235,6 +235,7 @@ describe('what another app handed over', () => {
     expect(taker).toContain('handedText(text)'); expect(taker).not.toMatch(/openInput|openLink|linkIn|autoplay/)
     // all three kinds behind the question
     expect(taker.match(/openLibraryFiles|openTorrentFile|location\.hash = /g)).toHaveLength(3)
+    expect(taker).toMatch(/press\.disabled = true\n\s*setTimeout\(/)
     expect(taker.match(/askHanded\([^\n]+=> (openLibraryFiles|openTorrentFile|\{ if)/g)).toHaveLength(3)
   })
 })

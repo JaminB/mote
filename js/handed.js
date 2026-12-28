@@ -2,7 +2,7 @@
 // question. Text, names and bytes are a stranger's.
 import { decodeLink, encodeLink, decodeShare, encodeShare, parseMagnet } from './codec.js'
 import { parseRoute, sharedHash } from './routes.js'
-import { torrentInfo } from './source-torrent.js'
+import { torrentInfo, sha1hex } from './source-torrent.js'
 import { cleanText } from './remotes.js'
 
 const NAME = 80
@@ -25,7 +25,7 @@ export async function handedText (text) {
   } catch { return null } // a damaged link
 }
 
-/** The name in a .torrent file, or '': too large to look into here, or not one (the bridge says so when it is opened). */
-export async function torrentName (bytes) {
-  try { return cleanText((await torrentInfo(bytes, async () => '')).name, NAME) } catch { return '' }
+/** -> { hash, name } of a .torrent file, or null: too large to look into here, or not one (the bridge says so when it is opened). */
+export async function handedTorrent (bytes) {
+  try { const t = await torrentInfo(bytes, sha1hex); return { hash: t.infoHash, name: cleanText(t.name, NAME) } } catch { return null }
 }
