@@ -123,7 +123,10 @@ class FilesTest : OnScreen() {
       assertEquals(listOf(made), gone)
       val older = document("something the user had")
       dialogs.answer = older
-      assertEquals("read", save(film("c")))
+      assertEquals("read", save(film("c"))) // the bridge has none
+      assertEquals("write", save(film("d"))) // no room
+      assertEquals("something the user had", text(older))
+      assertEquals("lost", save(film("b"))) // it broke off: that is said, and the file stays where it was
       Files.discard(device.targetContext, document("and another"))
       Thread.sleep(1500)
       assertEquals(listOf(made), gone)
