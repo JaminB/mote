@@ -10,7 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import watch.mote.core.Background
 import watch.mote.core.Page
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Out of sight: Android's service and notification are there only while the user's film or download goes on. */
 @RunWith(AndroidJUnit4::class)
@@ -39,7 +41,7 @@ class WorkTest : OnScreen() {
     until("nobody asked for the downloads") { FakeBridge.seen.count { it.endsWith("/downloads") } > 1 }
   }
 
-  @After fun nothingLeft() { FakeBridge.downloads = FakeBridge.NOTHING; FakeBridge.refusesStop = false; FakeBridge.stopTakes = 0; FakeBridge.answerTakes = 0 }
+  @After fun nothingLeft() { WorkService.shown = null; FakeBridge.downloads = FakeBridge.NOTHING; FakeBridge.refusesStop = false; FakeBridge.stopTakes = 0; FakeBridge.answerTakes = 0 }
 
   @Test fun withNothingToDoThereIsNoService() {
     home()
@@ -136,9 +138,13 @@ class WorkTest : OnScreen() {
     FakeBridge.seen.clear()
     device.runOnMainSync { screen.finish() }
     until("the screen is still there") { screen.isDestroyed }
+    val shown = CopyOnWriteArrayList<Background.State>()
+    device.runOnMainSync { WorkService.shown = { shown += it } }
     notes.single().notification.actions[0].actionIntent.send()
     until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
     Thread.sleep(3000)
+    // Android can lose what comes right after it (WorkService)
+    assertTrue("after stop: $shown", shown.isNotEmpty() && shown.all { it.kinds.isEmpty() })
     assertTrue("the service went before the bridge had closed", runs())
     assertEquals("Closing", title())
     until("the service stayed") { !runs() && notes.isEmpty() }

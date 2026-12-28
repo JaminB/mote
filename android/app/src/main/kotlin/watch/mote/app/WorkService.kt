@@ -25,6 +25,8 @@ class WorkService : Service() {
     here = this
     coming = false
     last = startId
+    // Before anything is shown: of two notifications right after each other Android sometimes posts the first one twice, and "Closing" was lost.
+    if (intent?.action == STOP) work.stop()
     try {
       front(work.state) // Android wants the notification once it was promised, also when all has ended meanwhile
     } catch (_: IllegalStateException) { // not now after all: its time for downloads is used up, or Mote was away too long
@@ -32,12 +34,12 @@ class WorkService : Service() {
       leave()
       return START_NOT_STICKY
     }
-    if (intent?.action == STOP) work.stop()
     if (!work.serving) leave()
     return START_NOT_STICKY // after Android ended the process nothing starts by itself
   }
 
   private fun front(s: Background.State) {
+    shown?.invoke(s)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       var now = 0
       if (Background.Kind.PLAYBACK in s.kinds) now = now or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -70,6 +72,9 @@ class WorkService : Service() {
     private const val CHANNEL = "work"
     private var here: WorkService? = null
     private var coming = false // asked for, not arrived
+
+    /** A test listens to what the notification is to say. */
+    internal var shown: ((Background.State) -> Unit)? = null
 
     val there get() = here != null || coming
 
