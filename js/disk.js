@@ -19,29 +19,40 @@ const fetches = s => s === 'warming' || s === 'keeping'
 
 /* ------------------------------------------------------------- which files */
 
+/** targetsOf's `held` for one file's state (cache.js fileState), or null. */
+export const holdOf = fs => fs?.mode === 'keep' ? 2 : fs?.ready || fs?.mode === 'warm' ? 1 : 0
+
 /**
  * The files an item's press covers: the version **play** would play. item: a catalog film, show, album or book,
- * or a library entry (kind 'torrent'); season: only that season's episodes; length(h, i): a file's size.
+ * or a library entry (kind 'torrent'); season: only that season's episodes; length(h, i): a file's size;
+ * held(h, i): how much of a hold the bridge has on that file (2 kept, 1 warm or whole, 0 nothing). Where a film comes in
+ * several formats, the one it holds most of counts: a film kept in one format is kept.
  * -> [{ h, i, l, u }] (u: which episode or track it belongs to, so they can be counted) or null when a torrent
  * has no file list yet. A file that holds two episodes is listed once.
  */
-export function targetsOf (item, kind, { season = null, length = () => 0 } = {}) {
+export function targetsOf (item, kind, { season = null, length = () => 0, held = () => 0 } = {}) {
   const out = []; const seen = new Set()
   const add = (r, u) => {
     const k = refKey(r.h, r.i)
     if (seen.has(k)) return
     seen.add(k); out.push({ h: r.h, i: r.i, l: num(length(r.h, r.i)), u })
   }
-  const version = v => v?.parts || []
+  const version = vs => {
+    let [v] = vs
+    if (!v?.formats) return v?.parts || []
+    const hold = x => Math.min(...x.parts.map(r => held(r.h, r.i)))
+    for (const x of vs) if (x.formats === v.formats && hold(x) > hold(v)) v = x
+    return v.parts
+  }
   if (kind === 'torrent') {
     if (!item?.files?.length) return null
     // a list still being read holds only the media files: its gaps are not files to ask for by a size of 0
     return item.files.map((f, i) => ({ h: item.h, i, l: num(f?.l), u: i }))
   }
   if (kind === 'show') {
-    item.seasons.filter(s => season == null || s.n === season).flatMap(s => s.episodes).forEach((ep, u) => version(ep.versions[0]).forEach(r => add(r, u)))
+    item.seasons.filter(s => season == null || s.n === season).flatMap(s => s.episodes).forEach((ep, u) => version(ep.versions).forEach(r => add(r, u)))
   } else if (kind === 'album') item.tracks.forEach((t, u) => add(t.ref, u))
-  else version(item.versions[0]).forEach(r => add(r, 0))
+  else version(item.versions).forEach(r => add(r, 0))
   return out
 }
 

@@ -222,7 +222,7 @@ export function derive (e) {
   if (!e.files) { delete e.cls; return }
   const md = e.pa ? suppliedOf(e.pa, { by: e.by })?.md : null
   if (!e.partial) {
-    const ms = applySupplied(identifyAll(e.files, e.n || ''), md, e.files)
+    const ms = applySupplied(readNames(e.files, e, i => i), md)
     e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
     books(e, e.files, i => i, md)
     e.cls = classifyTorrent(e.files)
@@ -230,13 +230,37 @@ export function derive (e) {
   }
   const idx = []; const list = []
   e.files.forEach((f, i) => { idx.push(i); list.push(f) })
-  const ms = applySupplied(identifyAll(list, e.n || ''), md, list)
+  const ms = applySupplied(readNames(list, e, k => idx[k]), md)
   ms.forEach((m, k) => {
     if (m.ownerIdx != null) m.ownerIdx = idx[m.ownerIdx]
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
   })
   books(e, list, k => idx[k], md)
   e.cls = classifyTorrent(list, e.nm)
+}
+// What the names say. Files the user made something else (an extra) are no format of the film any more; formats whose
+// edits differ, or of which only some were edited, are read each for itself.
+function readNames (list, e, indexOf) {
+  const edit = k => { const o = e.ov?.[indexOf(k)]; return o?.type ? o : null }
+  const what = o => o && JSON.stringify(Object.entries(o).filter(([k]) => !KEPT.includes(k)).sort(([a], [b]) => a < b ? -1 : 1))
+  const apart = new Set(list.flatMap((f, k) => edit(k) && !WORKS.has(edit(k).type) ? [k] : []))
+  const ms = identifyAll(list, e.n || '', apart)
+  const said = new Map() // group -> what its first file's edit says
+  const torn = new Set()
+  ms.forEach((m, k) => {
+    if (m.enc == null) return
+    if (!said.has(m.enc)) said.set(m.enc, what(edit(k)))
+    else if (said.get(m.enc) !== what(edit(k))) torn.add(m.enc)
+  })
+  if (!torn.size) return ms
+  ms.forEach((m, k) => { if (torn.has(m.enc)) apart.add(k) })
+  return identifyAll(list, e.n || '', apart)
+}
+const WORKS = new Set(['movie', 'episode']) // edits that say which film or episode a file is
+// This file, and the others that are the same film or episode in another format.
+function formatsOf (e, i) {
+  const enc = e.files[i].m?.enc
+  return enc == null ? [i] : e.files.flatMap((f, j) => f?.m?.enc === enc ? [j] : [])
 }
 // Audio that is a book, not music (books.js): decided over a torrent's files together, once each is read.
 function books (e, list, indexOf, md) {
@@ -869,13 +893,17 @@ export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)
 export function setOverrides (refs, ov) {
   const touched = new Set()
   const clean = cleanOverride(ov)
-  for (const { h, i } of refs) {
-    const e = items.get(h); if (!e?.files?.[i]) continue
+  const put = (e, i, edit) => {
     e.ov = e.ov || {}
-    const next = clean ? { ...clean } : {}
+    const next = edit ? { ...edit } : {}
     for (const k of KEPT) if (!next[k] && e.ov[i]?.[k]) next[k] = e.ov[i][k]
     if (Object.keys(next).length) e.ov[i] = next
     else delete e.ov[i]
+  }
+  for (const { h, i } of refs) {
+    const e = items.get(h); if (!e?.files?.[i]) continue
+    // naming a film or taking its name back goes for every format of it; made something else, a file leaves them
+    for (const j of !clean?.type || WORKS.has(clean.type) ? formatsOf(e, i) : [i]) put(e, j, clean)
     touched.add(e)
   }
   for (const e of touched) { derive(e); changed(e.h) }

@@ -1,10 +1,15 @@
-import { describe, it, expect } from 'vitest'
-import { bareEncoding, encodings, distinctVideos, encodingOrder, classifyTorrent } from '../js/infer.js'
-import { identifyAll } from '../js/naming.js'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { bareEncoding, encodings, formatOf, encodingOrder, classifyTorrent } from '../js/infer.js'
+import { identifyAll, subtitlesFor } from '../js/naming.js'
 import { build, defaultRef } from '../js/catalog.js'
 import { applySupplied } from '../js/source-fields.js'
 import { derive } from '../js/library.js'
+import * as lib from '../js/library.js'
+import { targetsOf, holdOf } from '../js/disk.js'
+import { fileState } from '../js/cache.js'
 import { versionLine } from '../js/labels.js'
+import { memoryBackend } from '../js/detail.js'
+import { MemStorage } from './storage.js'
 import { entry, GB } from './fixtures.js'
 
 const MB = 1024 ** 2
@@ -27,10 +32,15 @@ describe('encodings: which videos are one film', () => {
     expect(groups([['a/film.avi', GB], ['a/film.jpg', 9], ['a/film.mp3', 60 * MB]])).toEqual([])
     expect(encodings([{}, null, { p: 5 }]).size).toBe(0)
   })
+  it('not two files of one format that differ in capital letters only', () => {
+    expect(groups([['a/Tape.mp4', GB], ['a/tape.mp4', GB]])).toEqual([])
+    expect(groups([['a/Tape.mp4', GB], ['a/tape.mp4', GB], ['a/tape.avi', GB]])).toEqual([])
+    expect(groups([['a/Tape.mp4', GB], ['a/tape_512kb.mp4', GB]])).toEqual([[0, 1]])
+    expect(['a/film.MPEG', 'a/film_512kb.mp4', 'a/film.ia.mp4', 'a/film'].map(formatOf)).toEqual(['.mpeg', '_512kb.mp4', '.ia.mp4', ''])
+  })
   it('not a tiny clip with the film\'s own name', () => {
     expect(groups([['a/film.avi', 700 * MB], ['a/film.mp4', 20 * MB]])).toEqual([])
     expect(groups([['a/short.mpeg', 300 * MB], ['a/short.mp4', 30 * MB]])).toEqual([[0, 1]])
-    expect(distinctVideos([{ p: 'a/film.avi', l: 1 }, { p: 'a/film.mp4', l: 1 }, { p: 'a/two.mp4', l: 1 }])).toBe(2)
   })
   it('orders what a browser plays first, then by size; mkv and mov are not put behind', () => {
     const order = list => list.map(([p, l]) => ({ p, l })).sort(encodingOrder).map(f => f.p)
@@ -92,11 +102,23 @@ describe('encodings: play and the library', () => {
     expect(picked(e)).toBe('Film (1940).avi')
     expect(build([e]).movies[0].versions).toHaveLength(1)
   })
-  it('a music video beside songs is no film, in one format or in two', () => {
+  it('trailers and samples in two formats are read as before', () => {
+    const e = entry([['Film/Film (1940).avi', 2 * GB], ['Film/Film Trailer.mpeg', 60 * MB], ['Film/Film Trailer_512kb.mp4', 20 * MB], ['Film/Sample/Film (1940).avi', 40 * MB], ['Film/Sample/Film (1940).mp4', 40 * MB]])
+    expect(e.files.map(f => f.m.enc)).toEqual([undefined, undefined, undefined, undefined, undefined])
+    expect(e.files[1].m.extra).toBe('trailer')
+    expect(picked(e)).toBe('Film (1940).avi')
+  })
+  it('a music video in two formats beside songs is no film', () => {
     const songs = ['Album/01 - Open.mp3', 'Album/02 - Close.mp3']
     const one = entry([...songs, ['Album/clip.avi', 80 * MB], ['Album/clip.mp4', 60 * MB]])
-    const same = entry([...songs, ['Album/clip.avi', 80 * MB]])
-    expect(build([one]).movies.length).toBe(build([same]).movies.length)
+    expect(build([one]).movies).toEqual([])
+    expect(classifyTorrent(one.files).kind).not.toBe('movie')
+    const beside = entry([...songs, ['Bonus/clip.avi', 80 * MB], ['Bonus/clip.mp4', 60 * MB]]) // in a folder of its own
+    expect(build([beside]).movies).toEqual([])
+    const dated = entry([...songs, ['Film/Reel (1931).avi', 80 * MB], ['Film/Reel (1931).mp4', 60 * MB]]) // a year makes it a film
+    expect(filmsOf(dated)).toEqual([['Reel', 2]])
+    const ep = entry([...songs, ['Show/Show S01E01.avi', 80 * MB], ['Show/Show S01E01.mp4', 60 * MB]])
+    expect(picked(ep)).toBe('Show S01E01.mp4')
     const two = entry([...songs, ['Album/clip.avi', 80 * MB], ['Album/clip.mp4', 60 * MB], ['Album/other.avi', 80 * MB]])
     expect(build([two]).movies).toEqual([])
   })
@@ -138,12 +160,152 @@ describe('encodings: the record a source supplied', () => {
   it('names nothing when there are two films', () => {
     expect(film([...ARCHIVE, ['salt_roads/night_ferry.mp4', GB]]).files.some(f => f.m.supplied)).toBe(false)
   })
-  it('counts formats only when it is told the files', () => {
-    const files = ARCHIVE.map(([p, l]) => ({ p, l }))
-    const ms = identifyAll(files)
-    expect(applySupplied(ms, md).some(m => m.supplied)).toBe(false)
-    expect(applySupplied(ms, md, files).every(m => m.supplied)).toBe(true)
-    const ep = applySupplied(ms, { kind: 'episode', show: 'Harbor', season: 1, episode: 2 }, files)
-    expect(ep.map(m => [m.type, m.episode])).toEqual(ms.map(() => ['episode', 2]))
+  it('names an episode in all its formats', () => {
+    const ep = applySupplied(identifyAll(ARCHIVE.map(([p, l]) => ({ p, l }))), { kind: 'episode', show: 'Harbor', season: 1, episode: 2 })
+    expect(ep.map(m => [m.type, m.episode])).toEqual(ARCHIVE.map(() => ['episode', 2]))
+  })
+  it('names no bonus clip of an album', () => {
+    const e = film([['Album/01 - Open.mp3', 8 * MB], ['Album/02 - Close.mp3', 8 * MB], ['Album/clip.avi', 80 * MB], ['Album/clip.mp4', 60 * MB]])
+    expect(e.files.some(f => f.m.supplied)).toBe(false)
+    expect(build([e]).movies).toEqual([])
+  })
+})
+
+describe('encodings: films in parts', () => {
+  const vs = e => build([e]).movies.map(m => [m.title, m.versions.map(v => v.parts.map(p => e.files[p.i].p.split('/').pop()))])
+  const PARTS = [['Glass Hours cd1.avi', 700 * MB], ['Glass Hours cd1.mp4', 350 * MB], ['Glass Hours cd2.avi', 690 * MB], ['Glass Hours cd2.mp4', 340 * MB]]
+  it('each format is a version of its own, the one that plays first', () => {
+    const whole = [['Glass Hours cd1.mp4', 'Glass Hours cd2.mp4'], ['Glass Hours cd1.avi', 'Glass Hours cd2.avi']]
+    expect(vs(entry(PARTS))).toEqual([['Glass Hours', whole]])
+    const dated = entry(PARTS.map(([p, l]) => [p.replace('Hours', 'Hours (1931)'), l]))
+    expect(vs(dated)[0][1].map(v => v.length)).toEqual([2, 2])
+    expect(build([dated]).movies[0].versions.map(versionLine)).toEqual(['2 parts · MP4', '2 parts · AVI'].map(x => expect.stringContaining(x.slice(-3))))
+  })
+  it('a format that lacks a part goes last', () => {
+    expect(vs(entry(PARTS.slice(0, 3)))[0][1]).toEqual([['Glass Hours cd1.avi', 'Glass Hours cd2.avi'], ['Glass Hours cd1.mp4']])
+  })
+  it('parts in different formats, one file each, still are one version', () => {
+    expect(vs(entry([PARTS[0], [PARTS[3][0], 700 * MB]]))[0][1]).toEqual([['Glass Hours cd1.avi', 'Glass Hours cd2.mp4']])
+  })
+  it('"part 1" and "part 1_512kb" are one part of one film, not two films', () => {
+    const e = entry([['gh/Glass Hours part 1.mpeg', 700 * MB], ['gh/Glass Hours part 1_512kb.mp4', 200 * MB], ['gh/Glass Hours part 2.mpeg', 690 * MB], ['gh/Glass Hours part 2_512kb.mp4', 190 * MB]])
+    expect(vs(e)).toEqual([['Glass Hours', [['Glass Hours part 1_512kb.mp4', 'Glass Hours part 2_512kb.mp4'], ['Glass Hours part 1.mpeg', 'Glass Hours part 2.mpeg']]]])
+    expect(picked(e)).toBe('Glass Hours part 1_512kb.mp4')
+  })
+  it('a film renamed by hand keeps its formats apart', () => {
+    const e = { h: 'a'.repeat(40), n: 'x', ov: Object.fromEntries([0, 1, 2, 3].map(i => [i, { type: 'movie', title: 'Other Name' }])), files: PARTS.map(([p, l]) => ({ p, l })) }
+    derive(e)
+    expect(vs(e)).toEqual([['Other Name', [['Glass Hours cd1.mp4', 'Glass Hours cd2.mp4'], ['Glass Hours cd1.avi', 'Glass Hours cd2.avi']]]])
+  })
+})
+
+describe('encodings: play opens a file of the same episode or film', () => {
+  it('numbered episodes: the small format is that episode too', () => {
+    const e = entry([['nh/Night Harbor - 01.mpeg', 700 * MB], ['nh/Night Harbor - 01_512kb.mp4', 200 * MB], ['nh/Night Harbor - 02.mpeg', 690 * MB], ['nh/Night Harbor - 02_512kb.mp4', 190 * MB]])
+    expect(e.files.map(f => [f.m.type, f.m.episode])).toEqual([['episode', 1], ['episode', 1], ['episode', 2], ['episode', 2]])
+    expect(picked(e)).toBe('Night Harbor - 01_512kb.mp4')
+    expect(build([e]).shows[0].episodes.map(x => x.versions.length)).toEqual([2, 2])
+  })
+  it('a format left halfway goes first, the latest of several', () => {
+    const at = pos => picked({ ...entry(ARCHIVE), pos })
+    expect(at({ 2: [600, 5000, 50] })).toBe('salt_roads.ogv')
+    expect(at({ 2: [600, 5000, 50], 0: [60, 5000, 90] })).toBe('salt_roads.mpeg')
+    expect(at({})).toBe('salt_roads.mp4')
+  })
+  it('never a format the user made something else', () => {
+    const e = { h: 'a'.repeat(40), n: 'x', ov: { 1: { type: 'extra' } }, files: ARCHIVE.map(([p, l]) => ({ p, l })) }
+    derive(e)
+    expect(e.files.map(f => f.m.type)).toEqual(['movie', 'extra', 'movie', 'movie'])
+    expect(picked(e)).toBe('salt_roads_512kb.mp4')
+  })
+})
+
+describe('encodings: subtitles and keep', () => {
+  it('a subtitle belongs to every format of its film', () => {
+    const e = entry([['f/Film (1940).avi', GB], ['f/Film (1940).mp4', GB / 2], ['f/Film (1940).en.srt', 9], ['f/German.srt', 9]])
+    const subs = i => subtitlesFor(e.files, i).map(s => s.i).sort()
+    expect([subs(0), subs(1)]).toEqual([[2, 3], [2, 3]]) // a lone film takes every subtitle beside it
+    const two = entry([['f/One (1931).avi', GB], ['f/One (1931).mp4', GB], ['f/One (1931).srt', 9], ['f/Two (1932).mp4', GB], ['f/Two (1932).srt', 9]])
+    expect([0, 1, 3].map(i => subtitlesFor(two.files, i).map(s => s.i))).toEqual([[2], [2], [4]])
+    expect(build([two]).movies.map(m => m.versions[0].subs.length)).toEqual([1, 1])
+  })
+  it('a season kept in one format is kept; otherwise the format that plays counts', () => {
+    const e = entry([['S/Show S01E01.avi', 700 * MB], ['S/Show S01E01.mp4', 350 * MB], ['S/Show S01E02.avi', 800 * MB], ['S/Show S01E02.mp4', 350 * MB]])
+    const [show] = build([e]).shows
+    const of = states => targetsOf(show, 'show', { held: (h, i) => holdOf(states[i] ? fileState(states[i]) : null) }).map(r => r.i)
+    expect(of({})).toEqual([1, 3])
+    expect(of({ 0: { mode: 'keep' }, 2: { mode: 'keep' } })).toEqual([0, 2])
+    expect(of({ 0: { mode: 'keep' }, 1: { complete: true } })).toEqual([0, 3]) // kept goes before what playing left in the cache
+    expect(of({ 0: { mode: 'warm' } })).toEqual([0, 3])
+    const [film] = build([entry([['a/Heat (1995).mkv', GB]]), entry([['b/Heat (1995).avi', 9 * GB]])]).movies
+    const [both] = build([entry([['a/Heat (1995).avi', 2 * GB], ['a/Heat (1995).mp4', GB]]), entry([['b/Heat (1995).mkv', 9 * GB]], { h: 'd'.repeat(40) })]).movies
+    expect(targetsOf(both, 'movie', { held: h => h === 'd'.repeat(40) ? 0 : 2 })[0].h).toBe('d'.repeat(40))
+    const mine = { versions: [both.versions[1], both.versions[2], both.versions[0]] }
+    expect(targetsOf(mine, 'movie', { held: h => h === 'd'.repeat(40) ? 2 : 0 })[0]).toMatchObject(both.versions[1].parts[0])
+    expect(targetsOf(film, 'movie', { held: h => h === film.versions[1].parts[0].h ? 2 : 0 })[0].h).toBe(film.versions[0].parts[0].h) // two torrents are two versions, as before
+  })
+})
+
+describe('encodings: edits', () => {
+  beforeEach(async () => {
+    vi.useFakeTimers() // no save of one test runs into the next
+    vi.stubGlobal('localStorage', new MemStorage())
+    lib.configure({ backend: { ...memoryBackend(), durable: true } })
+    await lib.load()
+  })
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+  const X = { type: 'movie', title: 'By Hand', year: 1941 }
+  const made = (ov, files = ARCHIVE) => { const e = { h: 'a'.repeat(40), n: 'x', ov, files: files.map(([p, l]) => ({ p, l })) }; derive(e); return e }
+  it('an edit made on one format before they were one film leaves everything as it was', () => {
+    const e = made({ 0: X })
+    expect(filmsOf(e).sort()).toEqual([['By Hand', 1], ['Salt Roads', 1]]) // the 575 MB one, a film by its size
+    expect(e.files.every(f => f.m.enc == null)).toBe(true)
+    expect(picked(e)).toBe('salt_roads.mpeg')
+    const [show] = build([made({ 0: X }, [['S/Show S01E01.avi', 2 * GB], ['S/Show S01E01.mp4', GB]])]).shows
+    expect(show.episodes.length).toBe(1) // the other file still is that episode
+  })
+  it('the same edit on all of them keeps them one film; a source or a work chosen for one does not count', () => {
+    const e = made({ 0: { ...X, use: 'own', pick: 'movie:tt0012345' }, 1: { year: 1941, title: 'By Hand', type: 'movie' }, 2: X, 3: X })
+    expect(filmsOf(e)).toEqual([['By Hand', 4]])
+    expect(e.files.map(f => f.m.use)).toEqual(['own', undefined, undefined, undefined])
+    expect(filmsOf(made({ 2: { use: 'looked' } }))).toEqual([['Salt Roads', 4]])
+  })
+  it('reads edits by the real index when only the media files are loaded', () => {
+    const files = new Array(9)
+    ARCHIVE.forEach(([p, l], k) => { files[k * 2 + 1] = { p, l } })
+    const all = { h: 'a'.repeat(40), n: 'x', ov: { 1: X, 3: X, 5: X, 7: X }, partial: true, files }
+    derive(all)
+    expect(files.filter(Boolean).every(f => f.m.enc != null)).toBe(true)
+    const e = { h: 'a'.repeat(40), n: 'x', ov: { 3: X }, partial: true, files }
+    derive(e)
+    expect(files.filter(Boolean).map(f => f.m.enc)).toEqual(ARCHIVE.map(() => undefined))
+    expect(files[3].m.title).toBe('By Hand')
+  })
+  it('different edits keep the formats apart, as they were', () => {
+    const e = made({ 0: X, 1: { type: 'movie', title: 'Another', year: 1950 } })
+    expect(filmsOf(e).sort()).toEqual([['Another', 1], ['By Hand', 1]])
+    expect(e.files.every(f => f.m.enc == null)).toBe(true)
+  })
+  it('naming, renaming and taking the name back go for all formats', () => {
+    const h = 'b'.repeat(40)
+    lib.upsert(h, { name: 'x', files: ARCHIVE.map(([p, l]) => ({ p, l })) })
+    const e = lib.get(h)
+    lib.setSource([{ h, i: 0 }], 'own')
+    lib.setOverride(h, 1, { type: 'movie', title: 'Renamed', year: 1942 })
+    expect(filmsOf(e)).toEqual([['Renamed', 4]])
+    expect(e.ov[0].use).toBe('own')
+    lib.setOverride(h, 1, { type: 'extra' }) // one of them is something else: the others keep the name
+    expect(filmsOf(e)).toEqual([['Renamed', 3]])
+    lib.setOverride(h, 0, null)
+    expect(filmsOf(e)).toEqual([['Salt Roads', 3]])
+    expect(e.ov).toEqual({ 0: { use: 'own' }, 1: { type: 'extra' } })
+  })
+  it('a show renamed for all its files keeps the season and number given by way of one format', () => {
+    const h = 'c'.repeat(40)
+    lib.upsert(h, { name: 'x', files: ARCHIVE.map(([p, l]) => ({ p, l })) })
+    const e = lib.get(h)
+    lib.setOverride(h, 1, { type: 'episode', show: 'Harbor', season: 2, episode: 3 })
+    lib.setShow([0, 1, 2, 3].map(i => ({ h, i })), 'Harbour')
+    expect(build([e]).shows.map(s => [s.title, s.episodes.length, s.episodes[0].season, s.episodes[0].versions.length])).toEqual([['Harbour', 1, 2, 4]])
   })
 })

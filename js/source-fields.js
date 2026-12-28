@@ -4,7 +4,6 @@
 // aligned with what Mote infers from file names (infer.js / naming.js), so supplied and inferred
 // metadata merge instead of competing. Release facts (resolution, codecs, size, seeders) describe one
 // torrent and are kept apart from the work's own metadata. Pure.
-import { distinctVideos } from './infer.js'
 
 export const KINDS = ['movie', 'show', 'season', 'episode', 'album', 'track', 'audiobook', 'other']
 export const RESOLUTIONS = ['2160p', '1440p', '1080p', '720p', '576p', '480p']
@@ -397,10 +396,9 @@ const feature = m => m.kind === 'video' && !m.sample && m.type !== 'extra'
 /**
  * Supplied metadata over what file names said (precedence: file name < supplied < embedded tags <
  * the user's own identify, which resolve() in naming.js applies after this). ms: identifyAll()'s
- * per-file metadata; md: suppliedOf().md; files: the same files ({ p, l }), so that one film in several formats
- * counts as one. -> a new array; changed files carry `supplied: true`.
+ * per-file metadata; md: suppliedOf().md. -> a new array; changed files carry `supplied: true`.
  */
-export function applySupplied (ms, md, files = null) {
+export function applySupplied (ms, md) {
   if (!md || !md.kind || !Array.isArray(ms)) return ms
   const out = ms.map(m => m ? { ...m } : m)
   const mark = m => { m.supplied = true }
@@ -408,7 +406,8 @@ export function applySupplied (ms, md, files = null) {
   const about = { summary: md.summary, genres: md.genres, directors: md.directors, runtime: md.runtime, released: md.released, language: md.language, license: md.license }
   for (const k of Object.keys(about)) if (about[k] == null) delete about[k]
   const vids = out.filter(m => m && feature(m))
-  const one = vids.length === 1 || (vids.length > 1 && !!files && distinctVideos(files.filter((f, i) => out[i] && feature(out[i]))) === 1)
+  // one film or episode, also in several formats
+  const one = vids.length === 1 || (vids.length > 1 && vids.every(m => m.enc != null && m.enc === vids[0].enc))
   const audio = out.filter(m => m && m.kind === 'audio' && !m.sample)
   if (md.kind === 'movie' && md.title) {
     if (one && vids.every(m => m.type !== 'episode')) for (const m of vids) {
