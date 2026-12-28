@@ -87,7 +87,7 @@ class FilesTest : OnScreen() {
   /** The page's own saver. -> what it came to: "true", "false" or the error's word */
   private fun save(call: String): String {
     val key = "k" + System.nanoTime()
-    now("import('/js/host.js').then(m => { window.__saver = m.createSaver(m.channelFor(window, 'save')); return $call }).then(v => { window.$key = String(v) }, e => { window.$key = e.message }); 0")
+    now("import('${Page.ORIGIN}/js/host.js').then(m => { window.__saver = m.createSaver(m.channelFor(window, 'save')); return $call }).then(v => { window.$key = String(v) }, e => { window.$key = e.message }); 0")
     until("no answer to $call") { now("window.$key !== undefined") == "true" }
     return now("window.$key").trim('"')
   }
@@ -154,7 +154,7 @@ class FilesTest : OnScreen() {
     now("location.href = '/docs/'; 0")
     until("no documentation") { now("document.readyState + location.pathname") == "\"complete/docs/\"" }
     back()
-    until("back did not leave the documentation") { loaded() }
+    until("back did not leave the documentation") { now("document.readyState + location.pathname") == "\"complete/\"" }
     val web = screen.web
     until("the app is not in front") { screen.hasWindowFocus() }
     back()
