@@ -26,11 +26,12 @@ object Json {
     }
   }
 
-  /** An object of texts, whole numbers, true, false, null and objects of these. */
+  /** An object of texts, numbers, true, false, null and objects of these. */
   fun write(fields: Map<*, *>): String = fields.entries.joinToString(",", "{", "}") { (k, v) ->
     quote(k as String) + ":" + when (v) {
       is String -> quote(v)
       null, is Boolean, is Int, is Long -> v.toString()
+      is Double -> { require(v.isFinite()) { "no number: $k" }; v.toString() }
       is Map<*, *> -> write(v)
       else -> throw IllegalArgumentException("nothing this writes: $k")
     }

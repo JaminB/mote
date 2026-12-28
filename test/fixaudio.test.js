@@ -16,7 +16,7 @@ vi.mock('../vendor/ffmpeg/index.js', () => ({
     async exec (args) { const r = await F.exec(args, this.no); for (const message of r.log ?? []) this.log({ message }); this.out = r.out; return r.code ?? 0 }
   }
 }))
-const { cancel, convertChunk } = await import('../js/fixaudio.js')
+const { CH, PcmPlayer, cancel, convertChunk } = await import('../js/fixaudio.js')
 
 afterEach(() => { cancel(); vi.unstubAllGlobals() })
 const DTS = 'Stream #0:1 -> #0:0 (dts (dca) -> pcm_s16le (native))'
@@ -44,5 +44,40 @@ describe('convertChunk', () => {
     expect(by[1]).toBe(by[0] + 1)
     expect(by[2]).toBe(by[1])
     expect(fetched.mock.calls.length).toBe(before)
+  })
+})
+
+describe('the branch where a picture listens', () => {
+  function player ({ branch = true, breaks = false } = {}) {
+    const links = []; let made = 0
+    const node = what => ({ what, gain: { value: 1, setValueAtTime () {}, linearRampToValueAtTime () {} }, playbackRate: { value: 1 }, disconnect () {}, start () { this.on = true }, connect (to) { if (breaks && to.what === 'bus') throw new Error('no'); links.push([what, to.what]) } })
+    vi.stubGlobal('AudioContext', class {
+      constructor () { this.currentTime = 0; this.destination = { what: 'output' } }
+      createGain () { made++; if (made === 2 && !branch) throw new Error('no'); return node(['volume', 'bus'][made - 1] || 'fade') }
+      createBufferSource () { this.last = node('sound'); return this.last }
+    })
+    const p = Object.assign(Object.create(PcmPlayer.prototype), { v: { volume: 0.2, muted: false, playbackRate: 1 }, sources: new Set(), sched: new Set(), cb: 0, mb: 0 })
+    p.openContext()
+    return { p, links }
+  }
+  const chunk = rate => ({ duration: CH / rate, rate, buf: {} })
+  it('stands beside the way to the output, before the volume, and leads nowhere', () => {
+    const { p, links } = player()
+    p.playChunk(0, chunk(1))
+    expect(links).toEqual([['volume', 'output'], ['sound', 'volume'], ['sound', 'bus']])
+    expect([p.gain.gain.value, p.bus.gain.value]).toEqual([0.2, 1])
+  })
+  it('a stretched chunk reaches it faded, as the ear does', () => {
+    const { p, links } = player(); p.v.playbackRate = 1.5
+    p.playChunk(0, chunk(1.5))
+    expect(links.slice(1).sort()).toEqual([['fade', 'bus'], ['fade', 'volume'], ['sound', 'fade']])
+  })
+  it('without it, or when it breaks, the sound plays', () => {
+    for (const how of [{ branch: false }, { breaks: true }]) {
+      const { p, links } = player(how)
+      p.playChunk(0, chunk(1))
+      expect(links).toEqual([['volume', 'output'], ['sound', 'volume']])
+      expect(p.ctx.last.on).toBe(true)
+    }
   })
 })

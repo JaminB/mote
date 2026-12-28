@@ -6,6 +6,9 @@ plugins {
 // phones are arm64; the emulator in CI is x86_64.
 val abis = providers.gradleProperty("mote.abis").orElse("arm64-v8a").map { it.split(',') }
 
+/** The lines of 64 hex digits in a file of android/. */
+fun hexLines(name: String) = providers.fileContents(rootProject.layout.projectDirectory.file(name)).asText.get().lines().filter { Regex("[0-9a-f]{64}").matches(it) }
+
 android {
   namespace = "watch.mote.app"
   compileSdk = 36
@@ -21,12 +24,15 @@ android {
   }
 
   // One app, two ways to get it: the same package and key, so one can be installed over the other. Updater code may
-  // exist only in src/github, never in src/main or src/play (scripts/android-manifest.mjs checks the built APK).
+  // exist only in src/github, never in src/main or src/play (scripts/android-manifest.mjs and scripts/play-clean.mjs check the built APKs).
   flavorDimensions += "channel"
   productFlavors {
     create("github") {
       dimension = "channel"
       buildConfigField("String", "CHANNEL", "\"github\"")
+      // public halves, which may be none yet: then a release has no updater (src/github)
+      buildConfigField("String", "NOTE_KEYS", hexLines("release-keys.txt").joinToString("\\n", "\"", "\""))
+      buildConfigField("String", "RELEASE_CERT", hexLines("release-cert.txt").joinToString("", "\"", "\""))
     }
     create("play") {
       dimension = "channel"
@@ -87,6 +93,7 @@ tasks.matching { Regex("pre\\w+ReleaseBuild").matches(it.name) }.configureEach {
 
 dependencies {
   implementation(project(":core"))
+  "githubImplementation"(project(":updater")) // never in the Play version
   implementation(libs.webkit)
   androidTestImplementation(libs.junit)
   androidTestImplementation(libs.test.runner)

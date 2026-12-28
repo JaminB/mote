@@ -45,6 +45,8 @@ mod relay_pull;
 mod remotes;
 mod settings;
 mod share;
+#[allow(dead_code)] // android/bridge-jni asks it too
+pub mod signature;
 mod space;
 mod ssdp;
 mod steady;

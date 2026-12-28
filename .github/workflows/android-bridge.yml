@@ -61,10 +61,10 @@ jobs:
           rm host-tests.txt
       - run: cargo ndk -t arm64-v8a -P 26 clippy -p mote-bridge-jni --locked -- -D warnings
       - run: cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
-      - name: It exports the app's four functions and nothing else
+      - name: It exports the app's five functions and nothing else
         run: |
           nm=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-nm)
-          want=$(printf 'Java_watch_mote_bridge_NativeBridge_%s\n' start status stop waitForChange)
+          want=$(printf 'Java_watch_mote_bridge_NativeBridge_%s\n' start status stop verify waitForChange)
           for so in ../android/native/*/libmote_bridge_jni.so; do
             got=$("$nm" -D --defined-only --format=just-symbols "$so" | sort)
             [ "$got" = "$want" ] || { echo "::error::$so exports:"; echo "$got"; exit 1; }

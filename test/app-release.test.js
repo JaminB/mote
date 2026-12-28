@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { code, versionOf, keysOf, note, open } from '../scripts/app-release.mjs'
 
@@ -10,7 +10,7 @@ function pair (type = 'ed25519') {
 }
 const mine = pair()
 const apk = Buffer.from('not really an app')
-const signed = note(apk, '0.2.0', mine.pem)
+const signed = note(apk, '0.2.0', '2026-12-03', mine.pem)
 
 describe('scripts/app-release.mjs', () => {
   it('a version code rises with the version, and what is no version has none', () => {
@@ -23,21 +23,28 @@ describe('scripts/app-release.mjs', () => {
     expect(versionOf('')).toBe(null)
   })
   it('a note says what it is about to who has the key', () => {
-    expect(open(signed, [pair().pub, mine.pub])).toEqual({ version: '0.2.0', code: 2000, size: apk.length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })
+    expect(open(signed, [pair().pub, mine.pub])).toEqual({ version: '0.2.0', code: 2000, date: '2026-12-03', size: apk.length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })
   })
   it('refuses another key, no key, and each change', () => {
     expect(open(signed, [])).toBe(null)
     expect(open(signed, [pair().pub])).toBe(null)
-    for (const [a, b] of [['version 0.2.0', 'version 0.3.0'], ['size 1', 'size 2'], ['ed25519 ', 'ed25518 '], ['mote-app', 'mote-bridge'], ['.apk\n', '.apk\n\n'], ['.apk\n', '.apk']]) {
+    for (const [a, b] of [['version 0.2.0', 'version 0.3.0'], ['size 1', 'size 2'], ['date 2026', 'date 2025'], ['ed25519 ', 'ed25518 '], ['mote-app', 'mote-bridge'], ['.apk\n', '.apk\n\n'], ['.apk\n', '.apk']]) {
       const other = signed.replace(a, b)
       expect(other).not.toBe(signed)
       expect(open(other, [mine.pub])).toBe(null)
     }
     expect(open('', [mine.pub])).toBe(null)
   })
+  it('takes a real day in one form, and signed lines for later only at the end and only as x-', () => {
+    for (const d of ['', undefined, '2026-02-30', '2026-13-01', '2026-1-01', '3 December', '2026-12-03T00:00Z']) expect(() => note(apk, '0.2.0', d, mine.pem)).toThrow('no day')
+    const again = change => { const t = change(signed.slice(signed.indexOf('\n') + 1)); return open(`ed25519 ${sign(null, Buffer.from(t), mine.pem).toString('hex')}\n${t}`, [mine.pub]) }
+    expect(again(t => t)).toEqual(open(signed, [mine.pub]))
+    expect(again(t => t + 'x-later something\nx-2 b\n')).toEqual(open(signed, [mine.pub]))
+    for (const change of [t => t + 'more\n', t => t + 'x-a\n', t => t + 'x-a b', t => t + 'x-A b\n', t => t + 'x-a b\nmore\n', t => 'x-a b\n' + t, t => t.replace('2026-12-03', '2026-02-30'), t => t.replace('date 2026-12-03\n', '')]) expect(again(change)).toBe(null)
+  })
   it('makes no note without a version or with another kind of key', () => {
-    expect(() => note(apk, '0.2', mine.pem)).toThrow('no version')
-    expect(() => note(apk, '0.2.0', pair('ed448').pem)).toThrow('no Ed25519 key')
+    expect(() => note(apk, '0.2', '2026-12-03', mine.pem)).toThrow('no version')
+    expect(() => note(apk, '0.2.0', '2026-12-03', pair('ed448').pem)).toThrow('no Ed25519 key')
   })
   it('reads keys one a line, and there is none before the owner has made one or it is a whole one', () => {
     expect(keysOf(`# ${mine.pub}\n\n${mine.pub}\r\nabc\n`)).toEqual([mine.pub])

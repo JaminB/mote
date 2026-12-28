@@ -135,14 +135,23 @@ Mote gets the next song ready shortly before the end, so it starts sooner also w
 
 ### The playing view
 
-**Full screen** in the dock (or `F`) opens a view of its own for music. At the top stands what is playing: an album, an artist, a playlist or all your music. Below it are the cover and the song's words, very large, and at the bottom the title, the bar and the buttons.
+**Full screen** in the dock (or `F`) opens a view of its own for music. At the top you choose the picture. Below it are the cover and the song's words, very large, and at the bottom the title, what it plays from (an album, an artist, a playlist or all your music), the bar and the buttons.
 
+- **Cover** is a still picture. **Words**, **tiles**, **bars**, **disc** and **ridge** move with the music. This browser remembers your choice. See [Pictures that move](#pictures-that-move).
 - **Queue** (or `Q`) opens the queue beside the picture, or over it on a phone and in a narrow window.
 - **More** has **add to playlist…**, **share**, **download**, **speed** and **stop**.
 - After 30 seconds without a key, a press or a move, the buttons leave and the picture fills the view. Any of them brings the buttons back. A key does only that, except the ones for play or pause, next and previous. The buttons stay while the music is paused or loading, and while the queue, a menu or a dialog is open.
 - `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
 
 The cover is at first the small picture Mote keeps. When the song's file holds a larger one, it takes that one's place once the song has loaded. It is read from the file that plays, only when Mote may read tags and covers from files, and is not stored. Nor is it read when your browser says that you save data or use mobile data; Safari and Firefox do not tell Mote.
+
+#### Pictures that move
+
+In Chrome, Edge and other browsers built on Chromium the pictures follow the sound. Other browsers do not let Mote hear what they play: there the pictures move slowly with the song's clock. To have that everywhere, turn off **picture follows the sound** under **More**. The sound itself is not touched, and nothing of it is kept or sent.
+
+The pictures are made so that no large part of them flashes more than three times a second, the limit web standards set to protect people who can get a seizure from flashing light. This is a rule of the design, checked by automatic tests, and not a medical promise: if flashing light is a risk for you, keep **cover**. With your system set to reduce motion, each picture stands still, one per song.
+
+A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen nothing is drawn, and nothing of the sound is captured until you choose a picture that moves.
 
 An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome only, not on a phone or with a remote.
 
