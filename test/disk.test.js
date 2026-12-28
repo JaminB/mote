@@ -202,6 +202,21 @@ describe('a file list that is still being read', () => {
     want(pending, A, 'keep', null)
     expect(st()).toMatchObject({ state: 'fetching', mode: 'keep' })
   })
+  it('shows the ask for all of it, not the exception made for one file', () => {
+    const shown = (...asks) => {
+      const pending = new Map()
+      asks.forEach(([mode, idxs], n) => { want(pending, A, mode, idxs); if (!n) pending.get(A).resolving = true })
+      return setState(wholeRef(A, 14 * MB, pending), { fileOf: () => null, pending })
+    }
+    const kept = { state: 'fetching', mode: 'keep', status: 'resolving', size: 14 * MB }
+    expect(shown(['keep', null], ['stream', [0]])).toMatchObject(kept)
+    expect(shown(['keep', null], ['warm', [0]])).toMatchObject(kept)
+    expect(shown(['keep', null], ['warm', [2]])).toMatchObject(kept)
+    // the later ask for all takes the place of the one file's
+    expect(shown(['warm', [2]], ['keep', null])).toMatchObject({ state: 'fetching', mode: 'keep' })
+    // all of it taken back takes the exception with it
+    expect(shown(['keep', null], ['warm', [2]], ['stream', null]).state).toBe('unknown')
+  })
 })
 
 describe('drawnOr', () => {
