@@ -350,6 +350,21 @@ describe('playlists: room in localStorage', () => {
     expect(lib.playlists()).toHaveLength(200)
   }, 60000)
 
+  it('with little room left a song more is saved, a whole list more is not', async () => {
+    const id = idAt(1)
+    lib.applyRemote([list(id, 100, 40)])
+    await lib.flush()
+    localStorage.quota = used() + 10000
+    expect((await lib.addToPlaylist(id, [song(1)])).ok).toBe(true)
+    expect(await lib.flush()).toBe(true)
+    expect(lib.playlistState()).toEqual({ kept: true, waiting: 0 })
+    expect((await listsOnDisk())[id].e).toHaveLength(101)
+    lib.applyRemote([list(idAt(2), 100, 40)]) // about 4,000 characters: it would fit, but not leave the page its room
+    await lib.flush()
+    expect(listKeys()).toHaveLength(1)
+    expect(lib.playlistState()).toEqual({ kept: false, waiting: 1 })
+  })
+
   it('a change that does not fit leaves the list on disk as it was; a deletion needs no room', async () => {
     const id = idAt(1)
     lib.applyRemote([list(id, 10, 10)])
@@ -613,6 +628,27 @@ describe('playlists: two tabs, and older pages', () => {
     expect(b.get(H(1)).n).toBe('edited meanwhile')
     await b.flush()
     expect((await onDisk())[H(1)].n).toBe('edited meanwhile')
+  })
+
+  it('what the bridge delivers while a save takes in another tab\'s changes stays, being newer', async () => {
+    const a = lib
+    a.upsert(H(1), { n: 'One' }); await a.flush()
+    vi.resetModules()
+    const b = await import('../js/library.js')
+    let after = null // runs once a commit has merged, before the save hears what
+    const lock = async fn => { const r = await fn(); const f = after; after = null; f?.(); return r }
+    b.configure({ backend: { ...memoryBackend(), durable: true }, lock })
+    await b.load()
+    a.upsert(H(1), { n: 'from a' }); await a.flush()
+    const doc = a.syncDocs().find(d => d.h === H(1))
+    b.upsert(H(3), { n: 'Three' })
+    let applied = null
+    after = () => { applied = b.applyRemote([{ ...doc, u: doc.u + 1000, n: 'from the bridge' }]).applied }
+    expect(await b.flush()).toBe(true)
+    expect(applied).toEqual([H(1)])
+    expect(b.get(H(1)).n).toBe('from the bridge')
+    await b.flush()
+    expect((await onDisk())[H(1)].n).toBe('from the bridge')
   })
 
   // An older page knows no list keys and takes lists from the bridge into the library's segments.
