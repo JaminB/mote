@@ -415,7 +415,7 @@ function adopt (id, doc) {
 /* --------------------------------------------------------------- load/save */
 
 function reset () {
-  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare, notes }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set()
+  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set()
   readOnly = false; mode = 'index'; backup = null; rev++
   index = null
   clearTimeout(timer); timer = null
@@ -467,7 +467,7 @@ export async function load () {
     for (const [id, doc] of store.docs) adopt(id, doc)
     if (legacy?.lib) await absorb(legacy, meta.lg === fingerprint(legacy.raw))
   } else if (legacy?.lib) await migrateLegacy(legacy)
-  takeLate()
+  if (takeLate()) flush()
   purge()
   if (indexedLists().length && mode === 'index') schedule(400)
 }
@@ -608,12 +608,13 @@ function prefsWith (base, changes) {
   return prefsOf(next)
 }
 
-// What is not on disk yet, a list there was no room for too.
+// What is not on disk yet. A list there was no room for has none in a note either: it would take it from the library and from the
+// page's small keys.
 function unsaved () {
   settleAll()
   const docs = {}; const pl = {}
   for (const id of store.dirty) if (store.get(id)) docs[id] = store.get(id)
-  for (const id of lists.dirty) if (lists.get(id)) pl[id] = lists.get(id)
+  for (const id of lists.dirty) if (lists.get(id) && !lists.waiting.has(id)) pl[id] = lists.get(id)
   return { prefs: Object.fromEntries(own), docs, lists: pl }
 }
 /**
@@ -628,27 +629,31 @@ export function keepLate () {
   left ||= wrote
   return all
 }
-// The library is saved: a note stays only for what is not. A list may still have no key, and then the note is all there is of it.
+// The library is saved: a note stays only for what changed meanwhile. Not for the lists: they are saved next, into the room of the note.
 function tidyLate () {
   if (!left && !taken.length) return
   for (const l of taken) dropLate(localStorage, l)
   localStorage.removeItem(LATE)
-  left = false; taken = []
-  keepLate()
+  taken = []; left = writeLate(localStorage, LATE, { ...unsaved(), lists: {} }).wrote
 }
 function storedPref (k) { try { return store.readManifest()?.meta?.prefs?.[k] ?? null } catch { return null } }
-// What pages before this one could not save: taken over where it is newer, saved, and only then gone.
+// What other pages could not save: taken over into memory where it is newer. Their notes go once it is saved (tidyLate). -> any?
 function takeLate () {
-  if (readOnly || mode !== 'index') return
-  taken = readLate(localStorage)
-  if (!taken.length) return
-  for (const l of taken) {
-    for (const [k, p] of Object.entries(l.prefs)) if (Array.isArray(p) && (prefs[k] ?? null) === (p[1] ?? null)) own.set(k, p) // else another page changed it later
+  if (readOnly || mode !== 'index') return false
+  const found = readLate(localStorage).filter(l => l.key !== LATE && !taken.some(t => t.key === l.key && t.text === l.text))
+  if (!found.length) return false
+  settleAll() // stamps what was changed here
+  const mine = new Set(own.keys()) // changed here and not saved yet
+  for (const l of found) {
+    // a setting another page changed later is no longer what this one was changed from
+    for (const [k, p] of Object.entries(l.prefs)) if (Array.isArray(p) && !mine.has(k) && storedPref(k) === (p[1] ?? null)) own.set(k, p)
     for (const [id, doc] of Object.entries(l.docs)) if (D.wins(doc, store.get(id))) { store.put(id, doc); adopt(id, doc) }
     for (const [id, d] of Object.entries(l.lists)) { const doc = listDoc(id, d); if (doc && D.wins(doc, lists.get(id))) lists.put(id, doc) }
   }
+  taken = [...taken.filter(t => !found.some(l => l.key === t.key)), ...found]
   prefs = prefsWith(prefs, own)
-  flush()
+  rev++; emit()
+  return true
 }
 
 export function flush () {
@@ -674,8 +679,9 @@ async function doFlush () {
   const take = merged => { takeMerged(merged); if (merged.length) { rev++; emit() } }
   try {
     try { take(await store.commit(metaOf)) } catch (err) {
-      // full, with lists an older page left in the index: they are in memory, so they make way too
-      if (!err.quota || !indexedLists().length) throw err
+      // full, with what another page wrote down, or lists an older page left in the index: taken into memory, they make way too
+      const late = err.quota && takeLate()
+      if (!err.quota || !(late || indexedLists().length)) throw err
       take(err.merged)
       for (const id of indexedLists()) store.del(id)
       take(await store.commit(metaOf))
@@ -713,7 +719,6 @@ async function saveLists () {
   const moved = indexedLists().filter(id => lists.stored(id) || !lists.get(id)) // or are past keeping
   for (const id of moved) store.del(id)
   if (moved.length) schedule(400)
-  if (!store.dirty.size && !own.size) tidyLate() // else the notes wait for the library
 }
 
 function schedule (ms) { clearTimeout(timer); timer = setTimeout(flush, ms) }

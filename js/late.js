@@ -56,7 +56,7 @@ export function withoutNotes (storage, keys, write) {
     if (!were.length) throw err
     for (const [k] of were) storage.removeItem(k)
     try { return write() } catch (again) {
-      for (const [k, text] of were) storage.setItem(k, text)
+      for (const [k, text] of were) try { storage.setItem(k, text) } catch { /* it held this a moment ago */ }
       throw again
     }
   }

@@ -145,22 +145,41 @@ describe('with next to no room', () => {
     expect(title((await page()).lib)).toBe(title(a.lib))
   })
 
-  it('a playlist does not go with its note: it has a key, or a note of its own', async () => {
+  it('a playlist has the room of its note once the library is saved', async () => {
     await a.lib.createPlaylist('Kitchen', songs(80)); a.gone = true; a.lib.keepLate(); expect(listKeys()).toEqual([])
-    localStorage.quota = used() + 1500
-    const b = await page(); await b.lib.flush(); await b.lib.flush()
-    expect(listKeys().length + lateKeys().length).toBe(1)
-    const c = await page()
-    expect((await c.lib.snapshot()).lists.map(l => l.n)).toEqual(['Kitchen'])
-    localStorage.quota = Infinity; await c.lib.flush(); await c.lib.flush()
+    localStorage.quota = used() + 17000 // with what a new list has to leave free: too little beside the note
+    const b = await page(); expect(await b.lib.flush()).toBe(true)
     expect([listKeys().length, lateKeys()]).toEqual([1, []])
+    expect((await (await page()).lib.snapshot()).lists.map(l => l.n)).toEqual(['Kitchen'])
   })
 
-  it('a list there was no room for is written down too when the page goes', async () => {
-    localStorage.quota = used() + 12000 // less than what a new list has to leave free
-    await a.lib.createPlaylist('Kitchen', songs(40)); await a.lib.flush(); expect(listKeys()).toEqual([])
-    a.gone = true; expect(a.lib.keepLate()).toBe(true)
-    expect((await (await page()).lib.snapshot()).lists.map(l => l.n)).toEqual(['Kitchen'])
+  it.each([50, 300, 1500])('but never while the library is not saved: %i characters free', async free => {
+    edit(a.lib); a.lib.setPref('fade', 1); await a.lib.createPlaylist('Kitchen', songs(3)); a.lib.keepLate()
+    localStorage.quota = used() + free
+    expect(await a.lib.flush()).toBe(false) // and killed right here
+    localStorage.quota = Infinity
+    const { lib } = await page()
+    expect([title(lib), lib.pref('fade')]).toEqual([title(a.lib), 1])
+  })
+
+  it('a list without room takes none by a note, neither from another tab nor from the page\'s small keys', async () => {
+    localStorage.quota = used() + 20000
+    const b = await page()
+    await a.lib.createPlaylist('Kitchen', songs(80)); await a.lib.flush(); expect(listKeys()).toEqual([])
+    const before = used(); expect(a.lib.keepLate()).toBe(true); expect(used()).toBe(before)
+    edit(b.lib); expect(await b.lib.flush()).toBe(true)
+  })
+
+  it('a tab that stayed open takes over the note of a closed one when it is in the way', async () => {
+    const b = await page(); const told = vi.fn(); b.lib.onChange(told)
+    b.lib.setPref('fade', 2)
+    edit(a.lib); a.lib.setPref('fade', 1); a.lib.setPref('peek', 0); a.gone = true; a.lib.keepLate()
+    localStorage.quota = used() + 10000
+    b.lib.upsert(H(20), { n: 'New name' }); told.mockClear()
+    expect(await b.lib.flush()).toBe(true); expect(told).toHaveBeenCalled()
+    expect(lateKeys()).toEqual([])
+    const { lib } = await page()
+    for (const l of [b.lib, lib]) expect([l.get(H(20)).n, title(l), l.pref('fade'), l.pref('peek')]).toEqual(['New name', title(a.lib), 2, 0])
   })
 
   it('says when not all of it could be written down', async () => {
@@ -258,6 +277,10 @@ describe('the note itself', () => {
     expect(() => withoutNotes(st, ['mote:late:a'], () => { throw new Error('other') })).toThrow('other'); expect(st.length).toBe(1)
     expect(() => withoutNotes(st, ['mote:late:b'], () => st.setItem('k', 'y'.repeat(60)))).toThrow(/quota/)
     expect(() => withoutNotes(st, ['mote:late:a'], () => st.setItem('k', 'y'.repeat(90)))).toThrow(/quota/); expect(st.getItem('mote:late:a')).toHaveLength(50)
+    // one that does not go back does not keep the others from it, nor hide what went wrong
+    const two = s(); two.setItem('mote:late:a', 'x'.repeat(40)); two.setItem('mote:late:b', 'z')
+    expect(() => withoutNotes(two, ['mote:late:a', 'mote:late:b'], () => { two.quota = 20; two.setItem('k', 'y'.repeat(60)) })).toThrow(/quota/)
+    expect([...two.m.keys()]).toEqual(['mote:late:b'])
     withoutNotes(st, ['mote:late:a'], () => st.setItem('k', 'y'.repeat(20))); expect(st.length).toBe(2)
     withoutNotes(st, ['mote:late:a'], () => st.setItem('k', 'y'.repeat(60))); expect([...st.m.keys()]).toEqual(['k'])
   })

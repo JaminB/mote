@@ -27,12 +27,11 @@ export function listDoc (id, d) {
 
 export class PlaylistStore {
   /**
-   * storage: localStorage or a stand-in. lock: the library's cross-tab lock (db.js). notes: the keys of what was
-   * written down for a page that goes (late.js), in memory here: they go before a list stays without a place. spare: keys of the page's
+   * storage: localStorage or a stand-in. lock: the library's cross-tab lock (db.js). spare: keys of the page's
    * own that are not worth a failed save: withRoom drops them for the library before it touches a list, saveOne for a list.
    */
-  constructor (storage, { lock = fn => fn(), spare = [], notes = () => [] } = {}) {
-    Object.assign(this, { storage, lock, spare, notes })
+  constructor (storage, { lock = fn => fn(), spare = [] } = {}) {
+    Object.assign(this, { storage, lock, spare })
     this.docs = new Map() // id -> document, tombstones too; a document is never changed in place
     this.dirty = new Set() // ids whose document is not on disk as it is here
     this.waiting = new Set() // of those, the ones there was no room for
@@ -178,16 +177,11 @@ export class PlaylistStore {
     } finally { this.giveBack() }
   }
 
-  // A list is worth more than the notes and the spare keys, but they go for it only when that makes the room.
+  // A list is worth more than the spare keys, but they go for it only when that makes the room.
   instead (key, text) {
-    const were = []
-    for (const keys of [this.notes(), this.spare]) {
-      const there = keys.map(k => [k, this.storage.getItem(k)]).filter(([, v]) => v != null)
-      if (!there.length) continue
-      were.push(...there)
-      for (const [k] of there) this.storage.removeItem(k)
-      if (this.write(key, text)) return true
-    }
+    const were = this.spare.map(k => [k, this.storage.getItem(k)]).filter(([, v]) => v != null)
+    if (!this.dropSpare()) return false
+    if (this.write(key, text)) return true
     for (const [k, v] of were) try { this.storage.setItem(k, v) } catch { /* as it would have gone for the library */ }
     return false
   }
