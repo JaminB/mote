@@ -18,7 +18,7 @@
     "classics": {
       "label": "classic films",
       "kind": "movie",
-      "about": "Their copyright has ended in the United States. In other countries it may still run. Somebody was sharing each of them when we looked, on December 28, 2026. That can change.",
+      "about": "Their copyright has ended in the United States. In other countries it may still run. Somebody was sharing each of them when we last looked, in December 2026. That can change.",
       "items": [
         {
           "id": "his_girl_friday",
@@ -158,27 +158,13 @@
           "url": "https://archive.org/details/rain1932",
           "infoHash": "fedc7f70c3f88d43a26e0d3554be2b77aa61d5dd",
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
-        },
-        {
-          "id": "second-chorus-1940_202501",
-          "title": "Second Chorus",
-          "year": 1940,
-          "directors": ["H. C. Potter"],
-          "runtime": 5015,
-          "language": "en",
-          "summary": "Two trumpet players who stay in college for the sake of their band compete for a manager and for a place with Artie Shaw.",
-          "license": "Public domain in the United States: its copyright was not renewed",
-          "imdb": "tt0033029",
-          "url": "https://archive.org/details/second-chorus-1940_202501",
-          "infoHash": "bab686afa569c4d133061169e2fec963e8c4d7eb",
-          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         }
       ]
     },
     "prelinger": {
       "label": "Prelinger Archives",
       "kind": "movie",
-      "about": "Old ads, school and work films, each given to the public domain by the Prelinger Archives. Somebody was sharing each of them when we looked, on December 28, 2026. That can change.",
+      "about": "Old ads, school and work films, each given to the public domain by the Prelinger Archives. Somebody was sharing each of them when we last looked, in December 2026. That can change.",
       "show": 8,
       "items": [
         {
@@ -207,19 +193,6 @@
           "poster": "https://archive.org/cors/HealthYo1953/__ia_thumb.jpg",
           "url": "https://archive.org/details/HealthYo1953",
           "infoHash": "0197380bd8692aa8aaff6da931303a8e7ec5e0eb",
-          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
-        },
-        {
-          "id": "right_to_health_1",
-          "title": "A Right to Health (Part I)",
-          "studio": "Professional Arts, Inc.",
-          "runtime": 935,
-          "language": "en",
-          "summary": "Neighborhood health centers in the United States and the people they were made for, filmed for the Office of Economic Opportunity.",
-          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
-          "poster": "https://archive.org/cors/right_to_health_1/__ia_thumb.jpg",
-          "url": "https://archive.org/details/right_to_health_1",
-          "infoHash": "d2172e0ba7b6d86f54aea585f643291a609fe12a",
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
@@ -269,7 +242,7 @@
     "audiobooks": {
       "label": "audiobooks",
       "kind": "audiobook",
-      "about": "Books out of copyright in the US, read by LibriVox for the public domain. Elsewhere it may still run. Somebody was sharing each of them when we looked, on December 28, 2026. That can change.",
+      "about": "Books out of copyright in the US, read by LibriVox for the public domain. Elsewhere it may still run. Somebody was sharing each of them when we last looked, in December 2026. That can change.",
       "show": 8,
       "items": [
         {

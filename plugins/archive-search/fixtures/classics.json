@@ -5,7 +5,6 @@
   "input": { "list": "classics" },
   "responses": [],
   "expect": {
-    "count": 11,
     "more": false,
     "items": [
       {

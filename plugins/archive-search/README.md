@@ -7,9 +7,9 @@ SOURCES.md in Mote's repository).
 | shelf | definition | where it comes from |
 |---|---|---|
 | open movies | `sources/openmovies.json` | three Blender Foundation films from WebTorrent's free list, written into the file |
-| classic films | `sources/classics.json` | eleven films on the Internet Archive, chosen by hand, written into the file |
-| Prelinger Archives | `sources/classics.json` | six old ads, school and work films on the Internet Archive, written into the file |
-| audiobooks | `sources/classics.json` | six LibriVox recordings on the Internet Archive, written into the file |
+| classic films | `sources/classics.json` | films on the Internet Archive, chosen by hand, written into the file |
+| Prelinger Archives | `sources/classics.json` | old ads, school and work films on the Internet Archive, written into the file; at most eight are shown a day |
+| audiobooks | `sources/classics.json` | LibriVox recordings on the Internet Archive, written into the file; at most eight are shown a day |
 | live concerts | `sources/etree.json` | the newest shows in the public feed of etree.org's tracker |
 
 ## Why these may be shared
@@ -23,24 +23,32 @@ album; what they may be used for could not be shown clearly enough, so they are 
 | film | reason | source |
 |---|---|---|
 | The Cabinet of Dr. Caligari (1920) | published before 1931; this copy is silent, without a later score | its age |
-| D.O.A. (1950), Gulliver's Travels (1939), His Girl Friday (1940), Rain (1932), Second Chorus (1940), The Strange Love of Martha Ivers (1946), The Stranger (1946), Suddenly (1954) | copyright not renewed | Wikipedia, List of films in the public domain in the United States, each with its source |
+| D.O.A. (1950), Gulliver's Travels (1939), His Girl Friday (1940), Rain (1932), The Strange Love of Martha Ivers (1946), The Stranger (1946), Suddenly (1954) | copyright not renewed | Wikipedia, List of films in the public domain in the United States, each with its source |
 | Dressed to Kill (1946), Sherlock Holmes and the Secret Weapon (1943) | copyright not renewed | Wikipedia, Sherlock Holmes (1939 film series) |
 
 Checked in December 2026. Left out: Scarlet Street (named as public domain, but no reason given), silent films whose copy has a score of unknown origin, and films with no source for their
 status or with somebody claiming them, and films whose own copyright ended while the play or novel behind them is still protected
-(Life with Father, Beat the Devil, Algiers, The Animal Kingdom and others). A film goes in only with a reason that can be shown.
+(Life with Father, Beat the Devil, Algiers, The Animal Kingdom and others). Second Chorus is left out too: it is widely called
+public domain, but we found no source for its renewal records that could be cited. A film goes in only with a reason that can be shown.
 
-**Prelinger Archives.** Only films whose own page on the Internet Archive carries the Creative Commons Public Domain
-Dedication, checked one by one, never the collection as a whole: the archives themselves say "DO NOT ASSUME that all
+**Prelinger Archives.** Only films that the archives put on the Internet Archive themselves (no other uploader is named) and
+whose own page carries the Creative Commons Public Domain Dedication, checked one by one, never the collection as a whole: the archives themselves say "DO NOT ASSUME that all
 Prelinger Archives films are in the public domain" and that the dedications they made stand (panix.com/~footage/prelarch.html).
-Left out: Experiments in the Revival of Organisms, a Soviet film whose rights in the United States we could not settle.
+Left out: A Right to Health (another account uploaded it), and Experiments in the Revival of Organisms, a Soviet film whose rights in the United States we could not settle.
 
 **Audiobooks.** LibriVox reads only texts that are in the public domain in the United States, and gives its recordings to the
 public domain (librivox.org/pages/public-domain). In other countries a book's text or its translation may still be protected.
 
-**A title stands on these three shelves only if somebody was named for it.** On December 27 and 28, 2026 the Archive's tracker
-was asked several times about each, and it named at least one person sharing it. That can change, and it does not promise that
-the title plays. Other titles are found through the search.
+**A title stands on these three shelves only if somebody was named for it.** The Archive's tracker was asked several times about
+each, and at least once it named somebody sharing it. That can change, and it does not promise that the title plays. Other
+titles are found through the search.
+
+| titles | asked on |
+|---|---|
+| classic films | December 27 and 28, 2026 |
+| Prelinger Archives, audiobooks | December 27 and 28, 2026 |
+
+New titles are data only: an entry in the list, with its reason and its date here. A list holds at most 50.
 
 **Live concerts.** etree.org is a community for sharing the live recordings of trade-friendly artists: bands that allow
 taping and trading without profit. That is the bands' permission, not a license.
@@ -51,9 +59,10 @@ set it.
 ## What it asks, and when
 
 * A shelf with more titles than it shows picks today's by the date, without a request. **show all** and the tab's search have the
-  rest. So far every list fits.
-* Opening the tab asks no site. Posters come from where Mote's own do, while its lookups are on; the pictures
-  of the Prelinger films and the audiobooks come from archive.org.
+  rest. A list that is no longer than that is shown whole. The classic films are always all shown.
+* Opening the tab loads the pictures of the Prelinger films and the audiobooks from archive.org, up to 16 (more with **show
+  all**), also when Mote's lookups are off. That site sees your address. Posters of the other films come from where Mote's own do,
+  only while its lookups are on. The titles themselves are in the plugin and are not asked for.
 * Playing or adding a title of these three shelves reads `archive.org/metadata/<id>`, for the torrent the Archive has today.
 * **show live concerts** reads etree's feed. The answer is kept and used by every tab for half an hour. After an error of
   the site the next request waits an hour, after "too many requests" two (and no `.torrent` is asked for either); when etree

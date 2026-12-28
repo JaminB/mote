@@ -39,7 +39,7 @@ describe('archive-search: the definition against saved answers', () => {
       expect(f.infoHash, f.title).toMatch(/^[0-9a-f]{40}$/)
       expect(f.imdb || f.poster, f.title).toMatch(/^tt\d+$|^https:\/\/archive\.org\/cors\//)
     }
-    for (const l of [classics, prelinger, audiobooks]) expect(l.about).toMatch(/Somebody was sharing each of them when we looked, on [A-Z][a-z]+ \d+, \d{4}\. That can change\./)
+    for (const l of [classics, prelinger, audiobooks]) expect(l.about).toMatch(/sharing.*looked.*\b20\d\d\b/) // when it was looked at is said
   })
   it('has no title twice', () => {
     const items = Object.values(pkg.sources.classics.lists).flatMap(l => l.items)
@@ -97,7 +97,7 @@ describe('archive-search: in the host', () => {
     expect(new URL(net.asked[0]).searchParams.get('q')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:audio AND NOT collection:librivoxaudio AND licenseurl:(*publicdomain* OR *creativecommons.org\\/licenses*) AND NOT access-restricted-item:true AND btih:*')
     p.close()
   })
-  it('opens its tab without asking any site; a film is played with the torrent the Archive has today', async () => {
+  it('opens its tab without a request for its titles; a film is played with the torrent the Archive has today', async () => {
     const net = served(answer('classics-detail-1.json'))
     const deps = fakeDeps()
     const played = []
@@ -111,7 +111,11 @@ describe('archive-search: in the host', () => {
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     check(v, { hosts: pkg.manifest.hosts, own: true })
-    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 11, true], ['Prelinger Archives', 6, undefined], ['audiobooks', 6, undefined]])
+    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.portrait])).toEqual([['open movies', true], ['classic films', true], ['Prelinger Archives', undefined], ['audiobooks', undefined]])
+    const { classics, prelinger, audiobooks } = pkg.sources.classics.lists
+    expect(v.children.filter(c => c.type === 'shelf').slice(1).map(c => c.count)).toEqual([classics, prelinger, audiobooks].map(l => l.items.length))
+    // what the README says of the pictures from archive.org
+    expect((JSON.stringify(v).match(/https:\/\/archive\.org\/cors\//g) || []).length).toBeLessThanOrEqual(16)
     expect(v.children.find(c => c.title === 'audiobooks').square).toBe(true)
     expect(v.children.at(-1)).toMatchObject({ type: 'row', children: [{ label: 'show live concerts' }] })
     expect(net.asked).toEqual([])
