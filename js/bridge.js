@@ -7,10 +7,11 @@ import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
 import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
+import { HOST, HOST_TEXT } from './host.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
-if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
+if (!HOST && !localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
   localStorage.setItem(KEY, localStorage.getItem('magnetic:bridge')); localStorage.removeItem('magnetic:bridge')
 }
 let cfg = null // { base, alive }
@@ -89,19 +90,21 @@ async function longRun (run, outer) {
 export const active = () => !!cfg
 export const alive = () => !!cfg?.alive
 
+// Inside the Android app the pairing is the app's (host.js): `mote:bridge` is then neither read nor written.
 export function pair (port, token) {
+  if (HOST) throw new Error(HOST_TEXT.noPairing)
   if (!/^\d{2,5}$/.test(port) || !/^[0-9a-f]{32}$/.test(token)) throw new Error('bad bridge pairing link')
   localStorage.setItem(KEY, JSON.stringify({ port, token }))
 }
-export const forgetPairing = () => { localStorage.removeItem(KEY); cfg = null }
-export const paired = () => !!localStorage.getItem(KEY)
+export const forgetPairing = () => { if (!HOST) localStorage.removeItem(KEY); cfg = null }
+export const paired = () => !!HOST || !!localStorage.getItem(KEY)
 
 let looking = null // gives up the look under way
 // Open the SSE channel; resolves true if a bridge answers within ms. may(): asked when it answers, may it take over now?
 export function probe (ms = FIRST_MS, may = () => true) {
   looking?.()
-  let saved
-  try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* unreadable pairing: treat as unpaired */ }
+  let saved = HOST
+  if (!HOST) try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* unreadable pairing: treat as unpaired */ }
   if (!saved) return Promise.resolve(false)
   // Page opened from another device over the LAN (plain http, IP host)? Then the bridge lives on that same machine.
   const lan = location.protocol === 'http:' && /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) && location.hostname !== '127.0.0.1'

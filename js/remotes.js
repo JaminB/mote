@@ -5,6 +5,7 @@
 // "Other bridges"). The list is metadata only: an item opened from it is fetched from the swarm by
 // this bridge, like any magnet, and from the other bridge only where its owner allowed that (docs/motes.md). A join link is attacker-controllable text and another bridge's list is a stranger's
 // data: both are parsed strictly here and walked with caps before anything reads them.
+import { APP_ORIGIN, PUBLIC_PAGE } from './host.js'
 import { parseMagnet } from './codec.js'
 import { SHARED_MAX } from './routes.js'
 import { plural, fmtBytes } from './format.js'
@@ -43,13 +44,14 @@ export const joinLink = (base, { ip, port, key, alt }) => `${String(base).replac
 
 /**
  * What a link to this bridge opens. loc: { origin, pathname, protocol, hostname }, site: the page's public
- * address as the bridge knows it. A page served from this computer or by address is of no use elsewhere:
- * its links open the public one.
+ * address as the bridge knows it. A page served from this computer, by address or by the Android app is of no use
+ * elsewhere: its links open the public one.
  */
 export function linkBase (loc, site) {
-  const local = loc.hostname === 'localhost' || loc.hostname === '[::1]' || new RegExp(`^${IP}$`).test(loc.hostname)
+  const app = loc.origin === APP_ORIGIN
+  const local = app || loc.hostname === 'localhost' || loc.hostname === '[::1]' || new RegExp(`^${IP}$`).test(loc.hostname)
   if (local && typeof site === 'string' && /^https:\/\/[^\s#?]+$/.test(site)) return site.replace(/\/*$/, '/')
-  return loc.origin + loc.pathname
+  return app ? PUBLIC_PAGE : loc.origin + loc.pathname
 }
 
 /**

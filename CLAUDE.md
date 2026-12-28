@@ -438,6 +438,7 @@ js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a cle
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
+js/host.js      the Android app around the page: its bridge's address, what it can do, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
 js/front.js     the front page (home with no bridge and an empty library, and `#/about`): its parts, their order and every word (tested)

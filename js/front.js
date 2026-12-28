@@ -22,6 +22,7 @@ export const FRONT_TEXT = {
   // the headline and its paragraph: one pair
   title: 'paste a link. press play.',
   lead: place => `Mote turns a magnet link into something you watch, and keeps your library ${place}. This site hosts nothing of its own.`,
+  leadApp: 'Mote turns a magnet link into something you watch, and keeps your library on this device. It hosts nothing of its own.',
   computer: 'on your computer',
   device: 'on this device',
   choose: 'choose a .torrent',
@@ -154,4 +155,9 @@ export function frontModel ({ about = false, bridge = false, looking = false, pl
     bridge: bridgePart({ about, notice, bridge, looking, platform, webrtc, host }),
     plugins: tiles
   }
+}
+
+/** The same inside the Android app, which has its bridge: the headline, the field and the plugins, no word about the bridge. */
+export function appFrontModel (facts, plugins = FRONT_PLUGINS) {
+  return facts.about || facts.empty ? { ...frontModel({ ...facts, about: true }, plugins), lead: FRONT_TEXT.leadApp, box: true, bridge: null } : null
 }

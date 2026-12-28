@@ -306,7 +306,8 @@ export function decodeLink (str) {
   return r
 }
 
-export async function makeShareUrl (opts) {
-  const base = location.href.split('#')[0].replace(/index\.html$/, '')
+// at: the page the link opens, where that is not this one's address (inside the Android app)
+export async function makeShareUrl (opts, at = location.href) {
+  const base = at.split('#')[0].replace(/index\.html$/, '')
   return base + '#' + encodeLink(opts)
 }
