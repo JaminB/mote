@@ -40,7 +40,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
-import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
+import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
 import { linkKeeper, samePairing, linkQuestion, LINK_TEXT } from './pairlink.js'
 import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
@@ -1841,7 +1841,7 @@ async function handlePairing (str) {
 }
 
 function renderMode () {
-  if (engine.mode === 'bridge') doorDone(); else hideNote()
+  if (engine.mode === 'bridge') { doorDone(); setTimeout(noteLook) } else { hideNote(); NOTE.asked = null }
   header({ bridge: engine.mode === 'bridge', looking: LOOK.on && !inPage(), info: BR.info })
 }
 $('#mode').onclick = () => { const m = bridgeMark(HEAD); if (m.guide) bridgeHelp(); else location.hash = m.href }
@@ -2144,42 +2144,67 @@ async function comeBackIn (proof) {
 }
 
 // The notice: once per bridge, that browsers here connect by themselves. Only after it was really on the screen is the
-// bridge told, and only then does its door open. news: every GET /bridge this page makes anyway; it makes none for this.
-const NOTE = { token: null, watch: null }
+// bridge told, and only then does its door open. It stays until somebody answers it, also over a reload (noteStore).
+// news: every GET /bridge this page makes; noteLook makes one for each connection, so an empty library has it too.
+const NOTE = { token: null, watch: null, size: null, asked: null, done: null, store: noteStore(localStorage) } // done: answered here
 const noteBox = $('#door-note')
 const noteStands = () => noticeStands({ noted: NOTE.token, live: engine.liveToken(), saved: engine.savedPairing()?.token })
-function doorNews (info) {
+function noteLook () {
   const token = engine.liveToken()
-  if (!noteBox.hidden && (info?.door?.on !== true || token !== NOTE.token)) hideNote()
-  if (!token || token === NOTE.token || !noticeDue(info, thisPage())) return
+  const p = thisPage()
+  if (!token || token === NOTE.asked || engine.mode !== 'bridge' || !p.top || p.app || p.lan) return
+  NOTE.asked = token
+  if (HL.on === null) healthProbe(); else engine.bridgeInfo().then(doorNews, () => {})
+}
+async function doorNews (info) {
+  const token = engine.liveToken()
+  if (!noteBox.hidden) {
+    const is = noticeNews(info, { noted: NOTE.token, live: token })
+    if (is === 'stay') return
+    if (is === 'over') NOTE.store.drop()
+    hideNote()
+  }
+  const owed = !!token && await NOTE.store.owed(token)
+  if (!token || token !== engine.liveToken() || !noteBox.hidden || token === NOTE.done || !noticeDue(info, thisPage(), owed)) return
   NOTE.token = token
-  noteBox.replaceChildren(h('p', {}, DOOR_TEXT.notice, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves')),
+  if (!owed) NOTE.store.keep(token)
+  if (owed) noteBox.removeAttribute('role'); else noteBox.setAttribute('role', 'status') // read out when it is new, not at each load
+  noteBox.replaceChildren(h('div', { class: 'in' },
+    h('div', { class: 'say' }, h('b', {}, DOOR_TEXT.noticeHead), h('p', {}, DOOR_TEXT.notice, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves'))),
     h('div', { class: 'acts' },
-      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-off' }, onclick: ev => refuseDoor(ev.currentTarget) }, DOOR_TEXT.off),
-      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-close' }, onclick: () => { NOTE.watch?.close(); hideNote() } }, DOOR_TEXT.close)))
+      h('button', { class: 'btn', type: 'button', data: { k: 'door-ok' }, onclick: () => { NOTE.watch?.close(); noteDone() } }, DOOR_TEXT.ok),
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'door-off' }, onclick: ev => refuseDoor(ev.currentTarget) }, DOOR_TEXT.off))))
   noteBox.hidden = false
+  NOTE.size ||= new ResizeObserver(() => { if (!noteBox.hidden) document.documentElement.style.setProperty('--head-h', $('header.top').offsetHeight + 8 + 'px') })
+  NOTE.size.observe($('header.top')) // the keyboard's focus lands below the taller head (style.css)
+  if (info.door.told === true) return // the bridge knows: only the answer is missing
   NOTE.watch = watchNotice({
     shows: () => inSight({ hidden: document.hidden, stands: noteStands(), box: noteBox.getBoundingClientRect(), width: innerWidth, height: innerHeight, at: (x, y) => noteBox.contains(document.elementFromPoint(x, y)) }),
-    tell: tellSeen
+    tell: () => tellSeen(token)
   })
 }
 function hideNote () {
-  NOTE.watch?.stop(); NOTE.watch = null
+  NOTE.watch?.stop(); NOTE.watch = null; NOTE.token = null
   const held = noteBox.contains(document.activeElement)
   noteBox.hidden = true; noteBox.replaceChildren()
+  NOTE.size?.disconnect(); document.documentElement.style.removeProperty('--head-h')
   if (held) view.focus({ preventScroll: true })
 }
-// Once: not again after a failure, until the next load
-async function tellSeen () {
-  if (!noteStands()) return
-  try { doorSet(await engine.setDoor({ told: true })) } catch { /* the door stays shut, and the next page shows the notice */ }
+function noteDone () { NOTE.done = NOTE.token; NOTE.store.drop(); hideNote() }
+// answered in another tab
+addEventListener('storage', e => { if (e.key === DOOR_NOTE && !e.newValue && !noteBox.hidden) { NOTE.done = NOTE.token; hideNote() } })
+// Once by itself; after a failure ok tells again, and else the next load shows the notice (watchNotice). token: the bridge it
+// was shown for, also when ok has taken it away meanwhile. -> did it arrive?
+async function tellSeen (token) {
+  if (!noticeStands({ noted: token, live: engine.liveToken(), saved: engine.savedPairing()?.token })) return false
+  try { doorSet(await engine.setDoor({ told: true })); return true } catch { return false }
 }
 async function refuseDoor (b) {
   if (b.getAttribute('aria-disabled')) return
-  NOTE.watch?.stop(); NOTE.watch = null
+  NOTE.watch?.rest()
   if (!noteStands()) return hideNote() // another bridge by now: that one was not asked about
   b.setAttribute('aria-disabled', 'true'); setText(b, DOOR_TEXT.saving)
-  try { doorSet(await engine.setDoor({ on: false })); hideNote(); toast(DOOR_TEXT.turnedOff) } catch (e) {
+  try { const of = NOTE.token; doorSet(await engine.setDoor({ on: false })); if (NOTE.token === of) noteDone(); toast(DOOR_TEXT.turnedOff) } catch (e) {
     b.removeAttribute('aria-disabled'); setText(b, DOOR_TEXT.off)
     toast(e.message || 'not saved', 'bad')
   }
@@ -8903,6 +8928,7 @@ async function newPairing (close, plan) {
     return
   }
   const proof = made?.proof ?? null
+  NOTE.store.drop()
   PROOF.keep(proof) // for every press from now on, in every tab, whichever choice it was
   D.old = proof && engine.liveToken() // an older bridge gives no proof: the other tabs then stay as they always did
   engine.forgetBridge()

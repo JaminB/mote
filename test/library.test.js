@@ -844,8 +844,8 @@ describe('library: prefs', () => {
     expect(lib.pref('noBridge')).toBe(1)
   })
 
-  it('never exports, backs up or syncs the proof of a new pairing', async () => {
-    localStorage.setItem('mote:door-proof', 'ab'.repeat(32))
+  it.each(['mote:door-proof', 'mote:door-note'])('never exports, backs up or syncs what the door left here (%s)', async key => {
+    localStorage.setItem(key, 'ab'.repeat(32))
     await reload()
     lib.upsert(H(1), { n: 'one' })
     for (const out of [await lib.exportJSON(), JSON.stringify(await lib.snapshot()), JSON.stringify(lib.syncDocs())]) expect(out).not.toContain('ab'.repeat(32))
