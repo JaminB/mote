@@ -24,6 +24,7 @@ if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 30 ]; then
   run OldDeviceTest || bad=1
 else
   run PageTest || bad=1
+  run FilesTest || bad=1
   run HostileTest || bad=1
   if [ "$1" = yes ]; then
     adb shell pm clear watch.mote.app.debug

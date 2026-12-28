@@ -25,6 +25,7 @@ class TestApp : MoteApp() {
 object FakeBridge : BridgeLib {
   /** Each token starts so (emulator.sh looks for it in the device's log) and is another at each start. */
   private const val HEAD = "00112233445566778899aabb"
+  val FILM = "film ".repeat(200_000)
   @Volatile var token = ""
     private set
   @Volatile var starts = 0
@@ -52,9 +53,14 @@ object FakeBridge : BridgeLib {
     fun header(name: String) = lines.firstOrNull { l -> l.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim()
     val path = lines[0].split(' ')[1]
     seen += "${header("Host")} ${header("Origin")} $path"
-    val (code, body) = if (path == "/$token/ping") "200 OK" to "pong" else "404 Not Found" to ""
+    val (code, body) = when (path) {
+      "/$token/ping" -> "200 OK" to "pong"
+      "/$token/t/${"a".repeat(40)}/2" -> "200 OK" to FILM
+      "/$token/t/${"b".repeat(40)}/2" -> "200 OK" to "" // says it is as long as the other, and ends
+      else -> "404 Not Found" to ""
+    }
     it.getOutputStream().write(
-      "HTTP/1.1 $code\r\nAccess-Control-Allow-Origin: https://appassets.androidplatform.net\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray(),
+      "HTTP/1.1 $code\r\nAccess-Control-Allow-Origin: https://appassets.androidplatform.net\r\nContent-Length: ${if ("/t/bbb" in path) FILM.length else body.length}\r\nConnection: close\r\n\r\n$body".toByteArray(),
     )
   }
 

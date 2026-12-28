@@ -88,6 +88,7 @@ class HostileTest : OnScreen() {
       "a link to a new window" to (click(away, "_blank") to false),
       "a link to the top window" to (click(away, "_top") to false),
       "a link to an intent" to (click(intent, "_top") to false),
+      "a file of the device" to ("(() => { const i = document.createElement('input'); i.type = 'file'; document.body.append(i); i.click(); return 'clicked' })()" to false),
       "read the bridge" to ("fetch('$address').then(r => r.text())" to true),
       "a frame with the bridge in it" to ("(() => { const f = document.createElement('iframe'); f.src = '$address-nested'; document.body.append(f); return 'added' })()" to false),
       "go to an intent itself" to ("location.href = '$intent'" to false),

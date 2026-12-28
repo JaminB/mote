@@ -2,6 +2,7 @@ package watch.mote.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HostObjectTest {
@@ -9,10 +10,14 @@ class HostObjectTest {
 
   @Test fun `is the interface's object, for the page's own top window only`() {
     assertEquals(
-      """if(self===top&&location.origin==="https://appassets.androidplatform.net")Object.defineProperty(self,'moteHost',{value:Object.freeze(""" +
-        """{"v":1,"port":43117,"token":"0123456789abcdef0123456789abcdef","channel":"play","app":"0.1.0","can":""})})""",
-      HostObject.script(pairing, "play", "0.1.0", ""),
+      """if(location.origin==="https://appassets.androidplatform.net"){if(self===top){Object.defineProperty(self,'moteHost',{value:Object.freeze(""" +
+        """{"v":1,"port":43117,"token":"0123456789abcdef0123456789abcdef","channel":"play","app":"0.1.0","can":""})});{let t=""",
+      HostObject.script(pairing, "play", "0.1.0", "").substringBefore("-1e9"),
     )
+  }
+
+  @Test fun `a frame of the page's origin loses the app's port`() {
+    assertTrue(HostObject.script(pairing, "play", "0.1.0", "").endsWith("}else delete self.moteHostPort}"))
   }
 
   @Test fun `refuses what the page would refuse`() {

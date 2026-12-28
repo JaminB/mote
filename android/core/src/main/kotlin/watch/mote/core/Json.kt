@@ -23,12 +23,13 @@ object Json {
     }
   }
 
-  /** One flat object of texts and whole numbers. */
-  fun write(fields: Map<String, Any>): String = fields.entries.joinToString(",", "{", "}") { (k, v) ->
-    quote(k) + ":" + when (v) {
+  /** An object of texts, whole numbers, true, false, null and objects of these. */
+  fun write(fields: Map<*, *>): String = fields.entries.joinToString(",", "{", "}") { (k, v) ->
+    quote(k as String) + ":" + when (v) {
       is String -> quote(v)
-      is Int, is Long -> v.toString()
-      else -> throw IllegalArgumentException("no text and no whole number: $k")
+      null, is Boolean, is Int, is Long -> v.toString()
+      is Map<*, *> -> write(v)
+      else -> throw IllegalArgumentException("nothing this writes: $k")
     }
   }
 
