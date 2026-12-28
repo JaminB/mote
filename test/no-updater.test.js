@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { MARKS, IS_BRIDGE, releaseKeys, problems } from '../scripts/no-updater.mjs'
+import { MARKS, IS_BRIDGE, releaseKeys, problems, missing } from '../scripts/no-updater.mjs'
 
 const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8')
 const lib = (...texts) => Buffer.from(['\x7fELF', IS_BRIDGE, ...texts, 'end'].join('\0'))
@@ -21,6 +21,26 @@ describe('scripts/no-updater.mjs', () => {
     expect(read('bridge/src/api.rs')).toContain(IS_BRIDGE)
     const other = read('bridge/src/no_update.rs')
     for (const m of MARKS) expect(other).not.toContain(m)
+  })
+  it('a desktop program must have all of it, and one for two kinds of Mac twice', () => {
+    const all = [...MARKS, ...releaseKeys()]
+    const program = Buffer.from(all.join('\0'))
+    const mac = (...halves) => Buffer.concat([Buffer.from('cafebabe00000002', 'hex'), ...halves])
+    expect(missing(program)).toEqual([])
+    expect(missing(mac(program, program))).toEqual([])
+    expect(missing(mac(program, lib()))).toHaveLength(all.length)
+    expect(missing(Buffer.alloc(0))).toHaveLength(all.length)
+    for (const m of all) expect(missing(Buffer.from(all.filter(x => x !== m).join('\0')))).toHaveLength(1)
+  })
+  it('the desktop bridges are built with it, and the release looks before it hands them on', () => {
+    expect(read('bridge/Cargo.toml')).toMatch(/^default = \["self-update"\]$/m)
+    const w = read('.github/workflows/bridge-release.yml')
+    const builds = w.match(/^ +cargo (?:ndk .*)?build .*$/gm)
+    expect(builds.length).toBeGreaterThanOrEqual(5)
+    for (const b of builds) expect(b).not.toMatch(/features/)
+    const look = w.indexOf('node ../scripts/no-updater.mjs --must-have')
+    expect(look).toBeGreaterThan(w.lastIndexOf(builds.at(-1)))
+    expect(look).toBeLessThan(w.indexOf('uses: actions/upload-artifact'))
   })
   it('the app asks for the bridge without it, and both workflows look', () => {
     expect(read('android/bridge-jni/Cargo.toml')).toMatch(/^mote-bridge = \{ path = "\.\.\/\.\.\/bridge", default-features = false \}$/m)

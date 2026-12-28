@@ -2,6 +2,10 @@
 // any other way, called or not, and the app's bridge comes with the app. No dependencies.
 //
 //   node scripts/no-updater.mjs <libmote_bridge_jni.so>...
+//   node scripts/no-updater.mjs --must-have <mote-bridge>...
+//
+// The second way round is for the desktop programs (bridge-release.yml): one released without its updater would be taken by every
+// installed bridge, and none of them could ever update again.
 //
 // Looks for what only that updater has: the texts in MARKS (test/no-updater.test.js holds them to bridge/src/update.rs, so none can go
 // stale) and the keys in bridge/release-keys.txt. Exits 1 when one is there, or when the file is not the bridge.
@@ -20,14 +24,27 @@ export function problems (b, marks = [...MARKS, ...releaseKeys()]) {
   return marks.filter(m => b.includes(m)).map(m => `the updater is in it: "${m}"`)
 }
 
-function main (files) {
-  if (!files.length) { console.error('usage: node scripts/no-updater.mjs <file.so>...'); return 2 }
+// Buffer -> [problem], empty when the whole updater is in it: in each half of a program for two kinds of Mac
+export function missing (b, marks = [...MARKS, ...releaseKeys()]) {
+  const parts = b.length > 8 && b.readUInt32BE(0) === 0xcafebabe ? b.readUInt32BE(4) : 1
+  return marks.filter(m => count(b, m) < parts).map(m => `its updater is not whole: "${m}" is there ${count(b, m)} times, not ${parts}`)
+}
+function count (b, text) {
+  let n = 0
+  for (let at = b.indexOf(text); at >= 0; at = b.indexOf(text, at + 1)) n++
+  return n
+}
+
+function main (args) {
+  const must = args[0] === '--must-have'
+  const files = must ? args.slice(1) : args
+  if (!files.length || files.some(f => f.startsWith('-'))) { console.error('usage: node scripts/no-updater.mjs [--must-have] <file>...'); return 2 }
   let bad = 0
   for (const f of files) {
-    const p = problems(readFileSync(f))
+    const p = (must ? missing : problems)(readFileSync(f))
     for (const m of p) console.log(`::error::${f}: ${m}`)
     if (p.length) bad = 1
-    else console.log(`${f}: no updater`)
+    else console.log(`${f}: ${must ? 'its updater is in it' : 'no updater'}`)
   }
   return bad
 }
