@@ -27,23 +27,24 @@ jobs:
       max-parallel: 20
       matrix:
         include:
-          - { id: win-outline, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: outline }
-          - { id: win-inl0, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: inl0 }
-          - { id: win-bstd0, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd0 }
-          - { id: win-bstd-loc, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd loc }
-          - { id: win-ring2, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring patch:ring2" }
-          - { id: win-all0, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring patch:ring2 patch:trim ucrt bstd imm loc fmt" }
-          - { id: lin-outline, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: outline }
-          - { id: lin-inl0, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: inl0 }
-          - { id: lin-bstd0, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: bstd0 }
-          - { id: lin-bstd-loc, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: bstd loc }
-          - { id: lin-ring2, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring patch:ring2" }
-          - { id: lin-all0, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring patch:ring2 patch:trim relr icf nounwind-c nobuildid bstd imm loc fmt" }
-          - { id: mac-bstd, os: macos-latest, target: universal-apple-darwin, knobs: bstd }
-          - { id: mac-outline, os: macos-latest, target: universal-apple-darwin, knobs: outline }
-          - { id: arm-link-bstd, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, knobs: icf nounwind-c nobuildid bstd }
+          - { id: win-B, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt bstd loc }
+          - { id: win-C, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring patch:ring2 ucrt bstd" }
+          - { id: win-D, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 ucrt bstd loc" }
+          - { id: win-all, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 ucrt bstd imm loc fmt" }
+          - { id: win-bstd-vfe, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd vfe }
+          - { id: win-bstd-loc-fmt, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd loc fmt }
+          - { id: lin-bstd-nounwind, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind nobuildid bstd }
+          - { id: lin-B, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind-c nobuildid bstd loc }
+          - { id: lin-C, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring patch:ring2 relr icf nounwind-c nobuildid bstd" }
+          - { id: lin-D, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 relr icf nounwind nobuildid bstd loc" }
+          - { id: lin-all, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 relr icf nounwind nobuildid bstd imm loc fmt" }
+          - { id: lin-bstd-vfe, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: bstd vfe }
+          - { id: lin-bstd-bt, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: bstd-bt }
+          - { id: mac-D, os: macos-latest, target: universal-apple-darwin, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 bstd loc" }
+          - { id: arm-D, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:trim patch:ring patch:ring2 icf nounwind nobuildid bstd loc" }
           - { id: and-link, os: ubuntu-latest, target: aarch64-linux-android, knobs: packrel icfa }
-          - { id: and-bstd, os: ubuntu-latest, target: aarch64-linux-android, knobs: bstdu }
+          - { id: and-A, os: ubuntu-latest, target: aarch64-linux-android, knobs: packrel icfa bstdu }
+          - { id: and-B, os: ubuntu-latest, target: aarch64-linux-android, knobs: packrel icfa bstdu loc }
     defaults:
       run:
         shell: bash
@@ -107,7 +108,7 @@ jobs:
         run: |
           sudo apt-get update -q >/dev/null && sudo apt-get install -y -q zopfli zstd brotli >/dev/null
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo install cargo-ndk --version 4.1.2 --locked 2>&1 | tail -1
+          RUSTFLAGS= RUSTC_BOOTSTRAP= cargo install cargo-ndk --version 4.1.2 --locked 2>&1 | tail -1
           cargo ndk --target arm64-v8a --platform 24 build --release $LAB_LOCKED $LAB_CARGO_ARGS 2>&1 | tail -60 | cut -c1-1500
           bash ../lab/report.sh ${{ matrix.id }} ${{ matrix.target }} target/${{ matrix.target }}/release/mote-bridge
 
@@ -168,6 +169,7 @@ jobs:
 
   diag:
     name: diag
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -179,6 +181,7 @@ jobs:
 
   bench:
     name: bench-${{ matrix.os }}
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:

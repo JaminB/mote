@@ -27,6 +27,8 @@ for k in "$@"; do
     icfa) rf+=" -C link-arg=-Wl,--icf=all" ;;
     # a stable compiler that takes the unstable options: the version can be pinned like any stable one
     bstd) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size" ;;
+    bstd-bt) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size,backtrace" ;;
+    vfe) rf+=" -Zvirtual-function-elimination" ;;
     bstd0) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort" ;;
     bstdu) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_unwind,panic_abort -Zbuild-std-features=optimize_for_size,panic-unwind" ;;
     outline) rf+=" -C llvm-args=-enable-machine-outliner" ;;

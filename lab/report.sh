@@ -23,6 +23,7 @@ command -v xz >/dev/null && xz -9e -k -c "$src" > "$d/xz" && line+=" xz=$(n "$d/
 command -v zstd >/dev/null && zstd -q -19 -c "$src" > "$d/zs" && line+=" zstd19=$(n "$d/zs")"
 command -v brotli >/dev/null && brotli -q 11 -c "$src" > "$d/br" && line+=" brotli=$(n "$d/br")"
 echo "$line"
+echo "PATHS id=$id rustup=$(grep -a -c 'rustup' "$prog") runner=$(grep -a -o '[A-Za-z]:[\\/]Users[\\/]runner[a-z]*\|/home/runner\|/Users/runner' "$prog" | wc -l | tr -d ' ') sample=$(grep -a -o '[A-Za-z/:\\._-]*rustup[A-Za-z0-9/:\\._-]*' "$prog" | head -1)"
 echo "$line" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 size=$(ls "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-size* 2>/dev/null | head -1)
 if [ -n "$size" ]; then echo "SECTIONS id=$id"; "$size" -A "$prog" | awk 'NF>=2 && $2+0 > 0 { printf "SEC %s %s %d\n", "'"$id"'", $1, $2 }'; fi
