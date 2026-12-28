@@ -69,3 +69,6 @@ export function onlyWakes ({ key = '', ctrlKey, metaKey, altKey }, action) {
 const PAD_WAKES = new Set(['up', 'down', 'left', 'right', 'ok', 'back'])
 /** The same for a remote's key. */
 export const padOnlyWakes = k => PAD_WAKES.has(k)
+
+/** Where the music comes from, as the view's head and the queue say it. list: from a playlist; from: that, the album or the artist; none once it is gone. */
+export const sourceWords = ({ music = false, list = false, from = null }) => music ? 'all your music' : from?.title || from?.name || (list ? 'a deleted playlist' : 'its album')
