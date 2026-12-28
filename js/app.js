@@ -14,7 +14,7 @@ import { rowMenu } from './rowmenu.js'
 import { createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { createDecks, mayLoad } from './decks.js'
+import { createDecks, deviceOf, mayLoad } from './decks.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
@@ -28,7 +28,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE 
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, pluginIn, FRONT_TEXT, FRONT_COLS } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
-import { newClientId, leaseFor, dockFile, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
+import { newClientId, leaseFor, songNear, dockFile, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
@@ -245,6 +245,8 @@ function attach (t) {
   t.on('error', e => {
     t.__failed = !t.ready // it never got its file details: fileDetails() makes a new one when asked again
     // keep or warm asked for them: that says so itself, in its own words
+    // and the next song's was opened early: its own turn says so
+    if (t.__failed && early === hash && !inUse(hash)) return
     if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast('Torrent error: ' + (e.message || e), 'bad')
   })
   t.on('close', () => { if (S.live.get(hash) === t) S.live.delete(hash) })
@@ -305,6 +307,7 @@ function gc () {
     if (peekBusy(hash) || peekWaiting.has(hash)) continue
     // a peek in flight lets the torrent go itself when it is done (peekTorrent)
     if (peeking.has(hash)) { peekRelease.add(hash); continue }
+    if (decks.held?.h === hash || early === hash) continue // the next song's
     if (DISK.asks.running(hash)) continue // keep or warm waits for its file details, on whatever page the user is
     S.live.delete(hash); engine.destroy(t)
   }
@@ -3871,6 +3874,7 @@ async function openFile (hash, idx, order) {
   const endOpening = () => {
     if (!opening || S.opening !== opening) return
     DO.failed(S)
+    decks.drop() // it may be the one that waits
     renderDock()
   }
   // what this attempt asked for goes with it, unless the attempt that replaced it is for the same file
@@ -5101,7 +5105,7 @@ function drawOver () {
 const decks = createDecks(() => { const a = new Audio(); a.preload = 'auto'; a.crossOrigin = 'anonymous'; return a })
 let audio = decks.now
 const hear = decks.hear
-const DEVICE = detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints })
+const DEVICE = deviceOf(detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }), navigator.maxTouchPoints)
 const dock = $('#dock')
 let dk = null
 
@@ -5156,7 +5160,7 @@ function startOpening (hash, idx, order = orderOf(hash, idx)) {
   renderDock()
   return o
 }
-function cancelOpening () { DO.failed(S, true); renderDock() }
+function cancelOpening () { DO.failed(S, true); decks.drop(); renderDock() }
 function drawOpening () {
   const { hash, idx } = S.opening
   const e = lib.get(hash); const f = e?.files?.[idx]
@@ -5465,7 +5469,7 @@ async function playAudio (t, idx, opening = null) {
   pausedAt = 0
   DO.plays(S, { hash, idx, kept: nowSec() }, opening?.order)
   if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
-  S.wayBack = null
+  S.wayBack = null; early = null
   dud = null; decks.settle()
   const taken = decks.take({ h: hash, i: idx }, f.streamURL) // it waits in the other element: that one plays now
   audio = decks.now
@@ -5858,7 +5862,10 @@ function songAfter () {
 // Shortly before the end it is loaded into the other element. What waits there is looked at again when it is wanted
 // (decks.take): a queue, an order or a torrent that changed costs nothing but the head start.
 let readyAt = 0; let reached = null
+let early = null // the torrent opened for it, until its turn
 function readyNext () {
+  // a last timeupdate comes after the browser says paused, and before ended; what is on its way may be what waits
+  if (audio.ended || S.opening) return
   if (Date.now() - readyAt < 1000) return
   readyAt = Date.now()
   const { paused, duration, buffered } = audio
@@ -5869,8 +5876,24 @@ function readyNext () {
   const f = t?.ready && t.files[to.i]
   if (f && !convertFirst(f.path, type => audio.canPlayType(type))) decks.load(to, f.streamURL); else decks.drop()
   // its torrent is not open yet: once, what the end of this song would do
-  if (!t && reached !== key(to.h, to.i)) { reached = key(to.h, to.i); connect(to.h).catch(() => {}) }
+  if (!t && reached !== key(to.h, to.i)) { reached = key(to.h, to.i); openEarly(to.h) }
 }
+// One that fails is let go of without a word: at the song's turn it is opened anew, and that says what is wrong.
+async function openEarly (hash) {
+  early = hash
+  let t = null
+  try { t = await connect(hash); await whenReady(t) } catch {
+    if (early === hash) early = null
+    if (t && !t.ready && !inUse(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
+  }
+}
+// What waits is let go of once it is neither what follows nor what was asked for: the queue, the order or the library changed.
+function tidyNext () {
+  const { held } = decks
+  if (held && !sameSong(held, S.opening ? { h: S.opening.hash, i: S.opening.idx } : songAfter())) decks.drop()
+}
+const sameSong = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
+decks.changed(() => updateViewing())
 hear('timeupdate', readyNext)
 hear('pause', () => { if (!audio.ended) decks.drop() })
 addEventListener('visibilitychange', () => { if (document.hidden && DEVICE === 'android') decks.drop() })
@@ -6112,7 +6135,7 @@ function drawQueue () {
   const k = queueFocus(had, at, S.queue)
   ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
-function stopAudio () { dud = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
+function stopAudio () { dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 hear('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
@@ -6155,13 +6178,14 @@ function viewingPlayers () {
   return out
 }
 // The open title's page, while this page is in sight: never a torrent this library does not hold (acts)
-// And after it the song that follows the one that plays, so that its beginning is there in time.
+// And after it, near its end, the song that follows the one that plays, so that its beginning is there in time.
 function viewingNext () {
   const v = pageRoute().view
-  const song = dockOn() && songAfter()
+  const song = dockOn() && songNear({ at: audio.currentTime, duration: audio.duration, rate: audio.playbackRate }) && songAfter()
   return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])]
 }
 function updateViewing () {
+  tidyNext()
   if (engine.mode !== 'bridge') return
   const { held } = decks // the other element reads it already
   VW.sender.update(leaseFor([...viewingPlayers(), ...(held ? [{ hash: held.h, idx: held.i, playing: true }] : [])], viewingNext()))

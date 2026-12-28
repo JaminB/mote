@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { createDecks, loadedToEnd, mayLoad } from '../js/decks.js'
+import { createDecks, deviceOf, loadedToEnd, mayLoad } from '../js/decks.js'
 
 const ranges = (...r) => ({ length: r.length, start: n => r[n][0], end: n => r[n][1] })
 
@@ -23,6 +23,9 @@ describe('when the next song may be loaded', () => {
     expect(mayLoad({ ...near, device: 'android' })).toBe(true)
     expect(mayLoad({ ...near, device: 'android', hidden: true })).toBe(false)
     expect(mayLoad({ ...near, device: 'ios' })).toBe(false)
+  })
+  it('an Android device that asks for desktop sites says it is Linux', () => {
+    expect([deviceOf('linux-x64', 5), deviceOf('linux-arm64', 1), deviceOf('linux-x64', 0), deviceOf('windows', 10), deviceOf(null, 5)]).toEqual(['android', 'android', 'linux-x64', 'windows', null])
   })
   it('a hole ahead is not the end', () => {
     expect(loadedToEnd(ranges([0, 50], [60, 200]), 40, 200)).toBe(false)
@@ -110,6 +113,13 @@ describe('the two elements', () => {
   it('the same song asked for again is not loaded twice', () => {
     ready(one); decks.load(one, 'u1')
     expect(made[1].readyState).toBe(4)
+  })
+  it('tells of a song loaded and let go of, once each, and not of one taken', () => {
+    const seen = []
+    decks.changed(() => seen.push(decks.held?.i ?? null))
+    ready(one); decks.load(one, 'u1'); decks.drop(); decks.drop()
+    ready(two); decks.take(two, 'u2')
+    expect(seen).toEqual([1, null, 2])
   })
   it('refused by the browser: back to the first, and one element from then on', () => {
     ready(one); decks.take(one, 'u1'); decks.back(true)

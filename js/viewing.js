@@ -18,6 +18,10 @@ export function newClientId (rand = n => crypto.getRandomValues(new Uint8Array(n
   return Array.from(rand(8), b => b.toString(16).padStart(2, '0')).join('')
 }
 
+/** Seconds before the end from which the next song is named: a bridge fetches up to 64 MB for it, and many a song is left before its end. */
+const NAME_SONG = 90
+export const songNear = ({ at, duration, rate }) => (duration - at) / (rate || 1) <= NAME_SONG
+
 const HASH = /^[0-9a-f]{40}$/
 
 /** The dock's file for the lease: only what is in the audio element. A song that came back after a reload (kept) holds nothing before play. */
@@ -26,8 +30,8 @@ export const dockFile = ({ play }) => play ? { hash: play.hash, idx: play.idx } 
 /**
  * players: [{ hash, idx, playing, pausedFor, ended, hidden }] -> { watch, idle }: lists of [hash, idx],
  * deduplicated, a file watched by one player never idle because of another, at most MAX_ENTRIES each.
- * shown: [{ h, i }] the files the open title's page would play, first first, then the song that follows the one that
- * plays -> `next` (only when there is one): never a file a player holds, at most MAX_NEXT.
+ * shown: [{ h, i }] the files the open title's page would play, first first, then, near its end (songNear), the song after the one
+ * that plays -> `next` (only when there is one): never a file a player holds, at most MAX_NEXT.
  */
 export function leaseFor (players = [], shown = []) {
   const watch = []; const idle = []

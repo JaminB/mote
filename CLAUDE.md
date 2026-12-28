@@ -743,7 +743,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Escape closes both. Not seen in a browser yet: real full screen, Back and the remotes' focus least of all. The next song is loaded into a second element 20 s before the end
   (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
   plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
-  converted file, an iPhone or an Android page out of sight. The song after it is named in the lease's `next` all along. Not
+  converted file, an iPhone or an Android page out of sight. The song after it is named in the lease's `next` in the last
+  90 s of the one that plays. Not
   tried on a phone or in a browser yet. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
