@@ -6,6 +6,11 @@ cd "$(dirname "$0")/.."
 out=emulator-out
 mkdir -p "$out"
 
+# On a developer's build of Android, as the usual emulator image is, every WebView has a door for a debugger and no app can close it
+# (Chromium's SharedStatics.setWebContentsDebuggingEnabled). Phones have a "user" build.
+type=$(adb shell getprop ro.build.type | tr -d '\r')
+[ "$type" = user ] || { echo "::error::this Android is a $type build: it says nothing about phones"; exit 1; }
+
 start () { # <package> <name>: runs, for 20 s
   adb logcat -c
   adb shell am start -W -n "$1/watch.mote.app.MainActivity"
