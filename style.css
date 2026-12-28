@@ -865,6 +865,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .toast.bad { border-left-color: var(--bad); animation-delay: 0s, 6.8s; pointer-events: auto; } /* an error's words can be selected and copied */
 .toast:focus-within { animation: none; } /* it stays while its button has the focus (ui.js) */
 .toast.act { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); animation-delay: 0s, 9.8s; pointer-events: auto; }
+.toast.stay { animation: toast-in var(--dur-2) var(--ease-out); align-items: center; }
 @keyframes toast-in { from { opacity: 0; transform: translateX(-16px); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
 .dropveil { position: fixed; inset: 0; z-index: var(--z-drop); background: var(--veil); box-shadow: inset 0 0 0 1px var(--accent); display: grid; place-items: center;
@@ -1298,6 +1299,33 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
   background: linear-gradient(var(--accent), var(--accent)) 0 100% / 2px 60% no-repeat, linear-gradient(var(--accent), var(--accent)) 4px 100% / 2px 100% no-repeat,
   linear-gradient(var(--accent), var(--accent)) 8px 100% / 2px 40% no-repeat; }
 @media (max-width: 560px) { .theater .upnext { right: var(--s4); left: var(--s4); bottom: var(--s6); width: auto; } }
+
+/* playlists: the picture is up to four album covers, or the name's first letter */
+.mosaic { display: grid; grid-template: 1fr 1fr / 1fr 1fr; overflow: hidden; }
+.mosaic .pic { background: var(--surface) center / cover no-repeat; }
+.mosaic.none { grid-template: 1fr / 1fr; place-items: end start; padding: var(--s3); container-type: inline-size; background: var(--wash); color: var(--accent-hi); }
+.mosaic.none span { font: var(--w-light) 40cqw/1 var(--font-display); }
+.newlist .art { display: grid; place-items: center; background: none; outline: 1px dashed var(--ctl); color: var(--dim); font-size: 28px; }
+.newlist:hover .art { color: var(--text); }
+.cand .cph.mosaic { box-shadow: none; }
+.cand .cph.mosaic.none { padding: var(--s1) var(--s2); }
+.cand[aria-disabled=true] { cursor: default; } .cand[aria-disabled=true] .cn { color: var(--faint); }
+/* one playlist's rows: grip, number, cover, title and artist, album, length, menu */
+.row.trk.pl { grid-template-columns: 28px 28px 40px minmax(0, 1fr) minmax(0, .6fr) auto auto; padding-top: var(--s2); padding-bottom: var(--s2); }
+.pl .grip { position: relative; z-index: 1; min-width: 28px; min-height: 40px; padding: 0; color: var(--faint); cursor: grab; touch-action: none; }
+.pl:hover .grip, .pl .grip:focus-visible { color: var(--text); }
+.pl.held { background: var(--raised); box-shadow: inset 0 0 0 1px var(--accent); }
+.pl.held .grip { color: var(--accent); cursor: grabbing; }
+.pl .al { position: relative; z-index: 1; justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: var(--t-small); }
+a.al:hover { color: var(--text); text-decoration: underline; }
+.pl .dur { min-width: 5ch; text-align: right; }
+.pl .rs .link { position: relative; z-index: 1; }
+.pl.gone .rt { color: var(--faint); }
+.pl.gone .ficon { background: none; outline: 1px dashed var(--line); outline-offset: -1px; color: var(--faint); }
+@media (max-width: 640px) {
+  .row.trk.pl { grid-template-columns: 40px minmax(0, 1fr) auto; }
+  .pl > :is(.grip, .num, .al, .dur) { display: none; }
+}
 
 /* touch screens (last in the file, so it wins over the rules it overrides): every control is at least 44 px; the seek bar gets a bigger thumb and a taller hit area */
 @media (pointer: coarse) {

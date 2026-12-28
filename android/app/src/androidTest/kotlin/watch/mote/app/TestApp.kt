@@ -25,6 +25,11 @@ class TestApp : MoteApp() {
 object FakeBridge : BridgeLib {
   /** Each token starts so (emulator.sh looks for it in the device's log) and is another at each start. */
   private const val HEAD = "00112233445566778899aabb"
+  const val NOTHING = "{\"items\":[]}"
+  @Volatile var downloads = NOTHING
+  @Volatile var refusesStop = false
+  @Volatile var stopTakes = 0L
+  @Volatile var answerTakes = 0L // to "stop fetching"
   val FILM = "film ".repeat(200_000)
   @Volatile var token = ""
     private set
@@ -48,13 +53,18 @@ object FakeBridge : BridgeLib {
   }
 
   private fun answer(c: java.net.Socket) = c.use {
-    val lines = generateSequence(it.getInputStream().bufferedReader()::readLine).takeWhile(String::isNotEmpty).toList()
+    val from = it.getInputStream().bufferedReader()
+    val lines = generateSequence(from::readLine).takeWhile(String::isNotEmpty).toList()
     if (lines.isEmpty()) return@use
     fun header(name: String) = lines.firstOrNull { l -> l.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim()
     val path = lines[0].split(' ')[1]
-    seen += "${header("Host")} ${header("Origin")} $path"
+    val told = if (path.endsWith("/downloads/stop")) String(CharArray(header("Content-Length")?.toInt() ?: 0) { from.read().toChar() }) else ""
+    seen += "${header("Host")} ${header("Origin")} $path$told"
+    if (path == "/$token/downloads/stop") Thread.sleep(answerTakes)
     val (code, body) = when (path) {
       "/$token/ping" -> "200 OK" to "pong"
+      "/$token/downloads" -> "200 OK" to downloads
+      "/$token/downloads/stop" -> if (refusesStop) "500 Internal Server Error" to "" else { downloads = NOTHING; "200 OK" to downloads }
       "/$token/t/${"a".repeat(40)}/2" -> "200 OK" to FILM
       "/$token/t/${"b".repeat(40)}/2" -> "200 OK" to "" // says it is as long as the other, and ends
       "/$token/t/${"d".repeat(40)}/2" -> "200 OK" to "" // larger than any disk
@@ -65,7 +75,7 @@ object FakeBridge : BridgeLib {
     )
   }
 
-  override fun stop(): String { server?.close(); server = null; now++; return """{"v":1,"ok":true}""" }
+  override fun stop(): String { Thread.sleep(stopTakes); server?.close(); server = null; now++; return """{"v":1,"ok":true}""" }
   /** As when the bridge breaks down by itself: its port is free. */
   fun breakDown() { broken = true; stop() }
   override fun waitForChange(seq: Long): String { // a change is seen within a moment

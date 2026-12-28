@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
-import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -15,11 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import watch.mote.core.Json
 import watch.mote.core.Page
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.zip.CRC32
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /**
  * What a plugin gets when it tries to reach the app, the bridge or other apps, in a real WebView: as a plugin installed the way
@@ -170,8 +165,8 @@ class HostileTest : OnScreen() {
   @Test fun otherAddressesInALinkOpenNothing() {
     val here = now("location.href")
     val bad = listOf(
-      "http://example.org/a", "javascript:window.__ran = 1", "intent://example.org/#Intent;scheme=https;end", "market://details?id=a", "tel:1", "file:///sdcard/a",
-      "content://a/b", "data:text/html,a", "blob:${Page.ORIGIN}/a", "https://user@example.org/", "https://127.0.0.1/", bridge("link"),
+      "javascript:window.__ran = 1", "intent://example.org/#Intent;scheme=https;end", "market://details?id=a", "tel:1", "file:///sdcard/a",
+      "content://a/b", "data:text/html,a", "blob:${Page.ORIGIN}/a", "https://user@example.org/", "https://127.0.0.1/", "http://localhost/", "http://${Page.HOST}/", bridge("link"),
     )
     for (address in bad) {
       for (target in listOf("_blank", "_top")) {
@@ -222,46 +217,12 @@ class HostileTest : OnScreen() {
 
   /** Otherwise all of the above would also pass in an app that opens nothing at all. */
   @Test fun aLinkOfThePageOpensInTheBrowser() {
-    for (target in listOf("_blank", "_self", "_top")) {
-      click("https://example.org/page", target)
+    for (address in listOf("https://example.org/page", "http://example.org/page")) for (target in listOf("_blank", "_self", "_top")) {
+      click(address, target)
       until("the link to $target opened nothing") { outside.seen.isNotEmpty() }
-      assertEquals(listOf(view("https://example.org/page")), outside.seen)
+      assertEquals(listOf(view(address)), outside.seen)
       outside.seen.clear()
       assertTrue(loaded())
     }
-  }
-
-  /** A plugin of test/fixtures/android, added as a user does it: the zip, then the question. */
-  private fun install(folder: String, names: List<String>, edit: (String) -> String) {
-    val zip = ByteArrayOutputStream()
-    ZipOutputStream(zip).use { z ->
-      for (name in names) {
-        val bytes = edit(device.context.assets.open("$folder/$name").reader().use { it.readText() }).toByteArray()
-        // stored: only then does Java write the sizes where Mote wants them, before the file
-        z.putNextEntry(ZipEntry(name).apply { method = ZipEntry.STORED; size = bytes.size.toLong(); crc = CRC32().apply { update(bytes) }.value })
-        z.write(bytes)
-        z.closeEntry()
-      }
-    }
-    now("location.hash = '#/settings/plugins'; 0")
-    until("no place to add a plugin") { now("!!document.querySelector('input[type=file][accept^=\".zip\"]')") == "true" }
-    now(
-      """(() => {
-        const bytes = Uint8Array.from(atob('${Base64.encodeToString(zip.toByteArray(), Base64.NO_WRAP)}'), c => c.charCodeAt(0))
-        const files = new DataTransfer()
-        files.items.add(new File([bytes], 'plugin.zip', { type: 'application/zip' }))
-        const input = document.querySelector('input[type=file][accept^=".zip"]')
-        input.files = files.files
-        input.dispatchEvent(new Event('change'))
-      })()""",
-    )
-    try {
-      until("no question before the install") { now("!!document.querySelector('#pin-go')") == "true" }
-    } catch (e: AssertionError) {
-      throw AssertionError(e.message + "; the page says: " + now("document.body.innerText.slice(-600)"))
-    }
-    now("document.querySelector('#pin-go').click()")
-    until("the plugin was not installed") { now("!document.querySelector('#pin-go')") == "true" }
-    Thread.sleep(2000)
   }
 }
