@@ -11,11 +11,11 @@ import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf, picksThatCount } from './shelves.js'
 import * as PO from './playorder.js'
 import { rowMenu } from './rowmenu.js'
-import { createKeeper, hearAgain, without } from './comeback.js'
+import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
-import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
+import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -42,7 +42,7 @@ import { BOX_ONLY } from './front.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
-import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
+import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, whoLists, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
   ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -1130,15 +1130,26 @@ const rowMenuBtn = t => {
   const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k: 'm:' + key(t.ref.h, t.ref.i) } })
   return b
 }
+const rowEntries = () => rowMenu({ ...ROW.menu.ctx, queueFull: S.queue.length >= PO.QUEUE_MAX, dockEmpty: !dockHolds() })
+// Open while the queue gets full or gets room again: its entries say so in place.
+function tellRowMenu () {
+  if (!ROW.menu) return
+  for (const { id, why, note } of rowEntries()) {
+    const b = rowMenuEl.querySelector(`[data-k="${id}"]`)
+    if (!b) continue
+    if (why) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled')
+    b.lastChild.textContent = why || note || ''
+  }
+}
 function openRowMenu (btn, t, ctx = { kind: 'song' }) {
   closeRowMenu(false)
-  const list = rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX })
-  ROW.menu = { btn, k: btn.dataset.k }
+  ROW.menu = { btn, k: btn.dataset.k, ctx }
+  const list = rowEntries()
   btn.setAttribute('aria-expanded', 'true')
-  const act = a => { if (a.why) return; closeRowMenu(); ROW_ACTS[a.id](t) }
+  const act = ({ id }) => { const a = rowEntries().find(a => a.id === id); if (a?.why) return; closeRowMenu(); if (a) ROW_ACTS[id](t) }
   rowMenuEl.replaceChildren(
     h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
-    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why || a.note)))))
+    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', data: { k: a.id }, role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why || a.note)))))
   Object.assign(rowMenuEl.style, { left: '0', top: '0' }) // where the last one stood may be off this window, and widen it
   rowMenuEl.hidden = false
   placeMenu(rowMenuEl, btn.getBoundingClientRect())
@@ -5552,6 +5563,7 @@ function renderDock () {
   DS.focus = null
 }
 function drawDock () {
+  tellRowMenu()
   if (onItsWay()) return drawOpening()
   SB = null
   if (!S.play) { markNowPlaying(); clearMediaKeys(); if (S.over) return drawOver(); if (S.kept) return drawKept(); setFull(false); dock.hidden = true; document.body.classList.remove('has-dock'); return }
@@ -5738,10 +5750,12 @@ function songsFor (order) {
 // A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
 const inReach = ({ h: hh, i, q }) => {
   const here = isSong(hh, i)
+  const who = !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album' && whoLists(hh, sourcesOf())
   return reach({
     here,
     queued: !!q,
-    far: !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album',
+    far: who === 'here',
+    away: who === 'away',
     held: lib.has(hh),
     listed: !!lib.get(hh)?.files?.length,
     removed: !lib.has(hh) && lib.stampOf(hh) != null,
@@ -5764,6 +5778,7 @@ function stepSong (why, now) {
   if (to.song?.q) cleared = null
   if (to.gone) toast(goneWords(to.gone))
   if (to.again && S.kept) { setOrder(to.order); S.kept.from = 0; if (to.play) playKept(); else renderDock(); return } // nothing in the element to start again
+  if (!to.song && !to.again) return drawModes() // the end: only the queue has changed
   if (to.again) { setOrder(to.order); drawModes(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
   openFile(to.song.h, to.song.i, to.order)
@@ -5798,6 +5813,7 @@ function songButtons () {
 // In place, not with the whole dock: the focus stays on the button pressed.
 function drawModes () {
   keepMusic()
+  tellRowMenu()
   const now = SB && songNow()
   if (!now) return
   const { shuffle, repeat } = modes()
@@ -5813,7 +5829,8 @@ function drawModes () {
   SB.queue.title = 'Queue' + (S.queue.length ? ': ' + plural(S.queue.length, 'song') : '')
   SB.queue.setAttribute('aria-label', SB.queue.title)
   PV.q.title = SB.queue.title + ' (q)'; PV.q.setAttribute('aria-label', SB.queue.title)
-  SB.next = !!songStep('next', now)
+  const on = songStep('next', now)
+  SB.next = !!(on?.song || on?.again)
   SB.fwd.disabled = !SB.next
   if (QP) drawQueue()
   padSoon()
@@ -5890,9 +5907,10 @@ let goneSoon = 0; let goneTimer = 0
 function dropKept () { S.kept = null; renderDock() }
 
 /* the queue (playorder.js): what plays before the order goes on, and the dialog that shows both */
+const dockHolds = () => !!(S.play || S.opening || S.kept)
 const queueId = () => 'q' + newSeed().toString(36) + Date.now().toString(36)
 function queueSong (ref, front = false) {
-  const to = enqueue({ queue: S.queue, song: ref, id: queueId(), front, dock: { any: !!(S.play || S.opening || S.kept), song: !!SB, ended: audio.ended && !onItsWay() }, repeat: modes().repeat, far: !lib.has(ref.h) })
+  const to = enqueue({ queue: S.queue, song: ref, id: queueId(), front, dock: { any: dockHolds(), song: !!SB, ended: audio.ended && !onItsWay() }, repeat: modes().repeat, far: !lib.has(ref.h) })
   if (to.act === 'play') return void openFile(ref.h, ref.i)
   if (to.act === 'full') return toast(to.say, 'bad')
   S.queue = to.queue
@@ -5907,9 +5925,12 @@ function clearQueue () {
   queueMoved()
 }
 function unclearQueue () {
+  const all = S.queue.length + cleared.length
   S.queue = unclear(S.queue, cleared)
   cleared = null
-  queueMoved(plural(S.queue.length, 'song') + ' in the queue again')
+  const said = backWords(S.queue.length, all)
+  if (all > S.queue.length) toast(said)
+  queueMoved(all > S.queue.length ? '' : said)
   // pressed in the message, over the open dialog: the button is gone, and the focus belongs in here
   if (QP && !QP.parentElement.contains(document.activeElement)) QP.parentElement.focus()
 }
@@ -7925,6 +7946,7 @@ async function loadRemotes () {
 // A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
 function sourcesMoved (was) {
   if (sourcesSig() === was) return
+  drawModes() // a queued song may be there again, or away
   const r = pageRoute()
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (calm && REFRESH_VIEWS.has(r.view)) refreshSection()
@@ -9211,8 +9233,6 @@ const STORE_WORDS = {
   write: 'Could not save file lists in this browser. They are listed again when a torrent opens.'
 }
 lib.onError(kind => {
-  // the player's state is the first thing to give when the library does not fit (once: nothing is written after it)
-  if ((kind === 'index' || lib.status().legacy) && NOW.giveWay()) return void lib.flush()
   const k = STORE_WORDS[kind] ? kind : 'index'; if (!warned.has(k)) { warned.add(k); toast(STORE_WORDS[k], 'bad') }
 })
 // Above the start: from here on the module waits, and what runs meanwhile finds every const and let ready (lint:
@@ -9246,7 +9266,8 @@ addEventListener('storage', e => { hearing.then(() => e.key === MANIFEST ? lib.r
 const idb = await openIdb()
 lib.configure({
   backend: idb,
-  lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined
+  lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined,
+  spare: [NOW_KEY] // the music after a reload: the library comes first
 })
 await lib.load()
 // Audiobooks indexed before .m4b was known as audio: their file lists are read again, once per browser.

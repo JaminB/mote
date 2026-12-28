@@ -853,6 +853,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .toast { background: var(--raised); border: 1px solid var(--line); border-left: 2px solid var(--accent); border-radius: var(--r); padding: var(--s3) var(--s4);
   font-size: var(--t-small); line-height: 1.4; animation: toast-in var(--dur-2) var(--ease-out), toast-out 200ms ease-in 3.6s forwards; }
 .toast.bad { border-left-color: var(--bad); animation-delay: 0s, 6.8s; pointer-events: auto; } /* an error's words can be selected and copied */
+.toast:focus-within { animation: none; } /* it stays while its button has the focus (ui.js) */
 .toast.act { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); animation-delay: 0s, 9.8s; pointer-events: auto; }
 @keyframes toast-in { from { opacity: 0; transform: translateX(-16px); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }

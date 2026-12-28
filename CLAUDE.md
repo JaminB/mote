@@ -741,7 +741,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   there. The order names only the library's own songs (`localCat`), never another bridge's. Seed, history and queue come back after
   a reload (`comeback.js`, `S.kept`): the song stands in the dock paused, and until play there is no lease, no torrent and no
   request for it. What the pass had played is stored as the exceptions from "all up to here", at most 500; beyond that a
-  title can come twice. Not seen in a browser yet. Its full screen is the playing view (`playing.js`, `PV` in app.js; a book
+  title can come twice. Its full screen is the playing view (`playing.js`, `PV` in app.js; a book
   keeps the dock's own): the parts in `PV_PARTS` stay in the dock for the whole visit and are hidden without `.pv`, the rest
   of the dock is its foot. Its stage shows the cover from the stored picture (at most 320 px, so small on a dense display)
   and the words, both still. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
@@ -750,12 +750,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
-  is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys and
-  layout have not been seen in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+  is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys,
+  queue and comeback were seen in headless Chrome with a stand-in bridge. Headset and lock-screen buttons, a phone and a remote have not been tried.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
   step that plays it, not once it has loaded, so what the user changes meanwhile stands; one that never loads is gone from both.
-  One whose Mote is not connected is passed over and stays, one that is in no library leaves (`queue.js` reach). Books and other sound files never read it. Its dialog and the row menu (`rowmenu.js`, drawn like
-  the disk choice) have not been seen in a browser yet.
+  One whose Mote is not connected is passed over and stays, one that is in no library leaves (`queue.js` reach). Books and other sound files never read it. Its row menu is `rowmenu.js`, drawn like
+  the disk choice.
 * Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
   tests, never against the sites. Films are asked at Cinemeta (`v3-cinemeta.strem.io`), shows at TVmaze (`api.tvmaze.com`)
   and, when TVmaze has no picture for one or does not know it, at Cinemeta; albums at Apple (itunes.apple.com). Each request

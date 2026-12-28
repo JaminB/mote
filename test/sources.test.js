@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  ALL, HERE, MERGE_LIMITS, counts, normalFilter, merge, sourceList, anyListed, findRemote, itemOrigin, badgeOf, canAct,
+  ALL, HERE, MERGE_LIMITS, counts, normalFilter, merge, sourceList, anyListed, findRemote, whoLists, itemOrigin, badgeOf, canAct,
   sameKeys, sameRemote, addedMs, mergeHits, ownShow, listsSig
 } from '../js/sources.js'
 import { checkListing, entryOf } from '../js/remotes.js'
@@ -126,6 +126,19 @@ describe('sources: sourceList', () => {
     expect(l[2]).toMatchObject({ state: 'revoked', count: 0 })
     expect(l[3]).toMatchObject({ state: 'asking', count: 1 })
     expect(sourceList({})).toHaveLength(2)
+  })
+  it('whoLists: a bridge that answers, whatever another one does; one that is away only when none answers', () => {
+    const a = { h: H(1) }
+    const listings = new Map([['r1', { entries: [a] }], ['r2', { entries: [a, { h: H(2) }] }]])
+    const ask = (h, r1, r2) => whoLists(h, { remotes: [{ id: 'r1' }, { id: 'r2' }], listings, status: new Map([['r1', r1], ['r2', r2]]) })
+    expect(ask(H(1), 'offline', 'online')).toBe('here')
+    expect(ask(H(2), 'offline', 'online')).toBe('here')
+    expect(ask(H(2), 'online', 'offline')).toBe('away')
+    expect(ask(H(1), 'offline', 'offline')).toBe('away')
+    expect(ask(H(1), 'revoked', 'offline')).toBe('away')
+    expect(ask(H(1), 'revoked', 'revoked')).toBe(null)
+    expect(ask(H(3), 'online', 'online')).toBe(null)
+    expect(whoLists(H(1), {})).toBe(null)
   })
   it('findRemote: the first merged list that has it, never a revoked one', () => {
     const a = e(1); const b = e(1, 2); const c = e(2)

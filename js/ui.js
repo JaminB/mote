@@ -82,7 +82,9 @@ export function toast (msg, kind = '', act = null) {
   const t = h('div', { class: 'toast ' + (act ? 'act ' : '') + kind, role: kind === 'bad' ? 'alert' : null }, msg,
     act && h('button', { class: 'link', type: 'button', data: { pad: 'skip' }, onclick: () => { t.remove(); act.run() } }, act.label))
   document.getElementById('toasts').append(t)
-  setTimeout(() => t.remove(), act ? 10000 : kind === 'bad' ? 7000 : 3800)
+  // the focus is on its button: it goes once the focus has moved on
+  const gone = () => t.contains(document.activeElement) ? t.addEventListener('focusout', gone, { once: true }) : t.remove()
+  setTimeout(gone, act ? 10000 : kind === 'bad' ? 7000 : 3800)
 }
 // Read by the same live region, never drawn: for a change the screen already shows.
 export function say (msg) {
