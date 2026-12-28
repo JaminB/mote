@@ -788,7 +788,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   The record's cover does not turn and the hills are slow: a turning fine pattern flickers, and hills stand in front of other colours.
   A plugin's scene (`contributes.visuals`, API level 8) never says how fast: `visual-scene.js` gives fast values to the first layers in `a` or `bg` and to thin ones by `quick()`,
   and holds all others together to `SWEPT` px² of moved edges and `FADE` of strength a second (the sum that proves it is in its header; the slow values alone let stripes flicker).
-  A new shape needs its line in `sweeps` and `reach`, no upper bound guessed, and a hostile scene in `test/visual-scene.test.js`. The plugin gets nothing back, and no error text but Mote's.
+  A new shape is worked out in `formOf`, which both the drawing and the count take, and needs its line in `sweeps`, `around` and `paints`, no upper bound guessed: the test that compares the count with the pixels runs over every shape by itself. Give it a hostile scene in `test/visual-scene.test.js` too. The plugin gets nothing back, and no error text but Mote's.
   In the playing view (`VZ` in app.js) the cover is the default (preference `picture`); nothing is captured until another is chosen, and back on it the canvas is 1 × 1, the context and the bitmap are closed (the captured stream stays: once for each element). The preference `hear` 0 turns the listening off.
   The three small bars (`body.sounding`) are CSS and say that a song plays, not what is heard. No browser or phone has run any of this yet: whether `captureStream` leaves the sound alone on a phone least of all.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
