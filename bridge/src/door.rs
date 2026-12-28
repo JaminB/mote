@@ -155,6 +155,11 @@ impl Door {
         self.open.is_some()
     }
 
+    /// Wanted, and nobody has tried to open it yet.
+    pub fn waits(&self) -> bool {
+        self.wanted() && self.open.is_none() && !self.tried
+    }
+
     /// What came of opening it. Turned off meanwhile: it is closed again.
     pub fn tried(&mut self, open: Option<(u16, tokio::task::JoinHandle<()>)>, in_use: Vec<u16>) {
         self.close();
