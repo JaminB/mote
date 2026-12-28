@@ -1405,15 +1405,18 @@ Added in 0.10.2 (`door.rs`), Windows and Linux. Only the choice is there so far:
 or both, nothing else. Answers with `GET /bridge`'s body once it is saved; `400` for another body, `409` where
 `door` of `GET /bridge` is `null`, `500` when it could not be saved (nothing changes then).
 
-`on` (default `true`): the owner's choice. `told`: the owner was told about it once. `last`: when a browser was given
+`on` (default `true`): the owner's choice. `told`: the owner has seen on a page that there is such a thing, and how to
+turn it off. **It opens only when both are `true`**: a page of a paired browser shows the notice and sends
+`{"told": true}` once it was really on the screen, never before, and never for a plugin or a remote. `last`: when a browser was given
 the pairing, at most the last 8 times (Unix seconds). `unreadable`: `door.json` or `settings.json` when that file could
-not be read at this start; it then stays shut whatever `on` says. For `door.json` until `{"on": true}` is saved, for
+not be used at this start; it then stays shut whatever `on` says. For `door.json` until `{"on": true}` is saved, for
 `settings.json` until the next start that can read it.
 
 It is kept in `<data>/door.json` (`{"v":1,"on","told","last"}`, through `door.json.tmp`), not in `settings.json`: a
-bridge before 0.10.2 would set that file aside for a field it does not know. A `door.json` that cannot be read is
+bridge before 0.10.2 would set that file aside for a field it does not know. A `door.json` with anything else in it is
 copied to `door.json.unusable-<time>` and replaced by one that says off, so the next start is off too; if it cannot be
-replaced it stays, and the next start finds it unreadable again.
+replaced it stays, without a copy, and the next start finds it again. One that could not be read (another program had
+it) is left as it is: off for this run, and until `on` is sent `{"told": true}` alone answers `500`.
 
 A page will look on 16683, 21683 and 26683, so a save that moves `peerPort` to one of them is refused (`400`
 `peerPort is a port where browsers look for the bridge`). One that was saved before 0.10.2 stays in use, other settings

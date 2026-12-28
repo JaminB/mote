@@ -567,7 +567,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 `pick_prerolls`: 2 torrents, 4 files) (tested)
                 downloads.rs stream first and "fetching now": holds, levels, rows, rates, the list (tested)
                 door.rs <data>/door.json: may browsers here find the bridge without its link (tested in a temp dir;
-                unreadable means off, at the next start too; no listener yet)
+                unusable means off; no listener yet, and it will open only when `on` and `told` are both true)
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
                 every function that changes the system does nothing in a debug build)
