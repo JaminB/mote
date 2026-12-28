@@ -5662,10 +5662,10 @@ function passNow (order) {
   const stands = songsFor(order)
   return PO.passOf(stands.songs, stands.order, true)
 }
-let held = new Set() // DO.heldOf, as of the last change here
+let ours = new Set() // DO.heldOf, as of the last change here
 function keepMusic () {
   if (!cameBack) return
-  held = DO.heldOf(S, lib.has)
+  ours = DO.heldOf(S, lib.has)
   const now = songNow()
   const order = now && !leftUs(now.h) ? now.order : null
   NOW.save({ order, queue: S.queue }, () => ({ pass: passNow(order), picks: picksThatCount(localCat(), order.picks) }))
@@ -5712,8 +5712,8 @@ lib.onChange(() => {
   if (!cameBack) return
   // not songNow: that asks the catalog, which is built again after every change
   // removed here: gone also when a linked Mote has it, or its turn would add it again without a press
-  const left = DO.leave(S, hh => (held.has(hh) && !lib.has(hh)) || leftUs(hh))
-  held = DO.heldOf(S, lib.has)
+  const left = DO.leave(S, hh => (ours.has(hh) && !lib.has(hh)) || leftUs(hh))
+  ours = DO.heldOf(S, lib.has)
   if (!left) return
   if (left.queued) { // many torrents removed at once are told one by one, and said once
     goneSoon += left.queued
