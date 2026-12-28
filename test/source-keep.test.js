@@ -46,7 +46,7 @@ describe('source-keep: a list its site is asked for rarely', () => {
     s.t += 31 * MIN
     expect(await s.tab().ask('k', 1800, ask)).toMatchObject({ items: [{ id: '1' }], at: s.t, until: s.t + 30 * MIN })
   })
-  it.each([[busy(404), PAUSE.failed], [busy(500), PAUSE.failed], [busy(429), PAUSE.busy], [busy(503), PAUSE.busy]])('%s: a longer pause, the old rows stay, nothing is tried again by itself', async (err, times) => {
+  it.each([[busy(404), PAUSE.failed], [busy(200), PAUSE.failed], [Object.assign(new Error('redirected'), { code: 'host' }), PAUSE.failed], [busy(500), PAUSE.failed], [busy(429), PAUSE.busy], [busy(503), PAUSE.busy]])('%s: a longer pause, the old rows stay, nothing is tried again by itself', async (err, times) => {
     const s = shared(); const ask = site(rows('1'), err, rows('2'))
     await s.tab().ask('k', 1800, ask)
     s.t += 30 * MIN

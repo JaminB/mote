@@ -437,7 +437,7 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
       if (w.offline) throw new TypeError('network')
       const status = w.status[path] || 200
       if (status !== 200) return new Response(null, { status })
-      return path === '/feed' ? new Response(JSON.stringify(w.body), { status, headers: { 'content-type': 'application/json' } }) : new Response(torrent, { status })
+      return path === '/feed' ? new Response(JSON.stringify(w.body), { status, headers: { 'content-type': 'application/json' } }) : new Response(w.file || torrent, { status })
     }
     // one more tab of the browser, or the same one after a reload: the store is all they share
     w.tab = async () => {
@@ -545,6 +545,21 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
       w.t += 31 * 60000
       await read(w, a)
       expect(w.since, String(bridge)).toBe(bridge ? new Date(T0).toUTCString() : null)
+    }
+  })
+  it('a page instead of the .torrent, or one too large, waits as an error of the site does', async () => {
+    for (const [file, why] of [['<html>are you a robot?</html>', 'not a .torrent'], ['x'.repeat(2 * 1024 * 1024 + 1), 'larger than 2 MiB']]) {
+      const w = world(); const a = await w.tab()
+      await read(w, a)
+      w.file = file
+      await expect(a.play('1')).rejects.toThrow(why)
+      w.file = null
+      w.t += 59 * 60000
+      await expect(a.play('1')).rejects.toThrow('did not give this one')
+      expect(w.asked).toEqual(['/feed', '/1.torrent'])
+      w.t += 2 * 60000
+      await a.play('1')
+      expect(w.played).toHaveLength(1)
     }
   })
   it('an address asks nothing: a show that is not kept is no longer listed', async () => {
