@@ -5804,6 +5804,16 @@ async function sourceResult (pid, x, provider) {
   return { magnet: link.magnet, fields }
 }
 const pageActions = {
+  // a tab of shelves got another one: drawn again only while it is still the one on screen
+  changed: (pid, tab) => { const r = pageRoute(); if (r.view === 'plugin' && r.pid === pid && r.tab === tab) showPluginTab(r) },
+  // asked of the bridge once per torrent, only for a plugin the user gave "health" to
+  sharing: (hash, pid, tab) => {
+    if (engine.mode !== 'bridge' || HL.on === false || !holdsHealth(PL.host.get(pid)?.rec.granted)) return null
+    const known = HL.cache.get(hash)
+    if (known && known.facts.state !== 'pending') return known.facts.s ?? null
+    healthForPlugins.available().then(on => on && healthForPlugins.check([hash])).then(() => pageActions.changed(pid, tab), () => {})
+    return 'asking'
+  },
   open: async (fields, pid) => { const link = sourceLink(fields, rulesOf(pid)); if (!link || !(await openFromPlugin(link.magnet, pid, fields))) throw new Error('no torrent for this item'); return true },
   add: (fields, pid) => {
     const link = sourceLink(fields, rulesOf(pid))

@@ -559,6 +559,7 @@ export function createSource (def, deps) {
     async list (id, input = {}) {
       const q = hasOwn(def.lists, id) ? def.lists[id] : null
       if (!q) throw fail(`${def.name} has no list "${String(id).slice(0, 40)}"`)
+      if (q.items) return { items: (input.page || 1) > 1 ? [] : q.items.map(x => ({ ...x })), more: false, dropped: [] } // written out
       return runQuery(q, { ...input, query: '' }, JSON.stringify(['l', id, input.kind || '', input.sort || '']))
     },
     /** A result's detail (opts.signal stops it). */
