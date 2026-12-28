@@ -16,8 +16,10 @@ export const NARROW = 760
 const FETCH_TITLE = 'What the bridge is fetching to warm or keep'
 const NO_BRIDGE = 'WebRTC peers only. Select for bridge setup.'
 
-/** The bridge mark: a dot. guide: a press opens how to get the bridge, else it goes to href. looking: a paired page has not found it yet. */
-export function bridgeMark ({ bridge = false, looking = false, info = null } = {}) {
+/** The bridge mark: a dot. guide: a press opens how to get the bridge, else it goes to href. looking: a paired page has not found it yet. app: inside the Android app. */
+export function bridgeMark ({ bridge = false, looking = false, info = null, app = false } = {}) {
+  // the Android app has its bridge: nothing to get, the page about it says how it is
+  if (app && !bridge) return { id: 'mode', shown: true, live: false, text: LOOK_TEXT.pill, title: LOOK_TEXT.line, href: href.bridge(), guide: false }
   return bridge
     ? { id: 'mode', shown: true, live: true, text: 'bridge', title: pillTitle(info), href: href.bridge(), guide: false }
     : { id: 'mode', shown: true, live: false, text: looking ? LOOK_TEXT.pill : 'webrtc', title: looking ? LOOK_TEXT.title : NO_BRIDGE, href: null, guide: true }
@@ -58,6 +60,7 @@ export function remoteMark ({ remotes = [], control = null } = {}) {
 /**
  * facts: {
  *   bridge, info:  a bridge is connected (not given: not known yet), and what it last said about itself (or null)
+ *   app:           inside the Android app (host.js)
  *   looking:       a paired page without its bridge is looking for it
  *   fetching:      fetchingWord() of disk.js, '' when nothing is fetched
  *   remotes:       names of the phones connected to this Mote

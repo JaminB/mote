@@ -10,6 +10,8 @@ import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plu
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf } from './shelves.js'
 import * as PO from './playorder.js'
+import { rowMenu } from './rowmenu.js'
+import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -18,8 +20,8 @@ import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT 
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { frontModel, pluginIn, FRONT_TEXT, FRONT_COLS } from './front.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
+import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
@@ -32,11 +34,11 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { BOX_ONLY } from './front.js'
+import { HOST, HOST_TEXT, channelFor, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
-import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
+import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, whoLists, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
   ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -89,7 +91,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, itemActions, panelArgs, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -203,6 +205,7 @@ const S = {
   cur: null, // infohash currently shown
   play: null, // { hash, idx } audio in the dock
   order: null, // the order of the song in the element (playorder.js), null for anything else
+  queue: [], // the songs to play before the order goes on (playorder.js); it stays when another song is pressed
   next: [], // [{ h, i }] what pressing play on the open title's page would read (the viewing lease's next)
   opening: null, // { hash, idx, at, order }: audio asked for and not yet in the element; the dock says what it waits for
   video: null, // { hash, idx } video in the theater
@@ -793,7 +796,7 @@ async function resumeFiles (refs) {
 
 /* ---- the header's marks and words (js/topbar.js says what and where, this draws it) ---- */
 const narrowBar = matchMedia(`(max-width: ${NARROW}px)`)
-const HEAD = { narrow: narrowBar.matches }
+const HEAD = { narrow: narrowBar.matches, app: !!HOST }
 narrowBar.addEventListener('change', () => header({ narrow: narrowBar.matches }))
 // what: the facts that changed. Called on every tick of a download, so it writes only what differs.
 function header (what) {
@@ -1036,26 +1039,30 @@ function placeChoice () {
     const art = (e.el.querySelector('.art') || e.el).getBoundingClientRect()
     r = { left: art.right - 32, right: art.right - 8, top: art.bottom - 32, bottom: art.bottom - 8 }
   }
+  placeMenu(diskMenu, r)
+}
+function placeMenu (menu, r) {
   const w = document.documentElement.clientWidth
-  diskMenu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
-  const p = menuPlace(r, { w: diskMenu.offsetWidth, h: diskMenu.offsetHeight }, {
+  menu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
+  const p = menuPlace(r, { w: menu.offsetWidth, h: menu.offsetHeight }, {
     w, h: innerHeight, top: $('header.top').getBoundingClientRect().bottom, bottom: dock.hidden ? 0 : dock.offsetHeight
   })
   diskVeil.hidden = !p.sheet
   if (p.sheet && !onSheetEntry()) history.pushState({ ...history.state, moteSheet: true }, '')
   // in the page, not on the window: it scrolls with its tile
-  Object.assign(diskMenu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
+  Object.assign(menu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
 }
 // A phone's Back closes the sheet: while one is open it has a history entry of its own, of the same address and depth.
 // However it closes, the entry goes with it; one left behind (another page came while it was open, a reload) is stepped
 // over when it is met.
 const onSheetEntry = () => history.state?.moteSheet === true
 addEventListener('popstate', () => {
-  if (!DK.menu) { if (onSheetEntry()) history.back() } else if (!onSheetEntry() && !diskVeil.hidden) closeChoice()
+  if (!DK.menu && !ROW.menu) { if (onSheetEntry()) history.back() } else if (!onSheetEntry() && !diskVeil.hidden) { closeChoice(); closeRowMenu() }
 })
 if (onSheetEntry()) history.back()
 // After a redraw the choice belongs to the new tile of the same name; without one it closes.
 function followChoice () {
+  followRowMenu()
   const m = DK.menu
   if (!m || m.e.el.isConnected) return
   const e = DK.ids.get(m.e.id)
@@ -1096,7 +1103,7 @@ diskMenu.addEventListener('focusout', ev => {
   if (!m || m.filling || m.e.btn?.contains(ev.relatedTarget)) return // a press on its own corner: the click closes it
   if (menuClosesOnFocusOut(true, diskMenu.contains(ev.relatedTarget))) closeChoice(false)
 })
-diskVeil.addEventListener('click', () => closeChoice())
+diskVeil.addEventListener('click', () => { closeChoice(); closeRowMenu() })
 addEventListener('resize', () => { if (DK.menu) placeChoice() }, { passive: true })
 document.addEventListener('pointerdown', ev => {
   DK.swallow = null
@@ -1116,6 +1123,76 @@ view.addEventListener('click', ev => {
   const e = DK.of.get(b.closest('.tile, .row'))
   if (DK.menu?.e === e) closeChoice(); else openChoice(e)
 }, true)
+/* the menu at the end of a row (rowmenu.js says what is in it): the same popover, or the same sheet */
+const rowMenuEl = $('#row-menu')
+const ROW = { menu: null } // { btn, k: its focus key }
+const ROW_ACTS = { 'play-next': t => queueSong(t.ref, true), 'queue-add': t => queueSong(t.ref) }
+const rowMenuBtn = t => {
+  const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k: 'm:' + key(t.ref.h, t.ref.i) } })
+  return b
+}
+const rowEntries = () => rowMenu({ kind: 'song', queueFull: S.queue.length >= PO.QUEUE_MAX, dockEmpty: !dockHolds() })
+// Open while the queue gets full or gets room again: its entries say so in place.
+function tellRowMenu () {
+  if (!ROW.menu) return
+  const items = rowMenuEl.querySelectorAll('.di')
+  rowEntries().forEach(({ why }, n) => {
+    if (why) items[n].setAttribute('aria-disabled', 'true'); else items[n].removeAttribute('aria-disabled')
+    items[n].lastChild.textContent = why
+  })
+}
+function openRowMenu (btn, t) {
+  closeRowMenu(false)
+  const list = rowEntries()
+  ROW.menu = { btn, k: btn.dataset.k }
+  btn.setAttribute('aria-expanded', 'true')
+  const act = ({ id }) => { if (rowEntries().find(a => a.id === id).why) return; closeRowMenu(); ROW_ACTS[id](t) }
+  rowMenuEl.replaceChildren(
+    h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
+    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why)))))
+  Object.assign(rowMenuEl.style, { left: '0', top: '0' }) // where the last one stood may be off this window, and widen it
+  rowMenuEl.hidden = false
+  placeMenu(rowMenuEl, btn.getBoundingClientRect())
+  rowMenuEl.querySelector('.di').focus({ preventScroll: true })
+}
+function closeRowMenu (refocus = true) {
+  const m = ROW.menu
+  if (!m) return
+  ROW.menu = null
+  rowMenuEl.hidden = diskVeil.hidden = true
+  if (onSheetEntry()) history.back()
+  m.btn.setAttribute('aria-expanded', 'false')
+  if (refocus) m.btn.focus({ preventScroll: true })
+}
+// After a redraw the menu belongs to the same song's new button; without one it closes.
+function followRowMenu () {
+  const m = ROW.menu
+  if (!m || m.btn.isConnected) return
+  const b = view.querySelector(`[data-k="${CSS.escape(m.k)}"]`)
+  if (!b) return closeRowMenu(false)
+  m.btn = b
+  b.setAttribute('aria-expanded', 'true')
+  placeMenu(rowMenuEl, b.getBoundingClientRect())
+}
+rowMenuEl.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); ev.stopPropagation(); return closeRowMenu() }
+  const items = [...rowMenuEl.querySelectorAll('.di')]
+  const to = rovingIndex(ev.key, items.indexOf(document.activeElement), items.length, { vertical: true })
+  if (to == null) return
+  ev.preventDefault(); ev.stopPropagation()
+  items[to].focus()
+})
+rowMenuEl.addEventListener('focusout', ev => {
+  if (ROW.menu && !ROW.menu.btn.contains(ev.relatedTarget) && menuClosesOnFocusOut(true, rowMenuEl.contains(ev.relatedTarget))) closeRowMenu(false)
+})
+addEventListener('resize', () => { if (ROW.menu) placeMenu(rowMenuEl, ROW.menu.btn.getBoundingClientRect()) }, { passive: true })
+addEventListener('hashchange', () => closeRowMenu(false))
+document.addEventListener('pointerdown', ev => {
+  if (!ROW.menu || ev.target === diskVeil || rowMenuEl.contains(ev.target) || ROW.menu.btn.contains(ev.target)) return
+  closeRowMenu()
+  if (ev.button === 0) DK.swallow = { el: view } // that press only closes, as with the choice
+}, true)
+
 // What has a use of its own under a right click or a held finger: a row's other buttons and links, and selected text.
 function ownUse (e, ev) {
   const b = ev.target.closest?.('button, a, input, select')
@@ -1695,6 +1772,7 @@ async function drawRoute () {
 }
 
 async function handlePairing (str) {
+  if (HOST) { putPage(''); toast(HOST_TEXT.noPairing); return showSection(parseRoute('')) }
   const [port, token] = str.split('.')
   putPage('') // the token never lingers in the URL
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
@@ -1758,11 +1836,12 @@ async function bridgeHelp (pick, got = false) {
 let platform = null // currentPlatform(), read once at boot
 // Install offer state (see "installed app" near the end); homeView reads it during boot.
 const INST = { prompt: null, installed: false, dismissed: false }
-const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
+const standalone = () => !!HOST || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
 function installState () {
   return installOffer({ prompt: !!INST.prompt, standalone: standalone(), installed: INST.installed, dismissed: INST.dismissed, platform })
 }
 const noticeFor = view => bridgeNotice({
+  app: !!HOST,
   bridge: engine.mode === 'bridge', looking: LOOK.on, platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: view === 'home' && nothingHere()
 })
 
@@ -1803,7 +1882,7 @@ let joinWaits = null // { j, el }: a scanned link whose dialog waits for the bri
 const joinHere = () => joinWaits?.el.isConnected ? joinWaits.j : null
 const mayUse = () => mayLook({ busy: inPage(), typing: typing(), dialog: !$('#modal').hidden, waits: !!joinHere() })
 let refusesUs = false // the last look found a bridge that answers only Mote's old address
-const lookText = () => lookWords({ waited: LOOK.waited(), held: inPage(), refused: refusesUs ? refusedWords(platform) : '' })
+const lookText = () => lookWords({ waited: LOOK.waited(), held: inPage(), refused: refusesUs ? refusedWords(platform) : '', silent: HOST ? HOST_TEXT.silent : '' })
 const LOOK = createLooker({
   paired: engine.paired,
   connected: () => engine.mode === 'bridge',
@@ -1814,8 +1893,9 @@ const LOOK = createLooker({
 addEventListener('visibilitychange', () => { if (!document.hidden) LOOK.wake() })
 addEventListener('online', () => LOOK.wake())
 // The words where a view has no bridge: this page is looking for it, or (never paired) what the view says itself.
-const noBridge = (...said) => h('p', { class: 'quietline' }, ...(LOOK.on ? [h('span', { class: 'looking', role: 'status' }, lookText())] : said), ' ',
-  h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, LOOK.on ? 'bridge setup' : 'get the bridge'))
+const setupLink = (text = 'get the bridge') => !HOST && h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, text) // never inside the app
+const noBridge = (...said) => h('p', { class: 'quietline' }, ...(LOOK.on || HOST ? [h('span', { class: 'looking', role: 'status' }, lookText())] : said), ' ',
+  setupLink(LOOK.on ? 'bridge setup' : undefined))
 // The bridge opens its pairing link in a new tab; that tab saves the pairing and this one hears it.
 addEventListener('storage', e => { if (e.key === PAIRING_KEY && e.newValue && engine.mode !== 'bridge') recheckBridge().then(() => LOOK.start()) })
 
@@ -1923,16 +2003,16 @@ const frontFacts = about => ({
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
-  const m = frontModel(frontFacts(about))
+  const m = HOST ? appFrontModel(frontFacts(about), HOST.channel) : frontModel(frontFacts(about))
   return m && drawFront(m, quiet, about)
 }
 function drawFront (m, quiet, about = false) {
   const plugins = m.plugins && frontPlugins(m.plugins)
   if (!m.whole) return [h('section', { class: 'welcome' + (plugins ? ' with-parts' : '') }, linkBox(m, quiet)), plugins && h('div', { class: 'front' }, plugins)]
   return [h('div', { class: 'front' },
-    h('div', { class: 'fr-top' },
+    h('div', { class: 'fr-top' + (m.bridge ? '' : ' alone') },
       h('section', { class: 'fr-lead' }, h('h1', {}, FRONT_TEXT.title), h('p', {}, m.lead), linkBox(m, quiet)),
-      h('section', { class: 'fr-bridge', 'aria-labelledby': 'fr-bridge' }, frontBridge(m.bridge))),
+      m.bridge && h('section', { class: 'fr-bridge', 'aria-labelledby': 'fr-bridge' }, frontBridge(m.bridge))),
     plugins,
     h('footer', { class: 'fr-foot' },
       h('p', {}, dotted(FRONT_TEXT.open, newTab(SOURCE.repo.replace('https://', ''), SOURCE.repo))),
@@ -2452,6 +2532,7 @@ function byFocusKey (fk) {
 let wantFocusKey = null // set when the theater returns to a catalog screen
 
 function markNowPlaying () {
+  if (QP) drawQueue()
   const k = S.play ? key(S.play.hash, S.play.idx) : null
   for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k)
   for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
@@ -2557,7 +2638,7 @@ const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.t
 
 function homeView (c, items) {
   const notice = noticeFor('home')
-  if (notice === 'looking' && !engine.supported()) return [noBridge()]
+  if (notice === 'looking' && !engine.supported() && !HOST) return [noBridge()]
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
   // without the bridge a library stays what home shows, under one line
   const quiet = notice === 'looking'
@@ -3271,7 +3352,8 @@ function trackRow (al, t) {
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
       other && h('div', { class: 'rs' }, h('span', {}, other))),
-    h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''))
+    h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''),
+    rowMenuBtn(t))
 }
 
 // Another recording of the album (a format, a torrent): playing it makes it the one the album shows.
@@ -3600,7 +3682,7 @@ function renderTorrent () {
   }
   // arriving by a share link or a torrent route without the bridge: say so, never block
   const banner = noticeFor('torrent') === 'looking' ? noBridge() : ['banner', 'required'].includes(noticeFor('torrent')) &&
-    h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))
+    h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', setupLink())
   V.banner = !!banner
   view.replaceChildren(...[
     banner, S.shelf?.hash === hash ? h('a', { class: 'back', href: S.shelf.from }, icon('back'), ' ' + S.shelf.label) : h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, about, filesBox].filter(Boolean),
@@ -3697,7 +3779,7 @@ function updateLive () {
     V.notice.hidden = !line.notice
     if (line.notice && V.notice.dataset.text !== line.notice.text) {
       V.notice.dataset.text = line.notice.text
-      V.notice.replaceChildren(line.notice.text + ' ', line.notice.hint === 'bridge' ? h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge') : '')
+      V.notice.replaceChildren(line.notice.text + ' ', (line.notice.hint === 'bridge' && setupLink()) || '')
     }
     renderDiskBar()
     for (const [idx, r] of V.rows) {
@@ -3794,7 +3876,8 @@ async function openFile (hash, idx, order) {
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
   const forgetStart = () => { S.going = null; S.hold.delete(key(hash, idx)); S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
-  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx, order) : null
+  // a song of an order may be of a file list not read yet (a linked Mote's, cut short)
+  const opening = known?.m.kind === 'audio' || (order && !known) ? startOpening(hash, idx, order) : null
   // a later play, or stop, while this one connects: this one gives way
   const gone = () => !!opening && S.opening !== opening
   const endOpening = () => { if (opening && S.opening === opening) { S.opening = null; passOver(opening); renderDock() } }
@@ -4144,7 +4227,7 @@ function renderLoader (mine, r, show) {
   if (actKey !== L.actKey) {
     L.actKey = actKey
     L.acts.replaceChildren(...[
-      r.hint === 'bridge' && h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'),
+      r.hint === 'bridge' && setupLink(),
       r.actions.includes('skip-audio') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => skipAudio(mine) }, 'play without sound'),
       r.actions.includes('close') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => closeTheater(true) }, 'cancel'),
       L.peersBtn
@@ -4804,12 +4887,12 @@ const KEY_ACTIONS = {
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
   'leave-field': () => document.activeElement?.blur(),
-  'close-menu': () => DK.menu ? closeChoice() : closeScope()
+  'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
 addEventListener('keydown', e => {
   const t = e.target
   const action = keyAction(e, {
-    menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)),
+    menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)) || !!ROW.menu,
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
     remote: remoteKeys(t),
@@ -5066,7 +5149,7 @@ function drawOpening () {
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
-    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
+    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
@@ -5314,6 +5397,7 @@ async function startConverter (c) {
 }
 
 function renderDock () {
+  tellRowMenu()
   if (onItsWay()) return drawOpening()
   SB = null
   if (!S.play) { markNowPlaying(); clearMediaKeys(); if (S.over) return drawOver(); setFull(false); dock.hidden = true; document.body.classList.remove('has-dock'); return }
@@ -5364,7 +5448,7 @@ function renderDock () {
       chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide tp' }),
       book ? by30('back30', 'Back 30 seconds', -30) : SB?.prev || ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
       book ? by30('ahead30', 'Ahead 30 seconds', 30) : SB?.fwd || ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
-      SB?.repeat, SB && h('i', { class: 'brk' }), // on a phone's full screen the rest goes on a line below
+      SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, // on a phone's full screen the rest goes on a line below
       chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
@@ -5500,18 +5584,38 @@ function songsFor (order) {
   }
   return { songs: listed.songs, order }
 }
+// A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
+const inReach = ({ h: hh, i, q }) => {
+  const here = isSong(hh, i)
+  const who = !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album' && whoLists(hh, sourcesOf())
+  return reach({
+    here,
+    queued: !!q,
+    far: who === 'here',
+    away: who === 'away',
+    held: lib.has(hh),
+    listed: !!lib.get(hh)?.files?.length,
+    removed: !lib.has(hh) && lib.stampOf(hh) != null,
+    linked: remotesOn() && R.list.every(r => R.status.get(r.id) === 'online')
+  })
+}
 const songStep = (why, now) => PO.step(why, {
   ...songsFor(now.order),
+  queue: S.queue,
   modes: modes(),
   loading: now.loading,
   seconds: audio.readyState ? audio.currentTime : 0,
   ended: audio.ended,
-  has: s => isSong(s.h, s.i)
+  has: inReach
 })
 function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
-  if (to.again) { setOrder(to.order); audio.currentTime = 0; if (to.play) playElement(); return }
+  S.queue = to.queue // taken out at the press: what is changed in the queue while the song loads stays changed
+  if (to.song?.q) cleared = null
+  if (to.gone) toast(goneWords(to.gone))
+  if (!to.song && !to.again) return drawModes() // the end: only the queue has changed
+  if (to.again) { setOrder(to.order); drawModes(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
   openFile(to.song.h, to.song.i, to.order)
 }
@@ -5535,6 +5639,7 @@ function songButtons () {
     prev: ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp' }), // always does something: before the first song, it starts that one again
     fwd: ib('next', 'Next track', () => stepAudio(1), { cls: 'tp' }),
     repeat: ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
+    queue: ib('queue', 'Queue', showQueue, { cls: 'queueb tp', 'aria-haspopup': 'dialog' }),
     mark: h('span', { class: 'modemark', role: 'img' }, icon('shuffle'), h('span', { class: 'rep' }, icon('repeat'))) // where the bar has no room for the two
   }
   SB.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))
@@ -5543,6 +5648,7 @@ function songButtons () {
 }
 // In place, not with the whole dock: the focus stays on the button pressed.
 function drawModes () {
+  tellRowMenu()
   const now = SB && songNow()
   if (!now) return
   const { shuffle, repeat } = modes()
@@ -5554,9 +5660,100 @@ function drawModes () {
   SB.mark.firstChild.style.display = shuffle ? '' : 'none'
   SB.mark.lastChild.hidden = repeat === 'off'
   SB.mark.setAttribute('aria-label', [shuffle && 'shuffle on', repeat !== 'off' && 'repeat ' + repeat].filter(Boolean).join(', '))
-  SB.next = !!songStep('next', now)
+  SB.queue.classList.toggle('on', S.queue.length > 0)
+  SB.queue.title = 'Queue' + (S.queue.length ? ': ' + plural(S.queue.length, 'song') : '')
+  SB.queue.setAttribute('aria-label', SB.queue.title)
+  const on = songStep('next', now)
+  SB.next = !!(on?.song || on?.again)
   SB.fwd.disabled = !SB.next
+  if (QP) drawQueue()
   padSoon()
+}
+
+/* the queue (playorder.js): what plays before the order goes on, and the dialog that shows both */
+const dockHolds = () => !!(S.play || S.opening)
+const queueId = () => 'q' + newSeed().toString(36) + Date.now().toString(36)
+function queueSong (ref, front = false) {
+  const to = enqueue({ queue: S.queue, song: ref, id: queueId(), front, dock: { any: dockHolds(), song: !!SB, ended: audio.ended && !onItsWay() }, repeat: modes().repeat, far: !lib.has(ref.h) })
+  if (to.act === 'play') return void openFile(ref.h, ref.i)
+  if (to.act === 'full') return toast(to.say, 'bad')
+  S.queue = to.queue
+  drawModes()
+  if (to.act === 'step') stepAudio(1); else toast(to.say)
+}
+let cleared = null // what clear took, until it is brought back or a queued song plays
+function clearQueue () {
+  const was = cleared = S.queue
+  S.queue = []
+  toast('The queue is empty', '', { label: 'undo', run: () => { if (cleared === was) unclearQueue() } })
+  queueMoved()
+}
+function unclearQueue () {
+  const all = S.queue.length + cleared.length
+  S.queue = unclear(S.queue, cleared)
+  cleared = null
+  const said = backWords(S.queue.length, all)
+  if (all > S.queue.length) toast(said)
+  queueMoved(all > S.queue.length ? '' : said)
+  // pressed in the message, over the open dialog: the button is gone, and the focus belongs in here
+  if (QP && !QP.parentElement.contains(document.activeElement)) QP.parentElement.focus()
+}
+function queueMoved (said) { drawModes(); if (QP && !SB) drawQueue(); if (said) say(said) }
+// What a row says of a song: from the library, else from a linked one; null when neither has it any more.
+function aboutSong ({ h: hh, i }) {
+  const hit = isSong(hh, i) ? localCat().byRef.get(key(hh, i)) : wholeCat().byRef.get(key(hh, i))
+  const al = hit?.kind === 'album' ? hit.item : null
+  const t = al?.versions.flatMap(v => v.tracks).find(t => t.ref.h === hh && t.ref.i === i)
+  return t ? { title: t.title, artist: trackArtist(t, al) || al.artist } : null
+}
+const NEXT_SHOWN = 20
+let QP = null // the open dialog's content
+function showQueue () {
+  const box = h('div', { class: 'queue' })
+  modal(h('h2', {}, 'queue'), box)
+  box.parentElement.addEventListener('closed', () => {
+    if (QP === box) QP = null
+    // the dock was drawn again meanwhile: the button that opened this is another one now
+    queueMicrotask(() => { if (document.activeElement === document.body) [SB?.queue, DS.full].find(b => b?.getClientRects().length)?.focus() })
+  })
+  QP = box
+  drawQueue()
+  box.parentElement.focus() // not on a button: Enter pressed twice on Queue must change nothing
+}
+function drawQueue () {
+  const now = SB && songNow()
+  const had = QP.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const at = had ? [...QP.querySelectorAll('[data-q]')].findIndex(r => r.contains(document.activeElement)) : -1
+  const row = (s, n, acts) => {
+    const about = aboutSong(s)
+    return h('div', { class: 'row trk', data: acts ? { q: s.id } : {} },
+      h('span', { class: 'num' }, n),
+      h('div', { class: 'rmain' + (about ? '' : ' gone') }, h('div', {}, about ? about.title : lostWords(inReach(s), s.loading)), about && h('div', { class: 'rs' }, about.artist)),
+      h('span'), acts && h('span', { class: 'qact' }, acts(about?.title || 'this song')))
+  }
+  const change = (q, said) => { S.queue = q; queueMoved(said) }
+  const move = (s, d, name) => { const q = PO.queueMove(S.queue, s.id, d); change(q, `${name}: ${q.findIndex(e => e.id === s.id) + 1} of ${q.length}`) }
+  const queued = S.queue.map((s, n) => row(s, n + 1, name => [
+    ib('up', 'Move up: ' + name, () => move(s, -1, name), { tip: 'Move up', disabled: n === 0, data: { k: 'up:' + s.id } }),
+    ib('down', 'Move down: ' + name, () => move(s, 1, name), { tip: 'Move down', disabled: n === S.queue.length - 1, data: { k: 'down:' + s.id } }),
+    ib('close', 'Remove: ' + name, () => change(PO.queueDrop(S.queue, s.id), 'Removed ' + name), { tip: 'Remove', data: { k: 'drop:' + s.id } })]))
+  const stands = now && songsFor(now.order)
+  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, inReach)) : []
+  const from = now && localCat().byId.get(now.order.ctx)
+  QP.replaceChildren(...[
+    h('h3', {}, 'now playing'),
+    now ? row(now, '') : h('p', { class: 'small' }, 'No music.'),
+    now && modes().repeat === 'one' && h('p', { class: 'small' }, 'Repeat one is on: this song plays again until you press next.'),
+    h('div', { class: 'qhead' }, h('h3', {}, 'next in queue'), S.queue.length > 0
+      ? h('button', { class: 'btn sec sm', type: 'button', data: { k: 'clear', pad: 'skip' }, onclick: clearQueue }, 'clear')
+      : cleared && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'undo', pad: 'skip' }, onclick: unclearQueue }, 'undo')),
+    ...(queued.length ? queued : [h('p', { class: 'small' }, 'Nothing. A song’s menu has play next and add to queue.')]),
+    now && h('h3', {}, 'next from ' + (now.order.ctx === 'music' ? 'all your music' : from?.title || from?.name || 'its album')),
+    ...(coming.length ? coming.map((s, n) => row(s, n + 1)) : [now && h('p', { class: 'small' }, 'Nothing: the music ends there.')])
+  ].filter(Boolean))
+  if (!had) return
+  const k = queueFocus(had, at, S.queue)
+  ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
 function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
@@ -5753,7 +5950,7 @@ async function openShare (hash, idx, time = 0) {
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
   const info = h('span', {})
   const refresh = async () => {
-    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: shareTrackers(e.tr), file: idx, play: state.play, time: state.time ? time : 0 })
+    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: shareTrackers(e.tr), file: idx, play: state.play, time: state.time ? time : 0 }, HOST ? linkBase(location, C.state?.site) : undefined)
     url.value = link; info.textContent = `${link.length} characters`
   }
   const opt = (label, hint, prop, disabled) => h('label', { class: 'opt' },
@@ -5831,7 +6028,7 @@ const PL = {
   failed: null, // { title, errors } of the last refused package
   results: new Map(), // `${pid}|${provider}|${text}` -> { pages, more, page, err, loading }
   activation: createActivation(), // a press in a plugin's own UI: one visible call (plugin-api.js)
-  blobs: blobBucket(u => URL.revokeObjectURL(u)), // picture blob: URLs of the current plugin screen (plugin-page.js)
+  pictures: pictureStore(u => URL.revokeObjectURL(u)), // the pictures of the plugin tab that is open (plugin-page.js)
   usage: new Map(),
   panel: null // the open player panel (openPanel)
 }
@@ -5988,40 +6185,27 @@ const pageActions = {
 }
 
 // Pictures named by a plugin (plugin-view.js leaves https ones as data-psrc). Through the bridge when it
-// fetches (no cookies exist there, the declared hosts go along), else straight from the site with
-// crossorigin="anonymous". At most IMAGE_LIMITS.perView per screen; blob: URLs revoked on the next one,
-// when the screen is left, or when a search's results are dropped; one arriving after that is revoked at once.
-function fillPluginImages (root, pid, bucket = PL.blobs) {
-  const g = bucket.start()
+// fetches (no cookies exist there, the declared hosts go along), else fetched here (plugin-page.js IMAGE_FETCH),
+// never handed to the element: no cookies, no redirects. At most IMAGE_LIMITS.perView per screen. A screen drawn
+// again keeps what was fetched (pictureStore); the blob: URLs are freed when the tab or panel closes, or when a
+// search's results are dropped.
+function fillPluginImages (root, pid, store = PL.pictures, owner = null) {
+  store.begin(owner)
   const hosts = PL.host?.get(pid)?.rec.granted.hosts || []
   const viaBridge = engine.mode === 'bridge' && C.state?.fetch === true
+  const load = async url => {
+    const pic = await pictureAnswer(await (viaBridge ? bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts }) : fetch(url, IMAGE_FETCH)), { bridge: viaBridge }) // status and type first, then at most the limit is read
+    return pic && URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
+  }
   ;[...root.querySelectorAll('img[data-psrc]')].forEach((img, n) => {
     const url = img.dataset.psrc
     delete img.dataset.psrc
     if (n >= IMAGE_LIMITS.perView) return img.remove()
     // a site that does not allow cross-origin use shows no picture rather than a broken one
     img.addEventListener('error', () => { img.hidden = true }, { once: true })
-    if (!viaBridge) {
-      // fetched here (plugin-page.js IMAGE_FETCH), never handed to the element: no cookies, no redirects
-      fetch(url, IMAGE_FETCH)
-        .then(async res => {
-          const pic = await readImage(res) // status and type first, then at most the limit is read
-          if (!pic) return
-          const u = URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
-          if (bucket.keep(g, u)) img.src = u
-        })
-        .catch(() => { img.hidden = true })
-      return
-    }
-    bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts })
-      .then(async res => {
-        const pic = await readImage(res, { bridge: true })
-        if (!pic) return
-        const b = URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
-        if (bucket.keep(g, b)) img.src = b
-      })
-      .catch(() => {})
+    store.get(url, () => load(url)).then(b => { if (b) img.src = b }, () => { if (!viaBridge) img.hidden = true })
   })
+  store.end()
 }
 
 /* ---- what a book is about: summary, author, year (bookinfo.js) ---- */
@@ -6435,7 +6619,7 @@ lib.onChange(() => {
   clearTimeout(libEventTimer)
   libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
 })
-addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.pictures.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 audio.addEventListener('play', playerEvent)
 audio.addEventListener('pause', () => { if (!heldPause()) playerEvent() }) // the converter waiting for sound is no pause
@@ -6514,7 +6698,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
   // the same screen again keeps what the user is typing; another screen of the tab starts afresh
   const kept = showPluginTab.shown === from ? redraw(view, put) : put()
   showPluginTab.shown = from
-  fillPluginImages(node, r.pid)
+  fillPluginImages(node, r.pid, PL.pictures, r.pid + '/' + r.tab)
   markNowPlaying()
   if (fk && !kept) byFocusKey(fk)?.focus({ preventScroll: true })
   // pictures not read from IndexedDB yet: read them, then draw this screen again if it is still the one shown
@@ -6614,7 +6798,7 @@ function fillProvider (sec, s, text, rec) {
   sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n, allowed))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
     rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more'))].filter(Boolean))
-  fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = blobBucket(u => URL.revokeObjectURL(u))))
+  fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = pictureStore(u => URL.revokeObjectURL(u))))
 }
 function providerRow (s, x, n, allowed = false) {
   const inLib = x.hash && lib.has(x.hash)
@@ -6698,7 +6882,7 @@ let panelsOpened = 0
 function openPanel (a, hash, idx) {
   closePanel()
   const root = h('div', {}, h('p', { class: 'quietline', role: 'status' }, 'loading…'))
-  const bucket = blobBucket(u => URL.revokeObjectURL(u))
+  const bucket = pictureStore(u => URL.revokeObjectURL(u))
   const p = { pid: a.pid, id: a.id, name: a.name, at: a.on, h: hash, i: idx, root, bucket, gen: 0, opened: ++panelsOpened }
   p.close = modal(h('h3', {}, a.label), h('p', { class: 'pfrom' }, icon('plug'), ` from ${a.name}, a plugin`), root,
     h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn sec sm', type: 'button', onclick: () => closePanel() }, 'close')))
@@ -7181,7 +7365,7 @@ function showBridge ({ quiet = false } = {}) {
   document.title = r.view + ' · Mote'
   const head = h('h1', { class: 'display' }, r.view)
   if (engine.mode !== 'bridge') {
-    view.replaceChildren(head, noBridge('No bridge is connected.'))
+    view.replaceChildren(head, noBridge('No bridge is connected.'), ...(HOST && r.view === 'bridge' ? [h('section', { class: 'shelf' }, hostUpdateRow())] : []))
     return
   }
   // figures change every few seconds: refresh them while the page is shown, never the form under a cursor
@@ -7234,6 +7418,7 @@ function bridgePage () {
   const s = bridgeSummary(info)
   const meter = cacheMeter(C.state, info)
   const model = settingsModel(info)
+  const own = info.install && !HOST && !ownedByApp(info) // a program of its own, not the app's
   const place = (label, path) => !!path && h('div', { class: 'bplace' }, h('dt', {}, label), h('dd', { class: 'mono' }, path))
   return [
     h('p', { class: 'bline' },
@@ -7258,8 +7443,8 @@ function bridgePage () {
       bridgeFields(model, 'startup'),
       h('div', { class: 'actions' },
         h('button', { class: 'btn sec', type: 'button', data: { k: 'br-restart' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart the bridge'),
-        info.install && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-quit' }, disabled: BR.restarting || null, onclick: () => askQuit() }, 'quit the bridge'),
-        info.install && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-pair' }, disabled: BR.restarting || null, onclick: () => askNewPairing() }, 'new pairing')),
+        own && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-quit' }, disabled: BR.restarting || null, onclick: () => askQuit() }, 'quit the bridge'),
+        own && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-pair' }, disabled: BR.restarting || null, onclick: () => askNewPairing() }, 'new pairing')),
       bridgeUpdateRow(info, BR.latest))
   ]
 }
@@ -7294,9 +7479,27 @@ function drawThrough () {
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 
+// Inside the Android app: page and bridge come with it, so the app is asked, never GitHub from here (host.js words it).
+const APP = { channel: channelFor(window, 'update'), state: updateState(null) }
+const appHeard = v => { APP.state = updateState(v); showBridge({ quiet: true }) }
+if (APP.channel) watchUpdate(APP.channel, appHeard)
+const askApp = call => APP.channel.ask(call).then(appHeard, e => appHeard({ ...APP.state, phase: 'failed', error: e.message }))
+function hostUpdateRow () {
+  const r = appUpdateRow(HOST, APP.state)
+  return [
+    h('h3', { class: 'bh3' }, 'updates'),
+    h('p', { class: 'small' }, r.line, r.link && [' ', extLink(r.link.href, r.link.text)]),
+    APP.channel && r.button && h('div', { class: 'actions' },
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: r.busy || null, onclick: () => askApp(r.button.call) }, r.button.label),
+      h('span', { class: 'small', role: 'status' }, r.text))
+  ]
+}
+
 // Updating: the bridge updates itself (signed releases only) when it is installed; otherwise, and for
 // bridges before 0.6, the page only asks GitHub whether a newer one is out and links the release page.
 function bridgeUpdateRow (info, latest) {
+  if (HOST) return hostUpdateRow()
+  if (ownedByApp(info)) return [h('h3', { class: 'bh3' }, 'updates'), h('p', { class: 'small' }, updateModel(info).text)]
   const um = updateModel(info, { mem: BR.updated, latest: latest?.tag ? latest : null })
   const check = [
     h('button', { class: 'btn sec', type: 'button', data: { k: 'br-check' }, disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
@@ -7484,6 +7687,7 @@ async function loadRemotes () {
 // A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
 function sourcesMoved (was) {
   if (sourcesSig() === was) return
+  drawModes() // a queued song may be there again, or away
   const r = pageRoute()
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (calm && REFRESH_VIEWS.has(r.view)) refreshSection()
@@ -7581,7 +7785,7 @@ function showBridges ({ quiet = false } = {}) {
     return
   }
   if (!remotesKnown()) {
-    view.replaceChildren(head, h('p', { class: 'notice' }, BTEXT.tooOld, ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+    view.replaceChildren(head, h('p', { class: 'notice' }, BTEXT.tooOld, ' ', setupLink()))
     return
   }
   if (!quiet) { N.opened = Date.now(); N.last = N.searches = 0; N.off = false; if (nearbyOn()) loadNearby() }
@@ -7617,7 +7821,7 @@ function placesList (rows, extra) {
 function devicesWithoutBridge (head) {
   const rows = placeRows({ sources: librarySources(), here: { bytes: localBytes(), bridge: false } })
   view.replaceChildren(head,
-    placesList(rows, h('button', { class: 'pmain', type: 'button', data: { k: 'pl-add' }, onclick: () => bridgeHelp() }, h('span', { class: 'pglyph', 'aria-hidden': 'true' }, '+'), h('span', { class: 'pname' }, NAV_TEXT.link), h('span', { class: 'pline' }, 'needs the bridge'))),
+    placesList(rows, !HOST && h('button', { class: 'pmain', type: 'button', data: { k: 'pl-add' }, onclick: () => bridgeHelp() }, h('span', { class: 'pglyph', 'aria-hidden': 'true' }, '+'), h('span', { class: 'pname' }, NAV_TEXT.link), h('span', { class: 'pline' }, 'needs the bridge'))),
     noBridge(BTEXT.needsBridge))
 }
 
@@ -7811,7 +8015,7 @@ function askJoin (j) {
     }
     const el = LOOK.on ? h('p', {}, h('span', { class: 'looking', role: 'status' }, lookText()), ' ', LOOK_TEXT.join) : h('p', {}, BTEXT.needsBridge)
     if (LOOK.on) joinWaits = { j, el }
-    confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), el], [{ ...copy, quiet: true }, { label: LOOK.on ? 'bridge setup' : 'get the bridge', run: () => bridgeHelp() }])
+    confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), el], [{ ...copy, quiet: true }, !HOST && { label: LOOK.on ? 'bridge setup' : 'get the bridge', run: () => bridgeHelp() }].filter(Boolean))
     return
   }
   if (isPlayKey(j.key)) return askPlay(j)
@@ -8845,7 +9049,7 @@ maybeSyncPluginsDisk()
 LOOK.start()
 // the search index is built when the page is idle, so the first search does not pay for it
 ;(window.requestIdleCallback || setTimeout)(() => lib.warmSearch())
-if (!engine.supported() && held?.kind !== 'bridge') {
+if (!engine.supported() && !HOST && held?.kind !== 'bridge') {
   // no in-page streaming here (plain http): the bridge is the only way, so home (or #/about) is all this shows
   renderTabs(parseRoute(''))
   view.replaceChildren(...(parseRoute(location.hash).view === 'about' ? frontView(true) : homeView(cat(), lib.all())).filter(Boolean))
@@ -8890,8 +9094,8 @@ setInterval(async () => {
 /* ---------------------------------------------------------- installed app */
 
 // The service worker (sw.js): WebTorrent's streams plus the app shell offline. Where the browser
-// cannot host one (plain http on the LAN) none of this runs and the page is as it always was.
-if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
+// cannot host one (plain http on the LAN), and inside the Android app, which has the page's files itself, none of this runs and the page is as it always was.
+if (!HOST && workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
   const sw = navigator.serviceWorker
   const controlled = !!sw.controller
   SW.hadController = controlled
@@ -9090,6 +9294,7 @@ function padDrawLive () {
 function padLayer () {
   if (scopeOpen()) return $('#scope-menu')
   if (DK.menu) return diskMenu
+  if (ROW.menu) return rowMenuEl
   if (!$('#modal').hidden) return $('#modal')
   if (!theater.hidden) return theater
   if (dock.classList.contains('full')) return dock
@@ -9100,7 +9305,7 @@ function padCtx () {
   return {
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
-    menu: scopeOpen() || !!DK.menu,
+    menu: scopeOpen() || !!DK.menu || !!ROW.menu,
     typing: !!fieldKind(padField(a)),
     book: !!S.play && !!dk?.book,
     dock: !!S.play || !!SB,
