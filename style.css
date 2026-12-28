@@ -90,6 +90,12 @@ svg.i { width: 1.1em; height: 1.1em; fill: currentColor; vertical-align: -.15em;
 .subpivots select { margin-left: auto; }
 
 main { max-width: calc(var(--maxw) + 2 * var(--gutter)); margin: 0 auto; padding: var(--s6) var(--gutter) var(--s8); }
+.doornote { max-width: calc(var(--maxw) + 2 * var(--gutter)); margin: 0 auto; padding: var(--s4) var(--gutter) 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s5); font-size: var(--t-small); line-height: 1.4; }
+.doornote[hidden], .doorpart[hidden] { display: none; }
+.doornote > p { flex: 1 1 320px; max-width: 72ch; margin: 0; padding-left: var(--s3); border-left: 2px solid var(--accent); }
+.doornote .acts { display: flex; gap: var(--s2); }
+.doorpart { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin: var(--s4) 0; }
+.doorpart > p { flex: 1 1 260px; max-width: 72ch; margin: 0; }
 main:focus, .theater:focus, .dlg:focus { outline: 0; }
 /* a new view slides in from the right, its blocks one after another (route() drops .enter after 400 ms,
    so everything here ends by then) */
@@ -796,6 +802,7 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .guide .others { margin-top: var(--s4); }
 .guide .src { margin-top: var(--s2); }
 .dlg .foot .acts { display: flex; align-items: center; gap: var(--s3); flex: none; }
+.dlg .foot.wraps .acts { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
 .dlg .foot { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); margin-top: var(--s5); color: var(--faint); font-size: var(--t-small); }
 
 /* pick a match (app.js openPicker): what was searched for, then the answers as rows, one press picks */
@@ -869,6 +876,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .toast.bad { border-left-color: var(--bad); animation-delay: 0s, 6.8s; pointer-events: auto; } /* an error's words can be selected and copied */
 .toast:focus-within { animation: none; } /* it stays while its button has the focus (ui.js) */
 .toast.act { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); animation-delay: 0s, 9.8s; pointer-events: auto; }
+body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits until the film's window is closed */
 .toast.stay { animation: toast-in var(--dur-2) var(--ease-out); align-items: center; }
 @keyframes toast-in { from { opacity: 0; transform: translateX(-16px); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }

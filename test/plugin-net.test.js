@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { checkRequest, createLimiter, readCapped, send, bridgeMessage, NET_LIMITS } from '../js/plugin-net.js'
 
 const HOSTS = ['archive.org', '*.archive.org']
@@ -142,6 +142,19 @@ describe('plugin-net: sending through the bridge', () => {
       expect(err.message).not.toMatch(/blocked \(|10\.0\.0\.7|nowhere|93\.184|bad maxBytes|length limit/)
       expect(err.code).toBe(code)
     }
+  })
+  it('says that the bridge did not answer, and never asks the site directly instead', async () => {
+    const req = checkRequest({ url: 'https://archive.org/a' }, HOSTS)
+    const fetch = vi.fn()
+    const gone = async () => { throw new TypeError('Failed to fetch http://127.0.0.1:1/token') }
+    const cut = async () => ok(new ReadableStream({ start (c) { c.enqueue(new Uint8Array([1])); c.error(new TypeError('network error')) } }))
+    let n = 0
+    const busyThenGone = async () => { if (n++) return gone(); return new Response('', { status: 429 }) }
+    for (const bridge of [gone, cut, busyThenGone]) {
+      const err = await send(req, HOSTS, { bridge, fetch, sleep: async () => {} }).catch(e => e)
+      expect(err).toMatchObject({ code: 'failed', message: 'the bridge did not answer' })
+    }
+    expect(fetch).not.toHaveBeenCalled()
   })
   it('waits and retries when the bridge is busy (429), then gives up', async () => {
     const waits = []
