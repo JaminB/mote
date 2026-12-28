@@ -8,6 +8,7 @@ const lin = Array.from({ length: 256 }, (_, v) => v / 255 <= 0.04045 ? v / 255 /
 /** A stand-in cover: at(x, y) -> [r, g, b] for a place in it. */
 export const cover = (at, width = 64, height = width) => ({ width, height, at })
 
+const STATE = ['fillStyle', 'strokeStyle', 'lineWidth', 'globalAlpha', 'globalCompositeOperation', 'font']
 export function gridCanvas (w, h) {
   const cols = Math.ceil(w / X); const rows = Math.ceil(h / Y)
   const rgb = new Float32Array(cols * rows * 3)
@@ -47,6 +48,9 @@ export function gridCanvas (w, h) {
     lineWidth: 1,
     globalAlpha: 1,
     font: '',
+    globalCompositeOperation: 'source-over',
+    save () { kept.push([clip, ...STATE.map(k => this[k])]) },
+    restore () { const [was, ...rest] = kept.pop(); clip = was; rest.forEach((v, n) => { this[STATE[n]] = v }) },
     fillRect (x, y, dx, dy) {
       this.calls.push([x, y, dx, dy, this.globalAlpha])
       const to = hex(this.fillStyle); const k = this.globalAlpha
@@ -54,9 +58,15 @@ export function gridCanvas (w, h) {
     },
     size () { return +/(\d+)px/.exec(this.font)[1] },
     measureText (text) { return { width: text.length * this.size() * 0.5 } },
-    fillText (text, x, y) { this.fillRect(x, y - this.size() * 0.75, this.measureText(text).width, this.size() * 0.75) },
-    save () { kept.push(clip) },
-    restore () { clip = kept.pop() },
+    words: null, // []: each line of words, its colour and every colour it is written over
+    fillText (text, x, y) {
+      if (this.words) {
+        const under = new Set()
+        box(x, y - this.size() * 0.75, this.measureText(text).width, this.size() * 0.75, (r, c) => under.add('#' + [0, 1, 2].map(n => Math.round(rgb[(r * cols + c) * 3 + n]).toString(16).padStart(2, '0')).join('')))
+        this.words.push({ text, color: this.fillStyle, under: [...under] })
+      }
+      this.fillRect(x, y - this.size() * 0.75, this.measureText(text).width, this.size() * 0.75)
+    },
     beginPath () { path = [] },
     closePath () {},
     moveTo (x, y) { this.calls.push([x, y]); path.push([[x, y]]) },

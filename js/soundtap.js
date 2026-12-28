@@ -20,22 +20,25 @@ export function tapFor ({ hear, shown, hidden, still, playing, converted, captur
 }
 /** Not in Firefox until somebody has tried it there: its older mozCaptureStream takes the sound away from the ear. */
 export const canCapture = (el, agent = globalThis.navigator?.userAgent || '') => typeof el?.captureStream === 'function' && !('mozCaptureStream' in el) && !/firefox\//i.test(agent)
-const live = stream => stream.getAudioTracks().some(t => t.readyState !== 'ended')
-const AGAIN = { capture: 6, resume: 60 } // calls of read() between two tries
+// Each element is captured once and for good. Chromium leaves listeners on it for every captureStream(), gives every old
+// stream a new track with each new file, and lets only the last capture to start have the sound: a second one of the same
+// element could hear silence and not know it.
+const streams = new WeakMap()
+const track = el => streams.get(el)?.getAudioTracks().findLast(t => t.readyState !== 'ended')
+const AGAIN = { track: 6, resume: 60 } // calls of read() between two tries
 
 /**
  * The browser's part. el: the audio element. converter(): the PcmPlayer that plays it ({ ctx, bus }), or null. AudioContext,
- * later, never: the browser's own (setTimeout, clearTimeout).
+ * MediaStream, later, never: the browser's own (setTimeout, clearTimeout).
  * -> { set(facts): as tapFor wants them, but for converted and capture; fresh(): the element has another file (loadedmetadata);
  *      turn(el): another element plays from now on, its file may be there already;
  *      read(): { db, time, rate }, or null while it does not listen; close() }
  */
-export function createTap ({ el, converter = () => null, AudioContext, later = (fn, ms) => setTimeout(fn, ms), never = t => clearTimeout(t) }) {
+export function createTap ({ el, converter = () => null, AudioContext, MediaStream = globalThis.MediaStream, later = (fn, ms) => setTimeout(fn, ms), never = t => clearTimeout(t) }) {
   let facts = {}; let tap = null; let own = null; let timer = null; let refused = false; let waits = false; let calls = 0
   const drop = () => {
     if (!tap) return
     try { tap.from.disconnect(tap.node) } catch { /* its context is closed */ }
-    for (const t of tap.stream?.getTracks() || []) t.stop()
     tap = null
   }
   const close = () => {
@@ -43,18 +46,19 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
     drop()
     own?.close().catch(() => {}); own = null
   }
-  const hang = (source, ctx, from, stream) => {
+  const hang = (source, ctx, from, heard) => {
     const node = ctx.createAnalyser()
     node.fftSize = FFT; node.smoothingTimeConstant = 0
     from.connect(node)
-    tap = { source, ctx, from, stream, node, db: new Float32Array(node.frequencyBinCount), time: new Float32Array(FFT) }
+    tap = { source, ctx, from, heard, node, db: new Float32Array(node.frequencyBinCount), time: new Float32Array(FFT) }
   }
   const capture = () => {
     own ||= new AudioContext()
     if (own.state === 'suspended') own.resume().catch(() => {})
-    const stream = el.captureStream()
-    waits = !live(stream) // no file yet, or it is only just starting again: read() asks once more
-    if (!waits) hang('capture', own, own.createMediaStreamSource(stream), stream)
+    if (!streams.has(el)) streams.set(el, el.captureStream())
+    const now = track(el)
+    waits = !now // no file yet, or it is only just starting again: read() looks once more
+    if (now) hang('capture', own, own.createMediaStreamSource(new MediaStream([now])), now)
   }
   function look () {
     const player = converter()
@@ -67,7 +71,7 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
     never(timer); timer = null
     // the converter opens another context when its output got stuck
     // a song that has ended ends its tracks, and playing it again makes new ones, with no word of it
-    if (tap?.source === source && (source === 'capture' ? live(tap.stream) : tap.ctx === player.ctx)) return
+    if (tap?.source === source && (source === 'capture' ? tap.heard === track(el) : tap.ctx === player.ctx)) return
     drop()
     if (source === 'converted') close() // the context of a capture before it
     try {
@@ -86,7 +90,7 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
     read () {
       calls++
       if (timer != null) return null
-      if (tap ? tap.source === 'converted' ? tap.ctx !== converter()?.ctx : !live(tap.stream) : waits && calls % AGAIN.capture === 0) look()
+      if (tap ? tap.source === 'converted' ? tap.ctx !== converter()?.ctx : tap.heard.readyState === 'ended' : waits && calls % AGAIN.track === 0) look()
       if (!tap) return null
       if (tap.ctx.state !== 'running') {
         if (tap.ctx === own && calls % AGAIN.resume === 0) own.resume().catch(() => {})
