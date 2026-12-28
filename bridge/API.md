@@ -1622,7 +1622,7 @@ does. The installed bridge starts again at the next login if start at login is o
 
 Inside Mote's app (`install.state` `embedded`) this route, `/pairing/rotate` and `/update` answer
 `409 {"error": "the app owns this bridge"}`: the app starts and stops the bridge, hands out a new token at each
-start and brings a new version with itself.
+start and brings a new version with itself. The code of `/update` is not even in that library.
 
 ### `POST /{token}/pairing/rotate`
 

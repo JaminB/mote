@@ -1679,6 +1679,12 @@ async fn quit(State(app): S, body: Bytes) -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "quitting": true }))).into_response()
 }
 
+#[cfg(not(feature = "self-update"))]
+fn update_can(_: &App) -> Result<(), &'static str> {
+    Err("host")
+}
+
+#[cfg(feature = "self-update")]
 fn update_can(app: &App) -> Result<(), &'static str> {
     crate::update::can(
         app.install,
@@ -1702,6 +1708,7 @@ async fn update(State(app): S, body: Bytes) -> Response {
     if let Err(why) = update_can(&app) {
         return jerr(StatusCode::CONFLICT, why);
     }
+    #[cfg(feature = "self-update")]
     {
         let mut s = app.update.lock().unwrap();
         match s.phase {
