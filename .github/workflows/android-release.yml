@@ -28,6 +28,10 @@ on:
       - 'scripts/app-release.mjs'
       - 'scripts/app-publish.mjs'
       - 'scripts/no-updater.mjs'
+      - 'scripts/play-clean.mjs'
+      - 'android/updater/**'
+      - 'android/app/src/github/**'
+      - 'android/app/src/play/**'
       - 'scripts/android-manifest.mjs'
   workflow_dispatch:
 
@@ -136,6 +140,9 @@ jobs:
           for c in github play emulator; do bash android/sign.sh "in/$c.apk" "out/$c.apk"; done
           for c in github play; do node scripts/android-manifest.mjs "$tools" "out/$c.apk" $c release "$cert" "$V"; done
           if node scripts/android-manifest.mjs "$tools" out/github.apk github release "$cert" 9.9.9; then echo '::error::took another version'; exit 1; fi
+          for c in github play; do unzip -q "out/$c.apk" -d $c-app; done
+          node scripts/play-clean.mjs --must-have github-app
+          node scripts/play-clean.mjs play-app
           # what writes the page's console into the device's log is in the debug build and in no release
           logs () { unzip -p "$1" '*.dex' | grep -aFc mote-page || true; }
           [ "$(logs in/emulator-debug.apk)" != 0 ] || { echo '::error::the debug build has it neither: this check proves nothing'; exit 1; }

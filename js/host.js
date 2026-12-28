@@ -199,14 +199,20 @@ export function watchUpdate (channel, heard) {
 }
 
 const PHASES = new Set(['idle', 'checking', 'latest', 'found', 'downloading', 'ready', 'failed'])
-/** What the app says about its update, checked: { phase, version, done, error }. */
+/**
+ * What the app says about its update, checked: { phase, version, done, error, auto, at, named }.
+ * auto: does it look by itself once a day? null: an app that does not say so. at: when it last had an answer (ms), which named that version.
+ */
 export function updateState (v) {
   const s = v !== null && typeof v === 'object' ? v : {}
   return {
     phase: PHASES.has(s.phase) ? s.phase : 'idle',
     version: FORM.app(s.version) ? s.version : null,
     done: typeof s.done === 'number' && s.done >= 0 && s.done <= 1 ? s.done : null,
-    error: typeof s.error === 'string' ? s.error : null
+    error: typeof s.error === 'string' ? s.error : null,
+    auto: typeof s.auto === 'boolean' ? s.auto : null,
+    at: Number.isSafeInteger(s.at) && s.at > 0 && s.at < 8.64e15 ? s.at : null,
+    named: FORM.app(s.named) ? s.named : null
   }
 }
 
@@ -217,26 +223,34 @@ export const HOST_TEXT = {
   saved: name => `Saved ${name}.`,
   page: 'all versions'
 }
-const FAILED = { network: 'Could not reach the server.', timeout: 'The app did not answer.', signature: 'Not signed by Mote. Nothing was changed.', refused: 'Android did not install it. Nothing was changed.' }
+const FAILED = { network: 'Could not reach the server.', timeout: 'The app did not answer.', signature: 'Not signed by Mote. Nothing was changed.', refused: 'Android did not install it. Nothing was changed.', none: 'GitHub names no version right now. Try again later.', old: 'GitHub named an older version than before, so nothing was changed. Try again later.', space: 'Not enough room on this device.' }
+// the new version is there and checked, but cannot go in yet
+const WAITS = { busy: 'Something still plays, or files are being fetched or saved. Stop that first.', permission: 'Android must allow Mote to install apps. Allow it, come back and press again.', refused: 'Android did not install it.', space: 'Not enough room on this device.' }
+const word = (texts, error) => Object.hasOwn(texts, error || '') ? texts[error] : null
+export const AUTO_LABEL = 'look for a new version once a day'
 
 /**
  * "updates" inside the app: its version, where new ones come from, and a button when the app can look for them.
- * s: updateState(). -> { line, text, button: { label, call } | null, busy, link: { text, href } | null }
+ * s: updateState(). when(ms) -> the words for a time. -> { line, text, button: { label, call } | null, busy, link: { text, href } | null,
+ *   auto: { on, note } | null (a switch for looking by itself), last: when GitHub last answered | null }
  */
-export function updateRow (host, s = updateState(null)) {
+export function updateRow (host, s = updateState(null), when = ms => new Date(ms).toLocaleString()) {
   const play = host.channel === 'play'
   const can = host.can.includes('update')
   const line = `Mote ${host.app}. ` + (play ? 'Updates come through Google Play.' : can ? 'Updates come from Mote’s releases on GitHub, signed by Mote.' : 'This version does not update itself: new ones are on GitHub.')
   const link = play ? null : { text: HOST_TEXT.page, href: SOURCE.repo + '/releases' } // the Play version never points elsewhere
-  const row = (text = '', label = 'check for updates', call = 'update.check', busy = false) => ({ line, text, button: can ? { label, call } : null, busy, link })
+  const row = (text = '', label = 'check for updates', call = 'update.check', busy = false) => ({ line, text, button: can ? { label, call } : null, busy, link, auto, last })
+  const auto = can && s.auto !== null ? { on: s.auto, note: 'When you open Mote it asks GitHub, at most once a day, which version is the newest. GitHub then sees your address and the time. Nothing is fetched or installed until you press.' } : null
+  // someone in between could hold back news: this is what shows it
+  const last = can && s.at !== null && s.named ? `Last answer: ${when(s.at)}, the newest was ${s.named}.` : null
   const v = s.version || 'a new version'
   switch (can ? s.phase : 'idle') {
     case 'checking': return row('checking…', undefined, undefined, true)
     case 'downloading': return row(`downloading ${v}${s.done == null ? '' : ` · ${Math.floor(s.done * 100)}%`}`, undefined, undefined, true)
     case 'latest': return row(`${host.app} is the latest`)
     case 'found': return row(`${v} is out`, s.version ? `update to ${v}` : 'update', 'update.install')
-    case 'ready': return row(`${v} is ready`, 'restart to finish', 'update.install')
-    case 'failed': return row((Object.hasOwn(FAILED, s.error || '') && FAILED[s.error]) || 'The update failed. Nothing was changed.', 'try again')
+    case 'ready': return row(word(WAITS, s.error) || `${v} is ready. Android closes Mote to install it: open it again afterwards.`, 'restart to finish', 'update.install')
+    case 'failed': return row(word(FAILED, s.error) || 'The update failed. Nothing was changed.', 'try again')
   }
   return row()
 }

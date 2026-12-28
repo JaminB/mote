@@ -278,8 +278,8 @@ describe('Android’s back button', () => {
 describe('updates', () => {
   const gh = { channel: 'github', app: '0.1.0', can: ['update'] }; const play = { ...gh, channel: 'play' }
   it('what the app says is checked', () => {
-    expect(updateState({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })).toEqual({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })
-    for (const v of [null, 1, 'x', { phase: 'constructor', version: '<b>', done: 2, error: {} }]) expect(updateState(v)).toEqual({ phase: 'idle', version: null, done: null, error: null })
+    expect(updateState({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })).toEqual({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x', auto: null, at: null, named: null })
+    for (const v of [null, 1, 'x', { phase: 'constructor', version: '<b>', done: 2, error: {} }]) expect(updateState(v)).toEqual({ phase: 'idle', version: null, done: null, error: null, auto: null, at: null, named: null })
   })
   it('the Play version never names or links anything else', () => {
     for (const phase of ['idle', 'checking', 'latest', 'found', 'downloading', 'ready', 'failed']) {

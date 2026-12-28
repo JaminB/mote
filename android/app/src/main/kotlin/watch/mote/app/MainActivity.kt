@@ -121,6 +121,7 @@ class MainActivity : Activity() {
     super.onStart()
     WorkService.forget(this)
     checkBridge()
+    app.extras?.opened()
   }
 
   override fun onResume() {
@@ -231,10 +232,11 @@ class MainActivity : Activity() {
         return true
       }
     }
-    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save now take")
+    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = listOfNotNull("save now take", app.extras?.can).joinToString(" "))
     var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
     val tell = { it: String -> if (web === view) line?.postMessage(it) }
     this.tell = tell
+    app.extras?.say = tell
     val f = Files(this, pairing, app.work::copies) { tell(it) }
     files = f
     val page = object : Work.Screen {
@@ -257,7 +259,7 @@ class MainActivity : Activity() {
           if (call.what == "now.state") {
             app.work.playing(call.args["playing"] == true, call.args["at"] as? Long ?: 0)
             call.ok(null)
-          } else arrivals.call(call) ?: f.call(call),
+          } else arrivals.call(call) ?: app.extras?.call(call) ?: f.call(call),
         )
       }
     }
@@ -273,6 +275,7 @@ class MainActivity : Activity() {
     web = null
     full.leave()
     tell = {}
+    app.extras?.say = {}
     files?.end()
     files = null
     side?.let(app.work::detach)
