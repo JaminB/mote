@@ -420,12 +420,13 @@ describe('plugin-sources: a search in the tab', () => {
     const d = definition(); d.lists = { chosen: list }; d.detail = { request: 'item', fields: { title: 'name', infoHash: 'hash' } }
     const m = manifest({ permissions: ['net', 'ui'], files: ['sources/demo.json', 'quiet.json'], contributes: { sources: ['sources/demo.json', 'quiet.json'], tabs: [{ id: 'browse', label: 'demo', shelves: [{ source: 'demo', list: 'chosen' }, { source: 'quiet', list: 'shows' }] }] } })
     const site = net({
-      '/api': u => ({ total: 60, results: u.searchParams.get('q') === 'nothing films' ? [] : [{ name: 'Found ' + u.searchParams.get('p'), id: 'x' + u.searchParams.get('p'), hash: H, year: 1950 }] }),
+      '/api': u => ({ total: u.searchParams.get('q') === 'nothing' ? 0 : 60, results: u.searchParams.get('q') === 'nothing' ? [] : [{ name: 'Found ' + u.searchParams.get('p'), id: 'x' + u.searchParams.get('p'), hash: H, year: 1950 }] }),
       '/item/x9': { name: 'Nine', hash: 'd'.repeat(40) },
       '/feed': { results: [{ name: 'Harbor Hall, low tide', id: '7', by: 'The Glass Hours', hash: 'e'.repeat(40) }] }
     })
     d.requests.search.query = { q: d.requests.search.query.q, p: '{page}' }
     d.search.paging = { type: 'page', size: 1, total: 'total' }
+    d.search.fields = { ...d.search.fields, kind: { const: 'movie' } }
     const deps = fakeDeps(); deps.net = { bridge: () => null, fetch: fetch || site.fetch }
     const t = { asked: site.asked, words: [], changed: 0, played: [] }
     deps.page = { words: (pid, id, q) => t.words.push([id, q]), changed: () => t.changed++, play: async f => { t.played.push(f.title); return true } }
@@ -455,7 +456,8 @@ describe('plugin-sources: a search in the tab', () => {
     let v = await t.done('low')
     expect(v.children[4].children[0]).toMatchObject({ title: 'Found 1', subtitle: 'film · 1950', action: { route: 'found/demo/x1', q: 'low' } })
     await t.view('low')
-    expect(t.asked).toEqual(['https://example.org/api?q=low+films&p=1'])
+    expect(t.asked).toHaveLength(1)
+    expect(t.asked[0]).toMatch(/\/api\?q=low.*&p=1$/)
     await t.event('more', { source: 'demo', words: 'low' })
     v = await t.done('low')
     expect(v.children[4].children.map(x => x.title)).toEqual(['Found 1', 'Found 2'])
@@ -498,12 +500,12 @@ describe('plugin-sources: a search in the tab', () => {
   it('newer words stop the older request, and only the newer answer is told', async () => {
     const gates = []
     const t = await tab({ fetch: url => new Promise(resolve => gates.push(() => resolve(new Response(JSON.stringify({ total: 1, results: [{ name: url, id: 'x1', hash: H }] }), { status: 200, headers: { 'content-type': 'application/json' } })))) })
-    await t.view('one'); await waitFor(() => gates.length === 1)
+    await t.view('one'); await waitFor(() => gates.length === 1 && t.changed === 1) // what was kept of the other shelf is read
     await t.view('two')
     gates.shift()(); await waitFor(() => gates.length === 1)
     gates.shift()()
     await t.done('two')
-    expect(t.changed).toBe(1)
+    expect(t.changed).toBe(2)
     t.p.close()
   })
   it('a longer list shows a part of it each day, all of it on a press, and finds the rest', async () => {

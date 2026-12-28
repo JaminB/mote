@@ -364,7 +364,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
       const more = label => ({ type: 'row', children: [{ type: 'button', label, style: 'secondary', small: true, action: { event: 'more', value: { source: src, words } } }] })
       if (r.err && !r.loading) return [...found(src, r, words), { type: 'notice', text: `${def.name}: ${r.err}` }, more('try again')]
       if (!r.page) return [{ type: 'shelf', title: def.name, waiting: `asking ${def.name}…` }]
-      if (!r.items.length) return [{ type: 'empty', text: `${def.name}: nothing found.` }]
+      if (!r.items.length) return [{ type: 'empty', text: `${def.name}: nothing found.` }, ...(r.more ? [more('look further')] : [])]
       return [...found(src, r, words), ...(r.more ? [more('more results')] : []), ...(r.loading ? [{ type: 'text', tone: 'dim', text: `asking ${def.name}…` }] : [])]
     })
     return { type: 'stack', children: [...head, ...here, ...there] }
