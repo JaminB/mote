@@ -575,6 +575,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
+                ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
+                file without a crate; Windows reads them back in bridge-release.yml. The texts there must stay true
                 owner.rs whether the program at the other end of a loopback connection is this user's (Linux, Windows): the
                 system's table of connections, looked at twice; on Windows the process must be older than the
                 connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
