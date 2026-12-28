@@ -11,7 +11,7 @@ import { parsePair } from './pad-pair.js'
 import { APART, sawWords } from './pad-link.js'
 
 export const VOL_STEP = 0.05
-export const REFUSED_VIEWS = new Set(['plugins', 'bridge', 'network', 'backup'])
+export const REFUSED_VIEWS = new Set(['plugins', 'playback', 'bridge', 'network', 'backup'])
 export const SECRET_TYPES = new Set(['password'])
 export const TEXT_TYPES = new Set(['', 'text', 'search', 'url', 'email', 'tel', 'number'])
 export const FOCUS_IDLE_MS = 10000 // remote focus mode ends after this long without a remote press

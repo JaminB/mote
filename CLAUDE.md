@@ -444,6 +444,7 @@ js/queue.js     what the queue's buttons and dialog do and say: can a song be pl
 js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/playing.js   the playing view (the dock's full screen for music): its words, layout, the stage's cover and lines, when its rows leave (tested)
+js/fades.js     songs that run into each other: when, how long, how loud each is, the words in settings (tested)
 js/decks.js     the dock's two audio elements: when the next song may be loaded into the second, the hand-over, back to one (tested)
 js/imagesize.js what kind of picture bytes are and its size, from the header, before anything is decoded (tested)
 js/fullcover.js the embedded cover in full, in the playing view: when it is read, caps, is it the one shown (tested)
@@ -619,7 +620,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `playing`, `decks`, `imagesize`, `fullcover`, `layers`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `playing`, `decks`, `fades`, `imagesize`, `fullcover`, `layers`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -743,7 +744,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Escape closes both. Not seen in a browser yet: real full screen, Back and the remotes' focus least of all. The next song is loaded into a second element 20 s before the end
   (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
   plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
-  converted file, an iPhone or an Android page out of sight. The song after it is named in the lease's `next` in the last
+  converted file, an iPhone or an Android page out of sight. Songs fade into each
+  other (`fades.js`, `FD` in app.js; the preference `fade`, 4 s when not set) in sight only: both elements sound, `decks.step` makes
+  them as loud as they are to be from the place of the one that ends, and half way the dock goes over to the next. Whatever happens in between calls
+  `endFade`. The listener's volume is `decks.volume`, the page's own part of it (sleep timer) `decks.level`: never set `audio.volume`.
+  A film does not stop the dock (it never did); it ends a fade. The song after it is named in the lease's `next` in the last
   90 s of the one that plays. Not
   tried on a phone or in a browser yet. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
