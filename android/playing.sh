@@ -11,11 +11,23 @@ app=watch.mote.app.debug
 
 alive () { [ "$(timeout 20 adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; }
 
+root () { # adb as root; right after the start its connection can still close under the question
+  local i
+  for i in $(seq 20); do
+    adb root > /dev/null 2>&1 || true
+    timeout 30 adb wait-for-device || true
+    if [ "$(timeout 20 adb shell id -u 2> /dev/null | tr -d '\r')" = 0 ]; then return 0; fi
+    sleep 2
+  done
+  echo '::error::adb does not become root'
+  return 1
+}
+
 # The runner's own servers under a public address, since the bridge asks no tracker in a private network. What is not led to them
 # is refused: the torrents are ordinary ones, so the bridge also asks Mote's public trackers and the DHT.
 films () {
   python3 android/films.py > "$out/films.txt" 2>&1 &
-  adb root && adb wait-for-device || return 1
+  root || return 1
   adb shell iptables -t nat -A OUTPUT -p tcp -d 93.184.216.35 --dport 80 -j DNAT --to-destination 10.0.2.2:8081 || return 1
   adb shell "iptables -A OUTPUT -o lo -j ACCEPT && iptables -A OUTPUT -d 10.0.2.2 -j ACCEPT && iptables -A OUTPUT -d 10.0.2.15 -j ACCEPT && iptables -A OUTPUT -j REJECT && ip6tables -A OUTPUT -o lo -j ACCEPT && ip6tables -A OUTPUT -j REJECT" || return 1
   local i # the network comes some seconds after the start; without it the last line would prove nothing
@@ -34,7 +46,7 @@ test_it () {
   adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" || return 1
   adb shell pm grant $app android.permission.POST_NOTIFICATIONS || return 1
   adb shell settings put secure immersive_mode_confirmations confirmed || return 1 # Android's own card at the first full screen takes the back key
-  adb shell settings put global hide_error_dialogs 1 || return 1 # the launcher's took the taps once (Android's log named it); for Mote itself the log is asked
+  bash android/quiet.sh || return 1
   films || return 1
   adb logcat > "$out/log.txt" &
   (while sleep 15; do pictures; done) & # as they come: the emulator may not live to the end

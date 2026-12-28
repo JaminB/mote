@@ -76,10 +76,12 @@ android {
   }
 }
 
-// A release has its own key or is not built at all: neither unsigned nor, by mistake, with the public one.
+// A release has its own key or is not built at all: neither unsigned nor, by mistake, with the public one. Gradle never gets the real key:
+// android-release.yml asks for an unsigned file by name (-Pmote.unsigned=true), which no phone installs, and signs it in a job of its own.
 val releaseKey = tasks.register("releaseKey") {
   val key = android.buildTypes.getByName("release").signingConfig?.takeIf { it.name != "debug" && it.storeFile != null }?.name
-  doLast { if (key == null) throw GradleException("no release key: a release is never signed with the test key") }
+  val unsigned = providers.gradleProperty("mote.unsigned").orNull == "true"
+  doLast { if (key == null && !unsigned) throw GradleException("no release key: a release is never signed with the test key") }
 }
 tasks.matching { Regex("pre\\w+ReleaseBuild").matches(it.name) }.configureEach { dependsOn(releaseKey) }
 

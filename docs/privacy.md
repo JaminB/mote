@@ -8,7 +8,7 @@ Mote has no server and no account. This page lists what is kept on your devices,
 
 - the library: torrents' magnet links, names, file lists, what each file is, your edits, what you watched and where you stopped, small thumbnails;
 - the music to come back to after a reload: the song in the player, up to 50 songs heard before it, which songs of a shuffled order were played, and the queue, with the name of the artist or album, or the id of the playlist, it plays from. Never synced or put into a library file. **Stop** removes all but the queue, **clear** in the queue removes the queue, and removing a torrent removes its songs from both;
-- the bridge pairing (its port and token), and remotes' pairings;
+- the bridge pairing (its port and token), and remotes' pairings; after a **new pairing** (bridge 0.10.2) also a check value that tells the new one from another program's answer, until this browser is connected again;
 - installed plugins, their settings and their own data (at most 5 MiB each, deleted with the plugin). A [library file](files.md#back-up-your-library) you save holds the plugins, their settings only if you tick them (the backup made before a replace always does), a key marked as secret only if you tick **with keys** for that file (else only the setting's name, so that an import can ask for it), and never their own data or what you allowed them. A tab that still runs a Mote from before keys could be marked does not know the mark: with **their settings** ticked it writes such a key into the file, so reload old tabs first. Your browser's password manager may offer to save a key you type in, and may sync it; that is the browser's doing, not Mote's;
 - details looked up for films, shows, albums and books (pictures, years, summaries);
 - the page's own files, for offline use (written only by its service worker). Never torrent data.
@@ -54,12 +54,14 @@ The page also announces to the torrent's own trackers (the ones in its magnet li
 
 The bridge answers only on `127.0.0.1`, and only to a page that holds its token, unless you turn on **lan mode**, sharing or the meeting point.
 
-- **Browsers that connect by themselves** (bridge 0.10.2, Windows and Linux; not released yet): once a page here has told you about it, the bridge gives its pairing to a page of `https://mote.watch` in a browser of your own user account on the same computer. Nothing about it leaves the computer. While it is on:
+- **Browsers that connect by themselves** (bridge 0.10.2, Windows and Linux; not released yet): once a page here has shown you a notice about it, the bridge gives its pairing to a page of `https://mote.watch` in a browser of your own user account on the same computer. Nothing about it leaves the computer. While it is on:
   - any program or permitted site on this computer that looks can tell that a Mote bridge runs here, though not get in;
   - anyone who can use a proxy or tunnel you run on this computer can get the pairing, and so can whoever is handed a connection by a program of yours;
   - a sandboxed program of your user account that shares this computer's network (a Flatpak, a container on the host's network) can get it, also when it may not read your files, where the pairing lies too;
   - a browser extension that may change what is sent to `127.0.0.1` can get it too;
   - a browser that was never paired cannot tell the bridge from a program that pretends to be it on those ports while the bridge is not running, its door is shut, or another program keeps it from answering. It would send that program what it sends a bridge: your library, what you play, and plugin data.
+
+  The page asks for it only when you press **connect to the bridge on this computer**, or right after a **new pairing** you made in it. It then asks three fixed ports of your own computer, `127.0.0.1`, and sends them no name, title or address. A program that listens there learns that mote.watch is open, and in which browser. A browser that was never paired connects only after that press.
 
   The bridge writes down when it gave the pairing (the last 8 times, and a line in its log), never to which program.
 

@@ -1622,7 +1622,7 @@ does. The installed bridge starts again at the next login if start at login is o
 
 Inside Mote's app (`install.state` `embedded`) this route, `/pairing/rotate` and `/update` answer
 `409 {"error": "the app owns this bridge"}`: the app starts and stops the bridge, hands out a new token at each
-start and brings a new version with itself.
+start and brings a new version with itself. The code of `/update` is not even in that library.
 
 ### `POST /{token}/pairing/rotate`
 
@@ -2396,7 +2396,7 @@ registers start at login (as saved, on by default) and starts the installed copy
 one that ever listens. If a program is installed already it is asked its version (`--version`): the
 same or a newer one is started instead (never downgraded), an older one is replaced, and one that does
 not answer is left alone (this copy then runs where it is; `--uninstall` clears the way). Installs and
-updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start. A copy started with other flags, `--no-install`,
+updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start (from 0.10.2 only one that left `mote-bridge.swap`, and not with `--no-install`; a program somebody removed is not put back). A copy started with other flags, `--no-install`,
 `MOTE_NO_INSTALL`, a restart, a debug build, or Android runs where it is. If a bridge is already
 running, the new version is installed and the console says to quit that one and then start the installed
 one (a restart from the page starts the program it ran from, which may be another path).
@@ -2462,7 +2462,12 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                its code, 120 in all, and its data-check lines by text, 1000 a minute ("… repeated
                                K more times"). A file that cannot be rotated is emptied in place, which its first
                                line says. None in a temporary run (--no-cache, or another bridge holds the data
-                               directory). From 0.8.0 the start line gives the peer limit in effect, and on
+                               directory). From 0.10.2 a start refused because --site, --data-dir, --cache-dir or
+                               --keep-dir has no value, or has it after a "=", says so here too: "not started:"
+                               and the reason, which names the flag and never what was given with it. It goes to the
+                               log in --data-dir, or in the usual data directory when that flag is not given or is
+                               itself the wrong one; not with --no-cache, not into a directory without a `lock` or
+                               `bridge.log` (no bridge has been there), and not while another bridge holds it. From 0.8.0 the start line gives the peer limit in effect, and on
                                macOS, Linux and Android a line "Files: this program may hold N open at once" (the
                                open-file limit after raising it to the system's maximum; "Files: no limit on open
                                files" when there is none). When the raise fails the line is a WARN: "Files: could not
@@ -2481,6 +2486,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
 <install dir>/mote-bridge.new[.exe]      transient: a staged update
+<install dir>/mote-bridge.swap           transient, empty: a swap is between its two renames (0.10.2, Windows)
 <install dir>/mote-bridge.setup[.exe]    transient: a staged install; deleted at the next start
 <install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)

@@ -46,6 +46,7 @@ import { applySupplied, suppliedOf } from './source-fields.js'
 import { markBooks } from './books.js'
 import { PICK_ANY } from './matchpick.js'
 import { PlaylistStore, LIST_PREFIX, listDoc } from './playlist-store.js'
+import { LATE_PREFIX, dropLate, readLate, withoutNotes, writeLate } from './late.js'
 import { PLAYLIST_LIMITS, refuse, cleanPlaylist, playlistInfo, playlistId, songsOf, holds, makePlaylist, renamePlaylist, addSongs, removeSongs, moveSong } from './playlists.js'
 
 export const LEGACY_KEY = 'mote:library:v1' // the single blob of format 2 and before
@@ -86,6 +87,11 @@ let cols = []; let colsU = 0
 let lists = new PlaylistStore(null) // the playlists (playlist-store.js), their tombstones too
 let listTimer = null // lists that did not fit are tried again
 let prefs = {}
+let own = new Map() // settings not saved yet: key -> [value, what was stored when it was changed, true: from another page's note], null: none
+let sent = [] // of those, what the commit under way writes
+let left = false // this page wrote down what waits (late.js)
+let taken = [] // what pages before this one wrote down, in memory here and not saved yet
+const LATE = LATE_PREFIX + Math.random().toString(36).slice(2)
 let bad = new Map() // documents that could not be read: written back untouched
 let dirty = new Set() // ids changed in memory, not yet settled into the index store
 let readOnly = false
@@ -354,7 +360,13 @@ function dehydrate (e) {
   return d
 }
 
-const newStore = () => new Store(localStorage, { lock: cfg.lock, room: write => lists.withRoom(write) })
+// The keys of the notes whose content is in memory here: the first to make room.
+const notes = () => [LATE, ...taken.filter(l => localStorage.getItem(l.key) === l.text).map(l => l.key)]
+// The notes of other pages this one has not in memory yet.
+const untaken = () => readLate(localStorage).filter(l => l.key !== LATE && !taken.some(t => t.key === l.key && t.text === l.text))
+// No list makes room while there is such a note: the save fails, takes it over (doFlush) and is tried again.
+const room = write => { const save = () => withoutNotes(localStorage, notes(), write); return untaken().length ? save() : lists.withRoom(save) }
+const newStore = () => new Store(localStorage, { lock: cfg.lock, room })
 
 // The index document this browser holds for an id, from memory.
 function docFor (id) {
@@ -407,7 +419,7 @@ function adopt (id, doc) {
 /* --------------------------------------------------------------- load/save */
 
 function reset () {
-  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; bad = new Map(); dirty = new Set()
+  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set()
   readOnly = false; mode = 'index'; backup = null; rev++
   index = null
   clearTimeout(timer); timer = null
@@ -459,6 +471,7 @@ export async function load () {
     for (const [id, doc] of store.docs) adopt(id, doc)
     if (legacy?.lib) await absorb(legacy, meta.lg === fingerprint(legacy.raw))
   } else if (legacy?.lib) await migrateLegacy(legacy)
+  if (takeLate()) flush()
   purge()
   if (indexedLists().length && mode === 'index') schedule(400)
 }
@@ -513,7 +526,7 @@ async function migrateLegacy (legacy) {
   let indexOk = false
   let ours = null // the manifest this tab committed (a merge on the way adopts another tab's id first)
   try {
-    await store.commit(metaOf(), { all: true })
+    await store.commit(metaOf, { all: true })
     ours = store.token
     const check = new Store(localStorage)
     await check.load()
@@ -580,8 +593,12 @@ async function absorb (legacy, untouched) {
   if (!untouched) await flush()
 }
 
-function metaOf () {
-  const m = { prefs }
+// stored: the meta on disk. Another tab may have changed other settings since: only what was changed here goes over it.
+function metaOf (stored) {
+  // from a note, and another page changed it since
+  for (const [k, p] of own) if (p[2] && stored && (stored.prefs?.[k] ?? null) !== p[1]) { own.delete(k); prefs = prefsWith(prefs, [[k, [stored.prefs?.[k]]]]) }
+  sent = [...own]
+  const m = { prefs: stored ? prefsWith(prefsOf(stored.prefs), sent) : prefs }
   if (backup?.fp) m.lg = backup.fp
   return m
 }
@@ -589,6 +606,61 @@ function metaOf () {
 function purge (now = Date.now()) {
   for (const [h, d] of tombs) if (D.expired(d, now)) { tombs.delete(h); if (store.get(h)) store.del(h) }
   for (const [id, d] of lists.docs) if (D.expired(d, now)) lists.drop(id)
+}
+
+function prefsWith (base, changes) {
+  const next = { ...base }
+  for (const [k, [v]] of changes) if (v == null) delete next[k]; else next[k] = v
+  return prefsOf(next)
+}
+
+// What is not on disk yet. A list there was no room for has none in a note either: it would take it from the library and from the
+// page's small keys.
+function unsaved () {
+  settleAll()
+  const docs = {}; const pl = {}
+  for (const id of store.dirty) if (store.get(id)) docs[id] = store.get(id)
+  for (const id of lists.dirty) if (lists.get(id) && !lists.waiting.has(id)) pl[id] = lists.get(id)
+  // a setting from another page's note stays in that note until it is saved
+  return { prefs: Object.fromEntries([...own].filter(([, p]) => !p[2])), docs, lists: pl }
+}
+/**
+ * Writes down what waits, at once: this page may be gone before a save is through (late.js). It starts no save: a page that is
+ * closed can be given the lock and keep it for seconds, and no other could save meanwhile. If it stays, the save comes as planned.
+ * -> is all of it written down? If not, a save is the only chance it has.
+ */
+export function keepLate () {
+  if (readOnly || !store) return true
+  if (mode !== 'index') return !timer
+  const { wrote, all } = writeLate(localStorage, LATE, unsaved())
+  left ||= wrote
+  return all
+}
+// The library is saved: a note stays only for what changed meanwhile. Not for the lists: they are saved next, into the room of the note.
+function tidyLate () {
+  if (!left && !taken.length) return
+  for (const l of taken) dropLate(localStorage, l)
+  localStorage.removeItem(LATE)
+  taken = []; left = writeLate(localStorage, LATE, { ...unsaved(), lists: {} }).wrote
+}
+function storedPref (k) { try { return store.readManifest()?.meta?.prefs?.[k] ?? null } catch { return null } }
+// What other pages could not save: taken over into memory where it is newer. Their notes go once it is saved (tidyLate). -> any?
+function takeLate () {
+  if (readOnly || mode !== 'index') return false
+  const found = untaken()
+  if (!found.length) return false
+  settleAll() // stamps what was changed here
+  const mine = new Set([...own].filter(([, p]) => !p[2]).map(([k]) => k)) // chosen here
+  for (const l of found) {
+    // a setting another page changed later is no longer what this one was changed from
+    for (const [k, p] of Object.entries(l.prefs)) if (Array.isArray(p) && !mine.has(k) && storedPref(k) === (p[1] ?? null)) own.set(k, [p[0] ?? null, p[1] ?? null, true])
+    for (const [id, doc] of Object.entries(l.docs)) if (D.wins(doc, store.get(id))) { store.put(id, doc); adopt(id, doc) }
+    for (const [id, d] of Object.entries(l.lists)) { const doc = listDoc(id, d); if (doc && D.wins(doc, lists.get(id))) lists.put(id, doc) }
+  }
+  taken = [...taken.filter(t => !found.some(l => l.key === t.key)), ...found]
+  prefs = prefsWith(prefs, own)
+  rev++; emit()
+  return true
 }
 
 export function flush () {
@@ -599,9 +671,6 @@ export function flush () {
   return flushing
 }
 
-/** Is a change waiting to be written? Then now: the page may be gone in a moment. */
-export const flushSoon = () => timer ? flush() : flushing
-
 // What the store took from another tab. An edit made here meanwhile stays: the next save stamps it over theirs.
 // The rest is read from the store as it is now, since the bridge may have delivered a newer copy meanwhile.
 function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) adopt(id, store.get(id)) }
@@ -610,15 +679,22 @@ async function doFlush () {
   settleAll()
   purge()
   if (mode === 'legacy') return writeLegacy()
+  if (taken.length) takeLate() // a page whose note is here may have written it anew
+  const saved = () => {
+    for (const [k, p] of sent) if (own.get(k) === p) own.delete(k); else if (own.has(k)) own.set(k, [own.get(k)[0], p[0]]) // changed again meanwhile
+    tidyLate()
+  }
   const take = merged => { takeMerged(merged); if (merged.length) { rev++; emit() } }
   try {
-    try { take(await store.commit(metaOf())) } catch (err) {
-      // full, with lists an older page left in the index: they are in memory, so they make way too
-      if (!err.quota || !indexedLists().length) throw err
+    try { take(await store.commit(metaOf)) } catch (err) {
+      // full, with what another page wrote down, or lists an older page left in the index: taken into memory, they make way too
+      const late = err.quota && takeLate()
+      if (!err.quota || !(late || indexedLists().length)) throw err
       take(err.merged)
       for (const id of indexedLists()) store.del(id)
-      take(await store.commit(metaOf()))
+      take(await store.commit(metaOf))
     }
+    saved()
     return true
   } catch (err) {
     take(err.merged || [])
@@ -892,10 +968,8 @@ export function upsert (h, patch) {
 // A setting, saved with the index (this browser only: never synced or exported). null or
 // undefined removes it. Not an onChange event: the catalog does not depend on it.
 export function setPref (k, v) {
-  const next = { ...prefs }
-  if (v == null) delete next[k]
-  else next[k] = v
-  prefs = prefsOf(next)
+  own.set(k, [v ?? null, storedPref(k)])
+  prefs = prefsWith(prefs, [[k, own.get(k)]])
   schedule(400)
 }
 export function touch (h) { const e = items.get(h); if (e) { e.opened = Date.now(); changed(h) } }
