@@ -90,7 +90,7 @@ function bridgePart ({ about, notice, bridge, looking, platform, narrow }) {
   const part = { id: 'bridge', title: FRONT_TEXT.bridge, how: FRONT_TEXT.bridgeHow }
   if (about && bridge) return { ...part, state: 'connected', lead: FRONT_TEXT.bridgeLead, own: FRONT_TEXT.bridgeOwn }
   if (about && looking) return { ...part, state: 'looking', lead: FRONT_TEXT.bridgeLead, own: FRONT_TEXT.bridgeOwn }
-  if (notice === 'front-folded') return { ...part, state: 'folded' }
+  if (!about && notice === 'front-folded') return { ...part, state: 'folded' }
   if (platform === 'ios') return { ...part, state: 'ios', lead: FRONT_TEXT.ios, remote: FRONT_TEXT.remote }
   const required = notice === 'front-required'
   return {

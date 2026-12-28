@@ -43,7 +43,7 @@ describe('who gets the front page', () => {
   it('#/about: the whole page whatever the library and the bridge are', () => {
     const about = { ...win, about: true, empty: false }
     expect(part(frontModel(about), 'bridge')).toMatchObject({ state: 'offer', decline: false })
-    expect(part(frontModel({ ...about, declined: true }), 'bridge').state).toBe('offer')
+    for (const empty of [true, false]) expect(part(frontModel({ ...about, empty, declined: true }), 'bridge').state).toBe('offer')
     expect(part(frontModel({ ...about, bridge: true }), 'bridge')).toMatchObject({ state: 'connected' })
     expect(part(frontModel({ ...about, looking: true }), 'bridge')).toMatchObject({ state: 'looking' })
     expect(frontModel({ ...about, looking: true }).box).toBe(true)

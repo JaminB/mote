@@ -2455,7 +2455,7 @@ function rememberOrigin () {
 
 function openForm () {
   return h('form', { class: 'omni', data: { pad: 'no' }, onsubmit: e => { e.preventDefault(); const i = e.target.q; const v = i.value; i.value = ''; openInput(v) } },
-    h('input', { name: 'q', id: 'open-q', placeholder: 'Magnet link or info-hash', 'aria-label': 'Magnet link or info-hash', autocomplete: 'off', spellcheck: 'false' }),
+    h('input', { name: 'q', id: 'open-q', data: { k: 'open-q' }, placeholder: 'Magnet link or info-hash', 'aria-label': 'Magnet link or info-hash', autocomplete: 'off', spellcheck: 'false' }),
     h('button', { class: 'btn', type: 'submit' }, 'open'))
 }
 const chooseFile = () => $('#file-input').click()
@@ -2544,7 +2544,7 @@ function homeView (c, items) {
   const quiet = notice === 'looking'
     ? noBridge()
     : notice === 'banner' || notice === 'required'
-      ? h('p', { class: 'notice bridgebar' }, NOTICE_TEXT[notice], ' ', getBridge(), notice === 'banner' && [' · ', withoutBridge()])
+      ? h('p', { class: 'notice bridgebar wide' }, NOTICE_TEXT[notice], ' ', getBridge(), notice === 'banner' && [' · ', withoutBridge()])
       : (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
   const front = frontView(false, quiet)
   if (front) return front
