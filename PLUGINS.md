@@ -410,15 +410,14 @@ plugin in the real host with a faked page (`runPlugin`, `fakeDeps`).
 
 Reference plugins:
 
-* `plugins/archive-search`: Internet Archive search (films, audio and LibriVox audiobooks) and a tab of
-  shelves (popular films, new LibriVox recordings), with **no code**: one source definition,
-  `sources/archive.json`, with fixtures saved from the Archive's API. It asks for `trackers` with
-  `*.archive.org`, and its definition supplies the Archive's own trackers in the `trackers` field
-  (`http://bt1.archive.org:6969/announce` and `bt2`, what the items' `.torrent` files announce to; the
-  metadata API does not list them). Without them the Archive's torrents find no peers. Web seeds are not
-  sent. The Archive seeds over BitTorrent, not WebRTC, so in practice these play through the bridge.
-  Searches ask only for items with a torrent, most downloaded first (the Archive's default relevance put
-  podcasts that mention a film before the film).
+* `plugins/archive-search`: **Free to Share**, with **no code**: four source definitions, fixtures for each. Open movies
+  and classic films written out, etree.org's newest concerts from its feed, and a search of the Internet Archive (films,
+  audio and LibriVox audiobooks; only items with a torrent and a public domain mark or Creative Commons license, most
+  downloaded first). It asks for `trackers`: the definitions name the Archive's (`http://bt1.archive.org:6969/announce` and
+  `bt2`, what the items' `.torrent` files announce to; the metadata API does not list them) and etree's, without which
+  their torrents find no peers. Web seeds are not sent. These torrents are shared over BitTorrent, not WebRTC, so in
+  practice they play through the bridge, and only while somebody shares them. `health` tells how many share an open
+  movie; the public trackers know nothing of torrents with trackers of their own, so of the others nothing is said.
 
 Audiobooks were a plugin (`io.github.jaminb.audiobooks`) and are now a section of Mote itself. That id is
 retired: it cannot be installed, and a copy already installed is listed as not needed and never runs.

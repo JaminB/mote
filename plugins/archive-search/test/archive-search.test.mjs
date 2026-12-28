@@ -2,13 +2,14 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { readPluginDir, runPlugin, fakeDeps } from '../../../test/pluginkit.js'
+import { readPluginDir, runPlugin, fakeDeps, bencode } from '../../../test/pluginkit.js'
 import { fromFiles } from '../../../js/plugin-package.js'
 import { runFixture } from '../../../js/source-fixture.js'
 import { sourceLink, linkRules } from '../../../js/plugin-page.js'
+import { check } from '../../../js/plugin-view.js'
 
-// The Internet Archive plugin is a source definition only (sources/archive.json): no code. Its
-// fixtures (answers the Archive gave, saved) are its regression tests, run here and by
+// Free to Share is source definitions only (sources/*.json): no code. Its
+// fixtures (answers the Archive gave, saved, and invented shows in the shape of etree's feed) are its regression tests, run here and by
 // `npm run plugins`; these tests also run it in the real host, as the page does.
 const dir = join(dirname(fileURLToPath(import.meta.url)), '..')
 const fixtures = join(dir, 'fixtures')
@@ -24,11 +25,24 @@ describe('archive-search: the definition against saved answers', () => {
       expect(r.problems).toEqual([])
     })
   }
-  it('is a plugin without code that asks for net, search, ui and trackers on archive.org', () => {
+  it('is a plugin without code, and asks only for what its shelves need', () => {
     expect(pkg.manifest.main).toBe(null)
-    expect(pkg.manifest.permissions).toEqual(['net', 'search', 'ui', 'trackers'])
-    expect(pkg.manifest.hosts).toEqual(['archive.org', '*.archive.org'])
-    expect(Object.keys(pkg.sources)).toEqual(['archive'])
+    expect(pkg.manifest.id).toBe('io.github.jaminb.archive-search') // the name changed, the plugin did not
+    expect(pkg.manifest.permissions).toEqual(['net', 'search', 'ui', 'trackers', 'health'])
+    expect(pkg.manifest.hosts).toEqual(['archive.org', '*.archive.org', 'bt.etree.org', 'tracker.etree.org'])
+    expect(Object.keys(pkg.sources)).toEqual(['openmovies', 'classics', 'etree', 'archive'])
+  })
+  it('says of every film written down why it may be shared, and names its torrent', () => {
+    for (const f of [...pkg.sources.openmovies.lists.open.items, ...pkg.sources.classics.lists.classics.items]) {
+      expect(f.license, f.title).toMatch(/^Public domain in the United States|^https:\/\/creativecommons\.org\/licenses\//)
+      expect(f.infoHash, f.title).toMatch(/^[0-9a-f]{40}$/)
+      expect(f.imdb, f.title).toMatch(/^tt\d+$/)
+    }
+  })
+  it('reads etree\'s feed on a press only and at most every half hour', () => {
+    expect(pkg.sources.etree.lists.concerts).toMatchObject({ onPress: true, reuse: 1800, bridge: true })
+    expect(Object.values(pkg.sources.etree.requests).map(r => r.url)).toEqual(['https://bt.etree.org/rss/bt_etree_org.rdf'])
+    expect(pkg.sources.etree.search).toBe(null)
   })
 })
 
@@ -48,9 +62,9 @@ describe('archive-search: in the host', () => {
     const T = 'sintel AND mediatype AND texts'
     const asked = new URL(net.asked[0]).searchParams
     // the words in the title, creator or subject; only items with a torrent, most downloaded first
-    expect(asked.get('q')).toBe(`(title:(${T}) OR creator:(${T}) OR subject:(${T})) AND mediatype:(movies OR audio) AND btih:*`)
+    expect(asked.get('q')).toBe(`(title:(${T}) OR creator:(${T}) OR subject:(${T})) AND mediatype:(movies OR audio) AND licenseurl:(*publicdomain* OR *creativecommons.org\\/licenses*) AND NOT access-restricted-item:true AND btih:*`)
     expect(asked.getAll('sort[]')).toEqual(['downloads desc'])
-    expect(r.more).toBe(false) // 36 found, one page of 50
+    expect(r.more).toBe(true) // 36 found, 20 a page
     expect(r.items[0].fields).toMatchObject({ id: 'Sintel', kind: 'movie', infoHash: '5301d943b64fa79bc6e1ab36fae18dec67995bfb' })
     p.close()
   })
@@ -74,14 +88,14 @@ describe('archive-search: in the host', () => {
     deps.net = { bridge: () => null, fetch: net.fetch }
     const p = await runPlugin(pkg, { deps })
     await p.call('search', { provider: 'items', query: 'sintel kind:music', page: 1 })
-    expect(new URL(net.asked[0]).searchParams.get('q')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:audio AND NOT collection:librivoxaudio AND btih:*')
+    expect(new URL(net.asked[0]).searchParams.get('q')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:audio AND NOT collection:librivoxaudio AND licenseurl:(*publicdomain* OR *creativecommons.org\\/licenses*) AND NOT access-restricted-item:true AND btih:*')
     p.close()
   })
-  it('draws its tab of shelves and opens an item from it through the page', async () => {
-    const net = served(answer('list-films-1.json'), answer('list-librivox-1.json'), answer('search-sintel-2.json'))
+  it('opens its tab without asking any site; a film is played with the torrent the Archive has today', async () => {
+    const net = served(answer('classics-detail-1.json'))
     const deps = fakeDeps()
-    const opened = []
-    deps.page = { play: async (f, pid) => { opened.push([f.infoHash, pid]); return true } }
+    const played = []
+    deps.page = { play: async (f, pid) => { played.push([f.title, f.infoHash, pid]); return true }, posters: () => true, bridge: () => true, changed: () => {} }
     deps.net = { bridge: () => null, fetch: net.fetch }
     const p = await runPlugin(pkg, { deps })
     let v
@@ -90,13 +104,34 @@ describe('archive-search: in the host', () => {
       if (!JSON.stringify(v).includes('asking ')) break
       await new Promise(resolve => setTimeout(resolve, 5))
     }
-    expect(v.children.filter(c => c.type === 'shelf').map(c => c.title)).toEqual(['popular feature films', 'new on LibriVox'])
-    const route = v.children.find(c => c.type === 'shelf').children[0].action.route
-    const item = await p.call('view', { tab: 'browse', path: route })
-    expect(item.children[1]).toMatchObject({ type: 'detail' })
-    await p.call('event', { tab: 'browse', event: 'play', value: item.children[1].children[0].children[0].action.value })
-    expect(opened).toHaveLength(1)
-    expect(opened[0][1]).toBe('io.github.jaminb.archive-search')
+    check(v, { hosts: pkg.manifest.hosts, own: true })
+    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 7, true]])
+    expect(v.children.at(-1)).toMatchObject({ type: 'row', children: [{ label: 'show live concerts' }] })
+    expect(net.asked).toEqual([])
+    const item = await p.call('view', { tab: 'browse', path: 'item/classics/classics/suddenly' })
+    check(item, { hosts: pkg.manifest.hosts, own: true })
+    expect(item.children.at(-2)).toMatchObject({ text: 'Public domain in the United States: its copyright was not renewed' })
+    expect(net.asked).toEqual([])
+    await p.call('event', { tab: 'browse', event: 'play', value: { source: 'classics', list: 'classics', key: 'suddenly' } })
+    expect(net.asked).toEqual(['https://archive.org/metadata/suddenly'])
+    expect(played).toEqual([['Suddenly', '70ce9c26def52f376d22d9f38a8e899422a92737', 'io.github.jaminb.archive-search']])
+    p.close()
+  })
+  it('a show keeps etree\'s own tracker', async () => {
+    const asked = []
+    const torrent = bencode({ announce: 'http://tracker.etree.org:6969/announce', info: { name: 'show101', 'piece length': 16384, length: 5, pieces: 'x'.repeat(20) } })
+    const deps = fakeDeps()
+    const played = []
+    deps.page = { play: async f => { played.push(f); return true }, bridge: () => true, changed: () => {} }
+    deps.net = { bridge: () => null, fetch: async url => { asked.push(url); return url.endsWith('.rdf') ? new Response(answer('concerts-1.xml'), { status: 200, headers: { 'content-type': 'application/rdf+xml' } }) : new Response(torrent, { status: 200 }) } }
+    const p = await runPlugin(pkg, { deps })
+    await p.call('event', { tab: 'browse', event: 'more', value: { source: 'etree', list: 'concerts' } })
+    await p.call('event', { tab: 'browse', event: 'play', value: { source: 'etree', list: 'concerts', key: '101' } })
+    expect(asked).toEqual(['https://bt.etree.org/rss/bt_etree_org.rdf', 'https://bt.etree.org/download.php/101/show101.flac16.torrent'])
+    expect(sourceLink(played[0], linkRules({ hosts: pkg.manifest.hosts, permissions: pkg.manifest.permissions })).trackers).toEqual(['http://tracker.etree.org:6969/announce'])
+    const item = await p.call('view', { tab: 'browse', path: 'item/etree/concerts/101' })
+    expect(item.children[1]).toMatchObject({ title: '2026-07-29 · Harbor Hall · Example City, NY', lines: ['The Glass Hours', '2026'] })
+    expect(item.children.at(-1)).toEqual({ type: 'link', label: 'its page on bt.etree.org', action: { page: 'https://bt.etree.org/details.php?id=101' } })
     p.close()
   })
 })
@@ -131,13 +166,13 @@ describe('archive-search: a single year becomes a clause of its own', () => {
     const deps = fakeDeps()
     deps.net = { bridge: () => null, fetch: net.fetch }
     const p = await runPlugin(pkg, { deps })
-    const plain = '(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:(movies OR audio) AND btih:*'
+    const plain = '(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:(movies OR audio) AND licenseurl:(*publicdomain* OR *creativecommons.org\\/licenses*) AND NOT access-restricted-item:true AND btih:*'
     let n = 0
     const q = async query => {
       await p.call('search', { provider: 'items', query, page: 1 })
       return new URL(net.asked[n++]).searchParams.get('q')
     }
-    expect(await q('sintel year:2010')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:(movies OR audio) AND year:2010 AND btih:*')
+    expect(await q('sintel year:2010')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:(movies OR audio) AND year:2010 AND licenseurl:(*publicdomain* OR *creativecommons.org\\/licenses*) AND NOT access-restricted-item:true AND btih:*')
     expect(await q('sintel')).toBe(plain)
     expect(await q('sintel year:2010..2019')).toBe(plain)
     expect(await q('sintel -year:2010')).toBe(plain)

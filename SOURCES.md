@@ -528,7 +528,11 @@ A site with a JSON search API and HTML item pages that link to `.torrent` files:
 
 The real definitions are worth reading:
 
-* `plugins/archive-search/sources/archive.json` (this repository): the Internet Archive's JSON search
+* `plugins/archive-search/sources` (this repository, the plugin **Free to Share**). `openmovies.json` and `classics.json`
+  are written out, the second with a detail step for the torrent. `etree.json` reads the feed of etree.org's tracker, on a
+  press and at most every half hour, and links back to each show's page. It is used with the site's agreement (December
+  2026), within these limits: the feed and the `.torrent` of a show somebody opens, nothing else; keep them if you
+  change it. `archive.json` is the Internet Archive's JSON search
   and metadata APIs. It shows kinds, sort, `vars` that clean the user's words, page paging with a
   total, `if` that maps one site field (`creator`) to different standard fields by kind, and a detail
   step that reads the item's torrent hash and file list.

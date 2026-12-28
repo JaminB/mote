@@ -924,7 +924,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   asks. `poster:` pictures and `{ page }` links are allowed in views Mote makes itself from definitions (`own` in
   `plugin-view.js` `check`), never in a code plugin's. How many share an item (`pageActions.sharing`) is asked only for
   torrents without trackers of their own: the bridge asks public trackers, which would say "nobody" of the others.
-  Playing from a shelf was not run with a bridge.
+  Free to Share (`plugins/archive-search`, the id stays) reads etree.org with the site's agreement, within the limits in
+  SOURCES.md: do not add requests there. Playing from a shelf was not run with a bridge.
 * Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
   record were run in headless Chrome without the bridge; playback of a torrent found through a source
   was not run (no bridge). Archive results carry the Archive's two trackers (the definition's `trackers`

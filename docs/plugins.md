@@ -20,7 +20,7 @@ With the bridge, what you install is also copied to the bridge's disk. Another b
 
 Mote's own repository has two plugins:
 
-- **Internet Archive** searches the Internet Archive's films, audio and LibriVox audiobooks from the search box, and adds an **archive** tab with popular films and new LibriVox recordings. Its torrents need the bridge in practice: the Archive shares them with ordinary BitTorrent programs, not with browsers.
+- **Free to Share** adds a tab of films and concerts you may share: open movies, classic films whose copyright has ended in the United States (it may still run in other countries), and the newest live concerts from etree.org. It also searches the Internet Archive's freely licensed films, audio and LibriVox audiobooks from the search box. A title's page says why it may be shared. The concerts are read when you press **show live concerts**, at most every half hour. Most of it needs the bridge, and a title plays only while somebody is sharing it.
 - **Subtitles** finds subtitles for the video that is playing, from OpenSubtitles (through Stremio's public add-on) and Gestdown, and shows them on it. It adds a **subtitles** button under the player. No account is needed.
 
 ## Plugins on your other Motes
