@@ -1215,6 +1215,7 @@ fn info_json(app: &App) -> Value {
             "keep": app.store.persistent.then(|| app.store.dirs.keep.display().to_string()),
         },
         "cacheLimit": app.store.persistent.then(|| app.store.limit()),
+        "cacheDefault": app.store.persistent.then_some(app.cache_default),
         "traffic": traffic_json(&snap, &peers),
         "torrents": { "known": known, "loaded": loaded, "live": live },
         "renderers": app.renderers.lock().unwrap().len(),
@@ -1393,9 +1394,10 @@ fn install_json(app: &App) -> Value {
     use crate::install::State;
     let env = crate::paths::Env::current();
     let installed = app.install == State::Installed;
-    let path = match (&app.install_target, installed) {
-        (Some(t), true) => t.display().to_string(),
-        _ => app.exe.display().to_string(),
+    let path = match (&app.install_target, app.install) {
+        (Some(t), State::Installed) => Some(t.display().to_string()),
+        (_, State::Embedded) => None, // the app's own process: no program of the bridge's
+        _ => Some(app.exe.display().to_string()),
     };
     let supported = installed && crate::install::autostart_supported(&env);
     let on = supported
@@ -1479,7 +1481,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     use std::num::NonZeroU32;
     if !app.locks.cache_limit {
         app.store
-            .set_limit(s.cache_limit.unwrap_or(crate::cache::DEFAULT_CACHE_LIMIT));
+            .set_limit(s.cache_limit.unwrap_or(app.cache_default));
     }
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     app.session.ratelimits.set_download_bps(bps(s.down_limit));
@@ -1520,10 +1522,20 @@ async fn restart(State(app): S) -> Response {
 /// `/quit`, `/update` and `/pairing/rotate` carry nothing.
 const NO_BODY_LIMIT: usize = 16;
 
+/// Inside an app (`host.rs`) the app ends the bridge, updates it and hands out its token: a page asking for
+/// that is refused.
+fn host_owns(app: &App) -> Option<Response> {
+    (!crate::PROGRAM && app.install == crate::install::State::Embedded)
+        .then(|| jerr(StatusCode::CONFLICT, "the app owns this bridge"))
+}
+
 /// Answer first, then shut down as Ctrl+C does.
 async fn quit(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    if let Some(r) = host_owns(&app) {
+        return r;
     }
     let a = app.clone();
     tokio::spawn(async move {
@@ -1549,6 +1561,9 @@ fn update_json(app: &App) -> Value {
 async fn update(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    if let Some(r) = host_owns(&app) {
+        return r;
     }
     if let Err(why) = update_can(&app) {
         return jerr(StatusCode::CONFLICT, why);
@@ -1579,6 +1594,9 @@ async fn update(State(app): S, body: Bytes) -> Response {
 async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    if let Some(r) = host_owns(&app) {
+        return r;
     }
     let saved = crate::pairing::rotate(&app.next_token, |t| {
         if !app.store.persistent {
@@ -2042,7 +2060,7 @@ fn share_json(app: &App, own: bool) -> Value {
         vpn: crate::nearby::vpn_on(&ifs, route),
         vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
-        name: crate::share::host_name(),
+        name: app.name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
         now: play_now(app),
         own,
@@ -2331,7 +2349,7 @@ pub async fn answer_udp(app: &Arc<App>) {
     let a = app.clone();
     // the interfaces are listed at most every 5 s, however many questions arrive
     let mut seen: Option<(std::time::Instant, crate::meet::Here)> = None;
-    let name = crate::share::host_name();
+    let name = app.name();
     let task = tokio::spawn(crate::nearby::respond(sock, move |b, src| {
         answer_to(&a, b, src, &mut seen, &name)
     }));
@@ -2644,7 +2662,7 @@ async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> 
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let full = crate::share::listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
     );
@@ -2770,7 +2788,7 @@ async fn pair_list(
     };
     cell.lock().unwrap().note_use(&pid, now(), peer.ip());
     let full = crate::share::pair_listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
         told_plugins(&app).as_ref(),
@@ -2875,7 +2893,7 @@ fn nearby_json(app: &App) -> Response {
         return Json(json!({ "available": false })).into_response();
     };
     let facts = crate::nearby::Facts {
-        name: &crate::share::host_name(),
+        name: &app.name(),
         here: here_net(),
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
@@ -3098,7 +3116,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
                 "two bridges are being asked already",
             );
         }
-        let asker = match nb::Asker::new(&f, &n.data.bid, &crate::share::host_name()) {
+        let asker = match nb::Asker::new(&f, &n.data.bid, &app.name()) {
             Ok(a) => a,
             Err(m) => return jerr(StatusCode::BAD_GATEWAY, m),
         };
@@ -3462,8 +3480,7 @@ async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
         return relay_err(RelayErr::Blocked);
     }
     let own = cell.lock().unwrap().data.bid.clone();
-    let new = pl::Claimer::new(&n.key, &own, &crate::share::host_name())
-        .and_then(|c| Ok((c, rm::new_id()?)));
+    let new = pl::Claimer::new(&n.key, &own, &app.name()).and_then(|c| Ok((c, rm::new_id()?)));
     let (mut claimer, id) = match new {
         Ok(x) => x,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
@@ -4930,10 +4947,10 @@ mod tests {
         ] {
             assert!(!part.contains("fetch_list") && !part.contains("fetch_any"));
         }
-        // sharing turned on, turned off, a setting saved, and `keep_up`; the start is in main.rs
+        // sharing turned on, turned off, a setting saved, and `keep_up`; the start is in lib.rs
         assert_eq!(code.matches("answer_udp(app).await;").count(), 3);
         assert_eq!(code.matches("answer_udp(&app).await;").count(), 1);
-        assert!(include_str!("main.rs").contains("api::answer_udp(&app).await;"));
+        assert!(include_str!("lib.rs").contains("api::answer_udp(&app).await;"));
     }
 
     #[test]

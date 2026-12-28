@@ -72,7 +72,7 @@ pub struct Settings {
     pub local_discovery: bool,
     /// Send pieces to other peers while fetching.
     pub upload: bool,
-    /// Peers per torrent; `None`: `PEERS_DEFAULT` (250) in `main.rs`. Held to the open-file budget.
+    /// Peers per torrent; `None`: `PEERS_DEFAULT` (250) in `lib.rs`. Held to the open-file budget.
     pub peer_limit: Option<u64>,
     /// The installed bridge starts at login (install.rs `set_autostart`).
     pub autostart: bool,
@@ -82,7 +82,7 @@ pub struct Settings {
     /// only from a bridge that allowed this one and lets it stream. Off by default (until it has
     /// been run between two real bridges), applied at once.
     pub from_motes: bool,
-    /// Accept BitTorrent connections from peers on `peer_port` (0.8.0, `main.rs` `listen_opts`).
+    /// Accept BitTorrent connections from peers on `peer_port` (0.8.0, `lib.rs` `listen_opts`).
     /// Off by default; never from a start flag or a link.
     pub incoming: bool,
     /// `None`: `PEER_PORT_DEFAULT`.

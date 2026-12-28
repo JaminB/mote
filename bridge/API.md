@@ -1272,7 +1272,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "lan": { "on": false, "address": null, "sitePort": null },
   "persistent": true,
   "dirs": { "data": "C:\\Users\\a\\AppData\\Local\\Mote", "cache": "…\\Cache", "keep": "…\\Downloads\\Mote" },
-  "cacheLimit": 20000000000,
+  "cacheLimit": 20000000000, "cacheDefault": 20000000000,
   "traffic": { "down": 2400000, "up": 1024, "fetched": 3000000000, "uploaded": 1000000, "peers": 12,
                "connecting": 40, "connects": { "tried": 2210, "made": 201 } },
   "torrents": { "known": 30, "loaded": 4, "live": 2 },
@@ -1352,11 +1352,12 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   there also while sharing is off.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
-  (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
+  (Android, in Termux) or `embedded` (inside Mote's Android app, which owns the bridge). `path`: the program's
+  path, for display only; `null` when `embedded`. `autostart.supported`: this copy can start
   at login; `on`: the entry is there and names this program.
 - `update` (0.6): see [`POST /update`](#post-tokenupdate). `can`/`why`: whether this bridge can update
   itself (`why`: `not installed`, `development build`, `unsupported system`, `no release key`,
-  `no data directory`). `phase`: `idle`, `checking`, `downloading`, `verifying`, `ready`,
+  `no data directory`, and `host`: it comes with the app). `phase`: `idle`, `checking`, `downloading`, `verifying`, `ready`,
   `restarting`, `failed`. `found`: the signed version being installed. `result`: `latest` after a
   check found nothing newer. `error`: `network`, `signature` (unsigned, tampered, or a checksum that
   does not match), `replace` (the new program would not run or could not be put in place), `system`
@@ -1371,7 +1372,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 
 | Field | Type | Applies | |
 | --- | --- | --- | --- |
-| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (20 GB) | now | refused while `--cache-limit` is given |
+| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (`cacheDefault` of `GET /bridge`: 20 GB, less inside an app) | now | refused while `--cache-limit` is given |
 | `downLimit`, `upLimit` | bytes/s, 16 384 to 1 000 000 000, or `null` (none) | now | librqbit's rate limiter (it cannot limit above 1e9) |
 | `fetch` | bool | now | `POST /fetch` answers `403` `turned off in the bridge settings` when false |
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |
@@ -1395,7 +1396,7 @@ version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 
 ### Incoming connections
 
-Added in 0.8.0 (`listen_opts` in `main.rs`). librqbit is outbound only (`listen: None`) unless the owner
+Added in 0.8.0 (`listen_opts` in `lib.rs`). librqbit is outbound only (`listen: None`) unless the owner
 turns incoming connections on (setting `incoming`, off by default, applied at start): then librqbit
 listens for BitTorrent peers on every interface (`[::]`, IPv4 too) on one TCP port (`peerPort`, 1024
 to 65535, default 6684, never the API's or the share listener's port), announces that port to
@@ -1540,6 +1541,10 @@ page. On Linux and macOS the new process is no longer the terminal's foreground 
 
 Added in 0.6. No body (`400` otherwise). Answers `202 {"quitting": true}`, then shuts down as Ctrl+C
 does. The installed bridge starts again at the next login if start at login is on.
+
+Inside Mote's app (`install.state` `embedded`) this route, `/pairing/rotate` and `/update` answer
+`409 {"error": "the app owns this bridge"}`: the app starts and stops the bridge, hands out a new token at each
+start and brings a new version with itself.
 
 ### `POST /{token}/pairing/rotate`
 

@@ -246,6 +246,7 @@ pub fn can(state: State, keys: usize, persistent: bool) -> Result<(), &'static s
         State::Portable => return Err("not installed"),
         State::Dev => return Err("development build"),
         State::Unsupported => return Err("unsupported system"),
+        State::Embedded => return Err("host"),
     }
     if keys == 0 {
         return Err("no release key");
@@ -795,6 +796,7 @@ pub mod tests {
         assert_eq!(can(State::Portable, 1, true), Err("not installed"));
         assert_eq!(can(State::Dev, 1, true), Err("development build"));
         assert_eq!(can(State::Unsupported, 1, true), Err("unsupported system"));
+        assert_eq!(can(State::Embedded, 1, true), Err("host"));
         assert_eq!(can(State::Installed, 0, true), Err("no release key"));
         assert_eq!(can(State::Installed, 1, false), Err("no data directory"));
         let s = Status::default().to_json(can(State::Portable, 1, true));

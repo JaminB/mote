@@ -157,7 +157,7 @@ pub(super) async fn take_out(
         Resume::Keep => {
             let dump = resume_data(session, id);
             let h = session.get(TorrentIdOrHash::Hash(id));
-            let file = || read_resume(&resume_path(&store.dirs.cache, &hex(id)));
+            let file = || read_resume(&resume_path(&store.dirs.engine, &hex(id)));
             match (dump, h) {
                 (Some(d), Some(h)) if run_of(&h) == Run::Paused => {
                     // a file that cannot be read says nothing of the pieces it claims: what was
@@ -223,7 +223,7 @@ impl Removed {
     pub(super) async fn load(self, app: &App) -> Result<Handle, Fail> {
         let hx = self.hx.clone();
         let load = ensure_loaded(app, &hx, true, vec![]);
-        match self.load_by(&app.store.dirs.cache, load).await {
+        match self.load_by(&app.store.dirs.engine, load).await {
             Ok(h) => Ok(h),
             Err(Unloaded::NotPut(out, e)) => {
                 elogln!("cache: resume data of {hx}: {e}; loading it later");
@@ -318,15 +318,15 @@ pub fn file_bytes(session: &Arc<librqbit::Session>, h: &ManagedTorrent) -> Vec<u
     .unwrap_or_default()
 }
 
-pub(super) fn resume_path(cache: &Path, hx: &str) -> PathBuf {
-    cache.join(crate::SESSION_DIR).join(format!("{hx}.bitv"))
+pub(super) fn resume_path(engine: &Path, hx: &str) -> PathBuf {
+    engine.join(crate::SESSION_DIR).join(format!("{hx}.bitv"))
 }
 
-/// librqbit's files for one torrent in `<cache>/.session` (`<hash>.bitv`, `<hash>.torrent`), for a
+/// librqbit's files for one torrent in `<engine>/.session` (`<hash>.bitv`, `<hash>.torrent`), for a
 /// torrent whose data is deleted. Missing ones are fine.
-pub(super) fn remove_resume_files(cache: &Path, hx: &str) {
+pub(super) fn remove_resume_files(engine: &Path, hx: &str) {
     for ext in ["bitv", "torrent"] {
-        let _ = std::fs::remove_file(cache.join(crate::SESSION_DIR).join(format!("{hx}.{ext}")));
+        let _ = std::fs::remove_file(engine.join(crate::SESSION_DIR).join(format!("{hx}.{ext}")));
     }
 }
 
@@ -690,11 +690,12 @@ impl Snapshot {
     /// to write, or given up.
     pub(super) fn sync(
         &self,
+        engine: &Path,
         cache: &Path,
         sync: impl Fn(&Path, &Path) -> std::io::Result<()>,
         wanted: impl Fn() -> bool,
     ) -> std::io::Result<Option<Vec<usize>>> {
-        let disk = read_resume(&resume_path(cache, &self.hx))?;
+        let disk = read_resume(&resume_path(engine, &self.hx))?;
         if flush_plan(disk.as_deref(), &self.mem) == Flush::Skip {
             return Ok(None);
         }
@@ -713,16 +714,16 @@ impl Snapshot {
     /// claim some whose data was not synced. A file written over is given back to be synced.
     pub(super) fn write(
         &self,
-        cache: &Path,
+        engine: &Path,
         synced: &[usize],
     ) -> std::io::Result<(Flush, Option<std::fs::File>)> {
-        let disk = read_resume(&resume_path(cache, &self.hx))?;
+        let disk = read_resume(&resume_path(engine, &self.hx))?;
         let need = files_to_sync(disk.as_deref(), &self.mem, self.piece, &self.files);
         if !need.iter().all(|i| synced.contains(i)) {
             return Ok((Flush::Skip, None));
         }
         let how = flush_plan(disk.as_deref(), &self.mem);
-        Ok((how, write_resume(cache, &self.hx, how, &self.mem)?))
+        Ok((how, write_resume(engine, &self.hx, how, &self.mem)?))
     }
 }
 
@@ -733,7 +734,7 @@ impl Snapshot {
 /// Answers what was done, or the OS's error number if any.
 async fn flush_resume(
     session: Arc<librqbit::Session>,
-    cache: PathBuf,
+    dirs: Dirs,
     h: Handle,
     one: Arc<Mutex<()>>,
     sync: impl Fn(&Path, &Path) -> std::io::Result<()> + Send + 'static,
@@ -743,10 +744,10 @@ async fn flush_resume(
     };
     tokio::task::spawn_blocking(move || {
         let _one = one.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(synced) = snap.sync(&cache, sync, || true)? else {
+        let Some(synced) = snap.sync(&dirs.engine, &dirs.cache, sync, || true)? else {
             return Ok(Flush::Skip);
         };
-        let (how, file) = snap.write(&cache, &synced)?;
+        let (how, file) = snap.write(&dirs.engine, &synced)?;
         file.map_or(Ok(()), |f| f.sync_all())?;
         Ok(how)
     })
@@ -938,7 +939,7 @@ pub async fn ensure_loaded(
     let load = add_stored(app, hex, id, &entry, &info, private, paused, peers);
     load_waiting(
         &app.store.unloaded,
-        &app.store.dirs.cache,
+        &app.store.dirs.engine,
         hex,
         load,
         |out| app.store.unload_again(out),
@@ -1111,7 +1112,7 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
         .then(|| h.with_metadata(|m| m.lengths().piece_bitfield_bytes()).ok())
         .flatten()
         .and_then(|len| {
-            let file = std::fs::read(resume_path(&app.store.dirs.cache, &hx)).ok();
+            let file = std::fs::read(resume_path(&app.store.dirs.engine, &hx)).ok();
             resume_source(None, file, len)
         });
     let cheap = disk.is_some();
@@ -1200,7 +1201,7 @@ pub(super) async fn load_unloaded(app: &App) {
         match app.store.entry(&hx) {
             Some(e) if !loaded && wants_data(&e) => {}
             Some(_) if !loaded => {
-                if out.resume.is_some() && out.put(&app.store.dirs.cache).await.is_err() {
+                if out.resume.is_some() && out.put(&app.store.dirs.engine).await.is_err() {
                     app.store.retry.lock().unwrap().record(&key(&hx), now);
                     app.store.unloaded.lock().unwrap().insert(hx, out);
                 } else {
@@ -1300,8 +1301,8 @@ pub(super) async fn flush_all(
     let total = handles.len();
     let flush = |h: Handle| {
         let one = store.saves.sync_lock(h.info_hash());
-        let cache = store.dirs.cache.clone();
-        flush_resume(session.clone(), cache, h, one, sync.clone())
+        let dirs = store.dirs.clone();
+        flush_resume(session.clone(), dirs, h, one, sync.clone())
     };
     let (syncing, rest): (Vec<Handle>, Vec<Handle>) = handles
         .into_iter()
@@ -1821,7 +1822,7 @@ mod tests {
             Ok(())
         };
         put(0x80);
-        let done = snap(0xe0).sync(&d, sync, || true).unwrap().unwrap();
+        let done = snap(0xe0).sync(&d, &d, sync, || true).unwrap().unwrap();
         assert_eq!(done, [0, 1]);
         assert_eq!(*synced.borrow(), [Path::new("a"), Path::new("b")]);
         let (how, file) = snap(0xe0).write(&d, &done).unwrap();
@@ -1830,13 +1831,13 @@ mod tests {
 
         // nothing to add: nothing synced, nothing written
         let never = |_: &Path, _: &Path| panic!("nothing to sync");
-        assert_eq!(snap(0xe0).sync(&d, never, || true).unwrap(), None);
+        assert_eq!(snap(0xe0).sync(&d, &d, never, || true).unwrap(), None);
         assert_eq!(snap(0xe0).write(&d, &[]).unwrap().0, Flush::Skip);
 
         // the data could not be made durable: the error, no files to write for
         put(0x80);
         let full = |_: &Path, _: &Path| Err(std::io::Error::from_raw_os_error(28));
-        let r = snap(0xe0).sync(&d, full, || true);
+        let r = snap(0xe0).sync(&d, &d, full, || true);
         assert_eq!(r.unwrap_err().raw_os_error(), Some(28));
 
         // no longer wanted after the first file: the second is not synced
@@ -1845,7 +1846,7 @@ mod tests {
             n.set(n.get() + 1);
             Ok(())
         };
-        assert_eq!(snap(0xe0).sync(&d, one, || n.get() == 0).unwrap(), None);
+        assert_eq!(snap(0xe0).sync(&d, &d, one, || n.get() == 0).unwrap(), None);
         assert_eq!(n.get(), 1);
 
         // the file claims fewer pieces than when the data was synced: a's was not, so nothing
@@ -2715,6 +2716,7 @@ mod tests {
                 data: d.join("index"),
                 cache: d.clone(),
                 keep: d.join("keep"),
+                engine: d.clone(),
             },
             false,
             1000,
@@ -2938,8 +2940,13 @@ mod tests {
         let before = ino();
 
         let flush = || {
-            let (s, c, h) = (get.clone(), get_dir.clone(), h.clone());
-            flush_resume(s, c, h, Default::default(), sync_file)
+            let dirs = Dirs {
+                data: get_dir.clone(),
+                cache: get_dir.clone(),
+                keep: get_dir.join("keep"),
+                engine: get_dir.clone(),
+            };
+            flush_resume(get.clone(), dirs, h.clone(), Default::default(), sync_file)
         };
         get.unpause(&h).await.unwrap();
         let stream = crate::store::preroll::open_stream(h.clone(), 0)

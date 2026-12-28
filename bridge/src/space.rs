@@ -238,6 +238,37 @@ mod os {
     }
 }
 
+/// Free bytes for this user where `dir` is.
+pub fn free(dir: &Path) -> Option<u64> {
+    read(dir).map(|r| r.free)
+}
+
+/// What the files in `dir` take on the disk; the holes of one still being fetched take nothing.
+pub fn taken(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            // not followed: a link leads out of here
+            Ok(m) if m.is_dir() => taken(&e.path()),
+            Ok(m) if m.is_file() => on_disk(&m),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[cfg(unix)]
+fn on_disk(m: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::blocks(m).saturating_mul(512)
+}
+
+#[cfg(not(unix))]
+fn on_disk(m: &std::fs::Metadata) -> u64 {
+    m.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -461,7 +461,7 @@ pub(super) async fn refresh_trackers(app: &App) -> bool {
         let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
         if !wants_data(e) {
             // loaded again when next asked for; its verified pieces wait for it on disk
-            out.park(&app.store.dirs.cache, &app.store.unloaded).await;
+            out.park(&app.store.dirs.engine, &app.store.unloaded).await;
         } else if let Err(err) = out.load(app).await {
             elogln!("cache: reloading {hx}: {}", err.logged());
         }
