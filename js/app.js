@@ -61,7 +61,7 @@ import {
   ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, holdOf, stopPlan, askedMode, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
+import { targetsOf, torrentRefs, wholeRef, drawnOr, holdOf, stopPlan, askedMode, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -899,21 +899,26 @@ function withCorner (el, { k, name, hashes, refs, hash = null, size = 0, noun = 
   if ((known || row) && controls() === 'controls') drawCorner(e)
   return el
 }
-const cornerRefs = e => e.refs() || [{ h: e.hash, i: 0, l: e.size, u: 0 }]
+const cornerRefs = e => e.refs() || wholeRef(e.hash, e.size, DISK.pending)
 // a catalog item's corner. rs: the refs its torrents are read from
 const itemCorner = (item, kind, { noun = '', version = '', rs = item.refs } = {}) => ({ hashes: (rs || []).map(r => r.h), refs: () => diskRefs(item, kind), noun, version })
 const versionWord = v => v?.resolution || v?.label || ''
-// a torrent's: every file, by the library's list, else the bridge's
+// a torrent's: every file, by the library's list, else (none yet, or only half read) the bridge's
 function torrentCorner (en) {
   return {
     hashes: [en.h],
     hash: en.h,
     size: en.size || 0,
-    refs: () => en.cut ? null : targetsOf(en, 'torrent') || targetsOf({ h: en.h, files: cacheTorrent(en.h)?.files?.map(f => ({ l: f.length })) }, 'torrent')
+    refs: () => torrentRefs(en, cacheTorrent(en.h)?.files)
   }
 }
 
-function drawCorner (e) {
+// A tile whose corner cannot be drawn stands without it, and the view opens all the same.
+const drawCorner = e => drawnOr(e, () => paintCorner(e), () => {
+  e.box?.remove(); e.sr?.remove(); e.box = e.btn = e.sr = null; e.key = ''
+  e.el.classList.remove('lift', 'said')
+}, err => console.error('Mote could not draw the corner of a tile:', err))
+function paintCorner (e) {
   const st = diskSet(cornerRefs(e))
   const w = cornerWords(st, { noun: e.noun })
   const quiet = e.row || w.cls === 'idle'
@@ -4368,7 +4373,8 @@ function renderDiskBar () {
 // A torrent whose files the bridge does not know yet: warm and keep mean all of it, once it has the file details.
 function unknownDiskBar (hash, box) {
   if (V.diskKey !== 'unknown') { V.diskKey = 'unknown'; V.dline = { el: box, key: '' }; box.classList.add('diskline') }
-  const refs = targetsOf(lib.get(hash), 'torrent') || [{ h: hash, i: 0, l: 0, u: 0 }]
+  const e = lib.get(hash)
+  const refs = torrentRefs(e, null) || wholeRef(hash, e?.size, DISK.pending)
   const w = lineWords(diskSet(refs))
   for (const a of w.links) if (a.id === 'warm' || a.id === 'keep') a.label += ' all'
   fillDiskLine(V.dline, w, a => pressDisk(a, hash, lib.get(hash)?.n || 'the torrent'))

@@ -1661,7 +1661,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   says so (`openLines`). A sheet has a history entry of its own (`moteSheet`, same address and depth), so a phone's
   Back closes it; the entry goes with it, and one left behind by a page change is stepped over, which leaves one dead
   step for Forward. "part cached" is said from a tenth on, and never on a show or album. A remote does not reach the
-  corner; it can move in a choice somebody opened. Run in headless Chrome against a stand-in bridge in Node with
+  corner; it can move in a choice somebody opened. A torrent's corner goes by its whole file list (`torrentRefs`): the
+  library's once it is read, until then (`partial`, an array with gaps) the bridge's, and with neither it is one torrent
+  without a list (`wholeRef`), so a half-read list never says "kept" while files are missing, and a press means all of it.
+  A corner that cannot be drawn is left out and logged once (`drawnOr`); the view opens all the same. Run in headless Chrome against a stand-in bridge in Node with
   invented items at 1280 and 390 px: keyboard, mouse, a tap, a double press, a stop while the request was under way, a
   refusal, pause and resume, an error and try again, file details arriving late, never and stopped, leaving the page
   meanwhile, another Mote's item, a season of which one episode is only another Mote's, a season partly kept, a season
@@ -1674,7 +1677,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   keyboard, right-click, a held finger, a scroll that is no hold, a double press, a redraw with the choice open and
   with the focus on a corner, the tile removed, kept while open, Back and a remote's back with the sheet open, a reload
   with it open, the screen turned, a refusal, a whole show, one episode, another version, `--no-cache`, a bridge
-  without `_dl`, no bridge. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
+  without `_dl`, no bridge; with every list half read: all, some and none of a torrent kept, one asked for before the
+  bridge has its details, a corner made to fail. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
   Firefox or Safari, a screen reader, two pages asking at once.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
