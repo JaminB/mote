@@ -224,6 +224,7 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .tile.pt .art .tt { font-size: 17px; }
 @media (max-width: 640px) {
   .grid.pt { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4) var(--s3); }
+  .grid.pt > .blank:nth-child(n+4) { display: none; }
   .tile.pt .art .tt { font-size: 14px; left: var(--s2); right: var(--s2); }
 }
 .tile:hover .art, .tile > :focus-visible .art { outline-color: var(--ctl); }
@@ -836,6 +837,11 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .tile .art .pimg { position: absolute; inset: 0; }
 .dart:has(> .pimg) { position: relative; overflow: hidden; }
 .dart .pimg { position: absolute; inset: 0; }
+.detail.pt { grid-template-columns: minmax(0, 240px) minmax(0, 1fr); }
+.dart.pt { aspect-ratio: 2/3; max-width: 240px; }
+.shabout { margin: calc(-1 * var(--s3)) 0 var(--s4); max-width: 72ch; color: var(--dim); font-size: var(--t-small); }
+.tile.blank .art { opacity: .6; }
+@media (max-width: 640px) { .detail.pt { grid-template-columns: minmax(0, 1fr); } .dart.pt { max-width: 160px; } }
 .pimage { max-width: 480px; }
 .pimage.sq { max-width: 320px; aspect-ratio: 1; }
 .pmeter { display: grid; gap: var(--s1); max-width: 480px; }

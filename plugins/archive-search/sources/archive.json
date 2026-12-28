@@ -2,7 +2,7 @@
   "mote-source": 1,
   "id": "archive",
   "name": "Internet Archive",
-  "description": "Films, audio and LibriVox audiobooks on the Internet Archive that carry a public domain or Creative Commons license, and a shelf of classic films chosen by hand.",
+  "description": "Films, audio and LibriVox audiobooks on the Internet Archive that carry a public domain mark or a Creative Commons license.",
   "language": "en",
   "kinds": [
     "movie",
@@ -35,37 +35,6 @@
         ],
         "sort[]": "downloads desc",
         "rows": "20",
-        "page": "{page}",
-        "output": "json"
-      },
-      "headers": {
-        "accept": "application/json"
-      },
-      "response": "json"
-    },
-    "browse": {
-      "url": "https://archive.org/advancedsearch.php",
-      "query": {
-        "q": "{filter}",
-        "fl[]": [
-          "identifier",
-          "title",
-          "creator",
-          "year",
-          "date",
-          "description",
-          "runtime",
-          "language",
-          "subject",
-          "collection",
-          "item_size",
-          "btih",
-          "mediatype",
-          "licenseurl",
-          "publicdate"
-        ],
-        "sort[]": "{sort}",
-        "rows": "30",
         "page": "{page}",
         "output": "json"
       },
@@ -326,143 +295,6 @@
             "suffix": "/__ia_thumb.jpg"
           }
         ]
-      }
-    }
-  },
-  "lists": {
-    "classics": {
-      "label": "classic films",
-      "kind": "movie",
-      "request": "browse",
-      "vars": {
-        "filter": {
-          "const": "identifier:(his_girl_friday OR DasKabinettdesDoktorCaligariTheCabinetofDrCaligari OR charlie_chaplin_film_fest OR house_on_haunted_hill_ipod OR dressed_to_kill OR ThePhantomoftheOpera OR 20000LeaguesUndertheSea OR CarnivalofSouls OR CC_1916_10_02_ThePawnshop OR gullivers_travels1939 OR suddenly OR TheStranger_0 OR secret_weapon OR BattleshipPotemkin OR ScarletStreet OR iron_mask OR CC_1916_09_04_TheCount)"
-        }
-      },
-      "sorts": {
-        "*": "downloads desc"
-      },
-      "rows": "response.docs",
-      "limit": 30,
-      "fields": {
-        "id": "identifier",
-        "title": {
-          "path": "identifier",
-          "pipe": [
-            {
-              "map": {
-                "his_girl_friday": "His Girl Friday",
-                "DasKabinettdesDoktorCaligariTheCabinetofDrCaligari": "The Cabinet of Dr. Caligari",
-                "charlie_chaplin_film_fest": "Charlie Chaplin Festival",
-                "house_on_haunted_hill_ipod": "House on Haunted Hill",
-                "dressed_to_kill": "Dressed to Kill",
-                "ThePhantomoftheOpera": "The Phantom of the Opera",
-                "20000LeaguesUndertheSea": "20,000 Leagues Under the Sea",
-                "CarnivalofSouls": "Carnival of Souls",
-                "CC_1916_10_02_ThePawnshop": "The Pawnshop",
-                "gullivers_travels1939": "Gulliver's Travels",
-                "suddenly": "Suddenly",
-                "TheStranger_0": "The Stranger",
-                "secret_weapon": "Sherlock Holmes and the Secret Weapon",
-                "BattleshipPotemkin": "Battleship Potemkin",
-                "ScarletStreet": "Scarlet Street",
-                "iron_mask": "The Iron Mask",
-                "CC_1916_09_04_TheCount": "The Count"
-              }
-            }
-          ]
-        },
-        "kind": {
-          "const": "movie"
-        },
-        "year": {
-          "first": [
-            "year",
-            "date"
-          ]
-        },
-        "summary": {
-          "path": "description",
-          "pipe": [
-            {
-              "join": " "
-            },
-            "text",
-            {
-              "truncate": 2000
-            }
-          ]
-        },
-        "studio": {
-          "path": "creator",
-          "pipe": [
-            "first"
-          ]
-        },
-        "genres": {
-          "path": "subject",
-          "pipe": [
-            {
-              "split": ";"
-            },
-            {
-              "filter": {
-                "matches": "^.{2,40}$"
-              }
-            },
-            "unique",
-            {
-              "limit": 10
-            }
-          ]
-        },
-        "runtime": {
-          "path": "runtime",
-          "pipe": [
-            "first"
-          ]
-        },
-        "language": {
-          "path": "language",
-          "pipe": [
-            "first"
-          ]
-        },
-        "license": "licenseurl",
-        "size": "item_size",
-        "infoHash": "btih",
-        "trackers": {
-          "const": [
-            "http://bt1.archive.org:6969/announce",
-            "http://bt2.archive.org:6969/announce"
-          ]
-        },
-        "url": {
-          "field": "id",
-          "pipe": [
-            {
-              "prefix": "https://archive.org/details/"
-            }
-          ]
-        },
-        "poster": {
-          "field": "id",
-          "pipe": [
-            {
-              "prefix": "https://archive.org/cors/"
-            },
-            {
-              "suffix": "/__ia_thumb.jpg"
-            }
-          ]
-        }
-      },
-      "paging": {
-        "type": "page",
-        "start": 1,
-        "size": 30,
-        "total": "response.numFound",
-        "max": 1
       }
     }
   },

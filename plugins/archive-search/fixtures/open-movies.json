@@ -1,0 +1,27 @@
+{
+  "mote-fixture": 1,
+  "source": "openmovies",
+  "run": "list",
+  "input": {
+    "list": "open"
+  },
+  "responses": [],
+  "expect": {
+    "count": 3,
+    "more": false,
+    "items": [
+      {
+        "title": "Big Buck Bunny",
+        "imdb": "tt1254207",
+        "license": "https://creativecommons.org/licenses/by/3.0/"
+      },
+      {
+        "title": "Sintel",
+        "year": 2010
+      },
+      {
+        "title": "Tears of Steel"
+      }
+    ]
+  }
+}

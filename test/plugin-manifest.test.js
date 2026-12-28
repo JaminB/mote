@@ -361,18 +361,18 @@ describe('plugin-manifest: settings a file brings', () => {
 
 describe('plugin-manifest: the health permission', () => {
   const base = { mote: 1, id: 'org.example.t', name: 'Health', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], contributes: {} }
-  it('says what it sends where, needs code, and an update that adds it asks again', () => {
+  it('says what it sends where, and an update that adds it asks again', () => {
     expect(PERMISSIONS.health).toBe('Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about.')
     const m = validateManifest({ ...base, permissions: ['health'], api: 3 }).manifest
     expect(m.permissions).toEqual(['health'])
     expect(consentLines(m).permissions).toEqual([{ id: 'health', text: PERMISSIONS.health }])
     expect(grantDiff({ permissions: [], hosts: [] }, m)).toMatchObject({ consent: true, permissions: ['health'] })
-    // a plugin of source definitions only (no code) cannot ask for it
+    // a plugin of source definitions only (no code) may: its items' screens say how many share them
     const dataOnly = { ...base, main: undefined, files: ['s.json'], permissions: ['net', 'search', 'health'], hosts: ['archive.org'], contributes: { sources: ['s.json'], search: [{ id: 's', label: 'S' }] } }
-    expect(validateManifest(dataOnly).errors.join()).toMatch('permission "health" needs code')
+    expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(4)
+    expect(API_LEVEL).toBe(5)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
     expect(validateManifest({ ...base, api: 5 }).errors.join()).toMatch('needs a newer Mote (host API 5; this page has 4)')
   })

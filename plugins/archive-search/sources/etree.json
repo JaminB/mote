@@ -1,0 +1,193 @@
+{
+  "mote-source": 1,
+  "id": "etree",
+  "name": "etree.org",
+  "description": "The newest live recordings on etree.org's tracker, from its public feed. Read when somebody asks for the shelf, at most every half hour; a .torrent only when a show is opened. Used with the site's agreement.",
+  "language": "en",
+  "kinds": [
+    "album"
+  ],
+  "delay": 2000,
+  "requests": {
+    "feed": {
+      "url": "https://bt.etree.org/rss/bt_etree_org.rdf",
+      "response": "xml",
+      "maxBytes": 1048576
+    }
+  },
+  "lists": {
+    "concerts": {
+      "label": "live concerts",
+      "kind": "album",
+      "about": "Live recordings from etree.org, a community that shares the shows of trade-friendly artists.",
+      "request": "feed",
+      "reuse": 1800,
+      "onPress": true,
+      "bridge": true,
+      "rows": {
+        "select": "item"
+      },
+      "limit": 20,
+      "keep": [
+        {
+          "field": "id",
+          "matches": "^[0-9]+$"
+        }
+      ],
+      "fields": {
+        "id": {
+          "select": "guid",
+          "pipe": [
+            {
+              "match": "[?&]id=([0-9]+)"
+            }
+          ]
+        },
+        "kind": {
+          "const": "album"
+        },
+        "artist": {
+          "select": "description",
+          "pipe": [
+            {
+              "split": "<br />"
+            },
+            "first",
+            "text",
+            {
+              "replace": {
+                "pattern": " - (?:19|20)[0-9]{2}[-/].*$",
+                "with": ""
+              }
+            }
+          ]
+        },
+        "title": {
+          "first": [
+            {
+              "select": "description",
+              "pipe": [
+                {
+                  "split": "<br />"
+                },
+                {
+                  "limit": 5
+                },
+                "text",
+                {
+                  "filter": {
+                    "matches": "^(source|src|transfer|transferred|taper|taped|recorded|recording|mics?|disc|set|lineage)\\b|>|khz|\\b(16|24)[ -]?bit",
+                    "flags": "i",
+                    "not": true
+                  }
+                },
+                {
+                  "limit": 4
+                },
+                {
+                  "join": " · "
+                },
+                {
+                  "match": "^[^·]* · (.+)$"
+                }
+              ]
+            },
+            {
+              "select": "title",
+              "pipe": [
+                "collapse"
+              ]
+            }
+          ]
+        },
+        "released": {
+          "first": [
+            {
+              "select": "title",
+              "pipe": [
+                {
+                  "match": "(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}"
+                },
+                {
+                  "date": "YYYY-MM-DD"
+                }
+              ]
+            },
+            {
+              "select": "title",
+              "pipe": [
+                {
+                  "match": "(?:19|20)[0-9]{2}/[0-9]{2}/[0-9]{2}"
+                },
+                {
+                  "date": "YYYY/MM/DD"
+                }
+              ]
+            },
+            {
+              "select": "title",
+              "pipe": [
+                {
+                  "match": "[0-9]{2}/[0-9]{2}/(?:19|20)[0-9]{2}"
+                },
+                {
+                  "date": "MM/DD/YYYY"
+                }
+              ]
+            }
+          ]
+        },
+        "summary": {
+          "select": "description",
+          "pipe": [
+            {
+              "split": "<br />"
+            },
+            "text",
+            "compact",
+            {
+              "join": " · "
+            },
+            {
+              "truncate": 2000
+            }
+          ]
+        },
+        "uploaded": {
+          "select": "pubDate",
+          "pipe": [
+            "date"
+          ]
+        },
+        "url": {
+          "select": "guid",
+          "pipe": [
+            {
+              "replace": [
+                "http://",
+                "https://"
+              ]
+            }
+          ]
+        },
+        "torrent": {
+          "select": "enclosure",
+          "attr": "url",
+          "pipe": [
+            {
+              "replace": [
+                "http://",
+                "https://"
+              ]
+            }
+          ]
+        },
+        "trackers": {
+          "const": [
+            "http://tracker.etree.org:6969/announce"
+          ]
+        }
+      }
+    }
+  }
+}

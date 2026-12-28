@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { attributionOf, playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -21,6 +21,10 @@ const M = validateManifest({
 }).manifest
 
 describe('plugin-page: words', () => {
+  it('says once whose a tab is', () => {
+    expect(attributionOf('free to share', 'Free to Share')).toBe(' a plugin')
+    expect(attributionOf('films', 'Finder')).toBe(' films · from Finder, a plugin')
+  })
   it('names sources', () => {
     expect(sourceText({ kind: 'zip', name: 'a.zip' })).toBe('zip file a.zip')
     expect(sourceText({ kind: 'zip' })).toBe('zip file')

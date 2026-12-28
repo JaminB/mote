@@ -49,8 +49,9 @@ itself (package, permissions, hosts, repositories) is [PLUGINS.md](PLUGINS.md).
 * A `search` entry with `"source": "<definition id>"` is served from that definition's `search`. In a
   plugin without `main`, an entry without `source` uses the definition whose id is the entry's id.
 * A tab with `"shelves"` (1 to 6 `{ source, list }`) is drawn by Mote: one shelf per list, and each
-  tile opens an item screen with **open** and **add to library**. No code is needed.
-* A plugin without `main` may ask only for `net`, `search`, `ui` and `trackers`, must ask for `net`, and can have
+  tile opens an item screen with **play** and **add to library**. No code is needed.
+* A plugin without `main` may ask only for `net`, `search`, `ui`, `trackers` and `health` (an item's screen then
+  says how many people share it, where the public trackers can know), must ask for `net`, and can have
   only tabs made of shelves (no media types, actions or settings). The install dialog says *This plugin
   contains no code*.
 
@@ -69,7 +70,7 @@ Unknown keys are refused everywhere, so a typo never passes silently. A file is 
 | `language` | no | language code of the site (`en`, `pt-BR`) |
 | `kinds` | yes | the kinds of result the site has: `movie show season episode album track audiobook other` |
 | `delay` | no | milliseconds between two requests to this site (0 to 60000). On top of the plugin's own rate limits |
-| `requests` | yes | 1 to 8 named requests (below) |
+| `requests` | yes | 1 to 8 named requests (below). Not needed when every list is written out (`items`) and there is no `search` or `detail` |
 | `search` | one of these two | a query (below), used when the user searches |
 | `lists` | one of these two | 1 to 8 named queries with a `label`: browse lists, shown as shelves |
 | `detail` | no | 1 or 2 detail steps (below): how one result is completed |
@@ -146,6 +147,34 @@ A path slot whose value is empty or only dots stops the request.
 
 `max` is the most pages ever read, 1 to 20 (default 5). `from` and `total` are read from the answer's
 root.
+
+A **list** takes these as well:
+
+| key | rule |
+|---|---|
+| `label` | required: its name, ≤ 32 characters |
+| `kind` | the kind of what it holds |
+| `about` | a line under its heading, ≤ 200 characters: say why its titles may be shared |
+| `reuse` | 60 to 86400 seconds: how long one answer serves (below). Such a list has one page |
+| `onPress` | `true`: the site is asked only when the user presses the shelf's button. Needs `reuse` |
+| `bridge` | `true`: the site cannot be read from a web page (no CORS); without the bridge the shelf says so and asks nothing |
+
+**A site that wants few requests.** With `reuse`, Mote keeps the answer in this browser, with its own notes about the
+plugin: every tab and every reload uses it until it is that old, and only then may the site be asked again, with
+`if-modified-since`. Two tabs never ask at the same time. After an error the list waits twice as long, after a 429 or 503
+four times, and says when it may be asked again; nothing is tried again by itself. An item's address asks nothing: a title
+that is not kept is no longer listed. A `.torrent` is fetched only when the user plays or adds that item, once, also
+after a reload; one that failed waits for `reuse`, and a 429 or 503 for one rests all of them.
+
+**Titles written into the definition.** A list with `items` instead of `request` asks no site: 1 to 50 objects of
+standard fields, each with a `title` and an `infoHash`, checked like the fields of an answer. Besides `items` it takes
+only `label`, `kind` and `about`. When the definition has a `detail`, a press reads it first, so the torrent can be the
+one the site has today; if the site does not answer, the `infoHash` written down is used.
+
+```json
+"lists": { "chosen": { "label": "classic films", "kind": "movie", "about": "Why these are free to share.",
+  "items": [{ "id": "one", "title": "One", "year": 1940, "infoHash": "…", "license": "…", "imdb": "tt0000001" }] } }
+```
 
 ### Detail steps
 
@@ -329,8 +358,11 @@ it). `js/source-fields.js` is the reference.
   title, the person (author, artist, studio, …) and summary, kind / resolution / language / runtime,
   size, year, picture. **open** and **add** act on its info-hash. A result whose info-hash is only on
   its detail page or in its `.torrent` gets the detail on the press (*fetching…*).
-* **Shelves.** A tab of shelves shows each list's first page. A tile opens an item screen (people,
-  year, runtime, language, genres, summary, license) with **open** and **add to library**.
+* **Shelves.** A tab of shelves is there at once, and each list comes into it when it is read, with **more** when
+  there is another page. A tile opens an item screen (people, year, runtime, language, genres, summary) with **play**
+  (**open** for kind `other`) and **add to library**, the license in words, and a link to its page (`url`). When every
+  title of a list has an `imdb` id, they stand as posters, the ones Mote shows in movies, and only while its lookups are
+  on; without them the title's own `poster`, else its name. A list with `reuse` is drawn as rows: person, title, source.
 * **The library.** Adding (or opening a new item) stores the result's fields as the plugin's note on the
   item (`{ "md": { … } }`, at most 4 KiB). Only fields marked *kept* above are stored. If the record is
   too big, the summary is shortened (2000 → 1000 → 500 → 200 characters, then dropped), and then
@@ -494,7 +526,11 @@ A site with a JSON search API and HTML item pages that link to `.torrent` files:
 
 The real definitions are worth reading:
 
-* `plugins/archive-search/sources/archive.json` (this repository): the Internet Archive's JSON search
+* `plugins/archive-search/sources` (this repository, the plugin **Free to Share**). `openmovies.json` and `classics.json`
+  are written out, the second with a detail step for the torrent. `etree.json` reads the feed of etree.org's tracker, on a
+  press and at most every half hour, and links back to each show's page. It is used with the site's agreement (December
+  2026), within these limits: the feed and the `.torrent` of a show somebody opens, nothing else; keep them if you
+  change it. `archive.json` is the Internet Archive's JSON search
   and metadata APIs. It shows kinds, sort, `vars` that clean the user's words, page paging with a
   total, `if` that maps one site field (`creator`) to different standard fields by kind, and a detail
   step that reads the item's torrent hash and file list.

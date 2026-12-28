@@ -18,9 +18,9 @@ const SPEC = {
   heading: { props: { text: T, level: N, count: N }, need: ['text'] },
   text: { props: { text: T, tone: ['normal', 'dim', 'faint'], size: ['normal', 'small'], mono: B }, need: ['text'] },
   back: { props: { label: T, action: A }, need: ['label', 'action'] },
-  detail: { props: { title: T, subtitle: T, lines: 'texts', image: I, square: B, children: K }, need: ['title'], kids: ['button', 'link', 'row'] },
-  shelf: { props: { title: T, count: N, square: B, children: K }, need: ['title'], kids: ['tile'] },
-  tile: { props: { title: T, subtitle: T, image: I, square: B, progress: N, badge: T, action: A }, need: ['title'] },
+  detail: { props: { title: T, subtitle: T, lines: 'texts', image: I, square: B, portrait: B, children: K }, need: ['title'], kids: ['button', 'link', 'row', 'text'] },
+  shelf: { props: { title: T, count: N, about: T, waiting: T, square: B, portrait: B, children: K }, need: ['title'], kids: ['tile'] },
+  tile: { props: { title: T, subtitle: T, image: I, square: B, portrait: B, progress: N, badge: T, action: A }, need: ['title'] },
   list: { props: { title: T, children: K }, kids: ['item'] },
   item: { props: { title: T, subtitle: T, meta: 'texts', image: I, icon: ICONS, number: T, progress: N, current: B, action: A, actions: 'buttons' }, need: ['title'] },
   button: { props: { label: T, action: A, style: ['primary', 'secondary'], icon: ICONS, disabled: B, small: B }, need: ['label', 'action'] },
@@ -46,7 +46,9 @@ const ASSET_IMG = /\.(png|jpg|webp|svg)$/
 
 /**
  * ctx: { hosts: declared hosts, assets: Set of package file names, thumbs: may use library thumbnails,
- *        perms: Set of granted permissions (open and play actions need theirs) }
+ *        perms: Set of granted permissions (open and play actions need theirs),
+ *        own: Mote made this screen itself from a source definition (plugin-sources.js): it may also name posters
+ *        ("poster:<IMDb id>") and link out to the declared hosts and to Creative Commons ({ page }) }
  * -> the tree with only known properties, or throws a PluginError naming where it went wrong.
  */
 export function check (tree, ctx = {}) {
@@ -61,6 +63,7 @@ export function check (tree, ctx = {}) {
     if (typeof v !== 'string' || v.length > VIEW_LIMITS.dataUrl) fail(path, 'must be an image reference')
     if (v.startsWith('asset:')) { if (!ctx.assets?.has(v.slice(6)) || !ASSET_IMG.test(v)) fail(path, 'names no image in the package'); return v }
     if (v.startsWith('thumb:')) { if (!ctx.thumbs || !/^thumb:[0-9a-f]{40}(:\d{1,6})?$/.test(v)) fail(path, 'thumb: images need library.read and a library item'); return v }
+    if (v.startsWith('poster:')) { if (!ctx.own || !/^poster:tt\d{7,10}$/.test(v)) fail(path, 'poster: images are for Mote\'s own shelves'); return v }
     if (v.startsWith('data:')) { if (!DATA_IMG.test(v)) fail(path, 'only base64 png, jpeg, webp, gif or svg data is allowed'); return v }
     let u
     try { u = new URL(v) } catch { fail(path, 'is not an image reference') }
@@ -71,7 +74,7 @@ export function check (tree, ctx = {}) {
     if (typeof v === 'string') { if (!NAME.test(v)) fail(path, 'an action name must be a short simple name'); return { event: v } }
     if (!isObj(v)) fail(path, 'must be an action')
     const keys = Object.keys(v)
-    if (keys.length === 0 || keys.some(k => !['event', 'value', 'route', 'open', 'play', 'at'].includes(k))) fail(path, 'is not an action')
+    if (keys.length === 0 || keys.some(k => !['event', 'value', 'route', 'open', 'play', 'at', 'page'].includes(k))) fail(path, 'is not an action')
     if (v.event != null) {
       if (typeof v.event !== 'string' || !NAME.test(v.event)) fail(path, 'event must be a short simple name')
       if (keys.some(k => k !== 'event' && k !== 'value')) fail(path, 'an event action has only event and value')
@@ -81,6 +84,12 @@ export function check (tree, ctx = {}) {
     if (v.route != null) {
       if (keys.length !== 1 || !pluginPathOk(v.route)) fail(path, 'route must be a path such as "book/3" (up to 8 parts of up to 64 letters, digits, . _ ~ -)')
       return { route: v.route }
+    }
+    if (v.page != null) {
+      let u
+      try { u = new URL(v.page) } catch { fail(path, 'page must be an https address') }
+      if (!ctx.own || keys.length !== 1 || u.protocol !== 'https:' || u.username || u.password || u.port || !hostAllowed(u.hostname, [...(ctx.hosts || []), 'creativecommons.org'])) fail(path, 'links out are for Mote\'s own shelves, to the plugin\'s declared hosts')
+      return { page: u.href }
     }
     if (v.open != null) {
       if (!ctx.perms?.has('open')) fail(path, 'an open action needs the "open" permission')
@@ -152,6 +161,7 @@ export function check (tree, ctx = {}) {
 const told = new WeakMap()
 // What a drawn field or button is, to find it again on the next screen: its name, or its label and action.
 const keyOf = new WeakMap()
+const BLANKS = 6 // empty tiles of a shelf still being read
 const heldBy = f => f.type === 'checkbox' ? !!f.checked : String(f.value ?? '')
 const putBack = new WeakSet() // fields whose text redraw() wrote back
 
@@ -205,7 +215,8 @@ export function redraw (root, swap) {
 
 /**
  * Build DOM from a checked tree. ctx: { h, icon, emit(action, values), href(action) -> a link for a
- * route action or null, go(link): navigate to it (route actions on buttons, forms and fields), image(src) -> a URL to load or null, label: the plugin's name }.
+ * route action or null, go(link): navigate to it (route actions on buttons, forms and fields), image(src) -> a URL to load or null,
+ * poster(IMDb id) -> the address of a film's poster, or null while lookups are off, label: the plugin's name }.
  */
 export function render (tree, ctx) {
   const { h, icon } = ctx
@@ -235,6 +246,11 @@ export function render (tree, ctx) {
     return el
   }
   const img = (src, alt, cls) => {
+    // drawn by its address, as Mote's own posters are; one that does not load leaves the title under it
+    if (src?.startsWith('poster:')) {
+      const at = ctx.poster?.(src.slice(7))
+      return at ? h('img', { class: cls, src: at, alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async', onerror: ev => { ev.target.hidden = true } }) : null
+    }
     const url = src ? ctx.image(src) : null
     if (!url) return null
     // a site's picture: no cookies, no referrer; the page may fill in src itself (ctx.remote) instead
@@ -242,11 +258,13 @@ export function render (tree, ctx) {
     return h('img', { class: cls, src: url, alt: alt || '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' })
   }
   const target = (action, props, ...kids) => {
+    if (action?.page) return known(action.page, h('a', { href: action.page, target: '_blank', rel: 'noopener noreferrer', ...props }, ...kids))
     const link = action ? ctx.href(action) : null
     const key = JSON.stringify([props.class, action])
     if (link) return known(key, h('a', { href: link, ...props }, ...kids))
     return known(key, h('button', { type: 'button', ...props, onclick: action ? press(action) : null, disabled: !action || null }, ...kids))
   }
+  const shape = n => n.square ? ' sq' : n.portrait ? ' pt' : ''
   const pct = v => Math.min(100, Math.max(0, v * 100)).toFixed(1) + '%'
   let fid = 0
   const fieldId = () => (ctx.idPrefix || 'pf') + '-' + (++fid)
@@ -261,8 +279,8 @@ export function render (tree, ctx) {
         : h('div', { class: 'sec-h' }, h('h2', {}, n.text), n.count != null && h('span', { class: 'n' }, String(n.count)))
       case 'text': return h('p', { class: ['ptext', n.tone && n.tone !== 'normal' ? n.tone : '', n.size === 'small' ? 'small' : '', n.mono ? 'mono' : ''].filter(Boolean).join(' ') }, n.text)
       case 'back': return target(n.action, { class: 'back' }, icon('back'), ' ' + n.label)
-      case 'detail': return h('section', { class: 'detail' + (n.square ? ' album' : '') },
-        h('div', { class: 'dart' + (n.square ? ' sq' : '') }, img(n.image, '', 'pimg')),
+      case 'detail': return h('section', { class: 'detail' + (n.square ? ' album' : n.portrait ? ' pt' : '') },
+        h('div', { class: 'dart' + shape(n) }, img(n.image, '', 'pimg')),
         h('div', { class: 'dmain' },
           h('h1', { class: 'display' }, n.title),
           n.subtitle && h('p', { class: 'edition' }, n.subtitle),
@@ -270,12 +288,15 @@ export function render (tree, ctx) {
           n.children?.length > 0 && h('div', { class: 'actions' }, kids())))
       case 'shelf': return h('section', { class: 'shelf' },
         h('div', { class: 'sec-h' }, h('h2', {}, n.title), n.count != null && h('span', { class: 'n' }, String(n.count))),
-        h('div', { class: 'grid' + (n.square ? ' sq' : '') }, kids()))
+        n.about && h('p', { class: 'shabout' }, n.about),
+        n.waiting && h('p', { class: 'sr' }, n.waiting),
+        h('div', { class: 'grid' + shape(n) }, n.waiting && !n.children?.length ? Array.from({ length: BLANKS }, () => h('div', { class: 'tile blank' + shape(n), 'aria-hidden': 'true' }, h('div', { class: 'art' }))) : kids()))
       case 'tile': {
         const pic = img(n.image, '', 'pimg')
-        return h('div', { class: 'tile' + (n.square ? ' sq' : '') },
+        const under = !pic || n.image.startsWith('poster:')
+        return h('div', { class: 'tile' + shape(n) },
           target(n.action, { class: 'ptile' },
-            h('div', { class: 'art' }, pic, !pic && h('span', { class: 'tt', 'aria-hidden': 'true' }, n.title),
+            h('div', { class: 'art' }, under && h('span', { class: 'tt', 'aria-hidden': 'true' }, n.title), pic,
               n.badge && h('span', { class: 'badge' }, n.badge),
               n.progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: pct(n.progress) } }))),
             h('div', { class: pic ? 't' : 't vh' }, n.title, n.progress != null && h('span', { class: 'sr' }, `, ${Math.round(n.progress * 100)}% done`)),

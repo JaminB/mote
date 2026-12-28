@@ -3,13 +3,16 @@
   "id": "io.github.jaminb.archive-search",
   "name": "Free to Share",
   "version": "3.0.0",
-  "description": "Films and audiobooks you may share: open movies, classic films in the public domain, and a search of the Internet Archive's freely licensed films, audio and LibriVox audiobooks. No code: source definitions Mote reads itself.",
+  "description": "Open movies, classic films in the public domain in the US, and live concerts from etree.org, plus a search of the Internet Archive's freely licensed films, audio and LibriVox audiobooks. No code: source definitions Mote reads itself.",
   "author": "Mote",
   "license": "MIT",
   "homepage": "https://github.com/JaminB/mote/tree/main/plugins/archive-search",
+  "api": 5,
   "files": [
-    "sources/archive.json",
     "sources/openmovies.json",
+    "sources/classics.json",
+    "sources/etree.json",
+    "sources/archive.json",
     "README.md"
   ],
   "permissions": [
@@ -21,11 +24,15 @@
   ],
   "hosts": [
     "archive.org",
-    "*.archive.org"
+    "*.archive.org",
+    "bt.etree.org",
+    "tracker.etree.org"
   ],
   "contributes": {
     "sources": [
       "sources/openmovies.json",
+      "sources/classics.json",
+      "sources/etree.json",
       "sources/archive.json"
     ],
     "search": [
@@ -45,8 +52,12 @@
             "list": "open"
           },
           {
-            "source": "archive",
+            "source": "classics",
             "list": "classics"
+          },
+          {
+            "source": "etree",
+            "list": "concerts"
           }
         ]
       }

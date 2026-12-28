@@ -12,6 +12,8 @@ export const SOURCE_FORMAT = 1
 export const SOURCE_LIMITS = {
   bytes: 64 * 1024, // the definition file
   items: 50, // titles written into one list
+  about: 200, // the line under a list's heading
+  reuse: [60, 86400], // seconds one answer of a list serves
   requests: 8,
   lists: 8,
   fields: 32,
@@ -268,7 +270,7 @@ function request (r, where, err, hosts) {
 
 // A list whose titles stand in the definition: no request is made for it.
 function writtenList (q, where, err, hosts) {
-  for (const k of Object.keys(q)) if (!['label', 'kind', 'items'].includes(k)) err(where, `unknown key "${k}" (a list with "items" has only "label", "kind" and "items")`)
+  for (const k of Object.keys(q)) if (!['label', 'kind', 'about', 'items'].includes(k)) err(where, `unknown key "${k}" (a list with "items" has only "label", "kind", "about" and "items")`)
   const out = { items: [], fields: {}, ...listHead(q, where, err) }
   if (!Array.isArray(q.items) || !q.items.length || q.items.length > SOURCE_LIMITS.items) { err(where, `"items" must be 1 to ${SOURCE_LIMITS.items} titles`); return out }
   q.items.forEach((x, n) => {
@@ -286,18 +288,27 @@ function writtenList (q, where, err, hosts) {
 function listHead (q, where, err) {
   if (typeof q.label !== 'string' || !q.label.trim() || q.label.length > 32 || CONTROL.test(q.label)) err(where, '"label" must be a short name for the list')
   if (q.kind != null && !KINDS.includes(q.kind)) err(where, `"kind" must be one of: ${KINDS.join(', ')}`)
-  return { label: typeof q.label === 'string' ? q.label.trim() : '', kind: q.kind || null }
+  const about = typeof q.about === 'string' && q.about.trim() && q.about.length <= SOURCE_LIMITS.about && !CONTROL.test(q.about) ? q.about.trim() : null
+  if (q.about != null && !about) err(where, `"about" must be a line of at most ${SOURCE_LIMITS.about} characters`)
+  return { label: typeof q.label === 'string' ? q.label.trim() : '', kind: q.kind || null, about }
 }
 
 function query (q, where, ctx, isList) {
   const { requests, err } = ctx
   if (!isObj(q)) { err(where, 'must be an object'); return null }
-  const KEYS = ['request', 'vars', 'kinds', 'sorts', 'paging', 'rows', 'fields', 'keep', 'limit', ...(isList ? ['label', 'kind'] : [])]
+  const KEYS = ['request', 'vars', 'kinds', 'sorts', 'paging', 'rows', 'fields', 'keep', 'limit', ...(isList ? ['label', 'kind', 'about', 'reuse', 'onPress', 'bridge'] : [])]
   for (const k of Object.keys(q)) if (!KEYS.includes(k)) err(where, `unknown key "${k}"`)
   const req = typeof q.request === 'string' && Object.hasOwn(requests, q.request) ? requests[q.request] : null
   if (typeof q.request !== 'string' || !req) { err(where, '"request" must name one of "requests"'); return null }
   const out = { request: q.request, vars: {}, kinds: null, sorts: null, paging: null, rows: null, fields: {}, keep: [], limit: 50 }
-  if (isList) Object.assign(out, listHead(q, where, err))
+  if (isList) {
+    const [min, max] = SOURCE_LIMITS.reuse
+    if (q.reuse != null && (!Number.isInteger(q.reuse) || q.reuse < min || q.reuse > max)) err(where, `"reuse" (how long one answer serves) must be ${min} to ${max} seconds`)
+    if (q.reuse != null && q.paging != null) err(where, 'a list with "reuse" has one page: leave out "paging"')
+    for (const k of ['onPress', 'bridge']) if (q[k] != null && typeof q[k] !== 'boolean') err(where, `"${k}" must be true or false`)
+    if (q.onPress === true && q.reuse == null) err(where, '"onPress" needs "reuse"')
+    Object.assign(out, listHead(q, where, err), { reuse: q.reuse ?? null, onPress: q.onPress === true, bridge: q.bridge === true })
+  }
   const varNames = new Set(BUILTIN_VARS)
   if (q.vars != null) {
     if (!isObj(q.vars)) err(where, '"vars" must be an object')
