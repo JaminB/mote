@@ -25,6 +25,8 @@ pub struct Room {
     pub free: u64,
     /// Which volume it is, to compare; never told.
     volume: String,
+    /// What the cache holds on it, where that is counted (`Space::new`); never told.
+    taken: Option<u64>,
 }
 
 type Read = Arc<dyn Fn(&Path) -> Option<Room> + Send + Sync>;
@@ -93,8 +95,24 @@ pub struct Space {
 }
 
 impl Space {
-    pub fn new(cache: &Path, keep: &Path) -> Space {
-        Space::with(cache, keep, Arc::new(read))
+    /// `count`: also what the cache holds, each time its disk is read.
+    pub fn new(cache: &Path, keep: &Path, count: bool) -> Space {
+        let mut s = Space::with(cache, keep, Arc::new(read));
+        if !crate::PROGRAM && count {
+            s.cache.read = Arc::new(|d| {
+                let mut r = read(d)?;
+                // one that cannot be read is not an empty one
+                r.taken = std::fs::read_dir(d).is_ok().then(|| taken(d));
+                Some(r)
+            });
+        }
+        s
+    }
+
+    /// Free for the cache, and what it holds, as last known; `None` where that is not counted.
+    pub fn cache_room(&self, now: Instant) -> Option<(u64, u64)> {
+        let r = self.cache.room(now)?;
+        Some((r.free, r.taken?))
     }
 
     fn with(cache: &Path, keep: &Path, read: Read) -> Space {
@@ -211,6 +229,7 @@ mod os {
             } else {
                 text(&root).to_lowercase()
             },
+            taken: None,
         })
     }
 }
@@ -234,8 +253,40 @@ mod os {
         Some(Room {
             free: (s.f_bavail as u64).saturating_mul(s.f_frsize as u64),
             volume: std::fs::metadata(dir).ok()?.dev().to_string(),
+            taken: None,
         })
     }
+}
+
+/// Free bytes for this user where `dir` is.
+pub fn free(dir: &Path) -> Option<u64> {
+    read(dir).map(|r| r.free)
+}
+
+/// What the files in `dir` take on the disk; the holes of one still being fetched take nothing.
+pub fn taken(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            // not followed: a link leads out of here
+            Ok(m) if m.is_dir() => taken(&e.path()),
+            Ok(m) if m.is_file() => on_disk(&m),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[cfg(unix)]
+fn on_disk(m: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::blocks(m).saturating_mul(512)
+}
+
+#[cfg(not(unix))]
+fn on_disk(m: &std::fs::Metadata) -> u64 {
+    m.len()
 }
 
 #[cfg(test)]
@@ -248,6 +299,7 @@ mod tests {
         Room {
             free,
             volume: volume.into(),
+            taken: None,
         }
     }
 
@@ -394,7 +446,7 @@ mod tests {
         std::fs::remove_dir(&gone).unwrap();
         assert_eq!(read(&keep), None);
         assert_eq!(read(&keep.join("Mote")), None, "nor what is in it");
-        let s = Space::new(&d.0, &keep);
+        let s = Space::new(&d.0, &keep, false);
         let t = Instant::now();
         s.refresh(t);
         until("both read", || idle(&s.cache) && idle(&s.keep));
@@ -405,6 +457,29 @@ mod tests {
         // a file where the folder should be is no folder
         std::fs::write(d.0.join("file"), b"x").unwrap();
         assert_eq!(read(&d.0.join("file")), None);
+    }
+
+    #[test]
+    fn what_the_cache_holds_is_counted_where_it_is_asked_for() {
+        let d = crate::relay_host::testkit::dir("space-count");
+        let cache = d.0.join("cache");
+        std::fs::create_dir_all(cache.join("a")).unwrap();
+        std::fs::write(cache.join("a").join("b"), vec![1; 100_000]).unwrap();
+        let t = Instant::now();
+        let known = |dir: &Path, count| {
+            let s = Space::new(dir, &d.0, count);
+            s.refresh(t);
+            until("both read", || idle(&s.cache) && idle(&s.keep));
+            assert_eq!(s.cache_room(t + OLD), None, "too old to go by");
+            s.cache_room(t)
+        };
+        assert!(known(&cache, true).unwrap().1 >= 100_000);
+        assert_eq!(known(&cache, false), None);
+        assert_eq!(
+            known(&d.0.join("gone"), true),
+            None,
+            "not there is not empty"
+        );
     }
 
     /// The real disk, by a directory that is there and one that is not made yet.

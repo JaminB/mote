@@ -1176,6 +1176,7 @@ fn info_json(app: &App) -> Value {
         states.iter().filter(|s| **s == store::Run::Live).count(),
     );
     let known = app.store.index.lock().unwrap().torrents.len();
+    let cache_default = cache_default(app);
     let running = app.running.lock().unwrap().clone();
     let saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
     let pending: Vec<&str> = saved
@@ -1215,6 +1216,7 @@ fn info_json(app: &App) -> Value {
             "keep": app.store.persistent.then(|| app.store.dirs.keep.display().to_string()),
         },
         "cacheLimit": app.store.persistent.then(|| app.store.limit()),
+        "cacheDefault": app.store.persistent.then_some(cache_default),
         "traffic": traffic_json(&snap, &peers),
         "torrents": { "known": known, "loaded": loaded, "live": live },
         "renderers": app.renderers.lock().unwrap().len(),
@@ -1476,12 +1478,32 @@ fn save_with_login(
     Err(e)
 }
 
+/// The cache limit while the owner has set none, and that limit itself when it is so. In an app it follows the
+/// disk as last read, so this waits for none.
+pub fn cache_default(app: &App) -> u64 {
+    let now = std::time::Instant::now();
+    if let Some(s) = app.space.as_ref().filter(|_| !crate::PROGRAM) {
+        if let Some((free, taken)) = s.cache_room(now) {
+            follow_disk(app, free, taken);
+        }
+    }
+    app.cache_default.load(Ordering::Relaxed)
+}
+
+/// What the cache holds counts no further than the limit there is: a cache over its limit would else raise it,
+/// and nothing would ever be evicted.
+fn follow_disk(app: &App, free: u64, taken: u64) {
+    let running = app.running.lock().unwrap();
+    let n = crate::host::default_limit(Some(free), taken.min(app.store.limit()));
+    app.cache_default.store(n, Ordering::Relaxed);
+    if running.cache_limit.is_none() && !app.locks.cache_limit {
+        app.store.set_limit(n);
+    }
+}
+
 fn apply_live(app: &App, s: &crate::settings::Settings) {
     use std::num::NonZeroU32;
-    if !app.locks.cache_limit {
-        app.store
-            .set_limit(s.cache_limit.unwrap_or(crate::cache::DEFAULT_CACHE_LIMIT));
-    }
+    let default = cache_default(app);
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     app.session.ratelimits.set_download_bps(bps(s.down_limit));
     app.session.ratelimits.set_upload_bps(bps(s.up_limit));
@@ -1494,6 +1516,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
         r.cache_limit = s.cache_limit;
+        app.store.set_limit(s.cache_limit.unwrap_or(default));
     }
     r.down_limit = s.down_limit;
     r.up_limit = s.up_limit;
@@ -2059,7 +2082,7 @@ fn share_json(app: &App, own: bool) -> Value {
         vpn: crate::nearby::vpn_on(&ifs, route),
         vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
-        name: crate::share::host_name(),
+        name: app.name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
         now: play_now(app),
         own,
@@ -2348,7 +2371,7 @@ pub async fn answer_udp(app: &Arc<App>) {
     let a = app.clone();
     // the interfaces are listed at most every 5 s, however many questions arrive
     let mut seen: Option<(std::time::Instant, crate::meet::Here)> = None;
-    let name = crate::share::host_name();
+    let name = app.name();
     let task = tokio::spawn(crate::nearby::respond(sock, move |b, src| {
         answer_to(&a, b, src, &mut seen, &name)
     }));
@@ -2661,7 +2684,7 @@ async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> 
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let full = crate::share::listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
     );
@@ -2787,7 +2810,7 @@ async fn pair_list(
     };
     cell.lock().unwrap().note_use(&pid, now(), peer.ip());
     let full = crate::share::pair_listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
         told_plugins(&app).as_ref(),
@@ -2892,7 +2915,7 @@ fn nearby_json(app: &App) -> Response {
         return Json(json!({ "available": false })).into_response();
     };
     let facts = crate::nearby::Facts {
-        name: &crate::share::host_name(),
+        name: &app.name(),
         here: here_net(),
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
@@ -3115,7 +3138,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
                 "two bridges are being asked already",
             );
         }
-        let asker = match nb::Asker::new(&f, &n.data.bid, &crate::share::host_name()) {
+        let asker = match nb::Asker::new(&f, &n.data.bid, &app.name()) {
             Ok(a) => a,
             Err(m) => return jerr(StatusCode::BAD_GATEWAY, m),
         };
@@ -3479,8 +3502,7 @@ async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
         return relay_err(RelayErr::Blocked);
     }
     let own = cell.lock().unwrap().data.bid.clone();
-    let new = pl::Claimer::new(&n.key, &own, &crate::share::host_name())
-        .and_then(|c| Ok((c, rm::new_id()?)));
+    let new = pl::Claimer::new(&n.key, &own, &app.name()).and_then(|c| Ok((c, rm::new_id()?)));
     let (mut claimer, id) = match new {
         Ok(x) => x,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
@@ -5316,6 +5338,40 @@ mod tests {
         let says = v["error"].as_str().unwrap();
         assert_eq!(v["why"], "lost");
         assert!(says.contains("remove it there") && says.contains("make a new code"));
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_limit_nobody_set_follows_the_disk() {
+        const GB: u64 = 1_000_000_000;
+        let d = std::env::temp_dir().join(format!("mote-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let app = crate::store::test_support::test_app(&d, 12 * GB).await;
+        let both = |app: &App| {
+            let d = app.cache_default.load(Ordering::Relaxed) / GB;
+            (d, app.store.limit() / GB)
+        };
+        // a full phone keeps what is there, and no more than that
+        follow_disk(&app, 0, 12 * GB);
+        assert_eq!(both(&app), (12, 12));
+        follow_disk(&app, 0, 15 * GB);
+        assert_eq!(both(&app), (12, 12), "over the limit does not raise it");
+        // cleared: it does not stay at what was there once
+        follow_disk(&app, 12 * GB, 0);
+        assert_eq!(both(&app), (3, 3));
+        // the owner's own is left alone, and what grew under it is not cut when the default comes back
+        let mut s = crate::settings::Settings {
+            cache_limit: Some(20 * GB),
+            ..Default::default()
+        };
+        apply_live(&app, &s);
+        follow_disk(&app, 14 * GB, 18 * GB);
+        assert_eq!(both(&app), (18, 20));
+        s.cache_limit = None;
+        apply_live(&app, &s);
+        assert_eq!(both(&app), (18, 18));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Without `share.json` a try fails before any listener, so what is seen is whether it was made.
