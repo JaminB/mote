@@ -10,11 +10,14 @@
 mod log;
 mod api;
 mod cache;
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
 mod door;
 mod downloads;
 mod fetch;
 mod health;
 mod healthnet;
+#[cfg(any(windows, target_os = "linux"))]
+mod hello;
 #[allow(dead_code)] // the program has no host
 pub mod host;
 mod install;
@@ -23,7 +26,7 @@ mod licenses;
 mod meet;
 mod nearby;
 mod netguard;
-#[allow(dead_code)] // until the listener that asks it (issue 173)
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there
 mod owner;
 mod pairing;
 mod paths;
@@ -143,6 +146,9 @@ pub(crate) struct App {
     pub settings: Option<Mutex<settings::Settings>>,
     /// Whether browsers here may find this bridge by themselves; `None` where they never can.
     pub door: Option<Mutex<door::Door>>,
+    /// One at a time opens or closes it (`hello::follow`).
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    pub door_op: tokio::sync::Mutex<()>,
     /// The process id of another bridge that holds the data directory (this one then runs in a temp dir).
     pub held_by: Option<u32>,
     /// What is in effect now: start-time fields as this run started, live fields as last applied.
@@ -716,6 +722,13 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         None
     };
     let has_door = door::HERE && persistent && PROGRAM && app_only(host).is_none();
+    #[cfg(any(windows, target_os = "linux"))]
+    let has_door = has_door
+        && hello::possible(
+            state == install::State::Dev,
+            &origins,
+            owner::ordinary_user(),
+        );
     let door = has_door.then(|| door::Door::load(&dirs.data, saved.is_some(), api::now()));
     let s = saved.clone().unwrap_or_default();
     // the phone's storage may be small, and nearly full
@@ -894,6 +907,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         discover_on: AtomicBool::new(s.discover),
         settings: saved.map(Mutex::new),
         door: door.map(Mutex::new),
+        door_op: Default::default(),
         held_by,
         running: Mutex::new(running),
         locks,
@@ -1022,6 +1036,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     if app.shares.is_some() || app.settings.is_some() {
         tokio::spawn(api::keep_up(app.clone()));
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let (app, restarted) = (app.clone(), resume.is_some());
+        tokio::spawn(async move { hello::follow(&app, restarted).await });
+    }
     if open {
         open_page(&link);
     }
@@ -1040,6 +1059,9 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         _ = asked_to_end(host) => {}
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
+    }
+    if let Some(d) = &app.door {
+        d.lock().unwrap().close();
     }
     if let Some(h) = app_only(host) {
         h.ending(restart);

@@ -65,7 +65,7 @@ jobs:
           MOTE_OTHER_USER: "sudo -n -u daemon bash -c 'exec 3<>/dev/tcp/127.0.0.1/PORT; sleep 5'"
         run: 'cargo test --locked owner:: -- --ignored --nocapture'
 
-  # Whose a connection is, asked of Windows itself, and the file with the choice (`door.rs`): nothing else of
+  # Whose a connection is, asked of Windows itself, and the door (`door.rs`, `hello.rs`): nothing else of
   # the bridge is tested there.
   owner-windows:
     name: Bridge (connection owner, Windows)
@@ -79,7 +79,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bridge
-      - run: 'cargo test --locked -- owner:: door::'
+      - run: 'cargo test --locked -- owner:: door:: hello::'
       # an account of this runner only, gone with it
       - name: A program of another account is refused
         shell: pwsh
@@ -107,7 +107,7 @@ jobs:
           Copy-Item $exe C:\Users\Public\owner-test.exe
           $who = [pscredential]::new("$env:COMPUTERNAME\moteother", $secret)
           $out = "$env:RUNNER_TEMP\plain.txt"
-          Start-Process C:\Users\Public\owner-test.exe -Credential $who -WorkingDirectory C:\Users\Public -ArgumentList 'owner::' -RedirectStandardOutput $out -Wait
+          Start-Process C:\Users\Public\owner-test.exe -Credential $who -WorkingDirectory C:\Users\Public -ArgumentList 'owner::', '--nocapture' -RedirectStandardOutput $out -Wait
           Get-Content $out
           if (-not (Select-String -Quiet 'test result: ok\. [1-9]' $out)) { exit 1 }
 

@@ -26,6 +26,8 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
 - Any request that passes the guard counts as "the page is in touch" (see the dead-man switch below).
 - One route has no token and no `Origin` check: `GET`/`HEAD /s/{ticket}/{name}`, for a media
   renderer on the LAN. See [Stream tickets](#stream-tickets).
+- One listener beside the API gives the port and token to a page of https://mote.watch in a browser of the same user on
+  this computer (0.10.2, Windows and Linux). See [The door](#the-door-post-hello).
 - A second listener, off by default, serves other bridges; it has its own five routes and its own
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
@@ -1296,7 +1298,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
                  "joined": 0, "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
   "meet": { "on": false, "port": null, "waiting": null, "heard": null },
-  "door": { "on": true, "open": false, "port": null, "inUse": [], "told": false, "last": [], "unreadable": null }
+  "door": { "on": true, "open": true, "port": 16683, "inUse": [], "why": null, "told": true, "last": [],
+            "unreadable": null }
 }
 ```
 
@@ -1344,8 +1347,9 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
   rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
 - `door` (0.10.2): whether browsers on this computer may find this bridge without its link, see
-  [`PUT /door`](#put-tokendoor). `null` where they never can: macOS, Android, inside an app, and in a run
-  without a persistent data directory.
+  [`PUT /door`](#put-tokendoor). `null` where they never can: macOS, Android, inside an app, in a run
+  without a persistent data directory, in a development build, with a `--site` other than https://mote.watch, and when
+  the bridge runs as root, as administrator (elevated) or as a service of the system.
 - `meet` (0.10): the [meeting point](#meeting-point-udp-6683); its presence says the bridge has it. `on`: the
   setting in effect. `port`: the UDP port that answers (6683), or `null` while it is off or when another program
   has the port. `waiting`: why no other device can use it although it is on: `"port"` (another program has UDP
@@ -1400,10 +1404,15 @@ version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 
 ### `PUT /{token}/door`
 
-Added in 0.10.2 (`door.rs`), Windows and Linux. Only the choice is there so far: **nothing listens yet**, so
-`open` is `false`, `port` `null` and `inUse` empty. Body, at most 64 bytes: `{"on": true|false}`, `{"told": true}`
-or both, nothing else. Answers with `GET /bridge`'s body once it is saved; `400` for another body, `409` where
-`door` of `GET /bridge` is `null`, `500` when it could not be saved (nothing changes then).
+Added in 0.10.2 (`door.rs`), Windows and Linux: the owner's choice whether browsers on this computer may get the
+pairing by themselves, at [the door](#the-door-post-hello). Body, at most 64 bytes: `{"on": true|false}`,
+`{"told": true}` or both, nothing else. It is saved, then the door is opened or closed, then this answers with
+`GET /bridge`'s body; `400` for another body, `409` where `door` of `GET /bridge` is `null`, `500` when it could not
+be saved (nothing changes then).
+
+`open`, `port`: whether it is open, and where. `inUse`: ports that another program had when it was opened. `why`: why it
+is shut although `on` is `true` and `unreadable` `null`: `untold`, or `ports` (none of the three was free; the next
+`PUT /door` with it on tries again). `null` while it is being opened, up to 10 s after a restart.
 
 `on` (default `true`): the owner's choice. `told`: the owner has seen on a page that there is such a thing, and how to
 turn it off. **It opens only when both are `true`**: a page of a paired browser shows the notice and sends
@@ -1420,7 +1429,37 @@ it) is left as it is: off for this run, and until `on` is sent `{"told": true}` 
 
 A page will look on 16683, 21683 and 26683, so a save that moves `peerPort` to one of them is refused (`400`
 `peerPort is a port where browsers look for the bridge`). One that was saved before 0.10.2 stays in use, other settings
-can be saved beside it, and that port is then not used for this. `port` says which one is.
+can be saved beside it, and the door leaves that port alone.
+
+### The door: `POST /hello`
+
+Not a route of the API: a listener of its own (`hello.rs`), on `127.0.0.1` only, at the first free one of 16683, 21683 and
+26683, while [`door`](#put-tokendoor) says `open`. It is the one place that gives the pairing without the token.
+
+```
+POST /hello HTTP/1.1
+Host: 127.0.0.1:16683
+Origin: https://mote.watch
+Content-Type: application/json
+Content-Length: 2
+
+{}
+```
+
+answers `200` `{"v":1,"port":<the API's>,"token":"<32 hex>"}`, `Cache-Control: no-store`, CORS for that one origin. Its
+preflight (`OPTIONS /hello`) answers `204`. One request per connection, `Connection: close`.
+
+**Whoever is refused gets no answer: the connection closes without a byte**, whatever the reason:
+- any other request, method, path, body, `Content-Type` or `Host`, a header there twice, `Transfer-Encoding`, a head over
+  4 KiB, anything that is not exactly this;
+- any `Origin` but `https://mote.watch`;
+- a connection whose other end is not a program of the user the bridge runs as, or where the system does not say so
+  without doubt (`owner.rs`), checked after the whole request was read, for the preflight too;
+- nothing sent for 60 s, or not all of it 2 s after the first byte;
+- more than 16 connections at once, more than 12 answers a minute (only given ones count), or a new pairing under way.
+
+What passes: any program of the same user that sends this request, and what comes through a proxy or tunnel of that user.
+Each time is a line in the log and in `last`, without saying who asked.
 
 ### Incoming connections
 

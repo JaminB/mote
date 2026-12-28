@@ -134,7 +134,16 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    The log says a lender's join, refusal and leaving with `logln!`, never a title, hash, key, name or address.
    Nothing from another bridge is trusted: every answer opens only for its own request and status under the pair's key. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
    the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
-   listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route. Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
+   listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route.
+   **The door** (`hello.rs`, issue 173) is the one exception that gives the token itself, never another: a listener of its own,
+   `127.0.0.1` only (never `::1` or another address; exclusive on Windows), at the first free one of three fixed ports, for exactly `POST /hello` and its preflight
+   from `https://mote.watch`, and only after `owner::ours` said that the connection is a program of the bridge's own user. The two addresses come from the
+   accepted stream, never from the request; the check comes after the whole request is read; the answer goes to that stream only. Every refusal closes
+   without a byte, so it reads the request itself (hyper answers what it cannot parse), and whatever cannot be told is a refusal.
+   Open only while `door.json` says `on` and `told` (the owner saw the notice: only a page of a paired browser says so, once it was on the
+   screen, never a plugin or a remote). Never on macOS or Android, in an app, without the data directory, in a development build, as root, elevated or as a
+   service, or with a site other than mote.watch. The log says that the pairing was given, never to whom.
+   Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
@@ -284,7 +293,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` in `door.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -556,7 +565,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 owner.rs whether the program at the other end of a loopback connection is this user's (Linux, Windows): the
                 system's table of connections, looked at twice; on Windows the process must be older than the
                 connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
-                its own CI job). Nothing calls it yet
+                its own CI job); and whether the bridge itself runs with more rights than a user
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
                 never waited for, the last known value or null (tested)
@@ -567,7 +576,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 `pick_prerolls`: 2 torrents, 4 files) (tested)
                 downloads.rs stream first and "fetching now": holds, levels, rows, rates, the list (tested)
                 door.rs <data>/door.json: may browsers here find the bridge without its link (tested in a temp dir;
-                unusable means off; no listener yet, and it will open only when `on` and `told` are both true)
+                unusable means off)
+                hello.rs the door: the listener that gives the pairing to a browser of this user (tested on loopback)
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
                 every function that changes the system does nothing in a debug build)

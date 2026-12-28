@@ -1476,7 +1476,11 @@ async fn door_put(State(app): S, body: Bytes) -> Response {
     };
     let r = door.lock().unwrap().change(&body);
     match r {
-        Ok(()) => Json(info_json(&app)).into_response(),
+        Ok(()) => {
+            #[cfg(any(windows, target_os = "linux"))]
+            crate::hello::follow(&app, false).await;
+            Json(info_json(&app)).into_response()
+        }
         Err(None) => jerr(
             StatusCode::BAD_REQUEST,
             r#"body must be {"on": true|false}, {"told": true} or both"#,
@@ -2099,7 +2103,7 @@ pub fn share_port(app: &App) -> Option<u16> {
 }
 
 /// The port the share listener has, or would take next: open, saved, else the default.
-fn share_port_wanted(app: &App) -> u16 {
+pub(crate) fn share_port_wanted(app: &App) -> u16 {
     share_port(app)
         .or_else(|| app.shares.as_ref().and_then(|s| s.lock().unwrap().port))
         .unwrap_or(crate::share::DEFAULT_PORT)

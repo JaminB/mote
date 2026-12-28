@@ -53,6 +53,14 @@ The page also announces to the torrent's own trackers (the ones in its magnet li
 
 The bridge answers only on `127.0.0.1`, and only to a page that holds its token, unless you turn on **lan mode**, sharing or the meeting point.
 
+- **Browsers that connect by themselves** (bridge 0.10.2, Windows and Linux; not released yet): once a page here has told you about it, the bridge gives its pairing to a page of `https://mote.watch` in a browser of your own user account on the same computer. Nothing about it leaves the computer. While it is on:
+  - any program or permitted site on this computer that looks can tell that a Mote bridge runs here, though not get in;
+  - anyone who can use a proxy or tunnel you run on this computer can get the pairing, and so can whoever is handed a connection by a program of yours;
+  - a browser extension that may change what is sent to `127.0.0.1` can get it too;
+  - a browser that was never paired cannot tell the bridge from a program that pretends to be it on those ports while the bridge is not running. It would send that program what it sends a bridge: your library, what you play, and plugin data.
+
+  The bridge writes down when it gave the pairing (the last 8 times, and a line in its log), never to which program.
+
 ### Details looked up online
 
 Films, shows, albums and books are looked up at Cinemeta, TVmaze, Apple and Open Library, sent the title (and an album's artist or a book's author). Pictures come from `images.metahub.space` (Cinemeta's posters, loaded each time they are shown, also on a plugin's shelves of films; that host sees your address, the site's address as the referrer, and which poster it is), `static.tvmaze.com`, `mzstatic.com`, and `covers.openlibrary.org`, which sends the browser on to `archive.org` for the file. [The library](library.md#details-looked-up-online) has the full list, and the switch that turns it off.
