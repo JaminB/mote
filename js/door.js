@@ -3,6 +3,7 @@
 // passes fetch, the browser's permission and the timers, and draws. Only the main page imports this, never remote/.
 import { readCapped } from './plugin-net.js'
 import { doorOf } from './bridgeinfo.js'
+import { samePairing } from './pairlink.js'
 
 // Off until bridge 0.10.2 is out: a browser that was never paired cannot know whether its bridge has a door, so the button
 // would raise the browser's question for nothing. Until then a browser with DOOR_TRY = '1' in localStorage has the button;
@@ -140,7 +141,7 @@ export async function fitsProof (token, proof, subtle = globalThis.crypto?.subtl
 /**
  * The proof of the last new pairing made in this browser, under DOOR_PROOF: every tab reads it before a press, also after a
  * reload, however late. Without it another program's answer could be taken for the new pairing's. It goes only when an answer
- * that fits it has connected (connected), when a link counts (drop), or when a newer pairing takes its place (keep; null: that one has none).
+ * that fits it has connected (connected), when the bridge of a link has answered (drop), or when a newer pairing takes its place (keep; null: that one has none).
  */
 export function proofStore (storage) {
   let held = null // storage was full: this page alone knows it
@@ -186,8 +187,6 @@ export async function awaitNew ({ proof, subtle, slow = () => {}, going = () => 
   return over({ state: 'none' })
 }
 
-/** Is it still the same pairing, or still none? */
-export const samePairing = (a, b) => a?.token === b?.token && String(a?.port) === String(b?.port)
 /** May an attempt that failed, or its undo, put back what was there before? Only while the browser still holds what it wrote. */
 export const mayRestore = ({ wrote, saved }) => !!saved && samePairing(wrote, saved)
 /**

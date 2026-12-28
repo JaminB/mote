@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import {
   DOOR_OUT, DOOR_TRY, DOOR_PROOF, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
-  decide, afterPress, fitsProof, awaitNew, mayRestore, samePairing, tokenSum, proofStore, strayTab, overPart, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
+  decide, afterPress, fitsProof, awaitNew, mayRestore, tokenSum, proofStore, strayTab, overPart, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
 } from '../js/door.js'
 import { doorOf } from '../js/bridgeinfo.js'
 
@@ -318,11 +318,6 @@ describe('what belongs to whom', () => {
     const wrote = { port: '50123', token: T1 }
     expect(mayRestore({ wrote, saved: { port: '50123', token: T1 } })).toBe(true)
     for (const saved of [null, { port: '50123', token: T2 }, { port: '50124', token: T1 }]) expect(mayRestore({ wrote, saved })).toBe(false)
-  })
-  it('the same pairing, or still none', () => {
-    expect([samePairing(null, null), samePairing({ port: 5, token: T1 }, { port: '5', token: T1 })]).toEqual([true, true])
-    for (const x of [null, { port: 5, token: T2 }, { port: 6, token: T1 }]) expect(samePairing({ port: 5, token: T1 }, x)).toBe(false)
-    expect(samePairing(null, { port: 5, token: T1 })).toBe(false)
   })
   it('only a tab that runs on the pairing that is over is a stray; the token itself is not said', async () => {
     expect(await tokenSum(T2)).toBe(PROOF2)

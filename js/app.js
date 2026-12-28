@@ -32,7 +32,8 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
-import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, samePairing, tokenSum, proofStore, strayTab, overPart, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
+import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, strayTab, overPart, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
+import { tryLink, samePairing, linkQuestion, LINK_TEXT } from './pairlink.js'
 import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -1278,11 +1279,11 @@ const pathText = (p, label = 'Copy location') => h('span', { class: 'kpath' },
 
 // A yes/no dialog. buttons: [{ label, run, danger }]; resolves when one runs or the dialog closes.
 // -> close()
-function confirmBox (title, body, buttons) {
+function confirmBox (title, body, buttons, no = 'cancel') {
   const close = modal(h('h3', {}, title), ...body,
     h('div', { class: 'foot' + (buttons.length > 1 ? ' wraps' : '') }, h('span', {}),
       h('span', { class: 'acts' },
-        h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? 'cancel' : 'close'),
+        h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? no : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
         ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', id: b.id || null, data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
   return close
@@ -1808,8 +1809,30 @@ async function handlePairing (str) {
   if (HOST) { putPage(''); toast(HOST_TEXT.noPairing); return showSection(parseRoute('')) }
   const [port, token] = str.split('.')
   putPage('') // the token never lingers in the URL
+  const run = ++linkRun; const was = engine.savedPairing()
+  const { what, later } = await tryLink({ link: { port, token }, saved: was, touch: engine.inTouch, vain: lookedInVain, answers: engine.answers })
+  if (run !== linkRun) return // a newer link
+  if (!samePairing(was, engine.savedPairing())) return handlePairing(str) // paired or parted in another tab meanwhile
+  if (what === 'take' || (what === 'same' && !engine.inTouch())) return takeLink(port, token)
+  showSection(parseRoute(''))
+  if (what === 'same') { doorDone(token); return toast('Bridge connected') }
+  if (what === 'ask') return askLink(port, token)
+  toast(LINK_TEXT.stays, 'bad')
+  engine.refuses({ port, token }).then(yes => { if (yes && run === linkRun) toast(refusedWords(platform), 'bad') })
+  later?.then(then => {
+    if (!then || run !== linkRun || !mayUse() || !samePairing(was, engine.savedPairing())) return
+    if (then === 'ask') askLink(port, token); else takeLink(port, token)
+  })
+}
+let linkRun = 0
+let lookedInVain = false // while the page starts: the pairing this browser has was asked and did not answer
+function askLink (port, token) {
+  const q = linkQuestion(overLan(location))
+  confirmBox(q.title, [h('p', {}, q.body)], [{ label: LINK_TEXT.connect, padNo: true, run: () => takeLink(port, token) }], LINK_TEXT.stay)
+}
+async function takeLink (port, token) {
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
-  doorDone(true) // the link counts, whatever the button or a new pairing still waits for
+  doorDone(token) // the link counts, whatever the button or a new pairing still waits for
   const was = engine.mode
   await engine.init()
   if (was !== engine.mode) moveOver()
@@ -1981,7 +2004,7 @@ function startedButton () {
 
 // old: the token that a new pairing made here has ended, until the other tabs heard of the new one; undo: the message that offers it
 const PROOF = proofStore(localStorage)
-const D = { state: '', answer: null, perm: null, permission: null, run: 0, cancel: null, old: null, undo: null }
+const D = { state: '', answer: null, perm: null, permission: null, run: 0, cancel: null, old: null, undo: null, linked: null }
 const thisPage = () => ({ origin: location.origin, top: window.top === window, app: !!HOST, lan: overLan(location) })
 const doorOffered = () => engine.mode !== 'bridge' && (offersDoor({ ...thisPage(), platform, mark: localStorage.getItem(DOOR_TRY) }) || (D.state !== '' && mayAsk(thisPage())))
 const doorPermission = () => (D.perm ||= readPermission(d => navigator.permissions.query(d)).then(p => { D.permission = p; p.onchange(() => { if (D.state === 'denied' && p.state !== 'denied') D.state = ''; drawDoor() }); return p }))
@@ -2005,10 +2028,11 @@ function fillDoor (el) {
 }
 function drawDoor () { for (const el of document.querySelectorAll('.doorpart')) fillDoor(el) }
 function sayDoor (state, answer = null) { D.state = state; D.answer = answer; drawDoor() }
-// The page has its bridge, or (linked) a pairing by link: whatever still runs ends without writing anything
-function doorDone (linked = false) {
+// The page has its bridge, or (linked: its token) a pairing by link: whatever still runs ends without writing anything
+function doorDone (linked = null) {
   D.run++; D.cancel?.(); D.cancel = null
-  if (linked) { D.undo?.remove(); D.undo = null; D.old = null; PROOF.drop() } // only here: a tab still on the old pairing comes by too
+  if (linked) { D.undo?.remove(); D.undo = null; D.old = null; D.linked = linked }
+  if (D.linked && D.linked === engine.liveToken()) { D.linked = null; PROOF.drop() } // only the link's own bridge: a tab still on the old pairing comes by too
   if (linked || engine.liveToken() !== OVER.live) dropOver()
   if (D.state) sayDoor('')
 }
@@ -9984,7 +10008,7 @@ async function connectSync (st) {
   if (engine.mode !== 'bridge') { sync.disconnect(); return }
   await sync.connect(st?.library ?? null)
 }
-await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
+lookedInVain = !await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
 comeBack() // not before: a press on play goes to the bridge, or to the page when there is none
 await soon(refreshCache()) // what is on disk, so the first view already marks it; a bridge that does not answer never holds the view back
 platform = await currentPlatform()
@@ -10003,6 +10027,7 @@ if (!engine.supported() && !HOST && held?.kind !== 'bridge') {
 } else {
   await route()
 }
+lookedInVain = false
 // covers and tags from inside the files: whatever is in the library and still has something to read
 lib.onChange(schedulePeekScan)
 schedulePeekScan()
