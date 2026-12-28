@@ -64,6 +64,26 @@ const SITE: &str = match option_env!("MOTE_SITE") {
     None => "http://localhost:8137",
 };
 
+/// A second address of the same page, accepted and never opened or named (`MOTE_SITE_ALSO`, empty for none).
+const SITE_ALSO: Option<&str> = option_env!("MOTE_SITE_ALSO");
+
+/// `scheme://host[:port]` of a page's address.
+fn origin_of(site: &str) -> String {
+    let (scheme, rest) = site.split_once("://").unwrap_or(("https", site));
+    format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest))
+}
+
+/// The page this bridge opens and names, and the origins it answers: with `--site` that one alone, else
+/// the built-in one and its second address.
+fn sites(arg: Option<String>, site: &str, also: Option<&str>) -> (String, Vec<String>) {
+    let also = also.filter(|a| arg.is_none() && !a.is_empty());
+    let site = arg.unwrap_or_else(|| site.to_string());
+    let site = site.trim_end_matches('/').to_string();
+    let mut origins = vec![origin_of(&site)];
+    origins.extend(also.map(origin_of));
+    (site, origins)
+}
+
 /// librqbit's own state, inside the cache directory.
 pub const SESSION_DIR: &str = ".session";
 
@@ -71,7 +91,8 @@ pub struct App {
     pub session: Arc<Session>,
     pub token: String,
     pub port: u16,
-    pub origin: String,
+    /// The origins a request may come from (`sites`), compared whole.
+    pub origins: Vec<String>,
     /// `--lan`: listening on all interfaces so a phone on the same network can use it.
     pub lan: bool,
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
@@ -365,8 +386,8 @@ fn main() -> anyhow_free::Result {
             if flag("--autostart") {
                 return Ok(());
             }
-            let site = arg("--site").unwrap_or_else(|| SITE.to_string());
-            let link = format!("{}/#b={port}.{token}", site.trim_end_matches('/'));
+            let (site, _) = sites(arg("--site"), SITE, SITE_ALSO);
+            let link = format!("{site}/#b={port}.{token}");
             logln!("A bridge is already running (process {pid}). Its pairing link:\n{link}");
             if !flag("--no-open") {
                 open_page(&link);
@@ -467,14 +488,7 @@ async fn run(
     install_target: Option<PathBuf>,
     exe: PathBuf,
 ) -> Result<Option<Restart>, String> {
-    let site = arg("--site").unwrap_or_else(|| SITE.to_string());
-    let site = site.trim_end_matches('/').to_string();
-    let origin = {
-        // scheme://host[:port] only
-        let rest = site.split_once("://").map(|(_, r)| r).unwrap_or(&site);
-        let scheme = site.split_once("://").map(|(s, _)| s).unwrap_or("https");
-        format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest))
-    };
+    let (site, origins) = sites(arg("--site"), SITE, SITE_ALSO);
 
     // Set only by a bridge that restarted itself (POST /restart): same port and token, so the
     // page stays paired.
@@ -624,9 +638,9 @@ async fn run(
         session: session.clone(),
         token: token.clone(),
         port,
-        origin: origin.clone(),
+        site_port: origins[0].rsplit(':').next().and_then(|p| p.parse().ok()),
+        origins,
         lan,
-        site_port: origin.rsplit(':').next().and_then(|p| p.parse().ok()),
         seen: AtomicU64::new(api::now()),
         tv_waits: Default::default(),
         store,
@@ -1598,6 +1612,50 @@ mod tests {
         assert!(m.contains("now at 192.168.1.31:6683"));
         for l in [w, m] {
             assert_eq!(log::redact(&l), l);
+        }
+    }
+
+    /// Rule 9: the origins answered are the built-in page's and its second address's; with `--site`
+    /// (a user's, or a fork's one built-in) exactly one.
+    #[test]
+    fn a_site_of_ones_own_is_the_only_one() {
+        let (new, old) = ("https://mote.watch", "https://jaminb.github.io/mote");
+        let of = |arg: Option<&str>, also| sites(arg.map(str::to_string), new, also);
+        assert_eq!(
+            of(None, Some(old)),
+            (
+                new.to_string(),
+                vec![new.to_string(), "https://jaminb.github.io".to_string()]
+            )
+        );
+        // the other way round: the second one is never the page that is opened
+        assert_eq!(
+            sites(None, old, Some(new)),
+            (
+                old.to_string(),
+                vec!["https://jaminb.github.io".to_string(), new.to_string()]
+            )
+        );
+        for also in [None, Some("")] {
+            assert_eq!(of(None, also).1, [new], "a fork's: one");
+        }
+        for (arg, site, origin) in [
+            (
+                "http://127.0.0.1:8137",
+                "http://127.0.0.1:8137",
+                "http://127.0.0.1:8137",
+            ),
+            (
+                "https://a.example/m/",
+                "https://a.example/m",
+                "https://a.example",
+            ),
+            ("a.example/m", "a.example/m", "https://a.example"),
+            // one of the built-in ones named: the other goes too
+            (new, new, new),
+        ] {
+            let got = of(Some(arg), Some(old));
+            assert_eq!(got, (site.to_string(), vec![origin.to_string()]), "{arg}");
         }
     }
 

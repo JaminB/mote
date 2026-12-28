@@ -185,7 +185,7 @@ Flags are for running the bridge by hand. A copy started with any flag other tha
 
 | Flag | What it does |
 | --- | --- |
-| `--site <url>` | The page to pair with. Default: the hosted site. For a copy of the page you serve yourself. |
+| `--site <url>` | The page to pair with, and then the only one the bridge answers. Default: the hosted site, at both its addresses (`jaminb.github.io/mote` and, from 0.10.1 on, `mote.watch`). For a copy of the page you serve yourself. |
 | `--no-open` | Do not open a browser tab. |
 | `--lan` | LAN mode for this run: listen on every network, so phones on your network can use it with its link. The page cannot turn it off. |
 | `--cache-limit <size>` | The cache limit, such as `500MB` or `1.5GiB`. The page cannot change it while this is given. |

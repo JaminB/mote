@@ -93,11 +93,12 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-pub fn router(app: Arc<App>) -> Router {
-    let a = app.clone();
-    let cors = CorsLayer::new()
+/// The headers an allowed page reads answers by: they name the origin that asked, never `*`, and say
+/// that the answer depends on it (`Vary`).
+fn cors(allowed: impl Fn(&str) -> bool + Clone + Send + Sync + 'static) -> CorsLayer {
+    CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |o: &HeaderValue, _| {
-            o.to_str().is_ok_and(|o| origin_ok(&a, o))
+            o.to_str().is_ok_and(&allowed)
         }))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([header::RANGE, header::CONTENT_TYPE])
@@ -112,7 +113,12 @@ pub fn router(app: Arc<App>) -> Router {
             HeaderName::from_static(X_TRUNC),
             HeaderName::from_static(X_DROPPED),
         ])
-        .allow_private_network(true);
+        .allow_private_network(true)
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let a = app.clone();
+    let cors = cors(move |o| origin_ok(&a, o));
     let api = Router::new()
         .route("/{token}/t", post(add))
         .route("/{token}/state", get(state))
@@ -266,13 +272,13 @@ fn host_allowed(host: &str, port: u16, lan: bool) -> bool {
         .is_some_and(|h| h.parse::<std::net::Ipv4Addr>().is_ok())
 }
 
-/// The page's origin: the configured site; with --lan also the same scheme/port served from an IPv4 literal.
+/// The page's origin: one of the configured ones, whole; with --lan also the same scheme/port served from an IPv4 literal.
 fn origin_ok(app: &App, origin: &str) -> bool {
-    origin_allowed(origin, &app.origin, app.lan, app.site_port)
+    origin_allowed(origin, &app.origins, app.lan, app.site_port)
 }
 
-fn origin_allowed(origin: &str, site: &str, lan: bool, site_port: Option<u16>) -> bool {
-    if origin == site {
+fn origin_allowed(origin: &str, sites: &[String], lan: bool, site_port: Option<u16>) -> bool {
+    if sites.iter().any(|s| s == origin) {
         return true;
     }
     if !lan {
@@ -292,7 +298,7 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
     let gate = Gate {
         port: app.port,
         lan: app.lan,
-        site: &app.origin,
+        sites: &app.origins,
         site_port: app.site_port,
         token: &app.token,
     };
@@ -307,7 +313,7 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
 struct Gate<'a> {
     port: u16,
     lan: bool,
-    site: &'a str,
+    sites: &'a [String],
     site_port: Option<u16>,
     token: &'a str,
 }
@@ -324,7 +330,7 @@ impl Gate<'_> {
         if let Some(o) = h.get(header::ORIGIN) {
             if !o
                 .to_str()
-                .is_ok_and(|o| origin_allowed(o, self.site, self.lan, self.site_port))
+                .is_ok_and(|o| origin_allowed(o, self.sites, self.lan, self.site_port))
             {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -1192,6 +1198,7 @@ fn info_json(app: &App) -> Value {
         "started": app.started,
         "uptime": now().saturating_sub(app.started),
         "site": app.site,
+        "origins": app.origins,
         "port": app.port,
         "lan": { "on": app.lan, "address": lan_address, "sitePort": app.site_port },
         "persistent": app.store.persistent,
@@ -4119,10 +4126,11 @@ mod tests {
         use tower::ServiceExt;
         const TOKEN: &str = "0123456789abcdef0123456789abcdef";
         async fn gate(req: Request, next: Next) -> Response {
+            let sites = two_sites();
             let g = Gate {
                 port: 5000,
                 lan: false,
-                site: "https://jaminb.github.io",
+                sites: &sites,
                 site_port: None,
                 token: TOKEN,
             };
@@ -4507,20 +4515,139 @@ mod tests {
         assert!(!host_allowed("[::1]:5000", 5000, true));
     }
 
+    fn two_sites() -> [String; 2] {
+        ["https://mote.watch", "https://jaminb.github.io"].map(str::to_string)
+    }
+
+    /// Everything near the two built-in origins that is neither.
+    const NOT_OURS: [&str; 17] = [
+        "http://mote.watch",
+        "https://mote.watch.",
+        "https://mote.watch/",
+        "https://mote.watch:443",
+        "https://mote.watch:444",
+        "https://www.mote.watch",
+        "https://mote.watch.evil.example",
+        "https://evilmote.watch",
+        "https://mote.watch@evil.example",
+        "https://MOTE.watch",
+        "http://jaminb.github.io",
+        "https://jaminb.github.io/mote",
+        "https://github.io",
+        "https://other.github.io",
+        "https://evil.example",
+        "null",
+        "",
+    ];
+
     #[test]
     fn origin_exact_site_always_ok() {
-        let site = "https://jaminb.github.io";
-        assert!(origin_allowed(site, site, false, None));
-        assert!(!origin_allowed("https://evil.example", site, false, None));
+        let sites = two_sites();
+        for s in &sites {
+            assert!(origin_allowed(s, &sites, false, None), "{s}");
+        }
+        for o in NOT_OURS {
+            assert!(!origin_allowed(o, &sites, false, None), "{o}");
+            // a hosted page has no port of its own, so `--lan` adds nothing to it
+            assert!(!origin_allowed(o, &sites, true, None), "{o} with --lan");
+        }
         assert!(
-            !origin_allowed("http://192.168.1.5:8137", site, false, Some(8137)),
+            !origin_allowed("http://192.168.1.5:8137", &sites, false, Some(8137)),
             "LAN origin without --lan"
         );
+        // `--site`: that one alone, neither built-in one
+        let own = ["http://127.0.0.1:8137".to_string()];
+        assert!(origin_allowed(&own[0], &own, false, Some(8137)));
+        for s in &sites {
+            assert!(!origin_allowed(s, &own, true, Some(8137)), "{s}");
+        }
+    }
+
+    /// The guard and the CORS headers together, as `router` lays them: an answer names the origin that
+    /// asked and varies by it, a preflight too, the events stream too; any other origin gets no header
+    /// and a refusal.
+    #[tokio::test]
+    async fn an_answer_names_the_origin_that_asked_and_no_other() {
+        use tower::ServiceExt;
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        async fn gate(req: Request, next: Next) -> Response {
+            let sites = two_sites();
+            let g = Gate {
+                port: 5000,
+                lan: false,
+                sites: &sites,
+                site_port: None,
+                token: TOKEN,
+            };
+            match g.check(req.headers(), req.uri().path()) {
+                Ok(()) => next.run(req).await,
+                Err(c) => c.into_response(),
+            }
+        }
+        let app = Router::new()
+            .route("/{token}/state", get(|| async { "{}" }))
+            .route("/{token}/events", get(|| async { "data: 1" }))
+            .layer(axum::middleware::from_fn(gate))
+            .layer(cors(|o| origin_allowed(o, &two_sites(), false, None)));
+        let send = |m: Method, route: &str, origin: Option<&str>| {
+            let mut b = Request::builder()
+                .method(m.clone())
+                .uri(format!("/{TOKEN}/{route}"))
+                .header("host", "127.0.0.1:5000");
+            if m == Method::OPTIONS {
+                b = b.header("access-control-request-method", "PUT");
+            }
+            if let Some(o) = origin {
+                b = b.header("origin", o);
+            }
+            let r = app.clone().oneshot(b.body(Body::empty()).unwrap());
+            async move {
+                let r = r.await.unwrap();
+                let all = |k: &str| {
+                    let v: Vec<_> = r.headers().get_all(k).iter().collect();
+                    v.iter()
+                        .map(|v| v.to_str().unwrap().to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                (
+                    r.status(),
+                    all("access-control-allow-origin"),
+                    all("vary").split(", ").any(|v| v == "origin"),
+                )
+            }
+        };
+        for route in ["state", "events"] {
+            for m in [Method::GET, Method::OPTIONS] {
+                for o in two_sites() {
+                    let got = send(m.clone(), route, Some(&o)).await;
+                    assert_eq!(got, (StatusCode::OK, o.clone(), true), "{m} {route}");
+                }
+                for o in NOT_OURS {
+                    let (code, said, _) = send(m.clone(), route, Some(o)).await;
+                    assert_eq!(said, "", "{m} {route} {o}");
+                    assert!(m == Method::OPTIONS || code == StatusCode::FORBIDDEN, "{o}");
+                }
+            }
+            // no Origin (a plain request): answered, and no page is named
+            let got = send(Method::GET, route, None).await;
+            assert_eq!(got, (StatusCode::OK, String::new(), true));
+        }
+        // the real router uses these two, and nothing else lets an origin in
+        let code: String = include_str!("api.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert!(code.contains("letcors=cors(move|o|origin_ok(&a,o));"));
+        assert!(code.contains(".layer(from_fn_with_state(app.clone(),guard)).layer(cors);"));
+        assert_eq!(code.matches("AllowOrigin::").count(), 1);
     }
 
     #[test]
     fn origin_lan_requires_http_ipv4_and_site_port() {
-        let site = "http://192.168.1.9:8137";
+        let site = &["http://192.168.1.9:8137".to_string()];
         assert!(origin_allowed(
             "http://192.168.1.77:8137",
             site,
@@ -4739,6 +4866,7 @@ mod tests {
             info.contains("\"fromMotes\": app.pull.bridge_json(),"),
             "{info}"
         );
+        assert!(info.contains("\"origins\": app.origins,"), "{info}");
     }
 
     /// The UDP port: each question has its own switch (a search sharing, a STUN request `meet`), so

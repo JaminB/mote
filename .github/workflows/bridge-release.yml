@@ -23,8 +23,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The page the bridge pairs with and accepts requests from. Forks: set a repository variable MOTE_SITE.
+  # MOTE_SITE: the page the bridge opens, names and accepts requests from. MOTE_SITE_ALSO: a second address of the
+  # same page, only accepted. Swap the two before a tag once mote.watch serves Mote. Forks: set a repository variable
+  # MOTE_SITE; their bridge then accepts that one alone.
   MOTE_SITE: ${{ vars.MOTE_SITE || 'https://jaminb.github.io/mote' }}
+  MOTE_SITE_ALSO: ${{ !vars.MOTE_SITE && 'https://mote.watch' || '' }}
   CARGO_TERM_COLOR: always
 
 jobs:
