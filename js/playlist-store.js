@@ -161,7 +161,7 @@ export class PlaylistStore {
 
   /**
    * Run write() (synchronous; it leaves nothing behind when it throws) with the room of the lists if it needs
-   * that: full, it drops the spare keys for good and runs it again; still full, it takes list keys away, the
+   * that: full, it drops the spare keys without a copy and runs it again; still full, it takes list keys away, the
    * largest first and each time twice as many, and runs it again. What fits goes back before this returns or throws.
    */
   withRoom (write) {

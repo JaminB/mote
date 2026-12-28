@@ -125,10 +125,9 @@ function newer (text) {
   try { return JSON.parse(text)?.v > VERSION } catch { return false }
 }
 
-/** The key in this browser. storage: localStorage or a stand-in. Every failure is silent: this is never worth a word. */
+/** The key in this browser, one the library may drop when it needs the room (library.js configure, spare). storage: localStorage or a stand-in. Every failure is silent: this is never worth a word. */
 export function createKeeper (storage) {
   let last = {} // what the key holds, by identity: an order and a queue are never changed in place
-  let off = false
   const drop = () => { try { storage.removeItem(NOW_KEY) } catch { /* no storage */ } }
   return {
     read (newId) {
@@ -140,21 +139,12 @@ export function createKeeper (storage) {
     /** This is what the key holds already: a tab that only opened writes nothing over another's. */
     seen ({ order, queue }) { last = { order, queue } },
     save ({ order, queue }, facts) {
-      if (off || (last.order === order && last.queue === queue)) return
+      if (last.order === order && last.queue === queue) return
       last = { order, queue }
       const text = pack({ order, queue }, facts)
       if (!text) return drop()
       // what it held is older than what does not fit: better nothing than the wrong song
       try { storage.setItem(NOW_KEY, text) } catch { drop() }
-    },
-    /** Storage is full and the library needs the room. -> was there anything to give? Nothing is written after that. */
-    giveWay () {
-      if (off) return false
-      off = true
-      let had = false
-      try { had = storage.getItem(NOW_KEY) != null } catch { /* no storage */ }
-      drop()
-      return had
     }
   }
 }
