@@ -16,7 +16,7 @@ import { connectPad } from '../js/pad-client.js'
 import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns, remoteAble } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, askTwice, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
+  modesOf, modePressed, spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
@@ -305,6 +305,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     else if (k === 'rew' || k === 'ffw') S.play = { ...p, pos: Math.max(0, Math.min(p.dur || Infinity, pos + (k === 'rew' ? -1 : 1) * jump(p))), at }
     else if (k === 'mute') S.play = { ...p, muted: !p.muted }
     else if (k === 'fill') S.play = { ...p, fill: !p.fill }
+    else if (k === 'shuffle' || k === 'repeat') S.play = modePressed(p, k)
     drawNp()
   }
 
@@ -594,12 +595,13 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const subs = h('button', { class: 'r-chip', type: 'button', data: { k: 'subs' }, onclick: subsMenu }, icon('cc'), h('span', { class: 'w' }, TEXT.subs))
     const speed = h('button', { class: 'r-chip', type: 'button', data: { k: 'speed' }, onclick: speedMenu }, h('span', { class: 'w' }, '1×'))
     const fill = key('fill', 'fill the screen', [icon('expand'), h('span', { class: 'w' }, 'fill')], 'r-chip')
+    const modes = ['shuffle', 'repeat'].map(k => key(k, k, [icon(k), h('span', { class: 'w' }, k)], 'r-chip'))
     const card = h('section', { class: 'card idle', 'aria-label': 'now playing' },
       artBox('lg'),
       h('div', { class: 'meta' }, h('h2', { class: 'r-tt' }, TEXT.nothing), h('p', { class: 'r-sub' })),
       h('div', { class: 'times' }, h('span', { class: 'r-cur' }, '0:00'), scrub, h('span', { class: 'dur' }, '–:––')),
       tr,
-      h('div', { class: 'extras' }, subs, speed, fill),
+      h('div', { class: 'extras' }, subs, speed, fill, modes),
       h('div', { class: 'volrow' }, key('mute', 'mute', icon('volume'), 'r-quiet mute'), vol))
     const paint = pos => {
       const d = S.play?.dur || 0
@@ -607,7 +609,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       scrub.style.setProperty('--p', d ? `${(pos / d) * 100}%` : '0%')
       scrub.setAttribute('aria-valuetext', spokenTime(pos, d))
     }
-    Object.assign(S.el, { card, scrub, vol, big, paint, tr, subs, speed, fill })
+    Object.assign(S.el, { card, scrub, vol, big, paint, tr, subs, speed, fill, modes })
     return [card, big]
   }
 
@@ -649,7 +651,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     mini.querySelector('.r-sub').textContent = p ? playLine(p) : ''
     drawTransport(p)
     drawArt()
-    const { subs, speed, fill } = S.el
+    const { subs, speed, fill, modes } = S.el
     const on = p?.subs?.find(s => s.on)
     subs.hidden = !(S.f >= 2 && p?.kind === 'video' && p.subs?.length)
     subs.querySelector('.w').textContent = on ? on.label : TEXT.subs
@@ -659,7 +661,15 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     fill.hidden = p?.kind !== 'video'
     fill.setAttribute('aria-pressed', String(!!p?.fill))
     fill.classList.toggle('on', !!p?.fill)
-    card.querySelector('.extras').hidden = subs.hidden && speed.hidden && fill.hidden
+    const song = modesOf(p, S.f)
+    for (const b of modes) {
+      const m = song?.[b.dataset.k]
+      b.hidden = !m
+      if (!m) continue
+      b.setAttribute('aria-label', m.label); b.setAttribute('aria-pressed', String(m.on))
+      b.classList.toggle('on', m.on); b.querySelector('.w').textContent = m.word
+    }
+    card.querySelector('.extras').hidden = subs.hidden && speed.hidden && fill.hidden && !song
     if (!p) return
     card.querySelector('.dur').textContent = clock(p.dur)
     scrub.max = String(Math.max(1, Math.floor(p.dur)))

@@ -1630,14 +1630,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   screen reader gets five plain buttons inside it. A picture that passed `artOk` but does not decode shows the placeholder. Search
   takes the screen while it has the keyboard; Enter searches on the TV, whose focus lands on the first result, and the
   keyboard goes. A Mote that is not answering (or a pairing that ended) gets a card of its own with try again and the other
-  pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 3, in auth and ok; none is level 1) and both
+  pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 4, in auth and ok; none is level 1) and both
   speak the lower: a level-1 phone drives a level-2 page as before and the reverse (unknown messages and fields are dropped on
   both ends); the phone shows the strip, subtitles, speeds and chapters only at level 2. Level 2 adds, phone to page, `go`
   (a closed list of sections, `GO_TO`, mapped by the page to its own hashes: never a route, link, magnet or id; refused with
   a menu, a dialog or the player open, `padGo`), `sub` (a track by its place in the list sent, or -1), `rate` (only a speed the
   page offered, `phoneRates`: 8 at most, the playing one always among them) and the keys `chap-prev` / `chap-next`; page to
   phone, `pivot`, `layer` and `offer` in state and the picture's id, shape, prev / next, fill, loading, chapter, subtitles (8 at
-  most) and speeds in play, and **pictures**: only a `data:` URL the page already holds, JPEG, PNG or WebP whose first bytes
+  most) and speeds in play; level 4 the keys `shuffle` and `repeat` and a song's two in play (`songModes`; '' for a book, a film and
+  an older page, and then the phone has no chips: `modesOf`; the wire carries no queue), and **pictures**: only a `data:` URL the page already holds, JPEG, PNG or WebP whose first bytes
   are what it says, 64 KB at most (`artOk`; never SVG, never an address), in parts of 3500 characters (`artParts`), once per
   picture per remote, joined on the phone for the playing item only and checked whole again (`artJoin`), at most 4 held in
   memory, never stored. Run in headless Chrome only (the TV and the phone in two windows of one throwaway browser on
@@ -1665,7 +1666,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a
   bridge that reports `meet`. While it is on, the pairing link carries `&h=<hint>` (an older remote reads the link without it), both ends
   add `stun:<addr>:<port>` and Tailscale's to their ICE servers, and the page says the hint again after the handshake (`{ t: 'at' }`,
-  `FEATURES` 3, never to a lower level; '' when the switch is off). `GET /bridge` and `GET /share` are read at every offer (`meetWord`: after 0.8 s
+  level 3, never to a lower one; '' when the switch is off). `GET /bridge` and `GET /share` are read at every offer (`meetWord`: after 0.8 s
   what was said last, never a hint from before the owner switched it; a later answer still redraws the switch and tells the phones). Private IPv4
   addresses never go to a tracker in what the bridge told: `sealSdp` takes them out of the SDP (also the `c=` line and `raddr`) and adds `a=x-mote:`,
   AES-256-GCM under HKDF of the pairing key and the room's hash; the page finds the phone by trying each paired key. A browser's own

@@ -9,6 +9,7 @@
 // reads a secret field.
 import { parsePair } from './pad-pair.js'
 import { APART, sawWords } from './pad-link.js'
+import { songModes } from './pad-wire.js'
 
 export const VOL_STEP = 0.05
 export const REFUSED_VIEWS = new Set(['plugins', 'playback', 'bridge', 'network', 'backup'])
@@ -20,8 +21,9 @@ const DIRS = new Set(['up', 'down', 'left', 'right'])
 
 /**
  * A press -> the action to perform, or null (nothing to do here: the remote is told "no").
- * ctx: { theater, modal, menu, typing, book, dock, full, focused, offer }
+ * ctx: { theater, modal, menu, typing, book, song, dock, full, focused, offer }
  *   theater  the video player is open           dock   something plays in the audio dock
+ *   song     the dock holds a song of the library's music, also one still on its way
  *   book     the dock holds an audiobook         full   the dock is open full screen
  *   typing   focus is in a text field            focused  focus is on a remote's target (pad-focus.js)
  *   offer    the player's up-next card is up: ok plays the next one, back puts the card away
@@ -62,6 +64,8 @@ export function padAction (k, ctx = {}) {
     // a book's chapters (level 2): the same as the book's own prev / next
     case 'chap-prev': return ctx.book && !ctx.theater ? 'book-prev' : null
     case 'chap-next': return ctx.book && !ctx.theater ? 'book-next' : null
+    // a song's two modes (level 4): a book has neither
+    case 'shuffle': case 'repeat': return ctx.song && !ctx.book && !ctx.theater ? 'music-' + k : null
     default: return null
   }
 }
@@ -140,7 +144,7 @@ export function artId (url) {
 export const padMayPress = ({ view = '', danger = false, padNo = false, link = false, frame = false } = {}) =>
   !danger && !padNo && (REFUSED_VIEWS.has(view) ? link && frame : link || view !== 'bridges')
 
-const PLAYS = new Set(['toggle', 'rew', 'ffw', 'prev', 'next', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
+const PLAYS = new Set(['toggle', 'rew', 'ffw', 'prev', 'next', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next', 'shuffle', 'repeat'])
 /**
  * While this page itself is open as another Mote's remote: is a phone's message still carried out? Only what works
  * the player (it goes on beside the layer). Nothing that moves, opens or types, nor changes what is on screen ('fill'
@@ -237,7 +241,7 @@ export const seekTarget = (to, dur) => Math.max(0, Number.isFinite(dur) && dur >
  * p: { kind, title, sub, pos, dur, paused, rate, vol, muted } from the theater or the dock; at: now (ms).
  * Level 2 adds, all optional: art (artId of the picture), shape, prev / next (there is one), fill (the player
  * fills the window), loading (the player is open, its file not yet: the phone keeps the card and says so),
- * chap ({ i, n, title }), subs (subsOf), rates (phoneRates).
+ * chap ({ i, n, title }), subs (subsOf), rates (phoneRates). Level 4: a song's shuffle and repeat (pad-wire songModes).
  */
 export function playState (p, at) {
   if (!p || !p.title || !Number.isFinite(p.pos)) return null
@@ -251,6 +255,7 @@ export function playState (p, at) {
     next: !!p.next,
     fill: !!p.fill,
     loading: !!p.loading,
+    ...songModes(p),
     chap,
     subs: Array.isArray(p.subs) ? p.subs.slice(0, 8) : [],
     rates: Array.isArray(p.rates) ? p.rates.slice(0, 8) : [],
@@ -276,7 +281,7 @@ export function stateChanged (a, b) {
   const { play: pa, ...ra } = a; const { play: pb, ...rb } = b
   if (JSON.stringify(ra) !== JSON.stringify(rb)) return true
   if (!pa || !pb) return pa !== pb
-  for (const k of ['kind', 'title', 'sub', 'dur', 'paused', 'rate', 'vol', 'muted', 'art', 'shape', 'prev', 'next', 'fill', 'loading']) if (pa[k] !== pb[k]) return true
+  for (const k of ['kind', 'title', 'sub', 'dur', 'paused', 'rate', 'vol', 'muted', 'art', 'shape', 'prev', 'next', 'fill', 'loading', 'shuffle', 'repeat']) if (pa[k] !== pb[k]) return true
   for (const k of ['chap', 'subs', 'rates']) if (JSON.stringify(pa[k] ?? null) !== JSON.stringify(pb[k] ?? null)) return true
   const expected = pa.paused ? pa.pos : pa.pos + (pb.at - pa.at) / 1000 * pa.rate
   return Math.abs(pb.pos - expected) > 1.5

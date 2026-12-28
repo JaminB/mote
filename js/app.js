@@ -9794,6 +9794,7 @@ function padCtx () {
     menu: scopeOpen() || !!DK.menu || !!ROW.menu,
     typing: !!fieldKind(padField(a)),
     book: !!S.play && !!dk?.book,
+    song: !!SB,
     dock: !!S.play || !!SB,
     queue: !PV.panel.hidden,
     full: dock.classList.contains('full'),
@@ -10134,7 +10135,7 @@ function padPlay () {
     const place = S.kept && comePlace()
     return playState({
       kind: 'audio', title: f?.m.title || f?.p.split('/').pop() || '', sub: f?.m.artist || e?.n || '', pos: place?.at || 0, dur: place?.dur || 0, paused: true, loading: !place, vol: decks.volume, muted: decks.muted,
-      art: padPic(SB.cover), prev: true, next: SB.next
+      art: padPic(SB.cover), prev: true, next: SB.next, ...modes()
     }, now)
   }
   if (!S.play) return null
@@ -10148,7 +10149,8 @@ function padPlay () {
     kind: book ? 'book' : 'audio', title, sub, pos: bt ?? audio.currentTime, dur: bt != null ? +dk.seek.max : audio.duration, paused: audio.paused, rate: audio.playbackRate, vol: decks.volume, muted: decks.muted,
     art: padPic(dk?.cover), shape: 'square', prev: book ? marks.length > 1 : !!SB || !!dk?.prev, next: book ? marks.length > 1 : SB ? SB.next : !!dk?.next,
     chap: n >= 0 ? { i: n, n: marks.length, title: marks[n].title || '' } : null,
-    rates: book ? phoneRates(audio.playbackRate) : []
+    rates: book ? phoneRates(audio.playbackRate) : [],
+    ...(SB && modes())
   }, now)
 }
 function padFocusName (el) {

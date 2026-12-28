@@ -5,6 +5,7 @@ import { fmtTime } from './format.js'
 import { parsePair } from './pad-pair.js'
 import { APART, sawWords } from './pad-link.js'
 import { GO_TO, artOk } from './pad-wire.js'
+import { cycleRepeat } from './playorder.js'
 
 export const HOLD_MS = 400 // a press held this long starts repeating
 export const REPEAT_MS = 110
@@ -142,8 +143,24 @@ export function liveKeys (play, f = 1) {
   if (!play) return on
   for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute']) on.add(k)
   if (f >= 2 && play.chap) { on.add('chap-prev'); on.add('chap-next') }
+  if (modesOf(play, f)) { on.add('shuffle'); on.add('repeat') }
   return on
 }
+
+/**
+ * The two chips of a song on the playing card -> { shuffle, repeat: { on, label, word } }, or null: nothing plays, it is no
+ * song, or the page is older than level 4. label: for a screen reader; word: what is on the chip.
+ */
+export function modesOf (play, f = 1) {
+  if (f < 4 || !play?.repeat) return null
+  const { shuffle, repeat } = play
+  return {
+    shuffle: { on: shuffle, label: 'shuffle', word: 'shuffle' },
+    repeat: { on: repeat !== 'off', label: 'repeat ' + repeat, word: repeat === 'one' ? 'repeat one' : 'repeat' }
+  }
+}
+/** The play after the phone's own press on one of them, shown until the page says how it is. */
+export const modePressed = (play, k) => k === 'shuffle' ? { ...play, shuffle: !play.shuffle } : { ...play, repeat: cycleRepeat(play.repeat) }
 
 /* ---- the screens ---- */
 
