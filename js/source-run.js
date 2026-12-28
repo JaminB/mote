@@ -551,8 +551,19 @@ export function createSource (def, deps) {
     return fields
   }
 
+  // What a query says of every row whatever the answer is (constants, and what is made from the site's id): the fields
+  // of a title that is known by its id only, its trackers among them.
+  function fixed (q, id) {
+    const c = context(null, { url: '' }, {}, deadline())
+    c.fields.id = id
+    const known = v => v.const !== undefined || (v.field && !empty(c.fields[v.field])) || !!v.first?.every(known)
+    for (const [name, v] of Object.entries(q?.fields || {})) if (name !== 'id' && !v.if && known(v)) c.fields[name] = evalValue(v, c)
+    return normalizeFields(c.fields, { allowed }).fields
+  }
+
   return {
     def,
+    fixed,
     /** input: { query, page, kind?, sort? } -> { items: [standard fields], more } */
     async search (input) {
       if (!def.search) throw fail(`${def.name} has no search`)

@@ -164,13 +164,15 @@ A **list** takes these as well:
 plugin: every tab and every reload uses it until it is that old, and only then may the site be asked again, with
 `if-modified-since` when the bridge asks. Two tabs never ask at the same time. After an error of the site the list waits
 twice as long, after a 429 or 503 four times; when the site never answered (offline, the bridge busy), five minutes. The
-shelf says when it may be asked again; nothing is tried again by itself. An item's address asks nothing: a title that is
-not kept is no longer listed. A `.torrent` is fetched only when the user plays or adds that item, once, also after a reload;
+shelf says when it may be asked again; nothing is tried again by itself. With `onPress` an item's address asks nothing: a title that is
+not kept is no longer listed. Without it, a title that is not kept is asked for by its id (the `detail` request), except
+during a pause. A `.torrent` is fetched only when the user plays or adds that item, once, also after a reload;
 one that failed waits as the list does, also after a reload. A 429 or 503, for the list or for a `.torrent`, stops both. The
 rows are kept without their file lists; an answer over 1 MiB is refused.
 
 **A different choice each day.** With `show`, a list longer than that shows as many of its titles, others the next day,
-until each has had its turn. The date on the device decides, so it is the same all day and for everybody with that date,
+until each has had its turn; when `show` is more than half of the list, some are there two days running. When a `reuse`
+list gets a new answer, the choice may change within the day. The date on the device decides, so it is the same all day and for everybody with that date,
 and it costs no request. **show all** shows the rest, and the tab's search finds every one. A list with `reuse` and
 without `onPress` is asked when the tab is opened, and by a later look at it once its answer is that old.
 
@@ -375,7 +377,8 @@ it). `js/source-fields.js` is the reference.
 * **Search in the tab.** A tab of shelves has a field when one of the plugin's definitions has a `search`. On Enter or a
   press, never while typing, Mote first shows what matches on the tab's shelves (every title it has of them, without a
   request), then asks this plugin's own sources, each with **more**. The words are in the address, so back and reload
-  bring the search again. `kind:` and `year:` work as in Mote's search. The line under the field says what is searched,
+  bring the search again, and a title's address runs it again too, then asks for the title by its id if it is not in the
+  answer. The plugin needs the `search` permission for the field. `kind:` and `year:` work as in Mote's search. The line under the field says what is searched,
   and names a source of the tab's shelves that has no `search`: only what was loaded of it is looked through.
 * **The library.** Adding (or opening a new item) stores the result's fields as the plugin's note on the
   item (`{ "md": { … } }`, at most 4 KiB). Only fields marked *kept* above are stored. If the record is

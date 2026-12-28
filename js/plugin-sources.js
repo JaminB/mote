@@ -62,6 +62,8 @@ const LIST_ITEMS = 150
 const FINDS = 8 // searches whose answers are kept while the tab is used
 const KEPT_AGAIN = 5 * 60000 // a kept list is asked by the open tab at most this often, whatever its notes say
 const TAB_ITEMS = 500
+const SEARCH_ITEMS = 300 // a search's tiles, whose addresses hold its words too
+const WORDS = 200
 const TILE_TEXT = 100
 // The site's own id as an item's address, when it can stand in one (routes.js pluginPathOk)
 const OWN_KEY = /^[A-Za-z0-9][\w.~-]{0,63}$/
@@ -269,7 +271,8 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   }
 
   // ---- a search in the tab: this plugin's own sources, asked when the words are in the address (Enter or a press) ----
-  const searchable = Object.entries(pkg.sources || {}).filter(([, def]) => def.search).map(([id]) => id)
+  const searchable = granted.has('search') ? Object.entries(pkg.sources || {}).filter(([, def]) => def.search).map(([id]) => id) : []
+  const wordsOf = x => cutText(String(x || '').trim(), WORDS)
   const findOf = (src, words) => {
     const k = src + '\n' + words
     const r = finds.get(k) || blank()
@@ -283,6 +286,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const n = r.page + 1
     const { query, kind, year: y, res } = providerInput(words)
     r.err = null
+    if (!query) { r.page = 1; return Promise.resolve() } // only kinds or years: nothing to ask
     // newer words stop the older ones' request
     r.loading = stoppable(signal => source(src).search({ query, kind, year: y, res, page: n, signal }), 'tab ' + src)
       .then(x => {
@@ -328,7 +332,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   async function viewIn ({ tab, path, query }, scope) {
     const t = tabOf(tab)
     const parts = String(path || '').split('/')
-    const words = searchable.length ? String(query?.q || '').trim().slice(0, 200) : ''
+    const words = searchable.length ? wordsOf(query?.q) : ''
     if (parts[0] === 'item' && parts.length === 4) return itemView(t, { source: parts[1], list: parts[2], key: parts[3] }, scope, words)
     if (parts[0] === 'found' && parts.length === 3) return itemView(t, { source: parts[1], words, key: parts[2] }, scope)
     if (words) return searchView(t, words)
@@ -349,12 +353,14 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const input = providerInput(words)
     const head = [{ type: 'back', label: 'all shelves', action: { route: '' } }, { type: 'heading', level: 1, text: t.label }, ...searchForm(t, words)]
     if (!input.query) return { type: 'stack', children: [...head, { type: 'empty', text: 'Type a word to search for.' }] }
+    let room = SEARCH_ITEMS
+    const fit = items => { const x = items.slice(0, room); room -= x.length; return x }
     const here = t.shelves.flatMap(s => {
       const q = pkg.sources[s.source].lists[s.list]
       const r = written(s.source, s.list)
       // what was kept of a list is in this browser: read, not asked
       if (q?.reuse && !r.opened && !r.loading) readKept(s.source, s.list, false).catch(() => {}).then(() => page?.changed?.(plugin.id, t.id))
-      const items = matching(r.items, input)
+      const items = fit(matching(r.items, input))
       return items.length ? drawn({ title: q.label, items, kind: q.kind, name: pkg.sources[s.source].name, route: x => ({ route: `item/${s.source}/${s.list}/${x.key}`, q: words }) }) : []
     })
     const there = searchable.flatMap(src => {
@@ -362,14 +368,14 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
       const r = findOf(src, words)
       if (!r.page && !r.err && !r.loading) askFind(t, src, words)
       const more = label => ({ type: 'row', children: [{ type: 'button', label, style: 'secondary', small: true, action: { event: 'more', value: { source: src, words } } }] })
-      if (r.err && !r.loading) return [...found(src, r, words), { type: 'notice', text: `${def.name}: ${r.err}` }, more('try again')]
+      if (r.err && !r.loading) return [...found(src, fit(r.items), words), { type: 'notice', text: `${def.name}: ${r.err}` }, more('try again')]
       if (!r.page) return [{ type: 'shelf', title: def.name, waiting: `asking ${def.name}…` }]
       if (!r.items.length) return [{ type: 'empty', text: `${def.name}: nothing found.` }, ...(r.more ? [more('look further')] : [])]
-      return [...found(src, r, words), ...(r.more ? [more('more results')] : []), ...(r.loading ? [{ type: 'text', tone: 'dim', text: `asking ${def.name}…` }] : [])]
+      return [...found(src, fit(r.items), words), ...(r.more && room ? [more('more results')] : []), ...(r.loading ? [{ type: 'text', tone: 'dim', text: `asking ${def.name}…` }] : [])]
     })
     return { type: 'stack', children: [...head, ...here, ...there] }
   }
-  const found = (src, r, words) => r.items.length ? drawn({ title: pkg.sources[src].name, items: r.items, kinds: true, name: pkg.sources[src].name, route: x => ({ route: `found/${src}/${x.key}`, q: words }) }) : []
+  const found = (src, items, words) => items.length ? drawn({ title: pkg.sources[src].name, items, kinds: true, name: pkg.sources[src].name, route: x => ({ route: `found/${src}/${x.key}`, q: words }) }) : []
 
   // Titles as Mote draws them: posters when every one has an IMDb id, square covers for music and books, wide pictures
   // for the rest, and rows where the site has no pictures.
@@ -458,21 +464,24 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const r = recordOf(at)
     const listed = () => r.items.find(x => x.key === key)?.f
     const kept = list != null && keptList(src, list)
-    // what a search found and this page no longer has is asked for by its id; only without one the search runs again
-    const byId = list == null && OWN_KEY.test(key) && pkg.sources[src].detail.length > 0
     if (kept) {
       // an address asks a site that is read on a press only for nothing: only what is kept counts
       if (!r.opened) await (r.loading || readKept(src, list, false)).catch(() => {})
-      if (listed() || kept.onPress) return listed() || null
-    } else if (!r.page && !r.err && !byId && (list != null || at.words)) {
+      // nor is a site asked that wants to be left alone for now
+      if (listed() || kept.onPress || (r.rec?.err && keep.wait(r.rec, kept.reuse))) return listed() || null
+    } else if (!r.page && !r.err && (list != null || at.words)) {
+      // of a search too: its rows say more than the detail does (the kind, the trackers)
       try { await (list == null ? readFind(src, at.words) : readList(src, list)) } catch (err) { if (wasStopped(err, scope)) throw halted() }
     }
     if (scope?.aborted) throw halted()
     const f = listed() || r.found.get(key)
     if (f || !OWN_KEY.test(key)) return f || null
     const def = pkg.sources[src]
+    // a title of a further page, or no longer listed: by its id, with what the definition says of every row
+    const kind = list == null ? providerInput(at.words).kind : def.lists[list].kind
+    const known = { ...(kind ? { kind } : {}), ...source(src).fixed(list == null ? def.search : def.lists[list], key) }
     let full
-    try { full = await stoppable(signal => source(src).detail({ id: key, ...(list == null ? {} : { kind: def.lists[list].kind }) }, { signal }), null, scope) } catch (err) { throw wasStopped(err, scope) ? halted() : err }
+    try { full = await stoppable(signal => source(src).detail({ ...known, id: key }, { signal }), null, scope) } catch (err) { throw wasStopped(err, scope) ? halted() : err }
     if (!full?.title) return null
     r.found.set(key, full)
     return full
@@ -521,10 +530,10 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   // acts on it
   async function event ({ tab, event: name, value, values }, { signal } = {}) {
     const t = tabOf(tab)
-    if (name === 'search') { page?.words?.(plugin.id, t.id, String(values?.q || '').trim().slice(0, 200)); return }
+    if (name === 'search') { page?.words?.(plugin.id, t.id, wordsOf(values?.q)); return }
     if (!['open', 'play', 'add', 'more', 'all'].includes(name)) return
     const src = String(value?.source || '')
-    const at = { source: src, key: String(value?.key ?? ''), ...(value?.words == null ? { list: String(value?.list || '') } : { words: String(value.words).slice(0, 200) }) }
+    const at = { source: src, key: String(value?.key ?? ''), ...(value?.words == null ? { list: String(value?.list || '') } : { words: wordsOf(value.words) }) }
     if (!inTab(t, at)) throw new PluginError('not-found', 'no such shelf')
     const { list } = at
     if (name === 'all') { recordOf(at).all = true; return }
