@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # One TLS crypto provider for the process, installed at the start; reqwest brings none of its own. After fork.sh.
 set -euo pipefail
-sed -i 's#rust-tls = \["reqwest/rustls"#rust-tls = ["reqwest/rustls-no-provider"#' ../lab/rqbit/crates/librqbit/Cargo.toml
+sed -i.bak 's#rust-tls = \["reqwest/rustls"#rust-tls = ["reqwest/rustls-no-provider"#' ../lab/rqbit/crates/librqbit/Cargo.toml
 grep -n '^rust-tls' ../lab/rqbit/crates/librqbit/Cargo.toml
-sed -i 's#^reqwest = { version = "0.13", default-features = false, features = \["rustls", #reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", #' Cargo.toml
+sed -i.bak 's#^reqwest = { version = "0.13", default-features = false, features = \["rustls", #reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", #' Cargo.toml
 grep -n '^reqwest' Cargo.toml
 perl -0pi -e 's/rustls::ClientConfig::builder_with_provider\(Arc::new\(\s*rustls::crypto::aws_lc_rs::default_provider\(\),\s*\)\)/rustls::ClientConfig::builder_with_provider(Arc::new(provider()))/' src/fetch.rs
 cat >> src/fetch.rs <<'RS'

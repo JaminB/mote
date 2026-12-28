@@ -3,7 +3,7 @@
 set -euo pipefail
 rev=$(grep -o 'rev = "[0-9a-f]*"' Cargo.toml | cut -d'"' -f2)
 [ -d ../lab/rqbit ] || { git clone -q https://github.com/JaminB/rqbit ../lab/rqbit; git -C ../lab/rqbit checkout -q "$rev"; }
-sed -i 's#^librqbit = { git = .*#librqbit = { path = "../lab/rqbit/crates/librqbit" }#' Cargo.toml
+sed -i.bak 's#^librqbit = { git = .*#librqbit = { path = "../lab/rqbit/crates/librqbit" }#' Cargo.toml
 grep -n '^librqbit = ' Cargo.toml
 # the same short form in the program as the git checkout has: g/rqbit-<16>/<7>
 here=$(cd ../lab/rqbit && pwd)

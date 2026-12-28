@@ -28,12 +28,14 @@ for k in "$@"; do
     # a stable compiler that takes the unstable options: the version can be pinned like any stable one
     bstd) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size" ;;
     bstd-bt) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size,backtrace" ;;
+    # with the standard library's sources installed, their place on the build machine gets into the program
+    srcmap) src="$(rustc --print sysroot)"; if $win; then rf+=" --remap-path-prefix=$src\\lib\\rustlib\\src\\rust=/rustc/s"; else rf+=" --remap-path-prefix=$src/lib/rustlib/src/rust=/rustc/s"; fi ;;
     vfe) rf+=" -Zvirtual-function-elimination" ;;
     bstd0) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort" ;;
     bstdu) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_unwind,panic_abort -Zbuild-std-features=optimize_for_size,panic-unwind" ;;
     outline) rf+=" -C llvm-args=-enable-machine-outliner" ;;
     inl0) rf+=" -C llvm-args=-inline-threshold=0" ;;
-    traceoff) sed -i 's/release_max_level_info/release_max_level_off/' Cargo.toml; grep -n release_max Cargo.toml ;;
+    traceoff) sed -i.bak 's/release_max_level_info/release_max_level_off/' Cargo.toml; grep -n release_max Cargo.toml ;;
     icf) rf+=" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=all" ;;
     nobuildid) rf+=" -C link-arg=-Wl,--build-id=none" ;;
     nstd) cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size" ;;
