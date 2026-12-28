@@ -2564,7 +2564,7 @@ function homeView (c, items) {
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
   }
   // nothing here, and the linked libraries list nothing the collection shows (a PDF): the way in
-  if (!out.length) return [h('section', { class: 'welcome' }, linkBox(false, quiet))]
+  if (!out.length) return [h('section', { class: 'welcome' }, linkBox({ whole: false, box: true }, quiet))]
   return quiet ? [quiet, ...out] : out
 }
 
