@@ -488,18 +488,19 @@ mod os {
         Some(unsafe { OwnedHandle::from_raw_handle(token) })
     }
 
-    /// On the heap: a pointer in it may point into it. A `TOKEN_USER` with its SID, the longest, has 84 bytes at
-    /// most.
-    fn info(token: &OwnedHandle, class: u32) -> Option<Box<[u64; 32]>> {
+    /// The first `size` bytes of it: what is one number must be asked for with its 4 bytes, no more. On the heap:
+    /// a pointer in it may point into it. A `TOKEN_USER` with its SID, the longest, has 84 bytes at most.
+    fn info(token: &OwnedHandle, class: u32, size: usize) -> Option<Box<[u64; 32]>> {
         let mut info = Box::new([0u64; 32]);
+        let size = size.min(std::mem::size_of_val(&*info)) as u32;
         let mut len = 0;
-        // SAFETY: `info` is as long as it says, and aligned for the pointer it may begin with.
+        // SAFETY: `info` has `size` bytes, and is aligned for the pointer it may begin with.
         let ok = unsafe {
             GetTokenInformation(
                 token.as_raw_handle(),
                 class,
                 info.as_mut_ptr().cast(),
-                std::mem::size_of_val(&*info) as u32,
+                size,
                 &mut len,
             )
         };
@@ -508,7 +509,7 @@ mod os {
 
     /// The user a token stands for: its SID's bytes.
     fn user(token: &OwnedHandle) -> Option<Vec<u8>> {
-        let info = info(token, TOKEN_USER)?;
+        let info = info(token, TOKEN_USER, 256)?;
         // SAFETY: a `TOKEN_USER` begins with the pointer to its SID, which lies in `info`.
         let sid = unsafe { *info.as_ptr().cast::<*const u8>() };
         // SAFETY: the call succeeded, so `sid` is one, and has as many bytes as it says.
@@ -529,8 +530,7 @@ mod os {
     /// `TokenElevation`, the session, and the user of this process.
     pub fn rights() -> Option<(u32, u32, Vec<u8>)> {
         let t = own()?;
-        // both are one number of 4 bytes, at the start
-        let number = |class| Some(info(&t, class)?[0] as u32);
+        let number = |class| Some(info(&t, class, 4)?[0] as u32);
         Some((
             number(TOKEN_ELEVATION)?,
             number(TOKEN_SESSION_ID)?,
@@ -993,6 +993,8 @@ mod tests {
                     let h = s.as_raw_socket();
                     // SAFETY: `s` is open; 1 is `HANDLE_FLAG_INHERIT`.
                     assert_ne!(unsafe { SetHandleInformation(h as usize, 1, 1) }, 0);
+                    // it goes on without this one: that is the test
+                    #[allow(clippy::zombie_processes)]
                     again(&format!("have {h}"));
                 }
                 #[cfg(windows)]
@@ -1278,6 +1280,8 @@ mod tests {
                         bound.to_string(),
                     ]);
                     if f[2] == "hand" {
+                        // it goes on without this one: that is the test
+                        #[allow(clippy::zombie_processes)]
                         again(&format!("late {}", f.join(" ")));
                         return;
                     }

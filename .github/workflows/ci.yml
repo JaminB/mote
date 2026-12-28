@@ -79,6 +79,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bridge
+      # what is for Windows only is seen by no other clippy
+      - run: rustup component add clippy
+      - run: cargo clippy --all-targets --locked -- -D warnings
       - run: 'cargo test --locked -- owner:: door:: hello::'
       # an account of this runner only, gone with it
       - name: A program of another account is refused
