@@ -232,7 +232,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `library.add({ magnet, name })`, `library.annotate(h, data)` | `library.write` |
 | `open(link)` | `open`, and a press (above); an unknown torrent becomes a library item, as when you open one |
 | `player.state()` | `player.read` |
-| `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control`; for a song `next` and `prev` follow shuffle and repeat, and `prev` starts it again after 3 s, as the dock's buttons do. Both also work while a song is loading, and return true when something is in the dock or on its way there; `player.state()` still names the song before it then, or `null` |
+| `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control`; for a song `next` and `prev` follow the queue, shuffle and repeat, and `prev` starts it again after 3 s, as the dock's buttons do. Both also work while a song is loading, and return true when something is in the dock or on its way there; `player.state()` still names the song before it then, or `null` |
 | `player.subtitles.set({ h, i, text, label, lang?, offset? })` -> `{ cues, dropped }`, `.offset(seconds)`, `.clear()` | `player.subtitles`; `set` and `offset` need a press |
 | `cache.state(h)` / `cache.warm(h, i)`, `cache.keep(h, i)` | `cache.read` / `cache.write` |
 | `health.check([hash or magnet, …])` -> `[{ h, score, band, seeders, leechers, age }]` | `health`; no press needed (below) |
@@ -314,8 +314,9 @@ components or properties are refused: there is no `style`, `class`, `html` or ev
 Images are `data:` images, `asset:<file>` from the package, `thumb:<hash>[:<file>]` (library thumbnails,
 with `library.read`), or https images on the declared hosts on the default port. Raster types only.
 At most 120 pictures a screen. With a bridge that fetches, pictures come through it (no cookies exist
-there; at most 1 MiB, PNG, JPEG, WebP or GIF) into `blob:` addresses that are released when the screen
-changes. Without one they load with `crossorigin="anonymous"` and no referrer: no cookies are sent,
+there; at most 1 MiB, PNG, JPEG, WebP or GIF) into `blob:` addresses. A tab, a panel or a
+search's section that is drawn again asks for each picture once (at most 240 are held, one whose fetch failed, or whose site was
+busy, is tried again by a drawing 30 seconds later); they are released when it closes. Without a bridge they load with `crossorigin="anonymous"` and no referrer: no cookies are sent,
 and a site that does not allow cross-origin use (the Internet Archive's thumbnails, for one) shows no
 picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
