@@ -80,11 +80,10 @@ export function icon (name) {
 export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, scrollEdges, revealBy, sidewaysWheel } from './format.js'
 
 // Errors interrupt (role=alert); everything else is read politely by the #toasts live region.
-// act: { label, run }: one button, and longer to reach it
-// act: { label, run }, a button. stay: it does not go by itself, only by its button or its cross (closed: what then).
+// act: { label, run }, a button, and longer to reach it. stay (then without a label too): it does not go by itself, only by its button or its cross (closed: what then).
 export function toast (msg, kind = '', act = null) {
   const t = h('div', { class: 'toast ' + (act ? 'act ' : '') + (act?.stay ? 'stay ' : '') + kind, role: kind === 'bad' ? 'alert' : null }, msg,
-    act && h('button', { class: 'link', type: 'button', data: { pad: 'skip' }, onclick: () => { t.remove(); act.run() } }, act.label))
+    act?.label && h('button', { class: 'link', type: 'button', data: { pad: 'skip' }, onclick: () => { t.remove(); act.run() } }, act.label))
   document.getElementById('toasts').append(t)
   // the focus is on its button: it goes once the focus has moved on
   const gone = () => t.contains(document.activeElement) ? t.addEventListener('focusout', gone, { once: true }) : t.remove()
