@@ -5,6 +5,11 @@ edition = "2021"
 description = "Local bridge that opens real BitTorrent connections for the Mote web page"
 license = "MIT"
 
+# For an app that has the bridge inside. The program does not link it (src/main.rs), and has the same tests.
+[lib]
+test = false
+doctest = false
+
 [dependencies]
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "fs", "io-util", "sync"] }
