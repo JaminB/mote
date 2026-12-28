@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CI only: PlayTest and outside.mjs on the running emulator, with the real bridge and films that come from this machine (films.py).
-# The emulator itself sometimes dies under a film. Then, and only when no check had failed, it leaves dead=yes for the workflow's
+# The emulator itself sometimes dies under a film, or its connection breaks before the first. Then, and only when no check had failed, it leaves dead=yes for the workflow's
 # second try; a film that stands still is a failure at once. $1: 1 | 2, which try.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -39,20 +39,24 @@ test_it () {
   adb logcat > "$out/log.txt" &
   (while sleep 15; do pictures; done) & # as they come: the emulator may not live to the end
   timeout 900 adb shell am instrument -w -e bridge real -e class watch.mote.app.PlayTest $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/PlayTest.txt"
+  # Not a word, and before the time was up (124): the connection to the emulator broke before anything of Mote ran.
+  if [ "${PIPESTATUS[0]}" != 124 ] && [ ! -s "$out/PlayTest.txt" ]; then unheard=yes; fi
   pictures
   grep -Eq '^OK \(1 test\)' "$out/PlayTest.txt" || return 1
   timeout 1200 node android/outside.mjs "$out" | tee "$out/outside.txt"
   return "${PIPESTATUS[0]}"
 }
 
+unheard=no
 test_it
 passed=$?
 sleep 2
 kill $(jobs -p) 2> /dev/null
+timeout 60 adb logcat -d >> "$out/log.txt" 2> /dev/null # what Android still holds: the log above may have broken off
 node scripts/android-log.mjs "$out/log.txt" || exit 1
 [ $passed = 0 ] && exit 0
-if ! grep -hq '^FAILED' "$out/PlayTest.txt" "$out/outside.txt" 2> /dev/null && { grep -q 'System has crashed' "$out/PlayTest.txt" 2> /dev/null || ! alive; }; then
-  echo "::warning::the emulator itself died under a film (try $1)"
+if ! grep -hq '^FAILED' "$out/PlayTest.txt" "$out/outside.txt" 2> /dev/null && { [ $unheard = yes ] || grep -q 'System has crashed' "$out/PlayTest.txt" 2> /dev/null || ! alive; }; then
+  echo "::warning::the emulator itself died under a film, or lost its connection before one (try $1)"
   if [ "$1" = 1 ]; then echo dead=yes >> "$GITHUB_OUTPUT"; exit 0; fi
 fi
 exit 1

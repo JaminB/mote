@@ -110,6 +110,7 @@ fi
 once 'the start of the app' started || { echo '::error::the app did not start'; bad=1; }
 sleep 2
 kill $logs 2> /dev/null || true
+timeout 60 adb logcat -d >> "$out/log.txt" 2> /dev/null || true # what Android still holds: the log above may have broken off
 node scripts/android-log.mjs "$out/log.txt" || bad=1
 # the tests' page knew the test server's token all along: the device's log must not
 if grep -q 00112233445566778899aabb "$out/log.txt"; then echo '::error::the token is in the log'; bad=1; fi

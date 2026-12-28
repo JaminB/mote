@@ -793,7 +793,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
 * The job `playing` plays films (`android/films.sh` makes them, `films.py` is tracker and only peer, nothing asks anybody outside): `PlayTest`
   in the app, then `outside.mjs` through `adb` alone, since Android allows an app under test more than a real one. It runs once more only when
-  the emulator itself died and no check had failed; a film that stands still is a failure.
+  the emulator itself died, or lost its connection before the test said a word, and no check had failed; a film that stands still is a failure.
 * A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
 
 ## Known gaps (do not paper over them)
