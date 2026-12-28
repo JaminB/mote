@@ -104,12 +104,20 @@ jobs:
       - name: Lint and build
         working-directory: android
         run: ./gradlew --no-daemon lintGithubDebug lintPlayDebug assembleGithubDebug assemblePlayDebug
+      - name: No release without its own key
+        working-directory: android
+        run: |
+          for c in Github Play; do
+            if ./gradlew --no-daemon "assemble${c}Release" > release.txt 2>&1; then echo '::error::a release was built without its key'; exit 1; fi
+            grep -q 'no release key' release.txt || { cat release.txt; exit 1; }
+          done
+          test -z "$(find app/build/outputs -path '*elease*' -name '*.a[pa][kb]')"
       - name: What the APKs ask for and carry
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
           for c in github play; do
             apk=android/app/build/outputs/apk/$c/debug/app-$c-debug.apk
-            node scripts/android-manifest.mjs "$tools/aapt2" "$apk" $c debug
+            node scripts/android-manifest.mjs "$tools" "$apk" $c debug
             "$tools/zipalign" -c -P 16 4 "$apk"
             unzip -l "$apk" | grep -c 'assets/www/'
             unzip -l "$apk" 'lib/*' || true
@@ -118,7 +126,9 @@ jobs:
           ls -l mote-debug.apk
           sha256sum mote-debug.apk
       # Without the library the app can only say that it has no bridge, so its name says it too; also when it is a pull request's.
+      # none of a stranger's code: it would be signed with the test key and install over a real test build
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: ${{ needs.native.outputs.have == 'yes' && 'mote-android-debug' || 'mote-android-debug-WITHOUT-BRIDGE' }}${{ github.event_name == 'pull_request' && format('-pr{0}', github.event.number) || '' }}
           path: mote-debug.apk
@@ -163,7 +173,10 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Build before the emulator takes the memory
         working-directory: android
-        run: ./gradlew --no-daemon -Pmote.abis=x86_64 assembleGithubDebug assembleGithubDebugAndroidTest
+        run: | # next.apk: another build, to be installed over the first
+          ./gradlew --no-daemon -Pmote.abis=x86_64 -Pmote.build=2 assembleGithubDebug
+          mv app/build/outputs/apk/github/debug/app-github-debug.apk next.apk
+          ./gradlew --no-daemon -Pmote.abis=x86_64 assembleGithubDebug assembleGithubDebugAndroidTest
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.api }}

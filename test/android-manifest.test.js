@@ -1,13 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { elements, problems } from '../scripts/android-manifest.mjs'
+import { IDS, TEST_KEY, elements, problems, signature } from '../scripts/android-manifest.mjs'
 
 // as aapt2 prints a manifest (made up here, in its form)
 const ns = 'http://schemas.android.com/apk/res/android'
-const tree = ({ more = '', app = '', backup = 'false', exported = 'true' } = {}) => `N: android=${ns} (line=2)
+const tree = ({ more = '', app = '', backup = 'false', exported = 'true', id = IDS.debug } = {}) => `N: android=${ns} (line=2)
   E: manifest (line=2)
     A: ${ns}:versionCode(0x0101021b)=1
-    A: package="watch.mote.app" (Raw: "watch.mote.app")
+    A: package="${id}" (Raw: "${id}")
       E: uses-permission (line=11)
         A: ${ns}:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")
 ${more}
@@ -20,6 +20,7 @@ ${app}
             A: ${ns}:name(0x01010003)="watch.mote.app.MainActivity" (Raw: "watch.mote.app.MainActivity")
             A: ${ns}:exported(0x01010010)=${exported}
 `
+const release = o => tree({ ...o, id: IDS.release })
 const permission = p => `      E: uses-permission (line=12)\n        A: ${ns}:name(0x01010003)="${p}" (Raw: "${p}")`
 const part = (kind, exported) => `          E: ${kind} (line=20)\n            A: ${ns}:name(0x01010003)="x.Y" (Raw: "x.Y")${exported ? `\n            A: ${ns}:exported(0x01010010)=${exported}` : ''}`
 
@@ -27,25 +28,39 @@ describe('scripts/android-manifest.mjs', () => {
   it('reads elements with their attributes', () => {
     const els = elements(tree())
     expect(els.map(e => e.name)).toEqual(['manifest', 'uses-permission', 'application', 'activity'])
-    expect(els[0].attrs).toEqual({ 'android:versionCode': '1', package: 'watch.mote.app' })
+    expect(els[0].attrs).toEqual({ 'android:versionCode': '1', package: 'watch.mote.app.debug' })
   })
   it('accepts what the manifest promises', () => {
-    for (const c of ['github', 'play']) for (const b of ['debug', 'release']) expect(problems(tree(), c, b)).toEqual([])
-    expect(problems(tree({ app: part('receiver', 'false') }), 'play', 'release')).toEqual([])
-    expect(problems(tree({ more: permission('android.permission.FOREGROUND_SERVICE_DATA_SYNC') }), 'play', 'release')).toEqual([])
+    for (const c of ['github', 'play']) for (const b of ['debug', 'release']) expect(problems(tree({ id: IDS[b] }), c, b)).toEqual([])
+    expect(problems(release({ app: part('receiver', 'false') }), 'play', 'release')).toEqual([])
+    expect(problems(release({ more: permission('android.permission.FOREGROUND_SERVICE_DATA_SYNC') }), 'play', 'release')).toEqual([])
   })
   it('refuses a permission nobody listed, an updater\'s above all', () => {
-    for (const p of ['android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.CAMERA', 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE', 'android.permission.RECEIVE_BOOT_COMPLETED']) expect(problems(tree({ more: permission(p) }), 'play', 'release')).toEqual([`asks for ${p}`])
+    for (const p of ['android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.CAMERA', 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE', 'android.permission.RECEIVE_BOOT_COMPLETED']) expect(problems(release({ more: permission(p) }), 'play', 'release')).toEqual([`asks for ${p}`])
   })
   it('refuses another exported part, also one that does not say', () => {
     for (const x of ['true', '']) expect(problems(tree({ app: part('provider', x) }), 'github', 'debug')).toEqual(['exports the provider x.Y'])
   })
   it('refuses backup, plain http everywhere and a release that can be debugged', () => {
-    expect(problems(tree({ backup: 'true' }), 'github', 'release')).toEqual(['lets its data be backed up'])
+    expect(problems(release({ backup: 'true' }), 'github', 'release')).toEqual(['lets its data be backed up'])
     expect(problems(tree({ app: `        A: ${ns}:usesCleartextTraffic(0x010104ec)=true` }), 'github', 'debug')).toEqual(['allows plain http everywhere'])
-    const debug = tree({ app: `        A: ${ns}:debuggable(0x0101000f)=true` })
-    expect(problems(debug, 'github', 'debug')).toEqual([])
-    expect(problems(debug, 'github', 'release')).toEqual(['can be debugged'])
+    const app = `        A: ${ns}:debuggable(0x0101000f)=true`
+    expect(problems(tree({ app }), 'github', 'debug')).toEqual([])
+    expect(problems(release({ app }), 'github', 'release')).toEqual(['can be debugged'])
+  })
+  it('the two builds have different names, and neither has the other\'s', () => {
+    expect(IDS.debug).not.toBe(IDS.release)
+    expect(problems(tree(), 'github', 'release')).toEqual(['is called watch.mote.app.debug, not watch.mote.app'])
+    expect(problems(release(), 'github', 'debug')).toEqual(['is called watch.mote.app, not watch.mote.app.debug'])
+  })
+  it('the public test key signs debug builds, and nothing else', () => {
+    const signed = (...keys) => keys.map((k, i) => `Signer #${i + 1} certificate DN: CN=x\nSigner #${i + 1} certificate SHA-256 digest: ${k}\n`).join('')
+    const own = 'ab'.repeat(32)
+    expect(signature(signed(TEST_KEY), 'debug')).toEqual([])
+    expect(signature(signed(own), 'release')).toEqual([])
+    for (const keys of [[TEST_KEY], [own, TEST_KEY]]) expect(signature(signed(...keys), 'release')).toEqual(['is a release signed with the public test key'])
+    for (const keys of [[own], [own, TEST_KEY]]) expect(signature(signed(...keys), 'debug')).toEqual(['is not signed with the test key alone'])
+    for (const b of ['debug', 'release']) expect(signature('', b)).toEqual(['is not signed'])
   })
   it('refuses what is no manifest', () => {
     expect(problems('', 'github', 'debug')).toHaveLength(1)

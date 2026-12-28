@@ -1,17 +1,20 @@
 // Holds a built APK to what android/app/src/main/AndroidManifest.xml promises. No dependencies.
 //
-//   node scripts/android-manifest.mjs <aapt2> <file.apk> <github|play> <debug|release>
+//   node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release>
 //
 // Reads the manifest out of the APK itself, so a permission or a part that a library brings along is seen too, and exits 1 when:
-// it asks for a permission not listed here, exports anything but the one screen, lets its data be backed up, or is a
-// release that can be debugged. A Play build with an updater in it could be taken off the store.
+// it asks for a permission not listed here, exports anything but the one screen, lets its data be backed up, is a release that
+// can be debugged, has the other build's name, or is signed with the wrong key: the public test key (android/debug.keystore.txt)
+// belongs to debug builds alone. A Play build with an updater in it could be taken off the store.
 import { execFileSync } from 'node:child_process'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const OUT_OF_SIGHT = ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK'] // WorkService
 export const PERMISSIONS = { all: ['INTERNET', ...OUT_OF_SIGHT].map(p => 'android.permission.' + p), github: [], play: [] }
 export const EXPORTED = ['watch.mote.app.MainActivity']
+export const IDS = { debug: 'watch.mote.app.debug', release: 'watch.mote.app' }
+export const TEST_KEY = 'a425ae5a0d184400ff718069687ffffd319fc5b74c737c5836d0733fb6dbec02' // SHA-256 of the certificate in android/debug.keystore
 const PARTS = new Set(['activity', 'activity-alias', 'service', 'receiver', 'provider'])
 
 // `aapt2 dump xmltree` text -> [{ name, attrs: { 'android:name' or name: value } }], in the file's order
@@ -33,6 +36,8 @@ export function problems (tree, channel, build) {
   if (app.length !== 1 || !Object.hasOwn(PERMISSIONS, channel) || channel === 'all') return ['not a manifest this script can read']
   const out = []
   const allowed = [...PERMISSIONS.all, ...PERMISSIONS[channel]]
+  const id = els.find(e => e.name === 'manifest')?.attrs.package
+  if (id !== IDS[build]) out.push(`is called ${id}, not ${IDS[build]}`)
   for (const e of els.filter(e => e.name.startsWith('uses-permission'))) {
     const p = e.attrs['android:name']
     if (!allowed.includes(p)) out.push(`asks for ${p}`)
@@ -48,14 +53,26 @@ export function problems (tree, channel, build) {
   return out
 }
 
-function main ([aapt2, apk, channel, build, ...rest]) {
+// `apksigner verify --print-certs` text -> [what is wrong with the key, in words]
+export function signature (text, build) {
+  const keys = new Set([...text.matchAll(/certificate SHA-256 digest: ([0-9a-f]{64})/g)].map(m => m[1]))
+  if (!keys.size) return ['is not signed']
+  if (build === 'debug') return keys.size === 1 && keys.has(TEST_KEY) ? [] : ['is not signed with the test key alone']
+  return keys.has(TEST_KEY) ? ['is a release signed with the public test key'] : []
+}
+
+function main ([tools, apk, channel, build, ...rest]) {
   if (!build || rest.length || !['github', 'play'].includes(channel) || !['debug', 'release'].includes(build)) {
-    console.error('usage: node scripts/android-manifest.mjs <aapt2> <file.apk> <github|play> <debug|release>')
+    console.error('usage: node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release>')
     return 2
   }
-  const found = problems(execFileSync(aapt2, ['dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], { encoding: 'utf8' }), channel, build)
+  const run = (tool, ...args) => execFileSync(join(tools, tool), args, { encoding: 'utf8' })
+  const found = [
+    ...problems(run('aapt2', 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk), channel, build),
+    ...signature(run('apksigner', 'verify', '--print-certs', apk), build)
+  ]
   for (const p of found) console.log(`::error::${apk} ${p} (scripts/android-manifest.mjs)`)
-  if (!found.length) console.log(`${apk}: permissions, exported parts and backup as promised`)
+  if (!found.length) console.log(`${apk}: name, key, permissions, exported parts and backup as promised`)
   return found.length ? 1 : 0
 }
 
