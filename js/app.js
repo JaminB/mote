@@ -4619,14 +4619,15 @@ async function fixAudio (mine, auto = false) {
   // the loader offers "play without sound" (and cancel) while converting: one way out, not two
   mine.fixing = true; mine.fixBtn.hidden = true
   mine.abort = new AbortController() // from the start: "play without sound" may come before the film's length does
-  yieldDockConverter() // one converter at a time: ffmpeg.wasm is shared
-  import('./fixaudio.js').then(fx => { if (mine.fixing && tv === mine) return fx.ffmpeg() }).catch(() => {}) // it loads while the index is read; the player asks again
+  // it loads while the index is read; the player asks again. Not while the dock uses it: the film may not play at all
+  import('./fixaudio.js').then(fx => { if (mine.fixing && tv === mine && !dockConverts()) return fx.ffmpeg() }).catch(() => {})
   let ok = false
   try {
     if (!await hasMetadata(v, mine.abort.signal)) {
-      if (tv === mine) import('./fixaudio.js').then(fx => fx.cancel()) // the film cannot play: no converter
+      if (tv === mine) import('./fixaudio.js').then(fx => { if (!dockConverts()) fx.cancel() }) // the film cannot play: no converter
       return
     }
+    yieldDockConverter() // one converter at a time: ffmpeg.wasm is shared
     const fx = await import('./fixaudio.js')
     const kind = MKV.test(f.path) ? 'mkv' : 'copy'
     mine.opfsName = newTemp(hash, idx) // known before the copy starts, so a cancelled one is removed
@@ -5243,6 +5244,7 @@ function dropConversion (keep = true) {
 }
 // One converter at a time (ffmpeg.wasm is shared): the theater's Fix audio takes it from the dock, which
 // stops; play starts it again. A file still being prepared then waits for play too (startNow).
+const dockConverts = () => !!dc && !['off', 'failed'].includes(dc.fx.phase)
 function yieldDockConverter () {
   if (!dc) return
   const p = dc.player

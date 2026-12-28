@@ -35,7 +35,8 @@ export function atempoChain (rate) {
 
 /**
  * ffmpeg's arguments for chunk `idx` (interleaved 16-bit stereo PCM at `sr`), or for the n chunks from it on.
- * over: seconds more than that of a stretched slice, for the caller to cut: atempo leaves out a little at the end.
+ * over: seconds more than that, for the caller to cut: the next run is joined over them, and atempo leaves out a
+ * little at the end.
  * lively: say often how far the run is (ffmpeg's own half second is longer than most runs).
  * abs: the input is a slice whose packets keep the file's timestamps (from `start` on): keep them (-copyts)
  * and cut at the absolute time. Otherwise the input is the whole file and ffmpeg seeks in it.
@@ -57,13 +58,15 @@ export function chunkArgs ({ idx, chunk, sr, path, out, abs = false, start = 0, 
     const af = [fill, `atrim=start=${from}:end=${from + span + over}`, 'asetpts=PTS-STARTPTS', ...tempo].join(',')
     return [...say, '-copyts', '-i', path, ...pick, '-af', af, ...tail]
   }
-  const cut = ['-ss', String(from), '-t', String(span)]
+  const cut = ['-ss', String(from), '-t', String(span + over)]
   const af = [fill, ...tempo].join(',')
   return [...say, ...(abs ? ['-copyts', '-i', path, ...cut] : [...cut, '-i', path]), ...pick, '-af', af, ...tail]
 }
 
 /** Seconds of sound a chunk converted at `rate` should hold (a short one is padded with silence to this). */
 export const chunkSpan = (chunk, rate = 1) => chunk / (rate > 0 ? rate : 1)
+
+const EVEN = 0.005 // s a chunk may miss and still be whole: at most speeds its length is no whole number of samples
 
 /**
  * Seconds of the media timeline covered, contiguously, from t: Infinity once the last chunk is in.
@@ -75,7 +78,8 @@ export function aheadOf (t, chunks, last, chunk) {
     if (i > last) return Infinity
     const b = chunks.get(i)
     if (!b) break
-    end = i * chunk + b.duration * b.rate; i++
+    const s = b.duration * b.rate
+    end = i * chunk + (chunk - s < EVEN ? chunk : s); i++
   }
   return Math.max(0, end - t)
 }

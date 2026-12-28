@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { statSync } from 'node:fs'
-import { AHEAD, CELL, CORE_BYTES, cellSamples, coreTotal, holdAt, nextRun, peaksOf, placeCell, stillWanted } from '../js/soundplan.js'
+import { AHEAD, CELL, CORE_BYTES, cellSamples, coreTotal, holdAt, joinRuns, nextRun, placeCell, stillWanted } from '../js/soundplan.js'
 
 const SR = 48000
 const set = (...cells) => { const s = new Set(cells); return i => s.has(i) }
@@ -97,24 +97,28 @@ describe('the sample grid', () => {
     expect(placeCell({ i: 50, length: 96000, mb: 101, cb: 7, now: 8, sr: SR })).toBeNull()
     expect(placeCell({ i: 50, length: 96000, crate: 1.5, mb: 100, cb: 7, now: 7, sr: SR })).toBeNull()
   })
-  it('fades only a stretched run\'s own ends and a start inside one', () => {
-    const place = o => { const p = placeCell({ i: 50, length: 64000, crate: 1.5, rate: 1.5, mb: 100, cb: 7, now: 7, sr: SR, ramp: 0.006, ...o }); return [p.fadeIn, p.fadeOut] }
-    expect(place({})).toEqual([0, 0])
-    expect(place({ first: true })).toEqual([0.006, 0])
-    expect(place({ tail: true })).toEqual([0, 0.006])
-    expect(place({ mb: 101 })).toEqual([0.006, 0])
-    expect(place({ length: 96000, crate: 1, rate: 1, first: true, tail: true })).toEqual([0, 0])
+  it('fades only a start inside a stretched cell', () => {
+    const place = o => placeCell({ i: 50, length: 64000, crate: 1.5, rate: 1.5, mb: 100, cb: 7, now: 7, sr: SR, ramp: 0.006, ...o }).fadeIn
+    expect(place({})).toBe(0)
+    expect(place({ mb: 101 })).toBe(0.006)
+    expect(place({ mb: 101, length: 96000, crate: 1, rate: 1 })).toBe(0)
   })
 })
 
-describe('peaksOf', () => {
-  it('is the louder channel\'s peak in each stretch, 0 to 255', () => {
-    const l = new Float32Array(100); const r = new Float32Array(100)
-    l[10] = -0.5; r[30] = 1; r[99] = 0.2; l[99] = 0.1
-    expect([...peaksOf(l, r, 4)]).toEqual([128, 255, 0, 51])
+describe('joinRuns', () => {
+  it('leaves no step between two runs that lie some samples apart, and nothing else changes', () => {
+    const wave = (from, n) => Float32Array.from({ length: n }, (_, k) => Math.sin((from + k) / 20)) // 382 Hz: 0.05 a sample at most
+    const one = wave(0, 1000); const after = wave(1000, 192); const next = wave(1030, 1000); const raw = next.slice()
+    joinRuns(after, next)
+    const all = [...one, ...next]; const step = Math.max(...all.slice(1).map((x, k) => Math.abs(x - all[k])))
+    expect(Math.abs(raw[0] - one[999])).toBeGreaterThan(0.5)
+    expect(step).toBeLessThan(0.06)
+    expect(next.slice(192)).toEqual(raw.slice(192))
+    expect(next.length).toBe(1000)
   })
-  it('of a piece shorter than its peaks says nothing louder than what is there', () => {
-    expect([...peaksOf(new Float32Array([1]), new Float32Array(1), 3)]).toEqual([0, 0, 255])
+  it('the same sound on both sides stays as it is', () => {
+    const x = Float32Array.from([0.1, -0.2, 0.3]); const y = x.slice(); joinRuns(x, y)
+    y.forEach((v, k) => expect(v).toBeCloseTo(x[k]))
   })
 })
 

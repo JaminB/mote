@@ -65,7 +65,7 @@ describe('chunkArgs: ffmpeg\'s arguments for one chunk', () => {
     expect(a.slice(a.indexOf('-ss'), a.indexOf('-ss') + 4)).toEqual(['-ss', '15', '-t', '6'])
     expect(af(chunkArgs({ ...cells, abs: true, rate: 1.5 }))).toContain('atrim=start=14:end=20')
     expect(af(chunkArgs({ ...cells, abs: true, rate: 1.5, over: 0.5 }))).toContain('atrim=start=14:end=20.5')
-    expect(chunkArgs({ ...cells, abs: true, over: 0.5 })).toEqual(chunkArgs({ ...cells, abs: true }))
+    const b = chunkArgs({ ...cells, abs: true, over: 0.5 }); expect(b[b.indexOf('-t') + 1]).toBe('6.5')
   })
 
   it('says often how far it is only when asked', () => {
@@ -100,6 +100,10 @@ describe('aheadOf: converted time ahead of the playhead', () => {
     const m = new Map([[0, at(1)], [1, at(1.5)], [2, at(2)]])
     expect(aheadOf(5, m, Infinity, 10)).toBeCloseTo(25)
     expect(aheadOf(15, m, Infinity, 10)).toBeCloseTo(15)
+  })
+
+  it('a chunk whose length is no whole number of samples is whole', () => {
+    for (const rate of [1.1, 1.3, 1.75]) expect(aheadOf(0, new Map([...Array(10)].map((_, i) => [i, at(rate, Math.floor(2 / rate * 48000) / 48000)])), Infinity, 2)).toBe(20)
   })
 
   it('stops at a gap, a short chunk or the end', () => {

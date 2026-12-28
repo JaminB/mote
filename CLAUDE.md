@@ -425,7 +425,8 @@ js/dockaudio.js the dock's undecodable audio: which files convert at once, where
                 temporary copies' names and locks (tested)
 js/pcm.js       the converter's decisions: ffmpeg arguments (speed with the pitch kept), where chunks play (tested)
 js/soundplan.js a film's converted sound: the next run, whether a read is still wanted, how much must be ready
-                before it plays, the sample grid, peaks (tested)
+                before it plays, the sample grid, how two runs are joined (tested)
+js/audioout.js  opening the sound output without stopping the page (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
 js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
@@ -618,7 +619,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `soundplan`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `soundplan`, `audioout`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -1024,10 +1025,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   fresh one, made from the copy of the wasm the page already holds (about 45 ms in headless Chrome).
 * A film's sound in short runs (`soundplan.js`, PcmPlayer with `cells`): only for a Matroska film in the theater. The dock
   and files copied whole keep 10 s chunks and 20 s ahead (`cell` = `run` = 10). Sound is kept in cells of 2 s; one run makes
-  1 to 5 of them (`nextRun`), and `CORE_CHUNKS` counts runs. The hold (`holdAt`)
-  is what 10 s chunks gave: 20 s from the start of a film, 20 to 30 s elsewhere, by where in a chunk it begins.
+  1 to 5 of them (`nextRun`), and `CORE_CHUNKS` counts runs. The hold (`holdAt`) is what 10 s chunks gave: 20 s from the start of a film, 20 to 30 s elsewhere, by where in a chunk it begins.
   "Fell behind" is said only when sound at this speed had played since the last seek or change. A seek or a speed
-  change drops a slice nobody waits for (`stillWanted`), which is no failure. Cells start on whole samples (`placeCell`): a start between two is resampled and heard as a tick.
+  change drops a slice nobody waits for (`stillWanted`), which is no failure. Cells start on whole
+  samples (`placeCell`): a start between two is resampled and heard as a tick. The decoder starts anew in every run and the
+  same moment can lie some samples off (DTS, TrueHD, 44.1 kHz): each run makes 0.1 s past its end (`OVER`), and the next
+  one goes over from that in its first 4 ms (`joinRuns`), whichever of the two came first.
   `PcmPlayer.progress()` is the one progress shape, for the words (`fixStep`) and for a picture of it; its comment names
   every field. The vendored core says `time=` every half second, or as `-stats_period` asks (0.1 s here); a run of 10 s
   takes 25 to 100 ms on a PC, so `t` moves only on a slow device.
@@ -1039,9 +1042,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   real and six made films: whole length, the same sound but for the decoder's own noise; 44.1 kHz tracks sit up to about a
   millisecond off from run to run (Matroska's times are whole milliseconds), as they did from chunk to chunk. In the page
   with a stand-in bridge: start, far seek, a burst of seeks, play without sound, an MP4 copied whole, a WMA in the dock.
-  `new AudioContext()` blocks the page: 30 to 80 ms as a rule, 0.8 s once on a busy PC, and nothing is read or
-  converted meanwhile. Never run: the real bridge, a swarm, in-page WebTorrent, other browsers, a slow
+  Never run: the real bridge, a swarm, in-page WebTorrent, other browsers, a slow
   device (where converting counts), a real failing converter with cells, by ear.
+* The sound output (`audioout.js`): `new AudioContext()` waits for Chrome's audio process and the page stands still
+  meanwhile, 35 ms as a rule, once 0.8 s, twice 10 s (then Chrome gives up). Shown by freezing that process: 10,001 ms
+  in an empty page. So it is opened with `sinkId: { type: 'none' }` and switched with `setSinkId('')`: 0 ms in the same
+  freeze. On `none` the clock runs and nothing is heard, so PcmPlayer holds the film until the switch is done
+  (`output`), says so (phase `output`) and after 5 s that it does not answer; seek, pause and leaving work meanwhile. If
+  the switch fails it is opened the ordinary way. Firefox, Safari and Android are left as they were. Never tried, by ear or
+  by hand: headphones plugged in or the default device changed while it plays, a device taken away.
 * Whether a film's sound plays (`soundVerdict`, `headerVerdict`, `audioCodecs`): the header is read first, and the hidden player
   probes only once that gave no answer or the video knows its metadata: a header read that hangs must not hold up a film
   that is there. The header settles it only when every audio track is AC3, E-AC3, DTS or TrueHD and the browser says it plays none of

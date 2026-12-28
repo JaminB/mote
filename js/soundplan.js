@@ -13,8 +13,6 @@ const BEFORE = 20 // s that must be ready before it plays, up to the end of a 10
 /** Seconds of sound to have ready before the film plays from t: 20 from its start, 20 to 30 elsewhere, as with 10 s chunks. */
 export const holdAt = t => Math.ceil((t + BEFORE) / RUN) * RUN - t
 
-export const PEAKS = 8 // peaks a second kept for drawing
-
 const firstMissing = ({ t, has, last, cell = CELL, ahead = AHEAD }) => {
   const at = Math.floor(t / cell)
   for (let i = at; i <= Math.min(last, at + Math.ceil(ahead / cell)); i++) if (!has(i)) return i
@@ -48,6 +46,8 @@ export function stillWanted ({ idx, n }, where) {
 
 /* --------------------------------------------------------------- the sample grid */
 
+export const JOIN = 0.004 // s over which one run goes over into the next (joinRuns)
+
 // Cell i starts at this sample of the sound made at `rate`. Whole samples from one origin, so the cells of a run,
 // and two runs at normal speed, meet exactly: a start between two samples is resampled and heard as a tick.
 const sampleAt = (i, cell, rate, sr) => Math.round(i * cell / rate * sr)
@@ -60,29 +60,27 @@ export function cellSamples (i, { from = i, cell = CELL, rate = 1, sr }) {
 
 /**
  * Where a cell plays, on whole samples. length: its samples, made at crate; rate: the element's speed now; mb / cb:
- * a media time and the audio-clock time it is heard at; now: the audio clock. first / tail: it begins / ends its run.
- * -> null (over, or made for another speed) | { when, offset, speed, end, fadeIn, fadeOut } in seconds. Only a
- * stretched run's own ends, and a start inside one, are faded: they do not meet what is beside them.
+ * a media time and the audio-clock time it is heard at; now: the audio clock.
+ * -> null (over, or made for another speed) | { when, offset, speed, end, fadeIn } in seconds. Only a start inside
+ * a stretched cell is faded.
  */
-export function placeCell ({ i, cell = CELL, length, crate = 1, rate = 1, mb, cb, now, sr, first = false, tail = false, ramp = 0 }) {
+export function placeCell ({ i, cell = CELL, length, crate = 1, rate = 1, mb, cb, now, sr, ramp = 0 }) {
   if (crate !== rate) return null
   const zero = Math.round(cb * sr) - Math.round(mb / rate * sr)
   const at = zero + sampleAt(i, cell, rate, sr)
   const start = Math.max(at, Math.round(cb * sr), Math.ceil(now * sr))
   if (start >= at + length) return null
-  const fade = rate === 1 ? 0 : ramp
-  return { when: start / sr, offset: (start - at) / sr, speed: 1, end: (at + length) / sr, fadeIn: first || start > at ? fade : 0, fadeOut: tail ? fade : 0 }
+  return { when: start / sr, offset: (start - at) / sr, speed: 1, end: (at + length) / sr, fadeIn: rate !== 1 && start > at ? ramp : 0 }
 }
 
-/** The larger channel's peaks, `count` over the whole piece, 0 to 255: the shape of the sound, for the loader. */
-export function peaksOf (l, r, count) {
-  const out = new Uint8Array(count)
-  for (let k = 0; k < count; k++) {
-    let m = 0
-    for (let i = Math.floor(k * l.length / count), z = Math.floor((k + 1) * l.length / count); i < z; i++) m = Math.max(m, Math.abs(l[i]), Math.abs(r[i]))
-    out[k] = Math.min(255, Math.round(m * 255))
-  }
-  return out
+/**
+ * Joins two runs. The decoder starts anew in each, and the same moment can lie some samples off or differ in its
+ * noise: a step that is heard as a tick. So a run makes a little more than its end (after), and the next one's first
+ * samples (head, changed in place) go over from that. No sample is added or left out.
+ */
+export function joinRuns (after, head) {
+  const n = Math.min(after.length, head.length)
+  for (let k = 0; k < n; k++) { const w = (k + 1) / (n + 1); head[k] = after[k] * (1 - w) + head[k] * w }
 }
 
 /* --------------------------------------------------------------- the converter's download */

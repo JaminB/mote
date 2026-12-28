@@ -168,23 +168,16 @@ function clusterTime (b, scale) {
  * time: the slice ends at the cue. read(start, length, { signal, onBytes, ms }) must return exactly that many bytes
  * (audioguard.js exactReader), or throw; after ms at the latest.
  * body's options: signal drops the read, onBytes(got, total) follows it (total grows when the slice goes on), tail
- * as for clusterRange. reach(t): the byte up to which a slice until t is read.
+ * as for clusterRange.
  */
 export function mkvSlicer (index, read) {
   const peek = (at, n, signal) => read(at, n, { signal, ms: PEEK_WAIT }).catch(e => { if (e.name === 'AbortError') throw e; return new Uint8Array(0) })
-  let top = -Infinity
-  const until = index.cues.map(c => (top = Math.max(top, c.t))) // never falls, so it can be searched
   return {
     head: index.head,
     start: index.start || 0,
     duration: index.duration,
     until: index.cues[index.cues.length - 1].t - (index.start || 0), // the film goes on at least this long
     header: options => read(0, index.head, options),
-    reach (t, tail = 1) {
-      let a = 0; let b = until.length
-      while (a < b) { const m = (a + b) >> 1; if (until[m] >= t + tail) b = m; else a = m + 1 }
-      return index.cues[a]?.pos ?? index.dataEnd
-    },
     async body (t0, t1, { signal, onBytes, tail } = {}) {
       const { cues, dataEnd, scale = 1e6 } = index
       const { start, end } = clusterRange(index, t0, t1, undefined, tail)
