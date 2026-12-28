@@ -18,7 +18,7 @@ import { createDecks, deviceOf, mayLoad, volumeWords } from './decks.js'
 import { FADES, fadeOf, fadePref, fadeWords } from './fades.js'
 import { createFader, fadeDock } from './fader.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
-import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
+import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -2550,7 +2550,7 @@ const rerender = () => route()
 let refreshTimer = null
 lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => {
   refreshSection()
-  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else { drawModes(); coverCame() } // it was filed as something else
+  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else { drawModes(); coverCame(); if (PV.on) drawView() } // it was filed as something else
 }, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
   if (LV.held) return // a playlist's row is being moved: drawn when it is let go (dropRow)
@@ -5809,7 +5809,7 @@ function playingMenu () {
   const now = songNow()
   if (!now) return
   const e = lib.get(now.h)
-  openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || '', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate })
+  openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || 'this song', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate })
 }
 function pickRate () {
   const close = modal(h('h2', {}, 'speed'), h('div', { class: 'picks' }, rateChoices(audio.playbackRate).map(r =>
@@ -6563,7 +6563,7 @@ const namedSong = (ref, t) => songOfTrack({ ref, title: t?.title, artist: t?.art
 const NEXT_SHOWN = 20
 let QP = null // the open dialog's content
 // What an order plays: its album or artist, or all the music.
-const sourceName = ({ ctx }) => { const from = ctx.startsWith(LIST_CTX) ? lib.playlist(ctx.slice(LIST_CTX.length)) : localCat().byId.get(ctx); return ctx === 'music' ? 'all your music' : from?.title || from?.name || 'its album' }
+const sourceName = ({ ctx }) => { const list = ctx.startsWith(LIST_CTX); return sourceWords({ music: ctx === 'music', list, from: list ? lib.playlist(ctx.slice(LIST_CTX.length)) : localCat().byId.get(ctx) }) }
 // In the playing view: beside the stage, or over all but the head.
 function shutQueue (refocus = true) {
   if (PV.panel.hidden) return
