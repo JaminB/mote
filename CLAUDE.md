@@ -1267,9 +1267,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-4`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-5`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
-  `crates/librqbit/src` (after the tag one more: on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
+  `crates/librqbit/src` (the last one: on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
   since the platform verifier panics there without Java). Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
   dependencies in that workspace: their code there is the published code, and `librqbit-utp` and
