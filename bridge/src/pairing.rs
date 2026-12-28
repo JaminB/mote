@@ -71,18 +71,25 @@ pub fn save_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()>
 
 /// Make and save the token the restarted bridge uses. The lock is held over the file and the memory
 /// slot, so what is saved is what is served; while one rotation waits for the restart, another
-/// request joins it instead of making a second token.
+/// request joins it instead of making a second token. The token that is waiting.
 pub fn rotate(
     next: &std::sync::Mutex<Option<String>>,
     save: impl FnOnce(&str) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> std::io::Result<String> {
     let mut n = next.lock().unwrap();
-    if n.is_none() {
-        let t = new_token();
-        save(&t)?;
-        *n = Some(t);
+    if let Some(t) = &*n {
+        return Ok(t.clone());
     }
-    Ok(())
+    let t = new_token();
+    save(&t)?;
+    *n = Some(t.clone());
+    Ok(t)
+}
+
+/// By this a page that asked for a new pairing knows the new token when somebody shows it one, and learns
+/// nothing of it before: the SHA-256 of its 32 characters, as they stand in the link, in lowercase hex.
+pub fn proof(token: &str) -> String {
+    crate::plugins::sha256_hex(token.as_bytes())
 }
 
 #[cfg(test)]
@@ -113,6 +120,13 @@ mod tests {
     }
 
     #[test]
+    fn the_proof_is_of_the_text_of_the_token() {
+        let want = "3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9";
+        assert_eq!(proof(T), want);
+        assert_ne!(proof(&T.to_uppercase()), want);
+    }
+
+    #[test]
     fn rotations_agree_on_one_token() {
         use std::sync::Mutex;
         let next = Mutex::new(None);
@@ -134,6 +148,9 @@ mod tests {
         });
         let saved = saved.into_inner().unwrap();
         assert_eq!(saved.len(), 1);
+        // who joins later is told the same one, and nothing is saved again
+        let joined = rotate(&next, |_| panic!("saved again")).unwrap();
+        assert_eq!(Some(&joined), saved.first());
         assert_eq!(next.into_inner().unwrap().as_ref(), saved.first());
     }
 
