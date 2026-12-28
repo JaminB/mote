@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { describe, it, expect, vi } from 'vitest'
+import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, pictureStore, pictureAnswer, PICTURE_PAUSE, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -469,29 +469,113 @@ describe('plugin-page: a provider\'s section', () => {
   })
 })
 
-describe('plugin-page: picture URLs made for one screen', () => {
-  it('a new screen revokes the last one\'s, and a picture that arrives late for an old screen is revoked at once', () => {
-    const revoked = []
-    const b = blobBucket(u => revoked.push(u))
-    const g1 = b.start()
-    expect(b.keep(g1, 'blob:1')).toBe(true)
-    const g2 = b.start()
-    expect(revoked).toEqual(['blob:1'])
-    expect(b.keep(g1, 'blob:late')).toBe(false) // the old screen is gone
-    expect(revoked).toEqual(['blob:1', 'blob:late'])
-    expect(b.keep(g2, 'blob:2')).toBe(true)
-    expect(b.size()).toBe(1)
+describe('plugin-page: pictures of a plugin screen', () => {
+  const store = max => {
+    const t = { asked: [], revoked: [], waiting: new Map(), time: 1000 }
+    t.p = pictureStore(u => t.revoked.push(u), { ...(max ? { max } : {}), now: () => t.time })
+    t.get = (a, load) => t.p.get(a, load || (async () => { t.asked.push(a); return 'blob:' + a }))
+    // an answer that comes when the test says
+    t.slow = a => t.get(a, () => { t.asked.push(a); return new Promise(resolve => t.waiting.set(a, resolve)) })
+    t.draw = (owner, all, get = t.get) => { t.p.begin(owner); const got = all.map(a => get(a)); t.p.end(); return Promise.all(got) }
+    return t
+  }
+  const eleven = Array.from({ length: 11 }, (_, i) => 'p' + i)
+  it('a tab drawn three times asks for each of its pictures once, and frees none', async () => {
+    const t = store()
+    const first = await t.draw('a/tab', eleven)
+    expect(first).toEqual(eleven.map(a => 'blob:' + a))
+    expect(await t.draw('a/tab', eleven)).toEqual(first)
+    await t.draw('a/tab', [...eleven, 'more'])
+    expect(t.asked).toEqual([...eleven, 'more'])
+    expect(t.revoked).toEqual([])
   })
-  it('clear revokes everything and turns away what is still on its way', () => {
-    const revoked = []
-    const b = blobBucket(u => revoked.push(u))
-    const g = b.start()
-    b.keep(g, 'blob:a'); b.keep(g, 'blob:b')
-    b.clear()
-    expect(revoked).toEqual(['blob:a', 'blob:b'])
-    expect(b.keep(g, 'blob:c')).toBe(false)
-    expect(revoked).toEqual(['blob:a', 'blob:b', 'blob:c'])
-    expect(b.size()).toBe(0)
+  it('drawn again before the first answers came: still one request each, and both drawings get the picture', async () => {
+    const t = store()
+    const one = t.draw('a/tab', ['x'], t.slow)
+    const two = t.draw('a/tab', ['x'], t.slow)
+    t.waiting.get('x')('blob:x')
+    expect([await one, await two]).toEqual([['blob:x'], ['blob:x']])
+    expect(t.asked).toEqual(['x'])
+  })
+  it('closing the tab, or another one, frees the pictures; one still on its way is turned away', async () => {
+    const t = store()
+    await t.draw('a/tab', ['x', 'y'])
+    const late = t.slow('z')
+    await t.draw('b/tab', ['x'])
+    expect(t.revoked).toEqual(['blob:x', 'blob:y'])
+    t.waiting.get('z')('blob:z')
+    expect(await late).toBe(null)
+    expect(t.revoked).toEqual(['blob:x', 'blob:y', 'blob:z'])
+    t.p.clear()
+    expect([t.revoked.at(-1), t.p.size()]).toEqual(['blob:x', 0])
+    await t.draw('b/tab', ['x'])
+    expect(t.asked).toEqual(['x', 'y', 'z', 'x', 'x'])
+  })
+  it('an answer without a picture is not asked for again; a fetch that failed is, by the next drawing', async () => {
+    const t = store()
+    const none = vi.fn(async () => null)
+    const fails = vi.fn(async () => { throw new Error('timeout') })
+    for (let i = 0; i < 2; i++) {
+      t.p.begin()
+      expect(await t.get('none', none)).toBe(null)
+      await expect(t.get('fails', fails)).rejects.toThrow('timeout')
+      t.time += PICTURE_PAUSE
+    }
+    expect([none.mock.calls.length, fails.mock.calls.length, t.p.size()]).toEqual([1, 2, 2])
+  })
+  it('a site that answers 503 is asked again after the pause, not within it, and its picture shows', async () => {
+    for (const bridge of [false, true]) {
+      const t = store()
+      const answers = [503, 200]
+      const answer = status => {
+        const body = status === 200 ? new Uint8Array([1, 2]) : 'busy'
+        return bridge
+          ? new Response(body, { headers: { 'x-mote-status': String(status), 'x-mote-content-type': 'image/png' } })
+          : new Response(body, { status, headers: { 'content-type': 'image/png' } })
+      }
+      const load = vi.fn(async () => (await pictureAnswer(answer(answers.shift()), { bridge })) && 'blob:x')
+      const draw = () => { t.p.begin('a/tab'); const got = t.get('x', load); t.p.end(); return got }
+      await expect(draw()).rejects.toThrow('answered 503')
+      t.time += PICTURE_PAUSE - 1
+      await expect(draw()).rejects.toThrow('answered 503')
+      expect(load).toHaveBeenCalledTimes(1)
+      t.time += 1
+      expect(await draw()).toBe('blob:x')
+      expect(await draw()).toBe('blob:x')
+      expect(load).toHaveBeenCalledTimes(2)
+    }
+  })
+  it('busy or down is a failure, not found is an answer', async () => {
+    const png = { 'content-type': 'image/png' }
+    for (const status of [408, 429, 500, 502, 503]) await expect(pictureAnswer(new Response('x', { status, headers: png }))).rejects.toThrow('answered ' + status)
+    for (const status of [403, 404, 410]) expect(await pictureAnswer(new Response('x', { status, headers: png }))).toBe(null)
+    expect(await pictureAnswer(new Response('x', { headers: { 'content-type': 'text/html' } }))).toBe(null)
+    // the bridge itself could not reach the site
+    await expect(pictureAnswer(new Response('{}', { status: 502 }), { bridge: true })).rejects.toThrow('answered 502')
+  })
+  it('a failure that comes after the tab was closed does not drop what the next one holds', async () => {
+    const t = store()
+    let fail
+    const old = t.get('x', () => new Promise((resolve, reject) => { fail = reject }))
+    await t.draw('b/tab', ['x'])
+    fail(new Error('timeout'))
+    await expect(old).rejects.toThrow('timeout')
+    expect(t.p.size()).toBe(1)
+  })
+  it('holds a limited number: the longest unused goes first, none of the present drawing', async () => {
+    const t = store(3)
+    await t.draw('a/tab', ['1', '2', '3'])
+    await t.draw('a/tab', ['1', '4'])
+    expect(t.revoked).toEqual(['blob:2'])
+    await t.draw('a/tab', ['5', '6', '7', '8']) // more than are held: all of them stay
+    expect(t.revoked).toEqual(['blob:2', 'blob:3', 'blob:1', 'blob:4'])
+    expect(t.p.size()).toBe(4)
+    // a picture of this drawing that is asked for late is not given up for one asked for early
+    const u = store(2)
+    await u.draw('a/tab', ['1', '2'])
+    await u.draw('a/tab', ['3', '1'])
+    expect([u.asked, u.revoked]).toEqual([['1', '2', '3'], ['blob:2']])
+    expect(pictureStore(() => {}).size()).toBe(0)
   })
 })
 

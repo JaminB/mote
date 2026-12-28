@@ -28,6 +28,10 @@ const PATHS = {
   next: 'M16 6h2v12h-2zM6 18l8.5-6L6 6z',
   shuffle: 'M10.6 9.2 5.4 4 4 5.4l5.2 5.2zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4zM14.8 13.4l-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2z',
   repeat: 'M7 7h10v3l4-4-4-4v3H5v6h2zM17 17H7v-3l-4 4 4 4v-3h12v-6h-2z',
+  queue: 'M3 5h13v2H3zM3 10h13v2H3zM3 15h8v2H3zM14 14v7l6-3.5z',
+  more: 'M10 4h4v4h-4zM10 10h4v4h-4zM10 16h4v4h-4z',
+  up: 'M12 5l7 7-1.4 1.4L13 8.8V20h-2V8.8l-4.6 4.6L5 12z',
+  down: 'M12 19l-7-7 1.4-1.4 4.6 4.6V4h2v11.2l4.6-4.6L19 12z',
   moon: 'M20.4 14.6A8.6 8.6 0 0 1 9.4 3.6a8.6 8.6 0 1 0 11 11z',
   back30: 'M12 5V1L6 6l6 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z',
   ahead30: 'M12 5V1l6 5-6 5V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z',
@@ -73,10 +77,14 @@ export function icon (name) {
 export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, scrollEdges, revealBy, sidewaysWheel } from './format.js'
 
 // Errors interrupt (role=alert); everything else is read politely by the #toasts live region.
-export function toast (msg, kind = '') {
-  const t = h('div', { class: 'toast ' + kind, role: kind === 'bad' ? 'alert' : null }, msg)
+// act: { label, run }: one button, and longer to reach it
+export function toast (msg, kind = '', act = null) {
+  const t = h('div', { class: 'toast ' + (act ? 'act ' : '') + kind, role: kind === 'bad' ? 'alert' : null }, msg,
+    act && h('button', { class: 'link', type: 'button', data: { pad: 'skip' }, onclick: () => { t.remove(); act.run() } }, act.label))
   document.getElementById('toasts').append(t)
-  setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 3800)
+  // the focus is on its button: it goes once the focus has moved on
+  const gone = () => t.contains(document.activeElement) ? t.addEventListener('focusout', gone, { once: true }) : t.remove()
+  setTimeout(gone, act ? 10000 : kind === 'bad' ? 7000 : 3800)
 }
 // Read by the same live region, never drawn: for a change the screen already shows.
 export function say (msg) {
