@@ -39,7 +39,10 @@ const PAGE = `
   </div></section>
   <div class="list"><div class="row"><div class="rmain"><a class="rt" href="#/t/1/0" data-want="target">Episode 1</a></div>
     <div class="ract"><button class="ib" data-want="skip">mark</button><button class="ib go" data-want="skip">play</button></div></div>
-    <div class="row trk"><div class="rmain"><button class="rt" data-want="target">01 · First</button></div></div></div>
+    <div class="row trk"><div class="rmain"><button class="rt" data-want="target">01 · First</button></div><button class="ib more" data-want="target">more</button></div></div>
+  <div id="row-menu"><div role="menu"><button class="di" data-want="target">play next</button><button class="di" aria-disabled="true" data-want="target">add to queue</button></div></div>
+  <div class="dlg"><div class="queue"><div class="qhead"><button class="btn sec sm" data-k="clear" data-pad="skip" data-want="skip">clear</button></div>
+    <div class="row trk" data-q="q1"><span class="qact"><button class="ib" data-want="target">up</button><button class="ib" data-want="target">remove</button></span></div></div></div>
   <div class="actions" data-pad="skip"><button class="btn sec" data-want="skip">remove</button></div>
   <div class="actions"><button class="btn" data-pad-start data-want="target">play</button><button class="btn sec" data-pad="skip" data-want="skip">save all</button></div>
   <ul class="places"><li class="place"><a class="pmain" href="#/devices/1" data-want="target">this device</a></li></ul>

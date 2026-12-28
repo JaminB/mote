@@ -8,6 +8,9 @@ describe('rowMenu', () => {
   it('a full queue says so on both', () => {
     expect(rowMenu({ kind: 'song', queueFull: true }).map(a => a.why)).toEqual(['The queue is full', 'The queue is full'])
   })
+  it('with nothing in the dock a song plays at once: a full queue does not matter', () => {
+    expect(rowMenu({ kind: 'song', queueFull: true, dockEmpty: true }).map(a => a.why)).toEqual(['', ''])
+  })
   it('nothing for a chapter, a book or anything else', () => {
     for (const kind of ['chapter', 'book', 'episode', undefined]) expect(rowMenu({ kind })).toEqual([])
     expect(rowMenu()).toEqual([])
