@@ -328,13 +328,16 @@ describe('keys while a song is in the dock', () => {
 })
 
 describe('the playing view and what lies over it', () => {
-  it('closes from the top: menu, dialog, queue, view', () => {
-    const all = { menu: true, modal: true, queue: true, full: true }
-    for (const [k, act] of [['menu', 'close-menu'], ['modal', 'close-modal'], ['queue', 'close-queue'], ['full', 'dock-full']]) {
+  it('closes from the top: menu, dialog, the peers, queue, view', () => {
+    const all = { menu: true, modal: true, peers: true, queue: true, full: true }
+    for (const [k, act] of [['menu', 'close-menu'], ['modal', 'close-modal'], ['peers', 'close-peers'], ['queue', 'close-queue'], ['full', 'dock-full']]) {
       expect([keyAction({ key: 'Escape' }, all), closes(all)]).toEqual([act, act])
       all[k] = false
     }
     expect(closes(all)).toBeNull()
+  })
+  it('the peers over a film close before the film', () => {
+    expect(keyAction({ key: 'Escape' }, { theater: true, peers: true, onControl: true })).toBe('close-peers')
   })
 })
 

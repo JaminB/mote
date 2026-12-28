@@ -10,11 +10,14 @@ export function createLayers (history, later = (fn, ms) => setTimeout(fn, ms)) {
   let left = 0 // entries of closed layers still to go back from
   let due = false // goBack is about to look
   let going = null // the step under way
+  let waits = [] // to be done once it landed
+  const landed = () => { going = null; const all = waits; waits = []; return () => all.forEach(settled) }
+  const settled = fn => { if (going) waits.push(fn); else fn() }
   const go = n => {
     const step = going = {}
     history.go(-n)
     // with nowhere to go there is no popstate
-    later(() => { if (going === step) { going = null; if (left) look() } }, 1000)
+    later(() => { if (going === step) { const then = landed(); if (left) look(); then() } }, 1000)
   }
   const look = () => { if (!due) { due = true; later(goBack, 0) } }
   const goBack = () => {
@@ -53,8 +56,11 @@ export function createLayers (history, later = (fn, ms) => setTimeout(fn, ms)) {
     },
     /** On popstate. */
     popped () {
-      going = null
+      const then = landed()
       if (left) look(); else settle()
-    }
+      then()
+    },
+    /** Do this now, or once the step back under way has landed: an address opened before that would be undone by it. */
+    settled
   }
 }

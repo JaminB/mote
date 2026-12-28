@@ -38,6 +38,7 @@ import { newClientId, leaseFor, dockFile, pausedFor, playerState, wishes, create
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
+import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
 import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, samePairing, tokenSum, proofStore, strayTab, overPart, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
@@ -4468,7 +4469,7 @@ let theaterOpener = null // focus returns here when the theater closes
 let untrapTheater = null
 
 function openTheater (hash, idx) {
-  setFull(false)
+  setFull(false); shutPeers()
   disposeTheater()
   const e = lib.get(hash); const f = e.files[idx]
   S.video = { hash, idx }
@@ -4483,6 +4484,8 @@ function openTheater (hash, idx) {
   }
   tv.tracks = pluginTracks(tv)
   tv.headMark = makeMark()
+  tv.peersIcon = peersIcon()
+  tv.peersBtn = makePeersBtn(() => tv.phase === 'start' ? tv.loader.peersBtn.click() : togglePeers(tv.peersBtn, true))
   tv.overMark = makeMark(' mmover')
   tv.stage.append(tv.overMark.el)
   tv.moteLive = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' }) // its own: the loader's says the steps
@@ -4506,7 +4509,7 @@ function openTheater (hash, idx) {
   const close = ib('close', 'Close', () => closeTheater(true), { tip: 'Close (Esc)' })
   theater.replaceChildren(
     h('header', {}, close,
-      h('div', { class: 'tname' }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
+      h('div', { class: 'tname' }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rsline' }, h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el), tv.peersBtn)),
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
@@ -4566,9 +4569,10 @@ function loaderOut (L) {
 
 // The swarm in the loader (swarm.js says what is drawn and where): the canvas, its size and its frames. A frame is
 // asked for only while the picture is on screen in a visible page and motion is welcome; with reduced motion it is
-// drawn once per sample. tick() runs with the loader's, end() when the film starts or the player closes.
+// drawn once per sample. tick() runs with the loader's, end() when the film starts or the player closes. The peers' panel
+// (below) has one too, never both at a time. side: how large, where it is not the loader's stage that says so.
 const SWARM = { keyed: false } // this bridge has sent `swarm` before: a second without it is a lease on its way, not an older bridge
-function makeSwarm () {
+function makeSwarm (side = null) {
   const el = h('canvas', { class: 'lswarm', hidden: true, 'aria-hidden': 'true' })
   const ctx = el.getContext('2d')
   const idOf = wireIds()
@@ -4600,11 +4604,11 @@ function makeSwarm () {
   }
   // on, in sight and moving: frames run. Anything else: none is pending.
   const run = () => {
-    if (!on || over || document.hidden || calm()) return stop()
+    if (!on || over || outOfSight() || calm()) return stop()
     if (!raf) raf = requestAnimationFrame(frame)
   }
   const fit = () => {
-    const d = room ? swarmSize(room.w, room.h) : 0
+    const d = side ? side() : room ? swarmSize(room.w, room.h) : 0
     const px = Math.round(d * Math.min(2, devicePixelRatio || 1))
     if (d === D && (!d || el.width === px)) return
     D = d
@@ -4665,13 +4669,13 @@ function makeSwarm () {
       // decided once per load, when known: a file that is whole a moment later does not take the picture away
       const f = engine.mode === 'bridge' ? fileCache(mine.hash, mine.idx) : null
       if (local == null && (f || engine.mode !== 'bridge')) local = !!f?.ready
-      const v = swarmShown({ on: lib.pref('swarm') !== 0, kind: mine.kind, local: !!local, compact: r.compact, size: D, done: r.done || !!r.error })
+      const v = side ? { picture: D > 0, link: '' } : swarmShown({ on: lib.pref('swarm') !== 0, kind: mine.kind, local: !!local, compact: r.compact, size: D, done: r.done || !!r.error })
       if (on !== v.picture) {
         on = v.picture
         el.hidden = !on
         if (!on) { M = newSwarm(); src = null; srcAt = 0; el.classList.remove('on') }
       }
-      if (on && !document.hidden) sample(mine)
+      if (on && !outOfSight()) sample(mine)
       // never before there is a sample: the words may name peers the picture does not know yet
       if (on && M.at != null && Date.now() - mine.opened >= SHOW_AFTER) el.classList.add('on')
       run()
@@ -4679,6 +4683,98 @@ function makeSwarm () {
     }
   }
 }
+
+/* ---- the peers' icon beside the details of what plays, and its panel with the same picture (peersicon.js) ---- */
+
+const PEERS = { open: null } // the panel: { el, btn, film: over the player, else the dock, key, src, swarm, head, detail, side, timer }
+const makePeersBtn = press => h('button', { class: 'peersb', type: 'button', hidden: true, 'aria-expanded': 'false', onclick: press }, h('b', { 'aria-hidden': 'true' }), [1, 2, 3].map(() => h('i', { 'aria-hidden': 'true' })))
+function peersFacts (hash, idx) {
+  const t = S.live.get(hash); const f = t?.ready ? t.files[idx] : null
+  const bridge = engine.mode === 'bridge'
+  const fs = bridge ? fileCache(hash, idx) : null
+  return {
+    key: key(hash, idx),
+    bridge,
+    known: !!fs,
+    whole: bridge ? !!fs?.ready : !!f && f.length > 0 && f.downloaded >= f.length,
+    ...peersFor(hash, t?.numPeers || 0),
+    down: (bridge ? liveOf(hash)?.down : t?.downloadSpeed) || 0
+  }
+}
+function drawPeersBtn (btn, { shown, coming }, whole, open) {
+  btn.hidden = !shown
+  btn.classList.toggle('coming', coming && !outOfSight())
+  btn.setAttribute('aria-expanded', String(open))
+  const name = iconName({ coming, whole })
+  if (btn.title !== name) { btn.title = name; btn.setAttribute('aria-label', name) }
+}
+// While a film starts, the loader shows the picture: there the icon is its switch.
+function filmPeers (mine, r) {
+  if (mine.kind !== 'video') return
+  const f = peersFacts(mine.hash, mine.idx)
+  const v = mine.peersIcon(f, Date.now())
+  const link = mine.phase === 'start' ? mine.loader.peersBtn : null
+  const shown = !r.error && (link ? !link.hidden : v.shown)
+  drawPeersBtn(mine.peersBtn, { shown, coming: v.coming }, f.whole, link ? link.textContent === 'hide peers' : PEERS.open?.btn === mine.peersBtn)
+}
+function dockPeers () {
+  const at = S.opening || S.play
+  if (dock.hidden || !at) { DS.peers.hidden = true; return }
+  const f = peersFacts(at.hash, at.idx)
+  const v = DS.peersIcon(f, Date.now())
+  drawPeersBtn(DS.peers, { shown: v.shown, coming: v.coming && theater.hidden }, f.whole, PEERS.open?.btn === DS.peers)
+}
+function togglePeers (btn, film) {
+  if (PEERS.open) return shutPeers()
+  const p = PEERS.open = { btn, film, key: '', src: null, swarm: null, side: 0, head: h('p', { class: 'ph' }), detail: h('p', { class: 'pd' }) }
+  p.el = h('div', { class: 'peersp', id: 'peers-panel', role: 'group', 'aria-label': 'Peers' }, p.head, p.detail)
+  document.body.append(p.el)
+  btn.setAttribute('aria-expanded', 'true'); btn.setAttribute('aria-controls', 'peers-panel')
+  // where the page under it cannot be used beside it, Back closes the panel, not what lies under it
+  if (film || dock.classList.contains('full') || innerWidth <= 640) LAYERS.open(shutPeers)
+  p.timer = setInterval(tickPeers, 250)
+  tickPeers()
+  restSoon()
+}
+function shutPeers () {
+  const p = PEERS.open
+  if (!p) return
+  PEERS.open = null
+  clearInterval(p.timer); p.swarm?.end(); p.el.remove()
+  p.btn.setAttribute('aria-expanded', 'false'); p.btn.removeAttribute('aria-controls')
+  LAYERS.shut(shutPeers)
+  restSoon()
+}
+// What of the window the panel may cover: never the player's own buttons, nor a film's (the browser draws them at its foot).
+function peersRoom (p) {
+  if (p.film) { const r = tv.stage.getBoundingClientRect(); return { left: r.left + 8, top: r.top + 8, right: r.right - 8, bottom: r.bottom - 76 } }
+  if (PV.on) { const r = PV.stage.getBoundingClientRect(); return { left: r.left + 8, top: r.top + 8, right: r.right - 8, bottom: r.bottom - 8 } }
+  const full = dock.classList.contains('full')
+  return { left: 8, top: full ? 72 : 8, right: document.documentElement.clientWidth - 8, bottom: (full ? dock.querySelector('.info') : dock).getBoundingClientRect().top - 8 }
+}
+function tickPeers () {
+  const p = PEERS.open
+  const at = p.film ? tv : S.opening || S.play
+  if (!at || p.btn.hidden || !p.btn.isConnected) return shutPeers()
+  const f = peersFacts(at.hash, at.idx)
+  if (f.key !== p.key) { // the next song: a picture of its own
+    p.key = f.key
+    p.swarm?.end(); p.swarm?.el.remove()
+    p.swarm = makeSwarm(() => p.side)
+    p.el.prepend(p.swarm.el)
+    p.src = { hash: at.hash, idx: at.idx, opened: 0, phase: 'playing', stage: p.el, mark: null }
+  }
+  if (p.film) p.src.mark = tv.mark; else markNow(p.src)
+  const w = panelWords({ ...f, opening: !p.film && !!S.opening })
+  setText(p.head, w.head); setText(p.detail, w.detail)
+  const room = peersRoom(p)
+  p.side = pictureSide(room)
+  p.swarm.tick(p.src, {})
+  const b = p.btn.getBoundingClientRect()
+  const to = panelPlace({ room, w: p.el.offsetWidth, h: p.el.offsetHeight, x: b.left + b.width / 2, up: !p.film })
+  Object.assign(p.el.style, { left: to.left + 'px', top: to.top + 'px' })
+}
+addEventListener('resize', () => { if (PEERS.open) tickPeers() }, { passive: true })
 
 // The Mote mark (motemark.js): one place it can show. set(null) takes it away.
 function makeMark (cls = '') {
@@ -4859,6 +4955,7 @@ function tickTheater (mine) {
   markNow(mine)
   const word = mine.loader.swarm.tick(mine, r)
   if (word != null) { mine.loader.peersBtn.hidden = !word; setText(mine.loader.peersBtn, word || mine.loader.peersBtn.textContent) }
+  filmPeers(mine, r)
   renderLoader(mine, r, show)
   renderMark(mine, show)
   renderPlayerDisk(mine)
@@ -5362,6 +5459,7 @@ function pluginTracks (mine) {
 
 function disposeTheater () {
   if (!tv) return
+  if (PEERS.open?.film) shutPeers()
   closePanel()
   tv.tracks.dispose()
   clearInterval(tv.watch); clearInterval(tv.tick); clearInterval(tv.alive)
@@ -5409,14 +5507,16 @@ function closeTheater (navigate) {
   if (had && navigate && S.from) {
     // back to the catalog screen the video was started from, with focus on what started it
     wantFocusKey = S.fromKey
-    location.hash = S.from
+    const to = S.from
+    LAYERS.settled(() => { location.hash = to })
     S.from = S.fromKey = null
-  } else if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) location.hash = href.torrent(S.cur) }
+  } else if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) { const to = href.torrent(S.cur); LAYERS.settled(() => { location.hash = to }) } }
 }
 
 const KEY_ACTIONS = {
   'close-theater': () => closeTheater(true),
   'close-modal': () => $('#modal').click(),
+  'close-peers': () => shutPeers(),
   'focus-search': () => { const q = $('#q'); q.focus(); q.select() },
   toggle: () => { const v = tv?.video; if (v) v.paused ? v.play().catch(() => {}) : v.pause() },
   'seek-back': () => { const v = tv?.video; if (v) v.currentTime = Math.max(0, v.currentTime - SEEK_STEP) },
@@ -5448,6 +5548,7 @@ addEventListener('keydown', e => {
     menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)) || !!ROW.menu,
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
+    peers: !!PEERS.open,
     remote: remoteKeys(t),
     typing: isTypingTarget(t),
     book: !!S.play && !!dk?.book,
@@ -5683,6 +5784,8 @@ const DS = { waiting: false, recv: -1, recvAt: 0, busy: false, said: '', ownFs: 
 DS.lab = h('span', { class: 'dl' }); DS.det = h('span', { class: 'dd' })
 DS.box = h('div', { class: 'dstate' }, h('span', { class: 'dspin', 'aria-hidden': 'true' }), DS.lab, DS.det)
 DS.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
+DS.peersIcon = peersIcon()
+DS.peers = makePeersBtn(() => togglePeers(DS.peers, false))
 // a volume below full, from a remote: the page has no other way to undo it
 DS.vol = h('button', { class: 'volb', type: 'button', hidden: true, title: 'Back to full volume', onclick: () => { decks.rise(1) } })
 decks.volumed(() => {
@@ -5755,7 +5858,7 @@ function drawOpening () {
   fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.eq, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
-      DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
+      h('div', { class: 'dsub' }, DS.box, DS.peers), h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
     h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
@@ -5798,6 +5901,7 @@ function dockFacts () {
 // The three small bars before the title and in the song's row move while it sounds. They say that it plays, not what is heard.
 function drawSounds () { document.body.classList.toggle('sounding', !!SB && dockOn() && !onItsWay() && !DS.busy) }
 function drawState () {
+  dockPeers()
   if (dock.hidden || (!S.play && !S.opening)) return
   const r = dockState(dockFacts())
   if (r.busy && !DS.busy) DS.recvAt = Date.now() // a stall is counted from when the wait began
@@ -5821,6 +5925,7 @@ for (const ev of ['loadstart', 'canplay', 'seeking', 'seeked', 'stalled']) hear(
 function setFull (on) {
   on = !!on && !dock.hidden
   if (on === dock.classList.contains('full')) return
+  if (!PEERS.open?.film) shutPeers() // it stands elsewhere there
   dock.classList.toggle('full', on)
   document.body.classList.toggle('dock-full', on)
   const label = on ? 'Leave full screen' : 'Full screen'
@@ -5851,7 +5956,7 @@ function setFull (on) {
 document.addEventListener('fullscreenchange', () => {
   if (document.fullscreenElement || !DS.ownFs) return
   DS.ownFs = false
-  if (PV.on) KEY_ACTIONS[closes({ menu: !!ROW.menu, modal: !$('#modal').hidden, queue: !PV.panel.hidden, full: true })]()
+  if (PV.on) KEY_ACTIONS[closes({ menu: !!ROW.menu, modal: !$('#modal').hidden, peers: !!PEERS.open, queue: !PV.panel.hidden, full: true })]()
   else setFull(false)
 })
 const leaveView = () => setFull(false)
@@ -6144,7 +6249,7 @@ function pickRate () {
 function restSoon () {
   clearTimeout(PV.timer)
   if (!PV.on) return
-  const over = !PV.panel.hidden || !!ROW.menu || !$('#modal').hidden || !theater.hidden || !!askbar.querySelector('.askcard')
+  const over = !PV.panel.hidden || !!PEERS.open || !!ROW.menu || !$('#modal').hidden || !theater.hidden || !!askbar.querySelector('.askcard')
   const at = restAt({ last: PV.input, playing: dockOn(), loading: onItsWay() || DS.busy, over })
   if (at == null) { wakeView(); PV.input = Date.now(); PV.timer = setTimeout(restSoon, 5000); return }
   if (PV.rest) return
@@ -6379,14 +6484,14 @@ async function startConverter (c) {
 }
 
 // A song's dock is built anew at each step: the button pressed keeps the focus, once it can be pressed again.
-const dockKey = b => b === DS.vol ? 'vol' : !SB ? null : b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.keys(SB).find(k => SB[k] === b)
+const dockKey = b => b === DS.vol ? 'vol' : b === DS.peers ? 'peers' : !SB ? null : b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.keys(SB).find(k => SB[k] === b)
 function renderDock () {
   if (dock.contains(document.activeElement)) DS.focus = dockKey(document.activeElement) || DS.focus
   drawDock()
   drawSounds()
   dressFull()
   if (!DS.focus) return
-  const b = DS.focus === 'vol' ? DS.vol : SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
+  const b = DS.focus === 'vol' ? DS.vol : DS.focus === 'peers' ? DS.peers : SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
   if (b && document.activeElement === document.body) { if (b.disabled || !b.isConnected) return; quietly(() => b.focus({ preventScroll: true })) }
   DS.focus = null
 }
@@ -6432,10 +6537,11 @@ function drawDock () {
   fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.eq, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
-      DS.box,
-      book
-        ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
-        : h('div', { class: 'ar' }, playingLine(m) || e.n),
+      h('div', { class: 'dsub' }, DS.box,
+        book
+          ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
+          : h('div', { class: 'ar' }, playingLine(m) || e.n),
+        DS.peers),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur, DS.vol)),
     h('div', { class: 'ctl' },
       // .tp: the transport a remote reaches in the full-screen dock (pad-focus.js)
@@ -6823,7 +6929,7 @@ function drawKept () {
   fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hh) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB.eq, SB.mark, f.m.title || f.p.split('/').pop()),
-      h('div', { class: 'ar' }, playingLine(f.m) || e.n),
+      h('div', { class: 'dsub' }, h('div', { class: 'ar' }, playingLine(f.m) || e.n)),
       h('div', { class: 'seek' }, h('time', {}, fmtTime(at)), h('input', { type: 'range', min: 0, max: Math.ceil(dur) || 1, value: Math.floor(at), disabled: true, 'aria-label': 'Seek', 'aria-valuetext': fmtTime(at) + (dur ? ' of ' + fmtTime(dur) : '') }), h('time', {}, dur ? fmtTime(dur) : '–:––'))),
     h('div', { class: 'ctl' }, SB.shuffle, SB.prev, ib('play', 'Play', playKept, { cls: 'go', data: { padStart: '' } }), SB.fwd, SB.repeat, h('i', { class: 'brk' }), SB.queue, DS.full, ib('close', 'Stop', stopAudio)), DS.live)
   dock.classList.remove('book', 'busy')
@@ -6902,6 +7008,7 @@ function shutQueue (refocus = true) {
   restSoon()
 }
 function openQueue () {
+  if (dock.dataset.lay !== 'wide') shutPeers() // the list covers everything
   QP = h('div', { class: 'queue' })
   PV.panel.replaceChildren(QP)
   PV.panel.hidden = false
@@ -10696,6 +10803,7 @@ function padCtx () {
     typing: !!fieldKind(padField(a)),
     book: !!S.play && !!dk?.book,
     song: !!SB,
+    peers: !!PEERS.open,
     dock: !!S.play || !!SB,
     queue: !PV.panel.hidden,
     full: dock.classList.contains('full'),
