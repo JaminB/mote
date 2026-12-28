@@ -5,11 +5,21 @@ import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
-import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
+import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved, isolate } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
-import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf } from './shelves.js'
+import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf, picksThatCount } from './shelves.js'
 import * as PO from './playorder.js'
+import { rowMenu, actAfter } from './rowmenu.js'
+import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
+import * as DO from './docksong.js'
+import { createLayers } from './layers.js'
+import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
+import { COVER, VISUALS, artSize, createStage, pictureOf } from './visuals.js'
+import { canCapture, createTap } from './soundtap.js'
+import { paletteOf } from './palette.js'
+import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
+import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -19,24 +29,29 @@ import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
-import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
+import { newClientId, leaseFor, dockFile, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
-import { whenReady, createConnector, reopenWhy } from './handles.js'
+import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
-import { soon, whenFree, mayLook, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
+import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, samePairing, tokenSum, proofStore, strayTab, overPart, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
+import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
-import { openIdb } from './idb.js'
-import { HOST, HOST_TEXT, channelFor, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
+import { openAtStart } from './idb.js'
+import { handedText, handedTorrent } from './handed.js'
+import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
 import { MANIFEST } from './db.js'
+import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
+import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, pushedLine, gripKey, songsOfRows, keepPlace, standAt, idsAfter, spareNo, everyEntry } from './listview.js'
+import { songsOfItem, songOfTrack, chooserRows, newWhy, newOnes, askAgain as askTwice, addedWords, addedRefs, farLine, sameSongs } from './adding.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
-import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
+import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, whoLists, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
   ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -74,7 +89,7 @@ import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeA
 import { headerModel, bridgeMark, NARROW } from './topbar.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT } from './pwa.js'
-import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, afterAskFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
+import { keyAction, closes, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, afterAskFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
 import { createPluginStore } from './plugin-store.js'
 import { createPluginHost } from './plugin-host.js'
@@ -101,6 +116,7 @@ const PAD_STORE = 'mote:pads'
 const PHONE_STORE = 'mote:pad' // the remote's own record: the Motes this device controls (remote/remote.js STORE)
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const MEET = { word: null, none: 0, busy: false } // meetHint's memory, and when a bridge last had no meeting point
+const HANDED = { dlg: null, next: null } // what another app sent (askHanded): the question on the screen, and what waits for another dialog
 const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
 // the remote mode's ring (padRing): the box, what watches its target's size, and the target it is on
 const padRingEl = h('div', { id: 'padring', 'aria-hidden': 'true', hidden: true })
@@ -203,6 +219,8 @@ const S = {
   cur: null, // infohash currently shown
   play: null, // { hash, idx } audio in the dock
   order: null, // the order of the song in the element (playorder.js), null for anything else
+  queue: [], // the songs to play before the order goes on (playorder.js); it stays when another song is pressed
+  kept: null, // { order }: the song that came back after a reload, shown paused; nothing is fetched before play
   next: [], // [{ h, i }] what pressing play on the open title's page would read (the viewing lease's next)
   opening: null, // { hash, idx, at, order }: audio asked for and not yet in the element; the dock says what it waits for
   video: null, // { hash, idx } video in the theater
@@ -225,6 +243,8 @@ const key = (hash, idx) => hash + ':' + idx
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 const cmpFiles = (a, b) => fileOrder({ m: a.m, f: a }, { m: b.m, f: b })
 const fsa = 'showSaveFilePicker' in window
+const saveLine = channelFor(window, 'save')
+const saver = saveLine && createSaver(saveLine) // inside the Android app
 
 /* ------------------------------------------------------------------ torrents */
 
@@ -288,15 +308,22 @@ const inUse = hash => peekBusy(hash) || S.opening?.hash === hash || tv?.hash ===
 // something reads through its object, which must then stay the one it is (the torrent's page takes another)
 const inHand = hash => peeking.has(hash) || S.saving.has(hash) || [S.play, S.video, S.opening, tv].some(x => x?.hash === hash)
 
-// Free peers/sockets for torrents nobody is looking at or listening to.
-function gc () {
+// Free peers/sockets for torrents nobody is looking at or listening to: at each page, and those of an opening that was
+// stopped or replaced at once (looking). handles.js letGo decides.
+function gc (looking = false) {
   for (const [hash, t] of S.live) {
-    // the background queue lets go of what it connected itself, also while it waits for metadata
-    if (peekBusy(hash) || peekWaiting.has(hash)) continue
-    // a peek in flight lets the torrent go itself when it is done (peekTorrent)
-    if (peeking.has(hash)) { peekRelease.add(hash); continue }
-    if (DISK.asks.running(hash)) continue // keep or warm waits for its file details, on whatever page the user is
-    S.live.delete(hash); engine.destroy(t)
+    const may = mayLetGo({
+      open: S.cur === hash,
+      playing: S.play?.hash === hash,
+      video: S.video?.hash === hash,
+      saving: S.saving.has(hash) || [...S.dl.keys()].some(k => k.startsWith(hash)),
+      opening: S.opening?.hash === hash,
+      waiting: peekWaiting.has(hash),
+      peeking: peeking.has(hash),
+      asked: DISK.asks.running(hash)
+    }, { ready: !!t.ready, looking })
+    if (may === 'peeked') peekRelease.add(hash)
+    if (may === 'go') { S.live.delete(hash); engine.destroy(t) }
   }
 }
 
@@ -350,7 +377,8 @@ async function restoreTrackers () {
     // the connection was lost, since the bridge that answers next may be another version
     if (restoreCheckDue(RT, Date.now())) {
       RT.asked = Date.now()
-      RT.ok = restoreSupported((await engine.bridgeInfo().catch(() => null))?.version)
+      const info = await engine.bridgeInfo().catch(() => null)
+      RT.ok = restoreSupported(info?.version); doorNews(info)
     }
     if (!RT.ok) return
     for (const { hash, magnet } of todo) {
@@ -1036,26 +1064,27 @@ function placeChoice () {
     const art = (e.el.querySelector('.art') || e.el).getBoundingClientRect()
     r = { left: art.right - 32, right: art.right - 8, top: art.bottom - 32, bottom: art.bottom - 8 }
   }
+  placeMenu(diskMenu, r)
+}
+function placeMenu (menu, r) {
   const w = document.documentElement.clientWidth
-  diskMenu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
-  const p = menuPlace(r, { w: diskMenu.offsetWidth, h: diskMenu.offsetHeight }, {
-    w, h: innerHeight, top: $('header.top').getBoundingClientRect().bottom, bottom: dock.hidden ? 0 : dock.offsetHeight
+  menu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
+  const over = dock.classList.contains('full') // the menu of the song it shows
+  const p = menuPlace(r, { w: menu.offsetWidth, h: menu.offsetHeight }, {
+    w, h: innerHeight, top: over ? 0 : $('header.top').getBoundingClientRect().bottom, bottom: over || dock.hidden ? 0 : dock.offsetHeight
   })
   diskVeil.hidden = !p.sheet
-  if (p.sheet && !onSheetEntry()) history.pushState({ ...history.state, moteSheet: true }, '')
+  if (p.sheet) LAYERS.open(shutMenus)
   // in the page, not on the window: it scrolls with its tile
-  Object.assign(diskMenu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
+  Object.assign(menu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
 }
-// A phone's Back closes the sheet: while one is open it has a history entry of its own, of the same address and depth.
-// However it closes, the entry goes with it; one left behind (another page came while it was open, a reload) is stepped
-// over when it is met.
-const onSheetEntry = () => history.state?.moteSheet === true
-addEventListener('popstate', () => {
-  if (!DK.menu) { if (onSheetEntry()) history.back() } else if (!onSheetEntry() && !diskVeil.hidden) closeChoice()
-})
-if (onSheetEntry()) history.back()
+// A phone's Back closes a menu's sheet, and the playing view and its queue (layers.js).
+const LAYERS = createLayers(history)
+const shutMenus = () => { closeChoice(); closeRowMenu() }
+addEventListener('popstate', () => LAYERS.popped())
 // After a redraw the choice belongs to the new tile of the same name; without one it closes.
 function followChoice () {
+  followRowMenu()
   const m = DK.menu
   if (!m || m.e.el.isConnected) return
   const e = DK.ids.get(m.e.id)
@@ -1069,7 +1098,7 @@ function closeChoice (refocus = true) {
   if (!m) return
   DK.menu = null
   diskMenu.hidden = diskVeil.hidden = true
-  if (onSheetEntry()) history.back()
+  LAYERS.shut(shutMenus)
   diskMenu.replaceChildren()
   const { e } = m
   if (!e.el.isConnected) return
@@ -1096,7 +1125,7 @@ diskMenu.addEventListener('focusout', ev => {
   if (!m || m.filling || m.e.btn?.contains(ev.relatedTarget)) return // a press on its own corner: the click closes it
   if (menuClosesOnFocusOut(true, diskMenu.contains(ev.relatedTarget))) closeChoice(false)
 })
-diskVeil.addEventListener('click', () => closeChoice())
+diskVeil.addEventListener('click', () => { closeChoice(); closeRowMenu() })
 addEventListener('resize', () => { if (DK.menu) placeChoice() }, { passive: true })
 document.addEventListener('pointerdown', ev => {
   DK.swallow = null
@@ -1116,6 +1145,90 @@ view.addEventListener('click', ev => {
   const e = DK.of.get(b.closest('.tile, .row'))
   if (DK.menu?.e === e) closeChoice(); else openChoice(e)
 }, true)
+/* the menu at the end of a row (rowmenu.js says what is in it): the same popover, or the same sheet */
+const rowMenuEl = $('#row-menu')
+const ROW = { menu: null } // { btn, k: its focus key }
+const ROW_ACTS = {
+  'play-next': t => queueSong(t.ref, true),
+  'queue-add': t => queueSong(t.ref),
+  'list-add': t => chooseList([namedSong(t.ref, t)], t.title),
+  share: t => openShare(t.ref.h, t.ref.i, audio.currentTime > 5 ? audio.currentTime : 0),
+  download: t => saveFile(t.ref.h, t.ref.i),
+  speed: () => pickRate(),
+  hear: () => { lib.setPref('hear', hearOn() ? 0 : null); toast(hearOn() ? 'The picture follows the sound' : 'The picture goes by the song’s clock'); lookStage() },
+  stop: () => onItsWay() ? cancelOpening() : stopAudio()
+}
+// ctx: what rowMenu is told of the row, and acts: { [id]: what an entry does here instead }. k: the button's focus key
+const rowMenuBtn = (t, ctx, k = 'm:' + key(t.ref.h, t.ref.i)) => {
+  const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t, ctx), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k } })
+  return b
+}
+const rowEntries = ctx => rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX, dockEmpty: !dockHolds() })
+// Open while the queue gets full or gets room again: its entries say so in place.
+function tellRowMenu () {
+  if (!ROW.menu) return
+  for (const { id, why, note } of rowEntries(ROW.menu.ctx)) {
+    const b = rowMenuEl.querySelector(`[data-k="${id}"]`)
+    if (!b) continue
+    if (why) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled')
+    b.lastChild.textContent = why || note || ''
+  }
+}
+function openRowMenu (btn, t, ctx = { kind: 'song' }) {
+  closeRowMenu(false)
+  const list = rowEntries(ctx)
+  ROW.menu = { btn, k: btn.dataset.k, ctx }
+  btn.setAttribute('aria-expanded', 'true')
+  const act = ({ id }) => {
+    if (rowEntries(ctx).find(a => a.id === id)?.why) return
+    actAfter({ sheet: LAYERS.has(shutMenus), close: closeRowMenu, left: fn => addEventListener('popstate', () => fn(), { once: true }), run: () => (ctx.acts?.[id] || ROW_ACTS[id])(t) })
+  }
+  rowMenuEl.replaceChildren(
+    h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
+    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', data: { k: a.id }, role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why || a.note)))))
+  Object.assign(rowMenuEl.style, { left: '0', top: '0' }) // where the last one stood may be off this window, and widen it
+  rowMenuEl.hidden = false
+  placeMenu(rowMenuEl, btn.getBoundingClientRect())
+  rowMenuEl.querySelector('.di').focus({ preventScroll: true })
+}
+function closeRowMenu (refocus = true) {
+  const m = ROW.menu
+  if (!m) return
+  ROW.menu = null
+  rowMenuEl.hidden = diskVeil.hidden = true
+  LAYERS.shut(shutMenus)
+  m.btn.setAttribute('aria-expanded', 'false')
+  if (refocus) m.btn.focus({ preventScroll: true })
+}
+// After a redraw the menu belongs to the same song's new button; without one it closes.
+function followRowMenu () {
+  const m = ROW.menu
+  if (!m || m.btn.isConnected) return
+  const b = view.querySelector(`[data-k="${CSS.escape(m.k)}"]`)
+  if (!b) return closeRowMenu(false)
+  m.btn = b
+  b.setAttribute('aria-expanded', 'true')
+  placeMenu(rowMenuEl, b.getBoundingClientRect())
+}
+rowMenuEl.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); ev.stopPropagation(); return closeRowMenu() }
+  const items = [...rowMenuEl.querySelectorAll('.di')]
+  const to = rovingIndex(ev.key, items.indexOf(document.activeElement), items.length, { vertical: true })
+  if (to == null) return
+  ev.preventDefault(); ev.stopPropagation()
+  items[to].focus()
+})
+rowMenuEl.addEventListener('focusout', ev => {
+  if (ROW.menu && !ROW.menu.btn.contains(ev.relatedTarget) && menuClosesOnFocusOut(true, rowMenuEl.contains(ev.relatedTarget))) closeRowMenu(false)
+})
+addEventListener('resize', () => { if (ROW.menu) placeMenu(rowMenuEl, ROW.menu.btn.getBoundingClientRect()) }, { passive: true })
+addEventListener('hashchange', () => closeRowMenu(false))
+document.addEventListener('pointerdown', ev => {
+  if (!ROW.menu || ev.target === diskVeil || rowMenuEl.contains(ev.target) || ROW.menu.btn.contains(ev.target)) return
+  closeRowMenu()
+  if (ev.button === 0) DK.swallow = { el: view } // that press only closes, as with the choice
+}, true)
+
 // What has a use of its own under a right click or a held finger: a row's other buttons and links, and selected text.
 function ownUse (e, ev) {
   const b = ev.target.closest?.('button, a, input, select')
@@ -1169,13 +1282,15 @@ const pathText = (p, label = 'Copy location') => h('span', { class: 'kpath' },
   h('code', { class: 'mono' }, p), ' ', h('button', { class: 'link', type: 'button', 'aria-label': label + ': ' + p, onclick: () => copyText(p, 'Location copied') }, 'copy'))
 
 // A yes/no dialog. buttons: [{ label, run, danger }]; resolves when one runs or the dialog closes.
+// -> close()
 function confirmBox (title, body, buttons) {
   const close = modal(h('h3', {}, title), ...body,
-    h('div', { class: 'foot' }, h('span', {}),
+    h('div', { class: 'foot' + (buttons.length > 1 ? ' wraps' : '') }, h('span', {}),
       h('span', { class: 'acts' },
         h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? 'cancel' : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
         ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', id: b.id || null, data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
+  return close
 }
 
 // "drop cached data": the cache only. The library entry, the magnet and kept files stay.
@@ -1437,7 +1552,7 @@ function healthRerun () {
 }
 function healthProbe () {
   if (HL.on !== null || HL.probing || engine.mode !== 'bridge') return
-  HL.probing = engine.bridgeInfo().then(healthInfo, () => { HL.on = false }).finally(() => { HL.probing = null; repaintHealth() })
+  HL.probing = engine.bridgeInfo().then(info => { healthInfo(info); doorNews(info) }, () => { HL.on = false }).finally(() => { HL.probing = null; repaintHealth() })
 }
 const healthHere = () => engine.mode === 'bridge' && HL.on !== false
 const healthEntry = hh => lib.get(hh) || merged().byHash?.get(hh) || null
@@ -1699,7 +1814,10 @@ async function handlePairing (str) {
   const [port, token] = str.split('.')
   putPage('') // the token never lingers in the URL
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
+  doorDone(true) // the link counts, whatever the button or a new pairing still waits for
+  const was = engine.mode
   await engine.init()
+  if (was !== engine.mode) moveOver()
   await refreshCache()
   toast(engine.mode === 'bridge' ? 'Bridge connected' : 'The bridge has not answered yet. Check that it is running; Mote keeps looking.', engine.mode === 'bridge' ? '' : 'bad')
   renderMode()
@@ -1709,6 +1827,7 @@ async function handlePairing (str) {
 }
 
 function renderMode () {
+  if (engine.mode === 'bridge') doorDone(); else hideNote()
   header({ bridge: engine.mode === 'bridge', looking: LOOK.on && !inPage(), info: BR.info })
 }
 $('#mode').onclick = () => { const m = bridgeMark(HEAD); if (m.guide) bridgeHelp(); else location.hash = m.href }
@@ -1750,6 +1869,7 @@ async function bridgeHelp (pick, got = false) {
     : [bridgeGuide(id, repick)]
   const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
     h('p', { class: 'hint' }, id !== 'ios' && [words(FRONT_TEXT.corner), ' '], frontDoc(FRONT_TEXT.bridgeHow)),
+    doorBox(),
     ['ios', 'android'].includes(id) && h('p', { class: 'hint' }, FRONT_TEXT.remote.before, frontDoc(FRONT_TEXT.remote.link), FRONT_TEXT.remote.after),
     h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
@@ -1768,29 +1888,38 @@ const noticeFor = view => bridgeNotice({
   bridge: engine.mode === 'bridge', looking: LOOK.on, platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: view === 'home' && nothingHere()
 })
 
-// Probe for the bridge again: after "I've started it", or when another tab of this page paired.
+// The bridge is there. Torrents opened before it answered are WebRTC-only objects: drop them so the views re-open
+// them through the bridge. One that is playing right now is left alone; a player that still waits for its torrent's
+// file list, or for the torrent itself, is opened again. -> those players
+function moveOver () {
+  const again = [tv, S.opening].filter(x => x && !underWay([x], S.live))
+  for (const [hash, t] of [...S.live]) {
+    if ((t.ready && [tv, S.opening].some(x => x?.hash === hash)) || S.play?.hash === hash || S.saving.has(hash)) continue
+    S.live.delete(hash)
+    if (handedHere.has(hash)) continue // the browser's download manager may still read it from this page
+    t.__moved = true // to the bridge: whoever waits on this one has nothing to report
+    try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
+  }
+  for (const x of again) openFile(x.hash, x.idx, x.order)
+  return again
+}
+
+// Probe for the bridge again: after "I've started it", or when another tab of this page paired. said(): what to tell instead of "connected".
 let rechecking = null
-function recheckBridge (ms, may) {
+function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
   if (rechecking && (may || !rechecking.quiet)) return rechecking // one that was asked for takes the place of a quiet look
   const mine = engine.init(ms, may).then(found => {
     if (rechecking === mine) rechecking = null
     if (!found) return false
-    // Torrents opened before the bridge answered are WebRTC-only objects: drop them so the views
-    // re-open them through the bridge. One that is playing right now is left alone.
-    for (const [hash, t] of [...S.live]) {
-      if (tv?.hash === hash || S.play?.hash === hash || S.saving.has(hash)) continue
-      S.live.delete(hash)
-      if (handedHere.has(hash)) continue // the browser's download manager may still read it from this page
-      try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
-    }
+    const again = moveOver()
     renderMode()
     healthReset() // another bridge, or this one again: ask what it checks
-    toast(recheckMessage(true))
+    said()
     const j = joinHere(); joinWaits = null
     if (j) askJoin(j)
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
     const at = location.hash
-    soon(refreshCache()).then(() => soon(loadRemotes())).then(() => whenFree(may ?? (() => !tv), () => location.hash === at)).then(ok => { if (ok) route() })
+    soon(refreshCache()).then(() => soon(loadRemotes())).then(() => whenFree(again.length ? () => !typing() && $('#modal').hidden : may ?? (() => !tv), () => location.hash === at)).then(ok => { if (ok && !(again.length && pageRoute().idx != null)) route() })
     return true
   }, () => { if (rechecking === mine) rechecking = null; return false })
   mine.quiet = !!may
@@ -1799,7 +1928,7 @@ function recheckBridge (ms, may) {
 }
 // A paired bridge that was busy or starting when this page opened: looked for until it is there (bridge-wait.js), and
 // used from then on. Never while something plays, downloads or is being typed here: a switch lets go of the in-page torrents.
-const inPage = () => !!(tv || S.play || S.video || S.opening || S.saving.size || S.dl.size)
+const inPage = () => !!(S.play || S.saving.size || S.dl.size) || underWay([tv, S.video, S.opening], S.live)
 const typing = () => { const a = document.activeElement; return !!a?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea') && a.value !== '' }
 let joinWaits = null // { j, el }: a scanned link whose dialog waits for the bridge. The search goes on under it.
 const joinHere = () => joinWaits?.el.isConnected ? joinWaits.j : null
@@ -1821,6 +1950,20 @@ const noBridge = (...said) => h('p', { class: 'quietline' }, ...(LOOK.on || HOST
   setupLink(LOOK.on ? 'bridge setup' : undefined))
 // The bridge opens its pairing link in a new tab; that tab saves the pairing and this one hears it.
 addEventListener('storage', e => { if (e.key === PAIRING_KEY && e.newValue && engine.mode !== 'bridge') recheckBridge().then(() => LOOK.start()) })
+// A tab whose pairing is over because another tab undid it or made a new one says so. It never reloads by itself: a download,
+// a text or a phone's control may hang on it.
+const OVER = { live: null, how: null, el: null } // the token it was said for, what was said, the message
+engine.hearOver(async over => {
+  const live = engine.liveToken(); const part = overPart(over?.how)
+  if (!part || !await strayTab({ live, over: over.sum }) || engine.liveToken() !== live) return
+  if (OVER.live === live && [over.how, 'renewed'].includes(OVER.how)) return
+  dropOver()
+  const el = toast(part.text, '', { stay: true, ...(part.reload && { label: DOOR_TEXT.reload, run: () => location.reload() }) })
+  el.classList.add('over') // style.css: not over a film
+  Object.assign(OVER, { live, how: over.how, el })
+})
+function dropOver () { OVER.el?.remove(); Object.assign(OVER, { live: null, how: null, el: null }) }
+const sayOver = async (token, how) => { if (token) try { engine.sayOver(await tokenSum(token), how) } catch { /* no sums here (plain http): the other tabs hear nothing */ } }
 
 // "I've started it": looks for the bridge again, and says so beside the button when there is none.
 function startedButton () {
@@ -1837,6 +1980,139 @@ function startedButton () {
   }, FRONT_TEXT.started)
   return { again, msg }
 }
+
+/* the door (door.js): a page without its bridge asks the one on this computer for its pairing. On a press only; by itself
+   once more after the browser's own question, and after a new pairing made here. data-pad="no": never a remote's press. */
+
+// old: the token that a new pairing made here has ended, until the other tabs heard of the new one; undo: the message that offers it
+const PROOF = proofStore(localStorage)
+const D = { state: '', answer: null, perm: null, permission: null, run: 0, cancel: null, old: null, undo: null }
+const thisPage = () => ({ origin: location.origin, top: window.top === window, app: !!HOST, lan: overLan(location) })
+const doorOffered = () => engine.mode !== 'bridge' && (offersDoor({ ...thisPage(), platform, mark: localStorage.getItem(DOOR_TRY) }) || (D.state !== '' && mayAsk(thisPage())))
+const doorPermission = () => (D.perm ||= readPermission(d => navigator.permissions.query(d)).then(p => { D.permission = p; p.onchange(() => { if (D.state === 'denied' && p.state !== 'denied') D.state = ''; drawDoor() }); return p }))
+const doorGet = (url, o) => fetch(url, o)
+function doorBox () {
+  if (!doorOffered()) return null
+  const el = h('div', { class: 'doorpart', data: { pad: 'no' } },
+    h('button', { class: 'btn sec', type: 'button', data: { k: 'door-go' }, onclick: () => { if (D.state === 'ask') takeDoor(D.answer); else askDoorHere() } }),
+    h('p', { class: 'small', role: 'status' }))
+  fillDoor(el)
+  if (!D.permission) doorPermission().then(drawDoor)
+  return el
+}
+function fillDoor (el) {
+  const m = doorPart(D.state, D.permission ? D.permission.state : undefined)
+  const [b, p] = el.children
+  el.hidden = !doorOffered(); b.hidden = !m.button
+  if (m.button) setText(b, DOOR_TEXT[m.button])
+  if (m.busy) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled')
+  setText(p, m.text); p.hidden = !m.text
+}
+function drawDoor () { for (const el of document.querySelectorAll('.doorpart')) fillDoor(el) }
+function sayDoor (state, answer = null) { D.state = state; D.answer = answer; drawDoor() }
+// The page has its bridge, or (linked) a pairing by link: whatever still runs ends without writing anything
+function doorDone (linked = false) {
+  D.run++; D.cancel?.(); D.cancel = null
+  if (linked) { D.undo?.remove(); D.undo = null; D.old = null; PROOF.drop() } // only here: a tab still on the old pairing comes by too
+  if (linked || engine.liveToken() !== OVER.live) dropOver()
+  if (D.state) sayDoor('')
+}
+// This run is the last one begun, and the page still has no bridge
+const doorRun = () => { D.cancel?.(); D.cancel = null; const run = ++D.run; return () => run === D.run && engine.mode !== 'bridge' }
+
+async function askDoorHere () {
+  if (['looking', 'back', 'slow'].includes(D.state) || !doorOffered()) return
+  const mine = doorRun()
+  sayDoor('looking')
+  const got = async r => {
+    const { take, state, answer } = await afterPress({ r, saved: engine.savedPairing, proof: PROOF.read() })
+    if (!mine()) return
+    if (take) takeDoor(answer); else sayDoor(state, answer)
+  }
+  const { result, cancel } = await pressDoor({ get: doorGet, permission: await doorPermission(), get proof () { return PROOF.read() } }, got)
+  if (!mine()) return cancel()
+  D.cancel = cancel
+  got(result)
+}
+// The pairing this browser had is kept until the page is closed: undo puts it back. mended: it asked for this pairing itself. -> connected with it
+async function takeDoor (answer, mended = false) {
+  const was = engine.savedPairing()
+  const mine = doorRun()
+  const run = D.run
+  sayDoor('looking')
+  if (rechecking && !rechecking.quiet) await rechecking
+  // looked at again right before it is written: another tab may have made a new pairing since the answer came
+  const { take } = await afterPress({ r: { state: 'found', answer }, saved: () => null, proof: was?.token === answer.token ? null : PROOF.read() })
+  if (!mine()) return false
+  if (!samePairing(was, engine.savedPairing())) { sayDoor(''); return false } // a link opened in another tab meanwhile
+  if (!take) { sayDoor('other'); return false }
+  const wrote = { port: String(answer.port), token: answer.token }
+  const restore = () => { const may = mayRestore({ wrote, saved: engine.savedPairing() }); if (may) engine.restorePairing(was); return may }
+  engine.pair(wrote.port, wrote.token)
+  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => { D.undo = toast(DOOR_TEXT.connected, '', { label: DOOR_TEXT.undo, stay: true, run: async () => { if (restore()) { await sayOver(wrote.token, 'undone'); location.reload() } else toast(DOOR_TEXT.notUndone) } }) })
+  if (found && engine.liveToken() === wrote.token) {
+    if (await PROOF.connected(wrote.token)) { sayOver(D.old, 'renewed'); D.old = null }
+    return true
+  }
+  if (found || run !== D.run) return false
+  restore()
+  if (mine()) sayDoor('none')
+  return false
+}
+// After a new pairing made here, with the door open: the bridge opens no link, this page finds it again.
+async function comeBackIn (proof) {
+  const old = D.old
+  const run = doorRun()
+  const mine = () => run() && !engine.savedPairing() // a link opened meanwhile, here or in another tab, counts
+  const r = await awaitNew({ proof, get: doorGet, permission: await doorPermission(), slow: () => { if (mine()) sayDoor('slow') }, going: mine })
+  if (mine()) {
+    if (r.state === 'take') { if (await takeDoor(r.answer, true)) return } else sayDoor(r.state === 'none' ? 'late' : r.state)
+  }
+  sayOver(old, 'ended')
+}
+
+// The notice: once per bridge, that browsers here connect by themselves. Only after it was really on the screen is the
+// bridge told, and only then does its door open. news: every GET /bridge this page makes anyway; it makes none for this.
+const NOTE = { token: null, watch: null }
+const noteBox = $('#door-note')
+const noteStands = () => noticeStands({ noted: NOTE.token, live: engine.liveToken(), saved: engine.savedPairing()?.token })
+function doorNews (info) {
+  const token = engine.liveToken()
+  if (!noteBox.hidden && (info?.door?.on !== true || token !== NOTE.token)) hideNote()
+  if (!token || token === NOTE.token || !noticeDue(info, thisPage())) return
+  NOTE.token = token
+  noteBox.replaceChildren(h('p', {}, DOOR_TEXT.notice, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves')),
+    h('div', { class: 'acts' },
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-off' }, onclick: ev => refuseDoor(ev.currentTarget) }, DOOR_TEXT.off),
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-close' }, onclick: () => { NOTE.watch?.close(); hideNote() } }, DOOR_TEXT.close)))
+  noteBox.hidden = false
+  NOTE.watch = watchNotice({
+    shows: () => inSight({ hidden: document.hidden, stands: noteStands(), box: noteBox.getBoundingClientRect(), width: innerWidth, height: innerHeight, at: (x, y) => noteBox.contains(document.elementFromPoint(x, y)) }),
+    tell: tellSeen
+  })
+}
+function hideNote () {
+  NOTE.watch?.stop(); NOTE.watch = null
+  const held = noteBox.contains(document.activeElement)
+  noteBox.hidden = true; noteBox.replaceChildren()
+  if (held) view.focus({ preventScroll: true })
+}
+// Once: not again after a failure, until the next load
+async function tellSeen () {
+  if (!noteStands()) return
+  try { doorSet(await engine.setDoor({ told: true })) } catch { /* the door stays shut, and the next page shows the notice */ }
+}
+async function refuseDoor (b) {
+  if (b.getAttribute('aria-disabled')) return
+  NOTE.watch?.stop(); NOTE.watch = null
+  if (!noteStands()) return hideNote() // another bridge by now: that one was not asked about
+  b.setAttribute('aria-disabled', 'true'); setText(b, DOOR_TEXT.saving)
+  try { doorSet(await engine.setDoor({ on: false })); hideNote(); toast(DOOR_TEXT.turnedOff) } catch (e) {
+    b.removeAttribute('aria-disabled'); setText(b, DOOR_TEXT.off)
+    toast(e.message || 'not saved', 'bad')
+  }
+}
+function doorSet (info) { if (BR.info) BR.info = info; showBridge({ quiet: true }) }
 
 /* the front page (front.js decides and words it) */
 
@@ -1872,7 +2148,7 @@ function frontBridge (p) {
   const top = [h('h2', { id: 'fr-bridge' }, p.title), h('p', {}, p.lead), p.required && h('p', { class: 'notice' }, p.required)]
   if (p.state === 'ios') return [...top, remote]
   if (p.state === 'connected') return [...top, line(FRONT_TEXT.connected, h('a', { class: 'link', href: href.bridge(), data: { pad: 'target' } }, FRONT_TEXT.connectedLink))]
-  if (p.state === 'looking') return [...top, noBridge()]
+  if (p.state === 'looking') return [...top, noBridge(), doorBox()]
   if (p.state === 'folded') return [...top, line(getBridge())]
   const { again, msg } = startedButton()
   const b = p.button
@@ -1882,7 +2158,7 @@ function frontBridge (p) {
       ? h('a', { class: 'btn', href: b.href, download: '', data: { pad: 'no', k: 'front-go' }, onclick: () => { bridgeHelp(platform, true) } }, b.text)
       : h('button', { class: 'btn', type: 'button', data: { pad: 'target', k: 'front-go' }, onclick: () => bridgeHelp() }, b.text)),
     line(p.others && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), p.started && again, p.decline && withoutBridge(FRONT_TEXT.decline)),
-    p.started && h('p', { class: 'fr-msg' }, msg)]
+    p.started && h('p', { class: 'fr-msg' }, msg), p.door && doorBox()]
 }
 function frontTile (x) {
   const inside = [h('b', {}, x.name), h('span', { class: 'fr-line' }, x.tagline)]
@@ -1922,7 +2198,7 @@ function drawFrontButtons () {
 
 const nothingHere = () => !lib.all().length && !merged().remote.size
 const frontFacts = about => ({
-  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
+  about, door: doorOffered(), bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
@@ -2031,7 +2307,7 @@ async function fillArt () {
   }))
 }
 const KIND_LABEL = { movie: 'movie', series: 'series', episode: 'episode', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', other: 'files' }
-const SECTION_VIEWS = new Set(['home', 'about', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'audiobooks', 'book', 'files', 'disk'])
+const SECTION_VIEWS = new Set(['home', 'about', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'playlist', 'audiobooks', 'book', 'files', 'disk'])
 const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
@@ -2396,6 +2672,7 @@ function showSection (r, { quiet = false } = {}) {
     case 'music': kids = musicView(c, r.query); break
     case 'artist': kids = artistView(c, r.id); break
     case 'album': kids = albumView(c, r.id); break
+    case 'playlist': kids = playlistView(r.id); break
     case 'audiobooks': kids = booksView(c, r.query); break
     case 'book': kids = bookView(c, r.id); break
     case 'files': kids = filesView(items); break
@@ -2420,8 +2697,12 @@ const rerender = () => route()
 // thumbnail, a finished episode), keeping keyboard focus on the same control. Never while the
 // theater or a dialog is open: that would pull the page out from under them.
 let refreshTimer = null
-lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { refreshSection(); drawModes() }, 300) }) // a song added can give next something to go to
+lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => {
+  refreshSection()
+  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else { drawModes(); coverCame(); if (PV.on) drawView() } // it was filed as something else
+}, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
+  if (LV.held) return // a playlist's row is being moved: drawn when it is let go (dropRow)
   if (force) clearTimeout(refreshTimer)
   const r = pageRoute()
   if (!REFRESH_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
@@ -2454,9 +2735,20 @@ function byFocusKey (fk) {
 }
 let wantFocusKey = null // set when the theater returns to a catalog screen
 
+const soundMark = () => h('span', { class: 'eq', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'))
 function markNowPlaying () {
+  followLists()
+  keepMusic()
+  if (QP) drawQueue()
   const k = S.play ? key(S.play.hash, S.play.idx) : null
-  for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k)
+  // a playlist may hold a song twice: of its own order, only the row that plays
+  const r = pageRoute()
+  const row = r.view === 'playlist' && S.order?.ctx === LIST_CTX + r.id && !S.order.now.q ? S.order.now.id : null
+  for (const el of view.querySelectorAll('[data-ref]')) {
+    const now = el.classList.toggle('now', el.dataset.ref === k && (!row || el.dataset.entry === row))
+    const num = el.matches('.trk') && el.querySelector('.num'); const mark = num && num.querySelector('.eq')
+    if (now && num && !mark) num.append(soundMark()); else if (!now) mark?.remove()
+  }
   for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
 }
 
@@ -2560,13 +2852,13 @@ const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.t
 
 function homeView (c, items) {
   const notice = noticeFor('home')
-  if (notice === 'looking' && !engine.supported() && !HOST) return [noBridge()]
+  if (notice === 'looking' && !engine.supported() && !HOST) return [noBridge(), doorBox()].filter(Boolean)
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
   // without the bridge a library stays what home shows, under one line
   const quiet = notice === 'looking'
-    ? noBridge()
+    ? [noBridge(), doorBox()].filter(Boolean)
     : notice === 'banner' || notice === 'required'
-      ? h('p', { class: 'notice bridgebar wide' }, NOTICE_TEXT[notice], ' ', getBridge(), notice === 'banner' && [' · ', withoutBridge()])
+      ? [h('p', { class: 'notice bridgebar wide' }, NOTICE_TEXT[notice], ' ', getBridge(), notice === 'banner' && [' · ', withoutBridge()]), doorBox()].filter(Boolean)
       : (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
   const front = frontView(false, quiet)
   if (front) return front
@@ -2589,7 +2881,7 @@ function homeView (c, items) {
   }
   // nothing here, and the linked libraries list nothing the collection shows (a PDF): the way in
   if (!out.length) return drawFront(BOX_ONLY, quiet)
-  return quiet ? [quiet, ...out] : out
+  return quiet ? [quiet, ...out].flat() : out
 }
 
 // albums last played, and now shows and films too: posters and squares in the poster columns (format.js gridShape)
@@ -3199,9 +3491,10 @@ function musicView (c, query) {
   const look = mediaLook('music')
   const nf = noDetails('music')
   const tabs = st.tabs.filter(t => t === st.tab || (t === 'look' ? look.length : t === 'nf' ? nf.length : true))
-  listNav('music', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' ? [] : st.sorts }, { look: lookTab(look), nf: missingTab(nf.length) })
+  listNav('music', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' || st.tab === 'playlists' ? [] : st.sorts }, { look: lookTab(look), nf: missingTab(nf.length) })
   if (st.tab === 'look') return lookList(look)
   if (st.tab === 'nf') return noDetailsList('music', nf)
+  if (st.tab === 'playlists') return playlistsView()
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
     return [heading('albums', list.length, shuffleAll()), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
@@ -3218,9 +3511,9 @@ function playSongs (ctx, shuffle, own = null) {
   lib.setPref('shuffle', shuffle ? 1 : null)
   playRef(song, { fromStart: true, order: orderFrom(ctx, song) })
 }
-const playButtons = (ctx, own) => [
-  h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playSongs(ctx, false, own) }, [icon('play'), 'play']),
-  h('button', { class: 'btn sec', type: 'button', data: { k: 'shuffle' }, onclick: () => playSongs(ctx, true, own) }, [icon('shuffle'), 'shuffle'])
+const playButtons = (ctx, own, play = shuffle => playSongs(ctx, shuffle, own)) => [
+  h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => play(false) }, [icon('play'), 'play']),
+  h('button', { class: 'btn sec', type: 'button', data: { k: 'shuffle' }, onclick: () => play(true) }, [icon('shuffle'), 'shuffle'])
 ]
 // The library's own music: nothing to offer while the view shows only another bridge's
 const shuffleAll = () => !remoteFilter() && localCat().albums.length > 0 && h('span', { class: 'acts' },
@@ -3233,7 +3526,7 @@ function artistView (c, id) {
     h('a', { class: 'back', href: href.list('music') }, icon('back'), ' music'),
     h('h1', { class: 'display' }, a.name),
     h('p', { class: 'small' }, plural(a.albums.length, 'album')),
-    find(localCat(), 'artist', id) && h('div', { class: 'actions' }, playButtons('artist:' + id)),
+    h('div', { class: 'actions' }, find(localCat(), 'artist', id) && playButtons('artist:' + id), addAllButton(a, a.name)),
     h('div', { class: 'grid sq gap-top' }, a.albums.map(al => albumTile(al))),
     ...appearsOn(a)
   ]
@@ -3258,6 +3551,7 @@ function albumView (c, id) {
         mediaAbout('album', al),
         h('div', { class: 'actions' },
           first && playButtons('album:' + al.id, al.tracks.map(t => t.ref)),
+          first && addAllButton(al, al.title),
           first && remoteOnly(al.refs) && addButton(al.refs),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')),
@@ -3274,7 +3568,8 @@ function trackRow (al, t) {
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
       other && h('div', { class: 'rs' }, h('span', {}, other))),
-    h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''))
+    h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''),
+    rowMenuBtn(t))
 }
 
 // Another recording of the album (a format, a torrent): playing it makes it the one the album shows.
@@ -3286,6 +3581,316 @@ function albumVersionRow (v) {
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, albumVersionLine(v)),
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
+}
+
+/* ---- playlists (listview.js: what is said and drawn of one; library.js keeps them) ---- */
+
+// rows: a list's rows (rowsOf), until the library or a linked one changes. held: the row being moved, { id, entry, row, from, at, by, y }
+// was: list id -> its songs when the order's ids were last looked at; rev: when that was; edit: the change being made
+const LV = { key: null, rows: new Map(), held: null, pressing: false, was: new Map(), rev: null, edit: null, gone: new Map() }
+const LIST_CTX = 'playlist:' // + its id: where an order's songs come from (playorder.js)
+const listRev = () => [SRC.loud, SRC.seen, listsKey(), PL.rev, BI.rev, MI.rev].join('|')
+function listRows (id) {
+  const k = listRev()
+  if (LV.key !== k) { LV.key = k; LV.rows.clear() }
+  if (!LV.rows.has(id)) LV.rows.set(id, rowsOf(lib.playlist(id)?.songs || [], { mine: localCat(), whole: wholeCat(), entry: hh => lib.get(hh) }))
+  return LV.rows.get(id)
+}
+function mosaicOf (rows, name, cls) {
+  const pics = mosaic(rows)
+  if (!pics.length) return h('div', { class: cls + ' mosaic none', 'aria-hidden': 'true' }, h('span', {}, letterOf(name)))
+  if (pics.length === 1) return h('div', { class: cls, ...artProps(pics[0].th, pics[0].id) })
+  return h('div', { class: cls + ' mosaic' }, pics.map(p => h('div', { class: 'pic', ...artProps(p.th, p.id) })))
+}
+const songsInList = id => songsOfRows(listRows(id), r => inReach({ h: r.h, i: r.i, q: true }, false) === true)
+function playList (id, shuffle) {
+  const song = PO.firstOf(songsInList(id), newSeed(), shuffle)
+  if (!song) return toast('No song of this playlist can be played now.', 'bad')
+  lib.setPref('shuffle', shuffle ? 1 : null)
+  S.start.set(key(song.h, song.i), 0)
+  playEntry(id, song)
+}
+function playEntry (id, { id: entry, h: hh, i }) {
+  followLists()
+  LV.was.set(id, lib.playlist(id)?.songs || [])
+  openFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
+}
+// A list that plays has changed: its entries may have other ids now (listview.js idsAfter). Before anything reads the order.
+function followLists () {
+  const rev = listRev()
+  if (LV.rev === rev) return
+  LV.rev = rev
+  const was = LV.was
+  LV.was = new Map()
+  DO.rename(S, ctx => {
+    if (!ctx.startsWith(LIST_CTX)) return null
+    const id = ctx.slice(LIST_CTX.length)
+    const now = lib.playlist(id)?.songs || []; const before = was.get(id) || now
+    LV.was.set(id, now)
+    if (before.length === now.length && before.every((s, n) => s.h === now[n].h && s.i === now[n].i)) return null
+    const ids = idsAfter(before, now, LV.edit?.id === id ? LV.edit : null, () => spareNo(newSeed()))
+    LV.edit = null
+    LV.gone = ids
+    if (listed.ctx === ctx) listed = { ...listed, rev: null, songs: listed.songs.map(s => ({ ...s, id: ids.get(s.id) ?? s.id })) }
+    return ids
+  })
+}
+const waitingNote = () => { const line = waitingLine(lib.playlistState().waiting); return line && h('p', { class: 'notice' }, line) }
+
+// The user's own, whatever library the views are narrowed to
+function playlistsView () {
+  const lists = lib.playlists()
+  return [
+    heading('playlists', lists.length),
+    waitingNote(),
+    h('div', { class: 'grid sq' },
+      h('div', { class: 'tile sq newlist' }, h('button', { class: 'ptile', type: 'button', data: { k: 'newlist' }, onclick: () => newPlaylist() },
+        h('div', { class: 'art' }, icon('plus')), h('div', { class: 't' }, 'new playlist'))),
+      lists.map(l => {
+        const rows = listRows(l.id)
+        return h('div', { class: 'tile sq' }, h('a', { href: href.playlist(l.id), data: { k: 'pl:' + l.id } },
+          mosaicOf(rows, l.name, 'art'), h('div', { class: 't', dir: 'auto' }, l.name), h('div', { class: 's' }, listLine(rows))))
+      }))
+  ]
+}
+
+function playlistView (id) {
+  const back = h('a', { class: 'back', href: href.list('music', { f: 'playlists' }) }, icon('back'), ' playlists')
+  const l = lib.playlist(id)
+  if (!l) return [back, h('h1', { class: 'display' }, 'playlist'), empty(PLAYLIST_TEXT.gone)]
+  const rows = listRows(id)
+  return [
+    back,
+    h('section', { class: 'detail album' },
+      mosaicOf(rows, l.name, 'dart sq'),
+      h('div', { class: 'dmain' },
+        h('h1', { class: 'display', dir: 'auto' }, l.name),
+        h('p', { class: 'small' }, listLine(rows)),
+        waitingNote(),
+        h('div', { class: 'actions' },
+          rows.some(plays) && playButtons(null, null, shuffle => playList(id, shuffle)),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'pl-rename' }, onclick: () => renameList(id) }, 'rename'),
+          // data-pad="no": what is lost for good is the owner's own press, never a remote's
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'pl-delete', pad: 'no' }, onclick: () => deleteList(id) }, 'delete')))),
+    rows.length > 0 && h('div', { class: 'list plist' }, rows.map(r => playlistRow(l, r)))
+  ]
+}
+function playlistRow ({ id, name, songs }, r) {
+  const { artist, album } = r
+  const note = rowNote(r, r.state === 'far' ? badgeFor({ refs: [r] }) : '')
+  const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone'), data: { ref: key(r.h, r.i), entry: r.id } },
+    h('button', { class: 'ib grip', type: 'button', 'aria-label': 'Move ' + r.title, title: 'Drag to move', data: { k: 'grip:' + r.id }, onkeydown: ev => gripPressed(ev, id, r, row), onpointerdown: ev => dragRow(ev, id, r, row), onblur: gripLeft }, icon('grip')),
+    h('span', { class: 'num' }, r.at + 1),
+    h('div', { class: 'ficon audio', ...artProps(album?.th, album?.id) }, !album?.th && icon('audio')),
+    h('div', { class: 'rmain' },
+      plays(r)
+        ? h('button', { class: 'rt', type: 'button', dir: 'auto', title: 'Play from here', data: { k: 't:' + r.id }, onclick: () => playEntry(id, r) }, r.title)
+        : h('span', { class: 'rt', dir: 'auto' }, r.title),
+      h('div', { class: 'rs' }, artist && h('span', { dir: 'auto' }, artist), note && h('span', {}, note),
+        // data-pad="no", as addButton: bringing a torrent into the library is the owner's own press
+        r.state === 'gone' && h('button', { class: 'link', type: 'button', 'aria-label': 'add back the torrent of ' + r.title, data: { k: 'back:' + r.id, pad: 'no' }, onclick: () => addBack(r.h) }, 'add it back'))),
+    album ? h('a', { class: 'al', href: href.album(album.artistId, album.id), data: { k: 'al:' + r.id } }, album.title) : h('span', { class: 'al' }),
+    h('time', { class: 'dur' }, r.dur ? fmtTime(r.dur) : ''),
+    rowMenuBtn({ title: r.title, ref: { h: r.h, i: r.i } }, {
+      kind: 'song',
+      plays: plays(r),
+      album: !!album,
+      artist: !!album,
+      list: { name, first: r.at === 0, last: r.at === songs.length - 1 },
+      acts: {
+        'list-add': () => chooseList([{ h: r.h, i: r.i, title: r.title, artist }], r.title),
+        'go-album': () => { location.hash = href.album(album.artistId, album.id) },
+        'go-artist': () => { location.hash = href.artist(album.artistId) },
+        'move-up': () => moveEntry(id, r.id, -1),
+        'move-down': () => moveEntry(id, r.id, 1),
+        'list-remove': () => dropEntry(id, r.id)
+      }
+    }, 'm:' + r.id))
+  return row
+}
+// By its id, not its place: the list may have changed since the menu was opened.
+const entryNow = (id, entry) => listRows(id).find(r => r.id === entry)
+async function moveEntry (id, entry, d) {
+  const r = entryNow(id, entry)
+  if (!r) return refreshSection(true)
+  const res = await changeList(id, lib.moveInPlaylist(id, r, r.at + d), { from: r.at, to: r.at + d })
+  if (res.ok) say(`${r.title}: ${r.at + d + 1} of ${listRows(id).length}`)
+}
+async function dropEntry (id, entry) {
+  const r = entryNow(id, entry)
+  if (!r) return refreshSection(true)
+  const { name, songs } = lib.playlist(id)
+  const res = await changeList(id, lib.removeFromPlaylist(id, [r]), { out: [r.at] })
+  if (!res.ok) return
+  followLists()
+  const as = LV.gone.get(r.id) // the song may still play: brought back, it is this entry again
+  toast(`Removed ${isolate(r.title)} from ${isolate(name)}`, '', { label: 'undo', run: () => changeList(id, lib.addToPlaylist(id, [songs[r.at]], r.at), { in: r.at, as }) })
+  if (pageRoute().id !== id) return
+  const next = listRows(id)[Math.min(r.at, listRows(id).length - 1)] // the row went with the focus
+  ;((next && byFocusKey('k:m:' + next.id)) || view).focus({ preventScroll: true })
+}
+// The info-hash is enough, as in a share link: its page fetches the list of files, and the row plays once that is known.
+function addBack (hh) {
+  lib.upsert(hh, { n: '', tr: libraryTrackers(null, []) })
+  lib.touch(hh)
+  location.hash = href.torrent(hh)
+}
+
+/* moving a row: by the grip, dragged or with the keyboard (listview.js gripKey) */
+document.addEventListener('pointerdown', () => { LV.pressing = true }, true)
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => setTimeout(() => { LV.pressing = false; if (LV.held?.left) dropRow(false) }), true)
+// The focus left a row picked up with the keyboard: it goes back. Pressed away, only once that press has done what it was
+// for: the rows are drawn again, and a button that is gone by then is never clicked.
+function gripLeft () {
+  if (LV.held?.by !== 'keys') return
+  if (LV.pressing) LV.held.left = true; else dropRow(false)
+}
+// The others go round it: a row taken out of the page, even for a moment, loses the focus and the pointer.
+function shiftRow (row, to) {
+  let at = [...row.parentElement.children].indexOf(row)
+  for (; at < to; at++) row.before(row.nextElementSibling)
+  for (; at > to; at--) row.after(row.previousElementSibling)
+}
+function gripPressed (ev, id, r, row) {
+  const m = LV.held
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return
+  const to = gripKey(ev.key, m, { at: r.at, n: row.parentElement.children.length, name: r.title })
+  if (!to) return
+  ev.stopPropagation() // the player's own keys are the same ones
+  if (ev.key !== 'Tab') ev.preventDefault()
+  if (!m) { LV.held = { id, entry: r, row, by: 'keys', ...to.held }; row.classList.add('held') } else if (to.held) {
+    m.at = to.held.at
+    if (to.act === 'move') { shiftRow(row, m.at); row.scrollIntoView({ block: 'nearest' }) }
+  } else dropRow(to.act === 'drop')
+  say(to.say)
+}
+function dragRow (ev, id, r, row) {
+  if (ev.button !== 0 || !ev.isPrimary || LV.held) return
+  const grip = ev.currentTarget
+  const m = LV.held = { id, entry: r, row, from: r.at, at: r.at, by: 'pointer', y: ev.clientY }
+  row.classList.add('held')
+  grip.setPointerCapture(ev.pointerId)
+  const over = new AbortController()
+  const end = keep => {
+    over.abort()
+    if (LV.held !== m) return
+    if (m.at !== m.from) say(keep ? `${r.title}: ${m.at + 1} of ${row.parentElement?.children.length ?? m.at + 1}` : r.title + ' put back')
+    dropRow(keep)
+  }
+  grip.addEventListener('pointermove', e => { if (e.pointerId === ev.pointerId) m.y = e.clientY }, { signal: over.signal })
+  grip.addEventListener('pointerup', e => { if (e.pointerId === ev.pointerId) end(true) }, { signal: over.signal })
+  grip.addEventListener('lostpointercapture', () => end(false), { signal: over.signal })
+  const follow = () => {
+    if (LV.held !== m) return over.abort()
+    if (!row.isConnected) return end(false)
+    const band = padBand()
+    const by = m.y < band.top + 40 ? -10 : m.y > band.bottom - 40 ? 10 : 0
+    if (by) scrollBy({ top: by, behavior: 'instant' })
+    for (;;) {
+      const up = row.previousElementSibling?.getBoundingClientRect(); const down = row.nextElementSibling?.getBoundingClientRect()
+      const d = up && m.y < up.top + up.height / 2 ? -1 : down && m.y > down.top + down.height / 2 ? 1 : 0
+      if (!d) break
+      shiftRow(row, m.at += d)
+    }
+    requestAnimationFrame(follow)
+  }
+  requestAnimationFrame(follow)
+}
+// keep: it stays where it is now; else it returns to where it was
+async function dropRow (keep) {
+  const m = LV.held
+  if (!m) return
+  LV.held = null
+  m.row.classList.remove('held')
+  if (keep && m.at !== m.from) await changeList(m.id, lib.moveInPlaylist(m.id, { at: m.from, h: m.entry.h, i: m.entry.i }, m.at), { from: m.from, to: m.at })
+  else {
+    if (m.row.isConnected) shiftRow(m.row, m.from) // a dialog the press opened keeps the page from being drawn again
+    refreshSection(true)
+  }
+}
+addEventListener('hashchange', () => { LV.held = null })
+
+// Every change to a list: a refusal is said in its own words, and the page shows what is so now. edit: as idsAfter has it.
+async function changeList (id, change, edit = null) {
+  followLists() // what changed before this
+  LV.edit = edit && { id, ...edit }
+  const res = await change
+  if (res.ok) lib.flush(); else toast(res.text, 'bad') // at once: a page closed in the next moment would lose it
+  refreshSection(true)
+  return res
+}
+function askListName (title, value, label, run) {
+  const name = h('input', { id: 'pl-name-q', type: 'text', value, maxlength: PLAYLIST_LIMITS.name, autocomplete: 'off' })
+  const go = () => run(name.value)
+  const close = confirmBox(title, [h('label', { class: 'field', for: 'pl-name-q' }, 'name ', name)], [{ label, run: go }])
+  name.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); close(); go() } })
+  name.focus(); name.select()
+}
+function newPlaylist (songs = []) {
+  askListName('new playlist', '', 'make', async name => {
+    const res = await changeList(null, lib.createPlaylist(name, songs))
+    if (!res.ok) return
+    if (!songs.length) { location.hash = href.playlist(res.id); return }
+    // undo: the whole list, unless its songs are others by now
+    sayAdded(res.id, songs, () => { if (sameSongs(lib.playlist(res.id)?.songs || [], songs)) changeList(res.id, lib.deletePlaylist(res.id)); else toast(PLAYLIST_TEXT.moved, 'bad') })
+  })
+}
+const farOf = songs => songs.filter(s => !lib.has(s.h)).length
+// Once it is saved, or could not be: then it says that the list is only in memory.
+async function sayAdded (id, songs, undo) {
+  const { name } = lib.playlist(id); const far = farOf(songs)
+  const kept = await lib.playlistKept(id)
+  toast(addedWords(songs.length, name, { far, kept }), '', undo && { label: 'undo', run: undo })
+}
+// Into which list? songs: [{ h, i, title, artist }]; what: their name, a song's, an album's or an artist's
+function chooseList (songs, what) {
+  if (!songs.length) return
+  const row = (k, pic, name, line, why, run) => h('div', { role: 'listitem' },
+    h('button', { class: 'cand', type: 'button', 'aria-disabled': why ? 'true' : null, data: { k }, onclick: () => { if (why) return; close(); run() } }, pic,
+      h('span', { class: 'ct' }, h('span', { class: 'cn', dir: 'auto' }, name), (why || line) && h('span', { class: 'csub' }, why || line))))
+  const far = farLine(farOf(songs), songs.length); const over = newWhy(songs.length)
+  const close = modal(h('h3', {}, 'add to playlist'),
+    h('p', { class: 'small', dir: 'auto' }, what + (songs.length > 1 ? ' · ' + plural(songs.length, 'song') : '')),
+    far && h('p', { class: 'small' }, far),
+    h('div', { class: 'cands', role: 'list' },
+      row('add:new', h('span', { class: 'cph sq' }, icon('plus')), 'new playlist…', '', over, () => newPlaylist(songs)),
+      chooserRows(lib.playlists().map(l => ({ ...l, songs: listRows(l.id) })), songs).map(l => row('add:' + l.id, mosaicOf(listRows(l.id), l.name, 'cph sq'), l.name, l.line, l.why, () => addTo(l.id, songs)))),
+    h('div', { class: 'foot' }, h('span', {}), h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'cancel')))
+}
+function addTo (id, songs) {
+  const l = lib.playlist(id)
+  if (!l) return toast(PLAYLIST_TEXT.gone, 'bad')
+  const put = async list => {
+    if (!(await changeList(id, lib.addToPlaylist(id, list))).ok) return
+    const refs = addedRefs(lib.playlist(id)?.songs || [], list)
+    sayAdded(id, list, refs && (() => changeList(id, lib.removeFromPlaylist(id, refs), { out: refs.map(r => r.at) })))
+  }
+  const fresh = newOnes(l.songs, songs)
+  const ask = askTwice(songs, fresh, PLAYLIST_LIMITS.songs - l.songs.length)
+  if (!ask) return put(songs)
+  confirmBox('add to ' + isolate(l.name) + '?', [h('p', {}, ask.text)], [ask.rest && { label: ask.rest, quiet: true, run: () => put(fresh) }, ask.all && { label: ask.all, run: () => put(songs) }].filter(Boolean))
+}
+const addAllButton = (item, name) => h('button', { class: 'btn sec', type: 'button', data: { k: 'add-all' }, onclick: () => chooseList(songsOfItem(item), name) }, 'add to playlist…')
+
+const renameList = id => askListName('rename playlist', lib.playlist(id)?.name || '', 'rename', name => changeList(id, lib.setPlaylistName(id, name)))
+function deleteList (id) {
+  const l = lib.playlist(id)
+  if (!l) return refreshSection(true)
+  confirmBox('delete playlist?', [h('p', { dir: 'auto' }, l.name), h('p', {}, 'It goes from every browser that shares this library. Its songs stay in the library.')], [{
+    label: 'delete',
+    danger: true,
+    padNo: true,
+    run: async () => {
+      const res = await lib.deletePlaylist(id)
+      if (!res.ok) return toast(res.text, 'bad')
+      lib.flush()
+      toast('Playlist deleted')
+      if (pageRoute().id !== id) return
+      putPage(href.list('music', { f: 'playlists' })) // back does not lead to a page that is gone
+      route()
+      view.focus({ preventScroll: true })
+    }
+  }])
 }
 
 /* ---- audiobooks ---- */
@@ -3797,12 +4402,19 @@ async function openFile (hash, idx, order) {
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
   const forgetStart = () => { S.going = null; S.hold.delete(key(hash, idx)); S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
-  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx, order) : null
+  // a song of an order may be of a file list not read yet (a linked Mote's, cut short)
+  const opening = known?.m.kind === 'audio' || (order && !known) ? startOpening(hash, idx, order) : null
   // a later play, or stop, while this one connects: this one gives way
   const gone = () => !!opening && S.opening !== opening
-  const endOpening = () => { if (opening && S.opening === opening) { S.opening = null; passOver(opening); renderDock() } }
+  const endOpening = () => {
+    if (!opening || S.opening !== opening) return
+    DO.failed(S)
+    renderDock()
+    gc(true)
+  }
   // what this attempt asked for goes with it, unless the attempt that replaced it is for the same file
   const abandon = () => {
+    gc(true)
     const k = key(hash, idx)
     if (S.opening && key(S.opening.hash, S.opening.idx) === k) return
     if (S.going === k) S.going = null
@@ -3817,7 +4429,7 @@ async function openFile (hash, idx, order) {
     t = await connect(hash)
     if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
     await whenReady(t)
-  } catch (err) { if (gone()) return abandon(); if (replaced()) return; endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   if (gone()) return abandon()
   if (replaced()) return
   const f = t.files[idx]
@@ -3876,7 +4488,7 @@ function openTheater (hash, idx) {
   const close = ib('close', 'Close', () => closeTheater(true), { tip: 'Close (Esc)' })
   theater.replaceChildren(
     h('header', {}, close,
-      h('div', { style: { minWidth: 0, flex: 1 } }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
+      h('div', { class: 'tname' }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
@@ -4297,7 +4909,7 @@ function renderPlayerDisk (mine, force = false) {
     ].filter(Boolean))
   }
   const now = Date.now()
-  if ((force || now - (mine.haveAt || 0) > 3000) && !mine.haveBusy) {
+  if ((force || now - (mine.haveAt || 0) > (away ? 60e3 : 3000)) && !mine.haveBusy) { // out of the app's sight it only costs
     mine.haveAt = now; mine.haveBusy = true
     engine.cacheHave(mine.hash, mine.idx).then(r => { if (!r.checking || !mine.have) mine.have = r }, () => {}).finally(() => { mine.haveBusy = false; drawStrip(mine) })
   }
@@ -4760,6 +5372,7 @@ function closeTheater (navigate) {
   const idx = tv?.idx; const shown = tv?.hash
   disposeTheater()
   theater.hidden = true; theater.replaceChildren()
+  lookStage()
   theater.classList.remove('fill') // a remote's fill is for this video: the next one opens with its controls
   placeAsk()
   document.body.style.overflow = ''
@@ -4802,23 +5415,26 @@ const KEY_ACTIONS = {
   'music-prev': () => stepAudio(-1),
   'music-next': () => stepAudio(1),
   'music-shuffle': () => { setShuffle(!modes().shuffle); toast('Shuffle ' + (modes().shuffle ? 'on' : 'off')) },
+  'music-queue': () => showQueue(),
+  'close-queue': () => shutQueue(),
   'music-repeat': () => { setRepeat(); toast('Repeat ' + modes().repeat) },
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
   'leave-field': () => document.activeElement?.blur(),
-  'close-menu': () => DK.menu ? closeChoice() : closeScope()
+  'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
 addEventListener('keydown', e => {
   const t = e.target
   const action = keyAction(e, {
-    menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)),
+    menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)) || !!ROW.menu,
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
     remote: remoteKeys(t),
     typing: isTypingTarget(t),
     book: !!S.play && !!dk?.book,
     music: !!SB && !DK.menu,
+    queue: !PV.panel.hidden,
     full: dock.classList.contains('full'),
     onControl: !!t?.closest?.('button, a[href], video, summary, details')
   })
@@ -4826,6 +5442,19 @@ addEventListener('keydown', e => {
   e.preventDefault()
   KEY_ACTIONS[action]()
 })
+
+// Android's back button: the app asks here first, and goes back by itself only where nobody answers.
+if (HOST) {
+  addEventListener('moteback', ev => {
+    const act = backStep({
+      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
+      depth: NAV.depth
+    })
+    if (!act) return
+    ev.preventDefault()
+    if (act === 'back') history.back(); else KEY_ACTIONS[act]()
+  })
+}
 
 /* ---- a book is one recording, whatever files it came in (books.js) ---- */
 
@@ -4918,7 +5547,7 @@ function resumeDock () {
   }
   if (back.at === here.at && back.t === here.t) playElement(); else playBookAt(book.chapters, back.at, back.t)
 }
-const toggleDock = () => { if (dockOn()) pauseAudio(); else resumeDock() }
+const toggleDock = () => { if (S.kept) playKept(); else if (dockOn()) pauseAudio(); else resumeDock() }
 // On the way to another file of the same book. A different book still connecting does not stop this one's saves.
 const goingWithin = () => !!S.going && localCat().byRef.get(S.going)?.item?.id === dk.book.b.id
 // Where the listener is, kept at once when it matters (a pause, a jump, the page going away) and every
@@ -5009,7 +5638,7 @@ function bookOver () {
 function drawOver () {
   const { b, next } = S.over
   const close = () => { S.over = null; renderDock() }
-  dock.replaceChildren(
+  fillDock(
     h('div', { class: 'ficon audio', ...artProps(b.th, b.id) }, !b.th && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, h('a', { href: href.book(b.id) }, b.title)), h('div', { class: 'ar' }, 'finished')),
     h('div', { class: 'ctl' },
@@ -5035,6 +5664,30 @@ DS.box = h('div', { class: 'dstate' }, h('span', { class: 'dspin', 'aria-hidden'
 DS.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
 DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('full')), { cls: 'fullb', tip: 'Full screen (f)' })
 
+/* the playing view: the dock's full screen for music (playing.js). Its parts stay for the whole visit, so a new song neither
+   takes the focus nor clears the stage; the dock's own parts are its foot */
+const PV = { on: false, rest: false, guard: false, quiet: false, input: 0, timer: 0, at: '', song: '', cover: null, img: null }
+PV.src = h('p', { class: 'pvsrc', dir: 'auto' })
+PV.picks = [{ id: COVER, name: 'cover' }, ...VISUALS].map(({ id, name }) => h('button', { type: 'button', 'aria-pressed': 'false', data: { pic: id }, onclick: () => choosePicture(id) }, name))
+PV.vis = h('div', { class: 'pvvis', role: 'group', 'aria-label': 'Picture' }, PV.picks)
+PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
+PV.head = h('div', { class: 'pvhead' }, h('h2', { class: 'sr' }, 'Now playing'), PV.vis, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
+PV.full = h('canvas', { hidden: true }) // the embedded cover in full, over the small one
+PV.pic = h('div', { class: 'pvcover', hidden: true }, PV.full)
+PV.words = { artist: h('div', { class: 'pvw artist', dir: 'auto' }), title: h('div', { class: 'pvw title', dir: 'auto' }), album: h('div', { class: 'pvw album', dir: 'auto' }) }
+PV.line = h('p', { class: 'pvline', dir: 'auto' })
+PV.stage = h('div', { class: 'pvstage', 'aria-hidden': 'true' }, PV.pic, Object.values(PV.words), PV.line)
+PV.panel = h('aside', { class: 'pvqueue', 'aria-label': 'Queue', tabindex: '-1', hidden: true })
+PV.menu = ib('more', 'More', () => ROW.menu?.btn === PV.menu ? closeRowMenu() : playingMenu(), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+PV.more = h('div', { class: 'pvmore' }, PV.menu)
+const PV_PARTS = [PV.head, PV.stage, PV.panel, PV.src, PV.more]
+for (const el of PV_PARTS) el.classList.add('pvpart')
+dock.append(...PV_PARTS)
+function fillDock (...kids) {
+  for (const el of [...dock.children]) if (!PV_PARTS.includes(el)) el.remove()
+  PV.src.before(...kids)
+}
+
 // The file asked for is the one in the dock, or another file of the book in it.
 function sameRecording (o) {
   if (!S.play) return false
@@ -5045,18 +5698,19 @@ function sameRecording (o) {
 // Audio asked for: the dock shows it at once and says what it waits for, instead of nothing until the
 // torrent has connected. Something else in the dock stops where it is (its place is kept).
 function startOpening (hash, idx, order = orderOf(hash, idx)) {
-  const o = { hash, idx, at: Date.now(), order }
-  if (S.play && !sameRecording(o)) {
+  if (S.play && !sameRecording({ hash, idx })) {
     savePlace(); lib.flush(); pauseAudio(); sleeper.set(0); wayBack.clear(); audio.volume = 1
     dk = null // the paused dock's handlers must not act on the book coming in
   }
   S.over = null
-  S.opening = o
+  DO.asked(S, { hash, idx, at: Date.now(), order })
   DS.recv = -1
+  const o = S.opening
   renderDock()
+  gc(true)
   return o
 }
-function cancelOpening () { passOver(S.opening); S.opening = null; renderDock() }
+function cancelOpening () { DO.failed(S, true); renderDock(); gc(true) }
 function drawOpening () {
   const { hash, idx } = S.opening
   const e = lib.get(hash); const f = e?.files?.[idx]
@@ -5065,11 +5719,11 @@ function drawOpening () {
   const title = book ? book.b.title : f?.m.title || f?.p.split('/').pop() || e?.n || ''
   if (S.opening.order) songButtons().cover = cover; else SB = null
   if (SB) { mediaKey('previoustrack', () => stepAudio(-1)); mediaKey('nexttrack', () => stepAudio(1)) } // a song that never comes is left with them, too
-  dock.replaceChildren(
+  fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
-    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.eq, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
-    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
+    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
@@ -5108,11 +5762,16 @@ function dockFacts () {
     convert: dc && !o ? { ...dc.fx, want: convWant() } : null
   }
 }
+// The three small bars before the title and in the song's row move while it sounds. They say that it plays, not what is heard.
+function drawSounds () { document.body.classList.toggle('sounding', !!SB && dockOn() && !onItsWay() && !DS.busy) }
 function drawState () {
   if (dock.hidden || (!S.play && !S.opening)) return
   const r = dockState(dockFacts())
   if (r.busy && !DS.busy) DS.recvAt = Date.now() // a stall is counted from when the wait began
+  const turned = r.busy !== DS.busy
   DS.busy = r.busy
+  drawSounds()
+  if (turned) restSoon() // a stall brings the rows back: they say what it waits for
   dock.classList.toggle('busy', r.busy)
   DS.box.classList.toggle('warn', r.warn)
   setText(DS.lab, r.label); setText(DS.det, r.detail)
@@ -5134,8 +5793,9 @@ function setFull (on) {
   const label = on ? 'Leave full screen' : 'Full screen'
   DS.full.replaceChildren(icon(on ? 'collapse' : 'expand'))
   DS.full.setAttribute('aria-label', label); DS.full.title = label + ' (f)'
+  if (on) DS.opener = document.activeElement
+  dressFull()
   if (on) {
-    DS.opener = document.activeElement
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
       DS.ownFs = true
       document.documentElement.requestFullscreen().catch(() => { DS.ownFs = false }) // the view works without it (iOS)
@@ -5154,7 +5814,311 @@ function setFull (on) {
   }
 }
 // Escape or the browser's own way out of full screen also leaves the full-screen player
-document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && DS.ownFs) { DS.ownFs = false; setFull(false) } })
+// (that press closes what Escape would: the queue first, and the playing view stays)
+document.addEventListener('fullscreenchange', () => {
+  if (document.fullscreenElement || !DS.ownFs) return
+  DS.ownFs = false
+  if (PV.on) KEY_ACTIONS[closes({ menu: !!ROW.menu, modal: !$('#modal').hidden, queue: !PV.panel.hidden, full: true })]()
+  else setFull(false)
+})
+const leaveView = () => setFull(false)
+function dressFull () {
+  const on = dock.classList.contains('full') && !!SB
+  if (on !== PV.on) {
+    PV.on = on
+    dock.classList.toggle('pv', on)
+    if (on) { PV.input = Date.now(); LAYERS.open(leaveView) } else {
+      shutQueue(false)
+      if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
+      wakeView(); clearTimeout(PV.timer)
+      if (!FC.done) freeFull() // what is read already stays, for when the view opens again with the same song
+      PV.guard = false
+      LAYERS.shut(leaveView, [shutModal]) // a dialog may be about something else
+    }
+  }
+  if (on) drawView(); else dressStage()
+  if (!on && FC.ask && !(S.play && !onItsWay() && key(S.play.hash, S.play.idx) === PV.song)) freeFull()
+}
+function drawView () {
+  const now = songNow()
+  if (!now && S.play && PV.song === key(S.play.hash, S.play.idx)) return // removed from the library while it plays: what is shown stays
+  const e = now && lib.get(now.h)
+  const v = playingModel({ file: e?.files?.[now.i], name: e?.n, source: now ? sourceName(now.order) : '' }) || { source: '', title: '', artist: '', album: '', line: '' } // its torrent is gone
+  setText(PV.src, v.source && 'playing from ' + isolate(v.source)); setText(PV.line, v.line)
+  for (const k in PV.words) setText(PV.words[k], v[k])
+  const song = now ? key(now.h, now.i) : ''
+  if (song !== PV.song && ROW.menu?.btn === PV.menu) closeRowMenu() // it was the other song's
+  if (song !== PV.song) freeFull()
+  PV.song = song
+  const cover = v.title ? SB.cover || null : null
+  VZ.now = { key: song, title: v.title, artist: v.artist, album: v.album }
+  if (cover !== PV.cover) viewCover(cover)
+  fitView()
+  dressStage()
+  restSoon()
+}
+// The picture before stays until this one is read.
+async function viewCover (k) {
+  freeFull()
+  PV.cover = k
+  const url = !k ? null : k.startsWith('data:') ? k : await lib.thumb(k)
+  let img = null
+  if (url?.startsWith('data:')) {
+    img = new Image(); img.src = url
+    await img.decode().catch(() => { img = null })
+  }
+  if (PV.cover !== k) return
+  PV.img = img
+  PV.pic.style.backgroundImage = img ? `url(${url})` : ''
+  fitStage()
+  takeArt()
+}
+/* the embedded cover in full, for the song the view shows: read again as the tag reader reads it, with its caps for one file,
+   once the song has loaded. One at a time, in memory only, until the song changes (fullcover.js) */
+// ask: { gone } of the song shown, kept when it is done, so it is asked once; done: it was answered; after: when it may be tried again
+const FC = { ask: null, done: false, after: 0, run: Promise.resolve() }
+function freeFull () {
+  FC.after = 0
+  if (!FC.ask) return
+  FC.ask.gone.abort(); FC.ask = null; FC.done = false
+  PV.full.hidden = true
+  PV.full.getContext('bitmaprenderer')?.transferFromImageBitmap(null)
+}
+function wantFull () {
+  if (!wantsFull({
+    asked: !!FC.ask,
+    shown: PV.on && !!PV.img && !document.hidden,
+    may: peekOn(),
+    wait: onItsWay() || !!S.kept || DS.busy,
+    connection: navigator.connection,
+    at: audio.currentTime,
+    after: FC.after,
+    now: Date.now(),
+    hold: backgroundHold
+  })) return
+  const now = songNow()
+  const file = now && key(now.h, now.i) === PV.song && S.live.get(now.h)?.files?.[now.i]
+  if (!file) return
+  const ask = FC.ask = { gone: new AbortController() }
+  FC.run = FC.run.then(() => readFull(ask, file)).catch(err => {
+    // a stream began meanwhile: once more later. Anything else: the small one stays
+    if (FC.ask === ask && (err?.status === 503 || err instanceof ShortRead)) { FC.ask = null; FC.after = Date.now() + RETRY }
+  }).then(() => { if (FC.ask === ask) FC.done = true })
+}
+async function readFull (ask, file) {
+  const { signal } = ask.gone
+  if (signal.aborted) return
+  const raw = async (start, want) => {
+    const b = await readRange(file, start, start + want - 1, LIMITS.readMs, signal, true)
+    if (b.length < want) throw new ShortRead(want, b.length)
+    return b
+  }
+  const r = await readTags(file, { read: metered(raw, { length: file.length }, { meter: meter(LIMITS.fileBytes, 'file') }) })
+  if (signal.aborted || !r?.picture || !PV.img) return
+  const bytes = new Uint8Array(await r.picture.arrayBuffer())
+  const plan = fullPlan(bytes, Math.min(PV.img.naturalWidth, PV.img.naturalHeight))
+  if (!plan) return
+  const bmp = await createImageBitmap(new Blob([bytes], { type: plan.type }), { resizeWidth: plan.width, resizeQuality: 'high' })
+  if (signal.aborted || !PV.img || !samePicture(tiny(PV.img), tiny(bmp))) return bmp.close()
+  Object.assign(PV.full, { width: bmp.width, height: bmp.height }) // its shape: a canvas is 300 x 150 until it is told, and would stretch the picture
+  PV.full.getContext('bitmaprenderer').transferFromImageBitmap(bmp)
+  PV.full.hidden = false // in the small one's box: nothing moves
+  takeArt()
+}
+function tiny (picture, side = ALIKE) {
+  const c = document.createElement('canvas'); c.width = c.height = side
+  const x = c.getContext('2d', { willReadFrequently: true })
+  x.imageSmoothingQuality = 'high'
+  x.drawImage(picture, 0, 0, side, side)
+  return x.getImageData(0, 0, side, side).data
+}
+audio.addEventListener('timeupdate', wantFull)
+
+/* a picture that moves with the music, in the cover's place (visuals.js). While the cover is chosen there is no canvas, no
+   drawing and no listening. Only what is on the stage is drawn: not in a hidden page, behind the queue or under the theater */
+// now: the song's words; art: its cover as a bitmap, no larger than the window, turn: which one was asked for last, from: what it was made of; pal: its colours;
+// off: { id, song } a picture given up for that song; told: those the user heard of; conv: the converter listened to; at: the name last brought into sight
+const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null, turn: 0, at: null }
+const CONTRAST = matchMedia('(prefers-contrast: more)')
+const hearOn = () => lib.pref('hear') !== 0
+const pictureNow = () => pictureOf(lib.pref('picture'), { off: VZ.off?.song === PV.song ? VZ.off.id : null })
+const stageOn = () => PV.on && pictureNow() !== COVER
+const stageSeen = () => stageOn() && theater.hidden && PV.stage.clientWidth > 0
+function choosePicture (id) {
+  VZ.off = null
+  VZ.stage?.show(COVER) // one that was given up is tried again
+  lib.setPref('picture', id === COVER ? null : id)
+  dressStage()
+}
+// All of this runs while the dock is drawn: an error here may cost the picture, never the song.
+function picturing (fn) {
+  try { fn() } catch (e) {
+    console.warn('picture off:', e)
+    VZ.off = { id: lib.pref('picture'), song: PV.song }
+    VZ.stage?.stop()
+    markPicture(COVER)
+  }
+}
+function markPicture (id) {
+  for (const b of PV.picks) b.setAttribute('aria-pressed', String(b.dataset.pic === id))
+  PV.stage.classList.toggle('drawn', id !== COVER)
+  showChosen(id)
+}
+// On a narrow screen the row of names runs off the edge: the chosen one comes into sight when the view opens and when it
+// changes, and else stays where a swipe put it.
+function showChosen (id) {
+  if (!PV.on) { VZ.at = null; return }
+  if (id === VZ.at || !PV.vis.clientWidth) return
+  const d = revealBy(PV.picks.find(b => b.dataset.pic === id)?.getBoundingClientRect(), PV.vis.getBoundingClientRect(), 24)
+  if (d) PV.vis.scrollBy({ left: d, behavior: VZ.at && !calm() ? 'smooth' : 'instant' })
+  VZ.at = id
+}
+const dressStage = () => picturing(layStage)
+function layStage () {
+  const id = pictureNow()
+  markPicture(id)
+  if (!stageOn()) {
+    makeArt()
+    if (!VZ.stage) return
+    VZ.stage.show(COVER); VZ.stage.free()
+    hearStage() // told that nothing is shown: it closes in a moment, as the view may open again
+    if (id === COVER) VZ.tap.close()
+    return
+  }
+  if (!VZ.stage) makeStage()
+  makeArt()
+  hearStage()
+  VZ.stage.show(id)
+}
+function makeStage () {
+  const canvas = h('canvas', { class: 'pvdraw' })
+  PV.stage.prepend(canvas)
+  VZ.tap = createTap({ el: audio, converter: () => dc?.player || null, AudioContext: window.AudioContext })
+  VZ.stage = createStage({
+    canvas,
+    song: () => ({ ...VZ.now, art: VZ.art, pal: VZ.pal }),
+    state: () => ({ shown: stageSeen() && !document.hidden, playing: dockOn(), at: audio.currentTime, dur: audio.duration }),
+    read: () => { if ((dc?.player || null) !== VZ.conv) hearStage(); return VZ.tap.read() },
+    still: calm,
+    strong: () => CONTRAST.matches || FORCED.matches,
+    failed: (id, slow) => {
+      VZ.off = { id, song: PV.song }
+      if (!VZ.told.has(id)) { VZ.told.add(id); toast(`The picture “${id}” ${slow ? 'is too slow on this device' : 'does not work here'}. This song shows its cover.`) }
+      dressStage()
+    },
+    frame: fn => requestAnimationFrame(fn),
+    cancel: n => cancelAnimationFrame(n),
+    now: () => performance.now(),
+    ratio: () => devicePixelRatio
+  })
+}
+function hearStage () {
+  VZ.conv = dc?.player || null
+  VZ.tap?.set({ hear: hearOn(), shown: stageSeen(), hidden: document.hidden, still: calm(), playing: dockOn() })
+}
+// Something changed that decides whether it moves, or what it hears.
+const lookStage = () => picturing(() => { if (VZ.stage && stageOn()) { hearStage(); VZ.stage.wake() } })
+// The cover for the picture: the full one once it is there. Gone with the song, and with the view.
+const takeArt = () => picturing(makeArt)
+function makeArt () {
+  const from = !stageOn() ? null : PV.full.hidden ? PV.img : PV.full
+  const made = from && (from === PV.full ? 'full ' + PV.song : from)
+  if (made === VZ.from) return
+  VZ.from = made
+  const turn = ++VZ.turn // off and on again: only the last bitmap asked for is kept
+  VZ.art?.close(); VZ.art = null
+  if (!from) { VZ.pal = null; return }
+  VZ.pal = paletteOf(tiny(PV.img, 64))
+  const [w, hi] = from === PV.full ? [from.width, from.height] : [from.naturalWidth, from.naturalHeight]
+  const size = artSize(w, hi, { wide: innerWidth, high: innerHeight, ratio: devicePixelRatio })
+  if (!size) return
+  createImageBitmap(from, size[0] < w ? { resizeWidth: size[0], resizeHeight: size[1], resizeQuality: 'high' } : {})
+    .then(b => { if (VZ.turn === turn) { VZ.art = b; lookStage() } else b.close() })
+    .catch(() => {}) // without it the picture draws what it draws without a cover
+}
+for (const type of ['play', 'pause', 'playing', 'seeked']) audio.addEventListener(type, lookStage)
+audio.addEventListener('loadedmetadata', () => { VZ.tap?.fresh(); lookStage() })
+document.addEventListener('visibilitychange', lookStage)
+for (const q of [CALM, CONTRAST, FORCED]) q.addEventListener('change', lookStage)
+function fitView () {
+  if (!PV.on) return
+  dock.dataset.lay = playingLayout(innerWidth, innerHeight)
+  if (!PV.panel.hidden && dock.dataset.lay !== 'wide') LAYERS.open(shutQueue) // the window became narrow: a sheet now
+  fitStage()
+}
+// A dialog opened over the view: Back closes it, not the view under it.
+const shutModal = () => { if (!$('#modal').hidden) $('#modal').click() }
+new MutationObserver(() => { if ($('#modal').hidden) LAYERS.shut(shutModal); else if (PV.on) LAYERS.open(shutModal) }).observe($('#modal'), { attributeFilter: ['hidden'] })
+function fitStage () {
+  const { clientWidth: w, clientHeight: hi } = PV.stage
+  lookStage()
+  if (!PV.on || !w || !hi) return
+  const { cover, lines } = stagePlan({ w, h: hi, side: PV.img ? Math.min(PV.img.naturalWidth, PV.img.naturalHeight) : 0, dpr: devicePixelRatio || 1, least: dockCover(innerWidth, innerHeight), edge: parseFloat(getComputedStyle(PV.head).paddingLeft) || 16 })
+  PV.pic.hidden = !cover
+  if (cover) Object.assign(PV.pic.style, { left: cover.x + 'px', top: cover.y + 'px', width: cover.size + 'px', height: cover.size + 'px' })
+  for (const [k, el] of Object.entries(PV.words)) {
+    const at = lines[k]
+    el.hidden = !at
+    if (at) Object.assign(el.style, { left: at.x + 'px', top: at.y + 'px', fontSize: at.size + 'px' })
+  }
+}
+addEventListener('resize', fitView, { passive: true })
+new ResizeObserver(fitStage).observe(PV.stage)
+function playingMenu () {
+  const now = songNow()
+  if (!now) return openRowMenu(PV.menu, { title: 'this song' }, { kind: 'playing', gone: true })
+  const e = lib.get(now.h)
+  openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || 'this song', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate, hear: !stageOn() || calm() ? '' : !canCapture(audio) && !dc?.player ? 'none' : hearOn() ? 'on' : 'off' })
+}
+function pickRate () {
+  const close = modal(h('h2', {}, 'speed'), h('div', { class: 'picks' }, rateChoices(audio.playbackRate).map(r =>
+    h('button', { class: 'btn sec', type: 'button', 'aria-pressed': String(r === audio.playbackRate), onclick: () => { setRate(r); close() } }, r + '×'))))
+  $('#modal [aria-pressed="true"]')?.focus()
+}
+
+/* its rows leave when nobody touches anything for a while (playing.js restAt) */
+function restSoon () {
+  clearTimeout(PV.timer)
+  if (!PV.on) return
+  const over = !PV.panel.hidden || !!ROW.menu || !$('#modal').hidden || !theater.hidden || !!askbar.querySelector('.askcard')
+  const at = restAt({ last: PV.input, playing: dockOn(), loading: onItsWay() || DS.busy, over })
+  if (at == null) { wakeView(); PV.input = Date.now(); PV.timer = setTimeout(restSoon, 5000); return }
+  if (PV.rest) return
+  if (at > Date.now()) { PV.timer = setTimeout(restSoon, at - Date.now()); return }
+  PV.rest = true
+  // the rows slide out, then the stage lies over them: gone for the eye only, a screen reader still finds them
+  dock.classList.add('leaving')
+  setTimeout(() => { if (PV.rest) dock.classList.add('rest') }, calm() ? 0 : 240)
+}
+function wakeView () {
+  if (!PV.rest) return
+  PV.rest = false
+  dock.classList.remove('leaving', 'rest')
+}
+// -> were the rows away?
+function stirView () {
+  const was = PV.rest
+  PV.input = Date.now()
+  wakeView(); restSoon()
+  return was
+}
+function quietly (fn) { PV.quiet = true; try { fn() } finally { PV.quiet = false } }
+for (const type of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'click', 'pointercancel', 'contextmenu', 'wheel', 'focusin', 'keydown']) {
+  addEventListener(type, ev => {
+    if (type === 'pointermove') {
+      const at = ev.screenX + ',' + ev.screenY
+      if (at === PV.at) return // the page moved under a pointer that lies still
+      PV.at = at
+    }
+    if (!PV.on) return
+    const to = onInput(ev, PV)
+    PV.guard = to.guard
+    if (type === 'pointermove') PV.input = Date.now()
+    const woke = to.stir && stirView()
+    if (!to.swallow && !(type === 'keydown' && woke && onlyWakes(ev, keyAction(ev, { music: true, onControl: !!ev.target?.closest?.('button, a[href], summary') })))) return
+    ev.preventDefault(); ev.stopImmediatePropagation()
+  }, { capture: true, passive: type === 'wheel' || type === 'pointermove' })
+}
 // a link in the dock (the book's page) leads to a screen the full-screen player would cover
 dock.addEventListener('click', e => { if (e.target.closest?.('a[href]')) setFull(false) })
 let audioAsk = 0 // the latest request to play (or stop): an older one still waiting gives way
@@ -5162,7 +6126,6 @@ async function playAudio (t, idx, opening = null) {
   const ask = ++audioAsk
   await engine.readyToStream().catch(() => {})
   if (ask !== audioAsk || (opening && S.opening !== opening)) return
-  S.opening = null
   const hash = t.infoHash
   const e = lib.get(hash)
   const f = t.files[idx]
@@ -5172,8 +6135,7 @@ async function playAudio (t, idx, opening = null) {
   S.over = null
   S.going = null
   pausedAt = 0
-  S.play = { hash, idx, kept: nowSec() }
-  S.order = opening?.order || null
+  DO.plays(S, { hash, idx, kept: nowSec() }, opening?.order)
   if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
   S.wayBack = null
   updateViewing()
@@ -5185,7 +6147,7 @@ async function playAudio (t, idx, opening = null) {
   audioGuard = createStreamGuard()
   dropConversion()
   const sk = key(hash, idx)
-  const hold = S.hold.delete(sk)
+  const hold = S.hold.delete(sk) || ask <= restedAt
   S.play.hold = hold
   // a format no browser decodes is converted at once, rather than after a failed first attempt
   const convert = convertFirst(f.path, type => audio.canPlayType(type))
@@ -5316,10 +6278,23 @@ async function startConverter (c) {
   player.start(c.want)
 }
 
+// A song's dock is built anew at each step: the button pressed keeps the focus, once it can be pressed again.
+const dockKey = b => b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.keys(SB).find(k => SB[k] === b)
 function renderDock () {
+  if (SB && dock.contains(document.activeElement)) DS.focus = dockKey(document.activeElement)
+  drawDock()
+  drawSounds()
+  dressFull()
+  if (!DS.focus) return
+  const b = SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
+  if (b && document.activeElement === document.body) { if (b.disabled) return; quietly(() => b.focus({ preventScroll: true })) }
+  DS.focus = null
+}
+function drawDock () {
+  tellRowMenu()
   if (onItsWay()) return drawOpening()
   SB = null
-  if (!S.play) { markNowPlaying(); clearMediaKeys(); if (S.over) return drawOver(); setFull(false); dock.hidden = true; document.body.classList.remove('has-dock'); return }
+  if (!S.play) { markNowPlaying(); clearMediaKeys(); if (S.over) return drawOver(); if (S.kept) return drawKept(); setFull(false); dock.hidden = true; document.body.classList.remove('has-dock'); return }
   const { hash, idx } = S.play
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
   const book = bookAt(hash, idx)
@@ -5327,6 +6302,7 @@ function renderDock () {
   const { prev, next } = book || SB ? {} : aroundPlaying(hash, idx)
   const cover = dockPicture({ book: book?.b, file: f, hit: localCat().byRef.get(key(hash, idx)), entry: e })
   const title = book ? book.b.title : m.title || f.p.split('/').pop()
+  if (SB) SB.cover = cover
   const author = book && book.b.author !== UNKNOWN_AUTHOR ? book.b.author : ''
   const chapters = book?.marks.length > 1
   // a pointer dragging the bar moves the time shown; the jump is made once, when it is let go
@@ -5353,9 +6329,9 @@ function renderDock () {
     rate: h('select', { class: 'rate', 'aria-label': 'Playback speed', title: 'Playback speed', onchange: ev => (m.type === 'chapter' ? setBookRate : setRate)(+ev.target.value) },
       rateChoices(audio.playbackRate, book ? BOOK_RATES : undefined).map(r => h('option', { value: String(r), selected: r === audio.playbackRate || null }, r + '×')))
   }
-  dock.replaceChildren(
+  fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
-    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.eq, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box,
       book
         ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
@@ -5367,7 +6343,7 @@ function renderDock () {
       chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide tp' }),
       book ? by30('back30', 'Back 30 seconds', -30) : SB?.prev || ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
       book ? by30('ahead30', 'Ahead 30 seconds', 30) : SB?.fwd || ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
-      SB?.repeat, SB && h('i', { class: 'brk' }), // on a phone's full screen the rest goes on a line below
+      SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, // on a phone's full screen the rest goes on a line below
       chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
@@ -5482,19 +6458,17 @@ const orderOf = (hash, idx) => isSong(hash, idx) ? orderFrom('album:' + localCat
 const onItsWay = () => !!S.opening && !sameRecording(S.opening)
 // The song the dock is about, on its way or in the element, with its order; null for anything else.
 function songNow () {
-  const o = S.opening
-  if (o?.order) return { h: o.hash, i: o.idx, order: o.order, loading: onItsWay() }
-  if (!S.play || !isSong(S.play.hash, S.play.idx)) return null
-  S.order ||= orderOf(S.play.hash, S.play.idx)
-  return { h: S.play.hash, i: S.play.idx, order: S.order, loading: false }
+  followLists()
+  const { from, h: hh, i, order } = DO.about(S) || {}
+  if (!from || (from === 'play' && !isSong(hh, i))) return null
+  return { h: hh, i, order: order || (S.order = orderOf(hh, i)), loading: from === 'opening' && onItsWay() }
 }
-function setOrder (order) { if (S.opening?.order) S.opening.order = order; else S.order = order }
-// A song that did not come (it failed, or was stopped): next and previous go on from it, not to it again.
-function passOver (o) { if (PO.continues(S.order, o?.order)) S.order = PO.missed(o.order) }
+const setOrder = order => DO.setOrder(S, order)
 // The songs of an order: worked out again only when the library changed, or when the song it stands at is not among them.
 let listed = {}
 function songsFor (order) {
   const { ctx, picks, at } = order
+  if (ctx.startsWith(LIST_CTX)) return listSongsFor(order)
   const rev = SRC.loud + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) {
     const around = songsAround(localCat(), order)
@@ -5503,18 +6477,54 @@ function songsFor (order) {
   }
   return { songs: listed.songs, order }
 }
+// A playlist's: what was taken out while it played keeps its place until the order has gone on (listview.js keepPlace).
+function listSongsFor (order) {
+  const { ctx, picks, at } = order
+  const rev = listRev()
+  if (listed.rev !== rev || listed.ctx !== ctx || (listed.kept && listed.kept !== at.id)) {
+    listed = { rev, ctx, picks, ...keepPlace(listed.ctx === ctx ? listed.songs : [], songsInList(ctx.slice(LIST_CTX.length)), at) }
+  }
+  const to = standAt(listed.songs, order)
+  if (to !== order) setOrder(to)
+  return { songs: listed.songs, order: to }
+}
+// A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
+// revive false: goes past one whose torrent the user removed here, which a linked Mote still has.
+const inReach = ({ h: hh, i, q }, revive = true) => {
+  const here = isSong(hh, i)
+  const who = !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album' && whoLists(hh, sourcesOf())
+  return reach({
+    here,
+    queued: !!q,
+    far: who === 'here',
+    away: who === 'away',
+    held: lib.has(hh),
+    listed: !!lib.get(hh)?.files?.length,
+    removed: !lib.has(hh) && lib.stampOf(hh) != null,
+    linked: remotesOn() && R.list.every(r => R.status.get(r.id) === 'online'),
+    revive
+  })
+}
+// ... and so in a playlist
+const reachIn = order => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }, !!s.q) : s => inReach(s)
 const songStep = (why, now) => PO.step(why, {
   ...songsFor(now.order),
+  queue: S.queue,
   modes: modes(),
   loading: now.loading,
-  seconds: audio.readyState ? audio.currentTime : 0,
+  seconds: S.kept ? comePlace().at : audio.readyState ? audio.currentTime : 0,
   ended: audio.ended,
-  has: s => isSong(s.h, s.i)
+  has: reachIn(now.order)
 })
 function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
-  if (to.again) { setOrder(to.order); audio.currentTime = 0; if (to.play) playElement(); return }
+  S.queue = to.queue // taken out at the press: what is changed in the queue while the song loads stays changed
+  if (to.song?.q) cleared = null
+  if (to.gone) toast(goneWords(to.gone))
+  if (!to.song && !to.again) return drawModes() // the end: only the queue has changed
+  if (to.again && S.kept) { setOrder(to.order); S.kept.from = 0; if (to.play) playKept(); else renderDock(); return } // nothing in the element to start again
+  if (to.again) { setOrder(to.order); drawModes(); markNowPlaying(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
   openFile(to.song.h, to.song.i, to.order)
 }
@@ -5538,6 +6548,8 @@ function songButtons () {
     prev: ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp' }), // always does something: before the first song, it starts that one again
     fwd: ib('next', 'Next track', () => stepAudio(1), { cls: 'tp' }),
     repeat: ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
+    queue: ib('queue', 'Queue', showQueue, { cls: 'queueb tp', 'aria-haspopup': 'dialog' }),
+    eq: soundMark(),
     mark: h('span', { class: 'modemark', role: 'img' }, icon('shuffle'), h('span', { class: 'rep' }, icon('repeat'))) // where the bar has no room for the two
   }
   SB.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))
@@ -5545,7 +6557,30 @@ function songButtons () {
   return SB
 }
 // In place, not with the whole dock: the focus stays on the button pressed.
+// On a first visit play is often pressed before the page has read the song's picture: the dock takes it when it comes.
+function coverCame () {
+  const on = SB && DO.about(S)
+  const own = on && lib.get(on.h)?.files?.[on.i]?.th
+  if (!on || (own && own === SB.cover)) return // its own already: no look into the catalog, which is built again after every change
+  const now = songNow()
+  const e = now && lib.get(now.h)
+  const cover = e && dockPicture({ file: e.files?.[now.i], hit: localCat().byRef.get(key(now.h, now.i)), entry: e })
+  if (!cover || cover === SB.cover) return
+  SB.cover = cover
+  if (dk && !now.loading && !S.kept) dk.cover = cover
+  dock.querySelector('.ficon')?.replaceWith(h('div', { class: 'ficon audio', ...artProps(cover, now.h) }))
+  dressFull()
+  systemCover(cover)
+}
+// The lock screen's picture for the song in the element, when it comes after the dock was drawn.
+async function systemCover (cover) {
+  const art = cover.startsWith('data:') ? cover : await lib.thumb(cover)
+  const card = navigator.mediaSession?.metadata
+  if (art && card && S.play && !onItsWay() && SB?.cover === cover) card.artwork = [{ src: art }]
+}
 function drawModes () {
+  keepMusic()
+  tellRowMenu()
   const now = SB && songNow()
   if (!now) return
   const { shuffle, repeat } = modes()
@@ -5557,16 +6592,211 @@ function drawModes () {
   SB.mark.firstChild.style.display = shuffle ? '' : 'none'
   SB.mark.lastChild.hidden = repeat === 'off'
   SB.mark.setAttribute('aria-label', [shuffle && 'shuffle on', repeat !== 'off' && 'repeat ' + repeat].filter(Boolean).join(', '))
-  SB.next = !!songStep('next', now)
+  SB.queue.classList.toggle('on', S.queue.length > 0)
+  SB.queue.title = 'Queue' + (S.queue.length ? ': ' + plural(S.queue.length, 'song') : '')
+  SB.queue.setAttribute('aria-label', SB.queue.title)
+  PV.q.title = SB.queue.title + ' (q)'; PV.q.setAttribute('aria-label', SB.queue.title)
+  const on = songStep('next', now)
+  SB.next = !!(on?.song || on?.again)
   SB.fwd.disabled = !SB.next
+  if (QP) drawQueue()
   padSoon()
 }
-function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
+
+/* the music after a reload (comeback.js): written when the song, its order or the queue changes, never with the time */
+const NOW = createKeeper(localStorage)
+let cameBack = false // until it was read, nothing is written over it
+function passNow (order) {
+  if (!modes().shuffle) return null
+  // a playlist's: all its entries, by the list alone. Which of them can be played now is another matter after a reload.
+  if (order.ctx.startsWith(LIST_CTX)) return PO.passOf(everyEntry(lib.playlist(order.ctx.slice(LIST_CTX.length))?.songs || []), order, true)
+  const stands = songsFor(order)
+  return PO.passOf(stands.songs, stands.order, true)
+}
+let ours = new Set() // DO.heldOf, as of the last change here
+function keepMusic () {
+  if (!cameBack) return
+  ours = DO.heldOf(S, lib.has)
+  const now = songNow()
+  const order = now && !leftUs(now.h) ? now.order : null
+  NOW.save({ order, queue: S.queue }, () => ({ pass: passNow(order), picks: picksThatCount(localCat(), order.picks) }))
+}
+// Removed from here, and no linked Mote has it: one only a linked library has never was here.
+const leftUs = hh => !lib.has(hh) && lib.stampOf(hh) != null && !findRemote(hh, sourcesOf())
+function comeBack () {
+  const was = NOW.read(queueId)
+  const left = was && (without(was, leftUs) || was)
+  if (left) S.queue = left.queue
+  if (left?.order && isSong(left.order.now.h, left.order.now.i)) {
+    const order = { ...left.order, picks: picksOf(localCat(), left.order.ctx, left.order.at, left.order.picks) }
+    DO.cameBack(S, hearAgain(order, was.odd, passNow(order)))
+    // a playlist changed from here on: its entries are followed in what came back too
+    if (order.ctx.startsWith(LIST_CTX)) { const id = order.ctx.slice(LIST_CTX.length); LV.was.set(id, lib.playlist(id)?.songs || []) }
+  }
+  if (was && left === was && !!was.order === !!S.kept) NOW.seen({ order: S.kept?.order || null, queue: S.queue })
+  cameBack = true
+  if (S.kept) renderDock(); else keepMusic()
+}
+function playKept () { const { order, from } = S.kept; if (from != null) S.start.set(key(order.now.h, order.now.i), from); openFile(order.now.h, order.now.i, order) }
+// As far into the song as play will start it.
+function comePlace () {
+  const { h: hh, i } = S.kept.order.now; const e = lib.get(hh)
+  const dur = e?.files?.[i]?.m.dur || 0
+  return { at: S.kept.from ?? (startAt({ saved: e?.pos?.[i]?.[0], duration: dur || Infinity }) || 0), dur }
+}
+function drawKept () {
+  const { h: hh, i } = S.kept.order.now
+  const e = lib.get(hh); const f = e.files[i]
+  const cover = dockPicture({ file: f, hit: localCat().byRef.get(key(hh, i)), entry: e })
+  const { at, dur } = comePlace()
+  songButtons().cover = cover
+  fillDock(
+    h('div', { class: 'ficon audio', ...artProps(cover, hh) }, !cover && icon('audio')),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB.eq, SB.mark, f.m.title || f.p.split('/').pop()),
+      h('div', { class: 'ar' }, playingLine(f.m) || e.n),
+      h('div', { class: 'seek' }, h('time', {}, fmtTime(at)), h('input', { type: 'range', min: 0, max: Math.ceil(dur) || 1, value: Math.floor(at), disabled: true, 'aria-label': 'Seek', 'aria-valuetext': fmtTime(at) + (dur ? ' of ' + fmtTime(dur) : '') }), h('time', {}, dur ? fmtTime(dur) : '–:––'))),
+    h('div', { class: 'ctl' }, SB.shuffle, SB.prev, ib('play', 'Play', playKept, { cls: 'go', data: { padStart: '' } }), SB.fwd, SB.repeat, h('i', { class: 'brk' }), SB.queue, DS.full, ib('close', 'Stop', stopAudio)), DS.live)
+  dock.classList.remove('book', 'busy')
+  dock.hidden = false
+  document.body.classList.add('has-dock')
+}
+// A torrent that leaves the library takes its songs along: from the queue, the history and the song that came back.
+lib.onChange(() => {
+  if (!cameBack) return
+  // not songNow: that asks the catalog, which is built again after every change
+  // removed here: gone also when a linked Mote has it, or its turn would add it again without a press
+  const left = DO.leave(S, hh => (ours.has(hh) && !lib.has(hh)) || leftUs(hh))
+  ours = DO.heldOf(S, lib.has)
+  if (!left) return
+  if (left.queued) { // many torrents removed at once are told one by one, and said once
+    goneSoon += left.queued
+    clearTimeout(goneTimer); goneTimer = setTimeout(() => { toast(goneWords(goneSoon)); goneSoon = 0 }, 300)
+  }
+  if (left.dropped) renderDock(); else drawModes()
+})
+let goneSoon = 0; let goneTimer = 0
+function dropKept () { S.kept = null; renderDock() }
+
+/* the queue (playorder.js): what plays before the order goes on, and the dialog that shows both */
+const dockHolds = () => !!(S.play || S.opening || S.kept)
+const queueId = () => 'q' + newSeed().toString(36) + Date.now().toString(36)
+function queueSong (ref, front = false) {
+  const to = enqueue({ queue: S.queue, song: ref, id: queueId(), front, dock: { any: dockHolds(), song: !!SB, ended: audio.ended && !onItsWay() }, repeat: modes().repeat, far: !lib.has(ref.h) })
+  if (to.act === 'play') return void openFile(ref.h, ref.i)
+  if (to.act === 'full') return toast(to.say, 'bad')
+  S.queue = to.queue
+  drawModes()
+  if (to.act === 'step') stepAudio(1); else toast(to.say, 'queued')
+}
+let cleared = null // what clear took, until it is brought back or a queued song plays
+function clearQueue () {
+  const was = cleared = S.queue
+  S.queue = []
+  toast('The queue is empty', '', { label: 'undo', run: () => { if (cleared === was) unclearQueue() } })
+  queueMoved()
+}
+function unclearQueue () {
+  const all = S.queue.length + cleared.length
+  S.queue = unclear(S.queue, cleared)
+  cleared = null
+  const said = backWords(S.queue.length, all)
+  if (all > S.queue.length) toast(said)
+  queueMoved(all > S.queue.length ? '' : said)
+  // pressed in the message, over the open dialog: the button is gone, and the focus belongs in here
+  if (QP && !QP.parentElement.contains(document.activeElement)) QP.parentElement.focus()
+}
+function queueMoved (said) { drawModes(); if (QP && !SB) drawQueue(); if (said) say(said) }
+// What a row says of a song: from the library, else from a linked one; null when neither has it any more.
+function aboutSong ({ h: hh, i }) {
+  const hit = isSong(hh, i) ? localCat().byRef.get(key(hh, i)) : wholeCat().byRef.get(key(hh, i))
+  const al = hit?.kind === 'album' ? hit.item : null
+  const t = al?.versions.flatMap(v => v.tracks).find(t => t.ref.h === hh && t.ref.i === i)
+  return t ? { title: t.title, artist: trackArtist(t, al) || al.artist } : null
+}
+// ... and as a playlist keeps it. t: what the row says, for a song no catalog names
+const namedSong = (ref, t) => songOfTrack({ ref, title: t?.title, artist: t?.artist, ...aboutSong(ref) })
+const NEXT_SHOWN = 20
+let QP = null // the open dialog's content
+// What an order plays: its album or artist, or all the music.
+const sourceName = ({ ctx }) => { const list = ctx.startsWith(LIST_CTX); return sourceWords({ music: ctx === 'music', list, from: list ? lib.playlist(ctx.slice(LIST_CTX.length)) : localCat().byId.get(ctx) }) }
+// In the playing view: beside the stage, or over all but the head.
+function shutQueue (refocus = true) {
+  if (PV.panel.hidden) return
+  PV.panel.hidden = true
+  PV.panel.replaceChildren()
+  QP = null
+  dock.classList.remove('q')
+  PV.q.classList.remove('on'); PV.q.setAttribute('aria-expanded', 'false')
+  LAYERS.shut(shutQueue)
+  if (refocus) PV.q.focus({ preventScroll: true })
+  restSoon()
+}
+function openQueue () {
+  QP = h('div', { class: 'queue' })
+  PV.panel.replaceChildren(QP)
+  PV.panel.hidden = false
+  dock.classList.add('q')
+  PV.q.classList.add('on'); PV.q.setAttribute('aria-expanded', 'true')
+  drawQueue()
+  if (dock.dataset.lay !== 'wide') LAYERS.open(shutQueue)
+  PV.panel.focus({ preventScroll: true })
+  restSoon()
+}
+function showQueue () {
+  document.querySelectorAll('.toast.queued').forEach(t => t.remove()) // what they say is in the list, and on a phone they lie over it
+  if (PV.on) { if (PV.panel.hidden) openQueue(); else shutQueue(); return }
+  const box = h('div', { class: 'queue' })
+  modal(h('h2', {}, 'queue'), box)
+  box.parentElement.addEventListener('closed', () => {
+    if (QP === box) QP = null
+    // the dock was drawn again meanwhile: the button that opened this is another one now
+    queueMicrotask(() => { if (document.activeElement === document.body) [SB?.queue, DS.full].find(b => b?.getClientRects().length)?.focus() })
+  })
+  QP = box
+  drawQueue()
+  box.parentElement.focus() // not on a button: Enter pressed twice on Queue must change nothing
+}
+function drawQueue () {
+  const now = SB && songNow()
+  const had = QP.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const at = had ? [...QP.querySelectorAll('[data-q]')].findIndex(r => r.contains(document.activeElement)) : -1
+  const row = (s, n, acts) => {
+    const about = aboutSong(s)
+    return h('div', { class: 'row trk', data: acts ? { q: s.id } : {} },
+      h('span', { class: 'num' }, n),
+      h('div', { class: 'rmain' + (about ? '' : ' gone') }, h('div', {}, about ? about.title : lostWords(inReach(s), s.loading)), about && h('div', { class: 'rs' }, about.artist)),
+      h('span'), acts && h('span', { class: 'qact' }, acts(about?.title || 'this song')))
+  }
+  const change = (q, said) => { S.queue = q; queueMoved(said) }
+  const move = (s, d, name) => { const q = PO.queueMove(S.queue, s.id, d); change(q, `${name}: ${q.findIndex(e => e.id === s.id) + 1} of ${q.length}`) }
+  const queued = S.queue.map((s, n) => row(s, n + 1, name => [
+    ib('up', 'Move up: ' + name, () => move(s, -1, name), { tip: 'Move up', disabled: n === 0, data: { k: 'up:' + s.id } }),
+    ib('down', 'Move down: ' + name, () => move(s, 1, name), { tip: 'Move down', disabled: n === S.queue.length - 1, data: { k: 'down:' + s.id } }),
+    ib('close', 'Remove: ' + name, () => change(PO.queueDrop(S.queue, s.id), 'Removed ' + name), { tip: 'Remove', data: { k: 'drop:' + s.id } })]))
+  const stands = now && songsFor(now.order)
+  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, reachIn(stands.order))) : []
+  QP.replaceChildren(...[
+    h('h3', {}, 'now playing'),
+    now ? row(now, '') : h('p', { class: 'small' }, 'No music.'),
+    now && modes().repeat === 'one' && h('p', { class: 'small' }, 'Repeat one is on: this song plays again until you press next.'),
+    h('div', { class: 'qhead' }, h('h3', {}, 'next in queue'), S.queue.length > 0
+      ? h('button', { class: 'btn sec sm', type: 'button', data: { k: 'clear', pad: 'skip' }, onclick: clearQueue }, 'clear')
+      : cleared && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'undo', pad: 'skip' }, onclick: unclearQueue }, 'undo')),
+    ...(queued.length ? queued : [h('p', { class: 'small' }, 'Nothing. A song’s menu has play next and add to queue.')]),
+    now && h('h3', {}, 'next from ' + sourceName(now.order)),
+    ...(coming.length ? coming.map((s, n) => row(s, n + 1)) : [now && h('p', { class: 'small' }, 'Nothing: the music ends there.')])
+  ].filter(Boolean))
+  if (!had) return
+  const k = queueFocus(had, at, S.queue)
+  ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
+}
+function stopAudio () { S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); gc(true); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
 audio.addEventListener('play', () => { if (dc && !dc.player) playElement() })
 audio.addEventListener('pause', syncPlayIcon)
+for (const type of ['play', 'pause']) audio.addEventListener(type, () => { restSoon(); drawSounds() })
 audio.addEventListener('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
 audio.addEventListener('pause', () => { savePlace(); drawTime(); mediaPosition() })
 audio.addEventListener('pause', () => {
@@ -5581,8 +6811,10 @@ audio.addEventListener('pause', () => {
 // the page of the book in the dock shows whether it plays
 for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const r = pageRoute(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
 for (const ev of ['play', 'ratechange', 'loadedmetadata']) audio.addEventListener(ev, mediaPosition)
-addEventListener('visibilitychange', () => { if (document.hidden && dk?.book) { savePlace(); lib.flush() } })
-addEventListener('pagehide', () => { if (dk?.book) { savePlace(); lib.flush() } })
+// Out of sight, a page may be closed without another word: what waits to be written goes now, and only if something waits.
+const leaving = () => { if (dk?.book) savePlace(); if (!lib.keepLate()) lib.flush() }
+addEventListener('visibilitychange', () => { if (document.hidden) leaving() })
+addEventListener('pagehide', leaving)
 
 /* ---- the viewing lease: through the bridge, a streamed file is fetched only while a page watches it ---- */
 // js/viewing.js decides; this gathers the theater and the dock. One random client id per page load.
@@ -5595,9 +6827,10 @@ function viewingPlayers () {
     const { playing, ended } = playerState({ hasVideo: !!v, paused: v?.paused, ended: v?.ended, phase: tv.phase, fixing: tv.fixing, holding: tv.player?.holding && !tv.player.closed })
     out.push({ hash: tv.hash, idx: tv.idx, playing, ended, hidden, pausedFor: pausedFor(VW.paused, `t:${tv.hash}:${tv.idx}`, playing, now) })
   }
-  if (S.play) {
+  const file = dockFile(S)
+  if (file) {
     const playing = dockOn() || !audio.currentSrc // a track still being fetched (or converted) counts as playing
-    out.push({ hash: S.play.hash, idx: S.play.idx, playing, ended: audio.ended, hidden, pausedFor: pausedFor(VW.paused, `a:${S.play.hash}:${S.play.idx}`, playing, now) })
+    out.push({ ...file, playing, ended: audio.ended, hidden, pausedFor: pausedFor(VW.paused, `a:${file.hash}:${file.idx}`, playing, now) })
   }
   return out
 }
@@ -5606,14 +6839,43 @@ function viewingNext () {
   const v = pageRoute().view
   return !document.hidden && (v === 'movie' || v === 'show') ? S.next : []
 }
+const nowLine = channelFor(window, 'now')
+let away = false // the app's screen is gone; document.hidden stays false while something plays
+const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; keepPlaces(); updateViewing() }, seen: () => { away = false } })
+// The user's stop in the app's notification: also a film or a song that is still being fetched, held or converted must not begin.
+let restedAt = 0
+function rest () {
+  if (tv) {
+    tv.wantPlay = false
+    if (tv.seek) tv.seek.resume = false
+    if (tv.player && !tv.player.closed) tv.player.pause()
+    tv.video?.pause()
+    if (tv.upnext) { tv.upnext = null; drawUpNext(tv) }
+  }
+  if (S.opening) cancelOpening()
+  restedAt = audioAsk
+  pauseAudio()
+  updateViewing()
+}
+function keepPlaces () {
+  const v = tv?.video
+  if (v && v.currentTime > 0 && isFinite(v.duration)) lib.setProgress(tv.hash, tv.idx, v.currentTime, v.duration)
+  savePlace(); lib.flush()
+}
+function goesOn () {
+  const v = tv?.video
+  return !!S.opening || (dockOn() && dc?.fx?.phase !== 'failed') || (!!tv && (tv.kind === 'video' || tv.kind === 'audio') &&
+    wishes({ failed: !!tv.error, phase: tv.phase, wantPlay: tv.wantPlay, seek: tv.seek, player: tv.player && !tv.player.closed ? tv.player : null, paused: v?.paused, ended: v?.ended }))
+}
 function updateViewing () {
+  tellNow?.(goesOn(), (tv?.video?.currentTime || 0) + (audio.currentTime || 0))
   if (engine.mode !== 'bridge') return
   VW.sender.update(leaseFor(viewingPlayers(), viewingNext()))
 }
 // the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
 setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
-addEventListener('visibilitychange', () => updateViewing())
+addEventListener('visibilitychange', () => { VW.sender.back(document.hidden); updateViewing() })
 // Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
 engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handing() || viewingPlayers().some(p => p.playing && !p.ended))
 setInterval(engine.settle, 1000) // playing in a tab out of sight began or ended
@@ -5625,13 +6887,14 @@ addEventListener('visibilitychange', () => { engine.settle(); if (!document.hidd
 let startOver = false
 addEventListener('pagehide', ev => { if (ev.persisted) startOver = !!(engine.putAway(engine.mode === 'bridge' && handing()) || (engine.mode === 'bridge' && (tv || S.play))) })
 addEventListener('pageshow', ev => {
-  if (!ev.persisted) return
+  VW.sender.back()
+  if (!ev.persisted) { updateViewing(); return }
   if (startOver) { location.reload(); return }
-  engine.comeBack(); if (engine.mode === 'bridge') refreshCache()
+  engine.comeBack(); updateViewing(); if (engine.mode === 'bridge') refreshCache()
 })
 addEventListener('pagehide', () => {
-  if (engine.mode !== 'bridge' || !VW.sender.holds()) return
-  engine.releaseViewing(VW.client); VW.sender.released()
+  if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
+  VW.sender.released()
 })
 audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song) stepSong('end', song); else stepAudio(1) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
@@ -5712,6 +6975,15 @@ async function saveNow (hash, idx, dirHandle) {
     return false
   }
   const f = t.files[idx]
+  if (saver) {
+    const st = { written: 0, total: f.length, abort: new AbortController() }
+    S.dl.set(k, st)
+    try {
+      const done = await saver.file({ hash, index: idx, name: f.name }, { started: () => toast(HOST_TEXT.saving(f.name)), progress: n => { st.written = n }, signal: st.abort.signal })
+      if (done) toast(HOST_TEXT.saved(f.name)); else if (st.abort.signal.aborted) toast('Download cancelled.') // else the user went back
+    } catch (err) { toast(saveFailed(err), 'bad') } finally { S.dl.delete(k) }
+    return
+  }
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
@@ -5883,8 +7155,9 @@ function pluginDeps () {
       resume: () => { if (S.play) resumeDock(); return !!S.play },
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
-      next: () => { stepAudio(1); return !!(S.play || SB) },
-      prev: () => { stepAudio(-1); return !!(S.play || SB) },
+      // a song that came back after a reload is not playing: a plugin does not start it
+      next: () => { if (S.kept) return false; stepAudio(1); return !!(S.play || SB) },
+      prev: () => { if (S.kept) return false; stepAudio(-1); return !!(S.play || SB) },
       subtitles: {
         current: () => tv?.kind === 'video' ? { h: tv.hash, i: tv.idx } : null,
         set: (pid, track) => tv.tracks.set(pid, track), // checked against current() in the same turn (plugin-api.js)
@@ -7148,7 +8421,7 @@ async function loadBridgeInfo () {
     const info = await engine.bridgeInfo()
     if (stillQuit(BR.gone, info)) return BR.info
     BR.info = info; BR.missing = false; BR.gone = null
-    healthInfo(info)
+    healthInfo(info); doorNews(info)
   } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
   const u = BR.info?.update
   if (u?.found && (u.phase === 'ready' || u.phase === 'restarting')) BR.updated = { to: u.found }
@@ -7171,7 +8444,7 @@ function showBridge ({ quiet = false } = {}) {
   document.title = r.view + ' · Mote'
   const head = h('h1', { class: 'display' }, r.view)
   if (engine.mode !== 'bridge') {
-    view.replaceChildren(head, noBridge('No bridge is connected.'), ...(HOST && r.view === 'bridge' ? [h('section', { class: 'shelf' }, hostUpdateRow())] : []))
+    view.replaceChildren(head, noBridge('No bridge is connected.'), ...[doorBox()].filter(Boolean), ...(HOST && r.view === 'bridge' ? [h('section', { class: 'shelf' }, hostUpdateRow())] : []))
     return
   }
   // figures change every few seconds: refresh them while the page is shown, never the form under a cursor
@@ -7260,15 +8533,18 @@ function networkPage () {
   const { lanLink } = bridgeSummary(info)
   const lan = lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, lanLink), ' and then pair with the bridge’s link.')
   const groups = (settingsModel(info) || []).filter(g => g.tab === 'network')
+  const door = doorField(info)
   const draw = g => h('fieldset', { class: 'bgroup' },
     h('legend', {}, g.label),
     g.id === 'devices' && h('p', { class: 'small' }, 'Who is connected is under ', h('a', { class: 'link', href: href.devices(), data: { k: 'bn-devices' } }, 'devices'), '.'),
-    g.fields.map(f => bridgeField(f, f.key === 'lan' ? lan : null)))
+    g.fields.map(f => bridgeField(f, f.key === 'lan' ? lan : null)),
+    g.id === 'devices' && door)
   const [left, right] = [['speed', 'devices'], ['peers', 'inout']].map(ids => groups.filter(g => ids.includes(g.id)))
   return [
     h('p', { class: 'small' }, 'How the bridge connects. Saved by the bridge, for every browser paired with it. ', docsLink('what each setting does', 'bridge', 'settings')),
     bridgeBar(info),
     groups.length > 0 && h('form', { class: 'bset bcols', onsubmit: ev => ev.preventDefault() }, [left, right].map(col => h('div', { class: 'bcol' }, col.map(draw)))),
+    !groups.some(g => g.id === 'devices') && door,
     !groups.some(g => g.fields.some(f => f.key === 'lan')) && lan // no settings to stand under, still open to the network
   ]
 }
@@ -7289,15 +8565,26 @@ function drawThrough () {
 const APP = { channel: channelFor(window, 'update'), state: updateState(null) }
 const appHeard = v => { APP.state = updateState(v); showBridge({ quiet: true }) }
 if (APP.channel) watchUpdate(APP.channel, appHeard)
-const askApp = call => APP.channel.ask(call).then(appHeard, e => appHeard({ ...APP.state, phase: 'failed', error: e.message }))
+const askApp = (call, args) => APP.channel.ask(call, args).then(appHeard, e => appHeard({ ...APP.state, phase: 'failed', error: e.message }))
+// Installing ends Mote: what is not written yet goes to disk first, and what plays here is said, also a film that only loads or converts.
+async function pressApp (call) {
+  if (call !== 'update.install') return askApp(call)
+  await lib.flush().catch(() => {})
+  return askApp(call, { busy: goesOn() })
+}
 function hostUpdateRow () {
   const r = appUpdateRow(HOST, APP.state)
   return [
     h('h3', { class: 'bh3' }, 'updates'),
     h('p', { class: 'small' }, r.line, r.link && [' ', extLink(r.link.href, r.link.text)]),
     APP.channel && r.button && h('div', { class: 'actions' },
-      h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: r.busy || null, onclick: () => askApp(r.button.call) }, r.button.label),
-      h('span', { class: 'small', role: 'status' }, r.text))
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: r.busy || null, onclick: () => pressApp(r.button.call) }, r.button.label),
+      h('span', { class: 'small', role: 'status' }, r.text)),
+    APP.channel && r.auto && h('div', { class: 'bfield', data: { pad: 'no' } },
+      h('label', { class: 'opt', for: 'br-auto' },
+        h('input', { id: 'br-auto', type: 'checkbox', checked: r.auto.on || null, data: { k: 'br-auto' }, 'aria-describedby': 'br-auto-n', onchange: ev => askApp('update.auto', { on: ev.target.checked }) }), AUTO_LABEL),
+      h('small', { id: 'br-auto-n' }, r.auto.note)),
+    APP.channel && r.last && h('p', { class: 'small' }, r.last)
   ]
 }
 
@@ -7353,20 +8640,33 @@ async function quitNow () {
   showBridge({ quiet: true })
 }
 
-function askNewPairing () {
-  confirmBox('new pairing?', [
-    h('p', {}, 'Every page paired with this bridge, this one included, loses it. Use this if the bridge’s link reached someone it should not have.'),
-    h('p', {}, 'The bridge restarts and opens its new pairing link on its own computer.')
-  ], [{ label: 'new pairing', danger: true, run: () => newPairing() }])
+// only: just the choice that also closes out this computer's browsers
+function askNewPairing (only = false) {
+  const plan = pairingPlan(BR.info, mayAsk(thisPage()))
+  confirmBox('new pairing?', plan.lines.map(x => h('p', {}, x)), [
+    !only && { label: 'new pairing', danger: true, run: () => newPairing(false, plan) },
+    plan.out && { label: CLOSE_OUT, danger: true, run: () => newPairing(true, plan) }
+  ].filter(Boolean))
 }
 
-async function newPairing () {
-  try { await engine.rotatePairing() } catch (e) { toast(bridgeError(e.status, e.message), 'bad'); return }
+async function newPairing (close, plan) {
+  let made
+  try { made = await engine.rotatePairing(close) } catch (e) {
+    toast(pairingFailed(bridgeError(e.status, e.message), e.doorShut), 'bad')
+    if (e.doorShut) loadBridgeInfo().then(() => showBridge({ quiet: true }), () => {})
+    return
+  }
+  const proof = made?.proof ?? null
+  PROOF.keep(proof) // for every press from now on, in every tab, whichever choice it was
+  D.old = proof && engine.liveToken() // an older bridge gives no proof: the other tabs then stay as they always did
   engine.forgetBridge()
   BR.info = null
+  const back = plan.back && !close
+  if (back) sayDoor('back')
+  else toast(close ? 'The bridge has a new pairing. Its link opens in the default browser of its computer.' : plan.after)
   renderMode()
-  toast('The bridge has a new pairing link. Open it from the bridge’s computer to pair this page again.')
   showBridge({ quiet: true })
+  if (back) comeBackIn(proof); else sayOver(D.old, 'ended')
 }
 
 function pendingBar (info, plan) {
@@ -7404,6 +8704,30 @@ function bridgeField (f, under = null) {
   return h('div', { class: 'bfield' },
     h('label', { class: 'field', for: id }, f.label, h('span', { class: 'bin' }, input, f.unit && h('span', { class: 'unit' }, f.unit))),
     note)
+}
+
+// Browsers that connect by themselves (door.js): not one of the settings, it has a file and a request of its own.
+function doorField (info) {
+  const m = doorModel(info, Date.now() / 1000)
+  if (!m) return null
+  const id = 'bset-door'; const err = BR.errors.door
+  return h('div', { class: 'bfield', data: { pad: 'no' } },
+    h('label', { class: 'opt', for: id },
+      h('input', { id, type: 'checkbox', checked: m.on || null, disabled: !!BR.busy || null, data: { k: id }, 'aria-describedby': id + '-n', onchange: ev => saveDoor(ev.target.checked) }), DOOR_LABEL),
+    h('small', { id: id + '-n', class: err ? 'bad' : '' }, err || [m.help, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves', 'bset-more-door'),
+      m.lines.map(l => h('span', { class: 'bnote' }, l))]),
+    m.again && h('p', { class: 'small' }, h('button', { class: 'link', type: 'button', data: { k: 'door-again' }, onclick: () => saveDoor(true) }, 'try again')),
+    m.out && h('p', { class: 'small' }, 'To close them out as well: ', h('button', { class: 'link', type: 'button', data: { k: 'door-out' }, onclick: () => askNewPairing(true) }, CLOSE_OUT)))
+}
+async function saveDoor (on) {
+  if (BR.busy) return
+  BR.busy = 'door'; delete BR.errors.door
+  try { BR.info = await engine.setDoor(on ? turnOn(thisPage()) : { on: false }); doorNews(BR.info); toast('Saved.') } catch (e) {
+    BR.errors.door = e.message || 'not saved'
+    if (e.status === 409) await loadBridgeInfo().catch(() => {}) // none here any more: the control goes
+  }
+  BR.busy = null
+  showBridge({ quiet: true })
 }
 
 async function saveBridgeField (key, raw) {
@@ -7493,6 +8817,7 @@ async function loadRemotes () {
 // A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
 function sourcesMoved (was) {
   if (sourcesSig() === was) return
+  drawModes() // a queued song may be there again, or away
   const r = pageRoute()
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (calm && REFRESH_VIEWS.has(r.view)) refreshSection()
@@ -8376,10 +9701,13 @@ const coarse = () => matchMedia('(pointer: coarse)').matches
 // one painted frame; a hidden tab paints none, so a timer stands in
 const frame = () => new Promise(resolve => { requestAnimationFrame(() => setTimeout(resolve, 0)); setTimeout(resolve, 100) })
 
-function downloadBytes (bytes, name) {
+// -> false when the user did not want it after all: only the app can know that
+async function downloadBytes (bytes, name) {
+  if (saver) return saver.bytes(bytes, name)
   const a = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), download: name, hidden: true })
   document.body.append(a); a.click(); a.remove()
   setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+  return true
 }
 
 /** A library file from anywhere: read here, or kept until the backup page opens. */
@@ -8477,10 +9805,17 @@ function exportColumn () {
     h('fieldset', { class: 'ioparts' }, h('legend', { class: 'sr' }, 'what to include'), shown.map(opt)),
     h('p', { class: 'small never' }, IO_TEXT.never),
     h('div', { class: 'iosave' },
-      h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: () => {
+      h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: async () => {
         if (!IO.ex.bytes) return
-        downloadBytes(IO.ex.bytes, name)
-        IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
+        if (saver) {
+          let said
+          try { said = await downloadBytes(IO.ex.bytes, name) ? HOST_TEXT.saved(name) : '' } catch (err) { said = saveFailed(err) }
+          IO.ex.status = said; IO.ex.alert = false
+          if (said !== HOST_TEXT.saved(name)) { updateSave(); return }
+        } else {
+          downloadBytes(IO.ex.bytes, name)
+          IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false
+        }
         // the keys were asked for in that file only
         // (the button is off while the next file is made: the focus comes back to it then)
         if (parts.keys) { parts.keys = false; showBackup({ quiet: true }); repack(); IO.ex.refocus = true }
@@ -8577,7 +9912,7 @@ async function runImport () {
       try {
         // a backup that is too large to import again would be no backup: packBackup keeps it under the limit
         const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || [], { settings: true }))
-        downloadBytes(bytes, libFileName(new Date(), 'before-import'))
+        if (!await downloadBytes(bytes, libFileName(new Date(), 'before-import'))) throw new Error('not saved') // nothing is replaced without it
       } catch {
         Object.assign(IO, { stage: 'preview', status: '', error: IO_TEXT.backupFailed, progress: null })
         showBackup({ quiet: true }); return
@@ -8778,7 +10113,17 @@ const STORE_WORDS = {
   quota: 'Browser storage is full: older thumbnails were dropped and new ones are not kept.',
   write: 'Could not save file lists in this browser. They are listed again when a torrent opens.'
 }
-lib.onError(kind => { const k = STORE_WORDS[kind] ? kind : 'index'; if (!warned.has(k)) { warned.add(k); toast(STORE_WORDS[k], 'bad') } })
+lib.onError(kind => {
+  const k = STORE_WORDS[kind] ? kind : 'index'; if (!warned.has(k)) { warned.add(k); toast(STORE_WORDS[k], 'bad') }
+})
+// It stays until somebody has seen it: after a reload nothing would say so again. One message, whatever number of lists.
+const PUSHED = { names: new Set(), box: null }
+lib.onPushedOut(names => {
+  for (const n of names) PUSHED.names.add(n)
+  PUSHED.box?.remove()
+  const closed = () => { PUSHED.names.clear(); PUSHED.box = null }
+  PUSHED.box = toast(pushedLine([...PUSHED.names]), 'bad', { label: 'backup', stay: true, closed, run: () => { closed(); location.hash = href.backup() } })
+})
 // Above the start: from here on the module waits, and what runs meanwhile finds every const and let ready (lint:
 // names/ready-before-start).
 const SY = { status: null, reported: false }
@@ -8807,10 +10152,11 @@ addEventListener('storage', e => { hearing.then(() => e.key === MANIFEST ? lib.r
 
 // Detail (file lists, thumbnails) lives in IndexedDB; navigator.locks keeps two tabs from writing
 // the index at the same moment. Without either the library still works (see library.js).
-const idb = await openIdb()
+const idb = await openAtStart(globalThis.indexedDB, { toast, reload: () => location.reload() })
 lib.configure({
   backend: idb,
-  lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined
+  lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined,
+  spare: [NOW_KEY] // the player's state gives way to the library and the playlists
 })
 await lib.load()
 // Audiobooks indexed before .m4b was known as audio: their file lists are read again, once per browser.
@@ -8845,6 +10191,7 @@ async function connectSync (st) {
   await sync.connect(st?.library ?? null)
 }
 await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
+comeBack() // not before: a press on play goes to the bridge, or to the page when there is none
 await soon(refreshCache()) // what is on disk, so the first view already marks it; a bridge that does not answer never holds the view back
 platform = await currentPlatform()
 renderMode()
@@ -8966,6 +10313,43 @@ if ('launchQueue' in window) {
     const at = addressLink(target) // its key never enters the address
     if (at) return openLink(at.link)
     if (target && target !== location.hash) location.hash = target
+  })
+}
+
+// The same from the Android app: what another app handed to it, never a link that carries a key (handed.js).
+// Any app in front can send something without a press here, so: one question, a newer one in its place, and before the answer nothing is in
+// the library, no tracker is asked, no swarm joined, and what plays goes on. A dialog the user has open is not taken away for it.
+// The name is the sender's word, so the hash stands beside it; and since the question can come, or change, under a finger, "open" waits a second.
+function askHanded (it, run) {
+  const open = $('#modal').firstElementChild
+  if (open && open !== HANDED.dlg) {
+    if (!HANDED.next) open.addEventListener('closed', () => setTimeout(() => { const next = HANDED.next; HANDED.next = null; askHanded(...next) }), { once: true })
+    HANDED.next = [it, run]
+    return
+  }
+  const short = it.hash?.slice(0, 12)
+  confirmBox(`Open ${it.name || short}?`, [
+    h('p', {}, it.hash && it.name ? 'Another app sent it and calls it so.' : 'Another app sent it.'),
+    short && it.name ? h('p', {}, 'Its hash begins with ', h('code', { class: 'mono' }, short), '.') : null
+  ], [{ label: 'open', id: 'handed-open', run, padNo: true }])
+  HANDED.dlg = $('#modal').firstElementChild
+  const press = $('#handed-open')
+  press.disabled = true
+  setTimeout(() => { press.disabled = false }, 1000)
+}
+const takeLine = channelFor(window, 'take')
+if (takeLine) {
+  createTaker(takeLine, {
+    async text (text) {
+      const it = await handedText(text)
+      if (!it) return toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
+      askHanded(it, () => { if (location.hash === it.target) route(); else location.hash = it.target })
+    },
+    async file (f) {
+      if (fileKind(f.name) === 'library') return askHanded({ name: 'a library file' }, () => openLibraryFiles([f]))
+      askHanded(await handedTorrent(new Uint8Array(await f.arrayBuffer())) || { name: 'a .torrent file' }, () => openTorrentFile(f))
+    },
+    failed: () => toast('Could not read what the other app sent. Try again.', 'bad')
   })
 }
 
@@ -9099,8 +10483,10 @@ function padDrawLive () {
 function padLayer () {
   if (scopeOpen()) return $('#scope-menu')
   if (DK.menu) return diskMenu
+  if (ROW.menu) return rowMenuEl
   if (!$('#modal').hidden) return $('#modal')
   if (!theater.hidden) return theater
+  if (!PV.panel.hidden && dock.dataset.lay !== 'wide') return PV.panel // it covers the rest
   if (dock.classList.contains('full')) return dock
   return document.body
 }
@@ -9109,10 +10495,11 @@ function padCtx () {
   return {
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
-    menu: scopeOpen() || !!DK.menu,
+    menu: scopeOpen() || !!DK.menu || !!ROW.menu,
     typing: !!fieldKind(padField(a)),
     book: !!S.play && !!dk?.book,
     dock: !!S.play || !!SB,
+    queue: !PV.panel.hidden,
     full: dock.classList.contains('full'),
     focused: padLayer().contains(a) && padTarget(a),
     offer: !theater.hidden && !!tv?.upCard
@@ -9278,7 +10665,7 @@ function padAfterDraw () {
     padRing()
   }
 }
-function padDrawn () { if (document.body.classList.contains('pad') && !PAD.drawT) PAD.drawT = requestAnimationFrame(padAfterDraw) }
+function padDrawn () { if (document.body.classList.contains('pad') && !PAD.drawT) PAD.drawT = requestAnimationFrame(() => quietly(padAfterDraw)) }
 new MutationObserver(padDrawn).observe(view, { childList: true, subtree: true })
 for (const el of [theater, dock, $('#modal'), $('#subnav')]) new MutationObserver(padDrawn).observe(el, { childList: true, subtree: true })
 // focus moved by other means (a dialog opening, the page's own restore): the ring follows or goes
@@ -9328,6 +10715,7 @@ function padVolume (k) { const m = padMedia(); if (!m) return false; m.muted = f
 
 function padKey (k) {
   PAD.land = '' // a press after a search or home: focus on its start is no longer wanted (they ask again)
+  if (PV.on && stirView() && padOnlyWakes(k)) return true
   const act = padAction(k, padCtx())
   if (!act) return false
   const [verb, arg] = act.split(':')
@@ -9442,10 +10830,12 @@ function padPlay () {
       art: padPic(f?.th || e?.th), shape: 'poster', prev: !!prev, next: !!next, fill: theater.classList.contains('fill'), subs: subsOf(v.textTracks)
     }, now)
   }
-  if (SB && onItsWay()) { // a song that is not there yet, or never will be: the phone can go past it
-    const e = lib.get(S.opening.hash); const f = e?.files?.[S.opening.idx]
+  if (SB && (S.kept || onItsWay())) { // a song that is not there yet, or never will be: the phone can go past it; or one that came back
+    const { h: hh, i } = songNow()
+    const e = lib.get(hh); const f = e?.files?.[i]
+    const place = S.kept && comePlace()
     return playState({
-      kind: 'audio', title: f?.m.title || f?.p.split('/').pop() || '', sub: f?.m.artist || e?.n || '', pos: 0, dur: 0, paused: true, loading: true, vol: audio.volume, muted: audio.muted,
+      kind: 'audio', title: f?.m.title || f?.p.split('/').pop() || '', sub: f?.m.artist || e?.n || '', pos: place?.at || 0, dur: place?.dur || 0, paused: true, loading: !place, vol: audio.volume, muted: audio.muted,
       art: padPic(SB.cover), prev: true, next: SB.next
     }, now)
   }

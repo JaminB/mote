@@ -119,19 +119,60 @@ In the dock the same converter plays audio the browser cannot (WMA, APE, WavPack
 
 A song you press plays in the dock, and its album goes on after it. An album's and an artist's page have **play**, which starts at the first song and goes on in order, and **shuffle**. **shuffle all**, at the top of the music view, plays all the music in your library in a random order.
 
-- **Shuffle** in the dock (or `S`) mixes what you are listening to: the album, the artist or all your music. Every song plays once before the end, also when songs are added or their tags are read meanwhile. Mote tries to play no more than two songs of one artist in a row; when most of the songs are by one artist, more can follow each other. In an artist's own songs, the same holds for albums. The song that plays goes on, and a new order starts from it.
+- **Shuffle** in the dock (or `S`) mixes what you are listening to: the album, the artist, the playlist or all your music. Every song plays once before the end, also when songs are added or their tags are read meanwhile. Mote tries to play no more than two songs of one artist in a row; when most of the songs are by one artist, more can follow each other. In an artist's own songs, the same holds for albums. The song that plays goes on, and a new order starts from it.
 - **Repeat** (or `R`) goes from **Repeat off** to **Repeat all** to **Repeat one**. **Repeat all** starts again at the end, with shuffle in a new order that does not begin with the song you just heard. **Repeat one** plays the same song again when it ends; next still goes on to another.
 - **Previous track** starts the song again after its first 3 seconds, and goes back to the song before when pressed earlier than that. With shuffle it goes back through the last 50 songs as you heard them, and next then plays them again in the same order. A song that never started is not among them.
-- **F** opens the full-screen player. On a window up to 900 pixels wide, Shuffle and Repeat are only there; while one of them is on, its sign stands before the song's title in the bar.
+- **F** opens the [playing view](#the-playing-view). On a window up to 900 pixels wide, Shuffle, Repeat and the queue's button are only there; while Shuffle or Repeat is on, its sign stands before the song's title in the bar.
 - **Previous track** and **Next track** also work while a song is still loading, so you can go past one that nobody shares. Mote does not skip it by itself.
 
-**play** turns shuffle off; a song you press leaves it as it is. This browser remembers whether shuffle and repeat are on. The order itself is forgotten when you reload the page.
+### The playing view
+
+**Full screen** in the dock (or `F`) opens a view of its own for music. At the top you choose the picture. Below it are the cover and the song's words, very large, and at the bottom the title, what it plays from (an album, an artist, a playlist or all your music), the bar and the buttons.
+
+- **Cover** is a still picture. **Words**, **tiles**, **bars**, **disc** and **ridge** move with the music. This browser remembers your choice. See [Pictures that move](#pictures-that-move).
+- **Queue** (or `Q`) opens the queue beside the picture, or over it on a phone and in a narrow window.
+- **More** has **add to playlist…**, **share**, **download**, **speed** and **stop**.
+- After 30 seconds without a key, a press or a move, the buttons leave and the picture fills the view. Any of them brings the buttons back. A key does only that, except the ones for play or pause, next and previous. The buttons stay while the music is paused or loading, and while the queue, a menu or a dialog is open.
+- `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
+
+The cover is at first the small picture Mote keeps. When the song's file holds a larger one, it takes that one's place once the song has loaded. It is read from the file that plays, only when Mote may read tags and covers from files, and is not stored. Nor is it read when your browser says that you save data or use mobile data; Safari and Firefox do not tell Mote.
+
+#### Pictures that move
+
+In Chrome, Edge and other browsers built on Chromium the pictures follow the sound. Other browsers do not let Mote hear what they play: there the pictures move slowly with the song's clock. To have that everywhere, turn off **picture follows the sound** under **More**. The sound itself is not touched, and nothing of it is kept or sent.
+
+The pictures are made so that no large part of them flashes more than three times a second, the limit web standards set to protect people who can get a seizure from flashing light. This is a rule of the design, checked by automatic tests, and not a medical promise: if flashing light is a risk for you, keep **cover**. With your system set to reduce motion, each picture stands still, one per song.
+
+A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen nothing is drawn, and nothing of the sound is captured until you choose a picture that moves.
+
+An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome only, not on a phone or with a remote.
+
+### The queue
+
+The queue holds songs you want to hear before the music goes on. The button with the three dots at the end of a song's row, on an album's page, in a [playlist](library.md#playlists) and in search results, has these entries:
+
+- **play next** puts the song in front of the queue.
+- **add to queue** puts it at the end.
+
+With nothing in the dock, or when the music has ended, both play the song at once. With **Repeat one** on, press next to get to the queue. The queue takes up to 200 songs.
+
+Queued songs play in the queue's own order, also with shuffle on, and each from its beginning. Then the album, artist or shuffled music goes on where it was. **Repeat all** does not repeat them. **Previous track** goes back to them too, and one you go back from returns to the front of the queue. When the queue is full, it plays after the queue instead.
+
+**Queue** in the dock (or `Q`) shows what is playing, what is queued and the next songs after that. There you can move a queued song up or down, remove it, or **clear** the queue; **undo** brings the cleared songs back, as many as fit beside those you added since.
+
+The queue stays when you press another song or stop the music. It does not play into an audiobook: queued songs wait until you play music again. It comes back when you reload the page. A queued song that only a linked library has is added to yours when its turn comes. While that library is not connected, its songs are passed over and stay in the queue. Songs that are in no library any more leave the queue, and so do those of a torrent you remove, also when a linked library still has it. Mote says how many. A song you queue from the linked library after that stays.
+
+### What is remembered
+
+**play** turns shuffle off; a song you press leaves it as it is. This browser remembers whether shuffle and repeat are on.
+
+After a reload the song you listened to stands in the dock again, paused where you left it, with its order, the songs heard before it and the queue. A playlist goes on too, as it is by then. Nothing is fetched until you press play, and headset and lock-screen buttons work only from then on. **Stop** forgets the song and keeps the queue, and so does playing an audiobook. A torrent you remove takes its songs along. This is kept in this browser only; with two tabs open, the tab that changed something last counts. When the browser's storage is full, it gives way to your library, and the player is empty after the next reload.
 
 With shuffle or repeat on, each song that follows starts at its beginning. With both off, a song you left half way goes on from there, as it does when you press it.
 
-Only music in your library is played this way. Songs that only a linked library has are left out until you add them; **play** or **shuffle** on an album of a linked library adds the torrent it starts with. Audiobooks, other sound files and files a plugin has claimed are never shuffled or repeated.
+Only music in your library is played this way. Songs that only a linked library has are left out until you add them, except in a playlist, where one is added to your library when its turn comes; **play** or **shuffle** on an album of a linked library adds the torrent it starts with. Audiobooks, other sound files and files a plugin has claimed are never shuffled or repeated.
 
-The previous and next buttons of a [remote](remotes.md), a headset or a keyboard, and of a plugin that controls the player, follow the same order. The order is covered by tests; the buttons, keys and layout have not been checked in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+The previous and next buttons of a [remote](remotes.md), a headset or a keyboard, and of a plugin that controls the player, follow the same order. The order is covered by tests, and the buttons, keys and layout have been checked in headless Chrome; headset and lock-screen buttons, a phone and a remote have not been tried.
 
 ## Audiobooks
 
@@ -151,7 +192,7 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Where | Key | What it does |
 | --- | --- | --- |
 | Everywhere but the player and dialogs | `/` | go to the search box |
-| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the player, then the full-screen dock |
+| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the player, the queue in the playing view, then the full-screen dock |
 | Video player | `Space` or `K` | play or pause |
 | Video player | `Left`, `Right` | back or ahead 10 seconds |
 | Video player | `F` | full screen |
@@ -160,7 +201,8 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Music in the dock | `Shift+Left`, `Shift+Right` | the previous or next song |
 | Music in the dock | `S` | shuffle on or off |
 | Music in the dock | `R` | repeat: off, all, one |
-| Music in the dock | `F` | the full-screen player, and back |
+| Music in the dock | `Q` | the queue; in the playing view, open or closed |
+| Music in the dock | `F` | the [playing view](#the-playing-view), and back |
 | Audiobook in the dock | `Space` or `K` | play or pause |
 | Audiobook in the dock | `Left`, `Right` | back or ahead 30 seconds |
 | Audiobook in the dock | `Shift+Left`, `Shift+Right` | the previous or next chapter |

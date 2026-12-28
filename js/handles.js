@@ -93,6 +93,19 @@ export function createConnector ({ live, connecting, find, add, attach }) {
   return connect
 }
 
+/**
+ * May the page let go of this torrent? used: { open: its page is, playing, video, saving, opening: its song or chapter is on its
+ * way, waiting: the background queue connected it, peeking: a read of it is under way, asked: keep or warm waits for its details }.
+ * ready: its file list is there. looking: only one still without it (an opening was stopped, or another took its place:
+ * the bridge must not go on looking; one that is ready keeps until the next page, a press may come back to it).
+ * -> 'go' | 'peeked': once that read is done | null: no
+ */
+export function letGo ({ open, playing, video, saving, opening, waiting, peeking, asked }, { ready = false, looking = false } = {}) {
+  if (open || playing || video || saving || opening || waiting || (looking && ready)) return null
+  if (peeking) return 'peeked'
+  return asked ? null : 'go'
+}
+
 export const STUCK_AFTER = 20 // s a player waits for file details the bridge already has before it asks again
 export const MAX_REOPENS = 3 // times one opening is tried again
 

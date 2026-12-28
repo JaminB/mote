@@ -17,7 +17,7 @@ const BOOK_SHIFT = { ArrowLeft: 'book-prev', ArrowRight: 'book-next' }
 //   music      a song is in the dock, or on its way there: the same, and its letters work with the focus on a control
 //              too, since the press that started a song leaves the focus on its title. Not while a menu is open. A key
 //              held down acts once ('held' does nothing)
-const MUSIC_KEYS = { ' ': 'music-toggle', k: 'music-toggle', f: 'dock-full', s: 'music-shuffle', r: 'music-repeat' }
+const MUSIC_KEYS = { ' ': 'music-toggle', k: 'music-toggle', f: 'dock-full', s: 'music-shuffle', r: 'music-repeat', q: 'music-queue' }
 const MUSIC_SHIFT = { ArrowLeft: 'music-prev', ArrowRight: 'music-next' }
 function musicKey (ev, ctx) {
   const letter = ev.key !== ' ' && ev.key.length === 1
@@ -30,6 +30,9 @@ const THEATER_LETTERS = { k: 'toggle', f: 'fullscreen', n: 'next', p: 'prev' }
 const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'seek-forward' }
 
 const GLOBAL_KEYS = { '/': 'focus-search' }
+
+/** The topmost layer, which Escape closes; so do Back in the Android app and the browser's own way out of full screen. */
+export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : null
 
 /**
  * Every key keyAction answers, by where it works: what docs/playing.md must describe (test/docs-content.test.js
@@ -44,6 +47,7 @@ export const SHORTCUT_KEYS = Object.freeze({
   musicShift: Object.freeze(Object.keys(MUSIC_SHIFT))
 })
 
+//   queue      the queue is open in the playing view, full: the dock fills the window
 //   menu       a menu (the library scope switch) is open: it is the topmost layer
 //   remote     the remote is open over the page: 'in' (the focus is in it, or it covers the page) |
 //              'out' (on something of the page) | 'none' (nowhere: the page's player does not answer) | falsy.
@@ -52,7 +56,7 @@ export function keyAction (ev, ctx = {}) {
   const key = ev?.key
   if (!key) return null
   // a modal (share, open) can sit above the theater: Escape closes the topmost layer
-  if (key === 'Escape') return ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.theater ? 'close-theater' : ctx.full ? 'dock-full' : ctx.remote ? (ctx.typing ? (ctx.remote === 'in' ? 'leave-field' : null) : 'close-remote') : null
+  if (key === 'Escape') return closes(ctx) || (ctx.remote ? (ctx.typing ? (ctx.remote === 'in' ? 'leave-field' : null) : 'close-remote') : null)
   if (ev.ctrlKey || ev.metaKey || ev.altKey || ctx.typing || ctx.modal || ctx.remote === 'in') return null
   if (ctx.theater) {
     if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]

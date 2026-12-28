@@ -1,0 +1,83 @@
+# Builds the bridge as the library inside Mote's Android app (android/bridge-jni) and checks it. Publishes nothing:
+# the app's own workflow builds it again and packs it.
+name: Android bridge
+
+on:
+  push:
+    branches: ['android-*']
+    paths: &paths ['bridge/**', 'android/bridge-jni/**', 'android/size-budget.txt', '.github/workflows/android-bridge.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs', 'scripts/elf-align.mjs', 'scripts/no-updater.mjs']
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-bridge-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MOTE_SITE: https://mote.watch
+  CARGO_TERM_COLOR: always
+  # A panic must end the bridge and not the app around it; the crate refuses to be built otherwise.
+  CARGO_PROFILE_RELEASE_PANIC: unwind
+  NDK: 29.0.14206865
+
+jobs:
+  library:
+    name: Library (arm64, x86_64)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+      - name: The NDK
+        run: |
+          [ -d "$ANDROID_HOME/ndk/$NDK" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Short source paths
+        run: |
+          cargo fetch --locked
+          node ../scripts/bridge-paths.mjs env aarch64-linux-android | tee -a "$GITHUB_ENV"
+      - run: cargo fmt -p mote-bridge-jni --check
+      - name: Inside an app, without the updater
+        run: |
+          cargo test --locked --no-default-features host:: | tee host-tests.txt
+          grep -Eq '^test result: ok\. [1-9]' host-tests.txt || { echo '::error::no test ran'; exit 1; }
+          rm host-tests.txt
+      - run: cargo ndk -t arm64-v8a -P 26 clippy -p mote-bridge-jni --locked -- -D warnings
+      - run: cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
+      - name: It exports the app's five functions and nothing else
+        run: |
+          nm=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-nm)
+          want=$(printf 'Java_watch_mote_bridge_NativeBridge_%s\n' start status stop verify waitForChange)
+          for so in ../android/native/*/libmote_bridge_jni.so; do
+            got=$("$nm" -D --defined-only --format=just-symbols "$so" | sort)
+            [ "$got" = "$want" ] || { echo "::error::$so exports:"; echo "$got"; exit 1; }
+          done
+      - name: The desktop bridge's updater is not in it
+        run: node ../scripts/no-updater.mjs ../android/native/*/libmote_bridge_jni.so
+      - name: 16 KB pages
+        run: node ../scripts/elf-align.mjs ../android/native/*/*.so
+      - name: No build machine paths in it
+        run: for so in ../android/native/*/*.so; do node ../scripts/bridge-paths.mjs check "$so"; done
+      - name: Size budget
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p ../out
+          for abi in arm64-v8a x86_64; do cp "../android/native/$abi/libmote_bridge_jni.so" "../out/libmote_bridge_jni-$abi.so"; done
+          node ../scripts/bridge-size.mjs ../out --budget android/size-budget.txt

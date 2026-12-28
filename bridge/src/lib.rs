@@ -9,19 +9,29 @@
 #[macro_use]
 mod log;
 mod api;
+mod browser;
 mod cache;
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
+mod door;
 mod downloads;
+// Here and below: parts that only the bridge's own updater uses.
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod fetch;
 mod health;
 mod healthnet;
+#[cfg(any(windows, target_os = "linux"))]
+mod hello;
 #[allow(dead_code)] // the program has no host
 pub mod host;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod install;
 mod library;
 mod licenses;
 mod meet;
 mod nearby;
 mod netguard;
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there
+mod owner;
 mod pairing;
 mod paths;
 mod peers;
@@ -35,16 +45,24 @@ mod relay_pull;
 mod remotes;
 mod settings;
 mod share;
+#[allow(dead_code)] // android/bridge-jni asks it too
+pub mod signature;
 mod space;
 mod ssdp;
 mod steady;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod store;
 mod streams;
 mod stuck;
 mod tickets;
 mod trackers;
 mod tracklist;
+#[cfg(feature = "self-update")]
 mod update;
+#[cfg(not(feature = "self-update"))]
+#[path = "no_update.rs"]
+mod update;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
 
 use librqbit::{
@@ -89,7 +107,7 @@ fn sites(arg: Option<String>, site: &str, also: Option<&str>) -> (String, Vec<St
     (site, origins)
 }
 
-/// librqbit's own state, inside the cache directory.
+/// librqbit's own state, inside `Dirs::engine`.
 pub(crate) const SESSION_DIR: &str = ".session";
 
 pub(crate) struct App {
@@ -98,6 +116,13 @@ pub(crate) struct App {
     pub port: u16,
     /// The origins a request may come from (`sites`), compared whole.
     pub origins: Vec<String>,
+    /// What the app this runs in calls the device; `None`: the computer's own name (`name`).
+    pub device: Option<String>,
+    /// The cache limit while the owner has set none; where it goes by the disk (`Space::counts`), that at the
+    /// start.
+    pub cache_default: u64,
+    /// The limit is to be worked out anew, by the disk as it is from then on (`api::limit_from_disk`).
+    pub limit_due: Mutex<Option<std::time::Instant>>,
     /// `--lan`: listening on all interfaces so a phone on the same network can use it.
     pub lan: bool,
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
@@ -131,6 +156,11 @@ pub(crate) struct App {
     pub started: u64,
     /// What the page saved (`<data>/settings.json`); `None` without a persistent data directory.
     pub settings: Option<Mutex<settings::Settings>>,
+    /// Whether browsers here may find this bridge by themselves; `None` where they never can.
+    pub door: Option<Mutex<door::Door>>,
+    /// One at a time opens or closes it (`hello::follow`).
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    pub door_op: tokio::sync::Mutex<()>,
     /// The process id of another bridge that holds the data directory (this one then runs in a temp dir).
     pub held_by: Option<u32>,
     /// What is in effect now: start-time fields as this run started, live fields as last applied.
@@ -218,6 +248,13 @@ pub(crate) struct App {
     pub health: Arc<healthnet::Health>,
 }
 
+impl App {
+    /// This computer's name, as other bridges see it. Empty when nothing usable is known.
+    pub fn name(&self) -> String {
+        self.device.clone().unwrap_or_else(share::host_name)
+    }
+}
+
 /// The flags whose value says which page is trusted or where data goes. Left out by a slip (`--site=x`, or
 /// nothing after it) they would fall back to the built-in pages or the usual folders without a word.
 const NEED_VALUE: [&str; 4] = ["--site", "--data-dir", "--cache-dir", "--keep-dir"];
@@ -247,6 +284,49 @@ fn check_args(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the log of a start with these arguments is, one that is refused too: the folder `--data-dir` names, or
+/// the usual one (also when that flag is the wrong one: before 0.10.1 such a flag was not read at all). `None`:
+/// no log is wanted, or no bridge has been there: a refused start puts its files into no other folder.
+fn refusal_data(env: &paths::Env, args: &[String]) -> Option<PathBuf> {
+    let flags = Flags::read(args, |_| None);
+    if flags.no_cache {
+        return None;
+    }
+    let named = |d: &PathBuf| {
+        let d = d.to_string_lossy();
+        !d.trim().is_empty() && !d.starts_with("--")
+    };
+    let asked = paths::DirFlags {
+        data: flags.dirs.data.filter(named),
+        ..Default::default()
+    };
+    let data = paths::resolve_dirs(env, &asked).ok()?.data;
+    let used = ["lock", log::FILE].iter().any(|f| data.join(f).is_file());
+    used.then_some(data)
+}
+
+/// Writes why this start was refused into `bridge.log`: a bridge that an update started has no console, so
+/// nobody would see it. Never in the folder of a bridge that holds it (`tries`, 200 ms apart: the one that
+/// started this one may still be ending). `why` names a flag, never its value.
+fn log_refusal(data: &Path, why: &str, mut tries: u32) {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join("lock"));
+    let Ok(lock) = lock else { return };
+    while lock.try_lock().is_err() {
+        tries = tries.saturating_sub(1);
+        if tries == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    log::start(data);
+    log::line(log::Level::Error, &format!("not started: {why}"));
+    log::flush(Duration::from_secs(1));
+}
+
 /// What `--version` says. A bridge about to install reads the first two words (`ask_version`).
 fn version_line() -> String {
     let also = SITE_ALSO.filter(|a| !a.is_empty());
@@ -273,6 +353,8 @@ struct Flags {
     /// `MOTE_RESUME`, set only by a bridge that restarted itself (`POST /restart`): the same port and
     /// token, so the page stays paired.
     resume: Option<(u16, String)>,
+    /// `NEW_PAIRING`.
+    new_pairing: bool,
     /// `OPEN_PAIRING`.
     open_pairing: bool,
 }
@@ -299,7 +381,8 @@ impl Flags {
             no_open: on("--no-open"),
             autostart: on("--autostart"),
             background: on("--background"),
-            resume: var("MOTE_RESUME").and_then(|s| settings::parse_resume(&s)),
+            resume: var(RESUME).and_then(|s| settings::parse_resume(&s)),
+            new_pairing: var(NEW_PAIRING).is_some(),
             open_pairing: var(OPEN_PAIRING).is_some(),
         }
     }
@@ -308,16 +391,7 @@ impl Flags {
 /// The address other devices on the LAN would use to reach us (UDP "connect" sends nothing).
 /// Opens the pairing link in the default browser. Failure is fine: the link is printed too.
 fn open_page(link: &str) {
-    // Termux (Android) has its own opener; the generic ones are usually absent there.
-    #[cfg(target_os = "android")]
-    if std::process::Command::new("termux-open-url")
-        .arg(link)
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        return;
-    }
-    let _ = open::that(link);
+    let _ = browser::open(link);
 }
 
 pub(crate) fn lan_ip() -> Option<std::net::IpAddr> {
@@ -347,8 +421,16 @@ struct Restart {
     exe: PathBuf,
     port: u16,
     token: String,
-    /// A new token (`POST /pairing/rotate`): the new process opens its pairing link.
+    /// `token` is a new one (`POST /pairing/rotate`).
+    new_pairing: bool,
+    /// The new process opens its pairing link.
     open: bool,
+}
+
+/// After a restart: only for a new token, and not when the door (`door.rs`) was open. Browsers here find that
+/// token by themselves then: no tab nobody asked for.
+fn opens_tab(new_token: bool, door_was_open: bool) -> bool {
+    new_token && !door_was_open
 }
 
 /// What a run must not let go of before its runtime, and so every task and open file, has ended: another
@@ -437,8 +519,21 @@ impl<'a> Start<'a> {
     }
 }
 
-/// Set only by a restart after `POST /pairing/rotate`: open the new pairing link.
+/// Set only by a restart: the port and token (`settings::parse_resume`).
+const RESUME: &str = "MOTE_RESUME";
+/// Set only by a restart after `POST /pairing/rotate`: the token is a new one.
+const NEW_PAIRING: &str = "MOTE_NEW_PAIRING";
+/// Set only by such a restart: open the new pairing link (`opens_tab`).
 const OPEN_PAIRING: &str = "MOTE_OPEN_PAIRING";
+const HANDED_OVER: [&str; 3] = [RESUME, NEW_PAIRING, OPEN_PAIRING];
+
+/// What a restart handed over is for this process only: the browser it opens, and a bridge somebody starts from
+/// there, must not have it. Only while there is one thread: others may read the environment.
+fn forget_handed_over() {
+    for name in HANDED_OVER {
+        std::env::remove_var(name);
+    }
+}
 
 /// The process id of a bridge holding this data directory's lock, if one runs (0: unknown).
 /// Opens an existing lock file only; creates nothing.
@@ -469,10 +564,18 @@ pub fn program() -> Result<(), String> {
         licenses::print();
         return Ok(());
     }
-    check_args(&args)?;
+    if let Err(why) = check_args(&args) {
+        // main's own error goes to stderr only
+        if let Some(data) = refusal_data(&paths::Env::current(), &args) {
+            let restarted = std::env::var_os(RESUME).is_some();
+            log_refusal(&data, &why, if restarted { 50 } else { 1 });
+        }
+        return Err(why);
+    }
     let flags = Flags::read(&args, |k| {
         std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
     });
+    forget_handed_over(); // from here on `flags` alone knows of the restart
     log::panic_hook();
     log::tap();
     // Before any runtime, socket or lock: the first run of a release build installs itself and
@@ -489,7 +592,10 @@ pub fn program() -> Result<(), String> {
     )
     .ok()
     .map(|d| d.data);
-    if let Some(t) = &target {
+    // `--no-install`: a program that is not there stays so
+    let no_install_env = std::env::var_os("MOTE_NO_INSTALL").is_some();
+    let alone = no_install_env || args.iter().any(|a| a == "--no-install");
+    if let (Some(t), false) = (&target, alone) {
         install::repair(t);
     }
     let facts = install::Facts {
@@ -497,7 +603,7 @@ pub fn program() -> Result<(), String> {
         os: env.os,
         args: args.clone(),
         resume: flags.resume.is_some(),
-        no_install_env: std::env::var_os("MOTE_NO_INSTALL").is_some(),
+        no_install_env,
         exe: exe.clone(),
         target: target.clone(),
         running_pid: data.as_deref().and_then(running_bridge),
@@ -608,7 +714,7 @@ pub fn program() -> Result<(), String> {
     log::flush(Duration::from_secs(1));
     if let Some(r) = restart? {
         held.free();
-        if let Err(e) = relaunch(&r.exe, r.port, &r.token, r.open) {
+        if let Err(e) = relaunch(&r) {
             // nothing else will say why the bridge did not come back
             log::line(log::Level::Error, &e);
             log::flush(Duration::from_secs(1));
@@ -696,7 +802,24 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     } else {
         None
     };
+    let has_door = door::HERE && persistent && PROGRAM && app_only(host).is_none();
+    #[cfg(any(windows, target_os = "linux"))]
+    let has_door = has_door
+        && hello::possible(
+            state == install::State::Dev,
+            &origins,
+            owner::ordinary_user(),
+        );
+    let door = has_door.then(|| door::Door::load(&dirs.data, saved.is_some(), api::now()));
     let s = saved.clone().unwrap_or_default();
+    // the phone's storage may be small, and nearly full
+    let cache_default =
+        app_only(host).map_or(cache::DEFAULT_CACHE_LIMIT, |h| h.cache_default(&dirs.cache));
+    let limit = if app_only(host).is_some() {
+        cache_default
+    } else {
+        limit
+    };
     let limit = match s.cache_limit {
         Some(l) if persistent && !locks.cache_limit => l,
         _ => limit,
@@ -792,8 +915,15 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         log::line(level, &l);
     }
     let dht_file = dht_state(&dirs.data, persistent, api::now());
-    let (session, fallback) =
-        start_session(&dirs.cache, persistent, dht_file, &s, peers, listen).await?;
+    let (session, fallback) = start_session(
+        (&dirs.engine, &dirs.cache),
+        persistent,
+        dht_file,
+        &s,
+        peers,
+        listen,
+    )
+    .await?;
     if let Some(l) = fallback {
         log::line(log::Level::Warn, &l);
     }
@@ -828,12 +958,16 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         port,
         site_port: origins[0].rsplit(':').next().and_then(|p| p.parse().ok()),
         origins,
+        device: app_only(host).and_then(|h| h.device.clone()),
+        cache_default,
+        limit_due: Mutex::default(),
         lan,
         seen: AtomicU64::new(api::now()),
         tv_waits: Default::default(),
         store,
         space: persistent.then(|| {
-            let s = space::Space::new(&dirs.cache, &dirs.keep);
+            let count = app_only(host).is_some_and(|h| h.limit_follows());
+            let s = space::Space::new(&dirs.cache, &dirs.keep, count);
             s.refresh(std::time::Instant::now());
             s
         }),
@@ -853,6 +987,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         fetch_on: AtomicBool::new(s.fetch),
         discover_on: AtomicBool::new(s.discover),
         settings: saved.map(Mutex::new),
+        door: door.map(Mutex::new),
+        door_op: Default::default(),
         held_by,
         running: Mutex::new(running),
         locks,
@@ -920,7 +1056,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
 
     let link = format!("{site}/#b={port}.{token}");
     if resume.is_some() {
-        if flags.open_pairing {
+        if flags.new_pairing {
             logln!("Restarted with a new pairing: pages paired before must pair again.");
         } else {
             logln!("Restarted by the page, which stays paired.");
@@ -981,6 +1117,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     if app.shares.is_some() || app.settings.is_some() {
         tokio::spawn(api::keep_up(app.clone()));
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let (app, restarted) = (app.clone(), resume.is_some());
+        tokio::spawn(async move { hello::follow(&app, restarted).await });
+    }
     if open {
         open_page(&link);
     }
@@ -1000,6 +1141,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
     }
+    let door_was_open = app.door.as_ref().is_some_and(|d| d.lock().unwrap().close());
     if let Some(h) = app_only(host) {
         h.ending(restart);
     }
@@ -1025,11 +1167,13 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     }
     // the path read once at start: after an update swapped the file, this is the new program; on
     // Linux /proc/self/exe would now say "(deleted)"
-    let next = app.next_token.lock().unwrap().take();
+    // it stays set until the process ends: connections still live, and `door_put` looks at it
+    let next = app.next_token.lock().unwrap().clone();
     Ok(Some(Restart {
         exe: app.exe.clone(),
         port,
-        open: next.is_some(),
+        new_pairing: next.is_some(),
+        open: opens_tab(next.is_some(), door_was_open),
         token: next.unwrap_or(token),
     }))
 }
@@ -1122,14 +1266,17 @@ fn sharing_moved_line(at: &str) -> String {
 /// Start this same program again, from the same path, with the arguments it was started with
 /// (never anything from the page) and the port and token, so the page stays paired (or, after a
 /// new pairing, opens the new link).
-fn relaunch(exe: &Path, port: u16, token: &str, open: bool) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(exe);
+fn relaunch(r: &Restart) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(&r.exe);
     cmd.args(std::env::args().skip(1).filter(|a| a != "--no-open"))
         .arg("--no-open")
-        .env("MOTE_RESUME", format!("{port}.{token}"))
-        .env_remove(OPEN_PAIRING);
-    if open {
-        cmd.env(OPEN_PAIRING, "1");
+        .env(RESUME, format!("{}.{}", r.port, r.token));
+    for (name, set) in [(NEW_PAIRING, r.new_pairing), (OPEN_PAIRING, r.open)] {
+        if set {
+            cmd.env(name, "1");
+        } else {
+            cmd.env_remove(name);
+        }
     }
     #[cfg(windows)]
     if std::env::args().any(|a| a == "--background") {
@@ -1194,6 +1341,7 @@ async fn choose_dirs(
             data: d.join(".meta"),
             cache: d.clone(),
             keep: d.join(".nokeep"),
+            engine: d,
         }
     };
     let make = |d: &paths::Dirs| -> Result<(), String> {
@@ -1207,7 +1355,10 @@ async fn choose_dirs(
         make(&d)?;
         return Ok((d, false, u64::MAX, None, None));
     }
-    let dirs = paths::resolve_dirs(&paths::Env::current(), &flags.dirs)?;
+    let mut dirs = paths::resolve_dirs(&paths::Env::current(), &flags.dirs)?;
+    if hosted && !PROGRAM {
+        dirs.engine = dirs.data.clone();
+    }
     make(&dirs)?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -1468,8 +1619,8 @@ fn set_aside_plan(dir: &Path, names: &[String], now: u64) -> Vec<(PathBuf, PathB
 
 /// Set aside what `set_aside_plan` names. A `.session` that is not a directory is moved whole
 /// (`.session.unusable-<time>`); nothing to move is an error (starting again would fail the same way).
-fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
-    let dir = cache_dir.join(SESSION_DIR);
+fn set_aside_session(engine_dir: &Path, now: u64) -> Result<(), String> {
+    let dir = engine_dir.join(SESSION_DIR);
     let meta = std::fs::metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let moves = if meta.is_dir() {
         let names: Vec<String> = std::fs::read_dir(&dir)
@@ -1481,7 +1632,7 @@ fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
     } else {
         vec![(
             dir.clone(),
-            cache_dir.join(format!("{SESSION_DIR}.unusable-{now}")),
+            engine_dir.join(format!("{SESSION_DIR}.unusable-{now}")),
         )]
     };
     if moves.is_empty() {
@@ -1700,7 +1851,7 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64, reserve: u64) 
 /// (`peer_limit`). `listen`: `listen_opts`, or `None` (outbound only).
 fn session_options(
     s: &settings::Settings,
-    cache_dir: &Path,
+    engine_dir: &Path,
     persist: bool,
     dht_file: Option<PathBuf>,
     peers: usize,
@@ -1732,7 +1883,7 @@ fn session_options(
         // outbound only unless the owner turned incoming on: then `listen_opts`, TCP on one port
         listen,
         persistence: persist.then(|| SessionPersistenceConfig::Json {
-            folder: Some(cache_dir.join(SESSION_DIR)),
+            folder: Some(engine_dir.join(SESSION_DIR)),
         }),
         fastresume: persist,
         runtime_worker_threads: Some(BLOCKING_PERMITS),
@@ -1742,11 +1893,11 @@ fn session_options(
 }
 
 /// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
-/// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A session list it
+/// lives in `<cache>/.session` (`Dirs::engine`), so a restart does not re-hash the whole cache. A session list it
 /// cannot read is set aside rather than deleted; the index then re-adds what it knows. A listener
 /// that cannot be bound leaves the run outbound only (`start_with`; the line to log at WARN).
 async fn start_session(
-    cache_dir: &Path,
+    (engine_dir, cache_dir): (&Path, &Path),
     persistent: bool,
     dht_file: Option<PathBuf>,
     s: &settings::Settings,
@@ -1762,7 +1913,7 @@ async fn start_session(
         |t: Try| {
             let o = session_options(
                 s,
-                cache_dir,
+                engine_dir,
                 persistent,
                 dht_file.clone().filter(|_| t.dht),
                 peers,
@@ -1774,7 +1925,7 @@ async fn start_session(
                     .map_err(|e| format!("{e:#}"))
             }
         },
-        || set_aside_session(cache_dir, api::now()),
+        || set_aside_session(engine_dir, api::now()),
     )
     .await
 }
@@ -1828,7 +1979,125 @@ mod tests {
         let code = include_str!("lib.rs");
         let start = code.split("pub fn program()").nth(1).unwrap();
         let at = |s: &str| start.find(s).unwrap();
-        assert!(at("check_args(&args)?") < at("paths::Env::current()"));
+        assert!(at("check_args(&args)") < at("return Err(why);"));
+        assert!(at("return Err(why);") < at("Flags::read(&args"));
+        assert!(at("return Err(why);") < at("install::target(&env)"));
+        // and before there is a second thread
+        assert!(at("Flags::read(&args") < at("forget_handed_over();"));
+        // `--no-install` puts nothing back
+        let before = start[..at("install::repair(t);")].trim_end();
+        assert!(before.ends_with("if let (Some(t), false) = (&target, alone) {"));
+        assert!(at("forget_handed_over();") < at("log::panic_hook();"));
+    }
+
+    #[test]
+    fn a_refused_start_finds_the_log_it_would_have_had() {
+        let tmp = std::env::temp_dir().join(format!("mote-refused-{}", std::process::id()));
+        let (own, gone) = (tmp.join("own"), tmp.join("gone"));
+        std::fs::create_dir_all(&own).unwrap();
+        let env = paths::Env {
+            os: paths::Os::Macos,
+            home: Some(tmp.join("home")),
+            vars: Default::default(),
+            termux_storage: false,
+        };
+        let of = |a: &[&str]| {
+            let a: Vec<_> = a.iter().map(|s| s.to_string()).collect();
+            refusal_data(&env, &a)
+        };
+        let usual = paths::resolve_dirs(&env, &Default::default()).unwrap().data;
+        // a refused start makes no folder, and leaves one alone that is not a bridge's
+        assert_eq!(of(&["--site=x"]), None);
+        assert!(!usual.exists());
+        std::fs::create_dir_all(&usual).unwrap();
+        std::fs::write(own.join("notes.txt"), "").unwrap();
+        assert_eq!(of(&["--site=x"]), None);
+        assert_eq!(of(&["--site=x", "--data-dir", own.to_str().unwrap()]), None);
+        std::fs::write(usual.join("lock"), "").unwrap();
+        std::fs::write(own.join("bridge.log"), "").unwrap();
+        let path = |p: &Path| p.to_str().unwrap().to_string();
+        assert_eq!(of(&["--site=x"]), Some(usual.clone()));
+        assert_eq!(
+            of(&["--site=x", "--data-dir", &path(&own)]),
+            Some(own.clone())
+        );
+        // the folder's own flag is the wrong one
+        for bad in [
+            &["--data-dir"][..],
+            &["--data-dir", ""],
+            &["--data-dir", "--lan"],
+            &["--data-dir=x"],
+        ] {
+            assert_eq!(of(bad), Some(usual.clone()), "{bad:?}");
+        }
+        // no log is wanted, no such folder, not a whole path
+        assert_eq!(of(&["--site=x", "--no-cache"]), None);
+        assert_eq!(of(&["--site=x", "--data-dir", &path(&gone)]), None);
+        assert_eq!(of(&["--site=x", "--data-dir", "own"]), None);
+        assert!(!gone.exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// This test program again as the start that is refused: a log belongs to a whole process.
+    #[test]
+    fn a_refused_start_is_said_in_the_log_unless_a_bridge_holds_the_folder() {
+        const DIR: &str = "MOTE_TEST_REFUSED";
+        let args = ["--site=https://secret.example/x".to_string()];
+        if let Some(dir) = std::env::var_os(DIR) {
+            log_refusal(Path::new(&dir), &check_args(&args).unwrap_err(), 2);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mote-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = || {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--test-threads=1"])
+                .arg("tests::a_refused_start_is_said_in_the_log_unless_a_bridge_holds_the_folder")
+                .env(DIR, &dir)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            std::fs::read_to_string(dir.join("bridge.log")).ok()
+        };
+        let held = std::fs::File::create(dir.join("lock")).unwrap();
+        held.try_lock().unwrap();
+        assert_eq!(run(), None);
+        drop(held);
+        let log = run().unwrap();
+        assert!(
+            log.contains("not started: write --site and its value with a space between"),
+            "{log}"
+        );
+        assert!(!log.contains("secret"), "{log}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// This test program again as the restarted bridge, and from there as the browser it opens.
+    #[test]
+    fn what_a_restart_hands_over_goes_no_further() {
+        const PART: &str = "MOTE_TEST_PART";
+        let run = |part: &str, env: &[&str]| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--test-threads=1"])
+                .arg("tests::what_a_restart_hands_over_goes_no_further")
+                .env(PART, part)
+                .envs(env.iter().map(|k| (*k, "1")))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        };
+        let there = || HANDED_OVER.map(|k| std::env::var_os(k).is_some());
+        match std::env::var(PART).as_deref() {
+            Ok("bridge") => {
+                assert_eq!(there(), [true; 3]);
+                forget_handed_over();
+                run("browser", &[]);
+            }
+            Ok(_) => assert_eq!(there(), [false; 3]),
+            Err(_) => run("bridge", &HANDED_OVER),
+        }
     }
 
     /// The one place that reads the flags. A value is the word after its flag, whatever it is
@@ -1847,7 +2116,11 @@ mod tests {
         let all = of(
             "--site https://a.example --data-dir /d --cache-dir /c --keep-dir /k --cache-limit 5GB \
              --no-cache --lan --share --no-open --autostart --background",
-            &[("MOTE_RESUME", &resume), (OPEN_PAIRING, "1")],
+            &[
+                ("MOTE_RESUME", &resume),
+                (NEW_PAIRING, "1"),
+                (OPEN_PAIRING, "1"),
+            ],
         );
         let want = Flags {
             site: Some("https://a.example".into()),
@@ -1864,9 +2137,12 @@ mod tests {
             autostart: true,
             background: true,
             resume: Some((50123, token.into())),
+            new_pairing: true,
             open_pairing: true,
         };
         assert_eq!(all, want);
+        let quiet = of("", &[(NEW_PAIRING, "1")]);
+        assert!(quiet.new_pairing && !quiet.open_pairing, "each for itself");
         // the first of two counts; the last word has nothing after it
         assert_eq!(of("--site a --site b", &[]).site.as_deref(), Some("a"));
         assert_eq!(of("--lan --cache-limit", &[]).cache_limit, None);
@@ -2439,7 +2715,7 @@ mod tests {
             ..Default::default()
         };
         let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
-        let (session, said) = start_session(&d, false, None, &s, 50, listen)
+        let (session, said) = start_session((&d, &d), false, None, &s, 50, listen)
             .await
             .unwrap();
         assert_eq!(said, None);
@@ -2490,7 +2766,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("session.json"), br#"{"torrents":{}}"#).unwrap();
         let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
-        let (session, said) = start_session(&d, true, None, &s, 50, listen).await.unwrap();
+        let (session, said) = start_session((&d, &d), true, None, &s, 50, listen)
+            .await
+            .unwrap();
         assert_eq!(session.listen_addr(), None, "outbound only");
         assert!(said
             .unwrap()
@@ -2864,6 +3142,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_only_for_a_new_pairing_nobody_here_finds() {
+        assert!(opens_tab(true, false));
+        assert!(!opens_tab(true, true));
+        assert!(!opens_tab(false, false));
+        assert!(!opens_tab(false, true));
+    }
+
+    #[test]
     fn a_quit_lets_the_next_bridge_in_at_once_and_a_restart_does_not() {
         let d = std::env::temp_dir().join(format!("mote-after-run-{}", std::process::id()));
         let open = || std::fs::File::create(&d).unwrap();
@@ -2880,6 +3166,7 @@ mod tests {
             exe: PathBuf::new(),
             port: 1,
             token: String::new(),
+            new_pairing: false,
             open: false,
         };
         let mut h = held();
@@ -2897,6 +3184,10 @@ mod tests {
             .unwrap();
         let at = |s: &str| start.find(s).unwrap();
         assert!(at("held.after_run(&restart)") < at("rt.shutdown_timeout("));
+        // a page still connected while it ends must find that a new pairing is being made
+        let code = start.split("mod tests {").next().unwrap();
+        assert!(code.contains("next_token.lock().unwrap().clone()"));
+        assert!(!code.contains("next_token.lock().unwrap().take()"));
         let _ = std::fs::remove_file(&d);
     }
 

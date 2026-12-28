@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { build, find } from '../js/catalog.js'
 import {
   onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, playlist, versionFor,
-  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf, songsOf, songsAround, picksOf
+  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf, songsOf, songsAround, picksOf, picksThatCount
 } from '../js/shelves.js'
 import { newOrder, next, prev } from '../js/playorder.js'
 import { entry } from './fixtures.js'
@@ -233,6 +233,10 @@ describe('songsOf: the songs an order goes through', () => {
       expect(at(songsOf(two, 'gone', { ref }))).toEqual(refs(e, 0, 1))
     }
     expect(picksOf(two, 'gone', { h: salt.h, i: 0 })).toEqual([])
+    // picks from before a reload go first; only an album held twice needs one stored
+    expect(picksOf(two, 'music', { h: salt.h, i: 0 }, [flac.h + ':0'])).toEqual([flac.h + ':0'])
+    const more = build([salt, flac, vale])
+    expect(picksThatCount(more, [flac.h + ':0', vale.h + ':0', 'f'.repeat(40) + ':0'])).toEqual([flac.h + ':0'])
   })
   it('a second recording that comes later does not change the one an order goes through', () => {
     const ctx = 'music'
@@ -252,6 +256,13 @@ describe('songsOf: the songs an order goes through', () => {
     expect(moved.order).toEqual({ ...order, at: song(salt, 0) })
     expect(at(moved.songs)).toEqual([...refs(early, 0), ...refs(salt, 0, 1)])
     expect(next(moved.songs, moved.order).song.i).toBe(1)
+    // the one that plays came from the queue: the list's own entry of its file, else the order had nowhere to go on
+    const queued = { id: 'q1', h: salt.h, i: 0, q: true }
+    for (const ctx of ['music', 'gone']) {
+      const from = songsAround(less, { ...order, ctx, now: queued })
+      expect(from.order.at).toEqual(song(salt, 0))
+      expect(next(from.songs, from.order).song.i).toBe(1)
+    }
     // the one that plays was filed elsewhere, or is gone as well
     const { order: last } = songsAround(build([early]), order)
     expect(last.at).toEqual(song(early, 0))

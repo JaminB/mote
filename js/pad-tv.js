@@ -48,6 +48,7 @@ export function padAction (k, ctx = {}) {
       // on the player's own buttons (fix audio, the loader's): back gives the arrows back to seeking first
       if (ctx.theater && ctx.focused) return 'theater-seek'
       if (ctx.theater) return 'close-theater'
+      if (ctx.queue) return 'close-queue'
       if (ctx.full) return 'dock-full'
       return 'back'
     case 'home': return 'home'

@@ -66,9 +66,9 @@ describe('the real budget', () => {
     expect([...workflow.matchAll(/\bout: (mote-bridge-[\w.-]+)/g)].map(m => m[1]).sort()).toEqual(names)
     expect([...read('js/platform.js').matchAll(/file: '([^']+)'/g)].map(m => m[1]).sort()).toEqual(names)
   })
-  it('does not hold back a release: publishing waits for the builds only', () => {
+  it('does not hold back a release: publishing waits for the builds and the virus scan only', () => {
     const release = workflow.slice(workflow.indexOf('\n  release:'))
-    expect(/^ {4}needs: (.*)$/m.exec(release)[1]).toBe('build')
+    expect(/^ {4}needs: (.*)$/m.exec(release)[1]).toBe('[build, defender]')
   })
 })
 
@@ -120,6 +120,25 @@ describe('run as a program', { timeout: 60_000 }, () => {
     const r = spawnSync(process.execPath, [tool, join(scratch, 'none')], { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '' } })
     expect(r.status).toBe(1)
     expect(r.stdout.match(/\*\*missing\*\*/g)).toHaveLength(5)
+  })
+  it('reads another budget when told to', () => {
+    const r = spawnSync(process.execPath, [tool, join(scratch, 'none'), '--budget', 'android/size-budget.txt'], { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '' } })
+    expect(r.status).toBe(1)
+    expect(r.stdout.match(/\*\*missing\*\*/g)).toHaveLength(2)
+    expect(r.stdout).toContain('is in android/size-budget.txt but')
+    expect(spawnSync(process.execPath, [tool, scratch, '--budget']).status).toBe(2)
+  })
+  it('the app\'s library is in no budget and no manifest of the desktop bridge', () => {
+    // a bridge refuses a manifest that names a file it does not know (update.rs, parse_manifest)
+    expect([...real.budget.keys()].filter(n => n.includes('jni'))).toEqual([])
+    // the workflow names it once: a change to its Cargo.toml, a part of the bridge's workspace, starts a build
+    const parts = read('.github/workflows/bridge-release.yml').split("'android/bridge-jni/Cargo.toml', ")
+    expect(parts).toHaveLength(2)
+    expect(parts[0]).toMatch(/pull_request:\s+paths: \['bridge\/\*\*', $/)
+    expect(parts.join('')).not.toMatch(/jni/)
+    const app = parseBudget(read('android/size-budget.txt'))
+    expect(app.problems).toEqual([])
+    expect([...app.budget.keys()]).toEqual(['libmote_bridge_jni-arm64-v8a.so', 'libmote_bridge_jni-x86_64.so'])
   })
   it('refuses a flag it does not know', () => {
     expect(spawnSync(process.execPath, [tool, scratch, '--warn']).status).toBe(2)

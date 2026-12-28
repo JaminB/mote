@@ -29,6 +29,7 @@
 }
 * { box-sizing: border-box; }
 html { background: var(--bg); scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+html:has(#dock.full.pv) { scrollbar-gutter: auto; } /* the playing view has the whole window: no strip kept free at its side */
 ::selection { background: var(--wash); color: var(--text); }
 body {
   margin: 0; color: var(--text); background: var(--bg);
@@ -89,6 +90,12 @@ svg.i { width: 1.1em; height: 1.1em; fill: currentColor; vertical-align: -.15em;
 .subpivots select { margin-left: auto; }
 
 main { max-width: calc(var(--maxw) + 2 * var(--gutter)); margin: 0 auto; padding: var(--s6) var(--gutter) var(--s8); }
+.doornote { max-width: calc(var(--maxw) + 2 * var(--gutter)); margin: 0 auto; padding: var(--s4) var(--gutter) 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s5); font-size: var(--t-small); line-height: 1.4; }
+.doornote[hidden], .doorpart[hidden] { display: none; }
+.doornote > p { flex: 1 1 320px; max-width: 72ch; margin: 0; padding-left: var(--s3); border-left: 2px solid var(--accent); }
+.doornote .acts { display: flex; gap: var(--s2); }
+.doorpart { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin: var(--s4) 0; }
+.doorpart > p { flex: 1 1 260px; max-width: 72ch; margin: 0; }
 main:focus, .theater:focus, .dlg:focus { outline: 0; }
 /* a new view slides in from the right, its blocks one after another (route() drops .enter after 400 ms,
    so everything here ends by then) */
@@ -297,6 +304,9 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .row .tick { display: inline-flex; align-items: center; gap: var(--s1); color: var(--accent); }
 .ib.on { color: var(--accent); }
 .row.trk { grid-template-columns: 32px 1fr auto; padding-top: var(--s3); padding-bottom: var(--s3); }
+/* a row with a menu at its end */
+.row.trk:has(> .more, > .qact) { grid-template-columns: 32px minmax(0, 1fr) auto auto; }
+.trk > :is(.more, .qact) { position: relative; z-index: 1; margin: calc(-1 * var(--s2)) 0; }
 .trk .num { color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
 .trk .dur { color: var(--dim); font-size: var(--t-small); }
 .row.now .num { color: var(--accent); }
@@ -404,7 +414,7 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .dock.book .ctl .ib .i { width: 26px; height: 26px; }
 .dock .ib .n { position: absolute; inset: 0; display: grid; place-items: center; padding-top: 3px; font-size: 8px; font-weight: var(--w-bold); line-height: 1; pointer-events: none; }
 .dock .ib.on { color: var(--accent); }
-/* shuffle and repeat: a dot when on, a 1 for repeat one. The bar has room for them on a wide window; elsewhere they are in the full screen */
+/* shuffle and repeat: a dot when on, a 1 for repeat one. The bar has room for them and the queue on a wide window; elsewhere they are in the full screen */
 .dock .mode { position: relative; }
 .dock .mode.on::after { content: ''; position: absolute; left: calc(50% - 2px); bottom: 2px; width: 4px; height: 4px; background: var(--accent); }
 .dock .mode:not(.one) .n, .dock .brk { display: none; }
@@ -413,7 +423,7 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .modemark .rep { position: relative; }
 .modemark.one .rep::after { content: '1'; font-size: 8px; font-weight: var(--w-bold); vertical-align: super; }
 @media (max-width: 900px) {
-  .dock:not(.full) .mode { display: none; }
+  .dock:not(.full) :is(.mode, .queueb) { display: none; }
   .dock:not(.full) .modemark:not([hidden]) { display: inline; }
 }
 .dock .nextbook { text-transform: none; min-width: 0; max-width: 40vw; } .dock .nextbook span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -455,6 +465,110 @@ body.dock-full { overflow: hidden; }
 .dock.full .ctl .ib.go .i { width: 48px; height: 48px; }
 .dock.full .ctl .ib.fullb, .dock.full.book .ctl .ib.fullb { position: absolute; top: calc(var(--s4) + var(--safe-t)); right: var(--gutter); width: 44px; height: 44px; }
 
+/* the playing view: the dock's full screen for music. Flat rows, so no control lies on the picture; its layout (data-lay) is
+   chosen in playing.js. The dock's own parts stand in its foot */
+.dock:not(.pv) > .pvpart { display: none; }
+.dock.full.pv { justify-items: stretch; align-content: stretch; align-items: center; gap: 0; overflow: hidden;
+  padding: var(--safe-t) env(safe-area-inset-right, 0px) var(--safe-b) env(safe-area-inset-left, 0px); }
+.dock.pv .info { display: contents; }
+.dock.pv .ctl > :not(.go, .tp), .dock.pv .ctl > .queueb, .dock.pv .modemark { display: none; }
+.pvhead { grid-area: 1 / 1 / 2 / -1; display: flex; align-items: center; gap: var(--s2); padding: 0 var(--gutter); min-width: 0; }
+.pvsrc { margin: 0; min-width: 0; font-size: var(--t-small); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock.pv.busy .pvsrc { display: none; }
+/* which picture: the cover or one that moves */
+.pvvis { flex: 1; min-width: 0; display: flex; gap: var(--s5); overflow-x: auto; scrollbar-width: none; }
+.pvvis::-webkit-scrollbar { display: none; }
+.pvvis button { position: relative; flex: none; min-height: 44px; padding: 0; background: none; border: 0; cursor: pointer; font: var(--w-light) 28px/1.3 var(--font-display); text-transform: lowercase; color: var(--dim); }
+.pvvis button:hover, .pvvis button[aria-pressed=true] { color: var(--text); }
+.pvvis button[aria-pressed=true]::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); }
+.pvvis button:focus-visible { outline-offset: -2px; }
+.pvhead .ib, .pvmore .ib { width: 44px; height: 44px; }
+.pvhead .ib .i, .pvmore .ib .i { width: 24px; height: 24px; }
+.pvstage { grid-area: 2 / 1 / 3 / -1; align-self: stretch; position: relative; overflow: hidden; min-width: 0; min-height: 0; background: #000; }
+.pvcover { position: absolute; background: #000 center / cover no-repeat; }
+.pvcover canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pvw { position: absolute; right: 0; overflow: hidden; font-family: var(--font-display); font-weight: var(--w-light); line-height: 1.2; padding-bottom: .12em; text-transform: lowercase; white-space: pre; } /* the padding: room for a g and a y */
+/* a moving picture (a canvas, first in the stage) in their place */
+.pvdraw { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pvstage:not(.drawn) > .pvdraw { display: none; }
+.pvstage.drawn > :is(.pvcover, .pvw) { display: none; }
+.pvw.artist { font-weight: var(--w-bold); color: var(--faint); }
+.pvw.album { color: var(--ctl); }
+.pvline { display: none; position: absolute; left: var(--gutter); right: var(--gutter); bottom: var(--s5); margin: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvstage.drawn > .pvline { right: auto; max-width: calc(100% - 2 * var(--gutter)); padding: var(--s1) var(--s3); background: #000; }
+.pvqueue { grid-area: 2 / 1 / 3 / -1; justify-self: end; align-self: stretch; width: 360px; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--s5) var(--s5); background: var(--bg); border-left: 1px solid var(--line); outline: none; }
+.pvqueue .qhead { align-items: center; }
+.dock.pv .tt { margin: 0; text-align: left; line-height: 1.15; font-size: 30px; align-self: end; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.dock.pv :is(.ar, .dstate) { text-align: left; justify-content: flex-start; align-self: start; font-size: var(--t-body); }
+.dock.pv .seek { margin: 0; }
+.dock.pv .lline { margin: var(--s3) 0; }
+.dock.full.pv .ctl { flex-wrap: nowrap; gap: var(--s4); }
+.dock.full.pv .ctl .ib { width: 40px; height: 40px; }
+.dock.full.pv .ctl .ib .i { width: 24px; height: 24px; }
+.dock.full.pv .ctl .ib.go { width: 56px; height: 56px; }
+.dock.full.pv .ctl .ib.go .i { width: 40px; height: 40px; }
+.pvmore { justify-self: end; display: flex; align-items: center; gap: var(--s2); }
+
+.dock.pv[data-lay=wide] { grid-template: 64px minmax(0, 1fr) 96px 72px / minmax(0, 2fr) min(420px, 34vw) minmax(auto, 1fr); }
+@media (min-width: 1440px) { .dock.pv[data-lay=wide] { grid-template-columns: minmax(0, 1fr) 420px minmax(0, 1fr); } } /* below this the title has the room of the middle */
+.dock.pv[data-lay=wide] :is(.pvstage, .pvqueue) { border-bottom: 1px solid var(--line); }
+.dock.pv.q[data-lay=wide] .pvstage { margin-right: 360px; }
+.dock.pv[data-lay=wide] .ficon { grid-area: 3 / 1 / 5 / 2; justify-self: start; align-self: center; width: 96px; margin-left: var(--gutter); }
+.dock.pv[data-lay=wide] :is(.tt, .ar, .dstate) { grid-column: 1; margin: 0 var(--s5) 0 calc(var(--gutter) + 96px + var(--s4)); }
+.dock.pv[data-lay=wide] .tt { grid-row: 3; }
+.dock.pv[data-lay=wide] :is(.ar, .dstate) { grid-row: 4; margin-top: var(--s1); }
+.dock.pv[data-lay=wide] .pvsrc { grid-area: 4 / 1; align-self: end; margin: 0 var(--s5) var(--s2) calc(var(--gutter) + 96px + var(--s4)); }
+.dock.pv[data-lay=wide] .ctl { grid-area: 3 / 2; align-self: end; }
+.dock.pv[data-lay=wide] :is(.seek, .lline) { grid-area: 4 / 2; align-self: start; margin-top: var(--s3); }
+.dock.pv[data-lay=wide] .pvmore { grid-area: 3 / 3 / 5 / 4; margin-right: var(--gutter); }
+
+.dock.pv[data-lay=tall] { grid-template: 52px minmax(0, 1fr) auto auto auto auto auto / minmax(0, 1fr) auto; }
+.dock.pv:not([data-lay=wide]) .ficon { display: none; }
+.dock.pv:not([data-lay=wide]) .pvvis { gap: var(--s4); }
+.dock.pv:not([data-lay=wide]) .pvvis button { font-size: 22px; }
+.dock.pv:not([data-lay=wide]) .ctl { justify-content: space-between; gap: 0; }
+.dock.pv:not([data-lay=wide]) .ctl .ib { width: 44px; height: 44px; }
+.dock.pv:not([data-lay=wide]) .ctl .ib.go { width: 64px; height: 64px; }
+.dock.pv[data-lay=tall] .tt { grid-area: 3 / 1; margin: var(--s4) 0 0 var(--gutter); }
+.dock.pv[data-lay=tall] :is(.ar, .dstate) { grid-area: 4 / 1; margin: var(--s1) 0 0 var(--gutter); }
+.dock.pv[data-lay=tall] .pvsrc { grid-area: 5 / 1; margin-left: var(--gutter); }
+.dock.pv[data-lay=tall] .pvmore { grid-area: 3 / 2 / 6 / 3; margin: var(--s4) var(--gutter) 0 var(--s3); }
+.dock.pv[data-lay=tall] :is(.seek, .lline) { grid-area: 6 / 1 / 7 / 3; margin: var(--s4) var(--gutter) 0; }
+.dock.pv[data-lay=tall] .ctl { grid-area: 7 / 1 / 8 / 3; justify-self: center; width: min(100% - 2 * var(--gutter), 520px); margin: var(--s4) 0; }
+
+.dock.pv[data-lay=low] { grid-template: 48px minmax(0, 1fr) auto auto auto auto / minmax(0, 1fr) minmax(0, 300px) auto; }
+.dock.pv[data-lay=low] .pvstage { grid-area: 2 / 1 / 7 / 2; margin-right: var(--s5); }
+.dock.pv[data-lay=low] .tt { grid-area: 2 / 2; }
+.dock.pv[data-lay=low] :is(.ar, .dstate) { grid-area: 3 / 2; }
+.dock.pv[data-lay=low] .pvsrc { grid-area: 4 / 2; }
+.dock.pv[data-lay=low] .pvmore { grid-area: 2 / 3 / 5 / 4; align-self: end; margin-right: var(--gutter); }
+.dock.pv[data-lay=low] :is(.seek, .lline) { grid-area: 5 / 2 / 6 / 4; margin: var(--s4) var(--gutter) 0 0; }
+.dock.pv[data-lay=low] .ctl { grid-area: 6 / 2 / 7 / 4; margin: var(--s3) var(--gutter) var(--s4) 0; }
+
+/* the queue as a sheet: all but the head */
+.dock.pv.q:not([data-lay=wide]) > :not(.pvhead, .pvqueue) { display: none; }
+.dock.pv:not([data-lay=wide]) .pvqueue { grid-area: 2 / 1 / -1 / -1; justify-self: stretch; width: auto; border-left: 0; padding: 0 var(--gutter) var(--s5); animation: rise var(--dur-2) var(--ease-out); }
+/* 30 s without a touch: the rows slide out, then the stage has the window */
+.dock.pv.leaving { cursor: none; }
+.dock.pv.leaving > :not(.pvstage), .dock.pv.leaving .info > * { transform: translateY(240px); transition: transform var(--dur-2) ease-in; }
+.dock.pv.leaving > .pvhead { transform: translateY(-100%); }
+/* for the eye only: a screen reader still finds the rows under it */
+.dock.full.pv.rest > :not(.pvstage), .dock.full.pv.rest .info > * { opacity: 0; pointer-events: none; transform: none; transition: none; }
+.dock.full.pv.rest[data-lay] .pvstage { grid-area: auto; position: absolute; inset: 0; z-index: 1; margin: 0; border: 0; }
+.dock.pv.rest .pvline { display: block; }
+@media (prefers-reduced-motion: reduce) {
+  .dock.pv.leaving > :not(.pvstage), .dock.pv.leaving .info > * { transition: none; }
+  .dock.pv:not([data-lay=wide]) .pvqueue { animation: none; }
+}
+/* a menu opened from it lies above it */
+body.dock-full .dmenu { z-index: var(--z-menu); }
+
+/* the queue: a dialog, or a part of the playing view */
+.queue .rmain > div { overflow-wrap: anywhere; }
+.queue .rmain.gone { color: var(--faint); }
+.qact { display: flex; }
+.qhead { display: flex; align-items: baseline; justify-content: space-between; }
+
 .picks { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); }
 .picks [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
 .nextin { color: var(--dim); margin: 0 0 var(--s6); }
@@ -463,6 +577,7 @@ body.dock-full { overflow: hidden; }
 .theater { position: fixed; inset: 0; z-index: var(--z-theater); background: #000; display: grid; grid-template-rows: auto 1fr auto; }
 .theater:has(> .cstrip) { grid-template-rows: auto 1fr auto auto; }
 .theater header, .theater footer { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s5); }
+.theater header .tname { min-width: 0; flex: 1; }
 .theater header h2 { margin: 0; font-size: var(--t-lead); font-weight: var(--w-bold); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* one definite track: with an auto track the video's 100% height has nothing to resolve against, so a
    16:9 video in a landscape window grew taller than the stage and covered the footer */
@@ -499,6 +614,11 @@ body.dock-full { overflow: hidden; }
   .theater header .rs > span:first-child:not(.mm), .theater header .rs:has(> .mm:not([hidden])) > .chip { display: none; }
   .theater header .rs { height: 1.4em; gap: 1.4em var(--s1); }
   .theater header .rs:not(:has(> .mm:not([hidden]))) { overflow: hidden; } /* a chip that does not fit is not there, never half a one */
+}
+@media (max-width: 389px) { /* 56 px or less were left beside the buttons: the name has a row of its own under them */
+  .theater header { flex-wrap: wrap; row-gap: 0; }
+  .theater header .ract { margin-left: auto; }
+  .theater header .tname { order: 1; flex: 1 0 100%; }
 }
 /* over the film, only while the player fills the window (its header is off screen) */
 .mmover { position: absolute; left: calc(var(--s4) + env(safe-area-inset-left, 0px)); top: calc(var(--s4) + var(--safe-t)); z-index: 2; padding: 3px var(--s2) 3px 6px; font-size: var(--t-body);
@@ -673,6 +793,7 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 .dlg h3 { margin: 0 0 var(--s2); }
+.queue h3 { margin: var(--s5) 0 var(--s2); font-size: var(--t-body); line-height: 1.3; font-weight: var(--w-bold); color: var(--dim); }
 .dlg p { color: var(--dim); margin: 0 0 var(--s4); }
 .dlg .url { width: 100%; font: var(--t-small) var(--mono); }
 .dlg .url.plain { font: inherit; }
@@ -692,6 +813,7 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .guide .others { margin-top: var(--s4); }
 .guide .src { margin-top: var(--s2); }
 .dlg .foot .acts { display: flex; align-items: center; gap: var(--s3); flex: none; }
+.dlg .foot.wraps .acts { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
 .dlg .foot { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); margin-top: var(--s5); color: var(--faint); font-size: var(--t-small); }
 
 /* pick a match (app.js openPicker): what was searched for, then the answers as rows, one press picks */
@@ -756,13 +878,17 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .dlg .qrlink { font-size: var(--t-small); overflow-wrap: anywhere; }
 
 /* toasts: bottom-left, above the dock */
-/* words only (ui.js toast): a press on what lies under one reaches it */
+/* words only (ui.js toast), but for .act: a press on what lies under one reaches it */
 .toasts { position: fixed; z-index: var(--z-toast); left: var(--s4); bottom: calc(var(--s4) + var(--safe-b)); display: grid; gap: var(--s2); max-width: min(380px, calc(100% - 32px)); pointer-events: none; }
 body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); }
-/* toast-out ends just before ui.js removes the toast (3800 ms, 7000 ms for .bad): keep them in step */
+/* toast-out ends just before ui.js removes the toast (3800 ms, 7000 ms for .bad, 10 s for .act): keep them in step */
 .toast { background: var(--raised); border: 1px solid var(--line); border-left: 2px solid var(--accent); border-radius: var(--r); padding: var(--s3) var(--s4);
   font-size: var(--t-small); line-height: 1.4; animation: toast-in var(--dur-2) var(--ease-out), toast-out 200ms ease-in 3.6s forwards; }
 .toast.bad { border-left-color: var(--bad); animation-delay: 0s, 6.8s; pointer-events: auto; } /* an error's words can be selected and copied */
+.toast:focus-within { animation: none; } /* it stays while its button has the focus (ui.js) */
+.toast.act { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); animation-delay: 0s, 9.8s; pointer-events: auto; }
+body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits until the film's window is closed */
+.toast.stay { animation: toast-in var(--dur-2) var(--ease-out); align-items: center; }
 @keyframes toast-in { from { opacity: 0; transform: translateX(-16px); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
 .dropveil { position: fixed; inset: 0; z-index: var(--z-drop); background: var(--veil); box-shadow: inset 0 0 0 1px var(--accent); display: grid; place-items: center;
@@ -806,7 +932,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 /* Windows high contrast: marks drawn only as backgrounds would vanish */
 @media (forced-colors: active) {
   .tile .unw, .dot { forced-color-adjust: none; background: CanvasText; }
-  .dock .mode.on::after { forced-color-adjust: none; background: Highlight; }
+  .dock .mode.on::after, .pvvis button[aria-pressed=true]::after { forced-color-adjust: none; background: Highlight; }
   .dot.live, .tile .unw { background: Highlight; }
   .mring::after { forced-color-adjust: none; background: CanvasText; }
   .mring.live { border-color: Highlight; } .mring.live::after { background: Highlight; }
@@ -1192,10 +1318,51 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .upnext .actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s1) 0 0; }
 .upnext .un-auto { justify-self: start; font-size: var(--t-small); }
 .row.trk.now .num { position: relative; color: transparent; }
-.row.trk.now .num::after { content: ''; position: absolute; right: 0; top: 50%; width: 10px; height: 10px; margin-top: -5px;
-  background: linear-gradient(var(--accent), var(--accent)) 0 100% / 2px 60% no-repeat, linear-gradient(var(--accent), var(--accent)) 4px 100% / 2px 100% no-repeat,
-  linear-gradient(var(--accent), var(--accent)) 8px 100% / 2px 40% no-repeat; }
+/* three small bars: this song plays. They move while it sounds (body.sounding, app.js drawSounds), by transform alone */
+.eq { display: inline-flex; align-items: stretch; gap: 2px; width: 10px; height: 10px; margin-right: var(--s2); }
+.row.trk.now .num .eq { position: absolute; right: 0; top: 50%; margin: -5px 0 0; }
+.eq i { flex: 1; background: var(--accent); transform: scaleY(0.6); transform-origin: bottom; }
+.eq i:nth-child(2) { transform: none; }
+.eq i:nth-child(3) { transform: scaleY(0.4); }
+.sounding .eq i { animation: eq 2s steps(3) infinite; }
+.sounding .eq i:nth-child(2) { animation-delay: -0.7s; }
+.sounding .eq i:nth-child(3) { animation-delay: -1.3s; }
+@keyframes eq {
+  0%, 100% { transform: scaleY(0.6); }
+  25% { transform: none; }
+  50% { transform: scaleY(0.4); }
+  75% { transform: scaleY(0.8); }
+}
+@media (prefers-reduced-motion: reduce) { .sounding .eq i { animation: none; } }
+@media (forced-colors: active) { .eq i { background: CanvasText; } }
 @media (max-width: 560px) { .theater .upnext { right: var(--s4); left: var(--s4); bottom: var(--s6); width: auto; } }
+
+/* playlists: the picture is up to four album covers, or the name's first letter */
+.mosaic { display: grid; grid-template: 1fr 1fr / 1fr 1fr; overflow: hidden; }
+.mosaic .pic { background: var(--surface) center / cover no-repeat; }
+.mosaic.none { grid-template: 1fr / 1fr; place-items: end start; padding: var(--s3); container-type: inline-size; background: var(--wash); color: var(--accent-hi); }
+.mosaic.none span { font: var(--w-light) 40cqw/1 var(--font-display); }
+.newlist .art { display: grid; place-items: center; background: none; outline: 1px dashed var(--ctl); color: var(--dim); font-size: 28px; }
+.newlist:hover .art { color: var(--text); }
+.cand .cph.mosaic { box-shadow: none; }
+.cand .cph.mosaic.none { padding: var(--s1) var(--s2); }
+.cand[aria-disabled=true] { cursor: default; } .cand[aria-disabled=true] .cn { color: var(--faint); }
+/* one playlist's rows: grip, number, cover, title and artist, album, length, menu */
+.row.trk.pl { grid-template-columns: 28px 28px 40px minmax(0, 1fr) minmax(0, .6fr) auto auto; padding-top: var(--s2); padding-bottom: var(--s2); }
+.pl .grip { position: relative; z-index: 1; min-width: 28px; min-height: 40px; padding: 0; color: var(--faint); cursor: grab; touch-action: none; }
+.pl:hover .grip, .pl .grip:focus-visible { color: var(--text); }
+.pl.held { background: var(--raised); box-shadow: inset 0 0 0 1px var(--accent); }
+.pl.held .grip { color: var(--accent); cursor: grabbing; }
+.pl .al { position: relative; z-index: 1; justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: var(--t-small); }
+a.al:hover { color: var(--text); text-decoration: underline; }
+.pl .dur { min-width: 5ch; text-align: right; }
+.pl .rs .link { position: relative; z-index: 1; }
+.pl.gone .rt { color: var(--faint); }
+.pl.gone .ficon { background: none; outline: 1px dashed var(--line); outline-offset: -1px; color: var(--faint); }
+@media (max-width: 640px) {
+  .row.trk.pl { grid-template-columns: 40px minmax(0, 1fr) auto; }
+  .pl > :is(.grip, .num, .al, .dur) { display: none; }
+}
 
 /* touch screens (last in the file, so it wins over the rules it overrides): every control is at least 44 px; the seek bar gets a bigger thumb and a taller hit area */
 @media (pointer: coarse) {

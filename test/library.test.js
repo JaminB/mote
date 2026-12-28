@@ -844,6 +844,21 @@ describe('library: prefs', () => {
     expect(lib.pref('noBridge')).toBe(1)
   })
 
+  it('never exports, backs up or syncs the proof of a new pairing', async () => {
+    localStorage.setItem('mote:door-proof', 'ab'.repeat(32))
+    await reload()
+    lib.upsert(H(1), { n: 'one' })
+    for (const out of [await lib.exportJSON(), JSON.stringify(await lib.snapshot()), JSON.stringify(lib.syncDocs())]) expect(out).not.toContain('ab'.repeat(32))
+  })
+  it('never exports or syncs the music to come back to', async () => {
+    localStorage.setItem('mote:now', '{"v":1,"mark":"nowmark"}')
+    await reload()
+    lib.upsert(H(1), { n: 'one' })
+    expect(await lib.exportJSON()).not.toContain('nowmark')
+    expect(JSON.stringify(lib.syncDocs())).not.toContain('nowmark')
+    expect(localStorage.getItem('mote:now')).toContain('nowmark')
+  })
+
   it('never exports or syncs prefs and ignores them on import; clear() keeps them', async () => {
     lib.setPref('noBridge', 1)
     lib.upsert(H(1), { n: 'one' })

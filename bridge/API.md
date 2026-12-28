@@ -26,6 +26,8 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
 - Any request that passes the guard counts as "the page is in touch" (see the dead-man switch below).
 - One route has no token and no `Origin` check: `GET`/`HEAD /s/{ticket}/{name}`, for a media
   renderer on the LAN. See [Stream tickets](#stream-tickets).
+- One listener beside the API gives the port and token to a page of https://mote.watch in a browser of the same user on
+  this computer (0.10.2, Windows and Linux). See [The door](#the-door-post-hello).
 - A second listener, off by default, serves other bridges; it has its own five routes and its own
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
@@ -683,7 +685,7 @@ The file becomes `stream`. `204`; `404` if the file is not kept.
 
 Added in 0.6. The bridge page's list of what the bridge fetches, with pause and resume. Every route takes
 only an info-hash in the bridge's own index (else `404` `unknown torrent`) and a file index within it
-(else `404` `no such file`); the `POST`s take no body (`400` otherwise) and answer the new list. Nothing
+(else `404` `no such file`); the `POST`s take no body (`400` otherwise; `downloads/stop` may have one, below) and answer the new list. Nothing
 to pause is not an error.
 
 | Route | |
@@ -692,10 +694,21 @@ to pause is not an error.
 | `POST /{token}/t/{hash}/pause`, `/resume` | every file of the torrent that is being fetched now / every held file |
 | `POST /{token}/t/{hash}/{i}/pause`, `/resume` | one file |
 | `POST /{token}/downloads/stop` | stop all: holds every fetching file, cancels every resolve in flight, and makes background resolves and peeks wait (`503` `stopped`) until resume all or a restart |
+| `POST /{token}/downloads/stop` with `{"except":"watched"}` (0.10.2) | pauses what is fetched for later, not what is watched: below |
 | `POST /{token}/downloads/resume` | resume all: every hold ends. A torrent that cannot be loaded again keeps its hold, the rest resume, and the answer is the error |
 
 Resuming a `warm`/`keep` file of an unloaded torrent loads it first; if that fails (its metadata is
 gone: `404`) the answer is the error and the file stays paused.
+
+**`{"except":"watched"}`** pauses, in one step and with one save, every unfinished `warm` or `keep` file of a loaded
+torrent, as a pause of each would. A file that is watched goes on: a `stream` file is not touched, and a `warm` or `keep` one
+is fetched as long as somebody watches it and is paused from then on. The files a lease names in `next` are paused too when
+they are `warm` or `keep`; like every paused one they play as soon as somebody watches them, so it does not matter who
+starts just then (a torrent with a paused file is not pre-rolled). Unlike stop all it does not set `quiet`: no resolve is cancelled and nothing is made to wait, so a file
+marked `warm` or `keep` afterwards is fetched. `resume`, one by one or all, ends these pauses. The answer is the list with
+two more numbers: `paused`, files that were being fetched for later (or waiting to be) and are not any more, and
+`pausedLater`, watched ones that will be paused when nobody watches them. Both are 0 when there was nothing to do. Any
+other body is `400`; a bridge before 0.10.2 refuses this one (`413`) and changes nothing.
 
 The same list rides every `/events` message as `_dl`, rebuilt every 2 s and after every pause.
 
@@ -1272,7 +1285,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "lan": { "on": false, "address": null, "sitePort": null },
   "persistent": true,
   "dirs": { "data": "C:\\Users\\a\\AppData\\Local\\Mote", "cache": "…\\Cache", "keep": "…\\Downloads\\Mote" },
-  "cacheLimit": 20000000000,
+  "cacheLimit": 20000000000, "cacheDefault": 20000000000,
   "traffic": { "down": 2400000, "up": 1024, "fetched": 3000000000, "uploaded": 1000000, "peers": 12,
                "connecting": 40, "connects": { "tried": 2210, "made": 201 } },
   "torrents": { "known": 30, "loaded": 4, "live": 2 },
@@ -1295,7 +1308,9 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
                  "joined": 0, "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
-  "meet": { "on": false, "port": null, "waiting": null, "heard": null }
+  "meet": { "on": false, "port": null, "waiting": null, "heard": null },
+  "door": { "on": true, "open": true, "port": 16683, "inUse": [], "why": null, "told": true, "last": [],
+            "unreadable": null }
 }
 ```
 
@@ -1342,6 +1357,10 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `on`: the setting in effect. `trackers.usable`: the public UDP trackers this run found usable;
   `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
   rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
+- `door` (0.10.2): whether browsers on this computer may find this bridge without its link, see
+  [`PUT /door`](#put-tokendoor). `null` where they never can: macOS, Android, inside an app, in a run
+  without a persistent data directory, in a development build, with a `--site` other than https://mote.watch, and when
+  the bridge runs as root, as administrator (elevated) or as a service of the system.
 - `meet` (0.10): the [meeting point](#meeting-point-udp-6683); its presence says the bridge has it. `on`: the
   setting in effect. `port`: the UDP port that answers (6683), or `null` while it is off or when another program
   has the port. `waiting`: why no other device can use it although it is on: `"port"` (another program has UDP
@@ -1372,7 +1391,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 
 | Field | Type | Applies | |
 | --- | --- | --- | --- |
-| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (20 GB) | now | refused while `--cache-limit` is given |
+| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (`cacheDefault` of `GET /bridge`: 20 GB; inside an app it goes by the disk, worked out at the start, when the last torrent goes from the cache, and when this goes back to `null`) | now | refused while `--cache-limit` is given |
 | `downLimit`, `upLimit` | bytes/s, 16 384 to 1 000 000 000, or `null` (none) | now | librqbit's rate limiter (it cannot limit above 1e9) |
 | `fetch` | bool | now | `POST /fetch` answers `403` `turned off in the bridge settings` when false |
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |
@@ -1393,6 +1412,65 @@ The bridge writes its own serialisation of the checked values to `<data>/setting
 `incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
+
+### `PUT /{token}/door`
+
+Added in 0.10.2 (`door.rs`), Windows and Linux: the owner's choice whether browsers on this computer may get the
+pairing by themselves, at [the door](#the-door-post-hello). Body, at most 64 bytes: `{"on": true|false}`,
+`{"told": true}` or both, nothing else. It is saved, then the door is opened or closed, then this answers with
+`GET /bridge`'s body; `400` for another body, `409` where `door` of `GET /bridge` is `null`, and for `"on": true` between
+a [new pairing](#post-tokenpairingrotate) and the restart, `500` when it could not be saved (nothing changes then).
+
+`open`, `port`: whether it is open, and where. `inUse`: ports that another program had when it was opened. `why`: why it
+is shut although `on` is `true` and `unreadable` `null`: `untold`, or `ports` (none of the three was free; the next
+`PUT /door` with it on tries again). `null` while it is being opened, up to 10 s after a restart.
+
+`on` (default `true`): the owner's choice. `told`: the owner has seen on a page that there is such a thing, and how to
+turn it off. **It opens only when both are `true`**: a page of a paired browser shows the notice and sends
+`{"told": true}` once it was really on the screen, never before, and never for a plugin or a remote. `last`: when a browser was given
+the pairing, at most the last 8 times (Unix seconds). `unreadable`: `door.json` or `settings.json` when that file could
+not be used at this start; it then stays shut whatever `on` says. For `door.json` until `{"on": true}` is saved, for
+`settings.json` until the next start that can read it.
+
+It is kept in `<data>/door.json` (`{"v":1,"on","told","last"}`, through `door.json.tmp`), not in `settings.json`: a
+bridge before 0.10.2 would set that file aside for a field it does not know. A `door.json` with anything else in it is
+copied to `door.json.unusable-<time>` and replaced by one that says off, so the next start is off too; if it cannot be
+replaced it stays, without a copy, and the next start finds it again. One that could not be read (another program had
+it) is left as it is: off for this run, and until `on` is sent `{"told": true}` alone answers `500`.
+
+A page will look on 16683, 21683 and 26683, so a save that moves `peerPort` to one of them is refused (`400`
+`peerPort is a port where browsers look for the bridge`). One that was saved before 0.10.2 stays in use, other settings
+can be saved beside it, and the door leaves that port alone.
+
+### The door: `POST /hello`
+
+Not a route of the API: a listener of its own (`hello.rs`), on `127.0.0.1` only, at the first free one of 16683, 21683 and
+26683, while [`door`](#put-tokendoor) says `open`. It is the one place that gives the pairing without the token.
+
+```
+POST /hello HTTP/1.1
+Host: 127.0.0.1:16683
+Origin: https://mote.watch
+Content-Type: application/json
+Content-Length: 2
+
+{}
+```
+
+answers `200` `{"v":1,"port":<the API's>,"token":"<32 hex>"}`, `Cache-Control: no-store`, CORS for that one origin. Its
+preflight (`OPTIONS /hello`) answers `204`. One request per connection, `Connection: close`.
+
+**Whoever is refused gets no answer: the connection closes without a byte**, whatever the reason:
+- any other request, method, path, body, `Content-Type` or `Host`, a header there twice, `Transfer-Encoding`, a head over
+  4 KiB, anything that is not exactly this;
+- any `Origin` but `https://mote.watch`;
+- a connection whose other end is not a program of the user the bridge runs as, or where the system does not say so
+  without doubt (`owner.rs`), checked at the start and again before the answer, for the preflight too;
+- nothing sent for 60 s, or not all of it 2 s after the first byte;
+- more than 16 connections at once, more than 12 answers a minute (only given ones count), or a new pairing under way.
+
+What passes: any program of the same user that sends this request, a sandboxed one that shares the host's network too, and what comes through a proxy or tunnel of that user.
+Each time is a line in the log and in `last`, without saying who asked.
 
 ### Incoming connections
 
@@ -1530,7 +1608,7 @@ measurement and the DHT sample weigh against it).
 
 Answers `202 {"restarting": true}`, then shuts down as Ctrl+C does (library saved, torrents paused)
 and starts the same executable again (the program path it read once at start, so after an update it
-is the new program at the same path), with the arguments it was started with plus `--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token, so
+is the new program at the same path), with the arguments it was started with plus `--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token (the new process takes it out of its environment at once: nothing it starts gets it), so
 the page stays paired; the new process waits up to 10 s for the old one to release the port and the
 data directory lock. Nothing from the page reaches the command line. With LAN mode turned on in the
 settings, the new process listens on every interface and its console says the setting came from the
@@ -1544,15 +1622,31 @@ does. The installed bridge starts again at the next login if start at login is o
 
 Inside Mote's app (`install.state` `embedded`) this route, `/pairing/rotate` and `/update` answer
 `409 {"error": "the app owns this bridge"}`: the app starts and stops the bridge, hands out a new token at each
-start and brings a new version with itself.
+start and brings a new version with itself. The code of `/update` is not even in that library.
 
 ### `POST /{token}/pairing/rotate`
 
-Added in 0.6. No body. Makes a new token, saves it in `pairing.json`, answers
-`202 {"rotating": true}` and restarts (as `POST /restart`, same port). Every page holding the old
+Added in 0.6. No body, or since 0.10.2 `{"door":false}` (below). Makes a new token, saves it in `pairing.json`, answers
+`202 {"rotating": true, "proof": "<64 hex>"}` (`proof` below, since 0.10.2) and restarts (as `POST /restart`, same port). Every page holding the old
 link, this one included, loses the bridge; the new process opens its new pairing link on its own
-computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart). A second request before the
+computer (environment `MOTE_NEW_PAIRING=1` and `MOTE_OPEN_PAIRING=1`, set only by this restart), unless
+[the door](#the-door-post-hello) was open: then it opens no tab, and browsers there connect again through the door (a
+browser that cannot: start the bridge program again, it opens the link). Links to a share, paired bridges and remotes
+have keys of their own and stay. A second request before the
 restart joins the first: there is one new token, the one saved. If it cannot be saved: `500`, nothing changes.
+
+With `{"door":false}` browsers on this computer no longer get the pairing by themselves either: first the door is saved
+as off and closed, then the token is made, so what a crash leaves in between lets in fewer, not more. If "off" cannot
+be saved: `500`, nothing changes. If the token cannot be saved after that: `500` with `"door": false` beside `error`:
+the pairing is the old one, but the door is off. `409` where `door` of `GET /bridge` is `null`, `400` for any other body.
+A bridge before 0.10.2 answers `400` to it and changes nothing.
+
+`proof` is the SHA-256 of the new token, as 64 lowercase hex digits. What is hashed are the token's 32 characters as they
+stand in the pairing link (ASCII, lowercase hex digits; 32 bytes, not the 16 they spell), with nothing before or after
+them. While the bridge restarts, a program of another account can take its ports and answer at the door with a token of
+its own; the page that asked knows the right one by the proof, and must not go by the port. The proof does not give the
+token away. It is only in this answer: not in `GET /bridge`, at the door or in the log. A second request before the restart gets
+the same one. A bridge that sends none is older: then only a press or the link connects.
 
 ### `POST /{token}/update`
 
@@ -2302,7 +2396,7 @@ registers start at login (as saved, on by default) and starts the installed copy
 one that ever listens. If a program is installed already it is asked its version (`--version`): the
 same or a newer one is started instead (never downgraded), an older one is replaced, and one that does
 not answer is left alone (this copy then runs where it is; `--uninstall` clears the way). Installs and
-updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start. A copy started with other flags, `--no-install`,
+updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start (from 0.10.2 only one that left `mote-bridge.swap`, and not with `--no-install`; a program somebody removed is not put back). A copy started with other flags, `--no-install`,
 `MOTE_NO_INSTALL`, a restart, a debug build, or Android runs where it is. If a bridge is already
 running, the new version is installed and the console says to quit that one and then start the installed
 one (a restart from the page starts the program it ran from, which may be another path).
@@ -2368,7 +2462,12 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                its code, 120 in all, and its data-check lines by text, 1000 a minute ("… repeated
                                K more times"). A file that cannot be rotated is emptied in place, which its first
                                line says. None in a temporary run (--no-cache, or another bridge holds the data
-                               directory). From 0.8.0 the start line gives the peer limit in effect, and on
+                               directory). From 0.10.2 a start refused because --site, --data-dir, --cache-dir or
+                               --keep-dir has no value, or has it after a "=", says so here too: "not started:"
+                               and the reason, which names the flag and never what was given with it. It goes to the
+                               log in --data-dir, or in the usual data directory when that flag is not given or is
+                               itself the wrong one; not with --no-cache, not into a directory without a `lock` or
+                               `bridge.log` (no bridge has been there), and not while another bridge holds it. From 0.8.0 the start line gives the peer limit in effect, and on
                                macOS, Linux and Android a line "Files: this program may hold N open at once" (the
                                open-file limit after raising it to the system's maximum; "Files: no limit on open
                                files" when there is none). When the raise fails the line is a WARN: "Files: could not
@@ -2387,6 +2486,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
 <install dir>/mote-bridge.new[.exe]      transient: a staged update
+<install dir>/mote-bridge.swap           transient, empty: a swap is between its two renames (0.10.2, Windows)
 <install dir>/mote-bridge.setup[.exe]    transient: a staged install; deleted at the next start
 <install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)

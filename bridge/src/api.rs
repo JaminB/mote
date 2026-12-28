@@ -21,6 +21,7 @@
 //!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
+//!   PUT    /{token}/door                  may browsers here find this bridge by themselves (door.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
 //!   POST   /{token}/quit                  shut down cleanly, like Ctrl+C
 //!   POST   /{token}/update                update the installed program (signed releases only, update.rs)
@@ -143,7 +144,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/{token}/downloads", get(downloads_get))
         .route(
             "/{token}/downloads/stop",
-            post(downloads_stop).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+            post(downloads_stop).layer(DefaultBodyLimit::max(STOP_BODY_LIMIT)),
         )
         .route(
             "/{token}/downloads/resume",
@@ -186,6 +187,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/{token}/settings",
             put(settings_put).layer(DefaultBodyLimit::max(SETTINGS_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/door",
+            put(door_put).layer(DefaultBodyLimit::max(crate::door::BODY_LIMIT)),
         )
         .route("/{token}/restart", post(restart))
         .route(
@@ -461,10 +466,31 @@ async fn resume_file(
 }
 
 async fn downloads_stop(State(app): S, body: Bytes) -> Response {
-    if !body.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "no body");
+    let v = match stop_ask(&body) {
+        Some(StopAsk::All) => store::stop_all(&app).await,
+        Some(StopAsk::Unwatched) => store::stop_unwatched(&app).await,
+        None => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                r#"no body, or {"except":"watched"}"#,
+            )
+        }
+    };
+    Json(v).into_response()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StopAsk {
+    All,
+    Unwatched,
+}
+
+fn stop_ask(body: &[u8]) -> Option<StopAsk> {
+    if body.is_empty() {
+        return Some(StopAsk::All);
     }
-    Json(store::stop_all(&app).await).into_response()
+    let v: Value = serde_json::from_slice(body).ok()?;
+    (v == json!({ "except": "watched" })).then_some(StopAsk::Unwatched)
 }
 
 async fn downloads_resume(State(app): S, body: Bytes) -> Response {
@@ -568,7 +594,13 @@ async fn remove(
         Ok(DeleteWhat::Forget(k)) => store::forget(&app, &hx, k).await,
     };
     match res {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            // one torrent less leaves the limit: the owner made room for another
+            if cache_cleared(&app) {
+                limit_again(&app);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -1176,6 +1208,7 @@ fn info_json(app: &App) -> Value {
         states.iter().filter(|s| **s == store::Run::Live).count(),
     );
     let known = app.store.index.lock().unwrap().torrents.len();
+    let cache_default = cache_default(app);
     let running = app.running.lock().unwrap().clone();
     let saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
     let pending: Vec<&str> = saved
@@ -1215,6 +1248,7 @@ fn info_json(app: &App) -> Value {
             "keep": app.store.persistent.then(|| app.store.dirs.keep.display().to_string()),
         },
         "cacheLimit": app.store.persistent.then(|| app.store.limit()),
+        "cacheDefault": app.store.persistent.then_some(cache_default),
         "traffic": traffic_json(&snap, &peers),
         "torrents": { "known": known, "loaded": loaded, "live": live },
         "renderers": app.renderers.lock().unwrap().len(),
@@ -1232,6 +1266,7 @@ fn info_json(app: &App) -> Value {
         "health": health_json(app),
         "fromMotes": app.pull.bridge_json(),
         "meet": meet_json(app),
+        "door": app.door.as_ref().map(|d| d.lock().unwrap().json()),
     })
 }
 
@@ -1452,6 +1487,39 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
     Json(info_json(&app)).into_response()
 }
 
+const NO_DOOR: &str = "browsers cannot find this bridge by themselves";
+
+/// The owner's choice in `door.rs`, saved and in effect at once.
+async fn door_put(State(app): S, body: Bytes) -> Response {
+    let Some(door) = &app.door else {
+        return jerr(StatusCode::CONFLICT, NO_DOOR);
+    };
+    let r = {
+        let mut d = door.lock().unwrap();
+        // the pages a new pairing shuts out still have the old token for a moment: they must not open the
+        // door to the new one. Looked at under the door's lock, as `pairing_rotate` holds it.
+        if crate::door::Door::asks_on(&body) && app.next_token.lock().unwrap().is_some() {
+            return jerr(StatusCode::CONFLICT, "a new pairing is being made");
+        }
+        d.change(&body)
+    };
+    match r {
+        Ok(()) => {
+            #[cfg(any(windows, target_os = "linux"))]
+            crate::hello::follow(&app, false).await;
+            Json(info_json(&app)).into_response()
+        }
+        Err(None) => jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"on": true|false}, {"told": true} or both"#,
+        ),
+        Err(Some(e)) => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("saving {}: {e}", crate::door::FILE),
+        ),
+    }
+}
+
 /// Start at login changes the system first; if that fails nothing is saved, and if saving fails the
 /// login entry goes back to what the saved settings say.
 fn save_with_login(
@@ -1476,12 +1544,71 @@ fn save_with_login(
     Err(e)
 }
 
+/// Inside an app that gives no limit.
+fn by_disk(app: &App) -> bool {
+    !crate::PROGRAM && app.space.as_ref().is_some_and(|s| s.counts)
+}
+
+/// What the cache limit is, or would be, without one from the owner.
+fn cache_default(app: &App) -> u64 {
+    let Some(s) = app.space.as_ref().filter(|s| !crate::PROGRAM && s.counts) else {
+        return app.cache_default;
+    };
+    if app.running.lock().unwrap().cache_limit.is_none() {
+        return app.store.limit();
+    }
+    s.cache_room(std::time::Instant::now())
+        .map_or(app.cache_default, |(free, taken)| {
+            limit_for(app, free, taken)
+        })
+}
+
+/// What the cache holds counts no further than the limit there is.
+fn limit_for(app: &App, free: u64, taken: u64) -> u64 {
+    crate::host::default_limit(Some(free), taken.min(app.store.limit()))
+}
+
+/// No torrent has data in the cache; a kept file's is not there.
+fn cache_cleared(app: &App) -> bool {
+    let idx = app.store.index.lock().unwrap();
+    let kept = |e: &crate::cache::TorrentEntry| e.files.iter().all(|f| f.kept.is_some());
+    idx.torrents.values().all(|e| !e.cached || kept(e))
+}
+
+/// The limit nobody set is to be worked out anew. Only what the owner does asks for it, never an eviction: the
+/// limit would follow the shrinking cache, and evict it all.
+fn limit_again(app: &App) {
+    if by_disk(app) {
+        *app.limit_due.lock().unwrap() = Some(std::time::Instant::now());
+    }
+}
+
+/// In the tick: works it out once the disk was read after that. Waits for no disk.
+pub fn limit_from_disk(app: &App) {
+    if crate::PROGRAM {
+        return;
+    }
+    let since = *app.limit_due.lock().unwrap();
+    let (Some(since), Some(s)) = (since, &app.space) else {
+        return;
+    };
+    let Some((free, taken)) = s.cache_room_since(since, std::time::Instant::now()) else {
+        return;
+    };
+    // `running` before `limit_due`, as in `apply_live`
+    let running = app.running.lock().unwrap();
+    let mut due = app.limit_due.lock().unwrap();
+    if *due != Some(since) {
+        return; // asked for again meanwhile
+    }
+    *due = None;
+    if running.cache_limit.is_none() {
+        app.store.set_limit(limit_for(app, free, taken));
+    }
+}
+
 fn apply_live(app: &App, s: &crate::settings::Settings) {
     use std::num::NonZeroU32;
-    if !app.locks.cache_limit {
-        app.store
-            .set_limit(s.cache_limit.unwrap_or(crate::cache::DEFAULT_CACHE_LIMIT));
-    }
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     app.session.ratelimits.set_download_bps(bps(s.down_limit));
     app.session.ratelimits.set_upload_bps(bps(s.up_limit));
@@ -1493,7 +1620,14 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.meet.lock().unwrap().set_on(s.meet); // its socket: `answer_udp`
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
-        r.cache_limit = s.cache_limit;
+        let had = std::mem::replace(&mut r.cache_limit, s.cache_limit).is_some();
+        match s.cache_limit {
+            Some(n) => app.store.set_limit(n),
+            None if !by_disk(app) => app.store.set_limit(app.cache_default),
+            // the owner's stays until the disk was read
+            None if had => limit_again(app),
+            None => {}
+        }
     }
     r.down_limit = s.down_limit;
     r.up_limit = s.up_limit;
@@ -1518,8 +1652,9 @@ async fn restart(State(app): S) -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "restarting": true }))).into_response()
 }
 
-/// `/quit`, `/update` and `/pairing/rotate` carry nothing.
+/// `/quit` and `/update` carry nothing, `/pairing/rotate` at most `{"door":false}`.
 const NO_BODY_LIMIT: usize = 16;
+const STOP_BODY_LIMIT: usize = 64;
 
 /// Inside an app (`host.rs`) the app ends the bridge, updates it and hands out its token: a page asking for
 /// that is refused.
@@ -1544,6 +1679,12 @@ async fn quit(State(app): S, body: Bytes) -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "quitting": true }))).into_response()
 }
 
+#[cfg(not(feature = "self-update"))]
+fn update_can(_: &App) -> Result<(), &'static str> {
+    Err("host")
+}
+
+#[cfg(feature = "self-update")]
 fn update_can(app: &App) -> Result<(), &'static str> {
     crate::update::can(
         app.install,
@@ -1567,6 +1708,7 @@ async fn update(State(app): S, body: Bytes) -> Response {
     if let Err(why) = update_can(&app) {
         return jerr(StatusCode::CONFLICT, why);
     }
+    #[cfg(feature = "self-update")]
     {
         let mut s = app.update.lock().unwrap();
         match s.phase {
@@ -1589,13 +1731,30 @@ async fn update(State(app): S, body: Bytes) -> Response {
 }
 
 /// A new token, saved, then a restart: every page holding the old link loses the bridge, and the
-/// new process opens its pairing link on this computer.
+/// new process opens its pairing link on this computer, unless browsers here find it by themselves.
+/// With `{"door":false}` they no longer do: that is off, and saved, before there is a new token, so what a
+/// crash or a full disk leaves in between lets in fewer, not more.
 async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
-    if !body.is_empty() {
-        return jerr(StatusCode::BAD_REQUEST, "no body");
+    let alone = body.is_empty();
+    if !alone && serde_json::from_slice::<Value>(&body).ok() != Some(json!({ "door": false })) {
+        return jerr(StatusCode::BAD_REQUEST, r#"no body, or {"door": false}"#);
     }
     if let Some(r) = host_owns(&app) {
         return r;
+    }
+    // held until the new token is there: nobody turns the door on in between (`door_put`). The door's lock
+    // first, then `next_token`'s.
+    let mut door = app.door.as_ref().map(|d| d.lock().unwrap());
+    if !alone {
+        let Some(door) = &mut door else {
+            return jerr(StatusCode::CONFLICT, NO_DOOR);
+        };
+        if let Err(e) = door.turn_off() {
+            return jerr(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("saving {}: {e}; nothing changed", crate::door::FILE),
+            );
+        }
     }
     let saved = crate::pairing::rotate(&app.next_token, |t| {
         if !app.store.persistent {
@@ -1603,18 +1762,25 @@ async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
         }
         crate::pairing::save(&app.store.dirs.data, app.port, t)
     });
-    if let Err(e) = saved {
-        return jerr(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("saving the pairing: {e}"),
-        );
-    }
+    drop(door);
+    let token = match saved {
+        Ok(t) => t,
+        Err(e) => {
+            let mut say = json!({ "error": format!("saving the pairing: {e}") });
+            if !alone {
+                say["door"] = json!(false); // the pairing is the old one, but this did change
+            }
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(say)).into_response();
+        }
+    };
     let a = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         a.restart.notify_one();
     });
-    (StatusCode::ACCEPTED, Json(json!({ "rotating": true }))).into_response()
+    // never the token itself: whoever is being shut out can ask this too
+    let say = json!({ "rotating": true, "proof": crate::pairing::proof(&token) });
+    (StatusCode::ACCEPTED, Json(say)).into_response()
 }
 
 /// This page's lease: replaces its last one; an empty one releases it at once. Any torrent named
@@ -1997,7 +2163,7 @@ pub fn share_port(app: &App) -> Option<u16> {
 }
 
 /// The port the share listener has, or would take next: open, saved, else the default.
-fn share_port_wanted(app: &App) -> u16 {
+pub(crate) fn share_port_wanted(app: &App) -> u16 {
     share_port(app)
         .or_else(|| app.shares.as_ref().and_then(|s| s.lock().unwrap().port))
         .unwrap_or(crate::share::DEFAULT_PORT)
@@ -2059,7 +2225,7 @@ fn share_json(app: &App, own: bool) -> Value {
         vpn: crate::nearby::vpn_on(&ifs, route),
         vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
-        name: crate::share::host_name(),
+        name: app.name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
         now: play_now(app),
         own,
@@ -2348,7 +2514,7 @@ pub async fn answer_udp(app: &Arc<App>) {
     let a = app.clone();
     // the interfaces are listed at most every 5 s, however many questions arrive
     let mut seen: Option<(std::time::Instant, crate::meet::Here)> = None;
-    let name = crate::share::host_name();
+    let name = app.name();
     let task = tokio::spawn(crate::nearby::respond(sock, move |b, src| {
         answer_to(&a, b, src, &mut seen, &name)
     }));
@@ -2661,7 +2827,7 @@ async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> 
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let full = crate::share::listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
     );
@@ -2787,7 +2953,7 @@ async fn pair_list(
     };
     cell.lock().unwrap().note_use(&pid, now(), peer.ip());
     let full = crate::share::pair_listing(
-        &crate::share::host_name(),
+        &app.name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
         told_plugins(&app).as_ref(),
@@ -2892,7 +3058,7 @@ fn nearby_json(app: &App) -> Response {
         return Json(json!({ "available": false })).into_response();
     };
     let facts = crate::nearby::Facts {
-        name: &crate::share::host_name(),
+        name: &app.name(),
         here: here_net(),
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
@@ -3115,7 +3281,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
                 "two bridges are being asked already",
             );
         }
-        let asker = match nb::Asker::new(&f, &n.data.bid, &crate::share::host_name()) {
+        let asker = match nb::Asker::new(&f, &n.data.bid, &app.name()) {
             Ok(a) => a,
             Err(m) => return jerr(StatusCode::BAD_GATEWAY, m),
         };
@@ -3479,8 +3645,7 @@ async fn open_play(app: Arc<App>, n: crate::remotes::NewRemote) -> Response {
         return relay_err(RelayErr::Blocked);
     }
     let own = cell.lock().unwrap().data.bid.clone();
-    let new = pl::Claimer::new(&n.key, &own, &crate::share::host_name())
-        .and_then(|c| Ok((c, rm::new_id()?)));
+    let new = pl::Claimer::new(&n.key, &own, &app.name()).and_then(|c| Ok((c, rm::new_id()?)));
     let (mut claimer, id) = match new {
         Ok(x) => x,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
@@ -4148,6 +4313,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_stop_has_no_body_or_exactly_one() {
+        assert_eq!(stop_ask(b""), Some(StopAsk::All));
+        for b in [
+            &br#"{"except":"watched"}"#[..],
+            br#" { "except" : "watched" } "#,
+        ] {
+            assert_eq!(stop_ask(b), Some(StopAsk::Unwatched));
+            assert!(b.len() <= STOP_BODY_LIMIT);
+        }
+        for bad in [
+            &b"{}"[..],
+            b"null",
+            b"x",
+            br#"{"except":"next"}"#,
+            br#"{"except":["watched"]}"#,
+            br#"{"except":"watched","all":true}"#,
+        ] {
+            assert_eq!(stop_ask(bad), None);
+        }
+    }
+
     /// The 0.6 routes (`/viewing`, `/quit`, `/update`, `/pairing/rotate`) sit behind the same gate as
     /// every other: the token, a loopback Host and the site's Origin (none for a plain request).
     #[tokio::test]
@@ -4170,6 +4357,7 @@ mod tests {
         }
         let app = Router::new()
             .route("/{token}/viewing", put(|| async { StatusCode::NO_CONTENT }))
+            .route("/{token}/door", put(|| async { "{}" }))
             .route("/{token}/quit", post(|| async { StatusCode::ACCEPTED }))
             .route("/{token}/update", post(|| async { StatusCode::ACCEPTED }))
             .route(
@@ -4219,6 +4407,7 @@ mod tests {
         let site = Some("https://jaminb.github.io");
         for (m, route) in [
             (Method::PUT, "viewing"),
+            (Method::PUT, "door"),
             (Method::POST, "quit"),
             (Method::POST, "update"),
             (Method::POST, "pairing/rotate"),
@@ -4970,6 +5159,106 @@ mod tests {
         }
     }
 
+    /// What is saved and what is still served when each step of it fails, and when none does.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_pairing_can_shut_the_door_and_does_that_first() {
+        let d = std::env::temp_dir().join(format!("mote-rotate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let data = d.join("index");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let ask = |app: &Arc<App>, body: &'static str| {
+            let app = app.clone();
+            async move {
+                let r = pairing_rotate(State(app), Bytes::from(body)).await;
+                let code = r.status().as_u16();
+                let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+                (code, serde_json::from_slice::<Value>(&b).unwrap())
+            }
+        };
+        const OFF: &str = r#"{"door":false}"#;
+        // a system without a door
+        assert_eq!(ask(&app, OFF).await.0, 409);
+        assert!(app.next_token.lock().unwrap().is_none());
+
+        let mut door = crate::door::Door::load(&data, true, 5);
+        door.change(br#"{"told":true}"#).unwrap();
+        let task = tokio::spawn(std::future::pending());
+        door.tried(Some((16_683, task)), Vec::new());
+        Arc::get_mut(&mut app).unwrap().door = Some(Mutex::new(door));
+        let state = |app: &App| {
+            let door = app.door.as_ref().unwrap().lock().unwrap();
+            let saved = crate::door::Door::load(&data, true, 6).json()["on"].clone();
+            let new = app.next_token.lock().unwrap().is_some();
+            (door.is_open(), saved == json!(true), new)
+        };
+        for bad in [
+            "{}",
+            "x",
+            "null",
+            "false",
+            r#"{"door":true}"#,
+            r#"{"door":null}"#,
+            r#"{"door":0}"#,
+            r#"{"on":false}"#,
+        ] {
+            assert_eq!(ask(&app, bad).await.0, 400, "{bad}");
+        }
+        assert_eq!(state(&app), (true, true, false));
+
+        // "off" cannot be saved
+        let block = data.join("door.json.tmp");
+        std::fs::create_dir(&block).unwrap();
+        let (code, say) = ask(&app, OFF).await;
+        assert_eq!((code, &say["door"]), (500, &Value::Null));
+        assert!(say["error"].as_str().unwrap().contains("nothing changed"));
+        assert_eq!(state(&app), (true, true, false));
+        std::fs::remove_dir(&block).unwrap();
+
+        // the token cannot be: with no body nothing changes, else the door is shut and the answer says so
+        let block = data.join("pairing.json.tmp");
+        std::fs::create_dir(&block).unwrap();
+        let (code, say) = ask(&app, "").await;
+        assert_eq!((code, &say["door"]), (500, &Value::Null));
+        assert_eq!(say["proof"], Value::Null, "of nothing");
+        assert_eq!(state(&app), (true, true, false));
+        let (code, say) = ask(&app, OFF).await;
+        assert_eq!((code, &say["door"]), (500, &json!(false)));
+        assert_eq!(say["proof"], Value::Null, "of nothing");
+        assert_eq!(state(&app), (false, false, false));
+        std::fs::remove_dir(&block).unwrap();
+
+        let first = ask(&app, OFF).await;
+        assert_eq!(state(&app), (false, false, true));
+        // the proof is of the token that is saved and that the restart hands over, which is not told
+        let token = app.next_token.lock().unwrap().clone().unwrap();
+        let file = std::fs::read(data.join(crate::pairing::FILE)).unwrap();
+        let file: Value = serde_json::from_slice(&file).unwrap();
+        assert_eq!(file["token"], json!(token));
+        let proof = crate::plugins::sha256_hex(token.as_bytes());
+        assert_eq!(first, (202, json!({ "rotating": true, "proof": proof })));
+        // asked again: the same token, the same proof
+        assert_eq!(ask(&app, "").await, first);
+        assert_eq!(ask(&app, OFF).await, first);
+        assert_eq!(app.next_token.lock().unwrap().as_ref(), Some(&token));
+        assert!(!info_json(&app).to_string().contains(&proof));
+
+        // who is being shut out still has the old token, and may not open the door to the new one
+        let put = |body: &'static str| door_put(State(app.clone()), Bytes::from(body));
+        for on in [r#"{"on":true}"#, r#"{"told":true,"on":true}"#] {
+            assert_eq!(put(on).await.status(), 409, "{on}");
+            assert_eq!(state(&app), (false, false, true));
+        }
+        assert_eq!(
+            put(r#"{"on":false}"#).await.status(),
+            200,
+            "off may be said"
+        );
+        assert_eq!(state(&app), (false, false, true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// The share port is held on 127.0.0.1 by the test, so sharing never opens. Linux only: elsewhere
     /// the listener on every address may be let in beside it.
     #[cfg(target_os = "linux")]
@@ -5316,6 +5605,148 @@ mod tests {
         let says = v["error"].as_str().unwrap();
         assert_eq!(v["why"], "lost");
         assert!(says.contains("remove it there") && says.contains("make a new code"));
+    }
+
+    /// An app whose disk is `disk`: free and what the cache holds, in MB.
+    #[cfg(not(windows))]
+    async fn app_on(
+        name: &str,
+        limit: u64,
+        disk: &Arc<Mutex<(u64, u64)>>,
+    ) -> (std::path::PathBuf, Arc<App>) {
+        let d = std::env::temp_dir().join(format!("mote-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, limit * MB).await;
+        let disk = disk.clone();
+        let space = crate::space::Space::counting(move || {
+            let (free, taken) = *disk.lock().unwrap();
+            (free * MB, taken * MB)
+        });
+        Arc::get_mut(&mut app).unwrap().space = Some(space);
+        (d, app)
+    }
+
+    #[cfg(not(windows))]
+    const MB: u64 = 1_000_000;
+
+    /// Ticks until the limit nobody set is worked out anew.
+    #[cfg(not(windows))]
+    async fn worked_out(app: &App) -> u64 {
+        assert!(app.limit_due.lock().unwrap().is_some());
+        for _ in 0..1000 {
+            crate::store::tick(app).await;
+            if app.limit_due.lock().unwrap().is_none() {
+                return app.store.limit() / MB;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the disk was not read");
+    }
+
+    /// A full phone: 12 films of 1 GB in the cache, 1 GB free, and one of 2 GB is fetched. The disk is read again
+    /// before every tick, as with a page open.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_eviction_never_lowers_the_limit() {
+        let disk = Arc::new(Mutex::new((1_000, 12_000)));
+        let (d, app) = app_on("evict", 12_000, &disk).await;
+        let names: Vec<String> = (0..12).map(|i| format!("{i:02}")).collect();
+        let (mut old, mut new) = (names.iter().map(String::as_str).collect::<Vec<_>>(), 0);
+        let mut at = std::time::Instant::now();
+        for _ in 0..60 {
+            new = (new + 100).min(2_000);
+            let taken = old.len() as u64 * 1_000 + new;
+            *disk.lock().unwrap() = (13_000u64.saturating_sub(taken), taken);
+            at += crate::space::EVERY;
+            app.space.as_ref().unwrap().refresh(at);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            crate::store::tick(&app).await;
+            let item = |hash, bytes: u64, pinned| crate::cache::CacheItem {
+                hash,
+                bytes: bytes * MB,
+                last_used: 0,
+                pinned,
+                saving: false,
+            };
+            let mut items: Vec<_> = old.iter().map(|h| item(h, 1_000, false)).collect();
+            items.push(item("new", new, true));
+            let go = crate::cache::pick_evictions(&items, app.store.limit());
+            old.retain(|h| !go.contains(h));
+        }
+        assert_eq!((new, old.len()), (2_000, 10), "room for the new one only");
+        assert_eq!(app.store.limit(), 12_000 * MB);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 12 films of 1 GB, 1 GB free: two are deleted for a new one of 2 GB, which then takes no other's place.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_last_film_deleted_works_the_limit_out_anew() {
+        let disk = Arc::new(Mutex::new((1_000, 12_000)));
+        let (d, app) = app_on("delete", 12_000, &disk).await;
+        let films: Vec<String> = (0..12).map(|i| format!("{i:040}")).collect();
+        for f in &films {
+            let mut e = crate::cache::leak::entry();
+            e.cached = true;
+            let mut idx = app.store.index.lock().unwrap();
+            idx.torrents.insert(f.clone(), e);
+        }
+        let due = || app.limit_due.lock().unwrap().is_some();
+        let delete = async |f: &str, scope: &str| {
+            let at = Path(("t".to_string(), f.to_string()));
+            let q = Query(HashMap::from([("scope".to_string(), scope.to_string())]));
+            remove(State(app.clone()), at, q).await.status()
+        };
+        assert_eq!(delete(&films[0], "cache").await, StatusCode::NO_CONTENT);
+        assert_eq!(delete(&films[1], "all").await, StatusCode::NO_CONTENT);
+        *disk.lock().unwrap() = (3_000, 10_000);
+        assert!(!due());
+        limit_from_disk(&app);
+        assert_eq!(app.store.limit(), 12_000 * MB, "room for the new one");
+        // the others too; the last one leaves an empty cache
+        for f in &films[2..] {
+            assert!(!due());
+            assert_eq!(delete(f, "all").await, StatusCode::NO_CONTENT);
+        }
+        assert!(due());
+        assert_eq!(delete(&films[2], "all").await, StatusCode::NOT_FOUND);
+        delete(&films[0], "all").await;
+        *disk.lock().unwrap() = (13_000, 0);
+        assert_eq!(worked_out(&app).await, 3_250);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_limit_nobody_set_is_worked_out_when_the_owner_asks_for_it() {
+        let disk = Arc::new(Mutex::new((0, 12_000)));
+        let (d, app) = app_on("limit", 12_000, &disk).await;
+        *disk.lock().unwrap() = (12_000, 0);
+        crate::store::tick(&app).await;
+        assert_eq!(app.store.limit(), 12_000 * MB, "nobody asked");
+        limit_again(&app);
+        assert_eq!(worked_out(&app).await, 3_000);
+        assert_eq!(cache_default(&app), 3_000 * MB);
+        // the owner sets one: it holds at once, and what is asked for the other does not change it
+        let mut s = crate::settings::Settings {
+            cache_limit: Some(20_000 * MB),
+            ..Default::default()
+        };
+        apply_live(&app, &s);
+        *disk.lock().unwrap() = (14_000, 18_000);
+        limit_again(&app);
+        assert_eq!(worked_out(&app).await, 20_000);
+        assert_eq!(cache_default(&app), 18_000 * MB, "what it would be");
+        // back to the default: nothing of the 18 GB goes, not even before the disk is read
+        s.cache_limit = None;
+        apply_live(&app, &s);
+        assert_eq!(app.store.limit(), 20_000 * MB);
+        assert_eq!(worked_out(&app).await, 18_000);
+        // another setting saved later asks for nothing
+        apply_live(&app, &s);
+        assert!(app.limit_due.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Without `share.json` a try fails before any listener, so what is seen is whether it was made.

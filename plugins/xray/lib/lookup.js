@@ -307,10 +307,12 @@ function makeLookup ({ ask, store, settings, changed, now = Date.now }) {
   async function fetchPerson (who) {
     const { pid } = who
     let miss = 0
+    let why = null
+    const missed = err => { miss = 1; why ||= err; return null }
     let tv = null
-    if (pid.startsWith('tm-')) tv = await S.tvPerson(ask, +pid.slice(3)).catch(() => { miss = 1; return null })
-    const p = QID.test(pid) ? await S.person(ask, pid) : await identify(who, tv).catch(() => { miss = 1; return null })
-    if (!p && !tv && miss) throw new S.SourceError('Wikidata', 'failed')
+    if (pid.startsWith('tm-')) tv = await S.tvPerson(ask, +pid.slice(3)).catch(missed)
+    const p = QID.test(pid) ? await S.person(ask, pid) : await identify(who, tv).catch(missed)
+    if (!p && !tv && miss) throw why
     const base = { id: pid, name: (p && p.name) || (tv && tv.name) || who.name, born: (p && p.born) || (tv && tv.born) || '', died: (p && p.died) || (tv && tv.died) || '', wp: (p && p.wp) || '', lead: '', img: (tv && tv.img) || '', jobs: p ? p.jobs : [], known: p && p.known.length ? p.known : tv ? tv.known : [], q: (p && p.q) || '', miss, at: now(), seen: now() }
     if (base.wp) {
       store.setPerson(base)

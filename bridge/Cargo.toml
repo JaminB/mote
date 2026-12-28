@@ -10,7 +10,14 @@ license = "MIT"
 test = false
 doctest = false
 
+[features]
+default = ["self-update"]
+# The bridge puts a newer one in its own place (`update.rs`). Mote's Android app leaves it out (`no_update.rs`).
+self-update = []
+
 [dependencies]
+# None of the fork's features `file-regex`, `utp`, `upnp` and `blocklist`: the bridge uses none of them, and they are
+# 1.2 MB of the Windows program. librqbit refuses an option that needs one, so name the feature here first.
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "fs", "io-util", "sync"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
@@ -20,7 +27,6 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 rand = "0.9"
-open = "5"
 # POST /fetch. reqwest, rustls, aws-lc-rs, url, miniz_oxide and crc32fast are already in the tree
 # through librqbit; webpki-roots (Mozilla's roots as data) is the one new crate: the platform
 # verifier needs a Java runtime on Android.
@@ -45,6 +51,10 @@ tracing = { version = "0.1", default-features = false, features = ["std", "relea
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 
+# The browser. On Windows this crate would start a hidden PowerShell for it; `browser.rs` asks Windows itself there.
+[target.'cfg(not(windows))'.dependencies]
+open = "5"
+
 # The computer's name (gethostname), where no environment variable gives it.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -53,7 +63,7 @@ libc = "0.2"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "test-util"] }
 
-# librqbit 9.1.0 with our patch, from our public fork (branch `mote-helpers`, tag `mote-helpers-5`: upstream's
+# librqbit 9.1.0 with our patch, from our public fork (branch `mote-helpers`, tag `mote-helpers-6`: upstream's
 # 9.1.0 commit 4309d38 plus the patch's commits, Apache-2.0). The stock crate gives a piece to one peer, so a slow
 # peer holding the piece a player waits on stalls playback; the patch lets other peers, at most
 # 6 at a time, help with that piece, asks again for requests a choke dropped, never hands out a piece being hashed, and
@@ -63,7 +73,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 # commit, never a branch. librqbit's own sibling crates (librqbit-core, librqbit-dht, ...) come from the
 # same commit, their code as published. Drop this when a published librqbit has it.
 [patch.crates-io]
-librqbit = { git = "https://github.com/JaminB/rqbit", rev = "d12b95657145cf308a9a53e936468de5961be622" }
+librqbit = { git = "https://github.com/JaminB/rqbit", rev = "a13446951354d63c7b618b5cb8d12cb9e41b810f" }
+
+# The library in Mote's Android app: the same lock file and the same librqbit. A plain `cargo build` here leaves it out.
+[workspace]
+members = ["../android/bridge-jni"]
 
 [profile.release]
 opt-level = "z"

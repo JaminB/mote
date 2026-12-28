@@ -4,3 +4,12 @@ coverage/
 bridge/target/
 *.log
 .DS_Store
+android/.gradle/
+android/.kotlin/
+android/build/
+android/*/build/
+android/native/
+android/films/
+android/local.properties
+android/next.apk
+android/offers/

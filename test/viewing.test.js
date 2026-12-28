@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
+import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -9,6 +9,13 @@ describe('newClientId', () => {
     expect(newClientId(n => new Uint8Array(n).fill(0xab))).toBe('abababababababab')
     expect(newClientId(n => Uint8Array.from({ length: n }, (_, i) => i))).toBe('0001020304050607')
     expect(newClientId()).toMatch(/^[0-9a-f]{16}$/)
+  })
+})
+
+describe('dockFile', () => {
+  it('a song that came back after a reload holds nothing: no lease before play', () => {
+    expect(dockFile({ play: null, kept: { order: { now: { h: H, i: 0 } } } })).toBeNull()
+    expect(dockFile({ play: { hash: H, idx: 2, kept: 9 }, kept: null })).toEqual({ hash: H, idx: 2 })
   })
 })
 
@@ -139,6 +146,18 @@ describe('streamingIncomplete', () => {
   })
 })
 
+describe('wishes', () => {
+  it.each([
+    [{ phase: 'start', wantPlay: true }, true], // still being found, without a video element
+    [{ phase: 'start', wantPlay: true, failed: true }, false],
+    [{ phase: 'start', wantPlay: false }, false], // stopped while it was being found
+    [{ paused: false }, true], [{ paused: true }, false], [{ paused: false, ended: true }, false], [{}, false],
+    [{ paused: true, seek: { resume: true } }, true], [{ paused: true, seek: { resume: false } }, false],
+    [{ paused: true, player: { holding: true, want: true } }, true], [{ paused: true, player: { holding: true, want: false } }, false],
+    [{ paused: true, player: { holding: false, want: true } }, false], [undefined, false]
+  ])('%o: %s', (player, yes) => expect(wishes(player)).toBe(yes))
+})
+
 describe('playerState', () => {
   const P = { hasVideo: true, phase: 'playing' }
   const lease = (state, o = {}) => leaseFor([{ hash: H, idx: 0, ...state, ...o }])
@@ -215,10 +234,25 @@ describe('createLeaseSender', () => {
     const first = s.update(w)
     s.released()
     expect(s.holds()).toBe(false)
-    const again = s.update(w) // back from the back/forward cache
+    s.update(w) // the browser tells a page that leaves that it is hidden only after pagehide
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(s.holds()).toBe(false)
+    s.back(false) // from the back/forward cache
+    const again = s.update(w)
     wait[0]('failed'); await first
     expect(send).toHaveBeenCalledTimes(2)
     wait[1]('ok'); await again
     expect(s.holds()).toBe(true)
+  })
+  it('a page that lives on after pagehide sends again once it is in sight, and not while it is hidden', async () => {
+    const send = vi.fn(async () => 'ok')
+    const s = createLeaseSender({ send })
+    await s.update(w)
+    s.released()
+    s.back(true); await s.update(w)
+    expect(send).toHaveBeenCalledTimes(1)
+    s.back(false); await s.update(w)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1][0]).toEqual(w)
   })
 })

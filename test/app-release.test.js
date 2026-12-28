@@ -1,0 +1,71 @@
+import { describe, it, expect } from 'vitest'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { code, versionOf, keysOf, note, open } from '../scripts/app-release.mjs'
+
+const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8')
+function pair (type = 'ed25519') {
+  const { publicKey, privateKey } = generateKeyPairSync(type)
+  return { pub: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'), pem: privateKey.export({ format: 'pem', type: 'pkcs8' }) }
+}
+const mine = pair()
+const apk = Buffer.from('not really an app')
+const signed = note(apk, '0.2.0', '2026-12-03', mine.pem)
+
+describe('scripts/app-release.mjs', () => {
+  it('a version code rises with the version, and what is no version has none', () => {
+    const all = ['0.0.1', '0.1.0', '0.1.1', '0.2.0', '0.999.999', '1.0.0', '1.2.3', '999.999.999'].map(code)
+    expect(all).toEqual([...all].sort((a, b) => a - b))
+    expect(code('1.2.3')).toBe(1002003)
+    expect(all.at(-1)).toBeLessThan(2100000000) // Google Play's most
+    for (const v of ['', '0.0.0', '1.2', '1.2.3.4', '01.2.3', '1.2.1000', 'v1.2.3', '1.2.3\n', '1.2.3-beta']) expect(code(v)).toBe(null)
+    expect(code(versionOf(read('android/app/build.gradle.kts')))).toBeGreaterThan(0)
+    expect(versionOf('')).toBe(null)
+  })
+  it('a note says what it is about to who has the key', () => {
+    expect(open(signed, [pair().pub, mine.pub])).toEqual({ version: '0.2.0', code: 2000, date: '2026-12-03', size: apk.length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })
+  })
+  it('refuses another key, no key, and each change', () => {
+    expect(open(signed, [])).toBe(null)
+    expect(open(signed, [pair().pub])).toBe(null)
+    for (const [a, b] of [['version 0.2.0', 'version 0.3.0'], ['size 1', 'size 2'], ['date 2026', 'date 2025'], ['ed25519 ', 'ed25518 '], ['mote-app', 'mote-bridge'], ['.apk\n', '.apk\n\n'], ['.apk\n', '.apk']]) {
+      const other = signed.replace(a, b)
+      expect(other).not.toBe(signed)
+      expect(open(other, [mine.pub])).toBe(null)
+    }
+    expect(open('', [mine.pub])).toBe(null)
+  })
+  it('takes a real day in one form, and signed lines for later only at the end and only as x-', () => {
+    for (const d of ['', undefined, '2026-02-30', '2026-13-01', '2026-1-01', '3 December', '2026-12-03T00:00Z']) expect(() => note(apk, '0.2.0', d, mine.pem)).toThrow('no day')
+    const again = change => { const t = change(signed.slice(signed.indexOf('\n') + 1)); return open(`ed25519 ${sign(null, Buffer.from(t), mine.pem).toString('hex')}\n${t}`, [mine.pub]) }
+    expect(again(t => t)).toEqual(open(signed, [mine.pub]))
+    expect(again(t => t + 'x-later something\nx-2 b\n')).toEqual(open(signed, [mine.pub]))
+    for (const change of [t => t + 'more\n', t => t + 'x-a\n', t => t + 'x-a b', t => t + 'x-A b\n', t => t + 'x-a b\nmore\n', t => 'x-a b\n' + t, t => t.replace('2026-12-03', '2026-02-30'), t => t.replace('date 2026-12-03\n', '')]) expect(again(change)).toBe(null)
+  })
+  it('makes no note without a version or with another kind of key', () => {
+    expect(() => note(apk, '0.2', '2026-12-03', mine.pem)).toThrow('no version')
+    expect(() => note(apk, '0.2.0', '2026-12-03', pair('ed448').pem)).toThrow('no Ed25519 key')
+  })
+  it('reads keys one a line, and there is none before the owner has made one or it is a whole one', () => {
+    expect(keysOf(`# ${mine.pub}\n\n${mine.pub}\r\nabc\n`)).toEqual([mine.pub])
+    const lines = read('android/release-keys.txt').split('\n').filter(l => l && !l.startsWith('#'))
+    expect(keysOf(read('android/release-keys.txt'))).toHaveLength(lines.length)
+  })
+  it('the workflow gives the keys to the last job alone, and never takes the place of the bridge\'s newest release', () => {
+    const w = read('.github/workflows/android-release.yml')
+    const [before, publish] = w.split('\n  publish:\n')
+    expect(before).not.toMatch(/secrets\.|contents: write|^\s+environment:/m)
+    expect(publish).toContain('environment: app-release')
+    expect(publish).toContain("startsWith(github.ref, 'refs/tags/app-v')")
+    expect(publish).not.toMatch(/gradlew|cargo|npm |\/cache|-cache@|cache: (?!false)/)
+    for (const [, by] of publish.matchAll(/uses: \S+@(\S+)/g)) expect(by).toMatch(/^[0-9a-f]{40}$/)
+    expect(publish).toContain('persist-credentials: false')
+    // no step has a key and the right to write at once, nor the job as a whole
+    const [job, ...steps] = publish.split(/\n {6}- /)
+    expect(job).not.toMatch(/GH_TOKEN|github\.token|secrets\./)
+    for (const s of steps) if (/secrets\./.test(s)) expect(s).not.toMatch(/GH_TOKEN|github\.token/)
+    expect(steps.filter(s => s.includes('github.token')).map(s => s.match(/run: (.*)/)[1])).toEqual(['node scripts/app-publish.mjs look "$V" out', 'node scripts/app-publish.mjs out "$V" out'])
+    expect(publish.indexOf('sha256sum --check')).toBeLessThan(publish.indexOf('secrets.'))
+    expect(w).not.toMatch(/uses: (?:Swatinem\/rust-cache|actions\/cache)|cache: gradle/)
+  })
+})

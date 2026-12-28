@@ -232,7 +232,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `library.add({ magnet, name })`, `library.annotate(h, data)` | `library.write` |
 | `open(link)` | `open`, and a press (above); an unknown torrent becomes a library item, as when you open one |
 | `player.state()` | `player.read` |
-| `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control`; for a song `next` and `prev` follow shuffle and repeat, and `prev` starts it again after 3 s, as the dock's buttons do. Both also work while a song is loading, and return true when something is in the dock or on its way there; `player.state()` still names the song before it then, or `null` |
+| `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control`; for a song `next` and `prev` follow the queue, shuffle and repeat, and `prev` starts it again after 3 s, as the dock's buttons do. Both also work while a song is loading, and return true when something is in the dock or on its way there; `player.state()` still names the song before it then, or `null` |
 | `player.subtitles.set({ h, i, text, label, lang?, offset? })` -> `{ cues, dropped }`, `.offset(seconds)`, `.clear()` | `player.subtitles`; `set` and `offset` need a press |
 | `cache.state(h)` / `cache.warm(h, i)`, `cache.keep(h, i)` | `cache.read` / `cache.write` |
 | `health.check([hash or magnet, …])` -> `[{ h, score, band, seeders, leechers, age }]` | `health`; no press needed (below) |
@@ -249,7 +249,8 @@ bridge, which refuses private, loopback and link-local addresses. Every request 
 declared hosts (`"hosts"` in `POST /fetch`, `bridge/API.md`): the bridge checks the address and every
 redirect hop against them and contacts nothing off the list; the page checks the final address again.
 A refused request gets one of a few fixed messages: never the bridge's own text, an address it
-resolved, or where a redirect pointed.
+resolved, or where a redirect pointed. When the bridge itself was closed or is starting again, the error is
+`failed` with the message `the bridge did not answer`; the request is not sent from the page instead.
 
 **Stream health** (`health.check`, API level 3): how well each torrent would stream through the bridge, the
 same 0-100 score the page shows (docs/playing.md, "Stream health"). Give at most 50 info-hashes or magnet

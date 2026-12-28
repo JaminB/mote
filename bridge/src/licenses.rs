@@ -8,12 +8,12 @@ pub const TEXT: &str = concat!(
     "mote-bridge (https://github.com/JaminB/mote)\n\n",
     include_str!("../../LICENSE"),
     "\n----------------------------------------------------------------------\n\n",
-    "This program contains librqbit and its sibling crates (https://github.com/ikatson/rqbit),\n",
-    "librqbit-utp and librqbit-dualstack-sockets.\n\n",
+    "This program contains librqbit and its sibling crates (https://github.com/ikatson/rqbit)\n",
+    "and librqbit-dualstack-sockets.\n\n",
     // the commit is `rev` in Cargo.toml (tested)
     "It contains a modified copy of librqbit. The modified source and a list of the changes\n",
     "(MOTE-CHANGES.md):\n",
-    "https://github.com/JaminB/rqbit/tree/d12b95657145cf308a9a53e936468de5961be622\n\n",
+    "https://github.com/JaminB/rqbit/tree/a13446951354d63c7b618b5cb8d12cb9e41b810f\n\n",
     "Copyright 2021 Igor Katson\n",
     "Copyright 2025 Igor Katson (librqbit-dualstack-sockets)\n\n",
     "Licensed under the Apache License, Version 2.0; its full text follows.\n\n",
@@ -28,7 +28,7 @@ pub fn print() {
     let _ = std::io::stdout().write_all(TEXT.as_bytes());
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "self-update"))] // for its checksum
 mod tests {
     use super::*;
 

@@ -3,8 +3,10 @@
 // live here (what to read, in what order, how much, when to give up); app.js only carries them out.
 // The readers themselves are tags.js, mp4.js and mkv.js.
 import { cleanMarks } from './mp4.js'
+import { imageType } from './imagesize.js'
 import { TAG_KEYS, readerFor } from './tags.js'
 import { artworkFor } from './naming.js'
+export { imageType }
 
 const MiB = 1 << 20
 export const LIMITS = {
@@ -81,20 +83,6 @@ export function metered (raw, file, t, fileLimit = LIMITS.fileBytes) {
   }
   read.asked = () => asked
   return read
-}
-
-const SIG = [
-  ['image/jpeg', [0xff, 0xd8, 0xff]],
-  ['image/png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
-  ['image/gif', [0x47, 0x49, 0x46, 0x38]]
-]
-/** What a picture really is, by its first bytes (never the name or the container's word): mime or null. */
-export function imageType (b) {
-  if (!b || b.length < 12) return null
-  for (const [mime, sig] of SIG) if (sig.every((v, i) => b[i] === v)) return mime
-  const s = (o, n) => String.fromCharCode(...b.subarray(o, o + n))
-  if (s(0, 4) === 'RIFF' && s(8, 4) === 'WEBP') return 'image/webp'
-  return null
 }
 
 const isMedia = f => (f?.m?.kind === 'audio' || f?.m?.kind === 'video') && !f.m.sample
