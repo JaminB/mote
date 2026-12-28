@@ -138,11 +138,13 @@ Queued songs play in the queue's own order, also with shuffle on, and each from 
 
 **Queue** in the dock shows what is playing, what is queued and the next songs after that. There you can move a queued song up or down, remove it, or **clear** the queue; **undo** brings the cleared songs back.
 
-The queue stays when you press another song or stop the music. It does not play into an audiobook: queued songs wait until you play music again. Reloading the page empties it. A queued song that only a linked library has is added to yours when its turn comes. While that library is not connected, its songs are passed over and stay in the queue. Songs that are in no library any more leave the queue, and Mote says how many.
+The queue stays when you press another song or stop the music. It does not play into an audiobook: queued songs wait until you play music again. It comes back when you reload the page. A queued song that only a linked library has is added to yours when its turn comes. While that library is not connected, its songs are passed over and stay in the queue. Songs that are in no library any more leave the queue, and Mote says how many.
 
 ### What is remembered
 
-**play** turns shuffle off; a song you press leaves it as it is. This browser remembers whether shuffle and repeat are on. The order itself is forgotten when you reload the page.
+**play** turns shuffle off; a song you press leaves it as it is. This browser remembers whether shuffle and repeat are on.
+
+After a reload the song you listened to stands in the dock again, paused where you left it, with its order, the songs heard before it and the queue. Nothing is fetched until you press play, and headset and lock-screen buttons work only from then on. **Stop** forgets the song and keeps the queue, and so does playing an audiobook. A torrent you remove takes its songs along. This is kept in this browser only; with two tabs open, the tab that changed something last counts. When the browser's storage is full, it gives way to your library, and the player is empty after the next reload.
 
 With shuffle or repeat on, each song that follows starts at its beginning. With both off, a song you left half way goes on from there, as it does when you press it.
 
