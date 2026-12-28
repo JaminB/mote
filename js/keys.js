@@ -32,7 +32,7 @@ const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'see
 const GLOBAL_KEYS = { '/': 'focus-search' }
 
 /** The topmost layer, which Escape closes; so do Back in the Android app and the browser's own way out of full screen. */
-export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : null
+export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.peers ? 'close-peers' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : null
 
 /**
  * Every key keyAction answers, by where it works: what docs/playing.md must describe (test/docs-content.test.js
@@ -47,6 +47,7 @@ export const SHORTCUT_KEYS = Object.freeze({
   musicShift: Object.freeze(Object.keys(MUSIC_SHIFT))
 })
 
+//   peers      the peers' panel is open, over the player or at the dock
 //   queue      the queue is open in the playing view, full: the dock fills the window
 //   menu       a menu (the library scope switch) is open: it is the topmost layer
 //   remote     the remote is open over the page: 'in' (the focus is in it, or it covers the page) |

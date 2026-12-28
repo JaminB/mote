@@ -44,6 +44,10 @@ describe('which song the dock is about', () => {
     expect(app).toMatch(/resume: \(\) => \{ if \(!S\.play && !S\.opening\?\.held\) return false; resumeDock\(\)/)
     expect(app).toMatch(/'dock-toggle': \(\) => \{ if \(SB && onItsWay\(\) && !S\.opening\.held\) return false/)
     expect(app.match(/letCome\(/g)).toHaveLength(1)
+    // the dock of a song on its way: its button can be pressed while the song is held, and only then
+    const drawn = app.slice(app.indexOf('function drawOpening () {')).split('\n}\n')[0]
+    expect(drawn).toContain("S.opening.held ? ib('play', 'Play when it is there', playComing, { cls: 'go' }) : ib('play', 'Loading', null, { cls: 'go', disabled: true })")
+    expect(app.slice(app.indexOf('function rest (')).split('\n}\n')[0]).toMatch(/DO\.hold\(S, true\); renderDock\(\)/) // drawn again when it is held
   })
   it('what is opened again stays paused if it was', () => {
     const app = readFileSync('js/app.js', 'utf8')

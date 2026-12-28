@@ -64,8 +64,9 @@ const PAGE = `
   <div data-pad="skip"><a class="rt" href="#/x" data-pad="target" data-want="target">its own word wins</a></div>
 </main>
 <div id="dock" class="dock"><div class="ctl"><button class="ib go" data-want="skip">play</button><button class="ib tp" data-want="skip">next</button></div></div>
+<div class="dock"><button class="peersb" data-want="skip">peers</button></div>
 <div id="dock2" class="dock full"><div class="ctl"><button class="ib go" data-want="skip">mini dock: not full</button></div></div>
-<div id="theater"><header><button class="ib" data-want="skip">close</button></header>
+<div id="theater"><header><button class="ib" data-want="skip">close</button><button class="peersb" data-want="target">peers</button></header>
   <div class="stage"><div class="loader"><div class="lbox"><div class="lact"><button class="btn sec sm" data-want="target">cancel</button><button class="link" data-want="skip">get the bridge</button><button class="link lpeers" data-want="target">hide peers</button></div></div></div>
     <div class="upnext"><div class="actions"><button class="btn sm" data-want="target">play now</button><button class="btn sec sm" data-want="target">cancel</button></div><button class="link un-auto" data-want="skip">auto</button></div></div>
   <footer><button class="btn sec sm" data-want="target">fix audio</button><span class="pbtns"><button class="btn sec sm" data-want="skip">plugin</button></span></footer></div>
@@ -73,7 +74,7 @@ const PAGE = `
   <div class="foot" data-pad="no"><button class="btn sm" data-want="skip">open</button></div>
   <div class="cands"><div><button class="cand" data-want="target">a match</button></div></div></div></div>
 `
-const FULL = '<div id="dock" class="dock full"><div class="ctl"><button class="ib tp" data-want="target">back 30</button><button class="ib go" data-want="target">play</button><button class="ib" data-want="skip">share</button><input type="range" data-want="skip"></div><button class="chap" data-want="target">chapters</button></div>'
+const FULL = '<div id="dock" class="dock full"><div class="info"><button class="peersb" data-want="target">peers</button></div><div class="ctl"><button class="ib tp" data-want="target">back 30</button><button class="ib go" data-want="target">play</button><button class="ib" data-want="skip">share</button><input type="range" data-want="skip"></div><button class="chap" data-want="target">chapters</button></div>'
 
 const VIEW = '<div id="dock" class="dock full pv"><div class="pvhead"><div class="pvvis"><button data-want="target">cover</button><button data-want="target">words</button></div><button class="ib" data-want="target">queue</button><button class="ib" data-want="target">leave</button></div><aside class="pvqueue"><div class="queue"><div class="row trk"><span class="qact"><button class="ib" data-want="target">up</button></span></div><button class="btn sec sm" data-pad="skip" data-want="skip">clear</button></div></aside><div class="ctl"><button class="ib mode tp" data-want="target">shuffle</button><button class="ib go" data-want="target">play</button></div><div class="pvmore"><button class="ib" data-want="target">more</button></div></div>'
 

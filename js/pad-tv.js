@@ -26,6 +26,7 @@ const DIRS = new Set(['up', 'down', 'left', 'right'])
  *   song     the dock holds a song of the library's music, also one still on its way
  *   book     the dock holds an audiobook         full   the dock is open full screen
  *   typing   focus is in a text field            focused  focus is on a remote's target (pad-focus.js)
+ *   peers    the peers' panel is open: back closes it
  *   offer    the player's up-next card is up: ok plays the next one, back puts the card away
  * Actions: move:<dir>, click, back, blur, submit, home, caret:<dir>, vol-up, vol-down, mute, offer-play,
  * offer-close, theater-seek, and the keyboard's own (toggle, seek-back, seek-forward, next, prev, book-*, dock-*, close-*, fill).
@@ -46,6 +47,7 @@ export function padAction (k, ctx = {}) {
       if (ctx.menu) return 'close-menu'
       if (ctx.modal) return 'close-modal'
       if (ctx.typing) return 'blur'
+      if (ctx.peers) return 'close-peers'
       if (ctx.offer) return 'offer-close'
       // on the player's own buttons (fix audio, the loader's): back gives the arrows back to seeking first
       if (ctx.theater && ctx.focused) return 'theater-seek'

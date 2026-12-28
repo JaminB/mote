@@ -37,8 +37,10 @@ describe('padAction', () => {
     expect(padAction('back', { theater: true })).toBe('close-theater')
     expect(padAction('back', { ...c, offer: true })).toBe('offer-close') // the up-next card first
     expect(padAction('back', { ...c, modal: true })).toBe('close-modal')
+    expect(padAction('back', { ...c, peers: true })).toBe('close-peers')
   })
   it('back closes the topmost layer first', () => {
+    expect(padAction('back', { peers: true, queue: true, full: true })).toBe('close-peers')
     expect(padAction('back', { menu: true, modal: true, theater: true })).toBe('close-menu')
     expect(padAction('back', { modal: true, theater: true })).toBe('close-modal')
     expect(padAction('back', { full: true })).toBe('dock-full')

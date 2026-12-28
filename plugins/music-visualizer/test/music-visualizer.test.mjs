@@ -8,7 +8,7 @@ import { consentModel } from '../../../js/plugin-page.js'
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-describe('Music Visuals', () => {
+describe('Music Visualizer', () => {
   it('is twelve pictures without code, and asks for nothing else', async () => {
     const { pkg, errors } = await fromFiles(readPluginDir(dir))
     expect(errors).toEqual([])
