@@ -524,6 +524,7 @@ js/plugin-repo.js      repositories: addresses, mote-plugins.json, assembling a 
 js/plugin-disksync.js  copies on the bridge's disk: reconcile, offers, removals (tested against a fake)
 js/plugin-hints.js     hints of where a plugin could come from: what your other Motes say they run, the repository a library file names (tested)
 js/plugin-page.js      the plugins section's decisions: consent, rows, results, classify pass (tested)
+js/shelf-search.js     a plugin tab: the day's part of a long list, titles found without a request (tested)
 js/plugin-sources.js   a plugin's source definitions as providers, shelves tabs, resolve (tested in the host)
 js/source-def.js       source definitions: the format, validation with plain-language errors (tested)
 js/source-run.js       the interpreter: requests, rows, fields, transforms, paging, detail (tested)
@@ -961,7 +962,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * A plugin's shelves (`plugin-sources.js`): the screen is there at once and is drawn again as each list arrives
   (`pageActions.changed`). A list with `reuse` keeps its answer in the host's notes about the plugin (`source-keep.js`,
   `PL.store.host`), under `navigator.locks`, the pause written before the request goes out; with `onPress` only a press
-  asks. `poster:` pictures and `{ page }` links are allowed in views Mote makes itself from definitions (`own` in
+  asks. The field over the shelves (when a definition has a `search`) puts its words into the address
+  (`#/x/<pid>/<tab>?q=`, `pageActions.words`); the search runs from the address, so a redraw must never ask again
+  (`finds`), and a stopped one tells nobody. `shelf-search.js`: what is found without asking, and `show`, the part of a
+  longer list that a day shows. A torrent opened from a shelf leads back to it (`S.shelf`). `poster:` pictures and `{ page }` links are allowed in views Mote makes itself from definitions (`own` in
   `plugin-view.js` `check`), never in a code plugin's. How many share an item (`pageActions.sharing`) is asked only for
   torrents without trackers of their own: the bridge asks public trackers, which would say "nobody" of the others.
   Free to Share (`plugins/archive-search`, the id stays) reads etree.org with the site's agreement, within the limits in

@@ -1733,6 +1733,7 @@ async function drawRoute () {
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
   }
+  if (r.view !== 'torrent') S.shelf = null // only the torrent opened from a shelf leads back to it
   try {
     switch (r.view) {
       case 'share': return await handleShare(r.value, r.v)
@@ -3666,7 +3667,7 @@ function renderTorrent () {
     h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))
   V.banner = !!banner
   view.replaceChildren(...[
-    banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, about, filesBox].filter(Boolean),
+    banner, S.shelf?.hash === hash ? h('a', { class: 'back', href: S.shelf.from }, icon('back'), ' ' + S.shelf.label) : h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, about, filesBox].filter(Boolean),
     h('footer', { class: 'fine' }, storageNote({ bridge: engine.mode === 'bridge', cache: C.state?.cache })))
   renderDiskBar()
   focusLink(V.disk, diskAt)
@@ -6182,6 +6183,9 @@ async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
   if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
+  // opened from a shelf: the torrent's page, which says when nobody is there, leads back to it
+  const at = pageRoute()
+  S.shelf = at.view === 'plugin' ? { hash: r.hash, from: pageHash(), label: PL.contrib.tabs.find(t => t.pid === at.pid && t.id === at.tab)?.label || 'back' } : null
   lib.touch(r.hash)
   const target = '#/t/' + r.hash
   if (location.hash === target) route(); else location.hash = target
@@ -6212,6 +6216,8 @@ const sharingOf = createSharing({
 const pageActions = {
   // a tab of shelves got another one: drawn again only while it is still the one on screen
   changed: (pid, tab) => { const r = pageRoute(); if (r.view === 'plugin' && r.pid === pid && r.tab === tab) showPluginTab(r) },
+  // a search in the tab: its words are the address, so back and a reload find it again
+  words: (pid, tab, q) => { const to = href.plugin(pid, tab, '', q); if (location.hash !== to) location.hash = to; else pageActions.changed(pid, tab) },
   posters: () => mediaOn(),
   bridge: () => engine.mode === 'bridge' && C.state?.fetch === true,
   // asked of the bridge once per torrent, only for a plugin the user gave "health" to. The bridge asks the public
@@ -6748,7 +6754,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
     icon,
     label: p.rec.name,
     idPrefix: 'pv-' + r.pid.replace(/\W/g, '-'),
-    href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route) : null,
+    href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route, a.q) : null,
     go: link => { location.hash = link },
     poster: id => mediaOn() ? posterUrl(`https://images.metahub.space/poster/medium/${id}/img`) : null,
     image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6), cold) : src,
