@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # CI only: the tests on the running emulator, then the app itself as a user starts it.
+# $1: yes | no, was the bridge library built? With yes the tests with the real bridge must run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=emulator-out
@@ -19,7 +20,7 @@ run () { # <class> [more arguments]
 adb logcat -c
 trap 'adb logcat -d > "$out/log.txt"' EXIT
 run PageTest
-if unzip -l "$apks/github/debug/app-github-debug.apk" | grep -q libmote_bridge_jni.so; then
+if [ "$1" = yes ]; then
   adb shell pm clear watch.mote.app.debug
   run RealBridgeTest -e bridge real
   adb shell pm clear watch.mote.app.debug

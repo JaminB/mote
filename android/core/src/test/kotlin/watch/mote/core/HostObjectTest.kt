@@ -29,6 +29,7 @@ class RedactTest {
     assertEquals("GET (address) failed", Redact.line("GET http://127.0.0.1:1/$token/events failed"))
     assertEquals("(address)", Redact.line("magnet:?xt=urn:btih:" + "aB".repeat(20)))
     assertEquals("at (address) and (address)", Redact.line("at blob:https://a/1 and wss://b.example/x"))
+    assertEquals("to (address)", Redact.line("to data:text/html,a"))
     assertEquals("token … gone", Redact.line("token $token gone"))
     assertEquals("see #…", Redact.line("see #" + "Ab-_".repeat(7)))
     assertEquals(2000, Redact.line("x ".repeat(5000)).length)

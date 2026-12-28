@@ -166,7 +166,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: bash android/emulator.sh
+          script: bash android/emulator.sh ${{ needs.native.outputs.have }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
