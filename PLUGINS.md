@@ -18,7 +18,9 @@ metadata fields and the tooling are in [SOURCES.md](SOURCES.md).
 A plugin is untrusted code. It runs in a **Worker inside a sandboxed iframe**
 (`sandbox="allow-scripts"`, an opaque origin) whose Content-Security-Policy forbids every network
 request, `eval` and loading scripts (`js/plugin-sandbox.js`). Before the plugin's code runs, the worker's
-network, storage and worker constructors are removed (`js/plugin-runtime.js`). So a plugin:
+network, storage and worker constructors are removed, and so are the parts of `navigator` that lead to storage,
+locks, devices, permissions and the connection (`js/plugin-runtime.js`). What `navigator` says about the browser and the
+computer stays readable, as for any web page: `userAgent`, `userAgentData`, `language`, `hardwareConcurrency`, `gpu` and the like. So a plugin:
 
 * cannot read or change the page, its DOM, its address (the share link in the fragment), its storage,
   its service worker or its caches, or another plugin;
@@ -230,7 +232,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `library.add({ magnet, name })`, `library.annotate(h, data)` | `library.write` |
 | `open(link)` | `open`, and a press (above); an unknown torrent becomes a library item, as when you open one |
 | `player.state()` | `player.read` |
-| `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control` |
+| `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control`; for a song `next` and `prev` follow shuffle and repeat, and `prev` starts it again after 3 s, as the dock's buttons do. Both also work while a song is loading, and return true when something is in the dock or on its way there; `player.state()` still names the song before it then, or `null` |
 | `player.subtitles.set({ h, i, text, label, lang?, offset? })` -> `{ cues, dropped }`, `.offset(seconds)`, `.clear()` | `player.subtitles`; `set` and `offset` need a press |
 | `cache.state(h)` / `cache.warm(h, i)`, `cache.keep(h, i)` | `cache.read` / `cache.write` |
 | `health.check([hash or magnet, …])` -> `[{ h, score, band, seeders, leechers, age }]` | `health`; no press needed (below) |
