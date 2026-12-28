@@ -14,7 +14,7 @@
 //          is left out
 //   at     the song of the list where the order stands: the next one follows it
 //   now    the song that plays: `at`, or one gone back to
-//   lost   set when `now` never came (missed): it is no part of what was heard
+//   lost   set when `now` never came (missed): it is no part of what was heard. The song heard last, or true when not known
 //   back   what was played before, oldest first; ahead: the songs gone back from, played again before the order goes on; a
 //          queued one is among them only when the queue had no room for it
 //
@@ -116,7 +116,14 @@ export function reshuffle (order, seed, ref = order.now) {
   return { ...order, seed, first: at.id, heard: [at.id], at, now, ahead: ofQueue(order.ahead), lost: false }
 }
 /** The song `now` did not come: next and previous go on from it, though something else is in the element, if anything. */
-export const missed = order => ({ ...order, lost: true })
+export const missed = (order, was) => ({ ...order, lost: (was && (was.lost?.id ? was.lost : was.now)) || true })
+/** The order as if a song that never came had not been asked for: at the one heard last. What follows goes on past the lost one. */
+export function settled (order) {
+  const now = order.lost
+  if (!now?.id) return order
+  const not = list => list.at(-1)?.id === now.id ? list.slice(0, -1) : list // the step put it there
+  return { ...order, now, back: not(order.back), ahead: not(order.ahead), lost: false }
+}
 /** The song a whole album, artist or library begins with, undefined without songs. */
 export const firstOf = (songs, seed, shuffle) => shuffle ? byPlace(songs, seed)[0] : songs[0]
 /** Did b come out of a by steps (rather than from another press)? */
