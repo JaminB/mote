@@ -21,6 +21,8 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 
+A film that comes in several formats side by side (`film.mpeg`, `film.mp4`) is one film: **play** opens one your browser can play, and the others are under **versions**. If you stopped one halfway, **play** goes on with that one, and a film you keep in one format counts as kept. A film in parts always plays all its parts: one that is missing in a format comes from another.
+
 An item's page shows its versions, files, details and actions: play or resume, mark watched, share, download, and edit. With the bridge, tiles and the item's page also show [stream health](playing.md#stream-health): how well each torrent would stream.
 
 ## Search

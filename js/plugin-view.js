@@ -31,7 +31,7 @@ const SPEC = {
   meter: { props: { value: N, label: T }, need: ['value', 'label'] },
   image: { props: { src: I, alt: T, square: B }, need: ['src', 'alt'] },
   tabs: { props: { items: 'tabitems' }, need: ['items'] },
-  form: { props: { children: K, submit: 'submit' }, need: ['submit'], kids: ['input', 'select', 'toggle', 'text'] },
+  form: { props: { children: K, submit: 'submit', about: T, inline: B }, need: ['submit'], kids: ['input', 'select', 'toggle', 'text'] },
   input: { props: { name: 'name', label: T, value: T, placeholder: T, kind: ['text', 'number', 'search'], action: A }, need: ['name', 'label'] },
   select: { props: { name: 'name', label: T, value: T, options: 'options', action: A }, need: ['name', 'label', 'options'] },
   toggle: { props: { name: 'name', label: T, checked: B, hint: T, action: A }, need: ['name', 'label'] }
@@ -74,7 +74,7 @@ export function check (tree, ctx = {}) {
     if (typeof v === 'string') { if (!NAME.test(v)) fail(path, 'an action name must be a short simple name'); return { event: v } }
     if (!isObj(v)) fail(path, 'must be an action')
     const keys = Object.keys(v)
-    if (keys.length === 0 || keys.some(k => !['event', 'value', 'route', 'open', 'play', 'at', 'page'].includes(k))) fail(path, 'is not an action')
+    if (keys.length === 0 || keys.some(k => !['event', 'value', 'route', 'open', 'play', 'at', 'page', 'q'].includes(k))) fail(path, 'is not an action')
     if (v.event != null) {
       if (typeof v.event !== 'string' || !NAME.test(v.event)) fail(path, 'event must be a short simple name')
       if (keys.some(k => k !== 'event' && k !== 'value')) fail(path, 'an event action has only event and value')
@@ -82,8 +82,10 @@ export function check (tree, ctx = {}) {
       return v.value === undefined ? { event: v.event } : { event: v.event, value: structuredClone(v.value) }
     }
     if (v.route != null) {
-      if (keys.length !== 1 || !pluginPathOk(v.route)) fail(path, 'route must be a path such as "book/3" (up to 8 parts of up to 64 letters, digits, . _ ~ -)')
-      return { route: v.route }
+      // words of a search in the address: only for the screens Mote makes itself
+      const q = ctx.own && typeof v.q === 'string' && v.q.length <= 200 ? v.q : null
+      if (keys.length !== (q == null ? 1 : 2) || !pluginPathOk(v.route)) fail(path, 'route must be a path such as "book/3" (up to 8 parts of up to 64 letters, digits, . _ ~ -)')
+      return q == null ? { route: v.route } : { route: v.route, q }
     }
     if (v.page != null) {
       let u
@@ -331,13 +333,13 @@ export function render (tree, ctx) {
         n.items.map(t => target(t.action, { 'aria-current': t.current ? 'page' : null, class: 'ptab' }, t.label)))
       case 'form': {
         const form = h('form', {
-          class: 'pform',
+          class: 'pform' + (n.inline ? ' inline' : ''),
           onsubmit: ev => {
             ev.preventDefault()
             for (const f of form.querySelectorAll('input, select')) told.set(f, heldBy(f))
             dispatch(n.submit.action, values(form))
           }
-        }, kids(), h('div', { class: 'actions' }, known(JSON.stringify(['submit', n.submit]), h('button', { class: 'btn', type: 'submit' }, n.submit.label))))
+        }, kids(), h('div', { class: 'actions' }, known(JSON.stringify(['submit', n.submit]), h('button', { class: 'btn', type: 'submit' }, n.submit.label))), n.about && h('p', { class: 'shabout' }, n.about))
         return form
       }
       case 'input': {

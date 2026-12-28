@@ -103,7 +103,7 @@ describe('the bridge dialog', () => {
   })
   it('after the press that started the download: says so, and asks for no second one', () => {
     const { said, download, steps } = guideFor('windows', true)
-    expect([said, download]).toEqual(['The download has started.', { text: 'download again', button: false }])
+    expect([said, download]).toEqual(['Your download should start now.', { text: 'download again', button: false }])
     expect(steps[0].text).toBe('Run the program once it has downloaded.')
     expect(steps.slice(1)).toEqual(BUILDS.windows.steps.slice(1))
   })

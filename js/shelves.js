@@ -1,17 +1,13 @@
 // Shelves, sorting, filtering and play order over a built catalog. Pure.
-import { refOf, fileOrder, natural, torrentItem } from './catalog.js'
+import { refOf, fileOrder, natural, torrentItem, inProgress, ON_DECK_MIN_SECONDS } from './catalog.js'
 import { tileShape, gridShape } from './format.js'
 import { slug } from './naming.js'
 import { nextInSeries } from './books.js'
 
 export const ON_DECK_MAX_AGE_DAYS = 112 // Plex's default is 16 weeks, as far as we know
-export const ON_DECK_MIN_SECONDS = 60 // a minute in; less than that was probably a misclick
 export const ON_DECK_MAX = 12
-const FINISHED = 0.9
-
-const live = p => !!p && p.t >= ON_DECK_MIN_SECONDS && !(p.d > 0 && p.t >= FINISHED * p.d)
-/** A resume point worth offering: a minute in, not at the end. */
-export const inProgress = live
+export { inProgress, ON_DECK_MIN_SECONDS }
+const live = inProgress
 // Numeric order (specials first) for "what comes next": after a regular episode, specials are skipped.
 const numeric = (a, b) => a.season - b.season || natural(a.date, b.date) || (a.episode ?? 0) - (b.episode ?? 0)
 
@@ -158,18 +154,23 @@ function songsWith (cat, ctx, ref, picks) {
  */
 export function songsAround (cat, order) {
   const { ctx, picks, at, now, back } = order
-  const standing = s => s === at ? order : { ...order, at: s }
+  // at the list's own entry of that file: a queued song has an id no list knows
+  const standing = (s, songs) => {
+    if (s === at) return order
+    const { id, h, i } = songs.find(x => sameRef(x, s))
+    return { ...order, at: { id, h, i } }
+  }
   for (const s of [at, now]) {
     const songs = songsWith(cat, ctx, s, picks)
-    if (songs) return { songs, order: standing(s) }
+    if (songs) return { songs, order: standing(s, songs) }
   }
   const songs = songsOf(cat, ctx, { picks })
   const there = new Set(songs.map(s => s.id))
   const last = back.findLast(s => there.has(s.id))
-  if (last) return { songs, order: standing(last) }
+  if (last) return { songs, order: standing(last, songs) }
   for (const s of [at, now]) {
     const own = songsOf(cat, ctx, { ref: s, picks })
-    if (own.length) return { songs: own, order: standing(s) }
+    if (own.length) return { songs: own, order: standing(s, own) }
   }
   return { songs: [], order }
 }

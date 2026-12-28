@@ -195,6 +195,7 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .bridgebar.wide { max-width: none; }
 .fr-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2) var(--s5); padding-top: var(--s4); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--t-small); }
 .fr-credits { flex: 1 0 100%; }
+.fr-top.alone { grid-template-columns: minmax(0, 720px); } /* inside the Android app: no bridge panel */
 @media (max-width: 900px) {
   .front { gap: var(--s6); }
   .fr-top { grid-template-columns: minmax(0, 1fr); }
@@ -296,6 +297,9 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .row .tick { display: inline-flex; align-items: center; gap: var(--s1); color: var(--accent); }
 .ib.on { color: var(--accent); }
 .row.trk { grid-template-columns: 32px 1fr auto; padding-top: var(--s3); padding-bottom: var(--s3); }
+/* a row with a menu at its end */
+.row.trk:has(> .more, > .qact) { grid-template-columns: 32px minmax(0, 1fr) auto auto; }
+.trk > :is(.more, .qact) { position: relative; z-index: 1; margin: calc(-1 * var(--s2)) 0; }
 .trk .num { color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
 .trk .dur { color: var(--dim); font-size: var(--t-small); }
 .row.now .num { color: var(--accent); }
@@ -403,7 +407,7 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .dock.book .ctl .ib .i { width: 26px; height: 26px; }
 .dock .ib .n { position: absolute; inset: 0; display: grid; place-items: center; padding-top: 3px; font-size: 8px; font-weight: var(--w-bold); line-height: 1; pointer-events: none; }
 .dock .ib.on { color: var(--accent); }
-/* shuffle and repeat: a dot when on, a 1 for repeat one. The bar has room for them on a wide window; elsewhere they are in the full screen */
+/* shuffle and repeat: a dot when on, a 1 for repeat one. The bar has room for them and the queue on a wide window; elsewhere they are in the full screen */
 .dock .mode { position: relative; }
 .dock .mode.on::after { content: ''; position: absolute; left: calc(50% - 2px); bottom: 2px; width: 4px; height: 4px; background: var(--accent); }
 .dock .mode:not(.one) .n, .dock .brk { display: none; }
@@ -412,7 +416,7 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .modemark .rep { position: relative; }
 .modemark.one .rep::after { content: '1'; font-size: 8px; font-weight: var(--w-bold); vertical-align: super; }
 @media (max-width: 900px) {
-  .dock:not(.full) .mode { display: none; }
+  .dock:not(.full) :is(.mode, .queueb) { display: none; }
   .dock:not(.full) .modemark:not([hidden]) { display: inline; }
 }
 .dock .nextbook { text-transform: none; min-width: 0; max-width: 40vw; } .dock .nextbook span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -453,6 +457,12 @@ body.dock-full { overflow: hidden; }
 .dock.full .ctl .ib.go { width: 72px; height: 72px; }
 .dock.full .ctl .ib.go .i { width: 48px; height: 48px; }
 .dock.full .ctl .ib.fullb, .dock.full.book .ctl .ib.fullb { position: absolute; top: calc(var(--s4) + var(--safe-t)); right: var(--gutter); width: 44px; height: 44px; }
+
+/* the queue: a dialog */
+.queue .rmain > div { overflow-wrap: anywhere; }
+.queue .rmain.gone { color: var(--faint); }
+.qact { display: flex; }
+.qhead { display: flex; align-items: baseline; justify-content: space-between; }
 
 .picks { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); }
 .picks [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
@@ -672,6 +682,7 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 .dlg h3 { margin: 0 0 var(--s2); }
+.queue h3 { margin: var(--s5) 0 var(--s2); font-size: var(--t-body); line-height: 1.3; font-weight: var(--w-bold); color: var(--dim); }
 .dlg p { color: var(--dim); margin: 0 0 var(--s4); }
 .dlg .url { width: 100%; font: var(--t-small) var(--mono); }
 .dlg .url.plain { font: inherit; }
@@ -755,13 +766,15 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .dlg .qrlink { font-size: var(--t-small); overflow-wrap: anywhere; }
 
 /* toasts: bottom-left, above the dock */
-/* words only (ui.js toast): a press on what lies under one reaches it */
+/* words only (ui.js toast), but for .act: a press on what lies under one reaches it */
 .toasts { position: fixed; z-index: var(--z-toast); left: var(--s4); bottom: calc(var(--s4) + var(--safe-b)); display: grid; gap: var(--s2); max-width: min(380px, calc(100% - 32px)); pointer-events: none; }
 body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); }
-/* toast-out ends just before ui.js removes the toast (3800 ms, 7000 ms for .bad): keep them in step */
+/* toast-out ends just before ui.js removes the toast (3800 ms, 7000 ms for .bad, 10 s for .act): keep them in step */
 .toast { background: var(--raised); border: 1px solid var(--line); border-left: 2px solid var(--accent); border-radius: var(--r); padding: var(--s3) var(--s4);
   font-size: var(--t-small); line-height: 1.4; animation: toast-in var(--dur-2) var(--ease-out), toast-out 200ms ease-in 3.6s forwards; }
 .toast.bad { border-left-color: var(--bad); animation-delay: 0s, 6.8s; pointer-events: auto; } /* an error's words can be selected and copied */
+.toast:focus-within { animation: none; } /* it stays while its button has the focus (ui.js) */
+.toast.act { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); animation-delay: 0s, 9.8s; pointer-events: auto; }
 @keyframes toast-in { from { opacity: 0; transform: translateX(-16px); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
 .dropveil { position: fixed; inset: 0; z-index: var(--z-drop); background: var(--veil); box-shadow: inset 0 0 0 1px var(--accent); display: grid; place-items: center;
@@ -863,6 +876,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .pimage.sq { max-width: 320px; aspect-ratio: 1; }
 .pmeter { display: grid; gap: var(--s1); max-width: 480px; }
 .pform { display: grid; gap: var(--s2); max-width: 560px; }
+.pform.inline { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s2) var(--s3); max-width: 720px; }
+.pform.inline > .field { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); flex: 1 1 280px; }
+.pform.inline > .actions { margin: 0; }
+.pform.inline > .shabout { flex-basis: 100%; margin: 0; }
 .pform .field small { grid-column: 2; color: var(--faint); }
 .ptabs { padding: 0; }
 .psearch .sec-h .n { text-transform: lowercase; }
