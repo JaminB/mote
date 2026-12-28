@@ -87,7 +87,7 @@ let cols = []; let colsU = 0
 let lists = new PlaylistStore(null) // the playlists (playlist-store.js), their tombstones too
 let listTimer = null // lists that did not fit are tried again
 let prefs = {}
-let own = new Map() // settings changed here and not saved yet: key -> [value, what was stored then], null: none
+let own = new Map() // settings not saved yet: key -> [value, what was stored when it was changed, true: from another page's note], null: none
 let sent = [] // of those, what the commit under way writes
 let left = false // this page wrote down what waits (late.js)
 let taken = [] // what pages before this one wrote down, in memory here and not saved yet
@@ -362,7 +362,11 @@ function dehydrate (e) {
 
 // The keys of the notes whose content is in memory here: the first to make room.
 const notes = () => [LATE, ...taken.filter(l => localStorage.getItem(l.key) === l.text).map(l => l.key)]
-const newStore = () => new Store(localStorage, { lock: cfg.lock, room: write => lists.withRoom(() => withoutNotes(localStorage, notes(), write)) })
+// The notes of other pages this one has not in memory yet.
+const untaken = () => readLate(localStorage).filter(l => l.key !== LATE && !taken.some(t => t.key === l.key && t.text === l.text))
+// No list makes room while there is such a note: the save fails, takes it over (doFlush) and is tried again.
+const room = write => { const save = () => withoutNotes(localStorage, notes(), write); return untaken().length ? save() : lists.withRoom(save) }
+const newStore = () => new Store(localStorage, { lock: cfg.lock, room })
 
 // The index document this browser holds for an id, from memory.
 function docFor (id) {
@@ -591,6 +595,8 @@ async function absorb (legacy, untouched) {
 
 // stored: the meta on disk. Another tab may have changed other settings since: only what was changed here goes over it.
 function metaOf (stored) {
+  // from a note, and another page changed it since
+  for (const [k, p] of own) if (p[2] && stored && (stored.prefs?.[k] ?? null) !== p[1]) { own.delete(k); prefs = prefsWith(prefs, [[k, [stored.prefs?.[k]]]]) }
   sent = [...own]
   const m = { prefs: stored ? prefsWith(prefsOf(stored.prefs), sent) : prefs }
   if (backup?.fp) m.lg = backup.fp
@@ -615,7 +621,8 @@ function unsaved () {
   const docs = {}; const pl = {}
   for (const id of store.dirty) if (store.get(id)) docs[id] = store.get(id)
   for (const id of lists.dirty) if (lists.get(id) && !lists.waiting.has(id)) pl[id] = lists.get(id)
-  return { prefs: Object.fromEntries(own), docs, lists: pl }
+  // a setting from another page's note stays in that note until it is saved
+  return { prefs: Object.fromEntries([...own].filter(([, p]) => !p[2])), docs, lists: pl }
 }
 /**
  * Writes down what waits, at once: this page may be gone before a save is through (late.js). It starts no save: a page that is
@@ -640,13 +647,13 @@ function storedPref (k) { try { return store.readManifest()?.meta?.prefs?.[k] ??
 // What other pages could not save: taken over into memory where it is newer. Their notes go once it is saved (tidyLate). -> any?
 function takeLate () {
   if (readOnly || mode !== 'index') return false
-  const found = readLate(localStorage).filter(l => l.key !== LATE && !taken.some(t => t.key === l.key && t.text === l.text))
+  const found = untaken()
   if (!found.length) return false
   settleAll() // stamps what was changed here
-  const mine = new Set(own.keys()) // changed here and not saved yet
+  const mine = new Set([...own].filter(([, p]) => !p[2]).map(([k]) => k)) // chosen here
   for (const l of found) {
     // a setting another page changed later is no longer what this one was changed from
-    for (const [k, p] of Object.entries(l.prefs)) if (Array.isArray(p) && !mine.has(k) && storedPref(k) === (p[1] ?? null)) own.set(k, p)
+    for (const [k, p] of Object.entries(l.prefs)) if (Array.isArray(p) && !mine.has(k) && storedPref(k) === (p[1] ?? null)) own.set(k, [p[0] ?? null, p[1] ?? null, true])
     for (const [id, doc] of Object.entries(l.docs)) if (D.wins(doc, store.get(id))) { store.put(id, doc); adopt(id, doc) }
     for (const [id, d] of Object.entries(l.lists)) { const doc = listDoc(id, d); if (doc && D.wins(doc, lists.get(id))) lists.put(id, doc) }
   }
@@ -672,6 +679,7 @@ async function doFlush () {
   settleAll()
   purge()
   if (mode === 'legacy') return writeLegacy()
+  if (taken.length) takeLate() // a page whose note is here may have written it anew
   const saved = () => {
     for (const [k, p] of sent) if (own.get(k) === p) own.delete(k); else if (own.has(k)) own.set(k, [own.get(k)[0], p[0]]) // changed again meanwhile
     tidyLate()
@@ -960,7 +968,7 @@ export function upsert (h, patch) {
 // A setting, saved with the index (this browser only: never synced or exported). null or
 // undefined removes it. Not an onChange event: the catalog does not depend on it.
 export function setPref (k, v) {
-  own.set(k, [v ?? null, own.has(k) ? own.get(k)[1] : storedPref(k)])
+  own.set(k, [v ?? null, storedPref(k)])
   prefs = prefsWith(prefs, [[k, own.get(k)]])
   schedule(400)
 }

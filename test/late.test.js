@@ -182,6 +182,18 @@ describe('with next to no room', () => {
     for (const l of [b.lib, lib]) expect([l.get(H(20)).n, title(l), l.pref('fade'), l.pref('peek')]).toEqual(['New name', title(a.lib), 2, 0])
   })
 
+  it.each([13000, 16000])('a stored playlist does not make room while a note is there that can: %i characters free', async free => {
+    await a.lib.createPlaylist('Kitchen', songs(80)); await a.lib.flush(); expect(listKeys()).toHaveLength(1)
+    const b = await page()
+    edit(a.lib); a.gone = true; a.lib.keepLate()
+    localStorage.quota = used() + free
+    b.lib.setWatched(H(30), 0, true); expect(await b.lib.flush()).toBe(true)
+    localStorage.quota = Infinity
+    const { lib } = await page()
+    expect((await lib.snapshot()).lists?.map(l => l.n)).toEqual(['Kitchen'])
+    expect([title(lib), !!lib.get(H(30)).w[0]]).toEqual([title(a.lib), true])
+  })
+
   it('says when not all of it could be written down', async () => {
     expect(a.lib.keepLate()).toBe(true) // nothing waits
     localStorage.quota = used() + 300
@@ -229,6 +241,47 @@ describe('a setting in a note, and pages that stayed', () => {
     vi.setSystemTime(2e12); c.lib.setPref('fade', 6); c.lib.keepLate(); vi.setSystemTime(2e12 + 5); d.lib.setPref('fade', 8); d.lib.keepLate()
     vi.useRealTimers()
     expect((await page()).lib.pref('fade')).toBe(8)
+  })
+  // b, open all along, takes the note of a over and has no room to save it
+  async function takenOver () {
+    a.lib.setPref('fade', 1); a.gone = true; a.lib.keepLate()
+    localStorage.quota = [...localStorage.m].reduce((n, [, v]) => n + v.length, 0)
+    b.lib.setPref('shuffle', 1); b.lib.upsert(H(1), { n: 'One', files }); expect(await b.lib.flush()).toBe(false); expect(b.lib.pref('fade')).toBe(1)
+    localStorage.quota = Infinity; a.gone = false
+  }
+  it('taken over from a page that goes on: what that one saves later stands', async () => {
+    await takenOver()
+    a.lib.setPref('fade', 6); await a.lib.flush()
+    b.lib.setPref('peek', 0); await b.lib.flush()
+    expect([b.lib.pref('fade'), (await page()).lib.pref('fade')]).toEqual([6, 6])
+  })
+  it('or writes down later, with room to save and without', async () => {
+    for (const again of [false, true]) {
+      globalThis.localStorage = new MemStorage()
+      a = await page(); a.lib.setPref('fade', 4); await a.lib.flush(); b = await page()
+      await takenOver(); a.gone = true; a.lib.setPref('fade', 6); a.lib.keepLate()
+      if (again) { localStorage.quota = [...localStorage.m].reduce((n, [, v]) => n + v.length, 0); await b.lib.flush(); localStorage.quota = Infinity }
+      await b.lib.flush()
+      expect((await page()).lib.pref('fade')).toBe(6)
+    }
+  })
+  it('not written down a second time by the page that took it over', async () => {
+    await takenOver()
+    a.gone = true; a.lib.setPref('fade', 6); a.lib.keepLate(); await new Promise(resolve => setTimeout(resolve, 5))
+    b.gone = true; b.lib.keepLate(); expect(lateKeys()).toHaveLength(2)
+    const { lib } = await page()
+    expect([lib.pref('fade'), lib.pref('shuffle')]).toEqual([6, 1])
+  })
+  it('changed again after another page saved the first change for it', async () => {
+    a.lib.setPref('fade', 1); a.gone = true; a.lib.keepLate()
+    const c = await page(); await c.lib.flush(); expect(lateKeys()).toEqual([])
+    a.lib.setPref('fade', 6); a.lib.keepLate()
+    expect((await page()).lib.pref('fade')).toBe(6)
+  })
+  it('chosen here, it is not taken from a note', async () => {
+    await takenOver(); b.lib.setPref('fade', 2)
+    a.gone = true; a.lib.setPref('fade', 6); a.lib.keepLate(); await b.lib.flush()
+    expect((await page()).lib.pref('fade')).toBe(2)
   })
   it('changed again while it was being saved: that one is in the note', async () => {
     let go; const held = new Promise(resolve => { go = resolve })
