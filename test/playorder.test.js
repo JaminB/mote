@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { passOf, newOrder, reshuffle, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX } from '../js/playorder.js'
+import { passOf, newOrder, reshuffle, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX, QUEUE_MAX, queueAdd, queueDrop, queueMove } from '../js/playorder.js'
 import { cpuTime } from './cpu.js'
 
 const H = 'a'.repeat(40)
@@ -238,6 +238,105 @@ describe('entries with ids of their own (a list that holds a file twice)', () =>
     const back = prev(list, during)
     expect(back.song.id).toBe('e2')
     expect(next(list, back.order, {}, () => true).song).toEqual(guest)
+  })
+})
+
+describe('the queue', () => {
+  const list = songs(6)
+  const guest = n => ({ h: 'b'.repeat(40), i: n })
+  const add = (q, ...ns) => ns.reduce((q, n) => queueAdd(q, guest(n), 'q' + n), q)
+  const yes = () => true
+  const OFF = { shuffle: false, repeat: 'off' }
+  const names = q => q.map(e => e.id)
+  // plays on from `at` ({ order, queue }) as app.js does, at most `max` steps
+  function run (at, modes, max = 40, has = yes) {
+    const out = []
+    while (out.length < max) {
+      const to = next(list, at.order, modes, has, at.queue)
+      if (!to) break
+      out.push(to.song.q ? to.song.id : to.song.i)
+      at = to
+    }
+    return out
+  }
+  it('plays first, in its own order whatever shuffle says, once; then the list goes on where it was', () => {
+    const at = { order: newOrder('album:x', 1, list[1]), queue: add([], 7, 8, 9) }
+    expect(run(at, OFF)).toEqual(['q7', 'q8', 'q9', 2, 3, 4, 5])
+    for (const seed of SEEDS) {
+      const order = newOrder('album:x', seed, list[1])
+      const heard = run({ ...at, order }, ON)
+      expect(heard.slice(0, 3)).toEqual(['q7', 'q8', 'q9'])
+      expect(heard.slice(3)).toEqual(run({ order, queue: [] }, ON))
+    }
+  })
+  it('repeat all goes round the list without it', () => {
+    expect(run({ order: newOrder('album:x', 1, list[4]), queue: add([], 7) }, { repeat: 'all' }, 9)).toEqual(['q7', 5, 0, 1, 2, 3, 4, 5, 0])
+  })
+  it('plays after the last song of the list, and with no list at all', () => {
+    expect(run({ order: newOrder('album:x', 1, list[5]), queue: add([], 7) }, OFF)).toEqual(['q7'])
+    expect(next([], newOrder('gone', 1, list[5]), ON, yes, add([], 7)).song.id).toBe('q7')
+  })
+  it('previous finds a queued song; gone back over, it is in front of the queue again', () => {
+    for (const modes of [OFF, ON]) {
+      const start = { order: newOrder('album:x', 3, list[1]), queue: add([], 7, 8) }
+      const there = [start]
+      for (let n = 0; n < 4; n++) there.push(next(list, there.at(-1).order, modes, yes, there.at(-1).queue))
+      let at = there.at(-1)
+      for (let n = 3; n >= 0; n--) {
+        at = prev(list, at.order, modes, yes, at.queue)
+        expect(at.song.id).toBe(there[n].order.now.id)
+        expect(names(at.queue)).toEqual(names(there[n].queue))
+      }
+      expect(run(at, modes)).toEqual(run(start, modes))
+    }
+  })
+  it('a song put in front after going back comes before the one gone back from', () => {
+    const b = next(list, newOrder('album:x', 1, list[1]), OFF, yes, [])
+    const a = prev(list, b.order, OFF, yes, b.queue)
+    expect(run({ order: a.order, queue: queueAdd(a.queue, guest(9), 'q9', true) }, OFF).slice(0, 3)).toEqual(['q9', 2, 3])
+  })
+  it('one that can no longer be played is passed over and gone', () => {
+    const to = next(list, newOrder('album:x', 1, list[1]), OFF, s => s.id !== 'q7', add([], 7, 8, 9))
+    expect(to.song.id).toBe('q8')
+    expect(names(to.queue)).toEqual(['q9'])
+  })
+  it('the same song may be in it twice, and may be of the list', () => {
+    const queue = queueAdd(queueAdd([], list[1], 'a'), list[1], 'b')
+    expect(run({ order: newOrder('album:x', 1, list[1]), queue }, OFF)).toEqual(['a', 'b', 2, 3, 4, 5])
+    const again = step('next', { songs: list, order: newOrder('album:x', 1, list[1]), queue, modes: OFF, has: yes })
+    expect(again).toMatchObject({ again: true, play: true, order: { now: { id: 'a' } } })
+    expect(names(again.queue)).toEqual(['b'])
+  })
+  it('shuffle turned on or off while a queued song plays: the list goes on from its own place', () => {
+    const q = next(list, newOrder('album:x', 1, list[2]), OFF, yes, add([], 7))
+    const on = reshuffle(q.order, 5, guest(7))
+    expect(on).toMatchObject({ now: { id: 'q7' }, at: { i: 2 } })
+    expect(run({ order: on, queue: [] }, ON).sort()).toEqual([0, 1, 3, 4, 5])
+    expect(run({ order: reshuffle(on, 6, guest(7)), queue: [] }, OFF)).toEqual([3, 4, 5])
+    expect(prev(list, on, ON, yes, []).song.i).toBe(2)
+  })
+  it('a queued song starts at its beginning; repeat one keeps to it; a restart leaves the queue alone', () => {
+    const at = { songs: list, order: newOrder('album:x', 1, list[1]), queue: add([], 7), modes: OFF, has: yes }
+    expect(step('end', at)).toMatchObject({ song: { id: 'q7' }, fresh: true, queue: [] })
+    expect(step('end', { ...at, modes: { shuffle: false, repeat: 'one' } })).toMatchObject({ again: true, play: true, queue: [{ id: 'q7' }] })
+    expect(step('previous', { ...at, seconds: 9 }).queue).toBe(at.queue)
+  })
+  it('upcoming leaves it out: it says what follows the queue', () => {
+    expect(upcoming(list, newOrder('album:x', 1, list[1]), OFF, 2, yes).map(s => s.i)).toEqual([2, 3])
+  })
+  it('add, move, remove', () => {
+    const q = add([], 1, 2, 3)
+    expect(names(queueAdd(q, guest(4), 'q4', true))).toEqual(['q4', 'q1', 'q2', 'q3'])
+    expect(names(queueMove(q, 'q2', -1))).toEqual(['q2', 'q1', 'q3'])
+    expect(names(queueMove(q, 'q2', 1))).toEqual(['q1', 'q3', 'q2'])
+    for (const [id, d] of [['q1', -1], ['q3', 1], ['gone', 1]]) expect(queueMove(q, id, d)).toBe(q)
+    expect(names(queueDrop(q, 'q2'))).toEqual(['q1', 'q3'])
+    expect(names(q)).toEqual(['q1', 'q2', 'q3'])
+  })
+  it(`takes ${QUEUE_MAX} songs and refuses the next, at either end`, () => {
+    const full = add([], ...Array(QUEUE_MAX).keys())
+    expect(full).toHaveLength(200)
+    for (const front of [false, true]) expect(queueAdd(full, guest(1), 'more', front)).toBeNull()
   })
 })
 

@@ -10,6 +10,7 @@ import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plu
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, picksOf } from './shelves.js'
 import * as PO from './playorder.js'
+import { rowMenu } from './rowmenu.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -203,6 +204,7 @@ const S = {
   cur: null, // infohash currently shown
   play: null, // { hash, idx } audio in the dock
   order: null, // the order of the song in the element (playorder.js), null for anything else
+  queue: [], // the songs to play before the order goes on (playorder.js); it stays when another song is pressed
   next: [], // [{ h, i }] what pressing play on the open title's page would read (the viewing lease's next)
   opening: null, // { hash, idx, at, order }: audio asked for and not yet in the element; the dock says what it waits for
   video: null, // { hash, idx } video in the theater
@@ -1025,26 +1027,30 @@ function placeChoice () {
     const art = (e.el.querySelector('.art') || e.el).getBoundingClientRect()
     r = { left: art.right - 32, right: art.right - 8, top: art.bottom - 32, bottom: art.bottom - 8 }
   }
+  placeMenu(diskMenu, r)
+}
+function placeMenu (menu, r) {
   const w = document.documentElement.clientWidth
-  diskMenu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
-  const p = menuPlace(r, { w: diskMenu.offsetWidth, h: diskMenu.offsetHeight }, {
+  menu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
+  const p = menuPlace(r, { w: menu.offsetWidth, h: menu.offsetHeight }, {
     w, h: innerHeight, top: $('header.top').getBoundingClientRect().bottom, bottom: dock.hidden ? 0 : dock.offsetHeight
   })
   diskVeil.hidden = !p.sheet
   if (p.sheet && !onSheetEntry()) history.pushState({ ...history.state, moteSheet: true }, '')
   // in the page, not on the window: it scrolls with its tile
-  Object.assign(diskMenu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
+  Object.assign(menu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
 }
 // A phone's Back closes the sheet: while one is open it has a history entry of its own, of the same address and depth.
 // However it closes, the entry goes with it; one left behind (another page came while it was open, a reload) is stepped
 // over when it is met.
 const onSheetEntry = () => history.state?.moteSheet === true
 addEventListener('popstate', () => {
-  if (!DK.menu) { if (onSheetEntry()) history.back() } else if (!onSheetEntry() && !diskVeil.hidden) closeChoice()
+  if (!DK.menu && !ROW.menu) { if (onSheetEntry()) history.back() } else if (!onSheetEntry() && !diskVeil.hidden) { closeChoice(); closeRowMenu() }
 })
 if (onSheetEntry()) history.back()
 // After a redraw the choice belongs to the new tile of the same name; without one it closes.
 function followChoice () {
+  followRowMenu()
   const m = DK.menu
   if (!m || m.e.el.isConnected) return
   const e = DK.ids.get(m.e.id)
@@ -1085,7 +1091,7 @@ diskMenu.addEventListener('focusout', ev => {
   if (!m || m.filling || m.e.btn?.contains(ev.relatedTarget)) return // a press on its own corner: the click closes it
   if (menuClosesOnFocusOut(true, diskMenu.contains(ev.relatedTarget))) closeChoice(false)
 })
-diskVeil.addEventListener('click', () => closeChoice())
+diskVeil.addEventListener('click', () => { closeChoice(); closeRowMenu() })
 addEventListener('resize', () => { if (DK.menu) placeChoice() }, { passive: true })
 document.addEventListener('pointerdown', ev => {
   DK.swallow = null
@@ -1105,6 +1111,65 @@ view.addEventListener('click', ev => {
   const e = DK.of.get(b.closest('.tile, .row'))
   if (DK.menu?.e === e) closeChoice(); else openChoice(e)
 }, true)
+/* the menu at the end of a row (rowmenu.js says what is in it): the same popover, or the same sheet */
+const rowMenuEl = $('#row-menu')
+const ROW = { menu: null } // { btn, k: its focus key }
+const ROW_ACTS = { 'play-next': t => queueSong(t.ref, true), 'queue-add': t => queueSong(t.ref) }
+const rowMenuBtn = t => {
+  const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k: 'm:' + key(t.ref.h, t.ref.i) } })
+  return b
+}
+function openRowMenu (btn, t) {
+  closeRowMenu(false)
+  const list = rowMenu({ kind: 'song', queueFull: S.queue.length >= PO.QUEUE_MAX })
+  ROW.menu = { btn, k: btn.dataset.k }
+  btn.setAttribute('aria-expanded', 'true')
+  const act = a => { if (a.why) return; closeRowMenu(); ROW_ACTS[a.id](t) }
+  rowMenuEl.replaceChildren(
+    h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
+    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why)))))
+  Object.assign(rowMenuEl.style, { left: '0', top: '0' }) // where the last one stood may be off this window, and widen it
+  rowMenuEl.hidden = false
+  placeMenu(rowMenuEl, btn.getBoundingClientRect())
+  rowMenuEl.querySelector('.di').focus({ preventScroll: true })
+}
+function closeRowMenu (refocus = true) {
+  const m = ROW.menu
+  if (!m) return
+  ROW.menu = null
+  rowMenuEl.hidden = diskVeil.hidden = true
+  if (onSheetEntry()) history.back()
+  m.btn.setAttribute('aria-expanded', 'false')
+  if (refocus) m.btn.focus({ preventScroll: true })
+}
+// After a redraw the menu belongs to the same song's new button; without one it closes.
+function followRowMenu () {
+  const m = ROW.menu
+  if (!m || m.btn.isConnected) return
+  const b = view.querySelector(`[data-k="${CSS.escape(m.k)}"]`)
+  if (!b) return closeRowMenu(false)
+  m.btn = b
+  b.setAttribute('aria-expanded', 'true')
+}
+rowMenuEl.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); ev.stopPropagation(); return closeRowMenu() }
+  const items = [...rowMenuEl.querySelectorAll('.di')]
+  const to = rovingIndex(ev.key, items.indexOf(document.activeElement), items.length, { vertical: true })
+  if (to == null) return
+  ev.preventDefault(); ev.stopPropagation()
+  items[to].focus()
+})
+rowMenuEl.addEventListener('focusout', ev => {
+  if (ROW.menu && !ROW.menu.btn.contains(ev.relatedTarget) && menuClosesOnFocusOut(true, rowMenuEl.contains(ev.relatedTarget))) closeRowMenu(false)
+})
+addEventListener('resize', () => { if (ROW.menu) placeMenu(rowMenuEl, ROW.menu.btn.getBoundingClientRect()) }, { passive: true })
+addEventListener('hashchange', () => closeRowMenu(false))
+document.addEventListener('pointerdown', ev => {
+  if (!ROW.menu || ev.target === diskVeil || rowMenuEl.contains(ev.target) || ROW.menu.btn.contains(ev.target)) return
+  closeRowMenu()
+  if (ev.button === 0) DK.swallow = { el: view } // that press only closes, as with the choice
+}, true)
+
 // What has a use of its own under a right click or a held finger: a row's other buttons and links, and selected text.
 function ownUse (e, ev) {
   const b = ev.target.closest?.('button, a, input, select')
@@ -2438,6 +2503,7 @@ function byFocusKey (fk) {
 let wantFocusKey = null // set when the theater returns to a catalog screen
 
 function markNowPlaying () {
+  if (QP) drawQueue()
   const k = S.play ? key(S.play.hash, S.play.idx) : null
   for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k)
   for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
@@ -3257,7 +3323,8 @@ function trackRow (al, t) {
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
       other && h('div', { class: 'rs' }, h('span', {}, other))),
-    h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''))
+    h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''),
+    rowMenuBtn(t))
 }
 
 // Another recording of the album (a format, a torrent): playing it makes it the one the album shows.
@@ -4790,12 +4857,12 @@ const KEY_ACTIONS = {
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
   'leave-field': () => document.activeElement?.blur(),
-  'close-menu': () => DK.menu ? closeChoice() : closeScope()
+  'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
 addEventListener('keydown', e => {
   const t = e.target
   const action = keyAction(e, {
-    menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)),
+    menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)) || !!ROW.menu,
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
     remote: remoteKeys(t),
@@ -5052,7 +5119,7 @@ function drawOpening () {
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
-    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
+    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
@@ -5350,7 +5417,7 @@ function renderDock () {
       chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide tp' }),
       book ? by30('back30', 'Back 30 seconds', -30) : SB?.prev || ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
       book ? by30('ahead30', 'Ahead 30 seconds', 30) : SB?.fwd || ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
-      SB?.repeat, SB && h('i', { class: 'brk' }), // on a phone's full screen the rest goes on a line below
+      SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, // on a phone's full screen the rest goes on a line below
       chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
@@ -5482,19 +5549,23 @@ function songsFor ({ ctx, picks, at }) {
   if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) listed = { rev, ctx, picks, songs: songsOf(localCat(), ctx, { ref: at, picks }) }
   return listed.songs
 }
+// A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
+const inReach = s => isSong(s.h, s.i) || (!!s.q && wholeCat().byRef.get(key(s.h, s.i))?.kind === 'album')
 const songStep = (why, now) => PO.step(why, {
   songs: songsFor(now.order),
   order: now.order,
+  queue: S.queue,
   modes: modes(),
   loading: now.loading,
   seconds: audio.readyState ? audio.currentTime : 0,
   ended: audio.ended,
-  has: s => isSong(s.h, s.i)
+  has: inReach
 })
 function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
-  if (to.again) { setOrder(to.order); audio.currentTime = 0; if (to.play) playElement(); return }
+  S.queue = to.queue // taken out at the press: what is changed in the queue while the song loads stays changed
+  if (to.again) { setOrder(to.order); drawModes(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
   openFile(to.song.h, to.song.i, to.order)
 }
@@ -5518,6 +5589,7 @@ function songButtons () {
     prev: ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp' }), // always does something: before the first song, it starts that one again
     fwd: ib('next', 'Next track', () => stepAudio(1), { cls: 'tp' }),
     repeat: ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
+    queue: ib('queue', 'Queue', showQueue, { cls: 'queueb tp', 'aria-haspopup': 'dialog' }),
     mark: h('span', { class: 'modemark', role: 'img' }, icon('shuffle'), h('span', { class: 'rep' }, icon('repeat'))) // where the bar has no room for the two
   }
   SB.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))
@@ -5537,9 +5609,78 @@ function drawModes () {
   SB.mark.firstChild.style.display = shuffle ? '' : 'none'
   SB.mark.lastChild.hidden = repeat === 'off'
   SB.mark.setAttribute('aria-label', [shuffle && 'shuffle on', repeat !== 'off' && 'repeat ' + repeat].filter(Boolean).join(', '))
+  SB.queue.classList.toggle('on', S.queue.length > 0)
+  SB.queue.title = 'Queue' + (S.queue.length ? ': ' + plural(S.queue.length, 'song') : '')
+  SB.queue.setAttribute('aria-label', SB.queue.title)
   SB.next = !!songStep('next', now)
   SB.fwd.disabled = !SB.next
+  if (QP) drawQueue()
   padSoon()
+}
+
+/* the queue (playorder.js): what plays before the order goes on, and the dialog that shows both */
+function queueSong (ref, front = false) {
+  if (!S.play && !S.opening) return void openFile(ref.h, ref.i) // nothing it could wait for
+  const q = PO.queueAdd(S.queue, ref, 'q' + newSeed().toString(36) + Date.now().toString(36), front)
+  if (!q) return toast('The queue is full', 'bad')
+  S.queue = q
+  drawModes()
+  toast(!SB ? 'In the queue, for when you play music again' : front ? 'Plays next' : 'Added to the queue')
+}
+// What a row says of a song: from the library, else from a linked one; null when neither has it any more.
+function aboutSong ({ h: hh, i }) {
+  const hit = isSong(hh, i) ? localCat().byRef.get(key(hh, i)) : wholeCat().byRef.get(key(hh, i))
+  const al = hit?.kind === 'album' ? hit.item : null
+  const t = al?.versions.flatMap(v => v.tracks).find(t => t.ref.h === hh && t.ref.i === i)
+  return t ? { title: t.title, artist: trackArtist(t, al) || al.artist } : null
+}
+const NEXT_SHOWN = 20
+let QP = null // the open dialog's content
+function showQueue () {
+  const box = h('div', { class: 'queue' })
+  modal(h('h2', {}, 'queue'), box)
+  box.parentElement.addEventListener('closed', () => { if (QP === box) QP = null })
+  QP = box
+  drawQueue()
+  ;(box.querySelector('button') || box.parentElement).focus()
+}
+function drawQueue () {
+  const now = SB && songNow()
+  const had = QP.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const at = had ? [...QP.querySelectorAll('[data-q]')].findIndex(r => r.contains(document.activeElement)) : -1
+  const row = (s, n, acts) => {
+    const about = aboutSong(s)
+    return h('div', { class: 'row trk', data: acts ? { q: s.id } : {} },
+      h('span', { class: 'num' }, n),
+      h('div', { class: 'rmain' + (about ? '' : ' gone') }, h('div', {}, about ? about.title : 'No longer in a library'), about && h('div', { class: 'rs' }, about.artist)),
+      h('span'), acts && h('span', { class: 'qact' }, acts(about?.title || 'this song')))
+  }
+  const change = (q, said) => { S.queue = q; drawModes(); if (!SB) drawQueue(); say(said) }
+  const move = (s, d, name) => { const q = PO.queueMove(S.queue, s.id, d); change(q, `${name}: ${q.findIndex(e => e.id === s.id) + 1} of ${q.length}`) }
+  const queued = S.queue.map((s, n) => row(s, n + 1, name => [
+    ib('up', 'Move up: ' + name, () => move(s, -1, name), { tip: 'Move up', disabled: n === 0, data: { k: 'up:' + s.id } }),
+    ib('down', 'Move down: ' + name, () => move(s, 1, name), { tip: 'Move down', disabled: n === S.queue.length - 1, data: { k: 'down:' + s.id } }),
+    ib('close', 'Remove: ' + name, () => change(PO.queueDrop(S.queue, s.id), 'Removed ' + name), { tip: 'Remove', data: { k: 'drop:' + s.id } })]))
+  const songs = now ? songsFor(now.order) : []
+  // round again, or a list shorter than what is shown: each song is named once
+  const seen = new Set()
+  const coming = now ? PO.upcoming(songs, now.order, modes(), NEXT_SHOWN, inReach).filter(s => !seen.has(s.id) && seen.add(s.id)) : []
+  const from = now && localCat().byId.get(now.order.ctx)
+  QP.replaceChildren(...[
+    h('h3', {}, 'now playing'),
+    now ? row(now, '') : h('p', { class: 'small' }, 'No music.'),
+    now && modes().repeat === 'one' && h('p', { class: 'small' }, 'Repeat one is on: this song plays again until you press next.'),
+    h('div', { class: 'qhead' }, h('h3', {}, 'next in queue'), S.queue.length > 0 && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'clear' }, onclick: () => change([], 'The queue is empty') }, 'clear')),
+    ...(queued.length ? queued : [h('p', { class: 'small' }, 'Nothing. A song’s menu has play next and add to queue.')]),
+    now && h('h3', {}, 'next from ' + (now.order.ctx === 'music' ? 'all your music' : from?.title || from?.name || 'its album')),
+    ...(coming.length ? coming.map((s, n) => row(s, n + 1)) : [now && h('p', { class: 'small' }, 'Nothing: the music ends there.')])
+  ].filter(Boolean))
+  if (!had) return
+  // the button pressed; at the end of its way the other one of its row; its row gone, the next row's
+  const [what, id] = had.split(':')
+  const find = k => QP.querySelector(`[data-k="${CSS.escape(k)}"]:not(:disabled)`)
+  const rows = QP.querySelectorAll('[data-q]')
+  ;(find(had) || (id && find((what === 'up' ? 'down:' : 'up:') + id)) || rows[Math.min(at, rows.length - 1)]?.querySelector('[data-k^="drop:"]') || QP.parentElement).focus()
 }
 function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
@@ -9062,6 +9203,7 @@ function padDrawLive () {
 function padLayer () {
   if (scopeOpen()) return $('#scope-menu')
   if (DK.menu) return diskMenu
+  if (ROW.menu) return rowMenuEl
   if (!$('#modal').hidden) return $('#modal')
   if (!theater.hidden) return theater
   if (dock.classList.contains('full')) return dock
@@ -9072,7 +9214,7 @@ function padCtx () {
   return {
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
-    menu: scopeOpen() || !!DK.menu,
+    menu: scopeOpen() || !!DK.menu || !!ROW.menu,
     typing: !!fieldKind(padField(a)),
     book: !!S.play && !!dk?.book,
     dock: !!S.play || !!SB,
