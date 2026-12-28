@@ -90,10 +90,14 @@ svg.i { width: 1.1em; height: 1.1em; fill: currentColor; vertical-align: -.15em;
 .subpivots select { margin-left: auto; }
 
 main { max-width: calc(var(--maxw) + 2 * var(--gutter)); margin: 0 auto; padding: var(--s6) var(--gutter) var(--s8); }
-.doornote { max-width: calc(var(--maxw) + 2 * var(--gutter)); margin: 0 auto; padding: var(--s4) var(--gutter) 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s5); font-size: var(--t-small); line-height: 1.4; }
+/* part of the head, so it stays in view until it is answered; on a low window the head scrolls with it */
+.doornote { margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); background: var(--raised); border-top: 2px solid var(--accent); }
 .doornote[hidden], .doorpart[hidden] { display: none; }
-.doornote > p { flex: 1 1 320px; max-width: 72ch; margin: 0; padding-left: var(--s3); border-left: 2px solid var(--accent); }
+.doornote .in { max-width: var(--maxw); margin: 0 auto; padding: var(--s4) 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s5); }
+.doornote .say { flex: 1 1 320px; max-width: 72ch; }
+.doornote p { margin: 0; line-height: 1.4; }
 .doornote .acts { display: flex; gap: var(--s2); }
+@media (max-height: 560px) { .top:has(> .doornote:not([hidden])) { position: static; } }
 .doorpart { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin: var(--s4) 0; }
 .doorpart > p { flex: 1 1 260px; max-width: 72ch; margin: 0; }
 main:focus, .theater:focus, .dlg:focus { outline: 0; }

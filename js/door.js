@@ -11,6 +11,7 @@ import { samePairing } from './pairlink.js'
 export const DOOR_OUT = false
 export const DOOR_TRY = 'mote:door-try'
 export const DOOR_PROOF = 'mote:door-proof'
+export const DOOR_NOTE = 'mote:door-note'
 
 export const DOOR_ORIGIN = 'https://mote.watch' // the one page the door serves
 export const DOOR_PORTS = [16683, 21683, 26683]
@@ -222,10 +223,11 @@ export const DOOR_TEXT = {
   notUndone: 'This browser has another pairing by now, so nothing was undone.',
   back: 'The bridge is making its new pairing. This page connects again by itself.',
   slow: AGAIN,
-  notice: 'New: every browser of your user account on this computer can now connect to this bridge at mote.watch, without its link.',
+  noticeHead: 'New: other browsers on this computer can connect',
+  notice: 'Every browser of your user account here can now connect to this bridge at mote.watch, without its link.',
   off: 'turn it off',
   saving: 'saving',
-  close: 'close',
+  ok: 'ok',
   turnedOff: 'Turned off. It can be turned on again under settings, network.'
 }
 
@@ -245,8 +247,35 @@ export function doorPart (state, permission) {
 
 /* ---- the notice, and saying that it was seen ---- */
 
-/** Is the notice due? page: { top, app, lan }: a frame, the app and a page whose bridge is another computer's never show it, nor say that it was seen. */
-export const noticeDue = (info, { top, app, lan }) => top === true && !app && !lan && doorOf(info)?.on === true && info.door.told === false
+/**
+ * Is the notice due? page: { top, app, lan }: a frame, the app and a page whose bridge is another computer's never show it, nor say that it was seen.
+ * owed: this browser showed it and nobody answered it (noteStore): then also once the bridge has been told.
+ */
+export const noticeDue = (info, { top, app, lan }, owed = false) => top === true && !app && !lan && doorOf(info)?.on === true && (info.door.told === false || (owed && info.door.told === true))
+/**
+ * What an answer of the bridge means for the notice on the screen. info: null when none came. noted, live: tokens.
+ * -> 'stay' | 'hide' (another bridge, or one without a door) | 'over' (its door was turned off: nothing is owed any more)
+ */
+export function noticeNews (info, { noted, live }) {
+  if (noted !== live) return 'hide'
+  if (!info || doorOf(info)?.on === true) return 'stay'
+  return doorOf(info)?.on === false ? 'over' : 'hide'
+}
+/**
+ * The notice that was shown here and not answered, under DOOR_NOTE: the tokenSum of its bridge's token, never the token. It
+ * comes back after a reload until somebody presses ok or turns the door off. When it counts as seen is not decided here.
+ */
+export function noteStore (storage) {
+  let run = 0
+  return {
+    async keep (token) {
+      const mine = ++run; const sum = await tokenSum(token)
+      if (mine === run) try { storage.setItem(DOOR_NOTE, sum) } catch { /* storage is full: it is shown in this page only */ }
+    },
+    drop () { run++; storage.removeItem(DOOR_NOTE) },
+    owed: async token => await fitsProof(token, storage.getItem(DOOR_NOTE))
+  }
+}
 
 export const SEEN_MS = 3000
 /** Was it really on the screen? Asked again and again: look(there, now) is true once it was there for 3 s, with no look missing (the computer slept, the tab was frozen). */

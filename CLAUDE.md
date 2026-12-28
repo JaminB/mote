@@ -59,7 +59,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `mote:library:v1` is read for migration only. `mote:door-try` is read and never written by the page: `1`, set by hand or by a
    test script, shows the button of `door.js` while `DOOR_OUT` there is false. It goes away together with that constant when bridge 0.10.2 is out. `mote:door-proof` (`proofStore` in
    `door.js`; never synced or exported) is the proof of the last new pairing made in this browser, 64 hex letters: written right after the 202, read by every tab before a press, without a time limit. It
-   goes only when the bridge of an accepted link has answered, an answer that fits it has connected, or a newer pairing takes its place. In `sessionStorage`, for
+   goes only when the bridge of an accepted link has answered, an answer that fits it has connected, or a newer pairing takes its place.
+   `mote:door-note` (`noteStore`, the same way) is the `tokenSum` of the bridge whose notice was shown here and not answered yet, never the token; it goes with **ok** or **turn it off**. In `sessionStorage`, for
    one tab: `mote:link`, a bridge's link that waits (`linkKeeper`), until it is taken, refused, replaced, or only the old bridge answers. Changing the shape of the localStorage or
    IndexedDB data means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
@@ -153,7 +154,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    The page (`js/door.js`) asks only at `https://mote.watch`, never in a frame, the app or `remote/`, and only on a press; by itself once more after the
    browser's own question, and after a new pairing made in that page (a press after one, in any tab, counts the same), where only a token that fits `proof` of the 202 is taken (`fitsProof`: a port proves nothing, another program can take it during the restart). An attempt that
    failed, and undo, put the old pairing back only while the browser still holds what that attempt wrote (`mayRestore`). A browser that was
-   never paired is never connected without one. `told` is sent by `app.js` alone, after the notice was in sight for 3 s or was closed (`watchNotice`), to the bridge it stands for (`noticeStands`). A bridge without `door` gets no new request.
+   never paired is never connected without one. `told` is sent by `app.js` alone, after the notice was in sight for 3 s or was answered with **ok** (`watchNotice`), to the bridge it stands for (`noticeStands`). That it was told does not take the notice away: it stays in the head of the page, also after a reload or a bridge that was away, until it is answered (`noteStore`). A bridge without `door` gets no request at the door; a page asks `GET /bridge` once for each connection (`noteLook`).
    Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
@@ -877,8 +878,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
 * **The page's part of the door** was run in headless Chrome and Edge only, with a stand-in bridge and door, the built files handed to the
   browser as mote.watch. That look is run by hand; the wiring in `app.js` (what the notice asks, what a press leads to) is covered by nothing in CI. Never with a real bridge, in a window, in Firefox or Safari, nor through the browser's own question answered by a
-  person. Whether asking three ports at once raises one question or three was not measured. The notice comes with a `GET /bridge` that
-  the page makes anyway, so with an empty library it waits until the bridge's page is opened or something is added. A paired page
+  person. Whether asking three ports at once raises one question or three was not measured. A paired page
   that lost its bridge asks only on a press (issue 173 says what that loses). A tab whose pairing another tab undid or
   made anew says so (`strayTab`, `overPart`: **reload** once the other tab is connected, else that the pairing was ended; told over the BroadcastChannel `mote:over` by the token's sum, never by the storage event). It never
   reloads by itself; a link opened in another tab changes nothing for it.

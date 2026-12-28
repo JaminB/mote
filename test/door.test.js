@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import {
-  DOOR_OUT, DOOR_TRY, DOOR_PROOF, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
+  DOOR_OUT, DOOR_TRY, DOOR_PROOF, DOOR_NOTE, noteStore, noticeNews, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
   decide, afterPress, fitsProof, awaitNew, mayRestore, tokenSum, proofStore, strayTab, overPart, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
 } from '../js/door.js'
 import { doorOf } from '../js/bridgeinfo.js'
@@ -372,6 +372,42 @@ describe('the notice', () => {
       expect(turnOn({ ...page, ...x })).toEqual({ on: true })
     }
     expect(turnOn(page)).toEqual({ on: true, told: true })
+  })
+  it('one shown and not answered is due again, told or not, but only while the door is on', () => {
+    for (const told of [true, false]) expect(noticeDue(info({ on: true, told }), page, true)).toBe(true)
+    for (const door of [undefined, null, { on: false, told: true }, { on: true }, { on: true, told: 1 }]) expect(noticeDue(info(door), page, true)).toBe(false)
+    for (const x of [{ top: false }, { app: true }, { lan: true }]) expect(noticeDue(info({ on: true, told: true }), { ...page, ...x }, true)).toBe(false)
+  })
+  it('what is shown goes with its bridge or its door, not with an answer that did not come', () => {
+    const shown = { noted: T1, live: T1 }
+    expect(noticeNews(info({ on: true, told: true }), shown)).toBe('stay')
+    expect(noticeNews(null, shown)).toBe('stay')
+    expect(noticeNews(info({ on: false, told: true }), shown)).toBe('over')
+    expect(noticeNews(info(undefined), shown)).toBe('hide')
+    for (const x of [null, info({ on: true, told: true })]) expect(noticeNews(x, { noted: T1, live: T2 })).toBe('hide')
+    expect(noticeNews(info({ on: false, told: true }), { noted: T1, live: T2 })).toBe('hide')
+  })
+  it('stays owed to its bridge until it is answered, over a reload', async () => {
+    const m = new Map(); const b = { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: k => m.delete(k) }
+    const s = noteStore(b)
+    expect(await s.owed(T1)).toBe(false)
+    await s.keep(T1)
+    expect(m.get(DOOR_NOTE)).toBe(await tokenSum(T1)) // never the token itself
+    expect([await noteStore(b).owed(T1), await noteStore(b).owed(T2)]).toEqual([true, false])
+    await s.keep(T2)
+    expect([await s.owed(T1), await s.owed(T2)]).toEqual([false, true])
+    s.drop()
+    expect([await s.owed(T2), m.size]).toEqual([false, 0])
+    // answered while the sum was still being made
+    const p = s.keep(T1); s.drop(); await p
+    expect(m.size).toBe(0)
+    const full = noteStore({ ...b, setItem () { throw new Error('full') } })
+    await full.keep(T1)
+    expect(await full.owed(T1)).toBe(false)
+  })
+  it('stands in the head of the page, which does not scroll away', () => {
+    const page = readFileSync('index.html', 'utf8')
+    expect(page.slice(page.indexOf('<header'), page.indexOf('</header>'))).toContain('id="door-note"')
   })
   it('seen: 3 s on the screen without a break', () => {
     const seen = seenFor()
