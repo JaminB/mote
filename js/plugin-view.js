@@ -298,6 +298,7 @@ export function render (tree, ctx) {
     if (!n.action) return el
     const tell = still => queueMicrotask(() => {
       if (!el.isConnected || !still()) return
+      pressing(el)
       told.set(el, heldBy(el))
       putBack.delete(el)
       dispatch(n.action, { [n.name]: heldBy(el) })

@@ -408,14 +408,14 @@ describe('plugin-view: drawing a screen again', () => {
     page.scrollingElement = page.documentElement
     for (const e of [root, box]) Object.defineProperty(e, 'parentElement', { get () { return e.parent } })
     box.getBoundingClientRect = () => ({ top: 0, bottom: height })
-    // 'a': a button, '"a': a text, 'a+': a row of a list with two buttons
-    const node = n => n[0] === '"' ? { type: 'text', text: n.slice(1) } : n[1] === '+' ? { type: 'item', title: n[0], action: { event: 'open', value: n }, actions: [{ type: 'button', label: 'play', action: { event: 'play', value: n } }] } : { type: 'button', label: n, action: { event: n } }
+    // 'a': a button, '*a': a toggle with an action, '"a': a text, 'a+': a row of a list with two buttons
+    const node = n => n[0] === '*' ? { type: 'toggle', name: n.slice(1), label: n.slice(1), action: { event: n.slice(1) } } : n[0] === '"' ? { type: 'text', text: n.slice(1) } : n[1] === '+' ? { type: 'item', title: n[0], action: { event: 'open', value: n }, actions: [{ type: 'button', label: 'play', action: { event: 'play', value: n } }] } : { type: 'button', label: n, action: { event: n } }
     const things = () => root.elements[0].elements
     const draw = names => redraw(root, () => {
       root.replaceChildren(render(check({ type: 'stack', children: names.map(node) }, ctx), { h, icon: () => null, href: () => null, image: () => null, label: 'P', emit () {} }))
       things().forEach((e, i) => { for (const x of [e, ...e.all()]) x.getBoundingClientRect = () => ({ top: i * 50 - el.scrollTop, bottom: i * 50 - el.scrollTop + 50 }) })
     })
-    const thing = name => things().find(e => e.textContent.startsWith(name.replace(/["+]/, '')))
+    const thing = name => things().find(e => e.textContent.startsWith(name.replace(/["+*]/, '')))
     const press = name => { const b = thing(name); b.dispatch('click', { currentTarget: b }) }
     return { el, page: page.documentElement, draw, thing, press, top: name => thing(name).getBoundingClientRect().top }
   }
@@ -473,6 +473,16 @@ describe('plugin-view: drawing a screen again', () => {
       draw(['"one', '"two', '"three', '"four', '"five', '"six', ...(gone ? [] : ['more']), ...under]) // the rest of the same press
       expect(el.scrollTop).toBe(100)
     }
+  })
+  it('the same for a field with an action of its own', async () => {
+    const { el, draw, thing } = laidOut(true, 0, 500)
+    const under = 'abcdefgh'.split('')
+    draw(['"1', '"2', '*more', ...under]) // not the texts of the test above, whose press is not over yet
+    el.scrollTop = 100
+    thing('*more').all().find(e => e.name === 'more').dispatch('change')
+    await settled()
+    draw(['"1', '"2', '*more', '"3', '"4', '"5', '"6', ...under])
+    expect(el.scrollTop).toBe(100)
   })
   it('a press is over after a while, with the next one, and where the reader has gone on', () => {
     const now = Date.now
