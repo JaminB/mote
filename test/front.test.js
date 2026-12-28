@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
-import { frontModel, tileGrid, pluginIn, elsewhere, ELSEWHERE, FRONT_TEXT, FRONT_PLUGINS, FRONT_COLS } from '../js/front.js'
+import { frontModel, BOX_ONLY, tileGrid, pluginIn, elsewhere, ELSEWHERE, FRONT_TEXT, FRONT_PLUGINS, FRONT_COLS } from '../js/front.js'
 import { NOTICE_TEXT } from '../js/onboard.js'
 import { BUILDS, downloadUrl } from '../js/platform.js'
 import { docsHref, href, parseRoute, pivotOf } from '../js/routes.js'
@@ -17,6 +17,14 @@ describe('who gets the front page', () => {
   })
   it('a library, with or without a bridge: none of it', () => {
     for (const x of [{}, { bridge: true }, { declined: true }, { webrtc: false }, { platform: 'ios' }, { looking: true }]) expect(frontModel({ ...win, empty: false, ...x })).toBeNull()
+  })
+  it('a library home can show nothing of: the field for a link, whatever the bridge is', () => {
+    expect(BOX_ONLY).toEqual({ whole: false, box: true, bridge: null, plugins: null })
+    expect(read('js/app.js')).toContain('if (!out.length) return drawFront(BOX_ONLY, quiet)')
+  })
+  it('app.js never makes up a model of its own for the field', () => {
+    const calls = [...read('js/app.js').matchAll(/(?<!function )linkBox\(([^,)]*)/g)].map(m => m[1])
+    expect(calls.length).toBeGreaterThan(0); expect(new Set(calls)).toEqual(new Set(['m']))
   })
   it('declined: the same page, the bridge without its button', () => {
     const m = frontModel({ ...win, declined: true })

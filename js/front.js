@@ -128,6 +128,9 @@ function pluginsPart (installed, all, cols) {
   return { ...grid, list: all.slice(0, shown).map(p => ({ ...p, installed: installed.includes(p.id) })), more: shown < all.length ? FRONT_TEXT.all(all.length) : FRONT_TEXT.other }
 }
 
+/** Only the field for a link: also for home with a library it can show nothing of (a linked one that lists only a PDF). */
+export const BOX_ONLY = { whole: false, box: true, bridge: null, plugins: null }
+
 /**
  * facts: {
  *   about:      #/about: the whole page, whatever the library and the bridge are
@@ -147,7 +150,7 @@ export function frontModel ({ about = false, bridge = false, looking = false, pl
   const whole = about || notice.startsWith('front')
   if (!whole && !empty) return null
   const tiles = installed && (whole || (bridge && !installed.length)) ? pluginsPart(installed, plugins, cols) : null
-  if (!whole) return { whole, box: true, bridge: null, plugins: tiles }
+  if (!whole) return { ...BOX_ONLY, plugins: tiles }
   return {
     whole,
     lead: FRONT_TEXT.lead(['android', 'ios'].includes(platform) ? FRONT_TEXT.device : FRONT_TEXT.computer),
