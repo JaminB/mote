@@ -12,7 +12,7 @@ import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItem
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
-import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, posterUrl, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT } from './matchpick.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
@@ -88,7 +88,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -5807,7 +5807,24 @@ async function sourceResult (pid, x, provider) {
   if (!link) throw new Error('no torrent for this result')
   return { magnet: link.magnet, fields }
 }
+const sharingOf = createSharing({
+  known: hash => { const e = HL.cache.get(hash); return e && e.facts.state !== 'pending' ? e.facts.s ?? null : undefined },
+  check: async hash => { if (!await healthForPlugins.available()) throw new Error('off'); await healthForPlugins.check([hash]) }
+})
 const pageActions = {
+  // a tab of shelves got another one: drawn again only while it is still the one on screen
+  changed: (pid, tab) => { const r = pageRoute(); if (r.view === 'plugin' && r.pid === pid && r.tab === tab) showPluginTab(r) },
+  posters: () => mediaOn(),
+  bridge: () => engine.mode === 'bridge' && C.state?.fetch === true,
+  // asked of the bridge once per torrent, only for a plugin the user gave "health" to. The bridge asks the public
+  // trackers: of a torrent that has trackers of its own they know nothing, and "nobody" would be wrong.
+  sharing: (fields, pid, tab) => {
+    const hash = fields.infoHash
+    if (engine.mode !== 'bridge' || HL.on === false || !holdsHealth(PL.host.get(pid)?.rec.granted) || carriesOwn(sourceLink(fields, rulesOf(pid)))) return null
+    return sharingOf(hash, () => pageActions.changed(pid, tab))
+  },
+  // as a share link that says play: it starts as soon as its files are known
+  play: (fields, pid) => { S.autoplay = { hash: fields.infoHash, idx: null }; return pageActions.open(fields, pid) },
   open: async (fields, pid) => { const link = sourceLink(fields, rulesOf(pid)); if (!link || !(await openFromPlugin(link.magnet, pid, fields))) throw new Error('no torrent for this item'); return true },
   add: (fields, pid) => {
     const link = sourceLink(fields, rulesOf(pid))
@@ -6192,7 +6209,7 @@ async function startPlugins (backend) {
     workerSource,
     makeApi: p => buildApi(p, { ...pluginDeps(), settings: id => PL.host.settings(id), subscribe: (id, name) => PL.host.subscribe(id, name) }),
     // source definitions: read by Mote's own interpreter, no sandbox (plugin-sources.js)
-    declarative: p => createDeclarative(p, { page: pageActions }),
+    declarative: p => createDeclarative(p, { page: pageActions, notes: PL.store.host(p.id, p.data), lock: navigator.locks ? (name, fn) => navigator.locks.request(`mote:plugin ${p.id} ${name}`, () => fn()) : null }),
     onChange: pluginsChanged
   })
   await PL.host.load()
@@ -6308,7 +6325,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
     document.title = 'plugins · Mote'
     return
   }
-  const attribution = () => h('p', { class: 'pfrom' }, icon('plug'), ` ${tab.label} · from ${p.rec.name}, a plugin`)
+  const attribution = () => h('p', { class: 'pfrom' }, icon('plug'), attributionOf(tab.label, p.rec.name))
   const from = pageHash()
   // a newer render of the same route (a refresh after an event) wins over a slower, older one
   const gen = (showPluginTab.gen = (showPluginTab.gen || 0) + 1)
@@ -6318,7 +6335,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
   let tree
   try {
     const raw = await PL.host.call(r.pid, 'view', [{ tab: r.tab, path: r.path, query: r.query }])
-    tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions) })
+    tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions), own: !!p.rec.manifest.contributes.tabs.find(t => t.id === r.tab)?.shelves })
     await noteView(PLUGIN_RETURNED, r.pid, tree, linkRules(p.rec.granted))
   } catch (err) {
     if (stale()) return
@@ -6335,6 +6352,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
     idPrefix: 'pv-' + r.pid.replace(/\W/g, '-'),
     href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route) : null,
     go: link => { location.hash = link },
+    poster: id => mediaOn() ? posterUrl(`https://images.metahub.space/poster/medium/${id}/img`) : null,
     image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6), cold) : src,
     emit: (a, values) => pluginAction(r, a, values)
   })
@@ -6433,7 +6451,7 @@ function fillProvider (sec, s, text, rec) {
   const btn = !button ? null
     : button === 'check' ? h('button', { class: 'link hsort', type: 'button', data: { k: 'hcheck:' + s.pid + ':' + s.id }, onclick: () => { rec.healthAsked = true; rerenderProvider(s, text) } }, 'check health')
       : h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
-  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name), btn && h('span', { class: 'acts' }, btn))
+  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, fromWords(s.label, s.name)), btn && h('span', { class: 'acts' }, btn))
   const state = providerState(rec)
   if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }

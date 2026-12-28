@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 4; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 5; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -126,7 +126,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 4: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 5: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -143,7 +143,7 @@ The install dialog shows each requested permission in these words.
 | `player.subtitles` | Show subtitles it supplies on the video you are playing. |
 | `cache.read` | See which files the bridge has on disk. |
 | `cache.write` | Ask the bridge to fetch (warm) or keep files on disk. It cannot delete anything. |
-| `health` | Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about. Needs code: a plugin of source definitions only cannot ask for it |
+| `health` | Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about. A plugin without code may ask too (level 5): its items' screens then say how many share them |
 | `storage` | Keep up to 5 MiB of its own data in this browser. |
 | `ui` | Add its own tab, settings, buttons and short messages, drawn with Mote's own controls. |
 | `search` | Add results from its sources when you search. |
@@ -317,7 +317,9 @@ changes. Without one they load with `crossorigin="anonymous"` and no referrer: n
 and a site that does not allow cross-origin use (the Internet Archive's thumbnails, for one) shows no
 picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
-`{ play: { h, i }, at }` (needs `player.control`).
+`{ play: { h, i }, at }` (needs `player.control`). A `shelf`, `tile` or `detail` may be `square` or `portrait` (2:3); a
+`shelf` or a `heading` may have a line under it (`about`), and a shelf, while it has no tiles yet, `waiting`: empty tiles, and these words
+for screen readers. `poster:` images and `{ page }` links are for the shelves Mote draws from source definitions.
 
 When a screen is drawn again (after an `event`, or by `ui.refresh()`), Mote keeps what the user changed in a named
 field since its value last went to the plugin, and puts focus back on the same field or button; otherwise a field

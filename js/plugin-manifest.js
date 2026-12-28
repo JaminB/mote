@@ -3,7 +3,7 @@
 // returns plain-language errors and never throws.
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 4
+export const API_LEVEL = 5
 // characters a text setting holds; a key may be a long token
 export const TEXT_MAX = 200
 export const SECRET_MAX = 1000
@@ -42,7 +42,7 @@ const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license
 const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions', 'sources']
 // A plugin made only of source definitions (SOURCES.md) has no code: Mote reads its definitions itself.
 // It can ask only for what reading a site and showing the results needs.
-export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui', 'trackers']
+export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui', 'trackers', 'health']
 export const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const LOCAL_ID = /^[a-z][a-z0-9-]{0,31}$/
 const SETTING_KEY = /^[a-zA-Z][\w-]{0,31}$/
