@@ -14,7 +14,7 @@ export function imageType (b) {
   return null
 }
 
-export const MAX_PIXELS = 24e6 // decoded at its own size, at four bytes a pixel: 96 MB
+export const MAX_PIXELS = 64e6 // for a small picture kept: photographed and scanned covers have up to 50 million
 
 const be = (b, i) => b[i] << 8 | b[i + 1]
 const le = (b, i) => b[i + 1] << 8 | b[i]
