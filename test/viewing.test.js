@@ -20,6 +20,13 @@ describe('dockFile', () => {
 })
 
 describe('leaseFor', () => {
+  it('the song that follows is named after what an open title would play, and only where there is room', () => {
+    const song = { hash: H, idx: 0, playing: true }
+    expect(leaseFor([song], [{ h: H, i: 1 }]).next).toEqual([[H, 1]])
+    expect(leaseFor([song], [{ h: H, i: 5 }, { h: H, i: 6 }, { h: H, i: 1 }]).next).toEqual([[H, 5], [H, 6]])
+    // once the second element reads it, it is watched and no longer next
+    expect(leaseFor([song, { hash: H, idx: 1, playing: true }], [{ h: H, i: 1 }])).toEqual({ watch: [[H, 0], [H, 1]], idle: [] })
+  })
   it('a playing player watches; ended, long-paused or hidden-and-paused ones are idle', () => {
     expect(leaseFor([{ hash: H, idx: 0, playing: true }])).toEqual({ watch: [[H, 0]], idle: [] })
     expect(leaseFor([{ hash: H, idx: 0, playing: false, pausedFor: PAUSE_GRACE_MS - 1 }])).toEqual({ watch: [[H, 0]], idle: [] })

@@ -26,8 +26,8 @@ export const dockFile = ({ play }) => play ? { hash: play.hash, idx: play.idx } 
 /**
  * players: [{ hash, idx, playing, pausedFor, ended, hidden }] -> { watch, idle }: lists of [hash, idx],
  * deduplicated, a file watched by one player never idle because of another, at most MAX_ENTRIES each.
- * shown: [{ h, i }] the files the open title's page would play, first first -> `next` (only when there is
- * one): never a file a player holds, at most MAX_NEXT.
+ * shown: [{ h, i }] the files the open title's page would play, first first, then the song that follows the one that
+ * plays -> `next` (only when there is one): never a file a player holds, at most MAX_NEXT.
  */
 export function leaseFor (players = [], shown = []) {
   const watch = []; const idle = []

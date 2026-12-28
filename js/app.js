@@ -14,6 +14,7 @@ import { rowMenu } from './rowmenu.js'
 import { createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
+import { createDecks, mayLoad } from './decks.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
@@ -5095,9 +5096,12 @@ function drawOver () {
 }
 
 /* ---- audio dock ---- */
-const audio = new Audio()
-audio.preload = 'auto'
-audio.crossOrigin = 'anonymous'
+// Two elements at most (decks.js). `audio` is the one that plays, changed only in playAudio and only with its new song;
+// listen with hear(), which hears whichever plays.
+const decks = createDecks(() => { const a = new Audio(); a.preload = 'auto'; a.crossOrigin = 'anonymous'; return a })
+let audio = decks.now
+const hear = decks.hear
+const DEVICE = detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints })
 const dock = $('#dock')
 let dk = null
 
@@ -5218,9 +5222,9 @@ function drawState () {
   if (say !== DS.said) { DS.said = say; DS.live.textContent = say }
 }
 setInterval(drawState, 500)
-audio.addEventListener('waiting', () => { DS.waiting = true; drawState() })
-for (const ev of ['playing', 'pause', 'emptied']) audio.addEventListener(ev, () => { DS.waiting = false; drawState() })
-for (const ev of ['loadstart', 'canplay', 'seeking', 'seeked', 'stalled']) audio.addEventListener(ev, drawState)
+hear('waiting', () => { DS.waiting = true; drawState() })
+for (const ev of ['playing', 'pause', 'emptied']) hear(ev, () => { DS.waiting = false; drawState() })
+for (const ev of ['loadstart', 'canplay', 'seeking', 'seeked', 'stalled']) hear(ev, drawState)
 
 // The dock over the whole window: a big cover and big controls, across the room or on a phone at night.
 // The whole document goes full screen, not the dock, so dialogs (chapters, sleep timer) still show above it.
@@ -5364,7 +5368,7 @@ function tiny (picture) {
   x.drawImage(picture, 0, 0, ALIKE, ALIKE)
   return x.getImageData(0, 0, ALIKE, ALIKE).data
 }
-audio.addEventListener('timeupdate', wantFull)
+hear('timeupdate', wantFull)
 function fitView () {
   if (!PV.on) return
   dock.dataset.lay = playingLayout(innerWidth, innerHeight)
@@ -5444,6 +5448,7 @@ for (const type of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'click
 }
 // a link in the dock (the book's page) leads to a screen the full-screen player would cover
 dock.addEventListener('click', e => { if (e.target.closest?.('a[href]')) setFull(false) })
+let dud = null // set while the element just taken has not sounded yet: what to do when it fails
 let audioAsk = 0 // the latest request to play (or stop): an older one still waiting gives way
 async function playAudio (t, idx, opening = null) {
   const ask = ++audioAsk
@@ -5461,6 +5466,9 @@ async function playAudio (t, idx, opening = null) {
   DO.plays(S, { hash, idx, kept: nowSec() }, opening?.order)
   if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
   S.wayBack = null
+  dud = null; decks.settle()
+  const taken = decks.take({ h: hash, i: idx }, f.streamURL) // it waits in the other element: that one plays now
+  audio = decks.now
   updateViewing()
   // a speed a plugin asked for with this file comes first
   const asked = S.rate.get(key(hash, idx))
@@ -5474,12 +5482,12 @@ async function playAudio (t, idx, opening = null) {
   S.play.hold = hold
   // a format no browser decodes is converted at once, rather than after a failed first attempt
   const convert = convertFirst(f.path, type => audio.canPlayType(type))
-  if (convert) dockConvert(t, idx, !hold); else audio.src = f.streamURL
+  if (convert) dockConvert(t, idx, !hold); else if (!taken) audio.src = f.streamURL
   const want = { exact: S.exact.get(sk), start: S.start.get(sk), saved: e?.pos?.[idx]?.[0] }
   S.start.delete(sk); S.exact.delete(sk)
-  S.play.from = want.exact ?? want.start ?? want.saved ?? 0
+  const from = S.play.from = want.exact ?? want.start ?? want.saved ?? 0
   audioSaved = 0
-  audio.onloadedmetadata = () => {
+  const placed = () => {
     const rec = lib.get(hash)?.files?.[idx]
     if (rec && lengthOff(rec.m.dur, audio.duration)) lib.learn(hash, idx, { dur: Math.round(audio.duration) })
     // a place worked out from estimated lengths can lie just past the real end
@@ -5490,7 +5498,29 @@ async function playAudio (t, idx, opening = null) {
     if (S.play) delete S.play.from
     if (dk?.book) { dk.book = bookAt(hash, idx) || dk.book; dk.mark = -1; drawTime() }
   }
-  if (!hold && !convert) audio.play().catch(() => {})
+  if (!taken) audio.onloadedmetadata = placed
+  else {
+    DS.waiting = false // that was the other one's
+    placed()
+    // it did not play after all: the element that played before loads the song, as it always did
+    dud = refused => {
+      dud = null
+      decks.back(refused); audio = decks.now
+      if (ask !== audioAsk) return
+      setRate(asked ?? musicRate)
+      S.play.from = from
+      audio.onloadedmetadata = placed
+      audio.src = f.streamURL
+      audio.play().catch(() => {})
+    }
+  }
+  const mine = dud
+  if (hold || convert) { dud = null; decks.settle() } else {
+    audio.play().then(() => { if (mine && dud === mine) { dud = null; decks.sounds() } }, err => {
+      if (!mine || dud !== mine) return
+      if (err.name === 'AbortError') { dud = null; decks.settle() } else dud(err.name === 'NotAllowedError') // AbortError: stopped, or something else came
+    })
+  }
   renderDock()
   // tags are at the front of the file we are already streaming: read them now
   const rec = e?.files?.[idx]
@@ -5818,6 +5848,32 @@ const songStep = (why, now) => PO.step(why, {
   ended: audio.ended,
   has: inReach
 })
+// The song that follows by itself, as things stand; null for a book, the same one again, and one that is still on its way.
+function songAfter () {
+  if (!S.play || S.opening || S.kept || dk?.book) return null
+  const now = songNow()
+  const to = now && songStep('end', now)
+  return to?.song && acts(to.song.h) ? to.song : null
+}
+// Shortly before the end it is loaded into the other element. What waits there is looked at again when it is wanted
+// (decks.take): a queue, an order or a torrent that changed costs nothing but the head start.
+let readyAt = 0; let reached = null
+function readyNext () {
+  if (Date.now() - readyAt < 1000) return
+  readyAt = Date.now()
+  const { paused, duration, buffered } = audio
+  const may = mayLoad({ device: DEVICE, hidden: document.hidden, book: !!dk?.book, converting: !!dc, paused, at: audio.currentTime, duration, rate: audio.playbackRate, buffered })
+  const to = may ? songAfter() : null
+  if (!to) return decks.drop()
+  const t = S.live.get(to.h)
+  const f = t?.ready && t.files[to.i]
+  if (f && !convertFirst(f.path, type => audio.canPlayType(type))) decks.load(to, f.streamURL); else decks.drop()
+  // its torrent is not open yet: once, what the end of this song would do
+  if (!t && reached !== key(to.h, to.i)) { reached = key(to.h, to.i); connect(to.h).catch(() => {}) }
+}
+hear('timeupdate', readyNext)
+hear('pause', () => { if (!audio.ended) decks.drop() })
+addEventListener('visibilitychange', () => { if (document.hidden && DEVICE === 'android') decks.drop() })
 function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
@@ -6056,16 +6112,16 @@ function drawQueue () {
   const k = queueFocus(had, at, S.queue)
   ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
-function stopAudio () { S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
-audio.addEventListener('play', syncPlayIcon)
+function stopAudio () { dud = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
+hear('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
-audio.addEventListener('play', () => { if (dc && !dc.player) playElement() })
-audio.addEventListener('pause', syncPlayIcon)
-for (const type of ['play', 'pause']) audio.addEventListener(type, restSoon)
-audio.addEventListener('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
-audio.addEventListener('pause', () => { savePlace(); drawTime(); mediaPosition() })
-audio.addEventListener('pause', () => {
+hear('play', () => { if (dc && !dc.player) playElement() })
+hear('pause', syncPlayIcon)
+for (const type of ['play', 'pause']) hear(type, restSoon)
+hear('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
+hear('pause', () => { savePlace(); drawTime(); mediaPosition() })
+hear('pause', () => {
   heardAt = 0; sleeper.pause()
   if (heldPause()) return // the converter waits for sound: not the listener's pause (a fading timer keeps its volume)
   if (!dk?.book || !S.play || S.play.from != null) return
@@ -6075,8 +6131,8 @@ audio.addEventListener('pause', () => {
   lib.flush().then(() => sync.flush()).catch(() => {})
 })
 // the page of the book in the dock shows whether it plays
-for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const r = pageRoute(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
-for (const ev of ['play', 'ratechange', 'loadedmetadata']) audio.addEventListener(ev, mediaPosition)
+for (const ev of ['play', 'pause']) hear(ev, () => { const r = pageRoute(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
+for (const ev of ['play', 'ratechange', 'loadedmetadata']) hear(ev, mediaPosition)
 addEventListener('visibilitychange', () => { if (document.hidden && dk?.book) { savePlace(); lib.flush() } })
 addEventListener('pagehide', () => { if (dk?.book) { savePlace(); lib.flush() } })
 
@@ -6099,17 +6155,20 @@ function viewingPlayers () {
   return out
 }
 // The open title's page, while this page is in sight: never a torrent this library does not hold (acts)
+// And after it the song that follows the one that plays, so that its beginning is there in time.
 function viewingNext () {
   const v = pageRoute().view
-  return !document.hidden && (v === 'movie' || v === 'show') ? S.next : []
+  const song = dockOn() && songAfter()
+  return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])]
 }
 function updateViewing () {
   if (engine.mode !== 'bridge') return
-  VW.sender.update(leaseFor(viewingPlayers(), viewingNext()))
+  const { held } = decks // the other element reads it already
+  VW.sender.update(leaseFor([...viewingPlayers(), ...(held ? [{ hash: held.h, idx: held.i, playing: true }] : [])], viewingNext()))
 }
 // the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
 setInterval(updateViewing, 5000)
-for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
+for (const ev of ['play', 'pause', 'ended']) hear(ev, () => updateViewing())
 addEventListener('visibilitychange', () => updateViewing())
 // Which page holds one of the bridge's few connections (bridge-wait.js): one in sight, one that plays or saves, one a phone controls.
 engine.busyWhen(() => PAD.host != null || S.saving.size > 0 || S.dl.size > 0 || handing() || viewingPlayers().some(p => p.playing && !p.ended))
@@ -6130,7 +6189,7 @@ addEventListener('pagehide', () => {
   if (engine.mode !== 'bridge' || !VW.sender.holds()) return
   engine.releaseViewing(VW.client); VW.sender.released()
 })
-audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song) stepSong('end', song); else stepAudio(1) } } })
+hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song) stepSong('end', song); else stepAudio(1) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false
@@ -6162,7 +6221,8 @@ async function reloadAudio (delay = 0) {
   if (go) audio.play().catch(() => {})
 }
 setInterval(() => { if (S.play && !heldFor(dlSnap(), S.play.hash, S.play.idx) && audioGuard.sample({ t: audio.currentTime, playing: !audio.paused && !audio.ended && !audio.seeking && !audio.error, now: Date.now() })) reloadAudio() }, 1000)
-audio.addEventListener('error', () => {
+hear('error', () => {
+  if (dud) return void dud(false)
   if (!S.play || dc) return // a converted file's stand-in is in memory; the converter reports its own failures
   const wait = audioGuard.error()
   if (wait != null) return void reloadAudio(wait)
@@ -6180,7 +6240,7 @@ audio.addEventListener('error', () => {
   toast(audioGuard.played ? 'Playback stopped: the file can no longer be read.' : 'This browser cannot play that audio format. Download it instead.', 'bad')
 })
 let audioSaved = 0
-audio.addEventListener('timeupdate', () => {
+hear('timeupdate', () => {
   if (!dk || !S.play) return
   drawTime()
   if (dk.book && !audio.paused && S.play.from == null) tickBook()
@@ -6933,9 +6993,9 @@ lib.onChange(() => {
 })
 addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
-audio.addEventListener('play', playerEvent)
-audio.addEventListener('pause', () => { if (!heldPause()) playerEvent() }) // the converter waiting for sound is no pause
-audio.addEventListener('ended', playerEvent)
+hear('play', playerEvent)
+hear('pause', () => { if (!heldPause()) playerEvent() }) // the converter waiting for sound is no pause
+hear('ended', playerEvent)
 
 /* ---- apps: every plugin tab, by plugin (nav.js appsModel); with exactly one, that tab itself ---- */
 function showApps () {
@@ -9993,7 +10053,7 @@ function padSend (force = false) {
 function padSoon () { if (PAD.host?.sessions().length) { clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 80) } }
 for (const ev of ['play', 'pause', 'seeked', 'volumechange', 'ratechange', 'loadedmetadata', 'emptied']) {
   document.addEventListener(ev, padSoon, true) // the theater's video (media events do not bubble; capture reaches them)
-  audio.addEventListener(ev, padSoon) // the dock's element is not in the document
+  hear(ev, padSoon) // the dock's element is not in the document
 }
 for (const ev of ['focusin', 'focusout', 'hashchange']) addEventListener(ev, padSoon)
 // a mouse or a key here ends remote focus mode: the focus ring goes back to the page's own
