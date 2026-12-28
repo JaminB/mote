@@ -1,0 +1,25 @@
+{
+  "mote": 1,
+  "id": "io.github.jaminb.xray",
+  "name": "Cast and facts",
+  "version": "1.0.0",
+  "description": "Who is in a film or show, who they play, where else you have them, where it was shot and what is true. From Wikidata, Wikipedia and TVmaze. No account or key.",
+  "author": "Mote",
+  "license": "MIT",
+  "main": "main.js",
+  "files": ["main.js", "lib/match.js", "lib/queue.js", "lib/sources.js", "lib/article.js", "lib/merge.js", "lib/store.js", "lib/lookup.js", "lib/pass.js", "lib/people.js", "lib/views.js", "README.md"],
+  "permissions": ["net", "ui", "player.read", "library.read", "storage", "open"],
+  "hosts": ["v3-cinemeta.strem.io", "api.tvmaze.com", "static.tvmaze.com", "query.wikidata.org", "www.wikidata.org", "en.wikipedia.org", "commons.wikimedia.org", "thumb.wikimedia.org", "upload.wikimedia.org"],
+  "contributes": {
+    "actions": [
+      { "id": "facts", "label": "cast & facts", "on": "player" },
+      { "id": "facts-item", "label": "cast & facts", "on": "item" }
+    ],
+    "tabs": [{ "id": "people", "label": "people" }],
+    "settings": [
+      { "key": "ahead", "label": "look up the whole library", "type": "toggle", "default": true, "hint": "Off: a title is looked up only when you open cast & facts on it." },
+      { "key": "pictures", "label": "pictures of people", "type": "toggle", "default": true, "hint": "From Wikimedia Commons and TVmaze." }
+    ]
+  },
+  "api": 5
+}
