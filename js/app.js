@@ -8,7 +8,7 @@ import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } fr
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
-import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, picksOf } from './shelves.js'
+import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf } from './shelves.js'
 import * as PO from './playorder.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -2403,7 +2403,7 @@ const rerender = () => route()
 // thumbnail, a finished episode), keeping keyboard focus on the same control. Never while the
 // theater or a dialog is open: that would pull the page out from under them.
 let refreshTimer = null
-lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshSection, 300) })
+lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { refreshSection(); drawModes() }, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
   if (force) clearTimeout(refreshTimer)
   const r = pageRoute()
@@ -5473,18 +5473,21 @@ function songNow () {
 }
 function setOrder (order) { if (S.opening?.order) S.opening.order = order; else S.order = order }
 // A song that did not come (it failed, or was stopped): next and previous go on from it, not to it again.
-function passOver (o) { if (PO.continues(S.order, o?.order)) S.order = o.order }
-// The songs of an order: worked out again only when the library changed. A list without the song the order stands at
-// (a tag moved it to another album) is not used.
+function passOver (o) { if (PO.continues(S.order, o?.order)) S.order = PO.missed(o.order) }
+// The songs of an order: worked out again only when the library changed, or when the song it stands at is not among them.
 let listed = {}
-function songsFor ({ ctx, picks, at }) {
+function songsFor (order) {
+  const { ctx, picks, at } = order
   const rev = SRC.loud + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
-  if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) listed = { rev, ctx, picks, songs: songsOf(localCat(), ctx, { ref: at, picks }) }
-  return listed.songs
+  if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) {
+    const around = songsAround(localCat(), order)
+    if (around.order !== order) setOrder(order = around.order)
+    listed = { rev, ctx, picks, songs: around.songs }
+  }
+  return { songs: listed.songs, order }
 }
 const songStep = (why, now) => PO.step(why, {
-  songs: songsFor(now.order),
-  order: now.order,
+  ...songsFor(now.order),
   modes: modes(),
   loading: now.loading,
   seconds: audio.readyState ? audio.currentTime : 0,

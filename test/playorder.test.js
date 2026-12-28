@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { passOf, newOrder, reshuffle, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX } from '../js/playorder.js'
+import { passOf, newOrder, reshuffle, missed, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX } from '../js/playorder.js'
 import { cpuTime } from './cpu.js'
 
 const H = 'a'.repeat(40)
@@ -146,6 +146,19 @@ describe('shuffle', () => {
   })
 })
 
+describe('a pass that changed', () => {
+  it('puts no third song of an artist behind two just heard while another\'s is left', () => {
+    for (const seed of [35, ...SEEDS]) {
+      const all = songs(6, i => ['ada', 'tam', 'ada', 'tam', 'ada', 'tam'][i])
+      const half = playOn(all.slice(0, 5), newOrder('music', seed, all[0]), ON, 2)
+      const rest = playOn(all, half.at(-1).order, ON).slice(1)
+      const heard = [...half, ...rest].map(x => all[x.song.i])
+      expect(heard.map(s => s.i).sort()).toEqual([0, 1, 2, 3, 4, 5])
+      expect(longestRun(heard)).toBeLessThanOrEqual(2)
+    }
+  })
+})
+
 describe('repeat all with shuffle', () => {
   const list = songs(6, i => 'artist ' + i)
   it('each pass plays every song, in a new order, and never begins with the song that ended the last', () => {
@@ -263,6 +276,25 @@ describe('step: what a press or the end of a song does', () => {
     expect(step('previous', at(0, { loading: true }))).toBeNull()
     // two presses: two songs on
     expect(step('next', { ...at(1), loading: true, order: step('next', at(1)).order }).song.i).toBe(3)
+  })
+  it('the end of the song before one that is on its way does nothing', () => {
+    for (const repeat of ['off', 'all', 'one']) expect(step('end', at(1, { loading: true, modes: { shuffle: false, repeat } }))).toBeNull()
+  })
+  it('a song that never played is not gone back to', () => {
+    for (const modes of [OFF, ON]) for (const lost of [false, true]) {
+      const asked = step('next', at(0, { modes })) // the first was heard, this one is only asked for
+      const from = lost ? { order: missed(asked.order) } : { order: asked.order, loading: true }
+      const on = step('next', at(0, { modes, seconds: 90, ...from }))
+      expect(on.song.id).not.toBe(asked.song.id)
+      expect(on.order.lost).toBeFalsy()
+      expect(step('previous', at(0, { modes, order: on.order })).song.i).toBe(0)
+      expect(step('previous', at(0, { modes, seconds: 90, ...from })).song.i).toBe(0)
+    }
+  })
+  it('the only song, missed, is asked for again and not started in the element', () => {
+    const o = missed(newOrder('album:x', 1, list[0]))
+    expect(step('next', { songs: list.slice(0, 1), order: o, modes: { shuffle: false, repeat: 'all' } })).toMatchObject({ song: { i: 0 } })
+    expect(reshuffle(o, 2, list[3]).lost).toBe(false)
   })
   it('repeat one: the end plays it again, next still goes on', () => {
     const one = { modes: { shuffle: false, repeat: 'one' } }

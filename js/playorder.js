@@ -14,6 +14,7 @@
 //          is left out
 //   at     the song of the list where the order stands: the next one follows it
 //   now    the song that plays: `at`, or one gone back to
+//   lost   set when `now` never came (missed): it is no part of what was heard
 //   back   what was played before, oldest first; ahead: the songs gone back from, played again before the order goes on
 
 export const BACK_MAX = 50
@@ -102,8 +103,10 @@ export function newOrder (ctx, seed, ref, picks = []) {
 /** Shuffle was turned on or off: the order goes on from the song that plays; previous still finds what was played. */
 export function reshuffle (order, seed, ref = order.now) {
   const now = sameFile(ref, order.now) ? order.now : bare(ref)
-  return { ...order, seed, first: now.id, heard: [now.id], at: now, now, ahead: [] }
+  return { ...order, seed, first: now.id, heard: [now.id], at: now, now, ahead: [], lost: false }
 }
+/** The song `now` did not come: next and previous go on from it, though something else is in the element, if anything. */
+export const missed = order => ({ ...order, lost: true })
 /** The song a whole album, artist or library begins with, undefined without songs. */
 export const firstOf = (songs, seed, shuffle) => shuffle ? byPlace(songs, seed)[0] : songs[0]
 /** Did b come out of a by steps (rather than from another press)? */
@@ -129,8 +132,17 @@ export function next (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
   const heard = new Set(order.heard)
   const fresh = s => !heard.has(s.id)
   // what the pass went past without playing (it was added, or changed its place) comes before the end
-  const to = list.slice(at + 1).find(fresh) || list.find(fresh)
-  if (to) return go(to, { at: bare(to), heard: [...order.heard, to.id] })
+  const rest = [...list.slice(at + 1), ...list.slice(0, at + 1)].filter(fresh)
+  if (rest.length) {
+    // A pass is spread as a whole. Once it has changed, what is left of it can put a third song of an artist behind two
+    // just heard: then another's comes between, and the order goes on from where it stood.
+    const [to] = rest
+    const k = list.indexOf(to)
+    const asPlanned = [order.back.at(-1), order.now].every((s, n) => s && list[k - RUN + n]?.id === s.id)
+    const other = !asPlanned && [order.back.at(-1), order.now].every(s => s && songs.find(x => sameFile(x, s))?.by === to.by) && rest.find(s => s.by !== to.by)
+    const s = other || to
+    return go(s, { at: other ? order.at : bare(to), heard: [...order.heard, s.id] })
+  }
   if (repeat !== 'all' || !list.length) return null
   // round again in a new order, not beginning with the song just heard
   const seed = place(order.seed, 'again')
@@ -155,7 +167,8 @@ export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
 
 /**
  * What a press does, or the end of a song. why: 'next' | 'previous' | 'end'. loading: the song is still on its way, so
- * there is nothing to start again and a press goes on from it. seconds: how far into it; ended: it had played out.
+ * there is nothing to start again, a press goes on from it, and an end is that of the song before it, which means
+ * nothing any more. A song that never played, on its way or missed, does not get into `back`. seconds: how far into it; ended: it had played out.
  * -> null: nothing
  *    { again: true, play, order }: the same song from its beginning; play: start it, else leave it paused or playing
  *    { song, order, fresh }: this song; fresh: from its beginning, wherever it was left some other time. In album
@@ -163,11 +176,14 @@ export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
  */
 export function step (why, { songs, order, modes, loading = false, seconds = 0, ended = false, has }) {
   const again = (play, to = order) => ({ again: true, play, order: to })
+  if (why === 'end' && loading) return null
   if (why === 'end' && modes.repeat === 'one') return again(true)
-  if (why === 'previous' && !loading && restarts(seconds)) return again(ended)
+  const unheard = loading || !!order.lost
+  if (why === 'previous' && !unheard && restarts(seconds)) return again(ended)
   const to = (why === 'previous' ? prev : next)(songs, order, modes, has)
-  if (!to) return why === 'previous' && !loading ? again(ended) : null
-  if (!loading && sameFile(to.song, order.now)) return again(true, to.order)
+  if (!to) return why === 'previous' && !unheard ? again(ended) : null
+  if (!unheard && sameFile(to.song, order.now)) return again(true, to.order)
+  if (unheard) to.order = { ...to.order, lost: false, back: why === 'previous' ? to.order.back : order.back }
   return { ...to, fresh: modes.shuffle || modes.repeat !== 'off' }
 }
 

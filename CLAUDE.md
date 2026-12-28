@@ -719,10 +719,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   through `aroundPlaying` as before. A song's place comes from the seed and the song alone, so an added song leaves the
   others' order; only where three songs of one artist would meet does `spread` hold one back, so an edit can move songs
   there. The order names only the library's own songs (`localCat`), never another bridge's. Seed and history are in memory
-  only; the preferences `shuffle` and `repeat` are kept. The order fixes one recording per album (`picksOf`) and what the pass
+  only; the preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
-  come once more. `step` decides every press; while a song
+  come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
   is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys and
   layout have not been seen in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
 * Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { build, find } from '../js/catalog.js'
 import {
   onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, playlist, versionFor,
-  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf, songsOf, picksOf
+  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf, songsOf, songsAround, picksOf
 } from '../js/shelves.js'
 import { newOrder, next, prev } from '../js/playorder.js'
 import { entry } from './fixtures.js'
@@ -233,6 +233,31 @@ describe('songsOf: the songs an order goes through', () => {
       expect(at(songsOf(two, 'gone', { ref }))).toEqual(refs(e, 0, 1))
     }
     expect(picksOf(two, 'gone', { h: salt.h, i: 0 })).toEqual([])
+  })
+  it('a second recording that comes later does not change the one an order goes through', () => {
+    const ctx = 'music'
+    const order = newOrder(ctx, 1, { h: vale.h, i: 0 }, picksOf(build([salt, vale]), ctx, { h: vale.h, i: 0 }))
+    const flac = entry(['Ada Wren - Salt Roads [FLAC]/01 - Open.flac', 'Ada Wren - Salt Roads [FLAC]/02 - Close.flac'])
+    for (const both of [[salt, flac, vale], [flac, salt, vale]]) expect(at(songsAround(build(both), order).songs).sort()).toEqual([...refs(salt, 0, 1), ...refs(vale, 0)].sort())
+    // the picked one left, the other plays: its album goes on in that, with the rest of the music
+    expect(at(songsOf(build([flac, vale]), ctx, { ref: { h: flac.h, i: 1 }, picks: order.picks })).sort()).toEqual([...refs(flac, 0, 1), ...refs(vale, 0)].sort())
+  })
+  it('an order whose song left stands at the one that plays, else at the last one played', () => {
+    const song = (e, i) => ({ id: e.h + ':' + i, h: e.h, i })
+    const start = newOrder('music', 1, song(salt, 0), picksOf(cat, 'music', { h: salt.h, i: 0 }))
+    const order = { ...start, at: song(vale, 0), now: song(salt, 0), back: [song(early, 0)], ahead: [song(vale, 0)] }
+    expect(songsAround(cat, order).order).toBe(order)
+    const less = build([salt, early])
+    const moved = songsAround(less, order)
+    expect(moved.order).toEqual({ ...order, at: song(salt, 0) })
+    expect(at(moved.songs)).toEqual([...refs(early, 0), ...refs(salt, 0, 1)])
+    expect(next(moved.songs, moved.order).song.i).toBe(1)
+    // the one that plays was filed elsewhere, or is gone as well
+    const { order: last } = songsAround(build([early]), order)
+    expect(last.at).toEqual(song(early, 0))
+    // nothing of it is left where the order plays: the song's own album, else nothing
+    expect(at(songsAround(cat, { ...order, ctx: 'gone', at: song(salt, 1) }).songs)).toEqual(refs(salt, 0, 1))
+    expect(songsAround(build([book]), order)).toEqual({ songs: [], order })
   })
   it('an album in two torrents, one of which holds another album too: every title once, whichever it began with', () => {
     // as app.js does it: the catalog is built again after every song, since a song just heard puts its recording first
