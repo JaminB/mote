@@ -1657,7 +1657,7 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
   `null`. The VPN may be the owner's own. Only this route and the links and hints the page makes from it name it.
 - `site` (0.7): the page's address, for links made by a page served locally. `name` (0.7): the name other bridges see.
 - The page builds the **join link** `<page>/#j=<addr>.<port>.<key>` from these, followed by
-  `-<tailscale>` (without Tailscale `-<vpnAddr>`, 0.10.1) when both addresses exist (Tailscale's alone when there is no other). A page or
+  `-<tailscale>` (without Tailscale `-<vpnAddr>`, 0.10.1: in a play code always, in a link only when its owner ticks it, since a link's key goes out in clear with the first request) when both addresses exist (Tailscale's alone when there is no other). A page or
   bridge of 0.6 reads the first address and ignores the rest; a bridge of 0.7 tries Tailscale first by
   itself when it runs there (below). The page shows Tailscale first; the link keeps this order.
 - `plays` (0.10): the [play links](#play-links-010), which may also play: codes for one device each. A bridge without this

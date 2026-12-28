@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import './intl.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
   stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
@@ -126,15 +126,21 @@ describe('links with two addresses', () => {
     expect(addrLines(null)).toEqual([])
     expect(vpnNote({ vpn: true })).toMatch(/^A VPN may be on\. .*local network traffic\.$/)
     const V = '10.13.7.9'
-    expect(vpnNote({ vpn: true, vpnAddr: V, port: 6683 })).toMatch(/local network traffic\. .*same VPN.* 10\.13\.7\.9:6683; new links hold/)
+    expect(vpnNote({ vpn: true, vpnAddr: V, port: 6683 })).toMatch(/local network traffic\. .*same VPN.* 10\.13\.7\.9:6683\.$/)
     expect(vpnNote({ vpn: true, vpnAddr: V, port: 6683, tailscale: TS })).toMatch(/10\.13\.7\.9:6683\.$/)
-    // home first, the VPN's address in the second place, unless Tailscale has it
+    // home first; the VPN's address in the second place only when asked for, and unless Tailscale has it
     const s = { addr: J.ip, tailscale: null, vpn: true, vpnAddr: V, port: 6683 }
-    expect(parseJoin(shareLink('https://x.example/', s, J.key))).toEqual({ ip: J.ip, port: 6683, key: J.key, alt: V })
-    expect(parseJoin(shareLink('https://x.example/', { ...s, tailscale: TS }, J.key)).alt).toBe(TS)
-    expect(parseJoin(shareLink('https://x.example/', { ...s, vpnAddr: null }, J.key)).alt).toBeUndefined()
+    expect(parseJoin(shareLink('https://x.example/', s, J.key)).alt).toBeUndefined()
+    expect(parseJoin(shareLink('https://x.example/', s, J.key, true))).toEqual({ ip: J.ip, port: 6683, key: J.key, alt: V })
+    // a play code gives nothing away with its first request, so it always has it
+    expect(parseJoin(shareLink('https://x.example/', s, 'p' + J.key)).alt).toBe(V)
+    expect(vpnTick(s)).toMatchObject({ label: 'also in links' })
+    for (const no of [{ ...s, tailscale: TS }, { ...s, vpnAddr: null }, {}, null]) expect(vpnTick(no)).toBe(null)
+    expect(parseJoin(shareLink('https://x.example/', { ...s, tailscale: TS }, J.key, true)).alt).toBe(TS)
+    expect(parseJoin(shareLink('https://x.example/', { ...s, vpnAddr: null }, J.key, true)).alt).toBeUndefined()
     expect(joinTries({ ...J, alt: V }, false).map(x => x.ip)).toEqual([J.ip, V])
-    expect(linkNote(s)).toMatch(/on this network and for devices on the same VPN\./)
+    expect(linkNote(s, true)).toMatch(/on this network and for devices on the same VPN\./)
+    expect(linkNote(s)).toMatch(/on this network only\./)
     for (const s of [{ vpn: false }, {}, { vpn: 'yes' }, null]) expect(vpnNote(s)).toBe('')
     expect(joinAddrs({ ...J, ip: TS, alt: J.ip })).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`])
     expect(joinAddrs(dual)).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`], 'Tailscale first on screen only')

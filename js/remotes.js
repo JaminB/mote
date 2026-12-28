@@ -56,10 +56,13 @@ export function linkBase (loc, site) {
  * share: GET /share -> the link for a key, with every address this bridge has; null when it has none. The
  * home network's address stays first: a page or bridge of 0.6 reads only the first, and a 0.7 bridge tries
  * Tailscale first by itself when it runs there (bridge/src/remotes.rs `attempts`). A link holds two: without
- * Tailscale the second is this computer's address on a VPN (`vpnAddr`, bridge 0.10.1), which may be the owner's own.
+ * Tailscale the second may be this computer's address on a VPN (`vpnAddr`, bridge 0.10.1), which may be the owner's own.
+ * A link's key is sent in clear with the first request (`GET /guest/<key>/list`), and elsewhere the same number is a
+ * stranger's device: so a link has it only when the owner asks (`vpn`). A play code always has it: its first knock
+ * says nothing of the key, and the rest goes only to the address that proved it has it (playlink.rs `claim`).
  */
-export function shareLink (base, share, key) {
-  const [ip, alt] = [share?.addr, share?.tailscale || share?.vpnAddr].filter(Boolean)
+export function shareLink (base, share, key, vpn = false) {
+  const [ip, alt] = [share?.addr, share?.tailscale || ((vpn || String(key).startsWith('p')) && share?.vpnAddr)].filter(Boolean)
   return ip ? joinLink(base, { ip, port: share.port, key, alt }) : null
 }
 
@@ -94,10 +97,13 @@ export function addrLines (share) {
 export function vpnNote (share) {
   if (share?.vpn !== true) return ''
   const at = share.vpnAddr && share.port
-    ? ` For devices on the same VPN this computer is at ${share.vpnAddr}:${share.port}${share.tailscale ? '' : '; new links hold that address too'}.`
+    ? ` For devices on the same VPN this computer is at ${share.vpnAddr}:${share.port}.`
     : ''
   return 'A VPN may be on. Devices at home can then reach this computer only if the VPN allows local network traffic.' + at
 }
+
+/** May the owner put the VPN's address into links? A Tailscale address has the place. -> the tick's words, or null */
+export const vpnTick = share => share?.vpnAddr && !share.tailscale ? { label: 'also in links', hint: 'Only for a VPN of your own. Whoever has that address on another network would receive the link’s key.' } : null
 
 /** A join link's addresses as the connect dialog shows them, Tailscale first. */
 export function joinAddrs (j) {
@@ -450,12 +456,12 @@ export function shareLine (share, nearby = false, lends = false) {
   return `On. Bridges ${nearby ? 'you allow' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. ${files}`
 }
 
-/** Who can use a link, said where the links are. */
-export function linkNote (share) {
+/** Who can use a link, said where the links are. vpn: the owner put the VPN's address into them. */
+export function linkNote (share, vpn = false) {
   if (!share || !('tailscale' in share)) return TEXT.linkNote // a bridge before 0.7
   const until = 'Anyone who has it can see the list until you revoke it.'
   const who = 'for people on your tailnet or who you shared this computer with'
-  if (!share.tailscale) return `A link works without asking, on this network${share.vpnAddr ? ' and for devices on the same VPN' : ' only'}. ${until}`
+  if (!share.tailscale) return `A link works without asking, on this network${vpn && share.vpnAddr ? ' and for devices on the same VPN' : ' only'}. ${until}`
   if (!share.addr) return `A link works without asking, over Tailscale only, ${who}. ${until}`
   return `A link works without asking, on this network and over Tailscale (${share.tailscale}) ${who}. ${until}`
 }
