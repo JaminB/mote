@@ -218,8 +218,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `/fetch`, size and time capped), verifies the manifest's Ed25519 signature against the keys built in from
    `bridge/release-keys.txt` before reading it (an empty key list means updates are unavailable), requires a
    strictly newer version, checks the download's SHA-256, unpacks exactly one regular file under a cap, and
-   writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` in its own install directory,
-   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off.
+   writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` and `mote-bridge.swap` in its own install directory,
+   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off
+   (`.swap` still there: else somebody took the program away, and it stays away; so it does after a swap cut off in a bridge before
+   0.10.2, which has no `.swap`: installing again mends that). With `--no-install` or `MOTE_NO_INSTALL` a start repairs nothing.
    **The one request the bridge makes unasked** (`tracklist.rs`, 0.8.0): once a day (never in a temporary run, and not
    while the setting `trackerList` is off) it fetches the fixed URL
    `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt` from that one host only (https, every
@@ -617,6 +619,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
                 every function that changes the system does nothing in a debug build)
+                no_update.rs in its place in the Android app (built without the feature `self-update`): /bridge says it cannot, and why
                 update.rs signed self-update: verify, manifest, unpack, phases (tested with in-test keys and an
                 openssl fixture in testdata/); release-keys.txt holds the public keys it trusts
                 licenses.rs the texts `--licenses` prints, built in (../licenses/ holds the Apache License) (tested)
@@ -676,6 +679,7 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: four funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):

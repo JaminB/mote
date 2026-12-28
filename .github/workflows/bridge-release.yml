@@ -12,7 +12,7 @@ on:
   push:
     tags: ['bridge-v*']
   pull_request:
-    paths: ['bridge/**', 'android/bridge-jni/Cargo.toml', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs']
+    paths: ['bridge/**', 'android/bridge-jni/Cargo.toml', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs', 'scripts/no-updater.mjs']
   workflow_dispatch:
 
 permissions:
@@ -126,6 +126,12 @@ jobs:
           cp target/${{ matrix.target }}/release/mote-bridge .
           file mote-bridge
           tar --format=ustar -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+
+      # Never only a warning: installed bridges would take a release without its updater, and could never update again.
+      - name: The updater is in the program
+        run: >-
+          node ../scripts/no-updater.mjs --must-have
+          ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'target/x86_64-pc-windows-msvc/release/mote-bridge.exe' || 'mote-bridge' }}
 
       # as the size budget: an error in a pull request, a warning on a tag
       - name: No build machine paths in the program

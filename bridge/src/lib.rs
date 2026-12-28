@@ -14,6 +14,8 @@ mod cache;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
 mod door;
 mod downloads;
+// Here and below: parts that only the bridge's own updater uses.
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod fetch;
 mod health;
 mod healthnet;
@@ -21,6 +23,7 @@ mod healthnet;
 mod hello;
 #[allow(dead_code)] // the program has no host
 pub mod host;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod install;
 mod library;
 mod licenses;
@@ -45,13 +48,19 @@ mod share;
 mod space;
 mod ssdp;
 mod steady;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod store;
 mod streams;
 mod stuck;
 mod tickets;
 mod trackers;
 mod tracklist;
+#[cfg(feature = "self-update")]
 mod update;
+#[cfg(not(feature = "self-update"))]
+#[path = "no_update.rs"]
+mod update;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
 
 use librqbit::{
@@ -581,7 +590,10 @@ pub fn program() -> Result<(), String> {
     )
     .ok()
     .map(|d| d.data);
-    if let Some(t) = &target {
+    // `--no-install`: a program that is not there stays so
+    let no_install_env = std::env::var_os("MOTE_NO_INSTALL").is_some();
+    let alone = no_install_env || args.iter().any(|a| a == "--no-install");
+    if let (Some(t), false) = (&target, alone) {
         install::repair(t);
     }
     let facts = install::Facts {
@@ -589,7 +601,7 @@ pub fn program() -> Result<(), String> {
         os: env.os,
         args: args.clone(),
         resume: flags.resume.is_some(),
-        no_install_env: std::env::var_os("MOTE_NO_INSTALL").is_some(),
+        no_install_env,
         exe: exe.clone(),
         target: target.clone(),
         running_pid: data.as_deref().and_then(running_bridge),
@@ -1970,6 +1982,9 @@ mod tests {
         assert!(at("return Err(why);") < at("install::target(&env)"));
         // and before there is a second thread
         assert!(at("Flags::read(&args") < at("forget_handed_over();"));
+        // `--no-install` puts nothing back
+        let before = start[..at("install::repair(t);")].trim_end();
+        assert!(before.ends_with("if let (Some(t), false) = (&target, alone) {"));
         assert!(at("forget_handed_over();") < at("log::panic_hook();"));
     }
 
