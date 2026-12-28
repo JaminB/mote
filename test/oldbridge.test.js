@@ -3,7 +3,7 @@ import { refuses, refusedWords, NEW_HOST } from '../js/oldbridge.js'
 import { lookWords, LOOK_TEXT } from '../js/bridge-wait.js'
 
 const T = 'a'.repeat(32)
-const ask = (get, more) => refuses({ host: NEW_HOST, root: 'http://127.0.0.1:50123/', token: T, get, ...more })
+const ask = (get, more) => refuses({ host: NEW_HOST, root: 'http://127.0.0.1:50123/', token: T, get, again: 0, ...more })
 const no = () => Promise.reject(new TypeError('Failed to fetch'))
 
 describe('a bridge that answers only the old address', () => {
@@ -11,7 +11,13 @@ describe('a bridge that answers only the old address', () => {
     const get = vi.fn((url, o) => o.mode === 'no-cors' ? Promise.resolve({ type: 'opaque' }) : no())
     expect(await ask(get)).toBe(true)
     // the token goes to the bridge's own routes, not into the request that is only a knock
-    expect(get.mock.calls.map(c => c[0])).toEqual([`http://127.0.0.1:50123/${T}/downloads`, 'http://127.0.0.1:50123/'])
+    expect(get.mock.calls.map(c => c[0])).toEqual([`http://127.0.0.1:50123/${T}/downloads`, 'http://127.0.0.1:50123/', `http://127.0.0.1:50123/${T}/downloads`])
+  })
+  it('is not one that was only starting', async () => {
+    let n = 0
+    const get = vi.fn(() => ++n === 1 ? no() : Promise.resolve({ ok: true }))
+    expect(await ask(get)).toBe(false)
+    expect(get).toHaveBeenCalledTimes(3)
   })
   it('is not one the page can read, whatever it says', async () => {
     const get = vi.fn(async () => ({ ok: false, status: 404 }))
@@ -35,6 +41,7 @@ describe('a bridge that answers only the old address', () => {
   })
   it('gets words that say what to do, on each platform', () => {
     expect(refusedWords('windows')).toMatch(/0\.10\.1.*jaminb\.github\.io\/mote.*check for updates/)
+    for (const p of ['windows', 'android']) expect(refusedWords(p)).toMatch(/--site/)
     expect(refusedWords(null)).toBe(refusedWords('macos'))
     expect(refusedWords('android')).toMatch(/0\.10\.1.*Termux/)
     expect(refusedWords('android')).not.toMatch(/check for updates/)
