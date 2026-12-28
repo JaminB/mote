@@ -89,8 +89,9 @@ impl Times {
     const SECOND: u64 = 10_000_000;
     /// A process has to be this much older than its connection: clocks tick, and no browser asks as it starts.
     const MARGIN: u64 = Self::SECOND / 20;
-    /// Nobody waits longer than this between connecting and being checked.
-    const OLDEST: u64 = 30 * Self::SECOND;
+    /// Nobody waits longer than this between connecting and being checked: a browser may connect first and then
+    /// ask the person whether the page may, so there is a minute for the first byte, and a little for the rest.
+    const OLDEST: u64 = 65 * Self::SECOND;
 
     fn check(self, made: u64) -> Result<(), No> {
         if self.started == 0 || self.started.saturating_add(Self::MARGIN) > made {
@@ -666,14 +667,14 @@ mod tests {
             asked(&f)
         };
         for started in [1, made - S, made - Times::MARGIN] {
-            for now in [made, made + S, made + 30 * S] {
+            for now in [made, made + S, made + 65 * S] {
                 assert_eq!(from(started, now), Ok(()), "{started} {now}");
             }
         }
         for started in [0, made - Times::MARGIN + 1, made, made + S, u64::MAX] {
             assert_eq!(from(started, made + S), Err(No::Younger), "{started}");
         }
-        for now in [0, made - 1, made + 30 * S + 1] {
+        for now in [0, made - 1, made + 65 * S + 1] {
             assert_eq!(from(S, now), Err(No::Time), "{now}");
         }
         // no time of the connection
