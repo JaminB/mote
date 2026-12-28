@@ -6682,7 +6682,7 @@ audio.addEventListener('pause', () => {
 for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const r = pageRoute(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
 for (const ev of ['play', 'ratechange', 'loadedmetadata']) audio.addEventListener(ev, mediaPosition)
 // Out of sight, a page may be closed without another word: what waits to be written goes now, and only if something waits.
-const leaving = () => { if (dk?.book) { savePlace(); lib.flush() } else lib.flushSoon() }
+const leaving = () => { if (dk?.book) savePlace(); if (!lib.keepLate()) lib.flush() }
 addEventListener('visibilitychange', () => { if (document.hidden) leaving() })
 addEventListener('pagehide', leaving)
 
