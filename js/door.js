@@ -297,14 +297,25 @@ export function inSight ({ hidden, stands, box, width, height, at }) {
   if (hidden || !stands || !box.width || box.top < 0 || box.left < 0 || box.bottom > height || box.right > width) return false
   return [[0.02, 0.5], [0.5, 0.5], [0.98, 0.5], [0.5, 0.1], [0.5, 0.9]].every(([x, y]) => at(box.left + box.width * x, box.top + box.height * y))
 }
-/** The notice while it is shown: tell() runs once, after shows() held for 3 s or when the person closes it, and never after stop(). */
+/**
+ * The notice while it is shown. tell() -> did the bridge save it? It runs once by itself, after shows() held for 3 s, and
+ * when the person presses ok (close), unless one has arrived; one under way is waited for. rest(): no more watching, ok
+ * still tells. stop(): neither, but what close() began goes on.
+ */
 export function watchNotice ({ shows, tell }) {
   const seen = seenFor()
-  let t = null
-  const stop = () => { clearInterval(t); t = null }
-  const say = () => { if (t !== null) { stop(); tell() } }
+  let t = null; let said = null; let over = false
+  const rest = () => { clearInterval(t); t = null }
+  const say = () => {
+    rest()
+    try { said = Promise.resolve(tell()).then(x => x === true, () => false) } catch { said = Promise.resolve(false) }
+  }
   t = setInterval(() => { if (seen(shows(), Date.now())) say() }, 500)
-  return { stop, close: say }
+  return {
+    rest,
+    stop () { rest(); over = true },
+    close () { if (over) return; rest(); if (said) said.then(arrived => { if (!arrived) say() }); else say() }
+  }
 }
 /** What turning the control on sends: whoever presses it has read what it does; from a frame or another computer that is not said. */
 export const turnOn = ({ top, app, lan }) => top === true && !app && !lan ? { on: true, told: true } : { on: true }

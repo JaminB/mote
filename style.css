@@ -97,7 +97,8 @@ main { max-width: calc(var(--maxw) + 2 * var(--gutter)); margin: 0 auto; padding
 .doornote .say { flex: 1 1 320px; max-width: 72ch; }
 .doornote p { margin: 0; line-height: 1.4; }
 .doornote .acts { display: flex; gap: var(--s2); }
-@media (max-height: 560px) { .top:has(> .doornote:not([hidden])) { position: static; } }
+html { scroll-padding-top: var(--head-h, 0px); } /* only while the notice is there (app.js) */
+@media (max-height: 560px) { .top:has(> .doornote:not([hidden])) { position: static; } html { scroll-padding-top: 0; } }
 .doorpart { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin: var(--s4) 0; }
 .doorpart > p { flex: 1 1 260px; max-width: 72ch; margin: 0; }
 main:focus, .theater:focus, .dlg:focus { outline: 0; }
