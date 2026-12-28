@@ -128,6 +128,28 @@ export function neighbors (cat, ref) {
 }
 
 /**
+ * The songs an order goes through (playorder.js), in album order: { h, i, by }. ctx: 'album:<id>', 'artist:<id>' or
+ * 'music'. by: whose song it is, for shuffle to spread them; in an artist's own songs that is the album. An album
+ * held in several recordings gives one: the one ref is in, else its first. When ctx is gone or
+ * does not have ref (an edit moved it), the list is ref's own album. No songs (a book, a film): [].
+ */
+export function songsOf (cat, ctx, ref = null) {
+  const item = cat.byId.get(ctx) // its ids are named the same way
+  const list = ctx === 'music'
+    ? sortItems(cat.artists).flatMap(a => a.albums.flatMap(al => songsIn(al, ref)))
+    : item?.kind === 'artist' ? artistSongs(item, ref) : item?.kind === 'album' ? songsIn(item, ref) : []
+  if (!ref || list.some(s => s.h === ref.h && s.i === ref.i)) return list
+  const hit = refOf(cat, ref.h, ref.i)
+  return hit?.kind === 'album' ? songsIn(hit.item, ref) : []
+}
+const songsIn = (al, ref) => versionFor(al, ref).tracks.map(t => ({ h: t.ref.h, i: t.ref.i, by: (al.compilation && slug(t.artist)) || al.artistId }))
+// their albums, then their tracks on the compilations their page shows
+function artistSongs (a, ref) {
+  const own = a.albums.flatMap(al => songsIn(al, ref).map(s => ({ ...s, by: al.id })))
+  return own.concat(a.appearsOn.flatMap(al => songsIn(al, ref).filter(s => s.by === a.id).map(s => ({ ...s, by: al.id }))))
+}
+
+/**
  * A shelf of a linked library's page: the torrents the catalog files as a film, show, album or book, each in its own
  * shape (a poster, a square) in one grid of poster or square columns, as a home shelf mixes them; the rest apart, as
  * wide tiles, so one torrent the catalog does not file never turns the others wide.

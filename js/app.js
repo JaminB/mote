@@ -8,7 +8,8 @@ import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } fr
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
-import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
+import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf } from './shelves.js'
+import * as PO from './playorder.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -201,8 +202,9 @@ const S = {
   connecting: new Map(),
   cur: null, // infohash currently shown
   play: null, // { hash, idx } audio in the dock
+  order: null, // the order of the song in the dock (playorder.js), null for anything else
   next: [], // [{ h, i }] what pressing play on the open title's page would read (the viewing lease's next)
-  opening: null, // { hash, idx, at }: audio asked for and not yet in the element; the dock says what it waits for
+  opening: null, // { hash, idx, at, order }: audio asked for and not yet in the element; the dock says what it waits for
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
@@ -2442,11 +2444,11 @@ function markNowPlaying () {
 }
 
 // Videos open in the theater through the torrent route; S.from brings the user back here.
-function playRef (ref, { fromStart = false } = {}) {
+function playRef (ref, { fromStart = false, order = null } = {}) {
   adoptRemote(ref.h) // from another bridge's list: playing adds it to the library first
   const f = lib.get(ref.h)?.files?.[ref.i]
   if (fromStart) S.start.set(key(ref.h, ref.i), 0)
-  if (f?.m.kind === 'audio') return openFile(ref.h, ref.i)
+  if (f?.m.kind === 'audio') return openFile(ref.h, ref.i, order)
   rememberOrigin()
   location.hash = href.torrent(ref.h, ref.i)
 }
@@ -3185,11 +3187,27 @@ function musicView (c, query) {
   if (st.tab === 'nf') return noDetailsList('music', nf)
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
-    return [heading('albums', list.length), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
+    return [heading('albums', list.length, shuffleAll()), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
   }
   const list = sortItems(c.artists, st.sort === 'year' ? 'title' : st.sort)
-  return [heading('artists', list.length), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
+  return [heading('artists', list.length, shuffleAll()), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
 }
+
+// Play an album, an artist or all the music. play goes from the first song in order, so it turns shuffle off.
+// own: the songs of an album only another bridge has; playing one adds its torrent to the library.
+function playSongs (ctx, shuffle, own = null) {
+  const to = PO.start(own || songsOf(localCat(), ctx), ctx, newSeed(), shuffle)
+  if (!to) return
+  lib.setPref('shuffle', shuffle ? 1 : null)
+  playRef(to.ref, { fromStart: true, order: to.order })
+}
+const playButtons = (ctx, own) => [
+  h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playSongs(ctx, false, own) }, [icon('play'), 'play']),
+  h('button', { class: 'btn sec', type: 'button', data: { k: 'shuffle' }, onclick: () => playSongs(ctx, true, own) }, [icon('shuffle'), 'shuffle'])
+]
+// The library's own music: nothing to offer while the view shows only another bridge's
+const shuffleAll = () => !remoteFilter() && localCat().albums.length > 0 && h('span', { class: 'acts' },
+  h('button', { class: 'btn sec sm', type: 'button', data: { k: 'shuffle-all' }, onclick: () => playSongs('music', true) }, [icon('shuffle'), 'shuffle all']))
 
 function artistView (c, id) {
   const a = find(c, 'artist', id)
@@ -3198,6 +3216,7 @@ function artistView (c, id) {
     h('a', { class: 'back', href: href.list('music') }, icon('back'), ' music'),
     h('h1', { class: 'display' }, a.name),
     h('p', { class: 'small' }, plural(a.albums.length, 'album')),
+    find(localCat(), 'artist', id) && h('div', { class: 'actions' }, playButtons('artist:' + id)),
     h('div', { class: 'grid sq gap-top' }, a.albums.map(al => albumTile(al))),
     ...appearsOn(a)
   ]
@@ -3221,7 +3240,7 @@ function albumView (c, id) {
         first && whyNotLine(first.h),
         mediaAbout('album', al),
         h('div', { class: 'actions' },
-          first && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
+          first && playButtons('album:' + al.id, al.tracks.map(t => t.ref)),
           first && remoteOnly(al.refs) && addButton(al.refs),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')),
@@ -3753,14 +3772,15 @@ function updateRowDisk (hash, idx, r, fs, live) {
 
 /* ----------------------------------------------------------------- playback */
 
-async function openFile (hash, idx) {
+// order: the order a song was reached in (playorder.js); without one, the song was pressed and brings its album.
+async function openFile (hash, idx, order = null) {
   adoptRemote(hash)
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
   const forgetStart = () => { S.going = null; S.hold.delete(key(hash, idx)); S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
-  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx) : null
+  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx, order) : null
   // a later play, or stop, while this one connects: this one gives way
   const gone = () => !!opening && S.opening !== opening
   const endOpening = () => { if (opening && S.opening === opening) { S.opening = null; renderDock() } }
@@ -4761,6 +4781,12 @@ const KEY_ACTIONS = {
   'book-ahead': () => skipBook(30),
   'book-prev': () => stepChapter(-1),
   'book-next': () => stepChapter(1),
+  'music-toggle': () => toggleDock(),
+  'music-prev': () => stepAudio(-1),
+  'music-next': () => stepAudio(1),
+  'music-shuffle': () => { setShuffle(!modes().shuffle); toast('Shuffle ' + (modes().shuffle ? 'on' : 'off')) },
+  'music-repeat': () => { setRepeat(); toast('Repeat ' + modes().repeat) },
+  held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
   'leave-field': () => document.activeElement?.blur(),
@@ -4775,6 +4801,7 @@ addEventListener('keydown', e => {
     remote: remoteKeys(t),
     typing: isTypingTarget(t),
     book: !!S.play && !!dk?.book,
+    music: !!S.play && !!dk?.song,
     full: dock.classList.contains('full'),
     onControl: !!t?.closest?.('button, a[href], video, summary, details')
   })
@@ -4999,8 +5026,8 @@ function sameRecording (o) {
 }
 // Audio asked for: the dock shows it at once and says what it waits for, instead of nothing until the
 // torrent has connected. Something else in the dock stops where it is (its place is kept).
-function startOpening (hash, idx) {
-  const o = { hash, idx, at: Date.now() }
+function startOpening (hash, idx, order = null) {
+  const o = { hash, idx, at: Date.now(), order }
   if (S.play && !sameRecording(o)) {
     savePlace(); lib.flush(); pauseAudio(); sleeper.set(0); wayBack.clear(); audio.volume = 1
     dk = null // the paused dock's handlers must not act on the book coming in
@@ -5126,6 +5153,7 @@ async function playAudio (t, idx, opening = null) {
   S.going = null
   pausedAt = 0
   S.play = { hash, idx, kept: nowSec() }
+  S.order = opening?.order || null
   if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
   S.wayBack = null
   updateViewing()
@@ -5274,7 +5302,9 @@ function renderDock () {
   const { hash, idx } = S.play
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
   const book = bookAt(hash, idx)
-  const { prev, next } = book ? {} : aroundPlaying(hash, idx)
+  const song = !book && songPlaying()
+  // previous always does something in a song: before the first, it starts that one again. drawModes sets next.
+  const { prev, next } = book ? {} : song ? { prev: true } : aroundPlaying(hash, idx)
   const cover = dockPicture({ book: book?.b, file: f, hit: localCat().byRef.get(key(hash, idx)), entry: e })
   const title = book ? book.b.title : m.title || f.p.split('/').pop()
   const author = book && book.b.author !== UNKNOWN_AUTHOR ? book.b.author : ''
@@ -5286,6 +5316,10 @@ function renderDock () {
   const letGo = () => { const d = dk; setTimeout(() => { if (d === dk && d.drag != null) { d.drag = null; drawTime() } }, 250) }
   dk = {
     book,
+    song,
+    shuffle: song && ib('shuffle', 'Shuffle', () => setShuffle(!modes().shuffle), { cls: 'mode tp', tip: 'Shuffle (s)' }),
+    repeat: song && ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
+    fwd: !book && ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
     cover, // its picture's key or data: URL, for a remote (padPic)
     prev: !!prev,
     next: !!next,
@@ -5313,9 +5347,11 @@ function renderDock () {
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
       // .tp: the transport a remote reaches in the full-screen dock (pad-focus.js)
+      dk.shuffle,
       chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide tp' }),
       book ? by30('back30', 'Back 30 seconds', -30) : ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
-      book ? by30('ahead30', 'Ahead 30 seconds', 30) : ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
+      book ? by30('ahead30', 'Ahead 30 seconds', 30) : dk.fwd,
+      dk.repeat, song && h('i', { class: 'brk' }), // on a phone's full screen the rest goes on a line below
       chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
@@ -5324,6 +5360,8 @@ function renderDock () {
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
+  if (song) dk.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))
+  drawModes()
   syncPlayIcon()
   drawTime()
   drawState()
@@ -5412,8 +5450,57 @@ function aroundPlaying (hash, idx) {
 const cmpRef = (a, b) => fileOrder({ m: a.f.m, f: a.f }, { m: b.f.m, f: b.f })
 function stepAudio (d) {
   if (!S.play) return
+  if (songPlaying()) return stepSong(d)
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
+}
+
+/* ---- the order songs play in (playorder.js) ---- */
+// Only a file the catalog files in an album: a book, a chapter, a file a plugin's media type claimed and anything
+// else goes on as stepAudio always did, whatever shuffle and repeat say.
+const songPlaying = () => !!S.play && localCat().byRef.get(key(S.play.hash, S.play.idx))?.kind === 'album'
+const modes = () => ({ shuffle: lib.pref('shuffle') === 1, repeat: PO.repeatOf(lib.pref('repeat')) })
+const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]
+// The song after or before the one in the dock: { ref, order } | null
+function songStep (d) {
+  const ref = { h: S.play.hash, i: S.play.idx }
+  S.order ||= PO.newOrder('album:' + localCat().byRef.get(key(ref.h, ref.i)).item.id, newSeed(), ref)
+  return (d < 0 ? PO.prev : PO.next)(songsOf(localCat(), S.order.ctx, ref), S.order, ref, modes())
+}
+function stepSong (d) {
+  // while another song is still on its way, the one here has stopped: there is nothing to start again
+  if (d < 0 && !S.opening && audio.readyState && PO.restarts(audio.currentTime)) return playAgain(audio.ended)
+  const to = songStep(d)
+  if (!to) { if (d < 0 && !S.opening) playAgain(audio.ended); return }
+  const { h: hh, i } = to.ref
+  if (isPlaying({ h: hh, i })) return playAgain(true) // the only song, with repeat on
+  // In album order a song left half way goes on there, as it always did; shuffled or going round, it starts afresh.
+  const { shuffle, repeat } = modes()
+  if (shuffle || repeat !== 'off') S.start.set(key(hh, i), 0)
+  openFile(hh, i, to.order)
+}
+function playAgain (go) { audio.currentTime = 0; if (go) playElement() }
+function songEnded () { if (songPlaying() && modes().repeat === 'one') playAgain(true); else stepAudio(1) }
+function setShuffle (on) {
+  lib.setPref('shuffle', on ? 1 : null)
+  if (on && S.order) S.order = PO.reshuffle(S.order, newSeed(), { h: S.play.hash, i: S.play.idx })
+  drawModes()
+}
+function setRepeat () {
+  const r = PO.cycleRepeat(modes().repeat)
+  lib.setPref('repeat', r === 'off' ? null : r)
+  drawModes()
+}
+// In place, not with the whole dock: the focus stays on the button pressed.
+function drawModes () {
+  if (!dk?.song) return
+  const { shuffle, repeat } = modes()
+  dk.shuffle.setAttribute('aria-pressed', shuffle); dk.shuffle.classList.toggle('on', shuffle)
+  dk.repeat.setAttribute('aria-pressed', repeat !== 'off'); dk.repeat.classList.toggle('on', repeat !== 'off'); dk.repeat.classList.toggle('one', repeat === 'one')
+  dk.repeat.setAttribute('aria-label', 'Repeat ' + repeat); dk.repeat.title = `Repeat ${repeat} (r)`
+  dk.next = songPlaying() && !!songStep(1)
+  dk.fwd.disabled = !dk.next
+  padSoon()
 }
 function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
@@ -5487,7 +5574,7 @@ addEventListener('pagehide', () => {
   if (engine.mode !== 'bridge' || !VW.sender.holds()) return
   engine.releaseViewing(VW.client); VW.sender.released()
 })
-audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) stepAudio(1) } })
+audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) songEnded() } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false

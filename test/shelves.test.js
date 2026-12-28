@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { build, find } from '../js/catalog.js'
 import {
   onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, playlist, versionFor,
-  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf
+  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf, songsOf
 } from '../js/shelves.js'
 import { entry } from './fixtures.js'
 
@@ -179,6 +179,50 @@ describe('neighbors / playlist', () => {
     expect(versionFor(ep, { h: a.h, i: 9 }).resolution).toBe('720p')
     expect(versionFor(ep, null).resolution).toBe('1080p')
     expect(find(build([a]), 'show', 's')).toBeTruthy()
+  })
+})
+
+describe('songsOf: the songs an order goes through', () => {
+  const salt = entry(['Ada Wren/Salt Roads (2015)/01 - Open.mp3', 'Ada Wren/Salt Roads (2015)/02 - Close.mp3'])
+  const early = entry(['Ada Wren/Early Tides (2009)/01 - Ebb.mp3'])
+  const vale = entry(['Tamsin Vale/Glass Orchard (2020)/01 - Seed.mp3'])
+  const mix = entry(['Harbour Mix/01.mp3', 'Harbour Mix/02.mp3', 'Harbour Mix/03.mp3'], {
+    x: Object.fromEntries(['Ada Wren', 'Tamsin Vale', 'Oren Pike'].map((artist, i) => [i, { tg: 1, title: 'Song ' + i, artist, album: 'Harbour Mix', albumArtist: 'Various Artists', comp: true, track: i + 1 }]))
+  })
+  const book = entry(['An Author - A Tale/Chapter 01.mp3', 'An Author - A Tale/Chapter 02.mp3'], { ov: { 0: { type: 'chapter' }, 1: { type: 'chapter' } } })
+  const cat = build([vale, salt, mix, early, book])
+  const at = list => list.map(s => s.h + ':' + s.i)
+  const refs = (e, ...is) => is.map(i => e.h + ':' + i)
+  const albumOf = e => cat.byRef.get(e.h + ':0').item
+
+  it('an album: its tracks', () => {
+    expect(at(songsOf(cat, 'album:' + albumOf(salt).id))).toEqual(refs(salt, 0, 1))
+  })
+  it('an artist: album by album, then their tracks on compilations, each with its album', () => {
+    const list = songsOf(cat, 'artist:' + albumOf(salt).artistId)
+    expect(at(list)).toEqual([...refs(early, 0), ...refs(salt, 0, 1), ...refs(mix, 0)])
+    expect(list.map(s => s.by)).toEqual([early, salt, salt, mix].map(e => albumOf(e).id))
+  })
+  it('all the music: every song once, by artist, a compilation\'s by its own artists, never a book', () => {
+    const list = songsOf(cat, 'music')
+    expect(at(list).sort()).toEqual([...refs(early, 0), ...refs(salt, 0, 1), ...refs(vale, 0), ...refs(mix, 0, 1, 2)].sort())
+    const by = new Map(list.map(s => [s.h + ':' + s.i, s.by]))
+    expect(by.get(mix.h + ':0')).toBe(by.get(salt.h + ':0'))
+    expect(by.get(mix.h + ':1')).toBe(by.get(vale.h + ':0'))
+  })
+  it('a context that is gone, or lost the song, gives the song\'s own album', () => {
+    const ref = { h: salt.h, i: 1 }
+    for (const ctx of [null, 'album:gone', 'artist:gone', 'album:' + albumOf(vale).id]) expect(at(songsOf(cat, ctx, ref))).toEqual(refs(salt, 0, 1))
+    expect(songsOf(cat, 'album:gone')).toEqual([])
+  })
+  it('a book has no songs, asked for in any way', () => {
+    expect(cat.byRef.get(book.h + ':0').kind).toBe('book')
+    for (const ctx of ['music', 'book:' + cat.books[0].id, null]) expect(at(songsOf(cat, ctx, { h: book.h, i: 0 })).filter(x => x.startsWith(book.h))).toEqual([])
+  })
+  it('an album in two recordings gives the one being played, in every context', () => {
+    const flac = entry(['Ada Wren - Salt Roads [FLAC]/01 - Open.flac', 'Ada Wren - Salt Roads [FLAC]/02 - Close.flac'])
+    const two = build([salt, flac])
+    for (const e of [salt, flac]) for (const ctx of ['music', 'artist:' + two.artists[0].id, 'album:' + two.albums[0].id]) expect(at(songsOf(two, ctx, { h: e.h, i: 0 }))).toEqual(refs(e, 0, 1))
   })
 })
 
