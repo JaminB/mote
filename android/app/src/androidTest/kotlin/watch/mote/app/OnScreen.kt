@@ -1,0 +1,110 @@
+package watch.mote.app
+
+import android.content.Intent
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import watch.mote.core.Page
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** What a test needs to look at the app's screen and into its page. */
+abstract class Screen {
+  protected val device = InstrumentationRegistry.getInstrumentation()
+  protected lateinit var screen: MainActivity
+
+  protected fun until(why: String, ok: () -> Boolean) {
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+    while (!ok()) {
+      if (System.nanoTime() > end) throw AssertionError(why)
+      Thread.sleep(100)
+    }
+  }
+
+  /** The value of an expression, as JSON. */
+  protected fun now(js: String): String {
+    val done = CountDownLatch(1)
+    var value = ""
+    device.runOnMainSync {
+      val web = screen.web
+      if (web == null) done.countDown() else web.evaluateJavascript(js) { value = it; done.countDown() }
+    }
+    assertTrue("no answer from the page", done.await(60, TimeUnit.SECONDS))
+    return value
+  }
+
+  /** The value a promise comes to, as JSON; "failed" in quotes when it fails. */
+  protected fun later(js: String): String {
+    now("window.__r = undefined; ($js).then(v => { window.__r = v }, () => { window.__r = 'failed' }); 0")
+    until("no answer to $js") { now("window.__r !== undefined") == "true" }
+    return now("window.__r")
+  }
+
+  protected fun loaded() = screen.web != null && now("document.readyState + location.href") == "\"complete${Page.HOME}\""
+
+  private fun views(): List<TextView> {
+    val out = ArrayList<TextView>()
+    fun walk(v: View) { if (v is TextView) out += v; if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i)) }
+    walk(screen.findViewById(android.R.id.content))
+    return out
+  }
+
+  /** The app's own words on the screen, beside the page's. */
+  protected fun words(): List<String> {
+    var out = emptyList<String>()
+    device.runOnMainSync { out = views().map { it.text.toString() } }
+    return out
+  }
+
+  protected fun press(text: Int) = device.runOnMainSync { views().first { it.text == screen.getString(text) }.performClick() }
+
+  /** As the shell user of adb. */
+  protected fun shell(command: String): String =
+    ParcelFileDescriptor.AutoCloseInputStream(device.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
+
+  /** A finger on the middle of an element (an expression): only then does the WebView count the press as the user's. */
+  protected fun tap(element: String) {
+    now("$element.scrollIntoView({ block: 'center', behavior: 'instant' }); 0")
+    Thread.sleep(300)
+    val (x, y) = now("(r => (r.left + r.width / 2) * devicePixelRatio + ' ' + (r.top + r.height / 2) * devicePixelRatio)($element.getBoundingClientRect())")
+      .trim('"').split(' ').map(String::toFloat)
+    val corner = IntArray(2)
+    device.runOnMainSync { screen.web!!.getLocationOnScreen(corner) }
+    val start = SystemClock.uptimeMillis()
+    for ((action, at) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_UP to start + 60)) {
+      val e = MotionEvent.obtain(start, at, action, corner[0] + x, corner[1] + y, 0)
+      device.sendPointerSync(e)
+      e.recycle()
+    }
+  }
+
+  /** What a script in a new frame posts to the page. */
+  protected fun frame(attributes: String) = later(
+    """new Promise(ok => {
+      addEventListener('message', ev => ok(ev.data), { once: true })
+      const f = document.createElement('iframe')
+      Object.assign(f, { $attributes })
+      document.body.append(f)
+    })""",
+  )
+}
+
+/** A test with the app's screen open and its page loaded. */
+abstract class OnScreen : Screen() {
+  @Before fun open() {
+    screen = device.startActivitySync(Intent(device.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+    until("the page did not load") { loaded() }
+  }
+
+  @After fun close() {
+    device.runOnMainSync { screen.finish() }
+    device.waitForIdleSync()
+  }
+}
