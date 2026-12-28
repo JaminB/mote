@@ -344,14 +344,12 @@ pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
 }
 
 /// Why `peer` cannot be the incoming port: it is the API's (`api`) or the share listener's
-/// (`share`, the saved one or 6683), or one where browsers look for this bridge. `None`: it may be. Checked when the page saves and at start.
+/// (`share`, the saved one or 6683). `None`: it may be. Checked when the page saves and at start.
 pub fn port_clash(peer: u16, api: u16, share: u16) -> Option<&'static str> {
     if peer == api {
         Some("peerPort is the bridge's own port")
     } else if peer == share {
         Some("peerPort is the share port")
-    } else if crate::door::HERE && crate::door::PORTS.contains(&peer) {
-        Some("peerPort is a port where browsers look for the bridge")
     } else {
         None
     }
@@ -361,6 +359,13 @@ pub fn port_clash(peer: u16, api: u16, share: u16) -> Option<&'static str> {
 /// leaves incoming on and turns it on or moves its port, so turning it off, or another field, is
 /// never refused for a port that came to clash meanwhile (the start then runs outbound only).
 pub fn save_clash(cur: &Settings, next: &Settings, api: u16, share: u16) -> Option<&'static str> {
+    // one saved before 0.10.2 goes on working, and the door leaves that port alone
+    if crate::door::HERE
+        && next.peer_port != cur.peer_port
+        && crate::door::PORTS.contains(&next.peer_port())
+    {
+        return Some("peerPort is a port where browsers look for the bridge");
+    }
     let changed = next.incoming != cur.incoming || next.peer_port != cur.peer_port;
     if !next.incoming || !changed {
         return None;
@@ -853,6 +858,40 @@ mod tests {
         );
     }
 
+    /// Not newly; one of before 0.10.2 stays, whatever else is saved.
+    #[test]
+    fn the_ports_where_browsers_look_are_not_taken_anew() {
+        let why =
+            crate::door::HERE.then_some("peerPort is a port where browsers look for the bridge");
+        let clash = |cur: &Settings, next: &Settings| save_clash(cur, next, 50123, 6683);
+        let of = |incoming, port| Settings {
+            incoming,
+            peer_port: port,
+            ..Default::default()
+        };
+        for p in crate::door::PORTS.map(u64::from) {
+            for incoming in [true, false] {
+                let had = of(incoming, Some(p));
+                assert_eq!(clash(&of(incoming, None), &had), why, "newly");
+                assert_eq!(clash(&of(incoming, Some(p + 1)), &had), why, "moved there");
+                assert_eq!(clash(&had, &of(incoming, None)), None, "away from it");
+                let other = had
+                    .patch(br#"{"fetch":false,"upLimit":100000}"#, Locks::default())
+                    .unwrap();
+                assert_eq!(clash(&had, &other), None, "another setting");
+                let same = format!(r#"{{"peerPort":{p},"dht":false}}"#);
+                let same = had.patch(same.as_bytes(), Locks::default()).unwrap();
+                assert_eq!(clash(&had, &same), None, "saved again as it was");
+                assert_eq!(clash(&had, &of(!incoming, Some(p))), None, "on or off");
+            }
+            // the start, and the file it reads
+            assert_eq!(port_clash(p as u16, 50123, 6683), None);
+            let had = of(true, Some(p));
+            assert_eq!(Settings::parse_file(&had.file_bytes()), Ok(had));
+            assert_eq!(clash(&of(true, None), &of(true, Some(p + 1))), None);
+        }
+    }
+
     #[test]
     fn the_incoming_port_is_never_the_api_or_the_share_port() {
         assert_eq!(
@@ -863,11 +902,6 @@ mod tests {
             port_clash(6683, 50123, 6683),
             Some("peerPort is the share port")
         );
-        for p in crate::door::PORTS {
-            let why = "peerPort is a port where browsers look for the bridge";
-            assert_eq!(port_clash(p, 50123, 6683), crate::door::HERE.then_some(why));
-            assert_eq!(port_clash(p + 1, 50123, 6683), None);
-        }
         assert_eq!(port_clash(6684, 50123, 6683), None);
         assert_eq!(port_clash(6684, 6685, 6683), None);
         // an API port not known yet (a first start: the OS picks one) clashes with nothing

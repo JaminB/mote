@@ -1415,8 +1415,9 @@ bridge before 0.10.2 would set that file aside for a field it does not know. A `
 copied to `door.json.unusable-<time>` and replaced by one that says off, so the next start is off too; if it cannot be
 replaced it stays, and the next start finds it unreadable again.
 
-`peerPort` can be none of 16683, 21683 and 26683, the ports where a page will look (`400`
-`peerPort is a port where browsers look for the bridge`; at the start as for the other clashes).
+A page will look on 16683, 21683 and 26683, so a save that moves `peerPort` to one of them is refused (`400`
+`peerPort is a port where browsers look for the bridge`). One that was saved before 0.10.2 stays in use, other settings
+can be saved beside it, and that port is then not used for this. `port` says which one is.
 
 ### Incoming connections
 
