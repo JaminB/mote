@@ -144,7 +144,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/{token}/downloads", get(downloads_get))
         .route(
             "/{token}/downloads/stop",
-            post(downloads_stop).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+            post(downloads_stop).layer(DefaultBodyLimit::max(STOP_BODY_LIMIT)),
         )
         .route(
             "/{token}/downloads/resume",
@@ -466,10 +466,31 @@ async fn resume_file(
 }
 
 async fn downloads_stop(State(app): S, body: Bytes) -> Response {
-    if !body.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "no body");
+    let v = match stop_ask(&body) {
+        Some(StopAsk::All) => store::stop_all(&app).await,
+        Some(StopAsk::Unwatched) => store::stop_unwatched(&app).await,
+        None => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                r#"no body, or {"except":"watched"}"#,
+            )
+        }
+    };
+    Json(v).into_response()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StopAsk {
+    All,
+    Unwatched,
+}
+
+fn stop_ask(body: &[u8]) -> Option<StopAsk> {
+    if body.is_empty() {
+        return Some(StopAsk::All);
     }
-    Json(store::stop_all(&app).await).into_response()
+    let v: Value = serde_json::from_slice(body).ok()?;
+    (v == json!({ "except": "watched" })).then_some(StopAsk::Unwatched)
 }
 
 async fn downloads_resume(State(app): S, body: Bytes) -> Response {
@@ -1625,6 +1646,7 @@ async fn restart(State(app): S) -> Response {
 
 /// `/quit` and `/update` carry nothing, `/pairing/rotate` at most `{"door":false}`.
 const NO_BODY_LIMIT: usize = 16;
+const STOP_BODY_LIMIT: usize = 64;
 
 /// Inside an app (`host.rs`) the app ends the bridge, updates it and hands out its token: a page asking for
 /// that is refused.
@@ -4265,6 +4287,28 @@ mod tests {
             status(owner, list, Method::GET).await,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[test]
+    fn a_stop_has_no_body_or_exactly_one() {
+        assert_eq!(stop_ask(b""), Some(StopAsk::All));
+        for b in [
+            &br#"{"except":"watched"}"#[..],
+            br#" { "except" : "watched" } "#,
+        ] {
+            assert_eq!(stop_ask(b), Some(StopAsk::Unwatched));
+            assert!(b.len() <= STOP_BODY_LIMIT);
+        }
+        for bad in [
+            &b"{}"[..],
+            b"null",
+            b"x",
+            br#"{"except":"next"}"#,
+            br#"{"except":["watched"]}"#,
+            br#"{"except":"watched","all":true}"#,
+        ] {
+            assert_eq!(stop_ask(bad), None);
+        }
     }
 
     /// The 0.6 routes (`/viewing`, `/quit`, `/update`, `/pairing/rotate`) sit behind the same gate as

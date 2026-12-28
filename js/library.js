@@ -98,10 +98,14 @@ const LISTS_AGAIN = 60000
 const listeners = new Set()
 const errorListeners = new Set()
 const stampListeners = new Set()
+const pushedListeners = new Set()
+const pushedTold = new Set() // ids of lists the listeners heard of: once each, until it has a place again
 export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn) }
 export const onError = fn => { errorListeners.add(fn); return () => errorListeners.delete(fn) }
 /** fn(id, kind): a document's synced content changed here (kind 'normal' | 'quiet'). For sync.js. */
 export const onStamp = fn => { stampListeners.add(fn); return () => stampListeners.delete(fn) }
+/** fn(names): these playlists were stored, and the growing library took their room: they are only in memory now. Told once for each list. */
+export const onPushedOut = fn => { pushedListeners.add(fn); return () => pushedListeners.delete(fn) }
 const emit = () => listeners.forEach(fn => fn())
 const fail = kind => errorListeners.forEach(fn => fn(kind))
 
@@ -595,6 +599,9 @@ export function flush () {
   return flushing
 }
 
+/** Is a change waiting to be written? Then now: the page may be gone in a moment. */
+export const flushSoon = () => timer ? flush() : flushing
+
 // What the store took from another tab. An edit made here meanwhile stays: the next save stamps it over theirs.
 // The rest is read from the store as it is now, since the bridge may have delivered a newer copy meanwhile.
 function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) adopt(id, store.get(id)) }
@@ -633,6 +640,12 @@ async function saveLists () {
   const was = lists.waiting.size
   const theirs = await lists.save()
   if (theirs.length || lists.waiting.size !== was) { rev++; emit() }
+  for (const id of pushedTold) if (!lists.waiting.has(id)) pushedTold.delete(id)
+  const pushed = lists.takePushed().filter(id => !pushedTold.has(id))
+  if (pushed.length) {
+    for (const id of pushed) pushedTold.add(id)
+    pushedListeners.forEach(fn => fn(pushed.map(id => lists.get(id).n)))
+  }
   if (lists.waiting.size || lists.aside.size) listTimer = setTimeout(() => { flushing = flushing.then(saveLists, saveLists) }, LISTS_AGAIN)
   // moved out of the index once they have a key of their own
   const moved = indexedLists().filter(id => lists.stored(id) || !lists.get(id)) // or are past keeping
@@ -1113,8 +1126,13 @@ export function createPlaylist (name, songs = []) {
   }, true)
 }
 export const setPlaylistName = (id, name) => editPlaylist(id, doc => renamePlaylist(doc, name))
-/** Songs ({ h, i, title, artist }) at the end, all or none. */
-export const addToPlaylist = (id, songs) => editPlaylist(id, doc => addSongs(doc, songs), true)
+/** Songs ({ h, i, title, artist }) at the end, or before the one at `at`; all or none. */
+export const addToPlaylist = (id, songs, at) => editPlaylist(id, doc => addSongs(doc, songs, at), true)
+/** Saves, and says whether this browser now has the list as it is here (see playlistState). */
+export async function playlistKept (id) {
+  await flush()
+  return !!liveList(id) && lists.stored(id) && !lists.waiting.has(id)
+}
 /** refs: [{ at, h, i }], the places and the songs expected there. */
 export const removeFromPlaylist = (id, refs) => editPlaylist(id, doc => removeSongs(doc, refs))
 export const moveInPlaylist = (id, ref, to) => editPlaylist(id, doc => moveSong(doc, ref, to))

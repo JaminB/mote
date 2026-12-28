@@ -98,6 +98,19 @@ export function playerState ({ hasVideo = true, paused = false, ended = false, p
 }
 
 /**
+ * Is the viewer's wish that this player plays? For the app around the page, which lets it go on out of sight: a film still being
+ * found counts, one that failed or was paused while it was held does not. wantPlay: remembered until the loader is done; seek: { resume }
+ * while a place is being buffered; player: the converter's, whose own pause is not the viewer's.
+ */
+export function wishes ({ failed = false, phase = 'playing', wantPlay = false, seek = null, player = null, paused = true, ended = false } = {}) {
+  if (failed) return false
+  if (phase === 'start') return !!wantPlay
+  if (seek) return !!seek.resume
+  if (player?.holding) return !!player.want
+  return !paused && !ended
+}
+
+/**
  * Sends leases one at a time and remembers only what the bridge accepted. send(lease) resolves to 'ok',
  * 'unsupported' (an older bridge: nothing to retry) or 'failed'. After a failure the bridge may hold
  * either lease, so the next update() sends whatever is wanted then, an empty one included.
