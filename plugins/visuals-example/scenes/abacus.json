@@ -1,0 +1,42 @@
+{
+  "mote": "visual",
+  "id": "abacus",
+  "name": "abacus",
+  "layers": [
+    {
+      "shape": "rect", "repeat": 8, "color": "a",
+      "x": { "base": 0.1, "from": "band", "by": 0.5 }, "y": { "base": 0.105, "step": 0.103 },
+      "w": 0.03, "h": 0.07
+    },
+    {
+      "shape": "rect", "repeat": 8, "color": "a",
+      "x": { "base": 0.134, "from": "band", "by": 0.5 }, "y": { "base": 0.105, "step": 0.103 },
+      "w": 0.03, "h": 0.07
+    },
+    {
+      "shape": "rect", "repeat": 8, "color": "a",
+      "x": { "base": 0.168, "from": "band", "by": 0.5 }, "y": { "base": 0.105, "step": 0.103 },
+      "w": 0.03, "h": 0.07
+    },
+    {
+      "shape": "rect", "repeat": 8, "color": "a",
+      "x": 0.836, "y": { "base": 0.105, "step": 0.103 },
+      "w": 0.03, "h": 0.07, "strength": 0.55
+    },
+    {
+      "shape": "rect", "repeat": 8, "color": "a",
+      "x": 0.87, "y": { "base": 0.105, "step": 0.103 },
+      "w": 0.03, "h": 0.07, "strength": 0.55
+    },
+    {
+      "shape": "line", "repeat": 8, "color": "b", "width": 0.003,
+      "x": 0.08, "x2": 0.92,
+      "y": { "base": 0.14, "step": 0.103 }, "y2": { "base": 0.14, "step": 0.103 }
+    },
+    {
+      "shape": "line", "repeat": 2, "color": "ink", "width": 0.008,
+      "x": { "base": 0.08, "step": 0.84 }, "y": 0.06,
+      "x2": { "base": 0.08, "step": 0.84 }, "y2": 0.94
+    }
+  ]
+}

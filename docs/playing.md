@@ -151,7 +151,7 @@ In Chrome, Edge and other browsers built on Chromium the pictures follow the sou
 
 The pictures are made so that no large part of them flashes more than three times a second, the limit web standards set to protect people who can get a seizure from flashing light. This is a rule of the design, checked by automatic tests, and not a medical promise: if flashing light is a risk for you, keep **cover**. With your system set to reduce motion, each picture stands still, one per song.
 
-A [plugin](plugins.md) can add more pictures; a small square stands before their names. You can [write one yourself](pictures.md). When a plugin is turned off or removed, you see the cover in place of its picture.
+A [plugin](plugins.md) can add more pictures. They stand after Mote's own, and the row moves sideways when there are more than fit. You can [write one yourself](pictures.md). When a plugin is turned off or removed, you see the cover in place of its picture.
 
 A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen nothing is drawn, and nothing of the sound is captured until you choose a picture that moves.
 

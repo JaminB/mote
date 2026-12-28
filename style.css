@@ -486,7 +486,6 @@ body.dock-full { overflow: hidden; }
 .pvvis button:hover, .pvvis button[aria-pressed=true] { color: var(--text); }
 .pvvis button[aria-pressed=true]::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); }
 .pvvis button:focus-visible { outline-offset: -2px; }
-.pvvis .plug::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: var(--s2); border: 1px solid currentColor; vertical-align: middle; } /* from a plugin */
 .pvhead .ib, .pvmore .ib { width: 44px; height: 44px; }
 .pvhead .ib .i, .pvmore .ib .i { width: 24px; height: 24px; }
 .pvstage { grid-area: 2 / 1 / 3 / -1; align-self: stretch; position: relative; overflow: hidden; min-width: 0; min-height: 0; background: #000; }
@@ -965,10 +964,10 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 
 /* ---- plugins (PLUGINS.md): same tokens, same components; only what plugin views need */
 .pivots .pdiv { flex: none; width: 1px; align-self: stretch; margin: var(--s1) 0 var(--s3); background: var(--line); }
-/* more pivots to that side (markTabEdges in app.js): the row fades out instead of cutting a word hard */
-.pivots.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
-.pivots.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
-.pivots.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
+/* more pivots or pictures to that side (markTabEdges, markPicEdges in app.js): the row fades out instead of cutting a word hard */
+.pivots.more-r, .pvvis.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.pivots.more-l, .pvvis.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
+.pivots.more-l.more-r, .pvvis.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
 .addr { overflow-wrap: anywhere; }
 .pfrom { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s4); font-size: var(--t-small); color: var(--faint); text-transform: lowercase; }
 .pfrom svg { width: 14px; height: 14px; }

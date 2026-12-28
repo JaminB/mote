@@ -1,0 +1,49 @@
+{
+  "mote": "visual",
+  "id": "skyline",
+  "name": "skyline",
+  "layers": [
+    {
+      "shape": "bar", "repeat": 7, "color": "a",
+      "x": { "base": 0.02, "step": 0.15 }, "y": 0.86, "w": 0.075,
+      "h": { "base": 0.3, "step": 0.035, "from": "band", "by": 0.05 },
+      "strength": 0.5
+    },
+    {
+      "shape": "bar", "repeat": 6, "color": "a",
+      "x": { "base": 0.09, "step": 0.16 }, "y": 0.86, "w": 0.06,
+      "h": { "base": 0.56, "step": -0.06, "from": "band", "by": 0.06 },
+      "strength": 0.75
+    },
+    {
+      "shape": "bar", "repeat": 9, "color": "a",
+      "x": { "base": 0, "step": 0.115 }, "y": 0.86, "w": 0.085,
+      "h": { "base": 0.1, "step": 0.02, "from": "band", "by": 0.09 }
+    },
+    {
+      "shape": "line", "repeat": 24, "color": "bg", "width": 0.004,
+      "x": 0, "x2": 1,
+      "y": { "base": 0.14, "step": 0.03 }, "y2": { "base": 0.14, "step": 0.03 }
+    },
+    {
+      "shape": "line", "color": "ink", "width": 0.004,
+      "x": 0, "y": 0.862, "x2": 1, "y2": 0.862
+    },
+    {
+      "shape": "disc", "color": "b",
+      "x": 0.15, "y": 0.17, "r": 0.05
+    },
+    {
+      "shape": "rect", "repeat": 9, "color": "ink",
+      "x": { "base": 0.012, "step": 0.115 }, "y": { "base": 0.77, "step": -0.012 },
+      "w": 0.014, "h": 0.024,
+      "strength": { "base": 0.1, "from": "band", "by": 0.9 }
+    },
+    {
+      "shape": "rect", "repeat": 6, "color": "b",
+      "x": { "base": 0.1, "step": 0.16 }, "y": { "base": 0.36, "step": 0.06 },
+      "w": 0.014, "h": 0.024,
+      "strength": { "base": 0.1, "from": "band", "by": 0.9 }
+    }
+  ]
+}

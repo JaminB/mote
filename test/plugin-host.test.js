@@ -5,7 +5,7 @@ import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore, pluginMemory } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
-import { validateManifest, newNameProblems } from '../js/plugin-manifest.js'
+import { API_LEVEL, validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
 import { rowModel } from '../js/plugin-page.js'
 import { SUB_LIMITS } from '../js/subtitles.js'
@@ -856,7 +856,7 @@ describe('plugin host: the api table', () => {
     expect(() => api['events.subscribe'].fn('nothing')).toThrow('no such event')
     expect(() => api['events.subscribe'].fn('player')).toThrow('needs the "player.read" permission')
     expect(() => api['parse.links'].fn('<a>', 5)).toThrow('resolve against')
-    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 8 })
+    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: API_LEVEL })
   })
 
   it('checks player arguments', async () => {

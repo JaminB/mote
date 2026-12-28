@@ -1,0 +1,25 @@
+{
+  "mote": "visual",
+  "id": "hall",
+  "name": "hall",
+  "layers": [
+    {
+      "shape": "rect", "repeat": 9, "color": "a",
+      "x": { "base": 0, "step": 0.06, "from": "band", "by": -0.025 },
+      "y": { "base": 0, "step": 0.05, "from": "band", "by": -0.03 },
+      "w": { "base": 1, "step": -0.09, "from": "band", "by": 0.05 },
+      "h": { "base": 1, "step": -0.1, "from": "band", "by": 0.06 },
+      "strength": { "base": 0.12, "step": 0.1 }
+    },
+    {
+      "shape": "rect", "color": "b",
+      "x": 0.565, "y": 0.44, "w": 0.11, "h": 0.12,
+      "strength": { "base": 0.45, "from": "level", "by": 0.9 }
+    },
+    {
+      "shape": "line", "color": "ink", "width": 0.004,
+      "x": { "base": 0.6, "from": "beat", "by": -0.03 }, "y": 0.56,
+      "x2": { "base": 0.64, "from": "beat", "by": 0.03 }, "y2": 0.56
+    }
+  ]
+}

@@ -1,14 +1,14 @@
 {
   "mote": 1,
   "id": "io.github.jaminb.visuals-example",
-  "name": "Rings and Lanterns",
-  "version": "1.0.0",
-  "description": "Two pictures for the music player, rings and lanterns, and an example of how to write your own. No code: descriptions that Mote draws itself.",
+  "name": "Music Visuals",
+  "version": "1.1.0",
+  "description": "Twelve pictures for the music player that move with the sound, from rings and reeds to a skyline, and an example of how to write your own. No code: descriptions that Mote draws itself.",
   "author": "Mote",
   "license": "MIT",
   "homepage": "https://github.com/JaminB/mote/tree/main/plugins/visuals-example",
-  "api": 8,
-  "files": ["scenes/rings.json", "scenes/lanterns.json", "README.md"],
+  "api": 9,
+  "files": ["scenes/rings.json", "scenes/reeds.json", "scenes/echo.json", "scenes/lanterns.json", "scenes/skyline.json", "scenes/loom.json", "scenes/flock.json", "scenes/stage.json", "scenes/abacus.json", "scenes/comets.json", "scenes/hall.json", "scenes/harp.json", "README.md"],
   "permissions": ["visuals"],
-  "contributes": { "visuals": ["scenes/rings.json", "scenes/lanterns.json"] }
+  "contributes": { "visuals": ["scenes/rings.json", "scenes/reeds.json", "scenes/echo.json", "scenes/lanterns.json", "scenes/skyline.json", "scenes/loom.json", "scenes/flock.json", "scenes/stage.json", "scenes/abacus.json", "scenes/comets.json", "scenes/hall.json", "scenes/harp.json"] }
 }

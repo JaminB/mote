@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 8; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 9; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -128,7 +128,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 8: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 9: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`, level 9 more than 4 of them). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -174,7 +174,7 @@ installed one. Nothing is ever installed or updated automatically.
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint?, secret? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select`; `secret` for a key (below) |
 | `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`, `library.read` for `item`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below). `on: "item"` (with `"api": 6`): a button on a film's or a show's page, which opens the same panel |
 | `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
-| `visuals` | ≤ 4 `.json` files of the package | `visuals` | pictures for the playing view, each a scene of shapes that Mote draws and moves ([docs/pictures.md](docs/pictures.md)). Mote decides how fast a shape may follow the sound, so that nothing flashes; the plugin gets nothing back, and with code beside them neither does the code |
+| `visuals` | ≤ 12 `.json` files of the package (more than 4 need `"api": 9`) | `visuals` | pictures for the playing view, each a scene of shapes that Mote draws and moves ([docs/pictures.md](docs/pictures.md)). Mote decides how fast a shape may follow the sound, so that nothing flashes; the plugin gets nothing back, and with code beside them neither does the code |
 
 **A setting that holds a key.** Mark an API key, a token or a password `"secret": true`, with `"api": 4` in the
 manifest (an older page then says it needs a newer Mote). Only a `text` setting can be secret, and it has no
@@ -430,7 +430,7 @@ Reference plugins:
   their torrents find no peers. Web seeds are not sent. These torrents are shared over BitTorrent, not WebRTC, so in
   practice they play through the bridge, and only while somebody shares them. `health` tells how many share an open
   movie; the public trackers know nothing of torrents with trackers of their own, so of the others nothing is said.
-* `plugins/visuals-example` (**Rings and Lanterns**): two pictures for the music player, with **no code**.
+* `plugins/visuals-example` (**Music Visuals**): twelve pictures for the music player, with **no code**.
 
 Audiobooks were a plugin (`io.github.jaminb.audiobooks`) and are now a section of Mote itself. That id is
 retired: it cannot be installed, and a copy already installed is listed as not needed and never runs.

@@ -1,0 +1,34 @@
+{
+  "mote": "visual",
+  "id": "flock",
+  "name": "flock",
+  "layers": [
+    {
+      "shape": "line", "repeat": 6, "color": "a",
+      "x": -0.02, "y": { "base": 0.74, "step": 0.045 },
+      "x2": 1.02, "y2": { "base": 0.74, "step": 0.045 },
+      "width": { "base": 0.003, "step": 0.002, "from": "band", "by": 0.03 },
+      "strength": { "base": 0.35, "step": 0.13 }
+    },
+    {
+      "shape": "line", "repeat": 5, "color": "ink", "width": 0.005,
+      "x": { "base": 0.7, "step": -0.065 }, "y": { "base": 0.36, "step": -0.055 },
+      "x2": { "base": 0.683, "step": -0.065 }, "y2": { "base": 0.356, "step": -0.055, "from": "band", "by": -0.028 }
+    },
+    {
+      "shape": "line", "repeat": 5, "color": "ink", "width": 0.005,
+      "x": { "base": 0.7, "step": -0.065 }, "y": { "base": 0.36, "step": -0.055 },
+      "x2": { "base": 0.717, "step": -0.065 }, "y2": { "base": 0.356, "step": -0.055, "from": "band", "by": -0.028 }
+    },
+    {
+      "shape": "line", "repeat": 4, "color": "ink", "width": 0.005,
+      "x": { "base": 0.635, "step": -0.065 }, "y": { "base": 0.42, "step": 0.06 },
+      "x2": { "base": 0.618, "step": -0.065 }, "y2": { "base": 0.416, "step": 0.06, "from": "band", "by": -0.028 }
+    },
+    {
+      "shape": "line", "repeat": 4, "color": "ink", "width": 0.005,
+      "x": { "base": 0.635, "step": -0.065 }, "y": { "base": 0.42, "step": 0.06 },
+      "x2": { "base": 0.652, "step": -0.065 }, "y2": { "base": 0.416, "step": 0.06, "from": "band", "by": -0.028 }
+    }
+  ]
+}
