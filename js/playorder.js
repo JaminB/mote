@@ -179,7 +179,8 @@ export function step (why, { songs, order, modes, loading = false, seconds = 0, 
   if (why === 'end' && loading) return null
   if (why === 'end' && modes.repeat === 'one') return again(true)
   const unheard = loading || !!order.lost
-  if (why === 'previous' && !unheard && restarts(seconds)) return again(ended)
+  // after a missed song too: the one before it may have been played on
+  if (why === 'previous' && !loading && restarts(seconds)) return again(ended)
   const to = (why === 'previous' ? prev : next)(songs, order, modes, has)
   if (!to) return why === 'previous' && !unheard ? again(ended) : null
   if (!unheard && sameFile(to.song, order.now)) return again(true, to.order)

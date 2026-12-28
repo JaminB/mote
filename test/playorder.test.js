@@ -288,7 +288,8 @@ describe('step: what a press or the end of a song does', () => {
       expect(on.song.id).not.toBe(asked.song.id)
       expect(on.order.lost).toBeFalsy()
       expect(step('previous', at(0, { modes, order: on.order })).song.i).toBe(0)
-      expect(step('previous', at(0, { modes, seconds: 90, ...from })).song.i).toBe(0)
+      // missed: the song before it is in the element, and may have been played on
+      expect(step('previous', at(0, { modes, seconds: 90, ...from }))).toMatchObject(lost ? { again: true, play: false } : { song: { i: 0 } })
     }
   })
   it('the only song, missed, is asked for again and not started in the element', () => {
