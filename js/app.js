@@ -24,7 +24,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE 
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
-import { newClientId, leaseFor, dockFile, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
+import { newClientId, leaseFor, dockFile, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
@@ -36,7 +36,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { HOST, HOST_TEXT, channelFor, createSaver, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
+import { HOST, HOST_TEXT, channelFor, createSaver, createNow, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
@@ -4410,7 +4410,7 @@ function renderPlayerDisk (mine, force = false) {
     ].filter(Boolean))
   }
   const now = Date.now()
-  if ((force || now - (mine.haveAt || 0) > 3000) && !mine.haveBusy) {
+  if ((force || now - (mine.haveAt || 0) > (away ? 60e3 : 3000)) && !mine.haveBusy) { // out of the app's sight it only costs
     mine.haveAt = now; mine.haveBusy = true
     engine.cacheHave(mine.hash, mine.idx).then(r => { if (!r.checking || !mine.have) mine.have = r }, () => {}).finally(() => { mine.haveBusy = false; drawStrip(mine) })
   }
@@ -5310,7 +5310,7 @@ async function playAudio (t, idx, opening = null) {
   audioGuard = createStreamGuard()
   dropConversion()
   const sk = key(hash, idx)
-  const hold = S.hold.delete(sk)
+  const hold = S.hold.delete(sk) || ask <= restedAt
   S.play.hold = hold
   // a format no browser decodes is converted at once, rather than after a failed first attempt
   const convert = convertFirst(f.path, type => audio.canPlayType(type))
@@ -5925,7 +5925,36 @@ function viewingNext () {
   const v = pageRoute().view
   return !document.hidden && (v === 'movie' || v === 'show') ? S.next : []
 }
+const nowLine = channelFor(window, 'now')
+let away = false // the app's screen is gone; document.hidden stays false while something plays
+const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; keepPlaces(); updateViewing() }, seen: () => { away = false } })
+// The user's stop in the app's notification: also a film or a song that is still being fetched, held or converted must not begin.
+let restedAt = 0
+function rest () {
+  if (tv) {
+    tv.wantPlay = false
+    if (tv.seek) tv.seek.resume = false
+    if (tv.player && !tv.player.closed) tv.player.pause()
+    tv.video?.pause()
+    if (tv.upnext) { tv.upnext = null; drawUpNext(tv) }
+  }
+  if (S.opening) cancelOpening()
+  restedAt = audioAsk
+  pauseAudio()
+  updateViewing()
+}
+function keepPlaces () {
+  const v = tv?.video
+  if (v && v.currentTime > 0 && isFinite(v.duration)) lib.setProgress(tv.hash, tv.idx, v.currentTime, v.duration)
+  savePlace(); lib.flush()
+}
+function goesOn () {
+  const v = tv?.video
+  return !!S.opening || (dockOn() && dc?.fx?.phase !== 'failed') || (!!tv && (tv.kind === 'video' || tv.kind === 'audio') &&
+    wishes({ failed: !!tv.error, phase: tv.phase, wantPlay: tv.wantPlay, seek: tv.seek, player: tv.player && !tv.player.closed ? tv.player : null, paused: v?.paused, ended: v?.ended }))
+}
 function updateViewing () {
+  tellNow?.(goesOn(), (tv?.video?.currentTime || 0) + (audio.currentTime || 0))
   if (engine.mode !== 'bridge') return
   VW.sender.update(leaseFor(viewingPlayers(), viewingNext()))
 }

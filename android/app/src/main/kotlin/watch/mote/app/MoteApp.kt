@@ -21,6 +21,8 @@ open class MoteApp : Application() {
   private val main = Handler(Looper.getMainLooper())
   private val worker = Executors.newSingleThreadExecutor { Thread(it, "mote-bridge") } // starts and stops in the order asked
 
+  val work by lazy { Work(this) }
+
   private val keeper by lazy { BridgeKeeper(::library, ::config) }
 
   /** Only the emulator tests replace this, in their own APK. */
@@ -56,8 +58,9 @@ open class MoteApp : Application() {
   }
 
   /** The page is gone by then. With no screen left to say it on, a bridge that hangs takes the process with it. */
-  fun closeBridge(user: Any) = worker.execute {
+  fun closeBridge(user: Any, then: () -> Unit = {}) = worker.execute {
     val why = keeper.close(user)
+    main.post { then() }
     if (why != null && keeper.hangs(why)) main.post { if (onBridgeGone == null) end() }
   }
 

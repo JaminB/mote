@@ -9,7 +9,8 @@ import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const PERMISSIONS = { all: ['android.permission.INTERNET'], github: [], play: [] }
+const OUT_OF_SIGHT = ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK'] // WorkService
+export const PERMISSIONS = { all: ['INTERNET', ...OUT_OF_SIGHT].map(p => 'android.permission.' + p), github: [], play: [] }
 export const EXPORTED = ['watch.mote.app.MainActivity']
 const PARTS = new Set(['activity', 'activity-alias', 'service', 'receiver', 'provider'])
 

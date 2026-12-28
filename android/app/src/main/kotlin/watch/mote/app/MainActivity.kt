@@ -1,9 +1,12 @@
 package watch.mote.app
 
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.graphics.Insets
 import android.net.Uri
 import android.os.Build
@@ -40,10 +43,11 @@ import watch.mote.core.Started
 /** The one screen: the page in a WebView, or a few words about why it is not there. */
 class MainActivity : Activity() {
   private lateinit var root: FrameLayout
-  internal var web: WebView? = null
+  internal var web: PageView? = null
     private set
   private var script: ScriptHandler? = null // tells the page port and token of the bridge that runs now
   private var files: Files? = null // this page's
+  private var side: Work.Screen? = null // this page's, too
   private val full = FullScreen(this)
   private val app get() = application as MoteApp
 
@@ -91,7 +95,35 @@ class MainActivity : Activity() {
 
   override fun onStart() {
     super.onStart()
+    WorkService.forget(this)
     checkBridge()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    app.work.visible(this, true)
+  }
+
+  // What goes on out of sight begins here, while Mote is still in sight: Android allows it no later than on the way out,
+  // and onStop may come late. Behind a dialog, or beside another app, it is there as well, and ends with onResume.
+  override fun onPause() {
+    app.work.visible(this, false)
+    super.onPause()
+  }
+
+  // once more: a press just before leaving may have been answered only now
+  override fun onStop() {
+    app.work.visible(this, false)
+    super.onStop()
+  }
+
+  /** So that the notification with its stop button can be seen. Without it all works as well. */
+  private fun askForNotifications() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || isFinishing || checkSelfPermission(POST_NOTIFICATIONS) == PERMISSION_GRANTED) return
+    if (!Work.firstAsk(this)) return
+    AlertDialog.Builder(this).setMessage(R.string.note_ask)
+      .setPositiveButton(R.string.note_ask_yes) { _, _ -> requestPermissions(arrayOf(POST_NOTIFICATIONS), 1) }
+      .setNegativeButton(R.string.note_ask_no, null).show()
   }
 
   // The page is never open without its bridge: another app could take the port.
@@ -106,6 +138,7 @@ class MainActivity : Activity() {
     if (app.onBridgeGone == ::checkBridge) app.onBridgeGone = null
     drop() // the page first, then its bridge
     app.closeBridge(this)
+    app.work.gone(this)
     super.onDestroy()
   }
 
@@ -142,7 +175,7 @@ class MainActivity : Activity() {
     // for the calls of the next steps; asked for now, so that no update of the app needs a newer WebView than this one
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return say(getString(R.string.old_webview))
     PageFiles.refuseServiceWorkers()
-    val view = WebView(this)
+    val view = PageView(this, app.work::playsOn)
     view.setBackgroundColor(getColor(R.color.bg))
     view.isSaveEnabled = false // nothing of the page goes into the saved state, which Android writes to disk
     with(view.settings) {
@@ -156,7 +189,7 @@ class MainActivity : Activity() {
       mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW // 127.0.0.1 does not count as mixed
       mediaPlaybackRequiresUserGesture = false // the page starts a file some seconds after the press, once it is found
     }
-    view.webViewClient = PageClient(PageFiles(assets), pairing.token, ::outside) { say(getString(R.string.page_gone)) }
+    view.webViewClient = PageClient(PageFiles(assets), pairing.token, ::outside, { side?.let(app.work::pageReplaced) }) { say(getString(R.string.page_gone)) }
     view.webChromeClient = object : WebChromeClient() {
       // Handled here, or the WebView writes it to the device's log, addresses with the token included.
       override fun onConsoleMessage(message: ConsoleMessage): Boolean {
@@ -173,20 +206,39 @@ class MainActivity : Activity() {
         return true
       }
     }
-    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save")
+    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save now")
     var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
-    val f = Files(this, pairing) { if (web === view) line?.postMessage(it) }
+    val tell = { it: String -> if (web === view) line?.postMessage(it) }
+    val f = Files(this, pairing, app.work::copies) { tell(it) }
     files = f
+    val page = object : Work.Screen {
+      override fun say(event: String) { tell(event) }
+      override fun stopCopies() = f.stop()
+      override fun changed() = view.settle()
+      override fun started() = askForNotifications()
+      override fun giveUp() {
+        drop()
+        app.closeBridge(this@MainActivity)
+        this@MainActivity.say(getString(R.string.bridge_gone), R.string.start_again)
+      }
+    }
+    side = page
     WebViewCompat.addWebMessageListener(view, "moteHostPort", setOf(Page.ORIGIN)) { _, message, _, mainFrame, reply ->
       val call = if (web === view) Call.read(if (message.type == WebMessageCompat.TYPE_STRING) message.data else null, mainFrame) else null
       if (call != null) {
         line = reply
-        reply.postMessage(f.call(call))
+        reply.postMessage(
+          if (call.what == "now.state") {
+            app.work.playing(call.args["playing"] == true, call.args["at"] as? Long ?: 0)
+            call.ok(null)
+          } else f.call(call),
+        )
       }
     }
     script = WebViewCompat.addDocumentStartJavaScript(view, text, setOf(Page.ORIGIN))
     root.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     web = view
+    app.work.attach(page, pairing)
     view.loadUrl(Page.HOME)
   }
 
@@ -196,6 +248,8 @@ class MainActivity : Activity() {
     full.leave()
     files?.end()
     files = null
+    side?.let(app.work::detach)
+    side = null
     script?.remove()
     script = null
     root.removeView(view)
