@@ -18,12 +18,14 @@ const portOk = v => Number.isInteger(v) && v >= 1 && v <= 65535
 
 /**
  * Does the bridge hold anything back? raw: the `gate` of /bridge and /state or `_gate` of the events stream, as it came.
- * The short form ({ way, why, n } of the stream and /state) counts like the whole one: `direct` there means no hold and no stop.
+ * The short form ({ way, why, n } of the stream and /state) counts like the whole one (with `v`): `direct` there means no hold
+ * and no stop. Only an answer with every part it must have clears; one cut short keeps.
  * -> 'set' | 'clear' (it says that nothing is held) | 'keep' (no answer, or none this page understands: nothing changes).
  */
 export function holdSeen (raw) {
   if (!isObj(raw) || !WAYS.includes(raw.way) || (raw.v !== undefined && raw.v !== 1) || count(raw.n) === null) return 'keep'
-  return raw.way === 'direct' && !raw.stop && raw.hold == null && raw.proxy == null && raw.why == null ? 'clear' : 'set'
+  if (raw.way !== 'direct' || raw.stop || raw.hold != null || raw.proxy != null || raw.why != null) return 'set'
+  return raw.why === null && (raw.v === undefined || raw.stop === false) ? 'clear' : 'keep'
 }
 
 export const GATE_KEY = 'mote:gate'
@@ -34,9 +36,9 @@ export const GATE_KEY = 'mote:gate'
  */
 export function gateMemory (storage) {
   let here = false // storage is full: this page only
-  const on = () => here || storage.getItem(GATE_KEY) !== null
+  const on = () => { if (here) return true; try { return storage.getItem(GATE_KEY) !== null } catch { return false } }
   const keep = () => { if (!on()) try { storage.setItem(GATE_KEY, '1') } catch { here = true } }
-  const drop = () => { here = false; storage.removeItem(GATE_KEY) }
+  const drop = () => { storage.removeItem(GATE_KEY); here = false } // in this order: one that cannot be removed stays
   /** raw: as in holdSeen. -> did it change? */
   const hear = raw => {
     const says = holdSeen(raw)
@@ -160,7 +162,8 @@ export const whyWords = g => g?.way === 'closed' ? CLOSED[g.why](g) : ''
 
 const act = (id, label) => ({ id, label })
 const usable = g => g.offer.filter(o => o.usable)
-const held = g => !!(g.hold || g.proxy || ['unreadable', 'unsupported'].includes(g.why))
+const viaProxy = g => !!g.proxy || g.way === 'proxy' // also where the bridge names no details
+const held = g => !!(g.hold || g.way === 'vpn' || viaProxy(g) || ['unreadable', 'unsupported'].includes(g.why))
 // what each reason offers beside its words; every one only where the owner may change it, and what sets something only where the bridge can keep it
 function closedActs (g) {
   if (g.why === 'stopped') return g.can.stop ? [act('go', GATE_TEXT.go)] : []
@@ -200,13 +203,13 @@ export function gateModel (g) {
   const row = (k, label, text, more = {}) => rows.push({ k, label, text: Array.isArray(text) ? text.filter(Boolean).join(' ') : text, locked: !g.editable, ...more, acts: g.editable ? (more.acts || []).filter(Boolean) : [] })
   if (g.can.vpn || g.can.proxy) {
     const on = held(g)
-    const text = g.proxy ? GATE_TEXT.holdProxy : g.hold ? [`Torrents connect only through ${vpnName(g)}. When it is off, they stop.`, g.noNames && noNames(vpnName(g)), !g.hold.v6 && GATE_TEXT.noV6] : on ? whyWords(g) : [GATE_TEXT.holdOff, g.can.vpn && !usable(g).length && (g.offer.length ? GATE_TEXT.noV4 : GATE_TEXT.holdFirst)]
+    const text = viaProxy(g) ? GATE_TEXT.holdProxy : g.hold || g.way === 'vpn' ? [`Torrents connect only through ${vpnName(g)}. When it is off, they stop.`, g.noNames && noNames(vpnName(g)), g.hold && !g.hold.v6 && GATE_TEXT.noV6] : on ? whyWords(g) : [GATE_TEXT.holdOff, g.can.vpn && !usable(g).length && (g.offer.length ? GATE_TEXT.noV4 : GATE_TEXT.holdFirst)]
     // turning it off goes by "use Mote without it", which asks first; with a proxy it is the proxy that is turned off
-    row('hold', GATE_TEXT.hold, text, { on, locked: !g.editable || !!g.proxy || (!on && !(g.can.vpn && usable(g).length)) })
+    row('hold', GATE_TEXT.hold, text, { on, locked: !g.editable || viaProxy(g) || (!on && !(g.can.vpn && usable(g).length)) })
   } else if (g.can.android) row('android', GATE_TEXT.hold, GATE_TEXT.android, { locked: true })
-  if (g.can.proxy) row('proxy', GATE_TEXT.proxy, g.proxy ? [`${g.proxy.host}, port ${g.proxy.port}.`, checkWords(g.proxy)] : GATE_TEXT.proxyNone, { acts: [act('proxy', g.proxy ? GATE_TEXT.other : 'set a proxy'), g.proxy && act('off', GATE_TEXT.off)] })
+  if (g.can.proxy) row('proxy', GATE_TEXT.proxy, g.proxy ? [`${g.proxy.host}, port ${g.proxy.port}.`, checkWords(g.proxy)] : viaProxy(g) ? 'A proxy is in use.' : GATE_TEXT.proxyNone, { acts: [act('proxy', viaProxy(g) ? GATE_TEXT.other : 'set a proxy'), viaProxy(g) && act('off', GATE_TEXT.off)] })
   if (g.can.stop) row('stop', GATE_TEXT.stop, g.stop ? GATE_TEXT.stopped : GATE_TEXT.stopSays, { acts: [g.stop ? act('go', GATE_TEXT.go) : act('stop', GATE_TEXT.stop)] })
-  if (held(g) && !g.proxy) row('without', GATE_TEXT.without, GATE_TEXT.withoutBody, { acts: [act('off', GATE_TEXT.without)] }) // also where the bridge can no longer keep it: there is always a way out
+  if (held(g) && !viaProxy(g)) row('without', GATE_TEXT.without, GATE_TEXT.withoutBody, { acts: [act('off', GATE_TEXT.without)] }) // also where the bridge can no longer keep it: there is always a way out
   return rows.length ? { rows, note: g.editable ? '' : GATE_TEXT.elsewhere } : null
 }
 
