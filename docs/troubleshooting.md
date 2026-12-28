@@ -27,7 +27,7 @@ A magnet link carries no file list: it comes from peers. Wait a little; if it st
 
 The header says `looking…` or `webrtc` although the bridge runs.
 
-`looking…` means this browser is paired and the bridge has not answered yet. A busy disk can hold its first answer back. Mote keeps looking and switches to the bridge by itself, without a reload. It waits while something plays or downloads in the page, also while a player is only paused, while a field you are in holds text, and while a dialog is open: close them, and it switches. A film or song that has found nobody yet does not hold it back: it is opened again through the bridge. A scanned link that waits for the bridge can stay open: it goes on by itself.
+`looking…` means this browser is paired and the bridge has not answered yet. A busy disk can hold its first answer back. Mote keeps looking and switches to the bridge by itself, without a reload. It waits while something plays or downloads in the page, also while a player is only paused, while a field you are in holds text, and while a dialog is open: close them, and it switches. A film or song whose file list has not come yet does not hold it back: it is opened again through the bridge. One opened from a `.torrent` file does, and so does a download you asked for: close the player or reload the page. A scanned link that waits for the bridge can stay open: it goes on by itself.
 
 1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link.
 2. Open that link in the browser you use Mote in. Each browser profile pairs once.

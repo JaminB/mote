@@ -1802,6 +1802,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mote-bridge-jni"
+version = "0.0.0"
+dependencies = [
+ "jni",
+ "mote-bridge",
+]
+
+[[package]]
 name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

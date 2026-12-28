@@ -1,0 +1,106 @@
+plugins {
+  alias(libs.plugins.android)
+}
+
+// The bridge library is built by cargo into android/native/<abi>/ (not committed). Which processors go into the APK:
+// phones are arm64; the emulator in CI is x86_64.
+val abis = providers.gradleProperty("mote.abis").orElse("arm64-v8a").map { it.split(',') }
+
+android {
+  namespace = "watch.mote.app"
+  compileSdk = 36
+
+  defaultConfig {
+    applicationId = "watch.mote.app"
+    minSdk = 26
+    targetSdk = 36
+    versionCode = 1
+    versionName = "0.1.0"
+    testInstrumentationRunner = "watch.mote.app.TestRunner"
+    ndk { abiFilters += abis.get() }
+  }
+
+  // One app, two ways to get it: the same package and key, so one can be installed over the other. Updater code may
+  // exist only in src/github, never in src/main or src/play (scripts/android-manifest.mjs checks the built APK).
+  flavorDimensions += "channel"
+  productFlavors {
+    create("github") {
+      dimension = "channel"
+      buildConfigField("String", "CHANNEL", "\"github\"")
+    }
+    create("play") {
+      dimension = "channel"
+      buildConfigField("String", "CHANNEL", "\"play\"")
+    }
+  }
+
+  buildTypes {
+    debug {
+      // beside the real app, never over it: a debug build is signed with whatever key its build machine made
+      applicationIdSuffix = ".debug"
+    }
+    release {
+      isMinifyEnabled = false // the native library looks NativeBridge up by name: with R8 it needs a keep rule
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+  }
+
+  buildFeatures { buildConfig = true }
+
+  // plugins to try, in the tests' own APK only
+  sourceSets.getByName("androidTest") { assets.directories.add(rootDir.resolve("../test/fixtures/android").path) }
+  sourceSets.getByName("main") { jniLibs.directories.add(rootDir.resolve("native").path) }
+
+  lint {
+    warningsAsErrors = true
+    // these turn red when somebody else publishes something, not when this code changes
+    disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
+    disable += "ChromeOsAbiSupport" // phones first: x86_64 is built for the emulator alone
+    disable += "UsableSpace" // asks for space that must be claimed at once; the bridge fills its cache over months
+  }
+}
+
+dependencies {
+  implementation(project(":core"))
+  implementation(libs.webkit)
+  androidTestImplementation(libs.junit)
+  androidTestImplementation(libs.test.runner)
+  androidTestImplementation(libs.test.junit)
+}
+
+// The page exactly as `npm run build` leaves it in dist/, as assets/www/. Nothing is transformed (rule 4).
+abstract class BundlePage : DefaultTask() {
+  @get:InputDirectory
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val page: DirectoryProperty
+
+  @get:OutputDirectory
+  abstract val assets: DirectoryProperty
+
+  @get:Inject
+  abstract val files: FileSystemOperations
+
+  @TaskAction
+  fun copy() {
+    require(page.file("index.html").get().asFile.isFile) { "dist/ holds no page: run npm run build first" }
+    files.sync {
+      from(page)
+      exclude(".nojekyll") // for GitHub Pages only
+      into(assets.dir("www"))
+    }
+  }
+}
+
+androidComponents {
+  onVariants { variant ->
+    val name = variant.name.replaceFirstChar { it.uppercase() }
+    val bundle = tasks.register<BundlePage>("bundle${name}Page") {
+      page = rootProject.layout.projectDirectory.dir("../dist")
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundlePage::assets)
+  }
+}

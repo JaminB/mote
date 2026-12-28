@@ -107,7 +107,7 @@ const fail = kind => errorListeners.forEach(fn => fn(kind))
 
 /**
  * Before load(): backend for the detail tier (idb.js, or null for none), cross-tab lock for the index, spare: the
- * page's own localStorage keys that are dropped for good when a save of the library finds storage full.
+ * page's own localStorage keys that are dropped when a save of the library finds storage full, without a copy; the page may write them again.
  */
 export function configure (o = {}) { cfg = { ...cfg, ...o } }
 
