@@ -50,7 +50,7 @@ class MainActivity : Activity() {
   private var side: Work.Screen? = null // this page's, too
   private val full = FullScreen(this)
   private val arrivals = Arrivals(this, ::arrived)
-  private var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
+  private var tell: (String) -> Unit = {} // to this page
   private val app get() = application as MoteApp
 
   override fun onCreate(state: Bundle?) {
@@ -77,7 +77,7 @@ class MainActivity : Activity() {
   private fun arrived() {
     val view = web ?: return
     full.leave()
-    if (view.url?.substringBefore('#') == Page.HOME) line?.postMessage(Call.event("take", emptyMap()))
+    if (view.url?.substringBefore('#') == Page.HOME) tell(Call.event("take", emptyMap()))
     else view.loadUrl(Page.HOME) // the documentation, or this device as a remote
   }
 
@@ -222,7 +222,9 @@ class MainActivity : Activity() {
       }
     }
     val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save now take")
+    var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
     val tell = { it: String -> if (web === view) line?.postMessage(it) }
+    this.tell = tell
     val f = Files(this, pairing, app.work::copies) { tell(it) }
     files = f
     val page = object : Work.Screen {
@@ -260,7 +262,7 @@ class MainActivity : Activity() {
     val view = web ?: return
     web = null
     full.leave()
-    line = null
+    tell = {}
     files?.end()
     files = null
     side?.let(app.work::detach)
