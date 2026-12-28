@@ -24,6 +24,8 @@ pub enum State {
     Dev,
     /// No install place on this system (Android / Termux).
     Unsupported,
+    /// Inside an app (`host.rs`), which owns the program: it installs, updates, starts and ends it.
+    Embedded,
 }
 
 impl State {
@@ -33,6 +35,7 @@ impl State {
             State::Portable => "portable",
             State::Dev => "dev",
             State::Unsupported => "unsupported",
+            State::Embedded => "embedded",
         }
     }
 }

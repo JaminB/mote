@@ -167,6 +167,7 @@ describe('share links', () => {
     expect(u).toBe('https://example.com/mote/#' + encodeLink({ hash: HASH }))
     vi.stubGlobal('location', { href: 'http://127.0.0.1:8137/index.html#/t/abc' })
     expect(await makeShareUrl({ hash: HASH })).toBe('http://127.0.0.1:8137/#' + encodeLink({ hash: HASH }))
+    expect(await makeShareUrl({ hash: HASH }, 'https://mote.watch/')).toBe('https://mote.watch/#' + encodeLink({ hash: HASH })) // inside the app
     vi.unstubAllGlobals()
   })
   it('KNOWN_TRACKERS is append-only: indices are part of the link format', () => {

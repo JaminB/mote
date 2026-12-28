@@ -70,7 +70,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    page request carries the shared text to the server, and GitHub Pages logs it.
 8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
    token, a loopback `Host` and the site's `Origin` (one of at most two built in, `MOTE_SITE` and `MOTE_SITE_ALSO`, compared
-   whole; with `--site` exactly that one: `sites` in `main.rs`), with exactly one exception: `GET`/`HEAD /s/{ticket}/{name}`
+   whole; with `--site` exactly that one: `sites` in `lib.rs`; inside Mote's app exactly the app's own page, and port and
+   token are new at each start, held in memory only, never written or logged: `host.rs`), with exactly one exception: `GET`/`HEAD /s/{ticket}/{name}`
    (`tickets.rs`), which a media renderer on the LAN uses without the token or an `Origin`. It answers only
    with `--lan`, only for an IPv4-literal `Host` with the bridge's port, only to a private (RFC 1918) or loopback
    peer, never with CORS headers, and only for a live ticket: 128 bits from the OS RNG, issued by a token-guarded
@@ -260,7 +261,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
    deleting one is always a separate, explicit request. librqbit is outbound-only (`listen: None`) unless the
    owner turns incoming connections on (setting `incoming`, off by default, applied at start, `listen_opts` in
-   `main.rs`): then librqbit listens for BitTorrent peers on every interface on one TCP port (`peerPort`, 1024 to
+   `lib.rs`): then librqbit listens for BitTorrent peers on every interface on one TCP port (`peerPort`, 1024 to
    65535, default 6684, never the API's or the share listener's port), announces that port to trackers, the DHT
    and local discovery, and answers only a handshake that names a torrent that is running. No uTP, no UPnP or
    NAT-PMP, no second port. A port that cannot be bound leaves that run outbound-only: never a failed start,
@@ -284,9 +285,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
-9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `main.rs`, `cors`, the token
-   check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
-   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `main.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
+9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
+   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` / `pair_listing` with the settings patch for `sharePlugins` /
@@ -327,7 +328,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    needs a fresh press in that plugin's own UI (`createActivation`). A field's `change` counts as one only while the field
    is still on the page (`plugin-view.js`): a browser also fires it on a field that a redraw removes. Subtitles, from a plugin or a torrent, reach a
    `<track>` only as a file `toVtt` wrote from `parseSubtitles`' cues, never as the text that was supplied. A plugin that ended badly is not
-   auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. Never add an
+   auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. The Android app's
+   object (`moteHost`, read once by `js/host.js`) carries the bridge's token: only the app's own origin, the top window and an
+   own, fixed property count, and no part of it goes into an API call, a link, a log or storage. At that origin without a valid
+   one the page shows an error and does not start (`startHost`), and no service worker is ever registered there. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
    `mote.health.check` (permission `health`, API level 3) asks only about torrents the plugin listed itself this session
@@ -455,6 +459,7 @@ js/layers.js    what Back closes: a history entry for each sheet and for the pla
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
+js/host.js      the Android app around the page: its bridge's address, what it can do, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
 js/front.js     the front page (home with no bridge and an empty library, and `#/about`): its parts, their order and every word (tested)
@@ -462,7 +467,7 @@ js/stages.js    the loader steps (start, seek), torrent status words, what the a
 js/swarm.js     the picture of the peers in the loader: the bridge's `swarm` read as a stranger's data, where each peer stands,
                 what a sample changes, one frame on a 2d context, whether it is there (tested)
 js/motemark.js  the Mote mark in the player: its words, held still against flicker, when it lies over the film (tested)
-js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
+js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, which may go, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
 js/disk.js      keep and warm without playing: which files an item's press covers, how a set stands, whether it fits,
                 what was asked and not answered yet, the words of the disk line, a row, the header, a tile's corner
@@ -612,11 +617,18 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 its MAC) and librqbit's local peer over a `PieceSource` (`relay_peer.rs`: `Lender`, `Asks`,
                 `parse_message`, `announce`; 4 fetches at once), tested over its pipe and against real librqbit
                 sessions (`relay_proof_*`; those with a second session, which listens, not on Windows)
+bridge/src/host.rs  the bridge inside another program (Mote's Android app): start, stop, restart in the process, its
+                states and errors; the program does not use it. `main.rs` includes `lib.rs` instead of linking the
+                library, which keeps the released files as small as before
 test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
+android/bridge-jni/  the bridge as the library in Mote's Android app: four functions over `host.rs`, a member of bridge/'s
+                workspace (one Cargo.lock); built with panic=unwind; its budget is android/size-budget.txt, and it is
+                never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
+scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
@@ -656,7 +668,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `main.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `to_say` / `say_due` / `waiting` / `piece_at` / `oldest` / `selected` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
+  `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `lib.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `to_say` / `say_due` / `waiting` / `piece_at` / `oldest` / `selected` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
   `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`,
   `parse_request` / `parse_connect` / `parse_scrape` / `reply_from_ok` / `targets` / `Rank` / `Budget` / `Cache` / `merge` / `Observed` / `facts_json` in `health.rs`) and unit-test those. Take a torrent out of the session with its data
@@ -669,7 +681,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   no listener, has no DHT and no discovery, starts no background task and keeps every directory in a temp dir; a test
   with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume),
   except a play of a torrent with no tracker that `test_register` has loaded and that stays loaded: its
-  `prepare_load` checks nothing, and the test ends with `assert_no_tracker_asked`.
+  `prepare_load` checks nothing, and the test ends with `assert_no_tracker_asked`. The other exception is `host.rs`,
+  `tests::whole`: a bridge as the app starts it, on 127.0.0.1, with saved settings that turn everything off that would use
+  the network, and no torrent in it.
 * **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
   elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
   page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep
@@ -948,7 +962,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   retired by id in `plugin-manifest.js`.
 * Films, shows and music (`naming.js`, `catalog.js`, `review.js`, `watching.js`): told apart by names and sizes
   only; season packs, parts ("part 1 of 3"), anime specials and openings, trailers and site junk, box-set numbers
-  and disc folders follow rules tested on invented names. Names are title-cased word by word: a word in small letters is
+  and disc folders follow rules tested on invented names. One film in several formats (`encodings` in `infer.js`: the same
+  folder and the same name but for the extension, `_512kb` or `.ia`) is one film with a version per format. `identifyAll`
+  alone decides that and marks the files with `m.enc`; it drops a group of samples or trailers, one whose edits differ,
+  and an album's bonus clip, and reads those as if the names had nothing in common. An edit in the app
+  goes to every format. Of the formats a kept one counts for keep, one left halfway (since any was finished) for play; else play takes the
+  biggest a browser may play (`encodingOrder`: mpeg, avi, ogv and the like last; mkv and mov keep their place by size). Names are title-cased word by word: a word in small letters is
   capitalised, except small words (of, at, over, ...) inside the name (not first or last, a number aside, nor after a colon or
   a dash); a word that already has a capital is kept as it is (`title` in `infer.js`). Lookup questions and item ids go through `slug`, so a change of case asks nothing again. An
   album's running time is shown only when every track's length is known, or worked out from the file sizes at the bit
@@ -1327,9 +1346,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-4`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-5`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
-  `crates/librqbit/src`. Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
+  `crates/librqbit/src` (the last one: on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
+  since the platform verifier panics there without Java). Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
   dependencies in that workspace: their code there is the published code, and `librqbit-utp` and
   `librqbit-dualstack-sockets` still come from crates.io. `Cargo.lock` records the commit for those 11 instead of a
