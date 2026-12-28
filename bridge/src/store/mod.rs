@@ -2412,10 +2412,10 @@ mod tests {
         ] {
             assert_eq!(all.matches(line).count(), 1, "{line}");
         }
-        // every librqbit error a line of the store's or main.rs carries goes through no_paths
+        // every librqbit error a line of the store's or lib.rs carries goes through no_paths
         let all_src = sources();
         let code_of = |n: &str| &all_src.iter().find(|(f, ..)| f == n).unwrap().2;
-        let (store, main, api) = (code_of("store"), code_of("main.rs"), code_of("api.rs"));
+        let (store, main, api) = (code_of("store"), code_of("lib.rs"), code_of("api.rs"));
         for args in [store, main]
             .into_iter()
             .flat_map(|c| calls(c, "logln!(").into_iter().chain(calls(c, "elogln!(")))
@@ -2476,7 +2476,7 @@ mod tests {
             }
         }
         assert_eq!(made, 1, "one ListenerOptions, in listen_opts");
-        let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
+        let main = &all.iter().find(|(n, ..)| n == "lib.rs").unwrap().2;
         let opts = body_of(main, "fnlisten_opts(");
         for want in [
             "if!s.incoming{returnNone;}",
@@ -2507,7 +2507,7 @@ mod tests {
     fn the_listener_is_wired_as_tested() {
         let all = sources();
         let code = |n: &str| &all.iter().find(|(f, ..)| f == n).unwrap().2;
-        let run = body_of(code("main.rs"), "asyncfnrun(");
+        let run = body_of(code("lib.rs"), "asyncfnrun(");
         for want in [
             "letwhy=matchsettings::port_clash(port,api_port,share_port){",
             "None=>probe_port(port,ifresume.is_some(){5}else{1}).await,",
@@ -2835,7 +2835,7 @@ mod tests {
             .contains("ifmode!=Mode::Keep{app.store.cancel_copies(hx,Some(&idxs));}"));
         let main = sources()
             .into_iter()
-            .find(|(n, ..)| n == "main.rs")
+            .find(|(n, ..)| n == "lib.rs")
             .unwrap()
             .2;
         let run = body_of(&main, "asyncfnrun(");
@@ -2856,7 +2856,7 @@ mod tests {
             "pub(super)asyncfnflush_all(",
         ];
         for (file, _, code) in sources() {
-            if file == "main.rs" {
+            if file == "lib.rs" {
                 // the start sweep ends before the first tick can begin a keep move
                 let sweep = code.find("store::sweep_parts_at_start(app.clone()).await;");
                 let tick = code.find("tokio::spawn(store::housekeeping(");
@@ -3017,7 +3017,7 @@ mod tests {
                         < write.find("index.lock()").unwrap()
                 );
             }
-            if file == "main.rs" {
+            if file == "lib.rs" {
                 assert!(code.contains(
                     "store::flush_at_exit(&app).await;store::save_at_exit(&app.store).await;"
                 ));
@@ -3184,7 +3184,7 @@ mod tests {
             assert!(inner("fnwrite_in_place(")
                 .ends_with("f.write_all(data)?;f.set_len(data.len()asu64)?;Ok(f)}"));
         }
-        let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
+        let main = &all.iter().find(|(n, ..)| n == "lib.rs").unwrap().2;
         assert!(main.contains(
             "store::pause_all(&app).await;session.stop().await;store::flush_at_exit(&app).await;"
         ));
