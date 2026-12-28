@@ -131,7 +131,7 @@ A song fades into the next one: for 4 seconds both are heard, one getting quiete
 
 A [remote](remotes.md) can set the volume, and it stays for what plays next, audiobooks too. While it is below full, the dock and its full screen show it, such as **volume 40%**. Press that to go back to full volume over a second.
 
-Mote gets the next song ready shortly before the end, so it starts sooner also where nothing fades. Album tracks that run into each other can still have a very short gap. On an Android phone this happens only while Mote is in sight, and on an iPhone or iPad not at all: there the next song is loaded when the last one has ended. It has not been checked in a browser yet.
+Mote gets the next song ready shortly before the end, so it starts sooner also where nothing fades. Album tracks that run into each other can still have a very short gap. On an Android phone this happens only while Mote is in sight, and on an iPhone or iPad not at all: there the next song is loaded when the last one has ended.
 
 ### The playing view
 

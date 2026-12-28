@@ -168,6 +168,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         started: 0,
         settings: None,
         door: None,
+        door_op: Default::default(),
         held_by: None,
         running: Default::default(),
         locks: Default::default(),
