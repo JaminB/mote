@@ -77,17 +77,29 @@ abstract class Screen {
   protected fun shell(command: String): String =
     ParcelFileDescriptor.AutoCloseInputStream(device.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
-  /** A finger on the middle of an element (an expression): only then does the WebView count the press as the user's. */
+  /**
+   * A finger on the middle of an element (an expression): only then does the WebView count the press as the user's. Scrolled to and measured in
+   * one go, until it holds still inside the page: a list drawn anew may have moved it, and a finger lands where it was, or beside the screen.
+   */
   protected fun tap(element: String) {
-    now("$element.scrollIntoView({ block: 'center', behavior: 'instant' }); 0")
-    Thread.sleep(300)
-    val (x, y) = now("(r => (r.left + r.width / 2) * devicePixelRatio + ' ' + (r.top + r.height / 2) * devicePixelRatio)($element.getBoundingClientRect())")
-      .trim('"').split(' ').map(String::toFloat)
+    val at = """(e => {
+      if (!e) return 'no such element'
+      e.scrollIntoView({ block: 'center', behavior: 'instant' })
+      const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+      return (x > 0 && y > 0 && x < innerWidth && y < innerHeight ? 'at ' : 'outside ') + x * devicePixelRatio + ' ' + y * devicePixelRatio
+    })($element)"""
+    var last = ""
+    until("$element holds no place to tap inside the page") {
+      val before = last
+      last = now(at).trim('"')
+      last.startsWith("at ") && last == before
+    }
+    val (x, y) = last.removePrefix("at ").split(' ').map(String::toFloat)
     val corner = IntArray(2)
     device.runOnMainSync { screen.web!!.getLocationOnScreen(corner) }
     val start = SystemClock.uptimeMillis()
-    for ((action, at) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_UP to start + 60)) {
-      val e = MotionEvent.obtain(start, at, action, corner[0] + x, corner[1] + y, 0)
+    for ((action, time) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_UP to start + 60)) {
+      val e = MotionEvent.obtain(start, time, action, corner[0] + x, corner[1] + y, 0)
       device.sendPointerSync(e)
       e.recycle()
     }
