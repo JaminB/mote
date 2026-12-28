@@ -1,11 +1,11 @@
 // Holds a built APK to what android/app/src/main/AndroidManifest.xml promises. No dependencies.
 //
-//   node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release>
+//   node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release> [<certificate's SHA-256>]
 //
 // Reads the manifest out of the APK itself, so a permission or a part that a library brings along is seen too, and exits 1 when:
 // it asks for a permission not listed here, exports anything but the one screen, takes anything unlisted from other apps, lets its data be backed up, is a release that
 // can be debugged, has the other build's name, or is signed with the wrong key: the public test key (android/debug.keystore.txt)
-// belongs to debug builds alone. A Play build with an updater in it could be taken off the store.
+// belongs to debug builds alone. With a certificate named, a release must have that one and no other. A Play build with an updater in it could be taken off the store.
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -74,22 +74,23 @@ export function problems (tree, channel, build) {
 }
 
 // `apksigner verify --print-certs` text -> [what is wrong with the key, in words]
-export function signature (text, build) {
+export function signature (text, build, cert) {
   const keys = new Set([...text.matchAll(/certificate SHA-256 digest: ([0-9a-f]{64})/g)].map(m => m[1]))
   if (!keys.size) return ['is not signed']
   if (build === 'debug') return keys.size === 1 && keys.has(TEST_KEY) ? [] : ['is not signed with the test key alone']
-  return keys.has(TEST_KEY) ? ['is a release signed with the public test key'] : []
+  if (keys.has(TEST_KEY)) return ['is a release signed with the public test key']
+  return cert !== undefined && !(keys.size === 1 && keys.has(cert)) ? ['is not signed with the key named for it alone'] : []
 }
 
-function main ([tools, apk, channel, build, ...rest]) {
-  if (!build || rest.length || !['github', 'play'].includes(channel) || !['debug', 'release'].includes(build)) {
-    console.error('usage: node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release>')
+function main ([tools, apk, channel, build, cert, ...rest]) {
+  if (!build || rest.length || (cert !== undefined && !/^[0-9a-f]{64}$/.test(cert)) || !['github', 'play'].includes(channel) || !['debug', 'release'].includes(build)) {
+    console.error('usage: node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release> [<certificate SHA-256>]')
     return 2
   }
   const run = (tool, ...args) => execFileSync(join(tools, tool), args, { encoding: 'utf8' })
   const found = [
     ...problems(run('aapt2', 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk), channel, build),
-    ...signature(run('apksigner', 'verify', '--print-certs', apk), build)
+    ...signature(run('apksigner', 'verify', '--print-certs', apk), build, cert)
   ]
   for (const p of found) console.log(`::error::${apk} ${p} (scripts/android-manifest.mjs)`)
   if (!found.length) console.log(`${apk}: name, key, permissions, exported parts and backup as promised`)

@@ -1,0 +1,208 @@
+# Releases of Mote's Android app from GitHub.
+#
+# - Pull requests that touch this: everything but publishing, with throwaway keys made on the spot.
+# - A tag `app-vX.Y.Z` (the version in android/app/build.gradle.kts, on main): the same, then signed with the real keys and published.
+#
+# Three jobs, so that no code that was built or fetched for the build ever runs beside a key: `build` has no key and no cache of
+# others, `trial` tries the result, `publish` only signs files and hands them to GitHub. The keys are in the environment `app-release`,
+# open to `app-v*` tags alone; Mote's owner puts them there. A Google Play release is not made here yet.
+name: Android release
+
+on:
+  push:
+    tags: ['app-v*']
+  pull_request:
+    paths:
+      - '.github/workflows/android-release.yml'
+      - 'android/app/build.gradle.kts'
+      - 'android/gradle/**'
+      - 'android/release*'
+      - 'android/sign.sh'
+      - 'scripts/app-release.mjs'
+      - 'scripts/android-manifest.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build, unsigned
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - id: version
+        name: The version, and the tag that must match it
+        run: |
+          v=$(node scripts/app-release.mjs version)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "code=$(node scripts/app-release.mjs code "$v")" >> "$GITHUB_OUTPUT"
+          case "$GITHUB_REF" in refs/tags/*)
+            [ "$GITHUB_REF_NAME" = "app-v$v" ] || { echo "::error::tag $GITHUB_REF_NAME is not app-v$v"; exit 1; }
+            git merge-base --is-ancestor HEAD origin/main || { echo '::error::only what is on main is released'; exit 1; } ;;
+          esac
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: The bridge
+        working-directory: bridge
+        env:
+          CARGO_PROFILE_RELEASE_PANIC: unwind # a panic must stay a panic of the bridge, not the end of the app
+          MOTE_SITE: https://mote.watch
+        run: |
+          [ -d "$ANDROID_HOME/ndk/29.0.14206865" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;29.0.14206865' > /dev/null
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          cargo fetch --locked
+          node ../scripts/bridge-paths.mjs env aarch64-linux-android > paths.env
+          cargo install cargo-ndk --version 4.1.2 --locked
+          while IFS='=' read -r k v; do export "$k=$v"; done < paths.env
+          rm paths.env
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
+          node ../scripts/elf-align.mjs ../android/native/*/*.so
+      - run: npm run build # the page; copies files, needs no package
+      - name: The app
+        working-directory: android
+        run: | # x86_64 for the emulator of the next job, never published
+          mkdir ../out
+          build () { ./gradlew --no-daemon --no-build-cache -Pmote.unsigned=true -Pmote.build=${{ steps.version.outputs.code }} "$@"; }
+          build lintGithubRelease lintPlayRelease assembleGithubRelease assemblePlayRelease
+          for c in github play; do mv app/build/outputs/apk/$c/release/app-$c-release-unsigned.apk ../out/$c.apk; done
+          build -Pmote.abis=x86_64 assembleGithubRelease assembleGithubDebug
+          mv app/build/outputs/apk/github/release/app-github-release-unsigned.apk ../out/emulator.apk
+          mv app/build/outputs/apk/github/debug/app-github-debug.apk ../out/emulator-debug.apk
+          ls -l ../out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned
+          path: out
+
+  trial:
+    name: Signed with throwaway keys, and tried
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      V: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned
+          path: in
+      - name: Sign, check, and refuse
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          export MOTE_APP_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/k.p12" -storetype PKCS12 -storepass:env MOTE_APP_KEYSTORE_PASSWORD -alias trial -keyalg RSA -keysize 4096 -validity 2 -dname 'CN=A trial, trusted by nobody'
+          cert=$(keytool -exportcert -keystore "$RUNNER_TEMP/k.p12" -storepass:env MOTE_APP_KEYSTORE_PASSWORD -alias trial | sha256sum | cut -d' ' -f1)
+          export MOTE_APP_KEYSTORE=$(base64 -w0 "$RUNNER_TEMP/k.p12")
+          mkdir out
+          for c in github play emulator; do bash android/sign.sh "in/$c.apk" "out/$c.apk"; done
+          for c in github play; do node scripts/android-manifest.mjs "$tools" "out/$c.apk" $c release "$cert"; done
+          "$tools/apksigner" verify --verbose out/github.apk | grep -E 'v2|v3'
+          # no key, another key: refused
+          if MOTE_APP_KEYSTORE= bash android/sign.sh in/github.apk no.apk; then echo '::error::signed without a key'; exit 1; fi
+          if node scripts/android-manifest.mjs "$tools" out/github.apk github release "$(printf '0%.0s' $(seq 64))"; then echo '::error::took another key'; exit 1; fi
+          # the note, with a throwaway key as well
+          openssl genpkey -algorithm ed25519 -out "$RUNNER_TEMP/n.pem"
+          MOTE_APP_NOTE_KEY=$(cat "$RUNNER_TEMP/n.pem") node scripts/app-release.mjs note out/github.apk "$V" > note
+          cat note
+          if node scripts/app-release.mjs check note; then echo '::error::took a note signed by somebody else'; exit 1; fi
+          openssl pkey -in "$RUNNER_TEMP/n.pem" -pubout -outform DER | tail -c 32 | xxd -p -c 32 > android/release-keys.txt
+          [ "$(node scripts/app-release.mjs check note out/github.apk)" = "$V" ]
+          if node scripts/app-release.mjs check note out/play.apk; then echo '::error::took a note about another file'; exit 1; fi
+      - name: Let the emulator use the processor's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash android/release.sh out/emulator.apk in/emulator-debug.apk
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-emulator
+          path: emulator-out
+          if-no-files-found: ignore
+
+  publish:
+    name: Sign and publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/app-v') && github.repository == 'JaminB/mote'
+    needs: [build, trial]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: app-release
+    permissions:
+      contents: write
+    concurrency:
+      group: app-release-publish
+    env:
+      V: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: It must be newer than what is out
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name' > tags
+          if grep -qx 'app-latest' tags; then
+            gh release download app-latest -R "$GITHUB_REPOSITORY" -p mote-app.manifest -O old
+            was=$(node scripts/app-release.mjs check old)
+            [ "$(node scripts/app-release.mjs code "$V")" -gt "$(node scripts/app-release.mjs code "$was")" ] || { echo "::error::$V is not newer than $was"; exit 1; }
+          elif grep -q '^app-v' tags; then echo '::error::there are releases, but no note about the newest'; exit 1; fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned
+          path: in
+      - name: Sign the app
+        env:
+          MOTE_APP_KEYSTORE: ${{ secrets.MOTE_APP_KEYSTORE }}
+          MOTE_APP_KEYSTORE_PASSWORD: ${{ secrets.MOTE_APP_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir out
+          bash android/sign.sh in/github.apk "out/mote-$V.apk"
+          cert=$(grep -v '^#' android/release-cert.txt | tr -d '[:space:]')
+          [ -n "$cert" ] || { echo '::error::android/release-cert.txt names no certificate'; exit 1; }
+          node scripts/android-manifest.mjs "$ANDROID_HOME/build-tools/36.0.0" "out/mote-$V.apk" github release "$cert"
+      - name: Sign the note
+        env:
+          MOTE_APP_NOTE_KEY: ${{ secrets.MOTE_APP_NOTE_KEY }}
+        run: node scripts/app-release.mjs note "out/mote-$V.apk" "$V" > out/mote-app.manifest
+      - name: Publish
+        run: | # never --latest: the desktop bridges look there for their own updates. The file first, then the note that points at it.
+          node scripts/app-release.mjs check out/mote-app.manifest "out/mote-$V.apk"
+          (cd out && sha256sum "mote-$V.apk" | tee SHA256SUMS)
+          gh release create "app-v$V" -R "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "Mote for Android $V" \
+            --notes "Mote for Android phones (Android 8 and newer, 64-bit ARM). Open mote-$V.apk on the phone; Android asks whether it may be installed." \
+            "out/mote-$V.apk" out/SHA256SUMS
+          grep -qx 'app-latest' tags || gh release create app-latest -R "$GITHUB_REPOSITORY" --target main --latest=false --prerelease --title 'Mote for Android: which version is the newest' \
+            --notes 'Read by the app itself. The app is in the releases called "Mote for Android" and a version.'
+          gh release upload app-latest out/mote-app.manifest -R "$GITHUB_REPOSITORY" --clobber
