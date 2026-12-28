@@ -507,9 +507,19 @@ export function settingInput (s) {
 /** Buttons plugins add under what is playing: only a video has a place for them. */
 export const playerActions = (contrib, kind) => kind === 'video' ? contrib.actions.filter(a => a.on === 'player') : []
 
+/** Buttons plugins add on a film's or a show's page: none when no part of it is in this library. */
+export const itemActions = (contrib, remoteOnly) => remoteOnly ? [] : contrib.actions.filter(a => a.on === 'item')
+
 /**
- * What a plugin's panel is told about the video that is playing (needs player.read): names as plain text,
- * numbers as numbers, null where Mote does not know. e: a library entry; i: the file. -> object or null
+ * What every call of a plugin's panel says. p: the open panel (openPanel); e: the library entry of its file;
+ * showing: the plugin's own subtitles on the video, or null. `at` says where the panel was opened, `opened` counts
+ * the openings since the page was loaded, so that a plugin can tell a panel opened anew from one drawn again.
+ */
+export const panelArgs = (p, e, showing) => ({ panel: p.id, at: p.at, h: p.h, i: p.i, opened: p.opened, media: playerMedia(e, p.i), showing: p.at === 'player' ? showing ?? null : null })
+
+/**
+ * What a plugin's panel is told about its video, the one playing (needs player.read) or the one a page's play button
+ * starts (needs library.read): names as plain text, numbers as numbers, null where Mote does not know. e: a library entry; i: the file. -> object or null
  */
 export function playerMedia (e, i) {
   const f = e?.files?.[i]
