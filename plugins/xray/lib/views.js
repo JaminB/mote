@@ -23,7 +23,17 @@ const row = kids => ({ type: 'row', children: kids })
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
 const lookingUp = title => notice(`Looking up ${title || 'this'}…`)
-const unreachable = (error, action = 'retry') => [notice(`Could not reach ${error.source}. Check the connection.`), button('try again', action)]
+// what failed, as far as it is known; the connection is blamed only when nothing else is
+const WHY = {
+  bridge: s => `Mote's bridge did not pass the request on to ${s}. It may be starting again.`,
+  slow: s => `${s} did not answer in time.`,
+  error: s => `${s} has a problem of its own just now. Try again later.`,
+  broken: s => `${s} gave an answer that could not be read.`,
+  busy: s => `${s} asked for a pause. Try again in a few minutes.`,
+  limit: () => 'Mote lets a plugin ask only so often. Try again in a minute.'
+}
+const failure = ({ source, why }) => notice(Object.hasOwn(WHY, why) ? WHY[why](source) : `Could not reach ${source}. Check the connection.`)
+const unreachable = (error, action = 'retry') => [failure(error), button('try again', action)]
 const fine = (text, o) => say(text, { size: 'small', tone: 'faint', ...o })
 const article = name => `Wikipedia, "${name}", CC BY-SA 4.0 · en.wikipedia.org/wiki/${name.replace(/ /g, '_')}`
 /** A film or show with its year. */
@@ -180,7 +190,7 @@ function fixScreen (m) {
     m.state === 'none' && empty(`Nothing found for ${named(s.title, s.year)}.`),
     why && say(why),
     (m.state === 'ok' || m.state === 'new') && say(rec ? `Matched to ${named(rec.t, rec.y)}${rec.tt ? ', ' + rec.tt : ''}.` : 'Not matched yet.', { tone: 'dim' }),
-    m.error && notice(`Could not reach ${m.error.source}. Check the connection.`),
+    m.error && failure(m.error),
     m.searching && lookingUp(m.asked || s.title),
     m.message && notice(m.message),
     !m.searching && m.asked && m.list && !m.list.length && say(`Nothing found for ${m.asked}.`),
@@ -200,7 +210,7 @@ function creditsScreen (m) {
     head,
     { type: 'heading', text: 'picture credits' },
     m.loading && lookingUp('the pictures'),
-    m.error && notice('Picture credits need a connection.'),
+    m.error && failure(m.error),
     !m.loading && !m.error && files.filter(([, f]) => f).map(([name, f]) => {
       const c = by.get(f.charAt(0).toUpperCase() + f.slice(1)) || {}
       return say(`${name}: ${[f, c.author || 'author not named', c.license || 'licence on its page', 'commons.wikimedia.org'].join(', ')}`, { size: 'small' })
