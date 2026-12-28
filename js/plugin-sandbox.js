@@ -35,7 +35,7 @@ export function frameCsp (nonce) {
 
 // The bootstrap: accepts exactly one boot message from the parent window, starts the worker, hands it
 // the port. Written as source text, so it uses nothing from outside itself.
-// The worker's blob: address is revoked when the worker says that it runs (the statement put before its script), not right after `new Worker`: Android's WebView reads it only later, and one revoked by then
+// The worker's blob: address is revoked when the worker says that it runs (its first message, sent after the lockdown: runtimeSource), not right after `new Worker`: Android's WebView reads it only later, and one revoked by then
 // starts no plugin.
 export const BOOTSTRAP = `(function () {
   'use strict';
@@ -44,11 +44,11 @@ export const BOOTSTRAP = `(function () {
     var d = ev.data;
     if (started || ev.source !== parent || !d || d.t !== 'boot' || typeof d.src !== 'string' || !ev.ports || !ev.ports[0]) return;
     started = true;
-    var url = URL.createObjectURL(new Blob(['"use strict";self.postMessage(0);', d.src], { type: 'text/javascript' }));
+    var url = URL.createObjectURL(new Blob([d.src], { type: 'text/javascript' }));
     var w;
     try { w = new Worker(url); } catch (e) { parent.postMessage({ t: 'error', m: 'the worker did not start: ' + String(e && e.message) }, '*'); return; }
     var read = function () { if (url) URL.revokeObjectURL(url); url = null; };
-    w.onmessage = read;
+    w.onmessage = function () { w.onmessage = null; read(); };
     w.onerror = function (e) { e.preventDefault(); read(); parent.postMessage({ t: 'error', m: String(e.message || 'error').slice(0, 300) }, '*'); };
     w.postMessage({ t: 'port' }, [ev.ports[0]]);
   });
