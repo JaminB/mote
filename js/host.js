@@ -20,7 +20,6 @@ const FORM = {
   token: v => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v),
   channel: v => v === 'github' || v === 'play',
   app: v => typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(v),
-  day: v => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) && !Number.isNaN(Date.parse(v)),
   can: v => typeof v === 'string' && /^([a-z]{1,20}( [a-z]{1,20}){0,19})?$/.test(v)
 }
 const fixed = d => !!d && 'value' in d && !d.writable && !d.configurable
@@ -200,6 +199,7 @@ export function watchUpdate (channel, heard) {
   channel.ask('update.state').then(heard, () => {}) // nobody pressed anything: no answer is no news
 }
 
+const isDay = v => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) && !Number.isNaN(Date.parse(v))
 const PHASES = new Set(['idle', 'checking', 'latest', 'found', 'downloading', 'ready', 'failed'])
 /**
  * What the app says about its update, checked: { phase, version, done, error, auto, at, named, dated, size }.
@@ -216,7 +216,7 @@ export function updateState (v) {
     auto: typeof s.auto === 'boolean' ? s.auto : null,
     at: Number.isSafeInteger(s.at) && s.at > 0 && s.at < 8.64e15 ? s.at : null,
     named: FORM.app(s.named) ? s.named : null,
-    dated: FORM.day(s.dated) ? s.dated : null,
+    dated: isDay(s.dated) ? s.dated : null,
     size: Number.isSafeInteger(s.size) && s.size > 0 ? s.size : null
   }
 }
