@@ -3,3 +3,4 @@
 *.sig binary
 *.bat text eol=crlf
 *.jar binary
+*.keystore binary

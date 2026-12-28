@@ -28,13 +28,14 @@ export function listDoc (id, d) {
 export class PlaylistStore {
   /**
    * storage: localStorage or a stand-in. lock: the library's cross-tab lock (db.js). spare: keys of the page's
-   * own that are not worth a failed save of the library: withRoom drops them before it touches a list.
+   * own that are not worth a failed save: withRoom drops them for the library before it touches a list, saveOne for a list.
    */
   constructor (storage, { lock = fn => fn(), spare = [] } = {}) {
     Object.assign(this, { storage, lock, spare })
     this.docs = new Map() // id -> document, tombstones too; a document is never changed in place
     this.dirty = new Set() // ids whose document is not on disk as it is here
     this.waiting = new Set() // of those, the ones there was no room for
+    this.pushed = new Set() // lists that were on disk and lost their place to the library, here or in another tab
     this.seen = new Map() // id -> the text on disk this tab last read or wrote
     this.aside = new Map() // key -> text taken off the disk by withRoom and not back yet
     this.unread = new Set() // ids of what was put back that this tab has not read
@@ -61,6 +62,19 @@ export class PlaylistStore {
   }
 
   async read (id, text) { try { return listDoc(id, await decode(text)) } catch { return null } }
+  // Its key is gone, the document is still here.
+  lost (id) {
+    this.seen.delete(id); this.dirty.add(id); this.waiting.add(id)
+    if (!D.isTomb(this.docs.get(id))) this.pushed.add(id)
+  }
+
+  /** The lists pushed out since the last call that still have no place on disk. */
+  takePushed () {
+    const ids = [...this.pushed].filter(id => this.waiting.has(id) && !D.isTomb(this.docs.get(id)))
+    this.pushed.clear()
+    return ids
+  }
+
   onDisk (id, text) { this.seen.set(id, text); this.dirty.delete(id); this.waiting.delete(id) }
 
   async load () {
@@ -117,7 +131,7 @@ export class PlaylistStore {
       if (this.docs.get(id) !== doc || this.storage.getItem(key) !== raw) continue
       const same = !!other && D.canon(other) === D.canon(doc)
       if (same || (other && D.wins(other, doc))) { this.docs.set(id, other); this.onDisk(id, raw); return !same }
-      if (this.write(key, text)) this.onDisk(id, text); else this.waiting.add(id)
+      if (this.write(key, text) || this.instead(key, text)) this.onDisk(id, text); else this.waiting.add(id)
       return false
     }
     return false
@@ -129,7 +143,7 @@ export class PlaylistStore {
     const raw = this.storage.getItem(key)
     if (!D.isPlaylistId(id) || raw === (this.seen.get(id) ?? null)) return false
     const ours = this.docs.get(id)
-    if (raw == null) { this.seen.delete(id); this.dirty.add(id); this.waiting.add(id); return false } // no room there: this tab still has it
+    if (raw == null) { this.lost(id); return false } // no room there: this tab still has it
     const other = await this.read(id, raw)
     if (!other || this.docs.get(id) !== ours || this.storage.getItem(key) !== raw) return false // the next save or event settles it
     const same = !!ours && D.canon(other) === D.canon(ours)
@@ -142,7 +156,7 @@ export class PlaylistStore {
   drop (id) {
     const key = LIST_PREFIX + id
     if (this.storage.getItem(key) === this.seen.get(id)) this.storage.removeItem(key)
-    for (const m of [this.docs, this.dirty, this.waiting, this.seen]) m.delete(id)
+    for (const m of [this.docs, this.dirty, this.waiting, this.pushed, this.seen]) m.delete(id)
   }
 
   /**
@@ -161,6 +175,15 @@ export class PlaylistStore {
         }
       }
     } finally { this.giveBack() }
+  }
+
+  // A list is worth more than the spare keys, but they go for it only when that makes the room.
+  instead (key, text) {
+    const were = this.spare.map(k => [k, this.storage.getItem(k)]).filter(([, v]) => v != null)
+    if (!this.dropSpare()) return false
+    if (this.write(key, text)) return true
+    for (const [k, v] of were) try { this.storage.setItem(k, v) } catch { /* as it would have gone for the library */ }
+    return false
   }
 
   // -> true when there was one to drop
@@ -184,7 +207,7 @@ export class PlaylistStore {
       if (this.storage.getItem(key) == null && !this.write(key, text)) {
         // what this tab does not have in memory (another tab's change, one it cannot read) stays aside for the next try
         if (this.seen.get(id) !== text) continue
-        this.seen.delete(id); this.dirty.add(id); this.waiting.add(id)
+        this.lost(id)
       }
       this.aside.delete(key)
       if (this.seen.has(id) ? this.seen.get(id) !== text : !this.dirty.has(id)) this.unread.add(id)

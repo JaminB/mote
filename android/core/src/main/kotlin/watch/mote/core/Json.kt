@@ -10,8 +10,11 @@ object Json {
   const val MAX_DEPTH = 8
 
   /** The value, or null when the text is not exactly one JSON object. */
-  fun readObject(text: String): Map<String, Any?>? {
-    if (text.length > MAX_LENGTH) return null
+  fun readObject(text: String): Map<String, Any?>? = readLong(text, MAX_LENGTH)
+
+  /** The same for an answer of the bridge that may be longer. */
+  fun readLong(text: String, max: Int): Map<String, Any?>? {
+    if (text.length > max) return null
     return try {
       val r = Reader(text)
       val v = r.value(0)

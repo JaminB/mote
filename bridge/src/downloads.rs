@@ -94,7 +94,14 @@ pub fn hold_for_pause(f: &Facts) -> Option<Hold> {
     if f.active {
         return (f.hold != Hold::Stopped).then_some(Hold::Stopped);
     }
-    (matches!(f.mode, Mode::Warm | Mode::Keep) && f.hold == Hold::None).then_some(Hold::Parked)
+    to_park(f).then_some(Hold::Parked)
+}
+
+/// Is there a background fetch of it to park? Watched or not: a parked file goes on while it is watched,
+/// can be played at any time, and stays parked when nobody watches it any more.
+pub fn to_park(f: &Facts) -> bool {
+    let unfinished = !f.complete && !f.kept;
+    unfinished && matches!(f.mode, Mode::Warm | Mode::Keep) && f.hold == Hold::None
 }
 
 /// Holds settle on every tick: done files lose them, a stopped file nobody watches any more
@@ -457,6 +464,47 @@ mod tests {
                     assert_eq!(wanted(m, active, Hold::Parked, starved), active);
                     assert!(!wanted(m, active, Hold::Stopped, starved));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn only_background_fetches_are_parked_and_a_watched_one_goes_on() {
+        for mode in MODES {
+            for hold in HOLDS {
+                for active in [false, true] {
+                    let x = Facts {
+                        hold,
+                        active,
+                        ..f(mode)
+                    };
+                    let park = mode != Mode::Stream && hold == Hold::None;
+                    assert_eq!(to_park(&x), park, "{x:?}");
+                    if !park {
+                        continue;
+                    }
+                    let parked = Facts {
+                        hold: Hold::Parked,
+                        ..x
+                    };
+                    assert_eq!(wanted(mode, active, parked.hold, false), active);
+                    // its viewer gone, and back again
+                    let left = Facts {
+                        active: false,
+                        ..parked
+                    };
+                    assert_eq!(next_hold(&parked), Hold::Parked);
+                    assert_eq!(next_hold(&left), Hold::Parked);
+                    assert!(!wanted(mode, false, Hold::Parked, false));
+                    assert!(wanted(mode, true, Hold::Parked, true));
+                }
+            }
+            for (complete, kept) in [(true, false), (false, true)] {
+                assert!(!to_park(&Facts {
+                    complete,
+                    kept,
+                    ..f(mode)
+                }));
             }
         }
     }

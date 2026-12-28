@@ -60,6 +60,10 @@ export async function bounded (go, ms, { write = false, outer = null, timers = g
   } finally { timers.clearTimeout(t); outer?.removeEventListener('abort', stop) }
 }
 
+/** Does one of these ({ hash }, or null) already read its torrent? One that still waits for the file list has nothing a switch
+ * to the bridge would break, and may wait for ever without it. live: hash -> the page's torrent. */
+export const underWay = (shown, live) => shown.some(x => !!x && !!live.get(x.hash)?.ready)
+
 /** May the page look for its bridge, and switch to it? waits: the open dialog itself waits for the bridge (a scanned link). */
 export const mayLook = ({ busy = false, typing = false, dialog = false, waits = false }) => !busy && !typing && (!dialog || waits)
 
