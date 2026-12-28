@@ -33,6 +33,7 @@ export class PlaylistStore {
     this.waiting = new Set() // of those, the ones there was no room for
     this.seen = new Map() // id -> the text on disk this tab last read or wrote
     this.aside = new Map() // key -> text taken off the disk by withRoom and not back yet
+    this.unread = new Set() // ids of what was put back that this tab has not read
     this.packed = new WeakMap() // document -> its text
   }
 
@@ -90,9 +91,8 @@ export class PlaylistStore {
   save () {
     return this.lock(async () => {
       const theirs = []
-      const out = [...this.aside.keys()]
       this.giveBack()
-      for (const key of out) { const id = key.slice(LIST_PREFIX.length); if (await this.refresh(id)) theirs.push(id) }
+      for (const id of [...this.unread]) { this.unread.delete(id); if (await this.refresh(id)) theirs.push(id) }
       const todo = []
       for (const id of [...this.dirty]) { const doc = this.docs.get(id); if (doc) todo.push([id, (await this.pack(doc)).length]) }
       for (const [id] of todo.sort((a, b) => a[1] - b[1])) if (await this.saveOne(id)) theirs.push(id)
@@ -171,6 +171,7 @@ export class PlaylistStore {
         this.seen.delete(id); this.dirty.add(id); this.waiting.add(id)
       }
       this.aside.delete(key)
+      if (this.seen.has(id) ? this.seen.get(id) !== text : !this.dirty.has(id)) this.unread.add(id)
     }
   }
 }

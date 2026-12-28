@@ -594,7 +594,7 @@ async function saveLists () {
   if (theirs.length || lists.waiting.size !== was) { rev++; emit() }
   if (lists.waiting.size || lists.aside.size) listTimer = setTimeout(() => { flushing = flushing.then(saveLists, saveLists) }, LISTS_AGAIN)
   // moved out of the index once they have a key of their own
-  const moved = indexedLists().filter(id => lists.stored(id))
+  const moved = indexedLists().filter(id => lists.stored(id) || !lists.get(id)) // or are past keeping
   for (const id of moved) store.del(id)
   if (moved.length) schedule(400)
 }

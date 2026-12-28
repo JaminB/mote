@@ -587,7 +587,7 @@ describe('playlists: two tabs, and older pages', () => {
     await lib.flush()
     const old = await olderPage([])
     expect([...old.ids()]).toEqual([H(1)]) // it neither sees nor offers them
-    await olderPage([remote(P('a'), 20, [song(2)], 'newer'), remote(P('b'), 5, [], 'older'), remote(P('c'), 7), { h: P('d'), u: 30, x: 1 }])
+    await olderPage([remote(P('a'), 20, [song(2)], 'newer'), remote(P('b'), 5, [], 'older'), remote(P('c'), 7), { h: P('d'), u: Date.now(), x: 1 }, { h: P('f'), u: 30, x: 1 }])
     lib = await fresh()
     const names = () => Object.fromEntries(lib.playlists().map(l => [l.id, l.name]))
     const want = { [P('a')]: 'newer', [P('b')]: 'mine', [P('c')]: 'theirs' }
