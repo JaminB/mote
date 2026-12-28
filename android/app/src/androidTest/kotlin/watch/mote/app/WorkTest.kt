@@ -167,7 +167,8 @@ class WorkTest : OnScreen() {
     WorkService.forget(device.targetContext)
     until("an old word stayed") { !ended() }
     val refused = AtomicInteger()
-    stopped({ refused.incrementAndGet(); throw IllegalStateException("not now") }) { assertTrue("nothing was refused", refused.get() > 0) }
+    // only what comes after the stop: a look just before it still finds the download, and that Android refuses it then would be true
+    stopped({ if (it.kinds.isEmpty()) { refused.incrementAndGet(); throw IllegalStateException("not now") } }) { assertTrue("nothing was refused", refused.get() > 0) }
     Thread.sleep(1000)
     assertFalse("it says that Android ended it", ended())
     open()

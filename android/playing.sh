@@ -31,7 +31,12 @@ films () {
   adb shell iptables -t nat -A OUTPUT -p tcp -d 93.184.216.35 --dport 80 -j DNAT --to-destination 10.0.2.2:8081 || return 1
   adb shell "iptables -A OUTPUT -o lo -j ACCEPT && iptables -A OUTPUT -d 10.0.2.2 -j ACCEPT && iptables -A OUTPUT -d 10.0.2.15 -j ACCEPT && iptables -A OUTPUT -j REJECT && ip6tables -A OUTPUT -o lo -j ACCEPT && ip6tables -A OUTPUT -j REJECT" || return 1
   local i # the network comes some seconds after the start; without it the last line would prove nothing
-  for i in $(seq 30); do adb shell 'toybox nc -w 5 10.0.2.2 8081 < /dev/null' && break; sleep 2; done
+  for i in $(seq 30); do
+    adb shell 'toybox nc -w 5 10.0.2.2 8081 < /dev/null' && break
+    # Android can lose the Wi-Fi's default route while it starts ("Error adding route" of netd) and does not ask for it again
+    if [ "$i" = 10 ]; then adb shell svc wifi disable; sleep 2; adb shell svc wifi enable; fi
+    sleep 2
+  done
   [ "$i" -lt 30 ] || { echo '::error::the films are not in reach'; return 1; }
   if adb shell 'toybox nc -w 5 1.1.1.1 80 < /dev/null'; then echo '::error::the outside is still in reach'; return 1; fi
 }
