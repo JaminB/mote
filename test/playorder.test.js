@@ -326,12 +326,40 @@ describe('the queue', () => {
     expect(names(on.queue)).toEqual(['q7', 'q9'])
     expect(names(next(list, on.order, OFF, yes, on.queue).queue)).toEqual(['q9'])
   })
+  it('nothing left to play: those gone for good still leave it, those away stay, nothing starts', () => {
+    const has = s => !s.q || (s.id === 'q8' ? 'away' : false)
+    const order = newOrder('album:x', 1, list[5])
+    for (const why of ['next', 'end']) {
+      const to = step(why, { songs: list, order, queue: add([], 7, 8, 9), modes: OFF, has })
+      expect(names(to.queue)).toEqual(['q8'])
+      expect([to.gone, !!to.song, !!to.again, to.order]).toEqual([2, false, false, order])
+      expect(step(why, { songs: list, order, queue: to.queue, modes: OFF, has })).toBe(null)
+    }
+    const heard = { ...order, heard: list.map(s => s.id) }
+    expect(step('end', { songs: list, order: heard, queue: add([], 7), modes: ON, has })).toMatchObject({ queue: [], gone: 1 })
+  })
+  it('previous from a queued song never makes it longer than it may be; the song then comes after the queue', () => {
+    const full = add([], ...Array.from({ length: QUEUE_MAX }, (_, n) => n + 10))
+    const q = next(list, newOrder('album:x', 1, list[1]), OFF, yes, add([], 7))
+    const back = queue => prev(list, q.order, OFF, yes, queue)
+    expect(names(back(full.slice(1)).queue)).toEqual(['q7', ...names(full.slice(1))])
+    const to = back(full)
+    expect(to.queue).toEqual(full)
+    const heard = run(to, OFF, QUEUE_MAX + 2)
+    expect(heard.slice(-3)).toEqual(['q' + (QUEUE_MAX + 9), 'q7', 2])
+    // not lost when shuffle is switched, nor by going further back over the album
+    expect(run({ order: reshuffle(to.order, 5, list[1]), queue: [] }, OFF)[0]).toBe('q7')
+    expect(run(prev(list, to.order, OFF, yes, []), OFF, 3)).toEqual(['q7', 1, 2])
+    // away when its turn comes: back into the queue
+    expect(names(next(list, to.order, OFF, s => s.id === 'q7' ? 'away' : true, []).queue)).toEqual(['q7'])
+  })
   it('the same song may be in it twice, and may be of the list', () => {
     const queue = queueAdd(queueAdd([], list[1], 'a'), list[1], 'b')
     expect(run({ order: newOrder('album:x', 1, list[1]), queue }, OFF)).toEqual(['a', 'b', 2, 3, 4, 5])
     const again = step('next', { songs: list, order: newOrder('album:x', 1, list[1]), queue, modes: OFF, has: yes })
     expect(again).toMatchObject({ again: true, play: true, order: { now: { id: 'a' } } })
     expect(names(again.queue)).toEqual(['b'])
+    expect(again.song.q).toBe(true) // it is the queue's, though nothing new is opened
   })
   it('shuffle turned on or off while a queued song plays: the list goes on from its own place', () => {
     const q = next(list, newOrder('album:x', 1, list[2]), OFF, yes, add([], 7))

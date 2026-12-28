@@ -20,10 +20,10 @@ export function nodeSandbox (log = []) {
   const live = []
   const make = (source, hooks) => {
     const ch = new MessageChannel()
-    const self = {}
+    const self = { postMessage () {} } // the script says that it runs
     try {
       // the worker script, exactly as the browser would run it (test-only evaluation)
-      new Function('self', source)(self)
+      new Function('self', source).call(self, self)
     } catch (err) {
       queueMicrotask(() => hooks.onError?.(err.message))
       return { port: { postMessage () {}, close () {} }, destroy () {} }

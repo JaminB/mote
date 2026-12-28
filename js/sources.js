@@ -117,6 +117,12 @@ export function findRemote (h, { remotes = [], listings, status }) {
   return null
 }
 
+/** Does a bridge list torrent h? -> 'here': one that answers does, 'away': only one that does not answer now did, null: none. */
+export function whoLists (h, { remotes = [], listings, status }) {
+  const has = remotes.filter(r => listed(r.id, listings, status) && (listings.get(r.id).entries || []).some(e => e.h === h))
+  return has.some(r => stateOf(status, r.id) === 'online') ? 'here' : has.length ? 'away' : null
+}
+
 /** Is there anything to filter: some bridge whose list is merged? */
 export const anyListed = ({ remotes = [], listings, status }) => remotes.some(r => listed(r.id, listings, status))
 

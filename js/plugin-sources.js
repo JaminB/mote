@@ -3,6 +3,7 @@
 // interpreter (source-run.js). No plugin code runs here; a plugin made only of definitions never gets
 // a sandbox. The page's own actions on a result (open, add) are handed in. Pure.
 import { createSource } from './source-run.js'
+import { daily, dayOf, matching } from './shelf-search.js'
 import { PluginError } from './plugin-rpc.js'
 import { parse } from './query.js'
 import { storedFields, normalizeFields, cutText } from './source-fields.js'
@@ -58,7 +59,11 @@ export function checkedFields (raw, hosts) {
 
 // Rows one list keeps, and a tab: a screen has room for 2,000 components and 512 KiB (plugin-view.js)
 const LIST_ITEMS = 150
+const FINDS = 8 // searches whose answers are kept while the tab is used
+const KEPT_AGAIN = 5 * 60000 // a kept list is asked by the open tab at most this often, whatever its notes say
 const TAB_ITEMS = 500
+const SEARCH_ITEMS = 300 // a search's tiles, whose addresses hold its words too
+const WORDS = 200
 const TILE_TEXT = 100
 // The site's own id as an item's address, when it can stand in one (routes.js pluginPathOk)
 const OWN_KEY = /^[A-Za-z0-9][\w.~-]{0,63}$/
@@ -125,6 +130,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   // `${source}/${list}` -> what was read of it: { items: [{ key, f }], page, more, err, loading, found (items an
   // address named that are not listed), and of one whose answer is kept (source-keep.js) also rec and opened }
   const lists = new Map()
+  const finds = new Map() // `${source}\n${words}` -> the same, for a search in a tab
   const filling = new Set() // tabs whose shelves are being read
   const clockNow = now || Date.now
   const keep = createKeep({ notes: notes || memory(), lock, now: clockNow })
@@ -181,7 +187,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   function stop () {
     for (const c of running) c.abort()
     running.clear(); searching.clear()
-    for (const r of lists.values()) r.err = null // coming back to the tab asks again
+    for (const r of [...lists.values(), ...finds.values()]) r.err = null // coming back to the tab asks again
   }
 
   async function search ({ provider, query, page: n = 1 }, { signal: outer } = {}) {
@@ -242,14 +248,60 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
         take(await keep.read(key).catch(() => null))
         throw err
       })
-      .finally(() => { r.loading = null; r.opened = true })
+      .finally(() => { r.loading = null; r.opened = true; if (ask) r.askedAt = clockNow() })
     return r.loading
   }
+  const blank = () => ({ items: [], page: 0, more: false, err: null, loading: null, found: new Map(), done: new Set(), rec: null, opened: false, askedAt: 0, all: false })
   function listOf (src, list) {
     const k = src + '/' + list
-    if (!lists.has(k)) lists.set(k, { items: [], page: 0, more: false, err: null, loading: null, found: new Map(), done: new Set(), rec: null, opened: false })
+    if (!lists.has(k)) lists.set(k, blank())
     return lists.get(k)
   }
+  // titles written into the definition are there without being read
+  const written = (src, list) => {
+    const r = listOf(src, list)
+    const items = pkg.sources[src]?.lists?.[list]?.items
+    if (items && !r.page) { addRows(r, items.map(f => ({ ...f }))); r.page = 1 }
+    return r
+  }
+  // a kept list whose answer is old enough is asked for again when the tab is looked at, unless it waits for a press
+  const due = (src, list, r) => {
+    const q = keptList(src, list)
+    return !q.onPress && reachable(q) && !keep.wait(r.rec, q.reuse) && Math.abs(clockNow() - r.askedAt) > KEPT_AGAIN
+  }
+
+  // ---- a search in the tab: this plugin's own sources, asked when the words are in the address (Enter or a press) ----
+  const searchable = granted.has('search') ? Object.entries(pkg.sources || {}).filter(([, def]) => def.search).map(([id]) => id) : []
+  const wordsOf = x => cutText(String(x || '').trim(), WORDS)
+  const findOf = (src, words) => {
+    const k = src + '\n' + words
+    const r = finds.get(k) || blank()
+    finds.delete(k); finds.set(k, r) // the one used last goes last
+    if (finds.size > FINDS) finds.delete(finds.keys().next().value)
+    return r
+  }
+  function readFind (src, words) {
+    const r = findOf(src, words)
+    if (r.loading) return r.loading
+    const n = r.page + 1
+    const { query, kind, year: y, res } = providerInput(words)
+    r.err = null
+    if (!query) { r.page = 1; return Promise.resolve() } // only kinds or years: nothing to ask
+    // newer words stop the older ones' request
+    r.loading = stoppable(signal => source(src).search({ query, kind, year: y, res, page: n, signal }), 'tab ' + src)
+      .then(x => {
+        r.page = n
+        addRows(r, x.items)
+        r.more = x.more && r.items.length < LIST_ITEMS
+      }, err => {
+        if (!wasStopped(err)) r.err = String(err.message || err).slice(0, 200)
+        throw err
+      })
+      .finally(() => { r.loading = null })
+    return r.loading
+  }
+  // the screen that shows the search is told when the answer is there; one that was stopped tells nobody
+  const askFind = (t, src, words) => readFind(src, words).then(() => true, err => !wasStopped(err)).then(tell => tell && page?.changed?.(plugin.id, t.id))
   // The tab's shelves that were not read yet, one after another; the page is told of each as it arrives, and a
   // shelf that failed says so and does not hold up the next one.
   async function fill (t) {
@@ -257,9 +309,9 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     filling.add(t.id)
     try {
       for (const s of t.shelves) {
-        const r = listOf(s.source, s.list)
+        const r = written(s.source, s.list)
         const kept = keptList(s.source, s.list)
-        if (kept ? r.opened : r.page || r.err) continue
+        if (kept ? r.opened && !due(s.source, s.list, r) : r.page || r.err) continue
         // a list read on a press only shows what is kept; without the bridge there is nobody to ask it
         try { await (kept ? readKept(s.source, s.list, !kept.onPress && reachable(kept)) : readList(s.source, s.list)) } catch (err) { if (wasStopped(err)) return }
         page?.changed?.(plugin.id, t.id)
@@ -277,41 +329,106 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   // each shelf comes into it when it arrives (page.changed).
   // Reading an item is one cancellation scope: the user left, or the deadline passed.
   async function view (arg, { signal: outer } = {}) { return stoppable(scope => viewIn(arg, scope), null, outer) }
-  async function viewIn ({ tab, path }, scope) {
+  async function viewIn ({ tab, path, query }, scope) {
     const t = tabOf(tab)
     const parts = String(path || '').split('/')
-    if (parts[0] === 'item' && parts.length === 4) return itemView(t, parts[1], parts[2], parts[3], scope)
+    const words = searchable.length ? wordsOf(query?.q) : ''
+    if (parts[0] === 'item' && parts.length === 4) return itemView(t, { source: parts[1], list: parts[2], key: parts[3] }, scope, words)
+    if (parts[0] === 'found' && parts.length === 3) return itemView(t, { source: parts[1], words, key: parts[2] }, scope)
+    if (words) return searchView(t, words)
     fill(t)
     const all = t.shelves.reduce((n, s) => n + listOf(s.source, s.list).items.length, 0)
-    return { type: 'stack', children: [{ type: 'heading', level: 1, text: t.label }, ...t.shelves.flatMap(s => shelfView(s, all < TAB_ITEMS))] }
+    return { type: 'stack', children: [{ type: 'heading', level: 1, text: t.label }, ...searchForm(t), ...t.shelves.flatMap(s => shelfView(s, all < TAB_ITEMS))] }
   }
+  const names = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1)
+  function searchForm (t, words = '') {
+    if (!searchable.length) return []
+    // a shelf of a source that has no search, by its site's wish or for want of one: said, not left to be found out
+    const without = [...new Set(t.shelves.filter(s => !pkg.sources[s.source].search && !pkg.sources[s.source].lists[s.list]?.items).map(s => pkg.sources[s.source].name))]
+    const about = `Searches ${names(searchable.map(id => pkg.sources[id].name))} and what is on the shelves here.` + (without.length ? ` ${names(without)} ${without.length > 1 ? 'have' : 'has'} no search: only what was loaded here is looked through.` : '')
+    return [{ type: 'form', inline: true, about, submit: { label: 'search', action: 'search' }, children: [{ type: 'input', name: 'q', label: `search ${t.label}`, kind: 'search', value: words }] }]
+  }
+  // What is on the shelves already, without a request, then what each source answers.
+  function searchView (t, words) {
+    const input = providerInput(words)
+    const head = [{ type: 'back', label: 'all shelves', action: { route: '' } }, { type: 'heading', level: 1, text: t.label }, ...searchForm(t, words)]
+    if (!input.query) return { type: 'stack', children: [...head, { type: 'empty', text: 'Type a word to search for.' }] }
+    let room = SEARCH_ITEMS
+    let cut = false
+    const fit = items => { const x = items.slice(0, room); room -= x.length; cut ||= x.length < items.length; return x }
+    const here = t.shelves.flatMap(s => {
+      const q = pkg.sources[s.source].lists[s.list]
+      const r = written(s.source, s.list)
+      // what was kept of a list is in this browser: read, not asked
+      if (q?.reuse && !r.opened && !r.loading) readKept(s.source, s.list, false).catch(() => {}).then(() => page?.changed?.(plugin.id, t.id))
+      const items = fit(matching(r.items, input))
+      return items.length ? drawn({ title: q.label, items, kind: q.kind, name: pkg.sources[s.source].name, route: x => ({ route: `item/${s.source}/${s.list}/${x.key}`, q: words }) }) : []
+    })
+    const there = searchable.flatMap(src => {
+      const def = pkg.sources[src]
+      const r = findOf(src, words)
+      if (!r.page && !r.err && !r.loading) askFind(t, src, words)
+      const more = label => ({ type: 'row', children: [{ type: 'button', label, style: 'secondary', small: true, action: { event: 'more', value: { source: src, words } } }] })
+      if (r.err && !r.loading) return [...found(src, fit(r.items), words), { type: 'notice', text: `${def.name}: ${r.err}` }, more('try again')]
+      if (!r.page) return [{ type: 'shelf', title: def.name, waiting: `asking ${def.name}…` }]
+      if (!r.items.length) return [{ type: 'empty', text: `${def.name}: nothing found.` }, ...(r.more ? [more('look further')] : [])]
+      return [...found(src, fit(r.items), words), ...(r.more && room ? [more('more results')] : []), ...(r.loading ? [{ type: 'text', tone: 'dim', text: `asking ${def.name}…` }] : [])]
+    })
+    return { type: 'stack', children: [...head, ...here, ...there, ...(cut || !room ? [{ type: 'text', tone: 'dim', text: 'There may be more than fits here. Add a word to narrow the search.' }] : [])] }
+  }
+  const found = (src, items, words) => items.length ? drawn({ title: pkg.sources[src].name, items, kinds: true, name: pkg.sources[src].name, route: x => ({ route: `found/${src}/${x.key}`, q: words }) }) : []
+
+  // Titles as Mote draws them: posters when every one has an IMDb id, square covers for music and books, wide pictures
+  // for the rest, and rows where the site has no pictures.
+  function drawn ({ title, about, items, count = items.length, kind = null, kinds = false, name, route }) {
+    if (!items.some(({ f }) => pictureOf(f)) && !items.every(({ f }) => f.imdb) && !kinds && (kind === 'album' || kind === 'track')) {
+      return [
+        { type: 'heading', level: 2, text: title, count, ...(about ? { about } : {}) },
+        { type: 'list', children: items.map(x => listRow(x, name, route)) }
+      ]
+    }
+    const portrait = items.every(x => x.f.imdb) || undefined
+    const square = !portrait && !kinds && ['audiobook', 'album', 'track'].includes(kind) ? true : undefined
+    return [{
+      type: 'shelf',
+      title,
+      about,
+      portrait,
+      square,
+      count,
+      children: items.map(x => {
+        const { f } = x
+        const r = resultOf(f)
+        const image = pictureOf(f)
+        const by = cutText([kinds ? KIND_WORD[f.kind] : null, r.year, people(f)].filter(Boolean).join(' · '), TILE_TEXT)
+        return { type: 'tile', title: cutText(r.title, TILE_TEXT), subtitle: by || undefined, portrait, square, ...(image ? { image } : {}), action: route(x) }
+      })
+    }]
+  }
+  function listRow (x, name, route) {
+    const who = people(x.f)
+    return { type: 'item', icon: x.f.kind === 'movie' ? 'video' : 'audio', title: cutText(who || x.f.title, TILE_TEXT), subtitle: who ? cutText(x.f.title, TILE_TEXT) : undefined, meta: [name], action: route(x) }
+  }
+
   function shelfView ({ source: src, list }, room) {
     const def = pkg.sources[src]
     const q = Object.hasOwn(def.lists, list) ? def.lists[list] : { label: list }
     const title = q.label
     const about = q.about || undefined
-    const r = listOf(src, list)
-    if (q.reuse) return keptView(src, list, q, r)
+    const r = written(src, list)
+    const route = x => ({ route: `item/${src}/${list}/${x.key}` })
+    // a longer list shows the ones that have their turn today; the others are a press or a search away, not a request
+    const today = r.all ? r.items : daily(r.items, q.show, dayOf(clockNow()))
+    const rest = today.length < r.items.length ? [{ type: 'row', children: [{ type: 'button', label: `show all ${r.items.length}`, style: 'secondary', small: true, action: { event: 'all', value: { source: src, list } } }] }] : []
+    if (q.reuse) return keptView(src, list, q, r, today, rest, route)
     const read = label => ({ type: 'button', label, style: 'secondary', small: true, action: { event: 'more', value: { source: src, list } } })
     const failed = r.err && !r.loading ? [{ type: 'notice', text: `${title}: ${r.err}` }, { type: 'row', children: [read(`try ${title} again`)] }] : []
     const waiting = `asking ${def.name}…`
     if (!r.page) return failed.length ? failed : [{ type: 'shelf', title, about, waiting }]
     if (!r.items.length) return [{ type: 'empty', text: `${title}: nothing listed.` }]
-    const portrait = r.items.every(x => x.f.imdb) || undefined
     return [
-      {
-        type: 'shelf',
-        title,
-        about,
-        portrait,
-        count: r.items.length,
-        children: r.items.map(({ key, f }) => {
-          const x = resultOf(f)
-          const image = pictureOf(f)
-          const by = cutText([x.year, people(f)].filter(Boolean).join(' · '), TILE_TEXT)
-          return { type: 'tile', title: cutText(x.title, TILE_TEXT), subtitle: by || undefined, portrait, ...(image ? { image } : {}), action: { route: `item/${src}/${list}/${key}` } }
-        })
-      },
+      ...drawn({ title, about, items: today, count: r.items.length, kind: q.kind, name: def.name, route }),
+      ...rest,
       ...failed,
       // the button stays while its page is read, so focus does too; pressing it again asks nothing twice
       ...(!failed.length && r.more && room ? [{ type: 'row', children: [read(`more ${title}`)] }] : []),
@@ -321,69 +438,73 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   // a film's poster as Mote draws it in Movies, while lookups are on; else the picture its source gives
   const pictureOf = f => f.imdb && page?.posters?.() ? 'poster:' + f.imdb : f.poster || f.thumb || null
 
-  // A list whose answer is kept: rows (its site has no pictures), when they were read, and the button that asks for
-  // newer ones once the site may be asked again.
-  function keptView (src, list, q, r) {
+  // A list whose answer is kept: its titles, when they were read, and the button that asks for newer ones once the site
+  // may be asked again.
+  function keptView (src, list, q, r, today, rest, route) {
     const def = pkg.sources[src]
-    const head = [{ type: 'heading', level: 2, text: q.label, ...(q.about ? { about: q.about } : {}), ...(r.items.length ? { count: r.items.length } : {}) }]
+    if (!r.items.length && !q.onPress && (r.loading || !r.opened)) return [{ type: 'shelf', title: q.label, about: q.about || undefined, waiting: `asking ${def.name}…` }]
+    const head = r.items.length ? [...drawn({ title: q.label, about: q.about || undefined, items: today, count: r.items.length, kind: q.kind, name: def.name, route }), ...rest] : [{ type: 'heading', level: 2, text: q.label, ...(q.about ? { about: q.about } : {}) }]
     if (r.loading) head.push({ type: 'text', tone: 'dim', text: `asking ${def.name}…` })
-    const rows = r.items.length
-      ? [{
-          type: 'list',
-          children: r.items.map(({ key, f }) => {
-            const who = people(f)
-            return { type: 'item', icon: f.kind === 'movie' ? 'video' : 'audio', title: cutText(who || f.title, TILE_TEXT), subtitle: who ? cutText(f.title, TILE_TEXT) : undefined, meta: [def.name], action: { route: `item/${src}/${list}/${key}` } }
-          })
-        }]
-      : []
-    if (r.loading) return [...head, ...rows]
+    if (r.loading) return head
     const foot = []
     const until = keep.wait(r.rec, q.reuse)
     const why = r.err || r.rec?.err
     if (why) foot.push({ type: 'notice', text: `${def.name}: ${why}` + (until ? `. It can be asked again at ${clockWords(until, clockNow())}.` : '') })
-    else if (r.rec?.items) foot.push({ type: 'text', tone: 'dim', size: 'small', text: `${rows.length ? '' : 'Nothing listed. '}Read ${clockWords(r.rec.at, clockNow())}.` })
+    else if (r.rec?.items) foot.push({ type: 'text', tone: 'dim', size: 'small', text: `${r.items.length ? '' : 'Nothing listed. '}Read ${clockWords(r.rec.at, clockNow())}.` })
     if (!reachable(q)) foot.push({ type: 'text', tone: 'dim', text: `${def.name} can only be read through the bridge.` })
-    else if (!until) foot.push({ type: 'row', children: [{ type: 'button', label: rows.length ? 'look for newer ones' : `show ${q.label}`, style: 'secondary', small: true, action: { event: 'more', value: { source: src, list } } }] })
-    return [...head, ...rows, ...foot]
+    else if (!until) foot.push({ type: 'row', children: [{ type: 'button', label: r.items.length ? 'look for newer ones' : `show ${q.label}`, style: 'secondary', small: true, action: { event: 'more', value: { source: src, list } } }] })
+    return [...head, ...foot]
   }
 
   // The item an address names: on the pages read so far, on the first page when none was read yet, or, when it is
   // not listed there any more, what the definition's detail says of an item with that id.
-  async function itemOf (src, list, key, scope) {
-    const r = listOf(src, list)
+  // at: { source, list, key } on a shelf, { source, words, key } among what a search found.
+  const recordOf = at => at.list == null ? findOf(at.source, at.words) : written(at.source, at.list)
+  async function itemOf (at, scope) {
+    const { source: src, list, key } = at
+    const r = recordOf(at)
     const listed = () => r.items.find(x => x.key === key)?.f
-    // an address asks a site that is read rarely for nothing: only what is kept counts
-    if (keptList(src, list)) {
-      if (!r.opened) await readKept(src, list, false).catch(() => {})
-      return listed() || null
-    }
-    if (!r.page && !r.err) {
-      try { await readList(src, list) } catch (err) { if (wasStopped(err, scope)) throw halted() }
+    const kept = list != null && keptList(src, list)
+    if (kept) {
+      // an address asks a site that is read on a press only for nothing: only what is kept counts
+      if (!r.opened) await (r.loading || readKept(src, list, false)).catch(() => {})
+      if (listed() || kept.onPress) return listed() || null
+      // nor is a site asked that wants to be left alone for now, as any tab found out
+      const rec = await keep.read(keepKey(src, list)).catch(() => r.rec)
+      if (rec?.err && keep.wait(rec, kept.reuse)) return null
+    } else if (!r.page && !r.err && (list != null || at.words)) {
+      // of a search too: its rows say more than the detail does (the kind, the trackers)
+      try { await (list == null ? readFind(src, at.words) : readList(src, list)) } catch (err) { if (wasStopped(err, scope)) throw halted() }
     }
     if (scope?.aborted) throw halted()
     const f = listed() || r.found.get(key)
     if (f || !OWN_KEY.test(key)) return f || null
     const def = pkg.sources[src]
+    // a title of a further page, or no longer listed: by its id, with what the definition says of every row
+    const kind = list == null ? providerInput(at.words).kind : def.lists[list].kind
+    const known = { ...(kind ? { kind } : {}), ...source(src).fixed(list == null ? def.search : def.lists[list], key) }
     let full
-    try { full = await stoppable(signal => source(src).detail({ id: key, kind: def.lists[list].kind }, { signal }), null, scope) } catch (err) { throw wasStopped(err, scope) ? halted() : err }
+    try { full = await stoppable(signal => source(src).detail({ ...known, id: key }, { signal }), null, scope) } catch (err) { throw wasStopped(err, scope) ? halted() : err }
     if (!full?.title) return null
     r.found.set(key, full)
     return full
   }
 
-  async function itemView (t, src, list, key, scope = null) {
-    const back = { type: 'back', label: t.label, action: { route: '' } }
-    if (!t.shelves.some(s => s.source === src && s.list === list)) return { type: 'stack', children: [back, { type: 'empty', text: 'Not found.' }] }
+  const inTab = (t, at) => at.list == null ? searchable.includes(at.source) : t.shelves.some(s => s.source === at.source && s.list === at.list)
+  async function itemView (t, at, scope = null, words = at.words) {
+    const back = { type: 'back', label: words ? 'search' : t.label, action: { route: '', ...(words ? { q: words } : {}) } }
+    if (!inTab(t, at)) return { type: 'stack', children: [back, { type: 'empty', text: 'Not found.' }] }
     let f = null
     let why = ''
     // a site that did not answer has not said that the item is gone
-    try { f = await itemOf(src, list, key, scope) } catch (err) { if (wasStopped(err, scope)) throw err; why = String(err.message || err).slice(0, 200) }
-    if (!f) return { type: 'stack', children: [back, { type: 'empty', text: why || listOf(src, list).err || 'This item is no longer listed.' }] }
+    try { f = await itemOf(at, scope) } catch (err) { if (wasStopped(err, scope)) throw err; why = String(err.message || err).slice(0, 200) }
+    if (!f) return { type: 'stack', children: [back, { type: 'empty', text: why || recordOf(at).err || 'This item is no longer listed.' }] }
     const r = resultOf(f)
     const image = pictureOf(f)
     const portrait = !!f.imdb || undefined
     const lines = [people(f), [r.year, f.runtime ? clock(f.runtime) : null, f.language].filter(Boolean).join(' · '), (f.genres || []).slice(0, 5).join(', ')].filter(Boolean)
-    const value = { source: src, list, key }
+    const value = at
+    const square = !portrait && ['audiobook', 'album', 'track'].includes(f.kind) && image ? true : undefined
     const shared = f.infoHash ? sharedWords(page?.sharing?.(f, plugin.id, t.id)) : null
     const license = f.license ? licenseOf(f.license) : null
     // the press plays it, unless what it is does not play
@@ -397,6 +518,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
           title: r.title,
           lines,
           portrait,
+          square,
           ...(image ? { image } : {}),
           children: [{ type: 'row', children: [{ type: 'button', ...main }, { type: 'button', label: 'add to library', style: 'secondary', action: { event: 'add', value } }] }, ...(shared ? [shared] : [])]
         },
@@ -409,23 +531,26 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
 
   // "more" (or "try again") under a shelf, or open or add on an item's screen: complete the result, then the page
   // acts on it
-  async function event ({ tab, event: name, value }, { signal } = {}) {
+  async function event ({ tab, event: name, value, values }, { signal } = {}) {
     const t = tabOf(tab)
-    if (!['open', 'play', 'add', 'more'].includes(name)) return
+    if (name === 'search') { page?.words?.(plugin.id, t.id, wordsOf(values?.q)); return }
+    if (!['open', 'play', 'add', 'more', 'all'].includes(name)) return
     const src = String(value?.source || '')
-    const list = String(value?.list || '')
-    if (!t.shelves.some(s => s.source === src && s.list === list)) throw new PluginError('not-found', 'no such shelf')
+    const at = { source: src, key: String(value?.key ?? ''), ...(value?.words == null ? { list: String(value?.list || '') } : { words: wordsOf(value.words) }) }
+    if (!inTab(t, at)) throw new PluginError('not-found', 'no such shelf')
+    const { list } = at
+    if (name === 'all') { recordOf(at).all = true; return }
     if (name === 'more') {
-      const r = listOf(src, list)
+      const r = recordOf(at)
+      if (list == null) { if (at.words && (!r.page || r.more)) askFind(t, src, at.words); return }
       // not awaited: the screen says it is being read, and is told when it is there
       if (keptList(src, list) ? reachable(keptList(src, list)) : !r.page || r.more) readList(src, list).then(() => {}, () => {}).then(() => page?.changed?.(plugin.id, t.id))
       return
     }
     if (!page) throw new PluginError('unsupported', 'not available here')
-    const key = String(value?.key ?? '')
-    const f = await itemOf(src, list, key, signal)
+    const f = await itemOf(at, signal)
     if (!f) throw new PluginError('not-found', 'This item is no longer listed.')
-    const full = await complete(src, list, key, f, signal)
+    const full = await complete(at, f, signal)
     // the caller gave up (its deadline passed) while the detail was read: the page does not act after
     // it has already said the action failed
     if (signal?.aborted) throw halted()
@@ -435,10 +560,11 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   // The rest of a listed item, asked for once: presses that overlap share it, and a later one finds it read. What was
   // written down or read before does when the site does not answer now. Of a site read rarely a .torrent is fetched
   // once, also after a reload, and not again soon after it failed.
-  function complete (src, list, key, f, signal) {
-    const at = `${src}/${list}/${key}`
-    const kept = keptList(src, list)
-    const r = listOf(src, list)
+  function complete (place, f, signal) {
+    const { source: src, list, key } = place
+    const at = list == null ? `${src}?${place.words}/${key}` : `${src}/${list}/${key}`
+    const kept = list != null && keptList(src, list)
+    const r = recordOf(place)
     if (f.infoHash && (kept || r.done.has(key))) return f
     if (completing.has(at)) return completing.get(at)
     const work = (async () => {

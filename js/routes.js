@@ -289,5 +289,6 @@ export const href = {
   on: id => '#/devices/' + id,
   backup: () => '#/settings/backup',
   playback: () => '#/settings/playback',
-  plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
+  // q: the words of a search in the tab
+  plugin: (pid, tab, path = '', q = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '') + (q ? '?q=' + enc(q) : '')
 }
