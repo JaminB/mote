@@ -3,7 +3,8 @@
 // Torrent data is cached on disk (verified by piece hash) under a directory the bridge
 // chooses; `--no-cache` keeps the old behaviour (temp dir, wiped on exit).
 //
-// This is the library, and by `include!` in `main.rs` also the program.
+// This is the library, and by `include!` in `main.rs` also the program. `program` is all that one
+// needs; `host` is for an app that has the bridge inside.
 
 #[macro_use]
 mod log;
@@ -13,6 +14,8 @@ mod downloads;
 mod fetch;
 mod health;
 mod healthnet;
+#[allow(dead_code)] // the program has no host
+pub mod host;
 mod install;
 mod library;
 mod licenses;
@@ -346,8 +349,92 @@ struct Restart {
     token: String,
     /// A new token (`POST /pairing/rotate`): the new process opens its pairing link.
     open: bool,
+}
+
+/// What a run must not let go of before its runtime, and so every task and open file, has ended: another
+/// run on the same data directory begins as soon as it is free.
+#[derive(Default)]
+struct Held {
     lock: Option<std::fs::File>,
-    index: Arc<store::IndexFile>,
+    index: Option<Arc<store::IndexFile>>,
+    /// In an app: the API's port, kept through a restart until the next run listens on it (`listen_on`), and
+    /// after a failure until the app has put the page away.
+    #[cfg(unix)]
+    port: Option<std::os::fd::OwnedFd>,
+}
+
+impl Held {
+    /// The index and the lock; not the port.
+    fn free(&mut self) {
+        // a save the shutdown did not wait for must not land on the next run's index
+        if let Some(i) = self.index.take() {
+            i.stop();
+        }
+        self.lock = None;
+    }
+
+    #[cfg(unix)]
+    fn keep_port(&mut self, l: &tokio::net::TcpListener) {
+        use std::os::fd::AsFd;
+        match l.as_fd().try_clone_to_owned() {
+            Ok(p) => self.port = Some(p),
+            Err(e) => elogln!("The port cannot be kept through a restart or a failure: {e}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn free_port(&mut self) {
+        self.port = None;
+    }
+
+    #[cfg(not(unix))]
+    fn free_port(&mut self) {}
+
+    #[cfg(not(unix))]
+    fn keep_port(&mut self, _: &tokio::net::TcpListener) {}
+
+    /// The program's run is over: only a restart keeps the lock until the runtime has ended. A bridge started
+    /// right after a quit gets the directory at once.
+    fn after_run<E>(&mut self, r: &Result<Option<Restart>, E>) {
+        if !matches!(r, Ok(Some(_))) {
+            self.lock = None;
+        }
+    }
+}
+
+/// Compiled as the released program, which has no app around it: what only an app needs (`Start::host`) is
+/// then left out of the file. Cargo names a program to the compiler, a library never.
+const PROGRAM: bool = option_env!("CARGO_BIN_NAME").is_some() && !cfg!(test);
+
+/// How `run` is started: as the program, or inside an app (`host`).
+struct Start<'a> {
+    state: install::State,
+    install_target: Option<PathBuf>,
+    exe: PathBuf,
+    flags: Flags,
+    host: Option<&'a host::Link>,
+}
+
+/// `None` in the program, known when it is compiled.
+#[inline(always)]
+fn app_only<T>(host: Option<T>) -> Option<T> {
+    if PROGRAM {
+        None
+    } else {
+        host
+    }
+}
+
+impl<'a> Start<'a> {
+    fn embedded(link: &'a host::Link, flags: Flags) -> Start<'a> {
+        Start {
+            state: install::State::Embedded,
+            install_target: None,
+            exe: PathBuf::new(),
+            flags,
+            host: Some(link),
+        }
+    }
 }
 
 /// Set only by a restart after `POST /pairing/rotate`: open the new pairing link.
@@ -501,7 +588,16 @@ pub fn program() -> Result<(), String> {
         }
     }
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    let restart = rt.block_on(run(state, target, exe, flags));
+    let mut held = Held::default();
+    let start = Start {
+        state,
+        install_target: target,
+        exe,
+        flags,
+        host: None,
+    };
+    let restart = rt.block_on(run(start, &mut held));
+    held.after_run(&restart);
     // every task (housekeeping, librqbit's own, open file handles) ends with the runtime, before the
     // data directory lock is released: the new process must never share the cache with this one
     rt.shutdown_timeout(Duration::from_secs(10));
@@ -511,9 +607,7 @@ pub fn program() -> Result<(), String> {
     }
     log::flush(Duration::from_secs(1));
     if let Some(r) = restart? {
-        // a save the shutdown did not wait for must not land on the new process's index
-        r.index.stop();
-        drop(r.lock);
+        held.free();
         if let Err(e) = relaunch(&r.exe, r.port, &r.token, r.open) {
             // nothing else will say why the bridge did not come back
             log::line(log::Level::Error, &e);
@@ -564,17 +658,26 @@ fn install_copy(
     Ok(place)
 }
 
-async fn run(
-    state: install::State,
-    install_target: Option<PathBuf>,
-    exe: PathBuf,
-    flags: Flags,
-) -> Result<Option<Restart>, String> {
-    let (site, origins) = sites(flags.site.clone(), SITE, SITE_ALSO);
+async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, String> {
+    let Start {
+        state,
+        install_target,
+        exe,
+        flags,
+        host,
+    } = start;
+    let (site, origins) = match app_only(host) {
+        Some(h) => (h.site.clone(), vec![h.origin.clone()]),
+        None => sites(flags.site.clone(), SITE, SITE_ALSO),
+    };
     let resume = flags.resume.clone();
     let tmp = std::env::temp_dir();
-    sweep_stale(&tmp);
-    let (dirs, persistent, limit, lock, held_by) = choose_dirs(&tmp, &flags).await?;
+    if app_only(host).is_none() {
+        sweep_stale(&tmp);
+    }
+    let (dirs, persistent, limit, lock, held_by) =
+        choose_dirs(&tmp, &flags, app_only(host).is_some()).await?;
+    held.lock = lock;
     // a log only in our own data directory, like dht.json: none in a temporary run (and never in the
     // directory of the bridge that holds it)
     if persistent {
@@ -620,7 +723,9 @@ async fn run(
     // The pairing is remembered (pairing.json): the same token every start, and the same port when
     // it is free, so a page stays paired across logins. Read before the session starts: the
     // incoming port must not be the API's (`port_clash`), nor the share listener's.
-    let saved_pair = persistent.then(|| pairing::load(&dirs.data)).flatten();
+    // In an app nothing is remembered: its token must never be on disk, and is another each start.
+    let remember = persistent && app_only(host).is_none();
+    let saved_pair = remember.then(|| pairing::load(&dirs.data)).flatten();
     let shares = persistent
         .then(|| {
             share::load_file(
@@ -661,6 +766,7 @@ async fn run(
     // Once, before librqbit opens anything: the peer limit is sized from what this leaves after
     // the files the library's torrents will hold (and the listener's sockets).
     let store = store::Store::new(dirs.clone(), persistent, limit);
+    held.index = Some(store.file.clone());
     let files = library_files(&store.index.lock().unwrap());
     let open = raise_nofile();
     let reserve = listener_files(listen.is_some());
@@ -696,19 +802,24 @@ async fn run(
         _ => pairing::new_token(),
     };
     let bind_ip: [u8; 4] = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
+    let shared = app_only(host).is_some();
     let listener = match (&resume, &saved_pair) {
-        (Some((p, _)), _) => bind(bind_ip, Some(*p), 50).await?,
-        (None, Some((p, _))) => match bind(bind_ip, Some(*p), 1).await {
+        (Some((p, _)), _) => bind(bind_ip, Some(*p), 50, shared).await?,
+        (None, Some((p, _))) => match bind(bind_ip, Some(*p), 1, shared).await {
             Ok(l) => l,
-            Err(_) => bind(bind_ip, None, 1).await?,
+            Err(_) => bind(bind_ip, None, 1, shared).await?,
         },
-        _ => bind(bind_ip, None, 1).await?,
+        _ => bind(bind_ip, None, 1, shared).await?,
     };
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    if persistent && saved_pair.as_ref() != Some(&(port, token.clone())) {
+    if remember && saved_pair.as_ref() != Some(&(port, token.clone())) {
         if let Err(e) = pairing::save(&dirs.data, port, &token) {
             elogln!("pairing: could not save it ({e}); the page pairs again next start");
         }
+    }
+    if let Some(h) = app_only(host) {
+        held.keep_port(&listener);
+        h.listening(port, &token);
     }
 
     let app = Arc::new(App {
@@ -815,21 +926,28 @@ async fn run(
             logln!("Restarted by the page, which stays paired.");
         }
         #[cfg(unix)]
-        logln!(
-            "Ctrl+C no longer reaches this bridge from this terminal; stop it with: kill {}",
-            std::process::id()
-        );
+        if app_only(host).is_none() {
+            logln!(
+                "Ctrl+C no longer reaches this bridge from this terminal; stop it with: kill {}",
+                std::process::id()
+            );
+        }
     }
     if lan && !locks.lan {
         logln!("LAN mode was turned on in the bridge settings (from the page).");
     }
     let open = flags.open_pairing || !(flags.no_open || flags.autostart);
-    let quiet = flags.autostart || flags.background;
-    logln!(
-        "Mote bridge running on {}:{port}\n{}",
-        if lan { "0.0.0.0" } else { "127.0.0.1" },
-        pairing_line(quiet, open, &link)
-    );
+    let quiet = flags.autostart || flags.background || app_only(host).is_some();
+    if app_only(host).is_some() {
+        // neither the port nor the link: they are the app's alone
+        logln!("Mote bridge running in its app");
+    } else {
+        logln!(
+            "Mote bridge running on {}:{port}\n{}",
+            if lan { "0.0.0.0" } else { "127.0.0.1" },
+            pairing_line(quiet, open, &link)
+        );
+    }
     if persistent {
         logln_at!(
             &format!("Cache limit {:.2} GB", limit as f64 / 1e9),
@@ -878,9 +996,12 @@ async fn run(
     let mut restart = false;
     tokio::select! {
         r = server => { if let Err(e) = r { elogln!("server: {e}"); } }
-        _ = shutdown() => {}
+        _ = asked_to_end(host) => {}
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
+    }
+    if let Some(h) = app_only(host) {
+        h.ending(restart);
     }
     // keep copies run without `ops`: told to stop, each ends within a block (1 MiB) and takes its
     // part away; the runtime's shutdown waits up to 10 s for their blocking tasks
@@ -910,8 +1031,6 @@ async fn run(
         port,
         open: next.is_some(),
         token: next.unwrap_or(token),
-        lock,
-        index: app.store.file.clone(),
     }))
 }
 
@@ -1027,10 +1146,11 @@ async fn bind(
     ip: [u8; 4],
     port: Option<u16>,
     tries: u32,
+    shared: bool,
 ) -> Result<tokio::net::TcpListener, String> {
     let mut tries = tries.max(1);
     loop {
-        match tokio::net::TcpListener::bind(SocketAddr::from((ip, port.unwrap_or(0)))).await {
+        match listen_on(SocketAddr::from((ip, port.unwrap_or(0))), shared).await {
             Ok(l) => return Ok(l),
             Err(e) if tries <= 1 => return Err(e.to_string()),
             Err(_) => {
@@ -1041,11 +1161,28 @@ async fn bind(
     }
 }
 
+/// `shared` (in an app): while the port is still held from before a restart. The system allows that only
+/// to the same user, which on Android is the same app.
+async fn listen_on(at: SocketAddr, shared: bool) -> std::io::Result<tokio::net::TcpListener> {
+    #[cfg(unix)]
+    if shared && !PROGRAM {
+        let s = tokio::net::TcpSocket::new_v4()?;
+        s.set_reuseaddr(true)?;
+        s.set_reuseport(true)?;
+        s.bind(at)?;
+        return s.listen(1024);
+    }
+    let _ = shared;
+    tokio::net::TcpListener::bind(at).await
+}
+
 /// Directories, whether they persist, the cache limit, and the lock that keeps a second
-/// bridge out of them (a second bridge falls back to a private temp dir).
+/// bridge out of them (a second bridge falls back to a private temp dir; `hosted`, in an app, it is an
+/// error).
 async fn choose_dirs(
     tmp: &Path,
     flags: &Flags,
+    hosted: bool,
 ) -> Result<(paths::Dirs, bool, u64, Option<std::fs::File>, Option<u32>), String> {
     let limit = match &flags.cache_limit {
         Some(s) => paths::parse_size(s).ok_or(format!("--cache-limit: cannot read {s:?}"))?,
@@ -1091,6 +1228,10 @@ async fn choose_dirs(
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
+    if !locked && hosted && !PROGRAM {
+        // a run beside the app's own list would look like an empty one
+        return Err(host::IN_USE.into());
+    }
     if !locked {
         let held_by = std::fs::read_to_string(dirs.data.join(paths::PID_FILE))
             .ok()
@@ -1636,6 +1777,14 @@ async fn start_session(
         || set_aside_session(cache_dir, api::now()),
     )
     .await
+}
+
+/// The app's word inside one, else the system's.
+async fn asked_to_end(host: Option<&host::Link>) {
+    match app_only(host) {
+        Some(h) => h.stopped().await,
+        None => shutdown().await,
+    }
 }
 
 async fn shutdown() {
@@ -2712,6 +2861,43 @@ mod tests {
             line(OpenFiles::Assumed("denied".into()), None, 0).unwrap(),
             "Files: could not raise or read the open-file limit (denied); assuming 256; peers per torrent limited to 32"
         );
+    }
+
+    #[test]
+    fn a_quit_lets_the_next_bridge_in_at_once_and_a_restart_does_not() {
+        let d = std::env::temp_dir().join(format!("mote-after-run-{}", std::process::id()));
+        let open = || std::fs::File::create(&d).unwrap();
+        let held = || {
+            let lock = open();
+            lock.try_lock().unwrap();
+            Held {
+                lock: Some(lock),
+                ..Default::default()
+            }
+        };
+        let free = || open().try_lock().is_ok();
+        let again = Restart {
+            exe: PathBuf::new(),
+            port: 1,
+            token: String::new(),
+            open: false,
+        };
+        let mut h = held();
+        h.after_run(&Ok::<_, String>(Some(again)));
+        assert!(!free(), "until the runtime has ended");
+        drop(h);
+        for r in [Ok(None), Err("broken".to_string())] {
+            let mut h = held();
+            h.after_run(&r);
+            assert!(free());
+        }
+        let start = include_str!("lib.rs")
+            .split("pub fn program()")
+            .nth(1)
+            .unwrap();
+        let at = |s: &str| start.find(s).unwrap();
+        assert!(at("held.after_run(&restart)") < at("rt.shutdown_timeout("));
+        let _ = std::fs::remove_file(&d);
     }
 
     #[test]

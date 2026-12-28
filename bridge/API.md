@@ -1352,11 +1352,12 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   there also while sharing is off.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
-  (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
+  (Android, in Termux) or `embedded` (inside Mote's Android app, which owns the bridge). `path`: the program's
+  path, for display only; `null` when `embedded`. `autostart.supported`: this copy can start
   at login; `on`: the entry is there and names this program.
 - `update` (0.6): see [`POST /update`](#post-tokenupdate). `can`/`why`: whether this bridge can update
   itself (`why`: `not installed`, `development build`, `unsupported system`, `no release key`,
-  `no data directory`). `phase`: `idle`, `checking`, `downloading`, `verifying`, `ready`,
+  `no data directory`, and `host`: it comes with the app). `phase`: `idle`, `checking`, `downloading`, `verifying`, `ready`,
   `restarting`, `failed`. `found`: the signed version being installed. `result`: `latest` after a
   check found nothing newer. `error`: `network`, `signature` (unsigned, tampered, or a checksum that
   does not match), `replace` (the new program would not run or could not be put in place), `system`
@@ -1540,6 +1541,10 @@ page. On Linux and macOS the new process is no longer the terminal's foreground 
 
 Added in 0.6. No body (`400` otherwise). Answers `202 {"quitting": true}`, then shuts down as Ctrl+C
 does. The installed bridge starts again at the next login if start at login is on.
+
+Inside Mote's app (`install.state` `embedded`) this route, `/pairing/rotate` and `/update` answer
+`409 {"error": "the app owns this bridge"}`: the app starts and stops the bridge, hands out a new token at each
+start and brings a new version with itself.
 
 ### `POST /{token}/pairing/rotate`
 
