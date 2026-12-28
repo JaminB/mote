@@ -2,10 +2,11 @@
 <resources>
     <string name="app_name">Mote</string>
     <string name="try_again">Try again</string>
+    <string name="start_again">Start again</string>
     <string name="no_library">This build of Mote has no bridge for this device.</string>
-    <string name="bridge_busy">Another copy of Mote is still using its files. Wait a few seconds, then try again.</string>
+    <string name="bridge_busy">The bridge has not finished its last work yet. Wait a few seconds, then try again.</string>
     <string name="bridge_failed">The bridge did not start: %1$s</string>
-    <string name="bridge_gone">The bridge stopped.</string>
+    <string name="bridge_gone">The bridge stopped. What you downloaded is still there.</string>
     <string name="no_webview">Mote needs Android System WebView. Install it or turn it on, then try again.</string>
     <string name="old_webview">Android System WebView is too old for Mote. Update it, then try again.</string>
     <string name="page_gone">The page stopped, perhaps because the device ran out of memory.</string>

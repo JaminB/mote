@@ -70,6 +70,14 @@ describe('the Android project', () => {
     expect([...xml.matchAll(/<domain [^>]*>([^<]*)</g)].map(m => m[1])).toEqual(['127.0.0.1'])
     expect(xml).toContain('<base-config cleartextTrafficPermitted="false" />')
   })
+  it('leaves every kind of data out of a backup and out of a move to a new phone', () => {
+    const all = ['root', 'file', 'database', 'sharedpref', 'external', 'device_root', 'device_file', 'device_database', 'device_sharedpref']
+    const left = xml => [...xml.matchAll(/<exclude domain="(\w+)" path="\." \/>/g)].map(m => m[1])
+    const rules = read('app/src/main/res/xml/data_extraction_rules.xml')
+    for (const part of ['cloud-backup', 'device-transfer']) expect(left(rules.split(`<${part}>`)[1].split(`</${part}>`)[0])).toEqual(all)
+    expect(left(read('app/src/main/res/xml/backup_rules.xml'))).toEqual(all)
+    expect(rules + read('app/src/main/res/xml/backup_rules.xml')).not.toContain('<include')
+  })
   it('pins the wrapper\'s download by its checksum', () => {
     expect(read('gradle/wrapper/gradle-wrapper.properties')).toMatch(/^distributionSha256Sum=[0-9a-f]{64}$/m)
   })

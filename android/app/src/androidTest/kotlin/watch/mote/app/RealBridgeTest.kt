@@ -79,6 +79,7 @@ class RealBridgeTest : OnScreen() {
     val kept = device.targetContext.filesDir.resolve("bridge").walkTopDown().filter { it.isFile }.toList()
     assertFalse("no data was written", kept.isEmpty())
     for (f in kept) assertFalse("the token is in ${f.name}", old in f.readText(Charsets.ISO_8859_1))
+    assertFalse("the token is in the device's log", old in shell("logcat -d"))
     open()
     connected()
     assertNotEquals(old, token())

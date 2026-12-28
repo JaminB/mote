@@ -16,6 +16,7 @@ on:
       - 'remote/**'
       - 'docs/**'
       - 'scripts/**'
+      - 'test/fixtures/hostile-android/**'
       - '.github/workflows/android.yml'
   pull_request:
     paths: *parts
@@ -130,10 +131,14 @@ jobs:
           if-no-files-found: ignore
 
   emulator:
-    name: On an emulator
+    name: On an emulator (API ${{ matrix.api }})
     needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 29] # 29: a WebView too old for Mote, which must say so
     steps:
       - uses: actions/checkout@v7
       - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
@@ -161,7 +166,7 @@ jobs:
         run: ./gradlew --no-daemon -Pmote.abis=x86_64 assembleGithubDebug assembleGithubDebugAndroidTest
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           disable-animations: true
@@ -170,6 +175,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: emulator
+          name: emulator-${{ matrix.api }}
           path: emulator-out
           if-no-files-found: ignore

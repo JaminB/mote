@@ -52,7 +52,22 @@ sealed interface Started {
   /** code: one of the library's, or "library" (there is none for this device), or "answer" (not understood). */
   data class Failed(val code: String, val message: String) : Started
 
+  /** Which words the user gets; each has "try again" and nothing repeats itself. */
+  enum class Why { NO_LIBRARY, STILL_BUSY, OTHER }
+
   companion object {
+    fun why(code: String): Why = when (code) {
+      "library" -> Why.NO_LIBRARY
+      "busy", "running", "stopped" -> Why.STILL_BUSY // the last run, or a write on a slow card, has not ended yet
+      else -> Why.OTHER
+    }
+
+    /** Why a stop did not stop it, or null when it did. */
+    fun stopped(answer: String?): Failed? {
+      if (answer?.let(Json::readObject)?.get("ok") == true) return null
+      return read(answer) as? Failed ?: Failed("answer", "")
+    }
+
     fun read(answer: String?): Started {
       if (answer == null) return Failed("panic", "")
       val a = Json.readObject(answer) ?: return Failed("answer", "")
@@ -88,7 +103,8 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
       val l = lib ?: library().also { lib = it }
       val first = Started.read(l.start(config().json()))
       // one that nobody here started: its token is lost, so it is of no use
-      if (first is Started.Failed && first.code == "running") { l.stop(); Started.read(l.start(config().json())) } else first
+      // (once, never in a loop: a stop that fails is told in words)
+      if (first is Started.Failed && first.code == "running") Started.stopped(l.stop()) ?: Started.read(l.start(config().json())) else first
     } catch (_: LinkageError) { // no library in the APK for this processor, or one that does not fit
       Started.Failed("library", "")
     }

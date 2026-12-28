@@ -18,7 +18,13 @@ class PageFiles(private val assets: AssetManager) : WebViewAssetLoader.PathHandl
     val asset = Page.asset(path) ?: return missing()
     return try {
       // no-store: the next version of the app answers the same addresses with other files
-      val headers = mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff")
+      // the policy: the WebView does not ask PageClient before a frame loads a site. The one frame there is, a plugin's sandbox,
+      // is written by the page itself (srcdoc), takes this policy over and can then load nothing either.
+      val headers = mapOf(
+        "Cache-Control" to "no-store",
+        "X-Content-Type-Options" to "nosniff",
+        "Content-Security-Policy" to "frame-src 'none'; object-src 'none'; base-uri 'none'",
+      )
       WebResourceResponse(asset.mime, asset.charset, 200, "OK", headers, assets.open(asset.name))
     } catch (_: IOException) {
       missing()

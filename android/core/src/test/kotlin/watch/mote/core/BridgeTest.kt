@@ -23,7 +23,8 @@ private class FakeLib(var answers: List<String> = emptyList()) : BridgeLib {
     if ("\"ok\":true" in a) state = "running"
     return a
   }
-  override fun stop(): String { calls += "stop"; state = "stopped"; return """{"v":1,"ok":true}""" }
+  var stops: String = """{"v":1,"ok":true}"""
+  override fun stop(): String { calls += "stop"; if ("false" in stops) return stops; state = "stopped"; return """{"v":1,"ok":true}""" }
   val changes = ArrayDeque<String>()
   override fun waitForChange(seq: Long) = changes.removeFirstOrNull()?.also { calls += "after $seq" }
   override fun status() = """{"v":1,"seq":1,"state":"$state","port":null,"error":null}"""
@@ -106,6 +107,29 @@ class BridgeTest {
     val lib = FakeLib(listOf(failed("running")))
     assertTrue(keeper(lib).open("x") is Started.Running)
     assertEquals(listOf("start", "stop", "start"), lib.calls)
+  }
+
+  @Test fun `a stop that fails is told, and nothing is tried in a loop`() {
+    val lib = FakeLib(listOf(failed("running"), failed("running")))
+    lib.stops = failed("busy")
+    val k = keeper(lib)
+    assertEquals(Started.Failed("busy", "words"), k.open("x"))
+    assertEquals(listOf("start", "stop"), lib.calls)
+    lib.stops = """{"v":1,"ok":true}"""
+    assertTrue(k.open("x") is Started.Running) // the user pressed "try again"
+  }
+
+  @Test fun `reads the answer to a stop`() {
+    assertNull(Started.stopped("""{"v":1,"ok":true}"""))
+    assertEquals(Started.Failed("busy", "words"), Started.stopped(failed("busy")))
+    assertEquals(Started.Failed("panic", ""), Started.stopped(null))
+    assertEquals(Started.Failed("answer", ""), Started.stopped("no"))
+  }
+
+  @Test fun `each failure has its words`() {
+    assertEquals(Started.Why.NO_LIBRARY, Started.why("library"))
+    for (c in listOf("busy", "running", "stopped")) assertEquals(Started.Why.STILL_BUSY, Started.why(c))
+    for (c in listOf("start", "panic", "config", "answer", "new")) assertEquals(Started.Why.OTHER, Started.why(c))
   }
 
   @Test fun `a failure is told and holds nothing`() {

@@ -58,7 +58,7 @@ class MainActivity : Activity() {
 
   // The page is never open without its bridge: another app could take the port.
   private fun checkBridge() {
-    if (web != null && !app.bridgeAlive()) say(getString(R.string.bridge_gone))
+    if (web != null && !app.bridgeAlive()) say(getString(R.string.bridge_gone), R.string.start_again)
   }
 
   override fun onDestroy() {
@@ -75,10 +75,10 @@ class MainActivity : Activity() {
       if (isDestroyed) return@openBridge
       when (r) {
         is Started.Running -> show(r.pairing)
-        is Started.Failed -> say(when (r.code) {
-          "library" -> getString(R.string.no_library)
-          "busy" -> getString(R.string.bridge_busy)
-          else -> getString(R.string.bridge_failed, r.message.ifEmpty { r.code })
+        is Started.Failed -> say(when (Started.why(r.code)) {
+          Started.Why.NO_LIBRARY -> getString(R.string.no_library)
+          Started.Why.STILL_BUSY -> getString(R.string.bridge_busy)
+          Started.Why.OTHER -> getString(R.string.bridge_failed, r.message.ifEmpty { r.code })
         })
       }
     }
@@ -131,7 +131,8 @@ class MainActivity : Activity() {
     view.destroy()
   }
 
-  private fun say(text: String) {
+  /** The page goes before anything is said, and nothing starts again until the button is pressed. */
+  private fun say(text: String, button: Int = R.string.try_again) {
     drop()
     root.removeAllViews()
     val pad = (24 * resources.displayMetrics.density).toInt()
@@ -147,7 +148,7 @@ class MainActivity : Activity() {
       setTextColor(getColor(R.color.text))
     })
     column.addView(Button(this).apply {
-      setText(R.string.try_again)
+      setText(button)
       setOnClickListener { open() }
     }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = pad })
     root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))

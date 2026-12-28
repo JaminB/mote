@@ -9,6 +9,7 @@ import watch.mote.bridge.NativeBridge
 import watch.mote.core.BridgeConfig
 import watch.mote.core.BridgeKeeper
 import watch.mote.core.BridgeLib
+import watch.mote.core.Place
 import watch.mote.core.Started
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -30,7 +31,12 @@ open class MoteApp : Application() {
 
   private fun config(): BridgeConfig {
     val inside = filesDir
-    val roomy = getExternalFilesDir(null) ?: inside // the app's own folder too, never a shared one
+    val outside = getExternalFilesDir(null) // the app's own folder there, never a shared one; null: not there now
+    val note = inside.resolve("place") // in the private storage: another app must not decide this
+    val chosen = if (note.isFile) note.readText().trim() else null
+    val place = Place.choose(Build.VERSION.SDK_INT, inside.usableSpace, outside?.usableSpace, chosen)
+    if (chosen == null && outside != null) note.writeText(place.word)
+    val roomy = if (place == Place.OUTSIDE && outside != null) outside else inside
     val name = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
     return BridgeConfig(inside.resolve("bridge").path, roomy.resolve("cache").path, roomy.resolve("keep").path, name)
   }

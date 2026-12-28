@@ -23,7 +23,13 @@ class TestApp : MoteApp() {
 
 /** NOT the bridge: a loopback server that knows one address, to prove how the page reaches one from the WebView. */
 object FakeBridge : BridgeLib {
-  const val TOKEN = "00112233445566778899aabbccddeeff"
+  /** Each token starts so (emulator.sh looks for it in the device's log) and is another at each start. */
+  private const val HEAD = "00112233445566778899aabb"
+  @Volatile var token = ""
+    private set
+  @Volatile var starts = 0
+    private set
+  @Volatile private var broken = false
   val seen = CopyOnWriteArrayList<String>() // "<Host> <Origin> <path>" of each request
   @Volatile private var server: ServerSocket? = null
   @Volatile private var now = 0L
@@ -31,10 +37,13 @@ object FakeBridge : BridgeLib {
 
   override fun start(config: String): String {
     val s = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    broken = false
+    starts++
+    token = HEAD + "%08x".format(starts)
     server = s
     now++
     thread(isDaemon = true) { while (true) { val c = try { s.accept() } catch (_: Exception) { break }; thread(isDaemon = true) { answer(c) } } }
-    return """{"v":1,"ok":true,"port":${s.localPort},"token":"$TOKEN","bridge":"0.0.0"}"""
+    return """{"v":1,"ok":true,"port":${s.localPort},"token":"$token","bridge":"0.0.0"}"""
   }
 
   private fun answer(c: java.net.Socket) = c.use {
@@ -43,16 +52,18 @@ object FakeBridge : BridgeLib {
     fun header(name: String) = lines.firstOrNull { l -> l.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim()
     val path = lines[0].split(' ')[1]
     seen += "${header("Host")} ${header("Origin")} $path"
-    val (code, body) = if (path == "/$TOKEN/ping") "200 OK" to "pong" else "404 Not Found" to ""
+    val (code, body) = if (path == "/$token/ping") "200 OK" to "pong" else "404 Not Found" to ""
     it.getOutputStream().write(
       "HTTP/1.1 $code\r\nAccess-Control-Allow-Origin: https://appassets.androidplatform.net\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray(),
     )
   }
 
   override fun stop(): String { server?.close(); server = null; now++; return """{"v":1,"ok":true}""" }
+  /** As when the bridge breaks down by itself: its port is free. */
+  fun breakDown() { broken = true; stop() }
   override fun waitForChange(seq: Long): String { // a change is seen within a moment
     while (now == seq) Thread.sleep(50)
     return status()
   }
-  override fun status() = """{"v":1,"seq":$now,"state":"${if (server == null) "stopped" else "running"}","port":null,"error":null}"""
+  override fun status() = """{"v":1,"seq":$now,"state":"${if (broken) "failed" else if (server == null) "stopped" else "running"}","port":null,"error":null}"""
 }

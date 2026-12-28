@@ -19,17 +19,26 @@ run () { # <class> [more arguments]
 
 adb logcat -c
 trap 'adb logcat -d > "$out/log.txt"' EXIT
-run PageTest
-if [ "$1" = yes ]; then
-  adb shell pm clear watch.mote.app.debug
-  run RealBridgeTest -e bridge real
-  adb shell pm clear watch.mote.app.debug
+bad=0
+if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 30 ]; then
+  run OldDeviceTest || bad=1
+else
+  run PageTest || bad=1
+  run HostileTest || bad=1
+  if [ "$1" = yes ]; then
+    adb shell pm clear watch.mote.app.debug
+    run RealBridgeTest -e bridge real || bad=1
+    mv "$out/HostileTest.txt" "$out/HostileTest-stand-in.txt"
+    run HostileTest -e bridge real || bad=1
+  fi
 fi
 
+adb shell pm clear watch.mote.app.debug
 adb shell am start -W -n watch.mote.app.debug/watch.mote.app.MainActivity
 sleep 20
 adb exec-out screencap -p > "$out/started.png"
 adb shell pidof watch.mote.app.debug
 # the tests' page knew the test server's token all along: the device's log must not
 adb logcat -d > "$out/log.txt"
-if grep -q 00112233445566778899aabbccddeeff "$out/log.txt"; then echo '::error::the token is in the log'; exit 1; fi
+if grep -q 00112233445566778899aabb "$out/log.txt"; then echo '::error::the token is in the log'; bad=1; fi
+exit $bad
