@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "mote"
-include(":core", ":app")
+include(":core", ":updater", ":app")

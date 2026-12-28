@@ -50,7 +50,7 @@ class Work(private val app: MoteApp) {
     app.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mote:work").apply { setReferenceCounted(false) }
   }
   private var screen: Screen? = null
-  private var doing = Doing(page = false)
+  @Volatile private var doing = Doing(page = false)
   private var pairing: Pairing? = null
   private var silent = 0
   private var seen = false
@@ -72,6 +72,9 @@ class Work(private val app: MoteApp) {
   internal var clock: () -> Long = SystemClock::elapsedRealtime
 
   val state get() = background.state()
+
+  /** Something plays, is fetched or written: as of the last look, a few seconds ago at most while Mote is in sight. From any thread. */
+  val busy get() = doing.run { playing || copies > 0 || fetching.files > 0 }
 
   /** Before the screen is gone this is what will hold afterwards: the WebView hears of that by itself. */
   fun playsOn() = if (seen) doing.playing else serving && !closing && Background.Kind.PLAYBACK in state.kinds

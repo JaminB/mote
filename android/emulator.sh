@@ -87,6 +87,46 @@ started () { # the app itself, as a user starts it
   adb shell pidof $app
 }
 
+version=$(node scripts/app-release.mjs version)
+code=$(node scripts/app-release.mjs code "$version") # next.apk's (android.yml)
+
+# Mote updates itself (UpdaterTest): from a server on this computer, with a note signed by a throwaway key. good: next.apk; foreign: the same
+# signed with another key; other: another app. $key: the public half.
+offers () {
+  local tools="$ANDROID_HOME/build-tools/36.0.0" dir=android/offers c
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  openssl genpkey -algorithm ed25519 -out "$dir/note.pem"
+  key=$(openssl pkey -in "$dir/note.pem" -pubout -outform DER | tail -c 32 | od -An -vtx1 | tr -d ' \n')
+  keytool -genkeypair -keystore "$dir/other.p12" -storetype PKCS12 -storepass throwaway -alias x -keyalg RSA -keysize 2048 -dname CN=x > /dev/null 2>&1
+  for c in good foreign other; do mkdir -p "$dir/$c/app-latest" "$dir/$c/app-v$version"; done
+  cp android/next.apk "$dir/good/app-v$version/mote-$version.apk"
+  "$tools/apksigner" sign --ks "$dir/other.p12" --ks-pass pass:throwaway --out "$dir/foreign/app-v$version/mote-$version.apk" android/next.apk
+  cp "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" "$dir/other/app-v$version/mote-$version.apk"
+  for c in good foreign other; do
+    MOTE_APP_NOTE_KEY=$(cat "$dir/note.pem") node scripts/app-release.mjs note "$dir/$c/app-v$version/mote-$version.apk" "$version" 2026-12-03 > "$dir/$c/app-latest/mote-app.manifest"
+  done
+  rm "$dir/note.pem" "$dir/other.p12"
+  python3 -m http.server 8899 --bind 127.0.0.1 --directory "$dir" > "$out/offers.txt" 2>&1 &
+  server=$!
+  trap 'kill $logs $server 2> /dev/null || true' EXIT
+  adb reverse tcp:8899 tcp:8899
+}
+# The last test presses "restart to finish": Android ends the app with the test in it, so nobody is left to say OK. What counts is the
+# version that is there afterwards, and that the test had no complaint before.
+updates () {
+  local i
+  adb shell am instrument -w -e bridge real -e key "$key" -e class "watch.mote.app.UpdaterTest#installs" $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/installs.txt" || true
+  if grep -q 'FAILURES!!!' "$out/installs.txt"; then return 1; fi
+  for i in $(seq 30); do
+    adb shell dumpsys package $app > "$out/updated.txt"
+    if grep -q "versionCode=$code " "$out/updated.txt"; then return 0; fi
+    sleep 2
+  done
+  echo '::error::Mote did not update itself'
+  return 1
+}
+
 bad=0
 if [ "$sdk" -lt 30 ]; then
   run OldDeviceTest || bad=1
@@ -116,8 +156,23 @@ else
   run UpdateTest#before "${with[@]}" || bad=1
   adb install -r android/next.apk || bad=1
   adb shell dumpsys package $app > "$out/package.txt"
-  grep -q 'versionCode=2 ' "$out/package.txt" || { echo '::error::the second build is not there'; bad=1; }
+  grep -q "versionCode=$code " "$out/package.txt" || { echo '::error::the second build is not there'; bad=1; }
   run UpdateTest#after "${with[@]}" || bad=1
+
+  if [ "$1" = yes ]; then # the same once more, but Mote does it
+    adb uninstall $app
+    adb install "$apks/github/debug/app-github-debug.apk" || bad=1
+    notes
+    offers
+    run UpdaterTest#refuses -e bridge real -e key "$key" || bad=1
+    run UpdaterTest#comesBack -e bridge real -e key "$key" || bad=1
+    adb shell pm clear $app
+    adb shell appops set $app REQUEST_INSTALL_PACKAGES allow # the user's yes in Android's settings
+    run UpdateTest#before "${with[@]}" || bad=1
+    updates || bad=1
+    run UpdateTest#after "${with[@]}" || bad=1
+    run UpdaterTest#keeps -e bridge real -e key "$key" || bad=1
+  fi
 fi
 
 once 'the start of the app' started || { echo '::error::the app did not start'; bad=1; }

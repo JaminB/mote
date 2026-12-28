@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updating">Saving, then Android closes Mote to install the new version. Open it again afterwards.</string>
+    <string name="back_to_page">Back to Mote</string>
+</resources>

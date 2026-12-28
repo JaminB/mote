@@ -147,7 +147,7 @@ A [plugin](plugins.md) can add more pictures; a small square stands before their
 
 A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen nothing is drawn, and nothing of the sound is captured until you choose a picture that moves.
 
-An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome only, not on a phone or with a remote.
+An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome. The moving pictures have also been tried in the Android test app, on one phone. Other phones and a remote have not been tried.
 
 ### The queue
 
