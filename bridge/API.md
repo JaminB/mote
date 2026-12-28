@@ -19,8 +19,9 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
 
 - Wrong or missing token: `404` with an empty body.
 - `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (with `--lan`, also `<IPv4>:<port>`). Otherwise `403`.
-- `Origin`, when present, must be the site (with `--lan`, also `http://<IPv4>:<site port>`). Otherwise `403`.
-- CORS allows `GET, POST, PUT, DELETE`, request headers `Range, Content-Type`, and exposes
+- `Origin`, when present, must be the site or, since 0.10.1, its second built-in address (`MOTE_SITE_ALSO`; none with
+  `--site`), compared whole: scheme, host and port (with `--lan`, also `http://<IPv4>:<site port>`). Otherwise `403`.
+- CORS names the origin that asked, never `*`, with `Vary: Origin`; it allows `GET, POST, PUT, DELETE`, request headers `Range, Content-Type`, and exposes
   `Content-Range, Content-Length, Accept-Ranges`. Preflights are answered.
 - Any request that passes the guard counts as "the page is in touch" (see the dead-man switch below).
 - One route has no token and no `Origin` check: `GET`/`HEAD /s/{ticket}/{name}`, for a media
@@ -1267,6 +1268,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
 {
   "version": "0.5.0", "os": "windows", "arch": "x86_64", "pid": 4120,
   "started": 1797800000, "uptime": 8040, "site": "https://jaminb.github.io/mote", "port": 50123,
+  "origins": [ "https://jaminb.github.io", "https://mote.watch" ],
   "lan": { "on": false, "address": null, "sitePort": null },
   "persistent": true,
   "dirs": { "data": "C:\\Users\\a\\AppData\\Local\\Mote", "cache": "…\\Cache", "keep": "…\\Downloads\\Mote" },
@@ -1301,6 +1303,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `peers`: peers connected now. `connecting` (0.8.0): peer connections being opened now, over the running
   torrents. `connects` (0.8.0): TCP connections to peers `tried` and `made` since librqbit's session started.
 - `lan.address`: the IPv4 address other devices use, only with LAN mode on.
+- `origins` (0.10.1): every origin this bridge answers beside the `--lan` ones: the site's, then its second built-in address; one
+  with `--site`. A page that offers to go on at Mote's other address looks here first.
 - `heldBy`: the process id of another bridge that holds the data directory, so this one runs in a
   temporary directory without settings (`null` otherwise). Read from `<data>/bridge.pid`.
 - `dirs`: for display only; the page can never send a path. `data` and `keep` are `null` without a
@@ -2247,7 +2251,7 @@ two bridges cannot be set to answer each other.
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--site <url>` | built-in `MOTE_SITE` | Page origin to pair with |
+| `--site <url>` | built-in `MOTE_SITE` | Page to pair with, and then the only origin answered: neither built-in one is |
 | `--no-open` | | Do not open the browser |
 | `--install` | | Install even when other flags are given (normally a copy started with flags runs where it is) |
 | `--no-install` | | Run from here; never install or update (also the environment variable `MOTE_NO_INSTALL`) |

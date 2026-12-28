@@ -62,7 +62,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    require one, and site data can be cleared or evicted while the app stays installed) that one
    page request carries the shared text to the server, and GitHub Pages logs it.
 8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
-   token, a loopback `Host` and the site's `Origin`, with exactly one exception: `GET`/`HEAD /s/{ticket}/{name}`
+   token, a loopback `Host` and the site's `Origin` (one of at most two built in, `MOTE_SITE` and `MOTE_SITE_ALSO`, compared
+   whole; with `--site` exactly that one: `sites` in `main.rs`), with exactly one exception: `GET`/`HEAD /s/{ticket}/{name}`
    (`tickets.rs`), which a media renderer on the LAN uses without the token or an `Origin`. It answers only
    with `--lan`, only for an IPv4-literal `Host` with the bridge's port, only to a private (RFC 1918) or loopback
    peer, never with CORS headers, and only for a live ticket: 128 bits from the OS RNG, issued by a token-guarded
@@ -276,7 +277,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
-9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
+9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `main.rs`, `cors`, the token
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `main.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
