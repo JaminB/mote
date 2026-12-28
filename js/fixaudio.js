@@ -161,6 +161,8 @@ export class PcmPlayer {
     this.ctx = new AudioContext({ sampleRate: SR })
     this.gain = this.ctx.createGain(); this.gain.connect(this.ctx.destination)
     this.gain.gain.value = this.v.muted ? 0 : this.v.volume
+    // a branch beside the way to the output, before the volume, where a picture may listen (soundtap.js): nothing goes on from it
+    try { this.bus = this.ctx.createGain() } catch { this.bus = null }
     this.clock = { t: -1, at: Date.now() }
   }
 
@@ -375,6 +377,7 @@ export class PcmPlayer {
       g.connect(this.gain); out = g
     }
     src.connect(out)
+    try { if (this.bus) (out === this.gain ? src : out).connect(this.bus) } catch { /* the picture's loss only */ }
     src.onended = () => { this.sources.delete(src); if (out !== this.gain) out.disconnect() }
     src.start(p.when, p.offset)
     this.sources.add(src); this.sched.add(i)
