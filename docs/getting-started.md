@@ -11,7 +11,7 @@ On a first visit, the home page says what Mote is and has a box for a link. Besi
 - **the bridge**: the button downloads it (Windows) or opens the commands for your system, and the steps come with it. **other systems** lists the rest, **I’ve started it** looks for the bridge again, and **continue without it** folds this part away. See [The bridge](bridge.md).
 - **plugins**: a tile for each plugin of Mote's own repository. A press adds that repository to your list and opens the usual question, which lists the plugin's access. Nothing is installed until you agree there. See [Plugins and sources](plugins.md).
 
-You can get the bridge later from the `webrtc` dot in the header.
+You can get the bridge later from the `webrtc` dot in the header. **about Mote** in the settings brings this page back when your library has taken its place.
 
 Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, open [`#/about`](https://jaminb.github.io/mote/#/about).
 

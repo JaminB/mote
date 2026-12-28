@@ -15,7 +15,7 @@ import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } f
 import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT } from './matchpick.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
-import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
+import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, pluginIn, elsewhere, FRONT_TEXT, FRONT_COLS } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
@@ -31,6 +31,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
+import { BOX_ONLY } from './front.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
@@ -1701,31 +1702,31 @@ const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 const docsLink = (text, page, anchor, k) => h('a', { class: 'link', href: docsHref(page, anchor), target: '_blank', rel: 'noopener', data: { pad: 'no', ...(k && { k }) } }, text)
 
 // The build for one system: install steps, the download, and every other build because the
-// user-agent guess can be wrong. onPick(id) switches.
-function bridgeGuide (id, onPick) {
+// user-agent guess can be wrong. repick: { pick(id): switches, got: its download has just been started (guideFor) }.
+function bridgeGuide (id, { pick, got }) {
   const b = BUILDS[id]
   const out = []
   if (b) {
     out.push(h('p', { class: 'for', tabindex: '-1' }, 'For ', h('strong', {}, b.label), ' · ', h('span', { class: 'mono' }, b.file)))
-    out.push(h('p', { class: 'dl' }, id === 'windows'
-      ? h('a', { class: 'btn sm', href: downloadUrl(id), download: '' }, [icon('download'), 'download'])
-      : h('a', { class: 'link', href: downloadUrl(id), download: '' }, 'download the file instead')))
-    out.push(h('ol', { class: 'steps' }, ...b.steps.map(s => h('li', {}, s.text, s.code ? codeBlock(s.code) : null))))
+    const { said, download, steps } = guideFor(id, got)
+    out.push(h('p', { class: 'dl' }, said && said + ' ',
+      h('a', { class: download.button ? 'btn sm' : 'link', href: downloadUrl(id), download: '' }, download.button && icon('download'), download.text)))
+    out.push(h('ol', { class: 'steps' }, ...steps.map(s => h('li', {}, s.text, s.code ? codeBlock(s.code) : null))))
     for (const n of b.notes) out.push(h('p', { class: 'note' }, n))
   }
   const others = Object.keys(BUILDS).filter(k => k !== id)
   out.push(h('p', { class: 'others' }, b ? 'Other systems: ' : 'Choose your system: ',
-    ...others.flatMap((k, i) => [i ? ' · ' : '', h('button', { class: 'link', type: 'button', onclick: () => onPick(k) }, BUILDS[k].label)])))
+    ...others.flatMap((k, i) => [i ? ' · ' : '', h('button', { class: 'link', type: 'button', onclick: () => pick(k) }, BUILDS[k].label)])))
   const ext = (href, text) => h('a', { class: 'link', href, target: '_blank', rel: 'noopener' }, text)
-  out.push(h('p', { class: 'others src' }, 'Open source (MIT), on GitHub: ', ext(SOURCE.bridge, 'bridge source'), ' · ', ext(SOURCE.repo, 'whole project'), ' · ', ext(SOURCE.releases, 'release files and checksums')))
+  out.push(h('p', { class: 'others src' }, FRONT_TEXT.open + '. On GitHub: ', ext(SOURCE.bridge, 'bridge source'), ' · ', ext(SOURCE.repo, 'whole project'), ' · ', ext(SOURCE.releases, 'release files and checksums')))
   return h('div', { class: 'guide' }, out)
 }
 
 // Offers the bridge build for this device (guessed from the user agent) in a dialog.
-async function bridgeHelp (pick) {
+async function bridgeHelp (pick, got = false) {
   const opener = document.activeElement
   const id = typeof pick === 'string' ? pick : await currentPlatform()
-  const repick = k => { close(); opener?.focus?.(); bridgeHelp(k) }
+  const repick = { got, pick: k => { close(); opener?.focus?.(); bridgeHelp(k) } }
   const body = id === 'ios'
     ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
     : [bridgeGuide(id, repick)]
@@ -1858,7 +1859,7 @@ function frontBridge (p) {
   return [...top,
     h('p', { class: 'fr-go' }, b.href
       // the file, and what to do with it: the steps come with the press
-      ? h('a', { class: 'btn', href: b.href, download: '', data: { pad: 'no', k: 'front-go' }, onclick: () => { bridgeHelp(platform) } }, b.text)
+      ? h('a', { class: 'btn', href: b.href, download: '', data: { pad: 'no', k: 'front-go' }, onclick: () => { bridgeHelp(platform, true) } }, b.text)
       : h('button', { class: 'btn', type: 'button', data: { pad: 'target', k: 'front-go' }, onclick: () => bridgeHelp() }, b.text)),
     p.place && line(p.place),
     line(p.others && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), p.started && again, p.decline && withoutBridge(FRONT_TEXT.decline)),
@@ -1907,7 +1908,9 @@ const frontFacts = about => ({
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
   const m = frontModel(frontFacts(about))
-  if (!m) return null
+  return m && drawFront(m, quiet, about)
+}
+function drawFront (m, quiet, about = false) {
   const plugins = m.plugins && frontPlugins(m.plugins)
   if (!m.whole) return [h('section', { class: 'welcome' + (plugins ? ' with-parts' : '') }, linkBox(m, quiet)), plugins && h('div', { class: 'front' }, plugins)]
   return [h('div', { class: 'front' },
@@ -2566,7 +2569,7 @@ function homeView (c, items) {
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
   }
   // nothing here, and the linked libraries list nothing the collection shows (a PDF): the way in
-  if (!out.length) return [h('section', { class: 'welcome' }, linkBox({ whole: false, box: true }, quiet))]
+  if (!out.length) return drawFront(BOX_ONLY, quiet)
   return quiet ? [quiet, ...out] : out
 }
 
@@ -8124,7 +8127,8 @@ function showPlugins ({ quiet = false } = {}) {
   view.replaceChildren(...[
     h('h1', { class: 'display' }, 'plugins'),
     h('p', { class: 'small' }, 'Plugins add search sources, tabs and media types. Each runs in a sandbox with only the access you agreed to. Kept in this browser. ',
-      h('a', { class: 'link', href: 'https://github.com/JaminB/mote/blob/main/PLUGINS.md', target: '_blank', rel: 'noopener noreferrer' }, 'how plugins work')),
+      h('a', { class: 'link', href: 'https://github.com/JaminB/mote/blob/main/PLUGINS.md', target: '_blank', rel: 'noopener noreferrer' }, 'how plugins work'), ' · ',
+      h('a', { class: 'link', href: href.about(), data: { k: 'pl-about' } }, FRONT_TEXT.about)),
     failed,
     PL.host.held() && list.length > 0 && h('p', { class: 'notice' }, 'Plugins are paused: the page opened in this section, so none was started. ',
       h('button', { class: 'link', type: 'button', onclick: () => { PL.host.release(); classifySoon(); showPlugins({ quiet: true }) } }, 'start plugins')),
