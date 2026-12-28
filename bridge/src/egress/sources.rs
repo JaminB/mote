@@ -3,7 +3,9 @@
 // The code is read as words of the language, without its comments, texts and `#[cfg(test)]` items. So a type counts
 // wherever it is named, also by a file that only passes one on: whoever writes `TcpStream` under another name has to
 // write `TcpStream` first. What this cannot see is a new function in a file that is on the list already (its `why`
-// is for the reviewer) and a path put together by a macro out of its parts.
+// is for the reviewer) and a path put together by a macro out of its parts. It guards against a slip, not against
+// somebody who hides a socket on purpose, so forms that nobody writes by accident are left out: `#[cfg(test)]` on a
+// generic parameter (it cuts too much there), an alias of `librqbit::Session` as an associated type, `type` made by a macro.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -50,6 +52,13 @@ const NETWORK: &[&str] = &[
     "fetch::get_capped_if",
     "remotes::client",
     "remotes::client_from",
+    // Java's, from the Android app's library: a class by its name can be a socket
+    "find_class",
+    "load_class",
+    "bind_java_type",
+    "new_object",
+    "call_method",
+    "call_static_method",
 ];
 
 /// Other programs, which open what they like.
@@ -183,6 +192,9 @@ const MAY_ELSEWHERE: &[Row] = &[
     ("main.rs", &["include!"], "-", "lib.rs, beside it"),
 ];
 
+/// The files those take in, as they are written there.
+const MAY_FROM: &[(&str, &[&str])] = &[("lib.rs", &["no_update.rs"]), ("main.rs", &["lib.rs"])];
+
 /// The system's own functions, declared by hand or called through `libc`: a socket can be had there too.
 const MAY_SYSTEM: &[(&str, &[&str])] = &[
     (
@@ -245,13 +257,19 @@ const CRATES: &[&str] = &[
     "winreg",
 ];
 
+/// And the Android app's library.
+const APP_CRATES: &[&str] = &["jni", "mote-bridge"];
+
 // ---- reading ----
 
-/// The words and signs of Rust source, without comments; a text is one `"`.
+/// The words and signs of Rust source, without comments and lifetimes; a text is one word that starts with `"`.
 fn tokens(src: &str) -> Vec<String> {
     let c: Vec<char> = src.chars().collect();
     let at = |i: usize| c.get(i).copied().unwrap_or('\0');
     let word = |c: char| c == '_' || c.is_alphanumeric();
+    let text = |from: usize, to: usize| {
+        format!("\"{}", c[from..to.min(c.len())].iter().collect::<String>())
+    };
     let mut out: Vec<String> = vec![];
     let mut i = 0;
     while i < c.len() {
@@ -277,7 +295,7 @@ fn tokens(src: &str) -> Vec<String> {
             }
             '"' => {
                 i = text_end(&c, i);
-                out.push("\"".into());
+                out.push(text(from + 1, i - 1));
             }
             '\'' if at(i + 1) == '\\' => {
                 i += 3;
@@ -287,7 +305,12 @@ fn tokens(src: &str) -> Vec<String> {
                 i += 1;
             }
             '\'' if at(i + 2) == '\'' => i += 3,
-            '\'' => i += 1, // a lifetime: its name is a word like any other
+            '\'' => {
+                i += 1;
+                while word(at(i)) {
+                    i += 1;
+                }
+            }
             a if word(a) => {
                 while word(at(i)) {
                     i += 1;
@@ -300,13 +323,19 @@ fn tokens(src: &str) -> Vec<String> {
                         .chain(std::iter::repeat_n('#', hashes))
                         .collect();
                     i += hashes + 1;
+                    let inner = i;
                     while i < c.len() && !c[i..].starts_with(&end) {
                         i += 1;
                     }
+                    out.push(text(inner, i));
                     i += end.len();
-                    out.push("\"".into());
                 } else if w == "r" && hashes == 1 {
-                    i += 1; // r#word is the word
+                    i += 1; // r#word is the word, but no keyword
+                    let name: String = c[i..].iter().take_while(|c| word(**c)).collect();
+                    if matches!(&name[..], "type" | "use" | "impl" | "mod" | "extern") {
+                        i += name.len();
+                        out.push(format!("r#{name}"));
+                    }
                 } else if matches!(&w[..], "b" | "c") && at(i) == '"' {
                     i = text_end(&c, i);
                     out.push("\"".into());
@@ -316,7 +345,10 @@ fn tokens(src: &str) -> Vec<String> {
             }
             ':' if at(i + 1) == ':' => {
                 i += 2;
-                out.push("::".into());
+                // `A::<'_>::B` is `A::B`
+                if out.last().is_none_or(|w| w != "::") {
+                    out.push("::".into());
+                }
             }
             a => {
                 i += 1;
@@ -442,7 +474,10 @@ fn paths(
             "{" => {
                 i += 1;
                 while i < t.len() && t[i] != "}" {
-                    i += paths(&t[i..], &path, out, renamed);
+                    match paths(&t[i..], &path, out, renamed) {
+                        0 => return i + 1, // no `use` that Rust would take
+                        n => i += n,
+                    }
                     if t.get(i).is_some_and(|w| w == ",") {
                         i += 1;
                     }
@@ -469,11 +504,65 @@ struct Code {
     t: Vec<String>,
     /// Names given away under another name or to other files, where this test would not find them.
     hidden: Vec<String>,
+    /// The files it takes in by `include!` and `path`; `?` for one that is not written out.
+    from: Vec<String>,
     test_files: Vec<String>,
+}
+
+/// The code of these files, and the texts brought down to their `"`.
+fn taken_in(t: &mut [String]) -> Vec<String> {
+    let mut from = vec![];
+    for i in 0..t.len() {
+        let is = |n: usize, w: &str| t.get(i + n).is_some_and(|x| x == w);
+        let path = (is(0, "[") || is(0, ",")) && is(1, "path") && is(2, "=");
+        if path || (is(0, "include") && is(1, "!")) {
+            let text = t.get(i + 3).and_then(|w| w.strip_prefix('"'));
+            from.push(text.unwrap_or("?").to_string());
+        }
+    }
+    for w in t.iter_mut().filter(|w| w.starts_with('"')) {
+        w.truncate(1);
+    }
+    from
+}
+
+/// Can an item, such as a `use`, begin at `i`?
+fn begins(t: &[String], i: usize) -> bool {
+    i == 0
+        || matches!(
+            &t[i - 1][..],
+            ";" | "{" | "}" | "]" | ")" | "pub" | "unsafe"
+        )
+}
+
+/// Which `type` lines stand right in an `impl`: what they name is named in this file, and its row covers it.
+fn associated(t: &[String]) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for i in (0..t.len()).filter(|i| t[*i] == "impl" && begins(t, *i)) {
+        let Some(open) = (i..t.len()).find(|n| t[*n] == "{") else {
+            continue;
+        };
+        let (end, mut n) = (close(t, open), open + 1);
+        while n < end {
+            match &t[n][..] {
+                "(" | "[" | "{" => n = close(t, n),
+                "type" => {
+                    out.insert(n);
+                }
+                _ => {}
+            }
+            n += 1;
+        }
+    }
+    out
 }
 
 fn code(src: &str) -> Code {
     let (mut t, mut test_files) = without_tests(&tokens(src));
+    let from = taken_in(&mut t);
+    // files below this one, which see what it brings in
+    let parent = t.windows(3).any(|w| w[0] == "mod" && w[2] == ";");
+    let associated = associated(&t);
     // a module that has a second line without the `cfg` is in the program
     test_files.retain(|f| {
         !t.windows(3)
@@ -482,27 +571,43 @@ fn code(src: &str) -> Code {
     let known: BTreeSet<&str> = NETWORK
         .iter()
         .chain(PROGRAMS)
+        .chain(ELSEWHERE.iter().filter(|w| w.ends_with('!')))
         .chain(&["libc"])
+        .map(|w| w.trim_end_matches('!'))
         .map(|w| w.split("::").next().unwrap())
         .collect();
     let (mut whole, mut renamed, mut hidden) = (vec![], vec![], vec![]);
     for i in 0..t.len() {
         let said = || t[i..].iter().take_while(|w| *w != ";");
-        if t[i] == "use" {
+        if t[i] == "use" && begins(&t, i) {
             let (mut p, mut new) = (vec![], vec![]);
             paths(&t[i + 1..], &[], &mut p, &mut new);
-            if i > 0 && (t[i - 1] == "pub" || t[i - 1] == ")") {
-                // handed on: a file that takes it from here would not name it
-                for one in p.split(|w| w == ";") {
-                    let named = NETWORK.iter().chain(PROGRAMS).any(|w| holds(one, w));
-                    if named || one.last().is_some_and(|w| known.contains(&w[..])) {
-                        hidden.push(one.concat());
-                    }
+            let public = i > 0 && (t[i - 1] == "pub" || t[i - 1] == ")");
+            let one_of = |w: &String| known.contains(&w[..]);
+            // handed on: a file that takes it from here would not name it
+            for one in p.split(|w| w == ";") {
+                let mut named = NETWORK.iter().chain(PROGRAMS).filter(|w| holds(one, w));
+                let hides = match public {
+                    true => named.next().is_some() || one.last().is_some_and(one_of),
+                    // a type keeps its name in the files below, a function loses its module's
+                    false => parent && named.any(|w| w.contains("::")),
+                };
+                if hides {
+                    hidden.push(one.concat());
                 }
             }
+            let macros = ["include", "asm", "global_asm"];
+            let other = |own: &String| (parent && one_of(own)) || macros.contains(&&own[..]);
+            hidden.extend(
+                new.iter()
+                    .filter(|(own, _)| other(own))
+                    .map(|(own, new)| format!("{own} as {new}")),
+            );
             whole.append(&mut p);
             renamed.append(&mut new);
-        } else if t[i] == "type" || (t[i] == "extern" && t[i + 1] == "crate") {
+        } else if (t[i] == "type" && !associated.contains(&i))
+            || (t[i] == "extern" && t[i + 1] == "crate")
+        {
             hidden.extend(said().filter(|w| known.contains(&w[..])).cloned());
         }
     }
@@ -525,8 +630,31 @@ fn code(src: &str) -> Code {
     Code {
         t,
         hidden,
+        from,
         test_files,
     }
+}
+
+/// The crates a `Cargo.toml` names for the program.
+fn crates(toml: &str) -> Result<Vec<String>, String> {
+    let mut on = false;
+    let mut names = BTreeSet::new();
+    for l in toml.lines().map(str::trim) {
+        if l.starts_with('[') {
+            let l = l.split('#').next().unwrap().trim_end();
+            let tests = l.starts_with("[dev-dependencies");
+            if l.contains("dependencies.") && !tests {
+                return Err(format!("{l}: write it as one line below [dependencies]"));
+            }
+            on = l.ends_with("dependencies]") && !tests;
+        } else if let (true, Some((name, what))) = (on && !l.starts_with('#'), l.split_once('=')) {
+            if what.contains("package") {
+                return Err(format!("{name} under another name"));
+            }
+            names.insert(name.trim().to_string());
+        }
+    }
+    Ok(names.into_iter().collect())
 }
 
 fn holds(t: &[String], word: &str) -> bool {
@@ -632,6 +760,13 @@ fn only_these_files_reach_the_network() {
     assert_eq!(differ(&all, NETWORK, MAY_NETWORK), none);
     assert_eq!(differ(&all, PROGRAMS, MAY_PROGRAMS), none);
     assert_eq!(differ(&all, ELSEWHERE, MAY_ELSEWHERE), none);
+    let from: Vec<(&str, Vec<&str>)> = all
+        .iter()
+        .filter(|(_, c)| !c.from.is_empty())
+        .map(|(f, c)| (&f[..], c.from.iter().map(String::as_str).collect()))
+        .collect();
+    let may: Vec<_> = MAY_FROM.iter().map(|(f, s)| (*f, s.to_vec())).collect();
+    assert_eq!(from, may);
     let hidden: Vec<_> = all
         .iter()
         .filter(|(_, c)| !c.hidden.is_empty())
@@ -670,18 +805,10 @@ fn no_net_code_opens_a_socket() {
 
 #[test]
 fn a_new_crate_is_looked_at() {
-    let toml = include_str!("../../Cargo.toml");
-    let mut on = false;
-    let mut names = BTreeSet::new();
-    for l in toml.lines() {
-        if l.starts_with('[') {
-            on = l.ends_with("dependencies]") && l != "[dev-dependencies]";
-        } else if let (true, Some((name, what))) = (on && !l.starts_with('#'), l.split_once('=')) {
-            assert!(!what.contains("package"), "{name} under another name");
-            names.insert(name.trim());
-        }
-    }
-    assert_eq!(names.into_iter().collect::<Vec<_>>(), CRATES);
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let of = |p: &str| crates(&std::fs::read_to_string(here.join(p)).unwrap()).unwrap();
+    assert_eq!(of("Cargo.toml"), CRATES);
+    assert_eq!(of("../android/bridge-jni/Cargo.toml"), APP_CRATES);
 }
 
 #[test]
@@ -809,6 +936,11 @@ fn a_socket_in_disguise_is_seen() {
         "fn f() { reqwest::ClientBuilder::new(); reqwest::blocking::get(a); }",
         "fn f() { tokio_socks::tcp::Socks5Stream::connect(a, b); HttpConnector::new(); }",
         "extern \"C\" { fn getaddrinfo(a: *const u8) -> i32; }",
+        "fn f() { <AddTorrent<'_>>::Url(a); }",
+        "fn f() { AddTorrent::<'_>::Url(a); }",
+        "use std::include as take; take!(\"../../hidden.rs\");",
+        "impl A { fn f() { type S = librqbit::Session; S::new(a); } }",
+        "fn f(e: &mut Env) { e.find_class(a); }",
         "fn f() { std::os::unix::net::UnixStream::connect(a); }",
     ] {
         assert!(found(bad), "{bad}");
@@ -821,7 +953,86 @@ fn a_socket_in_disguise_is_seen() {
         "pub(crate) use crate::paths::Env; type Handle = Arc<ManagedTorrent>;",
         "fn f() { AddTorrent::TorrentFileBytes(b); let lookup = 1; }",
         "pub extern \"system\" fn Java_x() { run(); }",
+        "fn f<'a>(v: &'a [u8]) -> impl Iterator<Item = u8> + use<'a> { let n = v.len(); g(n) }",
+        "struct A { r#type: String } fn f(c: &reqwest::Url) { c.path(); }",
     ] {
         assert!(!found(good), "{good}");
+    }
+}
+
+/// A private `use` is there for every file below, which then names nothing of the list.
+#[test]
+fn a_parent_hides_nothing_from_its_files() {
+    let hidden = |s: &str| !code(s).hidden.is_empty();
+    for (parent, line) in [
+        ("mod relay;", "use tokio::net::TcpListener as Pipe;"),
+        ("mod retry;", "use crate::fetch::run as pull;"),
+        ("mod retry;", "use crate::fetch::run;"),
+        ("pub mod a;", "use crate::{x, names as n};"),
+    ] {
+        assert!(hidden(&format!("{parent} {line}")), "{line}");
+        assert!(hidden(&format!("{line} {parent}")), "{line}");
+        // without files below it stays in the file, whose row covers it
+        assert!(!hidden(line), "{line}");
+        assert!(
+            !hidden(&format!("{line} #[cfg(test)] mod tests;")),
+            "{line}"
+        );
+    }
+    for good in [
+        "use tokio::net::TcpListener;",
+        "use crate::{fetch, names::places};",
+        "use crate::paths::Env as E;",
+    ] {
+        assert!(!hidden(&format!("mod a; {good}")), "{good}");
+    }
+}
+/// An associated type gives nothing another name in secret: the word is there, and the file's row covers it.
+#[test]
+fn an_associated_type_needs_only_the_row() {
+    for s in [
+        "impl Listener for L { type Io = tokio::net::TcpStream; fn f() {} }",
+        "x! {} unsafe impl<T: A> Service<T> for L { type Error = E; type Response = TcpStream; }",
+    ] {
+        let c = code(s);
+        assert!(holds(&c.t, "TcpStream") && c.hidden.is_empty(), "{s}");
+    }
+}
+
+#[test]
+fn a_file_from_elsewhere_is_named() {
+    for (s, want) in [
+        ("#[path = \"no_update.rs\"] mod a;", "no_update.rs"),
+        ("#[path = r\"../../x/y.rs\"] mod a;", "../../x/y.rs"),
+        ("#[cfg_attr(unix, path = \"../y.rs\")] mod a;", "../y.rs"),
+        ("include!(\"lib.rs\");", "lib.rs"),
+        ("std::include![\"../z.rs\"];", "../z.rs"),
+        ("include!(concat!(\"a\", \"b\"));", "?"),
+    ] {
+        assert_eq!(code(s).from, [want], "{s}");
+    }
+    assert!(code("fn f() { a(include_str!(\"b.sql\")); }")
+        .from
+        .is_empty());
+}
+
+#[test]
+fn a_crate_is_seen_under_every_header() {
+    let of = |s: &str| crates(s);
+    assert_eq!(
+        of("[dependencies]\n# a = 1\nb = \"1\"\n[target.\"cfg(windows)\".dependencies] # note\nc = \"3\"\n"),
+        Ok(vec!["b".to_string(), "c".to_string()])
+    );
+    assert_eq!(
+        of("[dev-dependencies]\na = \"1\"\n[dev-dependencies.b]\nversion = \"1\""),
+        Ok(vec![])
+    );
+    assert_eq!(of("[features]\na = []"), Ok(vec![]));
+    for bad in [
+        "[dependencies.ureq]\nversion = \"3\"",
+        "[target.'cfg(unix)'.dependencies.ureq] # x\nversion = \"3\"",
+        "[dependencies]\nurl = { version = \"3\", package = \"ureq\" }",
+    ] {
+        assert!(of(bad).is_err(), "{bad}");
     }
 }
