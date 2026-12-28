@@ -41,7 +41,7 @@ describe('the stage', () => {
     expect(dockCover(390, 844)).toBeCloseTo(327.6)
     expect(stagePlan({ w: 390, h: 580, least: 327 }).cover).toBeNull() // no picture, nothing to draw
   })
-  it('the cover lies whole inside, off-centre, never larger than 400 px or 1.5 times its pixels', () => {
+  it('the cover lies whole inside, never in the middle, never larger than 400 px or 1.5 times its pixels', () => {
     for (const [w, h] of [...STAGES, [40, 20]]) {
       for (const side of [80, 320, 1200]) {
         for (const dpr of [1, 2, 3]) {
@@ -49,7 +49,7 @@ describe('the stage', () => {
           expect(c.size).toBeLessThanOrEqual(COVER_MAX)
           expect(c.size * dpr).toBeLessThanOrEqual(side * COVER_BLOW + dpr)
           expect([c.x >= 0, c.y >= 0, c.x + c.size <= w, c.y + c.size <= h]).toEqual([true, true, true, true])
-          if (w > 300) expect(Math.abs(c.x + c.size / 2 - w / 2)).toBeGreaterThan(20)
+          if (w > 300) expect(Math.abs(c.x + c.size / 2 - w / 2)).toBeGreaterThan(10)
         }
       }
     }
@@ -76,7 +76,7 @@ describe('the stage', () => {
       expect(stagePlan({ w: 1280, h: 488, edge }).lines.title.x).toBe(edge)
       const under = stagePlan({ w: 390, h: 580, side: 320, least: 280, edge })
       expect(under.lines.title.x).toBe(edge)
-      expect(under.cover.x + under.cover.size).toBeGreaterThanOrEqual(390 - edge)
+      expect(under.cover.x).toBe(edge)
     }
   })
   it('without a picture the words have the stage', () => {

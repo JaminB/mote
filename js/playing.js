@@ -18,7 +18,7 @@ export const COVER_BLOW = 1.5 // above dockCover no picture is drawn larger than
 export const dockCover = (w, h) => Math.min(w * 0.84, h * 0.52, 440)
 
 /**
- * The stage without a moving picture: the cover off-centre and the song's words, very large, cut off by the edge.
+ * The stage without a moving picture: the cover at the left edge and the song's words, very large, cut off by the edge.
  * w, h: the stage; least: dockCover of the window, as far as the stage has room; side: the picture's shorter side in its own pixels, 0 without one; dpr: devicePixelRatio; edge: the
  * margin the head and the foot keep too, so all of the view's left edges are one line.
  * -> { cover: { x, y, size } | null, lines: { artist, title, album }: { x, y, size } | null }, in CSS pixels.
@@ -36,7 +36,7 @@ export function stagePlan ({ w, h, side = 0, dpr = 1, least = 0, edge = 16 }) {
   const size = sized(Math.min(h * 0.52, w * 0.64), Math.min(h * 0.62, w * 0.86)) // under it
   const top = size ? h * 0.06 + size : h * 0.2
   const rest = h - top
-  return { cover: size ? line(w - size - Math.min(edge, (w - size) * 0.3), h * 0.06, size) : null, lines: { artist: line(edge, top + rest * 0.12, Math.min(w * 0.08, rest * 0.15)), title: line(edge, top + rest * 0.32, Math.min(w * 0.34, rest * 0.5)), album: null } }
+  return { cover: size ? line(Math.min(edge, w - size), h * 0.06, size) : null, lines: { artist: line(edge, top + rest * 0.12, Math.min(w * 0.08, rest * 0.15)), title: line(edge, top + rest * 0.32, Math.min(w * 0.34, rest * 0.5)), album: null } }
 }
 
 export const REST_AFTER = 30000

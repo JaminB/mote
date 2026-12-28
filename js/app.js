@@ -2516,7 +2516,7 @@ const rerender = () => route()
 let refreshTimer = null
 lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => {
   refreshSection()
-  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else drawModes() // it was filed as something else
+  if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else { drawModes(); coverCame() } // it was filed as something else
 }, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
   if (force) clearTimeout(refreshTimer)
@@ -5837,6 +5837,17 @@ function songButtons () {
   return SB
 }
 // In place, not with the whole dock: the focus stays on the button pressed.
+// On a first visit play is often pressed before the page has read the song's picture: the dock takes it when it comes.
+function coverCame () {
+  const now = SB && songNow()
+  const e = now && lib.get(now.h)
+  const cover = e && dockPicture({ file: e.files?.[now.i], hit: localCat().byRef.get(key(now.h, now.i)), entry: e })
+  if (!cover || cover === SB.cover) return
+  SB.cover = cover
+  if (dk && !now.loading && !S.kept) dk.cover = cover
+  dock.querySelector('.ficon')?.replaceWith(h('div', { class: 'ficon audio', ...artProps(cover, now.h) }))
+  dressFull()
+}
 function drawModes () {
   keepMusic()
   tellRowMenu()
