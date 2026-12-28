@@ -4,3 +4,4 @@ coverage/
 bridge/target/
 *.log
 .DS_Store
+android/native/
