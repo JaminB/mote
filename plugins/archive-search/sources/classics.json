@@ -62,20 +62,6 @@
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
-          "id": "ScarletStreet",
-          "title": "Scarlet Street",
-          "year": 1945,
-          "directors": ["Fritz Lang"],
-          "runtime": 6086,
-          "language": "en",
-          "summary": "A cashier who paints on Sundays falls for a woman who takes him for a rich artist, and she and her boyfriend make the most of it.",
-          "license": "Public domain in the United States",
-          "imdb": "tt0038057",
-          "url": "https://archive.org/details/ScarletStreet",
-          "infoHash": "e16454cd83eeae288c175b6104eda86c39362da8",
-          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
-        },
-        {
           "id": "suddenly",
           "title": "Suddenly",
           "year": 1954,

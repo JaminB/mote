@@ -105,7 +105,7 @@ describe('archive-search: in the host', () => {
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     check(v, { hosts: pkg.manifest.hosts, own: true })
-    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 8, true]])
+    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 7, true]])
     expect(v.children.at(-1)).toMatchObject({ type: 'row', children: [{ label: 'show live concerts' }] })
     expect(net.asked).toEqual([])
     const item = await p.call('view', { tab: 'browse', path: 'item/classics/classics/suddenly' })

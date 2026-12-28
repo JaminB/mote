@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createKeep, PAUSE } from '../js/source-keep.js'
+import { createKeep, PAUSE, KEEP_MAX } from '../js/source-keep.js'
 
 const MIN = 60000
 const T0 = Date.parse('2026-12-28T12:00:00Z')
@@ -46,7 +46,7 @@ describe('source-keep: a list its site is asked for rarely', () => {
     s.t += 31 * MIN
     expect(await s.tab().ask('k', 1800, ask)).toMatchObject({ items: [{ id: '1' }], at: s.t, until: s.t + 30 * MIN })
   })
-  it.each([[new Error('offline'), PAUSE.failed], [busy(500), PAUSE.failed], [busy(429), PAUSE.busy], [busy(503), PAUSE.busy]])('%s: a longer pause, the old rows stay, nothing is tried again by itself', async (err, times) => {
+  it.each([[busy(404), PAUSE.failed], [busy(500), PAUSE.failed], [busy(429), PAUSE.busy], [busy(503), PAUSE.busy]])('%s: a longer pause, the old rows stay, nothing is tried again by itself', async (err, times) => {
     const s = shared(); const ask = site(rows('1'), err, rows('2'))
     await s.tab().ask('k', 1800, ask)
     s.t += 30 * MIN
@@ -59,6 +59,32 @@ describe('source-keep: a list its site is asked for rarely', () => {
     expect(ask.asked).toHaveLength(2)
     s.t++
     expect(await s.tab().ask('k', 1800, ask)).toMatchObject({ items: [{ id: '2' }], err: null })
+  })
+  it('a site that never answered is asked again after five minutes, not after an hour', async () => {
+    const s = shared(); const err = new Error('the bridge did not answer'); const ask = site(err, rows('1'))
+    await expect(s.tab().ask('k', 1800, ask)).rejects.toBe(err)
+    expect((await s.tab().read('k')).until).toBe(s.t + PAUSE.claim)
+    s.t += PAUSE.claim
+    expect((await s.tab().ask('k', 1800, ask)).items).toHaveLength(1)
+  })
+  it.each([429, 503])('a %d for the list also stops its .torrents', async status => {
+    const s = shared(); const ask = site(rows('1'), busy(status), rows('1'))
+    const say = (t, all) => (all ? 'pause until ' : 'failed until ') + t
+    await s.tab().ask('k', 1800, ask)
+    await s.tab().mayFetch('k', '1', 1800, say)
+    s.t += 30 * MIN
+    await expect(s.tab().ask('k', 1800, ask)).rejects.toThrow()
+    await expect(s.tab().mayFetch('k', '1', 1800, say)).rejects.toThrow('pause until ' + (s.t + 120 * MIN))
+    s.t += 120 * MIN
+    await s.tab().mayFetch('k', '1', 1800, say)
+  })
+  it('keeps no file lists, and nothing too large', async () => {
+    const s = shared()
+    const files = { items: [{ id: '1', title: 'One', files: [{ path: 'a', size: 1 }] }] }
+    expect((await s.tab().ask('k', 1800, site(files))).items).toEqual([{ id: '1', title: 'One' }])
+    expect(s.m.get('k')).not.toContain('files')
+    await expect(s.tab().ask('big', 1800, site({ items: [{ id: '1', title: 'x'.repeat(KEEP_MAX) }] }))).rejects.toThrow('too large')
+    expect(await s.tab().read('big')).toMatchObject({ until: s.t + 60 * MIN, err: 'the answer is too large to keep' })
   })
   it('a tab closed while it asked holds the others back for a while only', async () => {
     const s = shared()
@@ -82,6 +108,7 @@ describe('source-keep: a list its site is asked for rarely', () => {
     await s.tab().ask('k', 1800, ask)
     s.t -= 24 * 60 * MIN
     expect((await s.tab().ask('k', 1800, ask)).items[0].id).toBe('2')
+    expect(ask.asked).toEqual([null, null]) // not "since" a time still to come
   })
   it('an info-hash read from a .torrent stays with its row, also in the next answer', async () => {
     const s = shared(); const ask = site(rows('1', '2'), rows('3', '1'))
@@ -93,18 +120,20 @@ describe('source-keep: a list its site is asked for rarely', () => {
     await s.tab().learn('none', '1', 'a'.repeat(40))
     expect(await s.tab().read('none')).toBe(null)
   })
-  it('a .torrent refused with "too many requests" rests the whole list; another failure does not', async () => {
-    const s = shared(); const ask = site(rows('1'))
-    const say = () => 'later'
+  it('a .torrent refused with "too many requests" rests the whole list; another failure only that one', async () => {
+    const s = shared(); const ask = site(rows('1', '2'))
+    const say = (t, all) => all ? 'pause' : 'not this one'
     await s.tab().ask('k', 1800, ask)
-    await s.tab().rest('k', 1800, busy(404))
-    await s.tab().mayFetch('k', 1800, say)
-    await s.tab().rest('k', 1800, busy(429))
-    await expect(s.tab().mayFetch('k', 1800, say)).rejects.toThrow('later')
+    await s.tab().missed('k', '1', 1800, busy(404))
+    await expect(s.tab().mayFetch('k', '1', 1800, say)).rejects.toThrow('not this one')
+    await s.tab().mayFetch('k', '2', 1800, say)
+    await s.tab().missed('k', '2', 1800, busy(429))
+    await expect(s.tab().mayFetch('k', '1', 1800, say)).rejects.toThrow('pause')
     s.t += 31 * MIN
     await s.tab().ask('k', 1800, ask)
     expect(ask.asked).toHaveLength(1)
     s.t += 90 * MIN
-    await s.tab().mayFetch('k', 1800, say)
+    await s.tab().mayFetch('k', '1', 1800, say)
+    await s.tab().mayFetch('k', '2', 1800, say)
   })
 })

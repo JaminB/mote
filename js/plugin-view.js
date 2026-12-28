@@ -15,7 +15,7 @@ const T = 'text'; const N = 'number'; const B = 'bool'; const A = 'action'; cons
 const SPEC = {
   stack: { props: { children: K }, kids: 'any' },
   row: { props: { children: K }, kids: 'any' },
-  heading: { props: { text: T, level: N, count: N }, need: ['text'] },
+  heading: { props: { text: T, about: T, level: N, count: N }, need: ['text'] },
   text: { props: { text: T, tone: ['normal', 'dim', 'faint'], size: ['normal', 'small'], mono: B }, need: ['text'] },
   back: { props: { label: T, action: A }, need: ['label', 'action'] },
   detail: { props: { title: T, subtitle: T, lines: 'texts', image: I, square: B, portrait: B, children: K }, need: ['title'], kids: ['button', 'link', 'row', 'text'] },
@@ -276,11 +276,12 @@ export function render (tree, ctx) {
       case 'row': return h('div', { class: 'prow' }, kids())
       case 'heading': return n.level === 1
         ? h('h1', { class: 'display' }, n.text)
-        : h('div', { class: 'sec-h' }, h('h2', {}, n.text), n.count != null && h('span', { class: 'n' }, String(n.count)))
+        : h('div', {}, h('div', { class: 'sec-h' }, h('h2', {}, n.text), n.count != null && h('span', { class: 'n' }, String(n.count))), n.about && h('p', { class: 'shabout' }, n.about))
       case 'text': return h('p', { class: ['ptext', n.tone && n.tone !== 'normal' ? n.tone : '', n.size === 'small' ? 'small' : '', n.mono ? 'mono' : ''].filter(Boolean).join(' ') }, n.text)
       case 'back': return target(n.action, { class: 'back' }, icon('back'), ' ' + n.label)
-      case 'detail': return h('section', { class: 'detail' + (n.square ? ' album' : n.portrait ? ' pt' : '') },
-        h('div', { class: 'dart' + shape(n) }, img(n.image, '', 'pimg')),
+      // no picture: no empty box where a wide one would be
+      case 'detail': return h('section', { class: 'detail' + (n.square ? ' album' : n.portrait ? ' pt' : n.image ? '' : ' bare') },
+        (n.image || n.square || n.portrait) && h('div', { class: 'dart' + shape(n) }, img(n.image, '', 'pimg')),
         h('div', { class: 'dmain' },
           h('h1', { class: 'display' }, n.title),
           n.subtitle && h('p', { class: 'edition' }, n.subtitle),

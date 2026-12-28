@@ -472,6 +472,7 @@ export function createSource (def, deps) {
     const req = p?.type === 'next' && page > 1 ? buildRequest({ ...r, whole: 'next', query: [] }, { next: st.tokens[page] }, hosts) : buildRequest(r, vars, hosts)
     if (input.since != null) req.headers = { ...req.headers, 'if-modified-since': new Date(input.since).toUTCString() }
     const res = await get(req, run)
+    input.answered?.(res.status) // the site itself spoke, whatever its answer turns out to be
     if (input.since != null && res.status === 304) return { items: [], more: false, same: true }
     work.start()
     const check = work.check

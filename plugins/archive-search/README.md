@@ -7,7 +7,7 @@ SOURCES.md in Mote's repository).
 | shelf | definition | where it comes from |
 |---|---|---|
 | open movies | `sources/openmovies.json` | three Blender Foundation films from WebTorrent's free list, written into the file |
-| classic films | `sources/classics.json` | eight films on the Internet Archive, chosen by hand, written into the file |
+| classic films | `sources/classics.json` | seven films on the Internet Archive, chosen by hand, written into the file |
 | live concerts | `sources/etree.json` | the newest shows in the public feed of etree.org's tracker |
 
 ## Why these may be shared
@@ -23,9 +23,8 @@ album; what they may be used for could not be shown clearly enough, so they are 
 | The Cabinet of Dr. Caligari (1920) | published before 1931; this copy is silent, without a later score | its age |
 | His Girl Friday (1940), Gulliver's Travels (1939), The Stranger (1946), Suddenly (1954) | copyright not renewed | Wikipedia, List of films in the public domain in the United States, with its sources |
 | Dressed to Kill (1946), Sherlock Holmes and the Secret Weapon (1943) | copyright not renewed | Wikipedia, Sherlock Holmes (1939 film series) |
-| Scarlet Street (1945) | named as public domain; the list gives no reason | the same list, citing The New York Times (2014) and The A.V. Club (2005) |
 
-Checked in December 2026. Left out: silent films whose copy has a score of unknown origin, and films with no source for their
+Checked in December 2026. Left out: Scarlet Street (named as public domain, but no reason given), silent films whose copy has a score of unknown origin, and films with no source for their
 status or with somebody claiming them. A film goes in only with a reason that can be shown.
 
 **Live concerts.** etree.org is a community for sharing the live recordings of trade-friendly artists: bands that allow
@@ -38,9 +37,10 @@ set it.
 
 * Opening the tab asks no site. Posters come from where Mote's own do, while its lookups are on.
 * Playing or adding a classic film reads `archive.org/metadata/<id>`, for the torrent the Archive has today.
-* **show live concerts** reads etree's feed. The answer is kept and used by every tab for half an hour. After an error the
-  next request waits an hour, after "too many requests" two, and nothing is tried again by itself. The `.torrent` of a show is
-  fetched only when that show is played or added, once. Nothing else is read there: no pages, no search. Each show
+* **show live concerts** reads etree's feed. The answer is kept and used by every tab for half an hour. After an error of
+  the site the next request waits an hour, after "too many requests" two (and no `.torrent` is asked for either); when etree
+  never answered, five minutes. Nothing is tried again by itself. The `.torrent` of a show is fetched only when that show is
+  played or added, once. Nothing else is read there: no pages, no search. Each show
   links to its page. This is used with the site's agreement (December 2026), within these limits.
 * Search uses the Archive's `advancedsearch.php` JSON API, only items with a torrent (`btih:*`), most downloaded first.
   A search that names a kind (`kind:movie`, `kind:music`) searches only that kind. Opening a result reads `/metadata/<id>`.

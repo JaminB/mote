@@ -147,6 +147,8 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     const c = consentModel(pkg.manifest, { kind: 'zip' })
     expect(c.dataOnly).toBe(true)
     expect(c.note).toMatch('contains no code')
+    expect(c.note).not.toMatch('trackers')
+    expect(consentModel({ ...pkg.manifest, permissions: [...pkg.manifest.permissions, 'health'] }, { kind: 'zip' }).note).toMatch('ask public trackers how many people share a title')
   })
   it('runs in the host without a sandbox: search, tab, item, open, add, resolve', async () => {
     const site = net({
@@ -428,9 +430,11 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
   function world (over) {
     const w = { t: T0, asked: [], status: {}, body: feed('1', '2'), bridge: true, played: [], store: createPluginStore(null), tabs: [] }
     const lock = (() => { let tail = Promise.resolve(); return (name, fn) => { const run = tail.then(fn); tail = run.catch(() => {}); return run } })()
-    const fetch = async url => {
+    const fetch = async (url, o) => {
       const path = new URL(url).pathname
       w.asked.push(path)
+      w.since = o?.headers?.['if-modified-since'] || null
+      if (w.offline) throw new TypeError('network')
       const status = w.status[path] || 200
       if (status !== 200) return new Response(null, { status })
       return path === '/feed' ? new Response(JSON.stringify(w.body), { status, headers: { 'content-type': 'application/json' } }) : new Response(torrent, { status })
@@ -445,7 +449,7 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
       const told = []
       const d = createDeclarative({ ...plugin, api: buildApi(plugin, { ...deps, store: w.store }) }, { page: { bridge: () => w.bridge, changed: () => told.push(1), play: async f => { w.played.push(f.infoHash); return true } }, now: () => w.t, sleep: async () => {}, notes: w.notes, lock })
       const view = path => d.view({ tab: 'browse', path: path || '' })
-      const texts = async () => { let v; await waitFor(async () => { v = await view(); return !JSON.stringify(v).includes('asking ') }); return v.children.slice(1).map(c => c.type === 'list' ? c.children.map(x => x.title + ' / ' + x.subtitle) : c.type === 'row' ? '[' + c.children[0].label + ']' : c.text) }
+      const texts = async () => { let v; await waitFor(async () => { v = await view(); return !JSON.stringify(v).includes('asking ') }); return v.children.slice(1).flatMap(c => c.type === 'heading' ? [c.text, c.about] : [c]).map(c => typeof c === 'string' ? c : c.type === 'list' ? c.children.map(x => x.title + ' / ' + x.subtitle) : c.type === 'row' ? '[' + c.children[0].label + ']' : c.text) }
       return { d, view, texts, more: () => d.event({ tab: 'browse', event: 'more', value: { source: 'demo', list: 'latest' } }), play: key => d.event({ tab: 'browse', event: 'play', value: { source: 'demo', list: 'latest', key } }) }
     }
     const kept = new Map()
@@ -514,6 +518,7 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
     w.status['/1.torrent'] = 404
     await expect(a.play('1')).rejects.toThrow('answered 404')
     await expect(a.play('1')).rejects.toThrow('Demo did not give this one. Try again at')
+    await expect((await w.tab()).play('1')).rejects.toThrow('did not give this one') // also after a reload
     w.status['/2.torrent'] = 503
     await expect(a.play('2')).rejects.toThrow('answered 503')
     await expect((await w.tab()).play('2')).rejects.toThrow('Demo asked for a pause')
@@ -521,6 +526,26 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
     w.t += 121 * 60000; w.status = {}
     await a.play('1')
     expect(w.asked).toHaveLength(4)
+  })
+  it('an answer nobody can read counts as asked; no answer at all does not', async () => {
+    const w = world(); const a = await w.tab()
+    w.offline = true
+    await read(w, a)
+    w.offline = false; w.body = 'no rows'
+    w.t += 6 * 60000
+    await read(w, a)
+    w.t += 29 * 60000
+    await a.more(); await new Promise(resolve => setTimeout(resolve, 20))
+    expect(w.asked).toHaveLength(2)
+  })
+  it('asks "since" only through the bridge: in a browser the header makes a preflight', async () => {
+    for (const bridge of [true, false]) {
+      const w = world({ bridge: false }); w.bridge = bridge; const a = await w.tab()
+      await read(w, a)
+      w.t += 31 * 60000
+      await read(w, a)
+      expect(w.since, String(bridge)).toBe(bridge ? new Date(T0).toUTCString() : null)
+    }
   })
   it('an address asks nothing: a show that is not kept is no longer listed', async () => {
     const w = world(); const a = await w.tab()

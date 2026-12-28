@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { attributionOf, playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -24,6 +24,7 @@ describe('plugin-page: words', () => {
   it('says once whose a tab is', () => {
     expect(attributionOf('free to share', 'Free to Share')).toBe(' a plugin')
     expect(attributionOf('films', 'Finder')).toBe(' films · from Finder, a plugin')
+    expect([fromWords('free to share', 'Free to Share'), fromWords('films', 'Finder')]).toEqual(['a plugin', 'from Finder'])
   })
   it('names sources', () => {
     expect(sourceText({ kind: 'zip', name: 'a.zip' })).toBe('zip file a.zip')
@@ -145,6 +146,46 @@ describe('plugin-page: words', () => {
     expect(one.added).toBeNull()
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 3 }).added).toBe('Also remove the 3 items it added to the library that you never played or kept')
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 1 }).added).toMatch('the 1 item it')
+  })
+})
+
+describe('plugin-page: how many share a torrent', () => {
+  const H = 'a'.repeat(40)
+  // a screen as app.js has it: drawn again at every "changed", and each drawing asks for the count
+  function screen (answers) {
+    const s = { facts: undefined, checks: 0, drawn: [], t: 1e12 }
+    const sharing = createSharing({
+      known: () => s.facts,
+      check: async () => { s.checks++; const a = answers.shift(); if (a instanceof Error) throw a; s.facts = a },
+      sleep: async ms => { expect(ms).toBe(SHARING.again) },
+      now: () => s.t
+    })
+    s.draw = () => { s.drawn.push(sharing(H, s.draw)); if (s.drawn.length > 50) throw new Error('drawn for ever') }
+    s.settle = () => new Promise(resolve => setTimeout(resolve, 5))
+    return s
+  }
+  it('no tracker answers: asked twice, then the line is gone, and drawing again asks nothing', async () => {
+    const s = screen([])
+    s.draw(); s.draw(); await s.settle()
+    expect(s.checks).toBe(2)
+    expect(s.drawn).toEqual(['asking', 'asking', null])
+    s.draw(); await s.settle()
+    expect(s.checks).toBe(2)
+    s.t += SHARING.rest
+    s.draw(); await s.settle()
+    expect(s.checks).toBe(4)
+  })
+  it('an answer, at once or the second time; also nobody and "cannot be known"', async () => {
+    for (const [answers, checks, n] of [[[7], 1, 7], [[undefined, 0], 2, 0], [[null], 1, null]]) {
+      const s = screen(answers)
+      s.draw(); await s.settle()
+      expect([s.checks, s.drawn]).toEqual([checks, ['asking', n]])
+    }
+  })
+  it('an error leaves the line out and is not asked again', async () => {
+    const s = screen([new Error('429')])
+    s.draw(); await s.settle(); s.draw(); await s.settle()
+    expect([s.checks, s.drawn]).toEqual([1, ['asking', null, null]])
   })
 })
 
