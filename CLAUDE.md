@@ -612,7 +612,7 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: four funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
-scripts/android-manifest.mjs  holds a built APK to its permissions, its one exported screen and no backup (tested; CI)
+scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
                 core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
                 branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
@@ -748,6 +748,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `document.hidden` is then false, and the page with its plugins goes on as in sight. What must happen at leaving hangs on the app's word
   `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
+* `android/debug.keystore` is public on purpose: it signs debug builds alone (`watch.mote.app.debug`, never the real app), protects nothing and says
+  only "a test build", so that one installs over another and keeps the library. A release (`watch.mote.app`) is not built without its own key
+  and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
+  the first and looks for the library.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
   Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try

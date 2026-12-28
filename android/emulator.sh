@@ -43,6 +43,13 @@ else
     mv "$out/HostileTest.txt" "$out/HostileTest-stand-in.txt"
     run HostileTest -e bridge real || bad=1
   fi
+  # a second build over the first: the same key, and the library is still there
+  adb shell pm clear watch.mote.app.debug
+  run UpdateTest#before || bad=1
+  adb install -r android/next.apk || bad=1
+  adb shell dumpsys package watch.mote.app.debug > "$out/package.txt"
+  grep -q 'versionCode=2 ' "$out/package.txt" || { echo '::error::the second build is not there'; bad=1; }
+  run UpdateTest#after || bad=1
 fi
 
 adb shell pm clear watch.mote.app.debug

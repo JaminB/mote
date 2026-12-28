@@ -10,3 +10,4 @@ android/build/
 android/*/build/
 android/native/
 android/local.properties
+android/next.apk
