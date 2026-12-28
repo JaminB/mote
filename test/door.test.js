@@ -342,6 +342,7 @@ describe('the words', () => {
     expect(doorPart('looking', 'prompt')).toEqual({ text: DOOR_TEXT.prompt, button: 'connect', busy: true })
     expect(doorPart('looking', 'granted').text).toBe(DOOR_TEXT.looking)
     expect(doorPart('none', 'granted')).toEqual({ text: DOOR_TEXT.none, button: 'connect', busy: false })
+    for (const why of ['has to run', '0.10.2 or newer', 'shown its notice', 'the link always works']) expect(DOOR_TEXT.none).toContain(why) // a silent door says nothing of the reason
     expect(doorPart('conflict', 'granted').text).toBe(DOOR_TEXT.conflict)
     expect(doorPart('ask', 'granted')).toEqual({ text: DOOR_TEXT.ask, button: 'take', busy: false })
     for (const p of ['granted', 'prompt', null]) expect(doorPart('other', p)).toEqual({ text: DOOR_TEXT.other, button: 'again', busy: false })

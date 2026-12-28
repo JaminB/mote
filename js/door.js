@@ -202,7 +202,7 @@ export const DOOR_TEXT = {
   prompt: 'Your browser will ask whether mote.watch may reach programs on this device. Mote uses that only to talk to its bridge.',
   unsure: 'Your browser may ask whether mote.watch may reach programs on this device. Mote uses that only to talk to its bridge.',
   looking: 'Looking for the bridge…',
-  none: 'No bridge found on this computer. Start it, or open its pairing link: the link always works.',
+  none: 'No bridge answered. It has to run, be 0.10.2 or newer, and have shown its notice in a browser that is already connected. Or open its pairing link here: the link always works.',
   denied: 'This browser does not let mote.watch reach programs on this device, so Mote cannot find the bridge. Allow it in the site’s settings, left of the address, or open the bridge’s link.',
   conflict: 'Two programs on this computer answered as the bridge. Open the bridge’s link to choose.',
   ask: 'A program on this computer answers as the bridge, with another pairing than this browser had. Connect only if you made a new pairing. If not, open the bridge’s link.',
