@@ -5,7 +5,9 @@ import { calm, newCalm } from '../js/spectrum.js'
 const X = 16; const Y = 2 // px between points: a mark of 2 px is still met
 const lin = Array.from({ length: 256 }, (_, v) => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)
 
+const STATE = ['fillStyle', 'globalAlpha', 'globalCompositeOperation', 'font']
 export function gridCanvas (w, h) {
+  const kept = []
   const cols = Math.ceil(w / X); const rows = Math.ceil(h / Y)
   const rgb = new Float32Array(cols * rows * 3)
   return {
@@ -16,6 +18,9 @@ export function gridCanvas (w, h) {
     fillStyle: '#000000',
     globalAlpha: 1,
     font: '',
+    globalCompositeOperation: 'source-over',
+    save () { kept.push(STATE.map(k => this[k])) },
+    restore () { kept.pop().forEach((v, n) => { this[STATE[n]] = v }) },
     fillRect (x, y, dx, dy) {
       this.calls.push([x, y, dx, dy, this.globalAlpha])
       const to = [1, 3, 5].map(i => parseInt(this.fillStyle.slice(i, i + 2), 16)); const k = this.globalAlpha

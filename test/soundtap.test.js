@@ -29,58 +29,103 @@ describe('which sound', () => {
   })
 })
 
-// a stand-in for WebAudio that remembers what is connected to what
-function browser ({ state = 'running', tracks = 1, fails = false } = {}) {
-  const made = { contexts: [], streams: [], tracks, fails }
+// An element as Chromium's: every capture of it lives as long as it does, each new file gives each of them a new track, and
+// only one of those has the sound; here it is the oldest capture's.
+function element ({ loaded = true, fails = false } = {}) {
+  const el = {
+    streams: [],
+    sounding: null,
+    fails,
+    captureStream () {
+      if (el.fails) throw new Error('refused')
+      const list = []
+      const stream = { list, getAudioTracks: () => [...list], getTracks: () => [...list] }
+      el.streams.push(stream)
+      if (loaded) start(stream)
+      return stream
+    },
+    load () { loaded = true; el.end(); for (const s of [...el.streams].reverse()) start(s) }, // loadedmetadata, or play after ended
+    end () { for (const t of el.streams.flatMap(s => s.list)) t.readyState = 'ended' }
+  }
+  const start = s => { const t = { readyState: 'live', stopped: false, stop () { this.stopped = true; this.readyState = 'ended' } }; s.list.push(t); el.sounding = t }
+  return el
+}
+// ... and a stand-in for WebAudio that remembers what is connected to what
+function browser ({ state = 'running', ...how } = {}) {
+  const made = { contexts: [] }; const els = [element(how)]
   class Ctx {
     constructor () { this.state = state; this.sampleRate = 48000; this.destination = { output: true }; this.links = []; this.resumed = 0; made.contexts.push(this) }
     node (what) { const n = { what, connect: to => { this.links.push([n, to]) }, disconnect: to => { this.links = this.links.filter(l => l[0] !== n || l[1] !== to) } }; return n }
-    createAnalyser () { return Object.assign(this.node('analyser'), { frequencyBinCount: FFT / 2, getFloatFrequencyData: a => a.fill(-30), getFloatTimeDomainData: a => a.fill(0.5) }) }
-    createMediaStreamSource (stream) { return Object.assign(this.node('stream'), { stream }) }
+    createAnalyser () {
+      const a = this.node('analyser')
+      const hears = () => this.links.some(([from, to]) => to === a && (from.what === 'bus' || els.some(el => el.sounding === from.track && from.track.readyState === 'live')))
+      return Object.assign(a, { frequencyBinCount: FFT / 2, getFloatFrequencyData: x => x.fill(hears() ? -30 : -Infinity), getFloatTimeDomainData: x => x.fill(hears() ? 0.5 : 0) })
+    }
+
+    createMediaStreamSource (stream) { return Object.assign(this.node('stream'), { track: stream.list[0] }) }
     resume () { this.resumed++; return Promise.resolve() }
     close () { this.state = 'closed'; return Promise.resolve() }
   }
-  const el = {
-    captureStream () {
-      if (made.fails) throw new Error('refused')
-      const list = Array.from({ length: made.tracks }, () => ({ readyState: 'live', stopped: false, stop () { this.stopped = true; this.readyState = 'ended' } }))
-      const stream = { list, getAudioTracks: () => list, getTracks: () => list }
-      made.streams.push(stream)
-      return stream
-    }
-  }
+  class Stream { constructor (list) { this.list = list } }
   const timers = new Map(); let n = 0
   const later = (fn, ms) => { timers.set(++n, { fn, ms }); return n }
   const never = id => { timers.delete(id) }
   const ring = () => { for (const [id, t] of [...timers]) { timers.delete(id); t.fn() } }
-  return { made, el, Ctx, timers, ring, make: more => createTap({ el, AudioContext: Ctx, later, never, ...more }) }
+  const second = o => { els.push(element(o)); return els.at(-1) }
+  return { made, el: els[0], second, Ctx, timers, ring, make: more => createTap({ el: els[0], AudioContext: Ctx, MediaStream: Stream, later, never, ...more }) }
 }
+const LOUD = -30
 
 describe('the tap', () => {
   it('captures into a context without an output, and reads it', () => {
     const b = browser(); const tap = b.make()
     expect(tap.read()).toBeNull()
-    expect(b.made.contexts).toHaveLength(0) // nothing before it is asked for
+    expect([b.made.contexts.length, b.el.streams.length]).toEqual([0, 0]) // nothing before it is asked for
     tap.set(on); tap.set(on)
-    expect([b.made.contexts.length, b.made.streams.length]).toEqual([1, 1])
+    expect([b.made.contexts.length, b.el.streams.length]).toEqual([1, 1])
     const [ctx] = b.made.contexts
     expect(ctx.links.map(([from, to]) => [from.what, to.what])).toEqual([['stream', 'analyser']])
     expect(ctx.links[0][1]).toMatchObject({ fftSize: FFT, smoothingTimeConstant: 0 })
     const got = tap.read()
     expect([got.db.length, got.time.length, got.rate]).toEqual([FFT / 2, FFT, 48000])
-    expect([got.db[0], got.time[0]]).toEqual([-30, 0.5])
+    expect([got.db[0], got.time[0]]).toEqual([LOUD, 0.5])
   })
-  it('takes another file\'s sound anew, and waits for one that has none yet', () => {
+  it('hears one song after the other, with one capture for all of them', () => {
     const b = browser(); const tap = b.make()
-    tap.set(on); tap.fresh()
-    expect(b.made.streams).toHaveLength(2)
-    expect(b.made.streams[0].list[0].stopped).toBe(true)
-    expect(b.made.contexts).toHaveLength(1)
-    const none = browser({ tracks: 0 }); const waits = none.make()
-    waits.set(on)
-    expect(waits.read()).toBeNull()
+    tap.set(on)
+    for (let song = 1; song <= 3; song++) {
+      if (song > 1) { b.el.load(); tap.fresh() }
+      expect(tap.read().db[0]).toBe(LOUD)
+    }
+    expect([b.el.streams.length, b.made.contexts.length]).toEqual([1, 1])
+    expect(b.made.contexts[0].links).toHaveLength(1)
   })
-  it('stays a while without a picture, then closes; a hidden page closes it at once', () => {
+  it('the same song again from its end: new tracks and no word of it', () => {
+    for (const how of ['read', 'set']) {
+      const b = browser(); const tap = b.make()
+      tap.set(on)
+      for (let k = 0; k < 3; k++) {
+        b.el.end(); b.el.load()
+        if (how === 'set') tap.set(on)
+        expect(tap.read().db[0]).toBe(LOUD)
+      }
+      expect(b.el.streams).toHaveLength(1)
+    }
+  })
+  it('a song that takes long to load, or to start again, is heard once it is there', () => {
+    const b = browser({ loaded: false }); const tap = b.make()
+    tap.set(on)
+    for (let k = 0; k < 200; k++) expect(tap.read()).toBeNull()
+    for (let k = 0; k < 2; k++) {
+      b.el.load()
+      for (let k = 0; k < 6; k++) tap.read()
+      expect(tap.read().db[0]).toBe(LOUD)
+      b.el.end()
+      for (let k = 0; k < 20; k++) expect(tap.read()).toBeNull()
+    }
+    expect(b.el.streams).toHaveLength(1)
+  })
+  it('stays a while without a picture, then closes; a hidden page closes it at once, and it hears again after that', () => {
     const b = browser(); const tap = b.make()
     tap.set(on); tap.set({ ...on, shown: false }); tap.set({ ...on, shown: false })
     expect([...b.timers.values()].map(t => t.ms)).toEqual([LINGER])
@@ -90,11 +135,22 @@ describe('the tap', () => {
     expect(tap.read()).not.toBeNull()
     expect(b.made.contexts).toHaveLength(1)
     tap.set({ ...on, playing: false }); b.ring()
-    expect(b.made.contexts[0].state).toBe('closed')
+    expect(b.made.contexts[0]).toMatchObject({ state: 'closed', links: [] })
     tap.set(on)
     expect(b.made.contexts).toHaveLength(2)
     tap.set({ ...on, hidden: true })
-    expect([b.made.contexts[1].state, b.made.streams[1].list[0].stopped, b.timers.size]).toEqual(['closed', true, 0])
+    expect([b.made.contexts[1].state, b.timers.size]).toEqual(['closed', 0])
+    for (let k = 0; k < 20; k++) expect(tap.read()).toBeNull()
+    tap.set(on)
+    expect(tap.read().db[0]).toBe(LOUD)
+    expect(b.el.streams.length).toBe(1)
+    expect(b.el.streams[0].list.map(t => t.stopped)).toEqual([false]) // stopped, it would never come back
+  })
+  it('another tap of the same element shares its capture', () => {
+    const b = browser(); const one = b.make(); const two = b.make()
+    one.set(on); one.close(); two.set(on)
+    expect(two.read().db[0]).toBe(LOUD)
+    expect(b.el.streams).toHaveLength(1)
   })
   it('a context the browser holds back is asked to go on, and gives nothing until it does', () => {
     const b = browser({ state: 'suspended' }); const tap = b.make()
@@ -103,32 +159,6 @@ describe('the tap', () => {
     expect(tap.read()).toBeNull()
     b.made.contexts[0].state = 'running'
     expect(tap.read()).not.toBeNull()
-  })
-  it('a song played again from its end: the browser ended the tracks and says nothing, so they are taken anew', () => {
-    for (const how of ['read', 'set']) {
-      const b = browser(); const tap = b.make()
-      tap.set(on)
-      b.made.streams[0].list[0].readyState = 'ended'
-      if (how === 'set') tap.set(on)
-      expect(tap.read()).not.toBeNull()
-      expect(b.made.streams).toHaveLength(2)
-      expect(b.made.contexts).toHaveLength(1)
-      expect(b.made.contexts[0].links.filter(([from]) => from.what === 'stream').map(([from]) => from.stream)).toEqual([b.made.streams[1]])
-    }
-  })
-  it('tracks that come a little later are found, without asking in every frame', () => {
-    const b = browser({ tracks: 0 }); const tap = b.make()
-    tap.set(on)
-    for (let k = 0; k < 60; k++) expect(tap.read()).toBeNull()
-    expect(b.made.streams.length).toBeGreaterThan(2)
-    expect(b.made.streams.length).toBeLessThan(15)
-    b.made.tracks = 1
-    for (let k = 0; k < 15; k++) tap.read()
-    expect(tap.read()).not.toBeNull()
-    tap.set({ ...on, hidden: true })
-    const n = b.made.streams.length
-    for (let k = 0; k < 60; k++) expect(tap.read()).toBeNull()
-    expect(b.made.streams).toHaveLength(n)
   })
   it('a context held back later is asked again, now and then', () => {
     const b = browser(); const tap = b.make()
@@ -141,28 +171,33 @@ describe('the tap', () => {
     ctx.state = 'running'
     expect(tap.read()).not.toBeNull()
   })
-  it('turns to another element, also one that has no track yet, and lets go of the first', () => {
-    const b = browser(); const other = browser({ tracks: 0 }); const tap = b.make()
+  it('turns to another element and back, each captured once, also one that has no track yet', () => {
+    const b = browser(); const other = b.second({ loaded: false }); const tap = b.make()
     tap.turn(b.el)
     expect(b.made.contexts).toHaveLength(0) // nobody listens
-    tap.set(on); tap.turn(other.el)
-    expect(b.made.streams[0].list[0].stopped).toBe(true)
+    tap.set(on); tap.turn(other)
     expect(tap.read()).toBeNull()
-    other.made.tracks = 1
-    for (let k = 0; k < 10; k++) tap.read()
-    expect(tap.read()).not.toBeNull()
-    expect([b.made.streams.length, b.made.contexts.length, other.made.contexts.length]).toEqual([1, 1, 0])
-    tap.turn(b.el)
-    expect([other.made.streams.at(-1).list[0].stopped, b.made.streams.length]).toEqual([true, 2])
-    expect(tap.read()).not.toBeNull()
+    other.load()
+    for (let k = 0; k < 6; k++) tap.read()
+    expect(tap.read().db[0]).toBe(LOUD)
+    for (let k = 0; k < 3; k++) {
+      b.el.load(); tap.turn(b.el)
+      expect(tap.read().db[0]).toBe(LOUD)
+      other.load(); tap.turn(other)
+      expect(tap.read().db[0]).toBe(LOUD)
+    }
+    expect([b.el.streams.length, other.streams.length, b.made.contexts.length]).toEqual([1, 1, 1])
+    expect(b.made.contexts[0].links).toHaveLength(1)
   })
-  it('a refusal counts for the song: the next one is asked again', () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  it('a browser that refuses is asked once a song', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const b = browser({ fails: true }); const tap = b.make()
-    tap.set(on); tap.set(on)
-    expect(b.made.contexts).toHaveLength(1)
-    b.made.fails = false; tap.fresh()
-    expect(tap.read()).not.toBeNull()
+    tap.set(on); tap.set(on); tap.read()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(tap.read()).toBeNull()
+    expect(b.made.contexts.map(c => c.state)).toEqual(['closed'])
+    b.el.fails = false; tap.fresh()
+    expect(tap.read().db[0]).toBe(LOUD)
   })
   it('the context of a capture closes when a converted song follows', () => {
     const b = browser(); let player = null
@@ -173,14 +208,6 @@ describe('the tap', () => {
     expect(b.made.contexts.map(c => c.state)).toEqual(['closed', 'running'])
     expect(tap.read()).not.toBeNull()
   })
-  it('a browser that refuses is asked once', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const b = browser({ fails: true }); const tap = b.make()
-    tap.set(on); tap.set(on); tap.read()
-    expect(warn).toHaveBeenCalledTimes(1)
-    expect(tap.read()).toBeNull()
-    expect(b.made.contexts.map(c => c.state)).toEqual(['closed'])
-  })
   it('hears a converted file off its branch, follows it into another context, and never closes that', () => {
     const b = browser(); let player = null
     const tap = b.make({ converter: () => player })
@@ -188,7 +215,7 @@ describe('the tap', () => {
     player = play()
     tap.set(on)
     expect(player.ctx.links.map(([from, to]) => [from.what, to.what])).toEqual([['bus', 'analyser']])
-    expect(b.made.streams).toHaveLength(0)
+    expect(b.el.streams).toHaveLength(0)
     const old = player; player = play() // its output got stuck
     expect(tap.read()).not.toBeNull()
     expect([old.ctx.links.length, player.ctx.links.length]).toEqual([0, 1])
@@ -203,6 +230,6 @@ describe('the tap', () => {
     const tap = b.make({ converter: () => player })
     tap.set(on); player = null
     expect(tap.read()).not.toBeNull()
-    expect(b.made.streams).toHaveLength(1)
+    expect(b.el.streams).toHaveLength(1)
   })
 })

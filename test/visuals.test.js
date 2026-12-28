@@ -35,6 +35,12 @@ describe('no picture flashes', () => {
     expect(rest.song.quick(6000)).toBe(f)
     expect(rest.song.quick(6000)).toBe(f.slow)
   })
+  it('what low leaves behind does not reach rest', () => {
+    let seen
+    const low = c => { c.globalAlpha = 0.3; c.fillStyle = '#ffffff'; c.globalCompositeOperation = 'lighter' }
+    picture({ low, rest: c => { seen = [c.globalAlpha, c.globalCompositeOperation] } })(gridCanvas(99, 99), 99, 99, calm(newCalm(), { bands: all(1) }, 0.1), 0, {}, song)
+    expect(seen).toEqual([1, 'source-over'])
+  })
   it('why nothing may be see-through over what jumps: the same veil in one opaque colour does not flash', () => {
     const jump = (c, w, h, f) => { c.fillStyle = PLAIN.bg; c.fillRect(0, 0, w, h); c.fillStyle = PLAIN.a; c.fillRect(0, 0, w, f.level * h) }
     const veil = (c, w, h, f) => { jump(c, w, h, f); c.globalAlpha = 0.5; c.fillStyle = PLAIN.ink; c.fillRect(0, 0, w, h); c.globalAlpha = 1 }
@@ -111,6 +117,13 @@ describe('the budget', () => {
     for (let k = 0; k < 2000; k++) expect(slow(20).off).toBeFalsy()
     while (!hopeless(100).off && n < 500) n++
     expect(n).toBeGreaterThan(85); expect(n).toBeLessThan(150)
+  })
+  it('counts what is painted out of its sight, by the time between frames', () => {
+    const smooth = createBudget(); const half = createBudget(); const slow = createBudget(); const hopeless = createBudget()
+    for (let k = 0; k < 500; k++) { smooth(1, 17); half(1, 34); slow(1, 60); hopeless(1, 400) }
+    expect([smooth, half].map(b => b(1, 17).scale)).toEqual([1, 1]) // a display of 30 frames a second is not slow
+    expect(slow(1, 60)).toEqual({ scale: 0.5, every: 2, off: false })
+    expect(hopeless(1, 400).off).toBe(true)
   })
   it('one slow frame changes nothing', () => {
     const add = createBudget()
@@ -233,7 +246,9 @@ describe('the stage', () => {
     expect(warn).toHaveBeenCalledTimes(1)
     s.stage.wake(); const n = s.seen.length; s.run(5)
     expect(s.seen).toHaveLength(n)
-    s.on.cost = 1; s.stage.show('two'); s.run(5)
+    s.on.cost = 1; s.on.now = { ...song, key: 'next' }; s.stage.wake(); s.run(5) // another song, another try
     expect(s.seen).toHaveLength(n + 5)
+    s.stage.show('two'); s.run(5)
+    expect(s.seen).toHaveLength(n + 10)
   })
 })
