@@ -272,12 +272,24 @@ pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
         .collect()
 }
 
-/// The home network another machine's address is on, if it is on one.
+/// The home networks another machine's address is on. Two can overlap: a VPN's /24 inside an office's /16.
+/// None for an address of this machine's own on any of them.
+fn links_of(nets: &[Net], ip: Ipv4Addr) -> impl Iterator<Item = Net> + '_ {
+    let own = nets.iter().any(|n| n.ip == ip);
+    nets.iter().filter(move |n| !own && n.holds(ip)).copied()
+}
+
+/// The home network another machine's address is on, if it is on one: the narrowest, as routes go.
 pub fn on_link(nets: &[Net], ip: Ipv4Addr) -> Option<Net> {
-    if nets.iter().any(|n| n.ip == ip) {
-        return None;
-    }
-    nets.iter().find(|n| n.holds(ip)).copied()
+    links_of(nets, ip).min_by_key(|n| std::cmp::Reverse(n.bits()))
+}
+
+/// This machine's address toward `ip`, when that is on a home network and the OS would go there from this
+/// machine's address on it (`route`: `local_ip_toward(ip)`).
+pub fn on_route(nets: &[Net], ip: Ipv4Addr, route: Option<IpAddr>) -> Option<Ipv4Addr> {
+    links_of(nets, ip)
+        .map(|n| n.ip)
+        .find(|a| route == Some(IpAddr::V4(*a)))
 }
 
 /// This machine's Tailscale address: one in `100.64.0.0/10` on an interface called `tailscale…` or
@@ -1731,9 +1743,10 @@ impl Nearby {
         (429, None)
     }
 
-    /// Is `src` on a home network the owner made this bridge visible on?
+    /// Is `src` on a home network the owner made this bridge visible on? Where two overlap its address does
+    /// not tell which it is on, so either counts.
     fn shown_on(&self, nets: &[Net], src: Ipv4Addr) -> bool {
-        on_link(nets, src).is_some_and(|n| self.data.nets.contains(&n.cidr()))
+        links_of(nets, src).any(|n| self.data.nets.contains(&n.cidr()))
     }
 
     /// The answer to a search, or silence. `nets`: this machine's home networks.
@@ -2890,6 +2903,45 @@ mod tests {
             nic("eth0", "192.168.2.9", "255.255.255.0"),
         );
         assert_eq!(home_nets(&[x.clone(), y.clone()]), home_nets(&[y, x]));
+    }
+
+    /// A VPN's /24 inside an office's /16, in either order: the address the OS would use picks the network, a
+    /// saved one counts whichever it is, and this machine's own addresses are nobody else's on both.
+    #[test]
+    fn overlapping_networks_are_told_apart_by_the_route() {
+        let wg = net("10.8.1.2", "255.255.255.0");
+        let eth = net("10.8.0.1", "255.255.0.0");
+        let at = |s: &str| Some(IpAddr::V4(ip(s)));
+        for nets in [[wg, eth], [eth, wg]] {
+            for (to, route, want) in [
+                ("10.8.1.33", "10.8.1.2", Some("10.8.1.2")),
+                ("10.8.1.33", "10.8.0.1", Some("10.8.0.1")),
+                ("10.8.7.7", "10.8.0.1", Some("10.8.0.1")),
+                ("10.8.7.7", "10.8.1.2", None), // not on that network
+                ("10.8.1.33", "192.168.1.5", None),
+                ("10.9.0.1", "10.8.0.1", None),
+                ("10.8.1.2", "10.8.0.1", None), // this machine itself
+                ("10.8.0.1", "10.8.1.2", None),
+            ] {
+                assert_eq!(on_route(&nets, ip(to), at(route)), want.map(ip), "{to}");
+            }
+            assert_eq!(on_route(&nets, ip("10.8.1.33"), None), None);
+            assert_eq!(on_link(&nets, ip("10.8.1.33")), Some(wg), "the narrowest");
+            assert_eq!(on_link(&nets, ip("10.8.7.7")), Some(eth));
+            let mut n = host();
+            for (saved, near, far) in [
+                ("10.8.1.0/24", true, false),
+                ("10.8.0.0/16", true, true),
+                ("192.168.1.0/24", false, false),
+            ] {
+                n.data.nets = vec![saved.into()];
+                assert_eq!(n.shown_on(&nets, ip("10.8.1.33")), near, "{saved}");
+                assert_eq!(n.shown_on(&nets, ip("10.8.7.7")), far, "{saved}");
+                for own in ["10.8.1.2", "10.8.0.1"] {
+                    assert!(!n.shown_on(&nets, ip(own)), "{own}");
+                }
+            }
+        }
     }
 
     /// 0.10.0 saved a VPN's network when "make visible here" was pressed with it on: this bridge still
