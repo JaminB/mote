@@ -548,7 +548,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 owner.rs whether the program at the other end of a loopback connection is this user's (Linux, Windows): the
-                system's table of connections, looked at twice; whatever cannot be read is a refusal (tested, on Windows by
+                system's table of connections, looked at twice; on Windows the process must be older than the
+                connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
                 its own CI job). Nothing calls it yet
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
