@@ -4,7 +4,7 @@
 //!
 //! Linux and Windows keep a table of connections with their owner. On Windows that is the process that made the
 //! socket, whoever has it now, and a process number is given again once its process is gone: so the owner has to
-//! be running, and to be older than its connection. Whatever cannot be read, is there twice or does not stand
+//! be running, and to be older than its socket. Whatever cannot be read, is there twice or does not stand
 //! still is a refusal. Not told apart: programs of the same user, a sandboxed one among them; and
 //! what comes through a relay (a proxy, a tunnel, a forward) is the relay's.
 //!
@@ -69,8 +69,8 @@ struct Row {
     stands: bool,
     /// Linux: the user. Windows: the process.
     owner: u32,
-    /// Linux: the socket's number, 0 for one that nobody has any more. Windows: when it was made, 0 when that is
-    /// not known.
+    /// Linux: the socket's number, 0 for one that nobody has any more. Windows: when the socket was made, 0 when
+    /// that is not known.
     socket: u64,
 }
 
@@ -1203,9 +1203,11 @@ mod tests {
                 drop(s.read(&mut [0]));
             }
 
-            /// Whom the table names, and with which time. Shown, for the design to go by.
+            /// The check rests on this: the table names the process that made the socket, with the time it was
+            /// made at, whoever bound or connected it later, with `connect` or `ConnectEx`. That process was
+            /// running then, so one that has its number later started later.
             #[test]
-            fn whom_the_table_names() {
+            fn the_table_names_who_made_the_socket_and_when() {
                 use std::io::BufRead;
                 for hand in ["hand", "keep"] {
                     for how in ["plain", "bind", "ex"] {
@@ -1232,19 +1234,16 @@ mod tests {
                             .iter()
                             .find(|r| SocketAddr::V4(r.from) == asker)
                             .unwrap();
-                        let who = match u64::from(r.owner) {
-                            o if o == b && a == b => "the only one",
-                            o if o == a => "A, who made it",
-                            o if o == b => "B, who connected",
-                            _ => "somebody else",
-                        };
-                        let ms = |t: u64| (r.socket as i64 - t as i64) / 10_000;
-                        println!(
-                            "ROW {hand} {how}: names {who}; its time is {} ms after making, {} after binding, {} after connecting, {} after A ended; ours: {:?}",
-                            ms(made), ms(bound), ms(asks),
-                            ended.map_or("-".into(), |e| ms(e).to_string()),
-                            ours(asker, door)
+                        assert_eq!(u64::from(r.owner), a, "{hand} {how}: who made it, not {b}");
+                        assert!(
+                            made <= r.socket && r.socket <= bound,
+                            "{hand} {how}: when it was made, not when bound ({bound}) or connected ({asks})"
                         );
+                        if let Some(e) = ended {
+                            // so a process with that number since then is younger
+                            assert!(r.socket < e);
+                            assert!(ours(asker, door).is_err());
+                        }
                     }
                 }
             }
