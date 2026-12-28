@@ -757,7 +757,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**). It begins in `onPause`, while the app is still in
   sight: later Android may refuse. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
   A film ends there when it has not moved for five minutes, a download when nothing arrived for 30, or just before Android's six hours; the last
-  two are said, and the bridge is told to stop too. The notification names no title: it is read on a locked phone.
+  two are said, and the bridge is told to stop too: everything, or only the files to keep and warm while a film plays on. The notification names no title: it is read on a locked phone.
 * The end has one order: "stop fetching" answered (asked twice, else the page and its bridge go), the bridge closed and saved, then the
   service and the wake lock. Without them Android may end the process in the middle of it.
 * The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on:
@@ -765,7 +765,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
 * `android/debug.keystore` is public on purpose: it signs debug builds alone (`watch.mote.app.debug`, never the real app), protects nothing and says
-  only "a test build", so that one installs over another and keeps the library. A release (`watch.mote.app`) is not built without its own key
+  only "a test build", so that one installs over another and keeps the library. Beside every APK goes: "Anyone can build an app that installs over this one and then reads everything in it, including saved keys. Install only the file we give you, and check its SHA-256." with that sum. A release (`watch.mote.app`) is not built without its own key
   and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
   the first and looks for the library.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.

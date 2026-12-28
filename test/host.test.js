@@ -183,7 +183,7 @@ describe('save a copy', () => {
     await expect(app(m => m.do === 'save.put' ? new Error('refused') : 5).saver.bytes(bytes, 'x')).rejects.toThrow('refused')
   })
   it('each failure has words', () => {
-    for (const w of ['busy', 'read', 'write', 'timeout']) expect(saveFailed(new Error(w)), w).toMatch(/^Not saved\. .{10,}[.?]$/)
+    for (const w of ['busy', 'read', 'write', 'lost', 'timeout']) expect(saveFailed(new Error(w)), w).toMatch(/^Not saved\. .{10,}[.?]$/)
     for (const w of [new Error('toString'), undefined]) expect(saveFailed(w)).toBe('Not saved. The app refused it.')
   })
   it('a backup is there before anything is replaced', () => {
