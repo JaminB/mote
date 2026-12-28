@@ -598,6 +598,15 @@ scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's ow
                     fixture (npm run plugins, part of check)
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/android-manifest.mjs  holds a built APK to its permissions, its one exported screen and no backup (tested; CI)
+android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
+                core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
+                branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
+                nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
+                `Json`, `Redact`
+                app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
+                `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                emulator's WebView against a stand-in server that is only in the test APK
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
@@ -689,8 +698,24 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 Never commit to `main` after the initial import. Branch, push, `gh pr create`. CI must be green
 before merge; merging to `main` deploys the site to GitHub Pages.
 
+## The Android app (`android/`)
+
+* The page's origin there is `https://appassets.androidplatform.net`, for good: the library is stored under it. Its files come
+  from the APK, what is not in the APK is a 404, and no service worker registers.
+* The bridge's token is new at each start, in memory only. It reaches the page through a document-start script for that one
+  origin's top window; never `addJavascriptInterface`, never an address, a log, a saved state or an intent. `Pairing` prints
+  nothing, the page's console reaches the device's log only in debug builds and without addresses (`Redact`).
+* The page is loaded only while its bridge runs (another app could take the port): page away, then `stop`; `start`, then page.
+* The top window opens only the pages in the APK (`Links.decide`); other sites open in the browser, frames open nothing.
+* A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
+  Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
+* A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
+
 ## Known gaps (do not paper over them)
 
+* The Android app: its page, the host object, loopback and what frames see were run in an emulator's WebView (Android 15) in CI,
+  never on a phone. Not in it yet: choosing a file, **save**, full screen, the camera, the back button inside the page, playing or
+  downloading while the app is not on screen, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses
