@@ -14,7 +14,7 @@ import { rowMenu } from './rowmenu.js'
 import { createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { fullPlan, samePicture, ALIKE } from './fullcover.js'
+import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
@@ -5270,12 +5270,12 @@ function dressFull () {
       shutQueue(false)
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
-      freeFull()
+      if (!FC.done) freeFull() // what is read already stays, for when the view opens again with the same song
       PV.guard = false
       LAYERS.shut(leaveView, close => close === shutModal) // a dialog may be about something else
     }
   }
-  if (on) drawView()
+  if (on) drawView(); else if (FC.ask && !(S.play && !onItsWay() && key(S.play.hash, S.play.idx) === PV.song)) freeFull()
 }
 function drawView () {
   const now = songNow()
@@ -5308,21 +5308,36 @@ async function viewCover (k) {
   fitStage()
 }
 /* the embedded cover in full, for the song the view shows: read again as the tag reader reads it, with its caps for one file,
-   once the song sounds. One at a time, in memory only (fullcover.js) */
-const FC = { ask: null, run: Promise.resolve() } // ask: { gone } of the song shown, kept when it is done, so it is asked once
+   once the song has loaded. One at a time, in memory only, until the song changes (fullcover.js) */
+// ask: { gone } of the song shown, kept when it is done, so it is asked once; done: it was answered; after: when it may be tried again
+const FC = { ask: null, done: false, after: 0, run: Promise.resolve() }
 function freeFull () {
+  FC.after = 0
   if (!FC.ask) return
-  FC.ask.gone.abort(); FC.ask = null
+  FC.ask.gone.abort(); FC.ask = null; FC.done = false
   PV.full.hidden = true
   PV.full.getContext('bitmaprenderer')?.transferFromImageBitmap(null)
 }
 function wantFull () {
-  if (FC.ask || !PV.on || !PV.img || document.hidden || !peekOn() || onItsWay() || S.kept || DS.busy || !(audio.currentTime > 1)) return
+  if (!wantsFull({
+    asked: !!FC.ask,
+    shown: PV.on && !!PV.img && !document.hidden,
+    may: peekOn(),
+    wait: onItsWay() || !!S.kept || DS.busy,
+    connection: navigator.connection,
+    at: audio.currentTime,
+    after: FC.after,
+    now: Date.now(),
+    hold: backgroundHold
+  })) return
   const now = songNow()
   const file = now && key(now.h, now.i) === PV.song && S.live.get(now.h)?.files?.[now.i]
   if (!file) return
   const ask = FC.ask = { gone: new AbortController() }
-  FC.run = FC.run.then(() => readFull(ask, file)).catch(() => {}) // the small one stays
+  FC.run = FC.run.then(() => readFull(ask, file)).catch(err => {
+    // a stream began meanwhile: once more later. Anything else: the small one stays
+    if (FC.ask === ask && (err?.status === 503 || err instanceof ShortRead)) { FC.ask = null; FC.after = Date.now() + RETRY }
+  }).then(() => { if (FC.ask === ask) FC.done = true })
 }
 async function readFull (ask, file) {
   const { signal } = ask.gone

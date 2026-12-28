@@ -3,6 +3,7 @@
 // few bytes that hold the tags, each with a hard cap (TAG_LIMITS), and never trust a length field.
 import { readMp4 } from './mp4.js'
 import { mkvPeek } from './mkv.js'
+import { tooLarge } from './imagesize.js'
 
 export const TAG_LIMITS = {
   id3: 4 << 20, // most of an ID3v2 tag read (it holds the cover)
@@ -375,6 +376,7 @@ async function withLength (r, read, at, size) {
 // Shrink a picture blob into a small JPEG data-URL that is cheap to keep.
 export async function thumbnail (source, size = 120, quality = 0.7) {
   try {
+    if (tooLarge(new Uint8Array(await source.arrayBuffer()))) return null
     const bmp = await createImageBitmap(source)
     const s = Math.min(1, size / Math.max(bmp.width, bmp.height))
     const c = document.createElement('canvas')
