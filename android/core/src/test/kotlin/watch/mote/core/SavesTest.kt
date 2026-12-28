@@ -145,6 +145,8 @@ class SavesTest {
     for ((from, to) in listOf(
       "a.mp4" to "a.mp4", "../../a/b.mp4" to "_.._a_b.mp4", "a\u202egpj.exe" to "agpj.exe", " .hidden" to "hidden", "a\n\u0000b" to "a b", "..." to "file", "" to "file",
       "x".repeat(200) + ".mp4" to "x".repeat(116) + ".mp4", "x".repeat(200) to "x".repeat(120), "x".repeat(119) + "\ud83d\ude00" to "x".repeat(119),
+      // 3 and 4 bytes a letter: Android counts bytes
+      "\u6620".repeat(100) + ".mp4" to "\u6620".repeat(78) + ".mp4", "\ud83d\ude00".repeat(60) + ".mp4" to "\ud83d\ude00".repeat(58) + ".mp4",
     )) assertEquals(from, to, Saves.fileName(from))
   }
 }

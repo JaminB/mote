@@ -27,6 +27,8 @@ object FakeBridge : BridgeLib {
   private const val HEAD = "00112233445566778899aabb"
   const val NOTHING = "{\"items\":[]}"
   @Volatile var downloads = NOTHING
+  @Volatile var refusesStop = false
+  @Volatile var stopTakes = 0L
   val FILM = "film ".repeat(200_000)
   @Volatile var token = ""
     private set
@@ -58,7 +60,7 @@ object FakeBridge : BridgeLib {
     val (code, body) = when (path) {
       "/$token/ping" -> "200 OK" to "pong"
       "/$token/downloads" -> "200 OK" to downloads
-      "/$token/downloads/stop" -> { downloads = NOTHING; "200 OK" to downloads }
+      "/$token/downloads/stop" -> if (refusesStop) "500 Internal Server Error" to "" else { downloads = NOTHING; "200 OK" to downloads }
       "/$token/t/${"a".repeat(40)}/2" -> "200 OK" to FILM
       "/$token/t/${"b".repeat(40)}/2" -> "200 OK" to "" // says it is as long as the other, and ends
       else -> "404 Not Found" to ""
@@ -68,7 +70,7 @@ object FakeBridge : BridgeLib {
     )
   }
 
-  override fun stop(): String { server?.close(); server = null; now++; return """{"v":1,"ok":true}""" }
+  override fun stop(): String { Thread.sleep(stopTakes); server?.close(); server = null; now++; return """{"v":1,"ok":true}""" }
   /** As when the bridge breaks down by itself: its port is free. */
   fun breakDown() { broken = true; stop() }
   override fun waitForChange(seq: Long): String { // a change is seen within a moment

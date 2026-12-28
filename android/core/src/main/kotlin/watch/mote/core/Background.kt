@@ -23,8 +23,11 @@ data class Fetching(val files: Int, val down: Long) {
   }
 }
 
-/** What goes on now. page: it is there, so what it played may go on. copies: "save a copy" that still write. */
-data class Doing(val playing: Boolean = false, val copies: Int = 0, val fetching: Fetching = Fetching.NONE, val page: Boolean = true)
+/**
+ * What goes on now. playing: the user's film or song, also one that still loads. at: its position, only to see that it moves.
+ * copies: "save a copy" that still write. page: it is there, so what it played may go on.
+ */
+data class Doing(val playing: Boolean = false, val at: Long = 0, val copies: Int = 0, val fetching: Fetching = Fetching.NONE, val page: Boolean = true)
 
 /**
  * Whether Mote may work on with its screen away, and as what: only for what the user started, only as long as it lasts, and
@@ -33,54 +36,77 @@ data class Doing(val playing: Boolean = false, val copies: Int = 0, val fetching
 class Background {
   enum class Kind { PLAYBACK, DOWNLOAD }
 
-  /** kinds: empty when nothing is to run. told: why it ended although there was more to do. */
+  /** kinds: empty when nothing is to run. told: why something ended, or could not begin, although there was more to do. */
   data class State(val kinds: Set<Kind>, val doing: Doing, val told: Told? = null)
-  enum class Told { SIX_HOURS, NOTHING_COMES }
+  enum class Told { SIX_HOURS, NOTHING_COMES, REFUSED }
 
   private var visible = true
+  private var over = false // stopped by the user or by Android: nothing more until Mote is in sight again
   private var doing = Doing()
   private var kinds = emptySet<Kind>()
   private var told: Told? = null
+  private var awaySince = 0L
   private var quietSince = 0L // no pause between two songs ends it, and none that lasts keeps it
+  private var movedSince = 0L
   private var emptySince = 0L
 
   fun state() = State(kinds, doing, told)
 
+  /** Called with false both when the user begins to leave and when the screen is gone: what began in between counts. */
   fun visible(yes: Boolean, t: Long): State {
+    if (!yes && !visible) return look(doing, t)
     visible = yes
-    quietSince = t
-    emptySince = t
-    if (yes) { kinds = emptySet(); told = null } else kinds = wanted(doing)
+    if (yes) {
+      kinds = emptySet()
+      told = null
+      over = false
+    } else {
+      awaySince = t
+      quietSince = t
+      movedSince = t
+      emptySince = t
+      kinds = wanted(doing)
+    }
     return state()
   }
 
   fun look(now: Doing, t: Long): State {
+    if (now.at != doing.at || (now.playing && !doing.playing)) movedSince = t
     doing = now
-    if (visible) return state()
+    if (visible || over) return state()
     val want = wanted(now)
     if (Kind.PLAYBACK in want) quietSince = t
     if (now.copies > 0 || now.fetching.down > 0) emptySince = t
+    // nothing new begins out of sight but what was pressed just before leaving, and a film that ends may leave its download going
+    val fresh = t - awaySince < ARRIVES
     val next = HashSet<Kind>()
-    // nothing new begins out of sight, but a film that ends may leave its download going
-    if (Kind.PLAYBACK in kinds && now.page && t - quietSince < BETWEEN) next += Kind.PLAYBACK
-    if (kinds.isNotEmpty() && Kind.DOWNLOAD in want && told == null) {
-      if (t - emptySince < NOTHING) next += Kind.DOWNLOAD else told = Told.NOTHING_COMES
+    val plays = Kind.PLAYBACK in kinds || (fresh && Kind.PLAYBACK in want)
+    if (plays && now.page && t - quietSince < BETWEEN && t - movedSince < STILL) next += Kind.PLAYBACK
+    if (told == null && Kind.DOWNLOAD in want && (fresh || kinds.isNotEmpty())) {
+      if (t - awaySince >= LIMIT) told = Told.SIX_HOURS
+      else if (t - emptySince >= NOTHING) told = Told.NOTHING_COMES
+      else next += Kind.DOWNLOAD
     }
     kinds = next
     return state()
   }
 
-  /** Android's own limit for downloads: 6 hours a day, until the app is in sight again. */
-  fun timeout(): State {
-    kinds = kinds - Kind.DOWNLOAD
-    told = Told.SIX_HOURS
-    return state()
-  }
+  /** Android's own limit after all, although [LIMIT] is before it: the service must go at once, whatever it did. */
+  fun timeout() = ends(Told.SIX_HOURS)
+
+  /** Android did not let it begin. */
+  fun refused() = ends(Told.REFUSED)
 
   /** The user pressed stop. */
   fun stop(): State {
+    doing = Doing(page = doing.page)
+    return ends(null)
+  }
+
+  private fun ends(why: Told?): State {
     kinds = emptySet()
-    doing = Doing()
+    over = true
+    told = why ?: told
     return state()
   }
 
@@ -91,7 +117,12 @@ class Background {
 
   companion object {
     const val BETWEEN = 60_000L
+    const val STILL = 5 * 60_000L // a film that finds no peers, or stalled for good
     const val NOTHING = 30 * 60_000L
+    const val ARRIVES = 10_000L
+
+    /** Android gives downloads six hours after the app was last in sight, then ends the whole service; this ends only them. */
+    const val LIMIT = 350 * 60_000L
 
     /** 1234567 -> "1.2 MB/s", as the page writes it. */
     fun speed(bytes: Long): String = when {

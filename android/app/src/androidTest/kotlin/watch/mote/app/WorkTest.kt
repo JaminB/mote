@@ -7,6 +7,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import watch.mote.core.Page
@@ -20,6 +21,9 @@ class WorkTest : OnScreen() {
   private fun types() = Regex("types=0?x?([0-9a-fA-F]+)").find(service())?.groupValues?.get(1)?.toInt(16)
   private fun title() = notes.single().notification.extras.getString("android.title")
 
+  // the page says once by itself, within five seconds, that it plays nothing
+  @Before fun quiet() = Thread.sleep(6000)
+
   private fun home() {
     shell("input keyevent KEYCODE_HOME")
     until("the app stayed in front") { !screen.hasWindowFocus() }
@@ -28,14 +32,14 @@ class WorkTest : OnScreen() {
     device.targetContext.startActivity(Intent(device.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     until("it did not come back") { screen.hasWindowFocus() }
   }
-  private fun playing(yes: Boolean) = assertEquals("null", later("import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').ask('now.state', { playing: $yes }))"))
+  private fun playing(yes: Boolean) = assertEquals("null", later("import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').ask('now.state', { playing: $yes, at: 0 }))"))
   private fun fetching() {
     FakeBridge.downloads = """{"items":[{"files":[{"why":"keep","status":"fetching","down":2500000}]}]}"""
     FakeBridge.seen.clear()
     until("nobody asked for the downloads") { FakeBridge.seen.count { it.endsWith("/downloads") } > 1 }
   }
 
-  @After fun nothingLeft() { FakeBridge.downloads = FakeBridge.NOTHING }
+  @After fun nothingLeft() { FakeBridge.downloads = FakeBridge.NOTHING; FakeBridge.refusesStop = false; FakeBridge.stopTakes = 0 }
 
   @Test fun withNothingToDoThereIsNoService() {
     home()
@@ -92,6 +96,86 @@ class WorkTest : OnScreen() {
     until("no service afterwards") { runs() && notes.isNotEmpty() }
     back()
     until("the service stayed") { !runs() && notes.isEmpty() }
+  }
+
+  @Test fun aPageThatIsGonePlaysNothing() {
+    playing(true)
+    now("location.href = '/docs/'; 0")
+    until("no documentation") { now("document.readyState + location.pathname") == "\"complete/docs/\"" }
+    home()
+    Thread.sleep(4000)
+    assertFalse("it plays although its page is gone", runs())
+    back()
+  }
+
+  @Test fun whatWasPressedJustBeforeLeavingCounts() {
+    device.runOnMainSync { (device.targetContext.applicationContext as MoteApp).work.visible(false) }
+    Thread.sleep(500)
+    FakeBridge.downloads = """{"items":[{"files":[{"why":"keep","status":"fetching","down":2500000}]}]}"""
+    home()
+    until("no service for the download") { runs() && notes.isNotEmpty() }
+    back()
+  }
+
+  @Test fun thePageHearsThatItIsLeft() {
+    now("window.__said = []; import('${Page.ORIGIN}/js/host.js').then(m => m.channelFor(window, 'now').on('now', v => { window.__said.push(v.do) })); 0")
+    until("nobody listens") { now("window.__said.length") == "0" }
+    Thread.sleep(500)
+    home()
+    until("it was not said") { now("window.__said.join()") == "\"leave\"" }
+    back()
+    until("coming back was not said") { now("window.__said.join()") == "\"leave,seen\"" }
+  }
+
+  // the bridge saves while it closes: without the service Android could end the process in the middle of it
+  @Test fun theServiceStaysUntilTheBridgeHasClosed() {
+    fetching()
+    home()
+    until("no service") { runs() && notes.isNotEmpty() }
+    FakeBridge.stopTakes = 8000
+    FakeBridge.seen.clear()
+    device.runOnMainSync { screen.finish() }
+    until("the screen is still there") { screen.isDestroyed }
+    notes.single().notification.actions[0].actionIntent.send()
+    until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
+    Thread.sleep(3000)
+    assertTrue("the service went before the bridge had closed", runs())
+    assertEquals("Closing", title())
+    until("the service stayed") { !runs() && notes.isEmpty() }
+    assertFalse((device.targetContext.applicationContext as MoteApp).bridgeAlive())
+    open()
+  }
+
+  @Test fun aBridgeThatDoesNotStopFetchingIsClosed() {
+    fetching()
+    FakeBridge.refusesStop = true
+    home()
+    until("no service") { runs() && notes.isNotEmpty() }
+    FakeBridge.seen.clear()
+    notes.single().notification.actions[0].actionIntent.send()
+    until("the bridge stayed") { !(device.targetContext.applicationContext as MoteApp).bridgeAlive() }
+    assertEquals("it asks twice", 2, FakeBridge.seen.count { it.endsWith("/downloads/stop") })
+    until("the service stayed") { !runs() }
+    back()
+    until("nothing was said") { screen.getString(R.string.bridge_gone) in words() }
+  }
+
+  // six seconds instead of Android's six hours: it ends an app whose service does not go then
+  @Test fun whenAndroidsTimeIsUpItEndsAndSaysSo() {
+    shell("device_config put activity_manager data_sync_fgs_timeout_duration 6000")
+    try {
+      fetching()
+      home()
+      until("no service") { runs() && notes.isNotEmpty() }
+      FakeBridge.seen.clear()
+      until("the service stayed") { !runs() }
+      until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
+      val all = device.targetContext.getSystemService(NotificationManager::class.java)
+      until("nothing was said") { all.activeNotifications.any { it.id == WorkService.ENDED } }
+      Thread.sleep(12_000) // Android looks once more some seconds later
+      back()
+      assertTrue(loaded())
+    } finally { shell("device_config delete activity_manager data_sync_fgs_timeout_duration") }
   }
 
   @Test fun aDownloadGoesOnWithoutTheScreen() {

@@ -112,6 +112,26 @@ class FilesTest : OnScreen() {
     assertEquals("write", save(film("a")))
   }
 
+  @Test fun onlyWhatTheDialogMadeIsTakenAwayAgain() {
+    val real = Files.delete
+    val gone = CopyOnWriteArrayList<Uri>()
+    Files.delete = { _, uri -> gone += uri }
+    try {
+      val made = document()
+      dialogs.answer = made
+      assertEquals("read", save(film("c")))
+      assertEquals(listOf(made), gone)
+      val older = document("something the user had")
+      dialogs.answer = older
+      assertEquals("read", save(film("c")))
+      Files.discard(device.targetContext, document("and another"))
+      Thread.sleep(1500)
+      assertEquals(listOf(made), gone)
+      Files.discard(device.targetContext, made)
+      until("an empty file nobody waits for stayed") { gone.size == 2 }
+    } finally { Files.delete = real }
+  }
+
   @Test fun aBackupOfThePageIsSaved() {
     val to = document()
     dialogs.answer = to

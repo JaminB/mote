@@ -2,7 +2,6 @@ package watch.mote.app
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.view.View
 import android.webkit.WebView
 
 /**
@@ -11,7 +10,7 @@ import android.webkit.WebView
  */
 @SuppressLint("ViewConstructor") // never made from a layout
 class PageView(context: Context, private val goesOn: () -> Boolean) : WebView(context) {
-  private var told = View.GONE
+  private var told = GONE
 
   override fun onWindowVisibilityChanged(visibility: Int) = tell(visibility)
 
@@ -20,7 +19,7 @@ class PageView(context: Context, private val goesOn: () -> Boolean) : WebView(co
   }
 
   private fun tell(now: Int) {
-    val to = if (now != View.VISIBLE && told == View.VISIBLE && goesOn()) View.VISIBLE else now
+    val to = if (now != VISIBLE && goesOn()) VISIBLE else now
     if (to == told) return
     told = to
     super.onWindowVisibilityChanged(to)

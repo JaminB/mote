@@ -17,32 +17,39 @@ import watch.mote.core.Background
 class WorkService : Service() {
   private val work get() = (application as MoteApp).work
   private var last = 0
+  private var types = 0
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     here = this
     last = startId
-    val s = work.state
-    // Android wants the notification once it was promised, also when all has ended meanwhile
-    front(s)
+    try {
+      front(work.state) // Android wants the notification once it was promised, also when all has ended meanwhile
+    } catch (_: IllegalStateException) { // not now after all: its time for downloads is used up, or Mote was away too long
+      work.refused()
+      leave()
+      return START_NOT_STICKY
+    }
     if (intent?.action == STOP) work.stop()
-    if (work.state.kinds.isEmpty()) leave()
+    if (!work.serving) leave()
     return START_NOT_STICKY // after Android ended the process nothing starts by itself
   }
 
   private fun front(s: Background.State) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      var types = 0
-      if (Background.Kind.PLAYBACK in s.kinds) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-      if (Background.Kind.DOWNLOAD in s.kinds || types == 0) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+      var now = 0
+      if (Background.Kind.PLAYBACK in s.kinds) now = now or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+      if (Background.Kind.DOWNLOAD in s.kinds) now = now or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+      // while it ends it stays what it was
+      if (now != 0) types = now else if (types == 0) types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
       startForeground(ONGOING, note(this, s), types)
     } else startForeground(ONGOING, note(this, s))
   }
 
   override fun onTimeout(startId: Int, fgsType: Int) { // Android 15 and newer
     work.timeout()
-    if (work.state.kinds.isEmpty()) leave()
+    leave() // it has seconds; the rest of the end goes on without it
   }
 
   // by the number of the last start: a newer one that is still on its way has promised its notification
@@ -63,7 +70,10 @@ class WorkService : Service() {
     private var here: WorkService? = null
 
     fun show(s: Background.State) {
-      here?.front(s) // not there yet: it asks for the state itself
+      val it = here ?: return // not there yet: it asks for the state itself
+      try { it.front(s) } catch (e: IllegalStateException) { // no longer allowed
+        if (s.kinds.isEmpty()) it.leave() else throw e
+      }
     }
 
     /** One that was started but is not there yet ends itself on arrival: Android ends the app when it is stopped before. */
@@ -73,7 +83,13 @@ class WorkService : Service() {
 
     /** Why it ended although there was more to do. */
     fun tell(context: Context, why: Background.Told) {
-      val text = context.getString(if (why == Background.Told.SIX_HOURS) R.string.ended_six_hours else R.string.ended_nothing_comes)
+      val text = context.getString(
+        when (why) {
+          Background.Told.SIX_HOURS -> R.string.ended_six_hours
+          Background.Told.NOTHING_COMES -> R.string.ended_nothing_comes
+          Background.Told.REFUSED -> R.string.ended_refused
+        },
+      )
       manager(context).notify(ENDED, builder(context, text).setAutoCancel(true).setStyle(Notification.BigTextStyle().bigText(text)).build())
     }
 
@@ -97,7 +113,8 @@ class WorkService : Service() {
       val lines = listOfNotNull(
         context.getString(R.string.note_playing).takeIf { Background.Kind.PLAYBACK in s.kinds },
         context.resources.getQuantityString(R.plurals.note_fetching, f.files, f.files, Background.speed(f.down)).takeIf { f.files > 0 && Background.Kind.DOWNLOAD in s.kinds },
-        context.getString(R.string.note_saving).takeIf { s.doing.copies > 0 },
+        context.getString(R.string.note_saving).takeIf { s.doing.copies > 0 && Background.Kind.DOWNLOAD in s.kinds },
+        context.getString(R.string.note_ending).takeIf { s.kinds.isEmpty() },
       )
       val stop = PendingIntent.getService(context, 0, Intent(context, WorkService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
       val b = builder(context, lines.firstOrNull() ?: context.getString(R.string.app_name))

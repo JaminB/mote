@@ -58,8 +58,9 @@ open class MoteApp : Application() {
   }
 
   /** The page is gone by then. With no screen left to say it on, a bridge that hangs takes the process with it. */
-  fun closeBridge(user: Any) = worker.execute {
+  fun closeBridge(user: Any, then: () -> Unit = {}) = worker.execute {
     val why = keeper.close(user)
+    main.post { then() }
     if (why != null && keeper.hangs(why)) main.post { if (onBridgeGone == null) end() }
   }
 

@@ -132,17 +132,20 @@ export function createSaver (channel) {
     }
   }
 }
+const PLACE_MS = 60000 // the app ends a film that has not moved for five minutes
 /**
- * Tells the app whether something plays, so that it may go on out of sight, and pauses when the user stops it there.
- * -> tell(playing), which says only what is new
+ * Tells the app whether something plays, or is wished to, so that it may go on out of sight. on: { pause: the user stopped it in the
+ * notification, leave: the page may go at any time now (document.hidden does not say it while something plays), seen: it is back }.
+ * -> tell(playing, seconds), which says only what is new, and now and then the place
  */
-export function createNow (channel, pause) {
-  let last = false
-  channel.on('now', v => { if (v?.do === 'pause') pause() })
-  return playing => {
-    if (playing === last) return
-    last = playing
-    channel.ask('now.state', { playing }).catch(() => { last = null }) // said again at the next look
+export function createNow (channel, on, now = Date.now) {
+  let last = null; let place = 0; let told = 0 // null: also that nothing plays is said once, since the page before this one may have played
+  channel.on('now', v => { if (['pause', 'leave', 'seen'].includes(v?.do)) on[v.do]?.() })
+  return (playing, at = 0) => {
+    at = Math.floor(at) || 0
+    if (playing === last && (!playing || at === place || now() - told < PLACE_MS)) return
+    last = playing; place = at; told = now()
+    channel.ask('now.state', { playing, at }).catch(() => { last = null }) // said again at the next look
   }
 }
 

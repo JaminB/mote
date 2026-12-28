@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
+import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -137,6 +137,18 @@ describe('streamingIncomplete', () => {
     expect(streamingIncomplete([p({ playing: false, ended: true })], () => 0.4)).toBe(false)
     expect(streamingIncomplete([], () => 0)).toBe(false)
   })
+})
+
+describe('wishes', () => {
+  it.each([
+    [{ phase: 'start', wantPlay: true }, true], // still being found, without a video element
+    [{ phase: 'start', wantPlay: true, failed: true }, false],
+    [{ phase: 'start', wantPlay: false }, false], // stopped while it was being found
+    [{ paused: false }, true], [{ paused: true }, false], [{ paused: false, ended: true }, false], [{}, false],
+    [{ paused: true, seek: { resume: true } }, true], [{ paused: true, seek: { resume: false } }, false],
+    [{ paused: true, player: { holding: true, want: true } }, true], [{ paused: true, player: { holding: true, want: false } }, false],
+    [{ paused: true, player: { holding: false, want: true } }, false], [undefined, false]
+  ])('%o: %s', (player, yes) => expect(wishes(player)).toBe(yes))
 })
 
 describe('playerState', () => {

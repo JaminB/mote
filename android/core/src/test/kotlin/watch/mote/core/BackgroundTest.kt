@@ -2,6 +2,7 @@ package watch.mote.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import watch.mote.core.Background.Kind.DOWNLOAD
 import watch.mote.core.Background.Kind.PLAYBACK
@@ -50,13 +51,35 @@ class BackgroundTest {
     assertEquals(emptySet<Background.Kind>(), b.visible(true, 0).kinds)
   }
 
-  @Test fun `nothing begins out of sight`() {
+  @Test fun `nothing begins out of sight, but what was pressed just before leaving`() {
     away(Doing())
-    assertEquals(emptySet<Background.Kind>(), b.look(film, minute).kinds)
+    assertEquals(emptySet<Background.Kind>(), b.look(film, Background.ARRIVES).kinds)
     assertEquals(emptySet<Background.Kind>(), b.look(load, minute).kinds)
+    for ((late, kind) in listOf(film to PLAYBACK, load to DOWNLOAD)) {
+      b.visible(true, 0)
+      away(Doing())
+      assertEquals(setOf(kind), b.look(late, Background.ARRIVES - 1).kinds)
+      assertEquals(setOf(kind), b.look(late.copy(at = 1), minute).kinds)
+    }
     b.visible(true, 0)
     away(load)
     assertEquals(setOf(DOWNLOAD), b.look(load.copy(playing = true), minute).kinds)
+  }
+
+  @Test fun `leaving has two steps, and the second forgets nothing`() {
+    away(Doing())
+    b.look(film, 3000)
+    assertEquals(setOf(PLAYBACK), b.visible(false, 4000).kinds)
+    assertEquals(emptySet<Background.Kind>(), b.look(film, 3000 + Background.STILL).kinds)
+  }
+
+  @Test fun `a film that does not move ends, one that moves goes on`() {
+    away(film)
+    assertEquals(setOf(PLAYBACK), b.look(film, Background.STILL - 1).kinds)
+    assertEquals(setOf(PLAYBACK), b.look(film.copy(at = 60), Background.STILL).kinds)
+    assertEquals(setOf(PLAYBACK), b.look(film.copy(at = 60), 2 * Background.STILL - 1).kinds)
+    assertEquals(emptySet<Background.Kind>(), b.look(film.copy(at = 60), 2 * Background.STILL).kinds)
+    assertEquals(emptySet<Background.Kind>(), b.look(film.copy(at = 90), 2 * Background.STILL + 1).kinds)
   }
 
   @Test fun `a pause between two songs does not end it, a long one does`() {
@@ -75,7 +98,8 @@ class BackgroundTest {
 
   @Test fun `the download behind a film goes on after it, and ends when it is done`() {
     away(film)
-    assertEquals(setOf(PLAYBACK, DOWNLOAD), b.look(load.copy(playing = true), minute).kinds)
+    assertEquals(setOf(PLAYBACK, DOWNLOAD), b.look(load.copy(playing = true), 1000).kinds)
+    b.look(load.copy(playing = true), minute)
     assertEquals(setOf(DOWNLOAD), b.look(load, 3 * minute).kinds)
     val end = b.look(Doing(), 4 * minute)
     assertEquals(emptySet<Background.Kind>(), end.kinds)
@@ -94,21 +118,35 @@ class BackgroundTest {
     assertNull(b.visible(true, 0).told)
   }
 
-  @Test fun `Android's six hours end the download, not the film`() {
-    away(load.copy(playing = true))
-    b.look(load.copy(playing = true), minute)
-    val end = b.timeout()
+  @Test fun `before Android's six hours are over the download ends, not the film`() {
+    val both = load.copy(playing = true)
+    away(both)
+    assertEquals(setOf(PLAYBACK, DOWNLOAD), b.look(both.copy(at = 1), Background.LIMIT - 1).kinds)
+    val end = b.look(both.copy(at = 2), Background.LIMIT)
     assertEquals(setOf(PLAYBACK), end.kinds)
     assertEquals(Told.SIX_HOURS, end.told)
-    assertEquals(setOf(PLAYBACK), b.look(load.copy(playing = true), 2 * minute).kinds)
+    assertEquals(setOf(PLAYBACK), b.look(both.copy(at = 3), Background.LIMIT + minute).kinds)
+    assertTrue(Background.LIMIT < 6 * 60 * minute)
     b.visible(true, 0)
     assertEquals(setOf(DOWNLOAD), away(load))
+  }
+
+  @Test fun `Android ends all of it, or lets none begin`() {
+    for ((end, why) in listOf(b::timeout to Told.SIX_HOURS, b::refused to Told.REFUSED)) {
+      b.visible(true, 0)
+      away(load.copy(playing = true))
+      assertEquals(Background.State(emptySet(), load.copy(playing = true), why), end())
+      assertEquals(emptySet<Background.Kind>(), b.look(film, 1).kinds)
+      assertEquals(emptySet<Background.Kind>(), b.visible(false, 2).kinds)
+    }
   }
 
   @Test fun `stop is stop`() {
     away(load.copy(playing = true))
     assertEquals(Background.State(emptySet(), Doing()), b.stop())
-    assertEquals(emptySet<Background.Kind>(), b.look(film, minute).kinds)
+    assertEquals(emptySet<Background.Kind>(), b.look(film, 1).kinds)
+    b.visible(true, 5)
+    assertEquals(setOf(PLAYBACK), away(film))
   }
 
   @Test fun `a speed in words`() {

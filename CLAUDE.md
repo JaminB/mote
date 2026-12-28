@@ -737,9 +737,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
-* Out of sight Mote works on only for what the user started: a film that plays, files to keep or warm, copies being written (`Background` decides,
-  `Work` looks, `WorkService` is Android's notification with **Stop**). The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on; `document.hidden` is then false. It never starts out of sight, at boot, or again by itself; with nothing
-  arriving for 30 minutes, or after Android's six hours, it ends and says so. The notification names no title: it is read on a locked phone.
+* Out of sight Mote works on only for what the user started: a film that plays or still loads, files to keep or warm, copies being written
+  (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**). It begins in `onPause`, while the app is still in
+  sight: later Android may refuse. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
+  A film ends there when it has not moved for five minutes, a download when nothing arrived for 30, or just before Android's six hours; the last
+  two are said, and the bridge is told to stop too. The notification names no title: it is read on a locked phone.
+* The end has one order: "stop fetching" answered (asked twice, else the page and its bridge go), the bridge closed and saved, then the
+  service and the wake lock. Without them Android may end the process in the middle of it.
+* The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on:
+  `document.hidden` is then false, and the page with its plugins goes on as in sight. What must happen at leaving hangs on the app's word
+  `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
   Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
@@ -756,7 +763,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   bridge, turned, in full screen, with subtitles from a stand-in source, 12 s with the screen off and 12 s behind another app (the clock
   went on; nobody listened), and a copy saved through Android's real dialog, byte for byte. On the image without Google's apps (WebView
   `com.android.webview`, same version) the AC-3 converter hung each time, for a reason not known. Never tried in it: a long film, a real swarm, a night in deep
-  sleep, other Android versions, a device with 16 KB pages. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
+  sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
   under it. Not in it yet: the camera (no page asks for one), the lock screen's
   and a headset's buttons, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the

@@ -144,6 +144,7 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
     const val MAX_BYTES = 64L * 1024 * 1024 // the largest library file the page reads again (js/libfile.js LIMITS.file)
     private const val MAX_INDEX = 1_000_000L
     private const val MAX_NAME = 120
+    private const val MAX_NAME_BYTES = 240 // Android's file systems take 255, and the place may add " (1)"
     private val HASH = Regex("[0-9a-f]{40}")
 
     /** A torrent's own name for a file, as a name to propose: no folder, nothing invisible, not hidden, not endless. */
@@ -158,10 +159,12 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
           }
         }
       }.trim { it == ' ' || it == '.' }
-      if (plain.length <= MAX_NAME) return plain.ifEmpty { "file" }
+      fun fits(s: String) = s.length <= MAX_NAME && s.toByteArray().size <= MAX_NAME_BYTES
+      if (fits(plain)) return plain.ifEmpty { "file" }
       val end = plain.substringAfterLast('.', "").takeIf { it.length in 1..8 }?.let { ".$it" }.orEmpty()
-      val head = plain.take(MAX_NAME - end.length)
-      return head.dropLast(if (head.last().isHighSurrogate()) 1 else 0) + end
+      var head = plain.take(MAX_NAME - end.length)
+      while (head.last().isHighSurrogate() || !fits(head + end)) head = head.dropLast(1)
+      return head + end
     }
   }
 }

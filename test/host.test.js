@@ -192,14 +192,30 @@ describe('save a copy', () => {
 })
 
 describe('what plays, for the app', () => {
-  it('is said when it changes, again when the app did not hear it, and paused from there', async () => {
-    const heard = []; let ok = true; let pause
-    const channel = { ask: vi.fn((what, args) => { heard.push([what, args.playing]); return ok ? Promise.resolve() : Promise.reject(new Error('timeout')) }), on: (_, fn) => { pause = fn } }
-    const paused = vi.fn(); const tell = createNow(channel, paused)
-    tell(false); tell(true); tell(true); tell(false)
-    expect(heard).toEqual([['now.state', true], ['now.state', false]])
-    ok = false; tell(true); await new Promise(resolve => setTimeout(resolve, 0)); tell(true); expect(heard).toHaveLength(4)
-    pause({ do: 'dance' }); pause(null); expect(paused).not.toHaveBeenCalled(); pause({ do: 'pause' }); expect(paused).toHaveBeenCalledTimes(1)
+  const line = (answer = () => Promise.resolve()) => {
+    const heard = []; const c = { heard, ask: (what, args) => { heard.push([what, args.playing, args.at]); return answer() }, on: (_, fn) => { c.say = fn } }
+    return c
+  }
+  it('is said when it changes, and once at first: the page before this one may have played', () => {
+    const c = line(); const tell = createNow(c, {})
+    tell(false); tell(false); tell(true); tell(true); tell(false)
+    expect(c.heard).toEqual([['now.state', false, 0], ['now.state', true, 0], ['now.state', false, 0]])
+  })
+  it('is said again when the app did not hear it', async () => {
+    const c = line(() => Promise.reject(new Error('timeout'))); const tell = createNow(c, {})
+    tell(true); await new Promise(resolve => setTimeout(resolve, 0)); tell(true); expect(c.heard).toHaveLength(2)
+  })
+  it('says once a minute that it moves, and nothing while it stands still', () => {
+    let at = 1000; const c = line(); const tell = createNow(c, {}, () => at)
+    tell(true, 5.7); at += 59999; tell(true, 65); at += 1; tell(true, 66.2); at += 60000; tell(true, 66.9); tell(false, 80); at += 60000; tell(false, 90); tell(true, NaN)
+    expect(c.heard.map(h => h.slice(1))).toEqual([[true, 5], [true, 66], [false, 80], [true, 0]])
+  })
+  it('hears the user\'s stop, and that the page is out of sight and back; nothing else', () => {
+    const on = { pause: vi.fn(), leave: vi.fn(), seen: vi.fn() }; const c = line(); createNow(c, on)
+    for (const v of [null, {}, { do: 'dance' }, { do: 'constructor' }]) c.say(v)
+    expect([on.pause, on.leave, on.seen].flatMap(f => f.mock.calls)).toEqual([])
+    c.say({ do: 'pause' }); c.say({ do: 'leave' }); c.say({ do: 'seen' })
+    for (const f of Object.values(on)) expect(f).toHaveBeenCalledTimes(1)
   })
 })
 

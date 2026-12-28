@@ -12,7 +12,9 @@ import watch.mote.core.Doing
 import watch.mote.core.Fetching
 import watch.mote.core.Page
 import watch.mote.core.Pairing
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
@@ -20,96 +22,150 @@ import java.util.concurrent.Executors
 
 /**
  * Looks at what goes on and keeps [WorkService] there while Mote may work on out of sight; core's [Background] decides. While
- * there is a download it needs the bridge itself, so swiping the screen away does not end it. All on the main thread but the asking.
+ * it is there it needs the bridge itself, so swiping the screen away does not end a download. All on the main thread but the asking.
+ *
+ * The end has one order: the bridge is told to stop fetching, it closes (and saves), and only then the service and the wake
+ * lock go. Without them Android may end the process in the middle of it.
  */
 class Work(private val app: MoteApp) {
+  /** The page and its screen, while there are any. */
+  interface Screen {
+    /** Says something to the page. */
+    fun say(event: String)
+    fun stopCopies()
+
+    /** Whether a film plays on out of sight may have changed. */
+    fun changed()
+
+    /** The user started something that goes on out of sight. */
+    fun started()
+
+    /** The bridge does not do as it is told: the page and this screen's part of the bridge go. */
+    fun giveUp()
+  }
+
   private val main = Handler(Looper.getMainLooper())
   private val asker = Executors.newSingleThreadExecutor { Thread(it, "mote-work").apply { isDaemon = true } }
   private val background = Background()
   private val awake by lazy {
     app.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mote:work").apply { setReferenceCounted(false) }
   }
+  private var screen: Screen? = null
   private var doing = Doing(page = false)
   private var pairing: Pairing? = null
   private var silent = 0
-  private var serving = false
   private var seen = false
+  private var leftAt = 0L
+  private var said = false // why it ended, once each time out of sight
+  private var ending = 0 // counts up; an end that was overtaken does nothing
 
-  /** Says something to the page, while there is one. */
-  var page: ((String) -> Unit)? = null
-  var stopCopies: () -> Unit = {}
-
-  /** The user started something that goes on out of sight. */
-  var onDownload: () -> Unit = {}
-
-  /** Whether a film plays on out of sight may have changed. */
-  var onChange: () -> Unit = {}
+  /** The service was asked for and its end is not over yet. */
+  var serving = false
+    private set
+  private var closing = false
 
   val state get() = background.state()
 
-  /** In sight this is what will hold once the screen is away: the WebView may hear of that before [visible] does. */
-  fun playsOn() = if (seen) doing.playing else serving && Background.Kind.PLAYBACK in state.kinds
+  /** Before the screen is gone this is what will hold afterwards: the WebView hears of that by itself. */
+  fun playsOn() = if (seen) doing.playing else serving && !closing && Background.Kind.PLAYBACK in state.kinds
 
-  fun bridge(p: Pairing?) {
+  fun attach(s: Screen, p: Pairing) {
+    screen = s
     pairing = p
-    main.removeCallbacks(tick)
-    if (p != null) main.post(tick)
+    change(Doing(fetching = doing.fetching))
+    ask()
   }
 
-  fun pageThere(there: Boolean) = change(doing.copy(page = there, playing = false, copies = 0))
-  fun playing(yes: Boolean) = change(doing.copy(playing = yes))
+  /** Only by the screen that came last: one that closes late takes nothing from it. */
+  fun detach(s: Screen) {
+    if (screen !== s) return
+    screen = null
+    change(doing.copy(page = false, playing = false, copies = 0))
+    forget()
+  }
+
+  /** The page was replaced by another document of Mote's: what it played is gone, and it cannot say so. */
+  fun pageReplaced(s: Screen) { if (screen === s) change(doing.copy(playing = false)) }
+  fun playing(yes: Boolean, at: Long) = change(doing.copy(playing = yes, at = at))
   fun copies(n: Int) = change(doing.copy(copies = n))
 
+  /** In sight, or on the way out: called with false when the user begins to leave (Android still allows a service then) and again when the screen is gone. */
   fun visible(yes: Boolean) {
+    if (yes) said = false else if (seen) leftAt = now()
+    if (yes != seen) screen?.say(Call.event("now", mapOf("do" to if (yes) "seen" else "leave"))) // it answers with what plays now, and keeps a book's place
     seen = yes
     act(background.visible(yes, now()))
-    if (yes) bridge(pairing)
+    ask()
   }
 
+  /** Android allows no more: the service goes at once, whatever else is still to end. */
   fun timeout() = act(background.timeout())
+  fun refused() = act(background.refused())
 
   /** The user's stop, in the notification: nothing plays, fetches or writes any more. */
   fun stop() {
-    page?.invoke(Call.event("now", mapOf("do" to "pause")))
-    stopCopies()
-    pairing?.let { p -> asker.execute { ask(p, "POST", "downloads/stop") } }
+    screen?.say(Call.event("now", mapOf("do" to "pause")))
+    screen?.stopCopies()
+    stopFetching()
     doing = doing.copy(playing = false, copies = 0, fetching = Fetching.NONE)
     act(background.stop())
   }
 
   private fun change(to: Doing) {
-    val more = to.copies > doing.copies || (to.fetching.files > 0 && doing.fetching.files == 0)
+    val more = to.copies > doing.copies || (to.fetching.files > 0 && doing.fetching.files == 0) || (to.playing && !doing.playing)
     doing = to
     act(background.look(to, now()))
-    if (more) onDownload()
+    if (more && seen) screen?.started()
+  }
+
+  /** Looks now, and again while that is of use. */
+  private fun ask() {
+    main.removeCallbacks(tick)
+    if (pairing != null) main.post(tick)
   }
 
   private val tick = object : Runnable {
     override fun run() {
       val p = pairing ?: return
+      val there = app.bridgeAlive()
       asker.execute {
-        val got = ask(p, "GET", "downloads")?.let(Fetching::read)
+        val got = if (there) request(p, "GET", "downloads")?.let(Fetching::read) else null
         main.post {
           if (pairing !== p) return@post
           silent = if (got == null) silent + 1 else 0
           // a bridge that restarts is silent for a moment; one that stays silent fetches nothing
           change(doing.copy(fetching = got ?: if (silent > 3) Fetching.NONE else doing.fetching))
           main.removeCallbacks(this)
-          if (seen || serving) main.postDelayed(this, if (serving) 15_000 else 5_000)
+          val next = when {
+            serving -> 15_000L
+            seen -> 5_000L
+            now() - leftAt < Background.ARRIVES -> 2_000L // pressed just before leaving
+            else -> return@post
+          }
+          main.postDelayed(this, next)
         }
       }
     }
   }
 
-  private fun ask(p: Pairing, method: String, what: String): String? {
+  private fun stopFetching() {
+    val p = pairing ?: return
+    asker.execute {
+      val done = request(p, "POST", "downloads/stop") != null || request(p, "POST", "downloads/stop") != null
+      if (!done) main.post { if (pairing === p) screen?.giveUp() } // its own part of the bridge goes with the end below
+    }
+  }
+
+  private fun request(p: Pairing, method: String, what: String): String? {
     val c = URL(p.address(what)).openConnection(Proxy.NO_PROXY) as HttpURLConnection
     return try {
       c.requestMethod = method
+      c.instanceFollowRedirects = false // nothing but this address may see the token
       c.setRequestProperty("Origin", Page.ORIGIN)
       c.connectTimeout = 5_000
       c.readTimeout = 10_000
       if (method == "POST") { c.doOutput = true; c.setFixedLengthStreamingMode(0) }
-      if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else null
+      if (c.responseCode == 200) c.inputStream.use(::text) else null
     } catch (_: IOException) {
       null
     } finally {
@@ -117,35 +173,73 @@ class Work(private val app: MoteApp) {
     }
   }
 
+  private fun text(from: InputStream): String? {
+    val all = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (true) {
+      val n = from.read(buffer)
+      if (n < 0) return all.toString("UTF-8")
+      if (all.size() + n > MOST) return null
+      all.write(buffer, 0, n)
+    }
+  }
+
   private fun now() = SystemClock.elapsedRealtime()
 
   private fun act(s: Background.State) {
-    val need = s.kinds.isNotEmpty()
-    if (need) {
-      awake.acquire(60_000) // renewed with each look, so none is left behind
-      val starts = !serving
-      serving = true
-      try {
-        if (starts) { app.openBridge(this) { _, _ -> }; app.startForegroundService(Intent(app, WorkService::class.java)) }
-        else WorkService.show(s)
-      } catch (_: IllegalStateException) { // Android allows none now: Mote then rests out of sight
-        end()
-      }
-    } else if (serving) {
-      end()
-      s.told?.let { WorkService.tell(app, it) }
+    val why = s.told
+    if (why != null && !said) {
+      said = true
+      if (why != Background.Told.REFUSED) stopFetching() // or the word would not be true while the screen still has the bridge
+      WorkService.tell(app, why)
     }
-    onChange()
+    if (s.kinds.isNotEmpty()) {
+      awake.acquire(60_000) // renewed with each look, so none is left behind
+      try {
+        if (!serving || closing) app.openBridge(this) { _, _ -> }
+        val starts = !serving
+        serving = true
+        closing = false
+        if (starts) app.startForegroundService(Intent(app, WorkService::class.java)) else WorkService.show(s)
+      } catch (_: IllegalStateException) { // Android allows none now
+        return refused()
+      }
+    } else if (serving && !closing) end()
+    screen?.changed()
   }
 
   private fun end() {
-    serving = false
-    if (awake.isHeld) awake.release()
-    WorkService.end()
-    app.closeBridge(this)
+    closing = true
+    val mine = ++ending
+    awake.acquire(CLOSES)
+    if (!seen) WorkService.show(state)
+    // after what is still being asked: "stop fetching" has its answer before its bridge goes
+    asker.execute {
+      main.post {
+        if (closing && ending == mine) app.closeBridge(this) {
+          if (closing && ending == mine) {
+            closing = false
+            serving = false
+            if (awake.isHeld) awake.release()
+            WorkService.end()
+            forget()
+          }
+        }
+      }
+    }
+  }
+
+  /** Nobody is left who needs the bridge: its token is not kept. */
+  private fun forget() {
+    if (screen != null || serving) return
+    pairing = null
+    main.removeCallbacks(tick)
   }
 
   companion object {
+    private const val MOST = 4 * 1024 * 1024
+    private const val CLOSES = 110_000L // the library ends a stop after 100 s
+
     /** Whether the user was asked for notifications before: once is enough. */
     fun firstAsk(context: Context): Boolean {
       val p = context.getSharedPreferences("app", Context.MODE_PRIVATE)
