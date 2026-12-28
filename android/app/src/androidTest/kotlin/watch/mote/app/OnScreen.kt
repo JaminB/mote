@@ -20,8 +20,8 @@ abstract class Screen {
   protected val device = InstrumentationRegistry.getInstrumentation()
   protected lateinit var screen: MainActivity
 
-  protected fun until(why: String, ok: () -> Boolean) {
-    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+  protected fun until(why: String, seconds: Long = 60, ok: () -> Boolean) {
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
     while (!ok()) {
       if (System.nanoTime() > end) throw AssertionError(why)
       Thread.sleep(100)
