@@ -170,7 +170,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and `log::no_paths` and without its address and path fields, so a peer's address written as librqbit writes one, a quoted
    path and an absolute path never reach it; a kept file is named by hash and index, and a librqbit error the bridge logs
    goes through `log::no_paths`; an unquoted relative file name in librqbit's text is not caught, so read the log before
-   sending it to anyone; none in a temporary run), and reads only
+   sending it to anyone; none in a temporary run; a start that `check_args` refuses writes one line there, `log_refusal`:
+   only into a data directory with a `lock` or `bridge.log` in it, while no bridge holds it, and it names the flag, never its value), and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
@@ -216,8 +217,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `/fetch`, size and time capped), verifies the manifest's Ed25519 signature against the keys built in from
    `bridge/release-keys.txt` before reading it (an empty key list means updates are unavailable), requires a
    strictly newer version, checks the download's SHA-256, unpacks exactly one regular file under a cap, and
-   writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` in its own install directory,
-   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off.
+   writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` and `mote-bridge.swap` in its own install directory,
+   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off
+   (`.swap` still there: else somebody took the program away, and it stays away; so it does after a swap cut off in a bridge before
+   0.10.2, which has no `.swap`: installing again mends that). With `--no-install` or `MOTE_NO_INSTALL` a start repairs nothing.
    **The one request the bridge makes unasked** (`tracklist.rs`, 0.8.0): once a day (never in a temporary run, and not
    while the setting `trackerList` is off) it fetches the fixed URL
    `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt` from that one host only (https, every
@@ -404,6 +407,13 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+Defender: before a release is published, the `Windows Defender` job of `bridge-release.yml` scans the Windows program with the
+definitions of that day; a find stops the release, and so does a scan that does not find its own test file. It runs in pull
+requests too. It proves little when it finds nothing: no cloud, no installation, and only that day (0.10.1 was taken for a trojan
+on a user's computer and is clean there). Never change the program only to get past a scanner: report the wrong detection.
+A wrong find holds back the files for the other systems too, by choice. The way past it is a pull request that changes the workflow, with
+the reason in it and the user's own yes; never a job skipped by hand. `release` publishes only the very file that was scanned (SHA-256).
+
 Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
 builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in
 the run's summary. A pull request with a file over budget, missing or not listed fails. Raise a number (the
@@ -584,10 +594,14 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
+                ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
+                file without a crate; Windows reads them back in bridge-release.yml. The texts there must stay true
                 owner.rs whether the program at the other end of a loopback connection is this user's (Linux, Windows): the
                 system's table of connections, looked at twice; on Windows the process must be older than the
                 connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
                 its own CI job); and whether the bridge itself runs with more rights than a user
+                browser.rs opens the page's link: only http(s) on Windows, by ShellExecuteEx itself (the crate `open` would
+                start a hidden PowerShell); that crate elsewhere (tested, on Windows by the same CI job)
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
                 never waited for, the last known value or null (tested)
@@ -603,6 +617,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
                 every function that changes the system does nothing in a debug build)
+                no_update.rs in its place in the Android app (built without the feature `self-update`): /bridge says it cannot, and why
                 update.rs signed self-update: verify, manifest, unpack, phases (tested with in-test keys and an
                 openssl fixture in testdata/); release-keys.txt holds the public keys it trusts
                 licenses.rs the texts `--licenses` prints, built in (../licenses/ holds the Apache License) (tested)
@@ -664,6 +679,7 @@ scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
+scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
