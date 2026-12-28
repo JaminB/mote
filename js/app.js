@@ -89,7 +89,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, itemActions, panelArgs, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -5831,7 +5831,7 @@ const PL = {
   failed: null, // { title, errors } of the last refused package
   results: new Map(), // `${pid}|${provider}|${text}` -> { pages, more, page, err, loading }
   activation: createActivation(), // a press in a plugin's own UI: one visible call (plugin-api.js)
-  blobs: blobBucket(u => URL.revokeObjectURL(u)), // picture blob: URLs of the current plugin screen (plugin-page.js)
+  pictures: pictureStore(u => URL.revokeObjectURL(u)), // the pictures of the plugin tab that is open (plugin-page.js)
   usage: new Map(),
   panel: null // the open player panel (openPanel)
 }
@@ -5988,40 +5988,27 @@ const pageActions = {
 }
 
 // Pictures named by a plugin (plugin-view.js leaves https ones as data-psrc). Through the bridge when it
-// fetches (no cookies exist there, the declared hosts go along), else straight from the site with
-// crossorigin="anonymous". At most IMAGE_LIMITS.perView per screen; blob: URLs revoked on the next one,
-// when the screen is left, or when a search's results are dropped; one arriving after that is revoked at once.
-function fillPluginImages (root, pid, bucket = PL.blobs) {
-  const g = bucket.start()
+// fetches (no cookies exist there, the declared hosts go along), else fetched here (plugin-page.js IMAGE_FETCH),
+// never handed to the element: no cookies, no redirects. At most IMAGE_LIMITS.perView per screen. A screen drawn
+// again keeps what was fetched (pictureStore); the blob: URLs are freed when the tab or panel closes, or when a
+// search's results are dropped.
+function fillPluginImages (root, pid, store = PL.pictures, owner = null) {
+  store.begin(owner)
   const hosts = PL.host?.get(pid)?.rec.granted.hosts || []
   const viaBridge = engine.mode === 'bridge' && C.state?.fetch === true
+  const load = async url => {
+    const pic = await pictureAnswer(await (viaBridge ? bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts }) : fetch(url, IMAGE_FETCH)), { bridge: viaBridge }) // status and type first, then at most the limit is read
+    return pic && URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
+  }
   ;[...root.querySelectorAll('img[data-psrc]')].forEach((img, n) => {
     const url = img.dataset.psrc
     delete img.dataset.psrc
     if (n >= IMAGE_LIMITS.perView) return img.remove()
     // a site that does not allow cross-origin use shows no picture rather than a broken one
     img.addEventListener('error', () => { img.hidden = true }, { once: true })
-    if (!viaBridge) {
-      // fetched here (plugin-page.js IMAGE_FETCH), never handed to the element: no cookies, no redirects
-      fetch(url, IMAGE_FETCH)
-        .then(async res => {
-          const pic = await readImage(res) // status and type first, then at most the limit is read
-          if (!pic) return
-          const u = URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
-          if (bucket.keep(g, u)) img.src = u
-        })
-        .catch(() => { img.hidden = true })
-      return
-    }
-    bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts })
-      .then(async res => {
-        const pic = await readImage(res, { bridge: true })
-        if (!pic) return
-        const b = URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
-        if (bucket.keep(g, b)) img.src = b
-      })
-      .catch(() => {})
+    store.get(url, () => load(url)).then(b => { if (b) img.src = b }, () => { if (!viaBridge) img.hidden = true })
   })
+  store.end()
 }
 
 /* ---- what a book is about: summary, author, year (bookinfo.js) ---- */
@@ -6435,7 +6422,7 @@ lib.onChange(() => {
   clearTimeout(libEventTimer)
   libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
 })
-addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.pictures.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 audio.addEventListener('play', playerEvent)
 audio.addEventListener('pause', () => { if (!heldPause()) playerEvent() }) // the converter waiting for sound is no pause
@@ -6514,7 +6501,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
   // the same screen again keeps what the user is typing; another screen of the tab starts afresh
   const kept = showPluginTab.shown === from ? redraw(view, put) : put()
   showPluginTab.shown = from
-  fillPluginImages(node, r.pid)
+  fillPluginImages(node, r.pid, PL.pictures, r.pid + '/' + r.tab)
   markNowPlaying()
   if (fk && !kept) byFocusKey(fk)?.focus({ preventScroll: true })
   // pictures not read from IndexedDB yet: read them, then draw this screen again if it is still the one shown
@@ -6614,7 +6601,7 @@ function fillProvider (sec, s, text, rec) {
   sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n, allowed))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
     rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more'))].filter(Boolean))
-  fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = blobBucket(u => URL.revokeObjectURL(u))))
+  fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = pictureStore(u => URL.revokeObjectURL(u))))
 }
 function providerRow (s, x, n, allowed = false) {
   const inLib = x.hash && lib.has(x.hash)
@@ -6698,7 +6685,7 @@ let panelsOpened = 0
 function openPanel (a, hash, idx) {
   closePanel()
   const root = h('div', {}, h('p', { class: 'quietline', role: 'status' }, 'loading…'))
-  const bucket = blobBucket(u => URL.revokeObjectURL(u))
+  const bucket = pictureStore(u => URL.revokeObjectURL(u))
   const p = { pid: a.pid, id: a.id, name: a.name, at: a.on, h: hash, i: idx, root, bucket, gen: 0, opened: ++panelsOpened }
   p.close = modal(h('h3', {}, a.label), h('p', { class: 'pfrom' }, icon('plug'), ` from ${a.name}, a plugin`), root,
     h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn sec sm', type: 'button', onclick: () => closePanel() }, 'close')))
