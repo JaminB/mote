@@ -68,7 +68,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    page request carries the shared text to the server, and GitHub Pages logs it.
 8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
    token, a loopback `Host` and the site's `Origin` (one of at most two built in, `MOTE_SITE` and `MOTE_SITE_ALSO`, compared
-   whole; with `--site` exactly that one: `sites` in `lib.rs`), with exactly one exception: `GET`/`HEAD /s/{ticket}/{name}`
+   whole; with `--site` exactly that one: `sites` in `lib.rs`; inside Mote's app exactly the app's own page, and port and
+   token are new at each start, held in memory only, never written or logged: `host.rs`), with exactly one exception: `GET`/`HEAD /s/{ticket}/{name}`
    (`tickets.rs`), which a media renderer on the LAN uses without the token or an `Origin`. It answers only
    with `--lan`, only for an IPv4-literal `Host` with the bridge's port, only to a private (RFC 1918) or loopback
    peer, never with CORS headers, and only for a live ticket: 128 bits from the OS RNG, issued by a token-guarded
@@ -282,8 +283,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
-9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `cors`, the token
-   check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
+9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -604,6 +605,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 its MAC) and librqbit's local peer over a `PieceSource` (`relay_peer.rs`: `Lender`, `Asks`,
                 `parse_message`, `announce`; 4 fetches at once), tested over its pipe and against real librqbit
                 sessions (`relay_proof_*`; those with a second session, which listens, not on Windows)
+bridge/src/host.rs  the bridge inside another program (Mote's Android app): start, stop, restart in the process, its
+                states and errors; the program does not use it. `main.rs` includes `lib.rs` instead of linking the
+                library, which keeps the released files as small as before
 test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
@@ -661,7 +665,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   no listener, has no DHT and no discovery, starts no background task and keeps every directory in a temp dir; a test
   with it runs no torrent and calls nothing that checks a tracker (`prepare_load`: a play, a mode change, a resume),
   except a play of a torrent with no tracker that `test_register` has loaded and that stays loaded: its
-  `prepare_load` checks nothing, and the test ends with `assert_no_tracker_asked`.
+  `prepare_load` checks nothing, and the test ends with `assert_no_tracker_asked`. The other exception is `host.rs`,
+  `tests::whole`: a bridge as the app starts it, on 127.0.0.1, with saved settings that turn everything off that would use
+  the network, and no torrent in it.
 * **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
   elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
   page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep

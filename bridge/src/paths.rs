@@ -156,7 +156,7 @@ pub fn resolve_dirs(env: &Env, flags: &DirFlags) -> Result<Dirs, String> {
     })
 }
 
-fn check_dirs(dirs: Dirs) -> Result<Dirs, String> {
+pub fn check_dirs(dirs: Dirs) -> Result<Dirs, String> {
     for (n, p) in [
         ("data", &dirs.data),
         ("cache", &dirs.cache),
