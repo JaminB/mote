@@ -253,6 +253,8 @@ struct Inner {
     /// A `start` gave up waiting: what it was asked for, and where the answer will come. The run goes on, and
     /// the next `start` with the same configuration waits on.
     slow: Option<(Config, mpsc::Receiver<First>)>,
+    /// This start has taken too long once.
+    late: bool,
 }
 
 /// What a failed run leaves behind.
@@ -402,6 +404,7 @@ impl Host {
                 left: None,
                 stuck: None,
                 slow: None,
+                late: false,
             }),
             changed: Condvar::new(),
             waits,
@@ -453,6 +456,7 @@ impl Host {
             }
             i.left = None;
             i.slow = None;
+            i.late = false;
             i.start += 1;
             i.port = None;
             i.error = None;
@@ -489,6 +493,7 @@ impl Host {
                 if i.start == mine && matches!(i.state, State::Starting | State::Stopping) {
                     if i.state == State::Starting {
                         i.slow = Some((config, answer));
+                        i.late = true;
                     }
                     return Failure::timeout().answer();
                 }
@@ -514,8 +519,9 @@ impl Host {
         let mine = i.start;
         let w = &self.waits;
         // one that took too long already is not given all that time again
-        let slow = i.slow.take().is_some() && i.state == State::Starting;
-        let long = if slow || i.stuck.is_some() {
+        let late = i.late && i.state == State::Starting;
+        i.slow = None;
+        let long = if late || i.stuck.is_some() {
             w.more
         } else {
             w.save + w.shutdown + w.threads + w.more
@@ -1268,7 +1274,7 @@ mod tests {
             let _one = ALONE.lock().unwrap_or_else(|e| e.into_inner());
             let (d, config) = bed("build");
             let h: &'static Host = Box::leak(Box::new(Host::with(Waits {
-                start: Duration::from_millis(200),
+                start: Duration::from_secs(1),
                 more: Duration::from_millis(200),
                 ..WAITS
             })));
@@ -1294,7 +1300,16 @@ mod tests {
             let (go, rx) = mpsc::channel();
             *h.trouble.lock().unwrap() = Some(Trouble::Build(rx));
             assert_eq!(code(&h.start(&config)), "timeout");
-            assert_eq!(code(&h.stop()), "hung", "soon, not after the whole wait");
+            // also while the app waits on in another `start`
+            let again = config.clone();
+            let second = std::thread::spawn(move || h.start(&again));
+            while h.lock().slow.is_some() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let t = Instant::now();
+            assert_eq!(code(&h.stop()), "hung");
+            assert!(t.elapsed() < WAITS.save, "not after the whole wait");
+            assert_eq!(code(&second.join().unwrap()), "timeout");
             assert_eq!(state(h), "stopping");
             assert_eq!(code(&h.start(&config)), "hung");
             // once stopped nobody is told a port any more

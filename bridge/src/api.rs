@@ -569,7 +569,10 @@ async fn remove(
     };
     match res {
         Ok(()) => {
-            limit_again(&app);
+            // one torrent less leaves the limit: the owner made room for another
+            if cache_cleared(&app) {
+                limit_again(&app);
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => e.into_response(),
@@ -1503,6 +1506,13 @@ fn cache_default(app: &App) -> u64 {
 /// What the cache holds counts no further than the limit there is.
 fn limit_for(app: &App, free: u64, taken: u64) -> u64 {
     crate::host::default_limit(Some(free), taken.min(app.store.limit()))
+}
+
+/// No torrent has data in the cache; a kept file's is not there.
+fn cache_cleared(app: &App) -> bool {
+    let idx = app.store.index.lock().unwrap();
+    let kept = |e: &crate::cache::TorrentEntry| e.files.iter().all(|f| f.kept.is_some());
+    idx.torrents.values().all(|e| !e.cached || kept(e))
 }
 
 /// The limit nobody set is to be worked out anew. Only what the owner does asks for it, never an eviction: the
@@ -5453,20 +5463,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// 12 films of 1 GB, 1 GB free: two are deleted for a new one of 2 GB, which then takes no other's place.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_last_film_deleted_works_the_limit_out_anew() {
+        let disk = Arc::new(Mutex::new((1_000, 12_000)));
+        let (d, app) = app_on("delete", 12_000, &disk).await;
+        let films: Vec<String> = (0..12).map(|i| format!("{i:040}")).collect();
+        for f in &films {
+            let mut e = crate::cache::leak::entry();
+            e.cached = true;
+            let mut idx = app.store.index.lock().unwrap();
+            idx.torrents.insert(f.clone(), e);
+        }
+        let due = || app.limit_due.lock().unwrap().is_some();
+        let delete = async |f: &str, scope: &str| {
+            let at = Path(("t".to_string(), f.to_string()));
+            let q = Query(HashMap::from([("scope".to_string(), scope.to_string())]));
+            remove(State(app.clone()), at, q).await.status()
+        };
+        assert_eq!(delete(&films[0], "cache").await, StatusCode::NO_CONTENT);
+        assert_eq!(delete(&films[1], "all").await, StatusCode::NO_CONTENT);
+        *disk.lock().unwrap() = (3_000, 10_000);
+        assert!(!due());
+        limit_from_disk(&app);
+        assert_eq!(app.store.limit(), 12_000 * MB, "room for the new one");
+        // the others too; the last one leaves an empty cache
+        for f in &films[2..] {
+            assert!(!due());
+            assert_eq!(delete(f, "all").await, StatusCode::NO_CONTENT);
+        }
+        assert!(due());
+        assert_eq!(delete(&films[2], "all").await, StatusCode::NOT_FOUND);
+        delete(&films[0], "all").await;
+        *disk.lock().unwrap() = (13_000, 0);
+        assert_eq!(worked_out(&app).await, 3_250);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[cfg(not(windows))]
     #[tokio::test(flavor = "multi_thread")]
     async fn the_limit_nobody_set_is_worked_out_when_the_owner_asks_for_it() {
         let disk = Arc::new(Mutex::new((0, 12_000)));
         let (d, app) = app_on("limit", 12_000, &disk).await;
-        // the cache is cleared
         *disk.lock().unwrap() = (12_000, 0);
         crate::store::tick(&app).await;
         assert_eq!(app.store.limit(), 12_000 * MB, "nobody asked");
-        let gone = Path(("t".to_string(), "0".repeat(40)));
-        let q = Query(HashMap::from([("scope".to_string(), "cache".to_string())]));
-        let r = remove(State(app.clone()), gone, q).await;
-        assert_eq!(r.status(), StatusCode::NOT_FOUND);
-        assert!(app.limit_due.lock().unwrap().is_none(), "nothing cleared");
         limit_again(&app);
         assert_eq!(worked_out(&app).await, 3_000);
         assert_eq!(cache_default(&app), 3_000 * MB);
