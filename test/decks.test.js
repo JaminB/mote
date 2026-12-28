@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { createDecks, deviceOf, loadedToEnd, mayLoad } from '../js/decks.js'
+import { createAhead, createDecks, deviceOf, loadedToEnd, mayLoad } from '../js/decks.js'
 
 const ranges = (...r) => ({ length: r.length, start: n => r[n][0], end: n => r[n][1] })
 
@@ -42,6 +42,28 @@ class Deck extends EventTarget {
   pause () { this.paused = true }
   say (type) { this.dispatchEvent(new Event(type)) }
 }
+describe('whether the next song\'s torrent is opened ahead', () => {
+  const song = { h: 'a', i: 1 }; const play = {}
+  it('once in a play, however often it fails', () => {
+    const ahead = createAhead()
+    expect(ahead(play, song)).toBe(true)
+    expect(ahead(play, { ...song }, { ready: false })).toBe(false)
+    expect(ahead(play, { ...song })).toBe(false)
+    expect(ahead(play, { h: 'b', i: 0 })).toBe(true) // another song follows now
+  })
+  it('again in another play: the same two songs once more, after Stop let go of it', () => {
+    const ahead = createAhead()
+    ahead(play, song)
+    expect(ahead({}, song)).toBe(true)
+  })
+  it('again when it was open and is gone, and never while it is there', () => {
+    const ahead = createAhead()
+    ahead(play, song)
+    expect(ahead(play, song, { ready: true })).toBe(false)
+    expect(ahead(play, song)).toBe(true)
+  })
+})
+
 describe('the two elements', () => {
   const one = { h: 'a', i: 1 }; const two = { h: 'a', i: 2 }
   let made, decks, first

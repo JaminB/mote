@@ -27,6 +27,21 @@ export const deviceOf = (platform, touchPoints = 0) => /^linux/.test(platform ||
 
 const same = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
 
+/**
+ * Is the next song's torrent to be opened ahead of its turn? Once in a play, or one that cannot be opened would be tried all
+ * the time; again when it was open and has been let go of since. play: the play in the dock, the same object as long as it
+ * lasts. torrent: the song's, while the page has it.
+ */
+export function createAhead () {
+  let asked = null // { play, song }
+  return (play, song, torrent) => {
+    if (torrent?.ready) asked = null
+    if (torrent || (asked?.play === play && same(asked.song, song))) return false
+    asked = { play, song }
+    return true
+  }
+}
+
 export function createDecks (make) {
   let now = make()
   let other = null // made when first needed
