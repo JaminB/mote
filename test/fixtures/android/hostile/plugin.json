@@ -1,0 +1,14 @@
+{
+  "mote": 1,
+  "id": "test.mote.hostileandroid",
+  "name": "Hostile test plugin for the Android app",
+  "version": "1.0.0",
+  "description": "Not a real plugin: tries to reach the app around the page, its bridge and other apps, and reports what each try got. Used only by the emulator tests.",
+  "author": "Mote tests",
+  "license": "MIT",
+  "main": "main.js",
+  "files": ["main.js"],
+  "permissions": ["ui", "net", "open"],
+  "hosts": ["archive.org"],
+  "contributes": { "tabs": [{ "id": "probe", "label": "probe" }] }
+}
