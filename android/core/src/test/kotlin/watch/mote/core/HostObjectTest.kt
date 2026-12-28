@@ -10,7 +10,7 @@ class HostObjectTest {
 
   @Test fun `is the interface's object, for the page's own top window only`() {
     assertEquals(
-      """if(location.origin==="https://appassets.androidplatform.net"){if(self===top){Object.defineProperty(self,'moteHost',{value:Object.freeze(""" +
+      """if(origin==="https://appassets.androidplatform.net"){if(self===top){Object.defineProperty(self,'moteHost',{value:Object.freeze(""" +
         """{"v":1,"port":43117,"token":"0123456789abcdef0123456789abcdef","channel":"play","app":"0.1.0","can":""})});{let t=""",
       HostObject.script(pairing, "play", "0.1.0", "").substringBefore("-1e9"),
     )

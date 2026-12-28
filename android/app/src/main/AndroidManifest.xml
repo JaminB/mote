@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- scripts/android-manifest.mjs holds the built APK to this: its permissions, its exported parts, no backup. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -14,7 +15,8 @@
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="false"
-        android:theme="@style/Mote">
+        android:theme="@style/Mote"
+        tools:targetApi="33">
 
         <meta-data
             android:name="android.webkit.WebView.MetricsOptOut"
