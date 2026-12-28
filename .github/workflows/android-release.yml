@@ -108,6 +108,11 @@ jobs:
           mv app/build/outputs/apk/github/debug/app-github-debug.apk ../out/emulator-debug.apk
           ls -l ../out
           echo "sha256=$(sha256sum ../out/github.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Size budget
+        run: |
+          mkdir sizes
+          for c in github play; do cp "out/$c.apk" "sizes/mote-$c.apk"; done
+          node scripts/bridge-size.mjs sizes ${{ startsWith(github.ref, 'refs/tags/') && '--over-warns' || '' }} --budget android/app-size-budget.txt
       - uses: actions/upload-artifact@v7
         with:
           name: unsigned
