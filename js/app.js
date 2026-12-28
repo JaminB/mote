@@ -20,7 +20,7 @@ import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
@@ -4422,6 +4422,7 @@ async function fillTheater (t, idx, kind) {
   // paused under bridge: no data is coming on purpose, so the stall guard must not reload the player
   mine.alive = setInterval(() => { if (!heldFor(dlSnap(), mine.hash, mine.idx) && mine.guard.sample({ t: v.currentTime, playing: mine.phase === 'playing' && !mine.seek && !v.paused && !v.ended && !v.error, now: Date.now() })) reload() }, 1000)
   v.addEventListener('error', () => {
+    if (!mediaFailed(v)) return
     const wait = mine.phase === 'playing' ? mine.guard.error() : null
     if (wait != null) return void reload(wait)
     // the element says nothing about why: through the bridge its own word comes first (stages.js playError)
