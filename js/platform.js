@@ -16,13 +16,13 @@ const unix = file => `curl -LO ${RELEASES}${file}\ntar xzf ${file}\n./mote-bridg
 const INSTALLS = 'It installs itself for this user and starts at login. Turn that off under bridge.'
 export const installs = id => !!BUILDS[id]?.steps.some(s => s.text === INSTALLS)
 
-/** id -> { label, file, steps: [{ text, code? }], notes: [] }. Order is the order shown under "other systems". */
+/** id -> { label, file, steps: [{ text, code?, got? }], notes: [] }. got: the step's words once the file is on its way. Order is the order shown under "other systems". */
 export const BUILDS = {
   windows: {
     label: 'Windows',
     file: 'mote-bridge-windows-x64.exe',
     steps: [
-      { text: 'Download the program and run it.' },
+      { text: 'Download the program and run it.', got: 'Run the program once it has downloaded.' },
       { text: 'Windows may warn that the publisher is unknown, because the file is not code-signed. Choose "More info", then "Run anyway".' },
       { text: 'A browser tab opens and pairs with the bridge.' },
       { text: 'It installs itself for this user and starts at login. Turn that off under bridge.' }
@@ -103,3 +103,14 @@ export async function currentPlatform (nav = globalThis.navigator) {
 }
 
 export const downloadUrl = id => RELEASES + BUILDS[id].file
+
+/**
+ * What the bridge dialog says for one build. got: a press on the front page's button has just started the download.
+ * -> { said, download: { text, button }, steps }: said: a line before the download, or ''; button: else a quiet link.
+ */
+export function guideFor (id, got = false) {
+  const { steps } = BUILDS[id]
+  if (id !== 'windows') return { said: '', download: { text: 'download the file instead', button: false }, steps }
+  if (!got) return { said: '', download: { text: 'download', button: true }, steps }
+  return { said: 'Your download should start now.', download: { text: 'download again', button: false }, steps: steps.map(s => s.got ? { ...s, text: s.got } : s) }
+}

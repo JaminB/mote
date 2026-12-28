@@ -10,6 +10,7 @@ export const PREF = 'noBridge' // library pref: set once the visitor chose to co
  * facts: {
  *   bridge:    a bridge is connected
  *   looking:   none is, but this browser is paired with one and is looking for it (bridge-wait.js)
+ *   app:       inside the Android app, which has the bridge: it can only be waited for, never fetched
  *   platform:  currentPlatform() result: a BUILDS key, 'ios' or null (unknown)
  *   view:      'home' | 'torrent' | 'other'  (torrent includes arriving by a #m= share link)
  *   declined:  the visitor chose "continue without the bridge" before
@@ -25,9 +26,9 @@ export const PREF = 'noBridge' // library pref: set once the visitor chose to co
  *    'required'  the same line, saying that this page cannot stream on its own
  *    'ios'       one quiet line: this device can only use WebRTC peers
  */
-export function bridgeNotice ({ bridge = false, looking = false, platform = null, view = 'home', declined = false, webrtc = true, empty = true } = {}) {
+export function bridgeNotice ({ bridge = false, looking = false, app = false, platform = null, view = 'home', declined = false, webrtc = true, empty = true } = {}) {
   if (bridge) return 'none'
-  if (looking) return view === 'other' ? 'none' : 'looking'
+  if (looking || app) return view === 'other' ? 'none' : 'looking'
   // iOS cannot run a local program a page can reach, so there is nothing to offer: never block.
   const front = view === 'home' && empty
   if (platform === 'ios') return front ? 'front' : view === 'home' ? 'ios' : 'none'

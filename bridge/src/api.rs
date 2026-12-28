@@ -1786,7 +1786,7 @@ async fn ticket_issue(
             }
             crate::tickets::local_ip_toward(SocketAddr::V4(a))
         }
-        None => crate::lan_ip(),
+        None => lan_address(),
     };
     let Some(std::net::IpAddr::V4(ip)) = ip else {
         return jerr(
@@ -2030,6 +2030,7 @@ fn share_json(app: &App, own: bool) -> Value {
             keep.share.waiting(listening.is_some(), reachable),
         )
     };
+    let (ifs, route) = (crate::nearby::ifaces().unwrap_or_default(), crate::lan_ip());
     let facts = crate::share::ShareFacts {
         available: app.shares.is_some(),
         listening,
@@ -2037,6 +2038,9 @@ fn share_json(app: &App, own: bool) -> Value {
         waiting,
         addr: a.lan.map(|i| i.to_string()),
         tailscale: a.tailscale.map(|i| i.to_string()),
+        addr_vpn: a.lan.is_some_and(|i| crate::nearby::on_vpn(&ifs, i)),
+        vpn: crate::nearby::vpn_on(&ifs, route),
+        vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
         name: crate::share::host_name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
@@ -2863,7 +2867,7 @@ fn change_nearby<R>(
 
 /// The network this machine is on now, as nearby.json names it.
 fn here_net() -> Option<String> {
-    crate::nearby::here(&home_nets(), crate::lan_ip()).map(|n| n.cidr())
+    crate::nearby::home(&crate::nearby::ifaces()?, crate::lan_ip()).map(|n| n.cidr())
 }
 
 fn nearby_json(app: &App) -> Response {
@@ -2873,6 +2877,7 @@ fn nearby_json(app: &App) -> Response {
     let facts = crate::nearby::Facts {
         name: &crate::share::host_name(),
         here: here_net(),
+        nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
     };
     Json(cell.lock().unwrap().view(mono(app), &facts)).into_response()
@@ -2891,10 +2896,11 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
         );
     };
     let here = here_net();
+    let on: Vec<String> = home_nets().iter().map(|n| n.cidr()).collect();
     let done = change_nearby(&app, |d| {
         match (&c, here) {
-            (Change::Visible(false), _) => d.visible = false,
-            (Change::Asks(on), _) => d.asks = *on,
+            (Change::Visible(false), _) => d.hide(&on),
+            (Change::Asks(take), _) => d.asks = *take,
             // visible means visible somewhere: here
             (Change::Visible(true) | Change::Here, Some(net)) => d.show_on(&net),
             (Change::Visible(true) | Change::Here, None) => {

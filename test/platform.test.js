@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { detectPlatform, currentPlatform, downloadUrl, installs, BUILDS, RELEASES, SOURCE } from '../js/platform.js'
+import { detectPlatform, currentPlatform, downloadUrl, guideFor, installs, BUILDS, RELEASES, SOURCE } from '../js/platform.js'
 
 const UA = {
   winChrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
@@ -95,5 +95,19 @@ describe('installs', () => {
     }
     expect(installs('android')).toBe(false)
     expect(installs('ios')).toBe(false)
+  })
+})
+describe('the bridge dialog', () => {
+  it('Windows: a button for the file, and the steps as they are', () => {
+    expect(guideFor('windows')).toEqual({ said: '', download: { text: 'download', button: true }, steps: BUILDS.windows.steps })
+  })
+  it('after the press that started the download: says so, and asks for no second one', () => {
+    const { said, download, steps } = guideFor('windows', true)
+    expect([said, download]).toEqual(['Your download should start now.', { text: 'download again', button: false }])
+    expect(steps[0].text).toBe('Run the program once it has downloaded.')
+    expect(steps.slice(1)).toEqual(BUILDS.windows.steps.slice(1))
+  })
+  it.each(Object.keys(BUILDS).filter(id => id !== 'windows'))('%s: its own lines, the file as a quiet link', id => {
+    for (const got of [false, true]) expect(guideFor(id, got)).toEqual({ said: '', download: { text: 'download the file instead', button: false }, steps: BUILDS[id].steps })
   })
 })

@@ -2553,6 +2553,7 @@ mod tests {
         let f = crate::nearby::Facts {
             name: "x",
             here: None,
+            nets: vec![],
             port: true,
         };
         b.nearby.lock().unwrap().view(0, &f)["pairs"][0]["used"].clone()

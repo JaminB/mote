@@ -6,6 +6,7 @@
 import WebTorrent from '../vendor/webtorrent.min.js'
 import { DEFAULT_WS_TRACKERS } from './codec.js'
 import * as bridge from './bridge.js'
+import { HOST, HOST_TEXT } from './host.js'
 
 // 'bridge' = local Rust bridge (real TCP/UDP/DHT peers); 'webtorrent' = in-page WebRTC-only fallback
 export let mode = 'webtorrent'
@@ -21,6 +22,7 @@ let clientP = null
 
 export function supported () {
   if (mode === 'bridge') return true
+  if (HOST) return false // the Android app has no service worker, and its own bridge
   return 'serviceWorker' in navigator && window.isSecureContext && 'RTCPeerConnection' in window
 }
 
@@ -38,6 +40,7 @@ export function registerWorker () {
 export function getClient () {
   if (clientP) return clientP
   clientP = (async () => {
+    if (HOST) throw new Error(HOST_TEXT.silent)
     if (!supported()) throw new Error('This page must be served over https:// (or localhost) in a browser with WebRTC and service workers.')
     const reg = await registerWorker()
     await navigator.serviceWorker.ready
@@ -102,7 +105,7 @@ export { info as bridgeInfo, saveSettings as saveBridgeSettings, restart as rest
 export { health } from './bridge.js'
 export { addTrackers, details as fetchDetails, state as cacheState, have as cacheHave, setMode, dropCache, forget as forgetTorrent, deleteKept, live as liveStats } from './bridge.js'
 export { remotes, share, nearby, onAsk, onNew } from './bridge.js'
-export { settle, touch, busyWhen, putAway, comeBack, paired } from './bridge.js'
+export { settle, touch, busyWhen, putAway, comeBack, paired, refuses } from './bridge.js'
 export { onDownloads, downloads, pauseDownload, resumeDownload, stopAll as stopAllDownloads, resumeAll as resumeAllDownloads } from './bridge.js'
 
 // Lets go of a torrent in this page. Through the bridge this deletes nothing.

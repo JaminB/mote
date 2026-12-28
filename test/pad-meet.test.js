@@ -30,6 +30,7 @@ describe('the hint', () => {
   it('comes from what the bridge says', () => {
     const on = { meet: { on: true, port: 6683, waiting: null, heard: null } }
     expect(hintFrom(on, { addr: HOME, tailscale: TAIL })).toBe(H)
+    expect(decodeHint(hintFrom(on, { addr: HOME, tailscale: null, vpnAddr: '10.13.7.9' })).ips).toEqual([HOME, '10.13.7.9'])
     expect(hintFrom({ meet: { on: false, port: null } }, { addr: HOME })).toBe('')
     expect(hintFrom({}, { addr: HOME })).toBeNull() // a bridge before 0.10
     expect(hintFrom(null)).toBeNull()

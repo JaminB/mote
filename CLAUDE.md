@@ -320,7 +320,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    needs a fresh press in that plugin's own UI (`createActivation`). A field's `change` counts as one only while the field
    is still on the page (`plugin-view.js`): a browser also fires it on a field that a redraw removes. Subtitles, from a plugin or a torrent, reach a
    `<track>` only as a file `toVtt` wrote from `parseSubtitles`' cues, never as the text that was supplied. A plugin that ended badly is not
-   auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. Never add an
+   auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. The Android app's
+   object (`moteHost`, read once by `js/host.js`) carries the bridge's token: only the app's own origin, the top window and an
+   own, fixed property count, and no part of it goes into an API call, a link, a log or storage. At that origin without a valid
+   one the page shows an error and does not start (`startHost`), and no service worker is ever registered there. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
    `mote.health.check` (permission `health`, API level 3) asks only about torrents the plugin listed itself this session
@@ -438,6 +441,7 @@ js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a cle
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
+js/host.js      the Android app around the page: its bridge's address, what it can do, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
 js/front.js     the front page (home with no bridge and an empty library, and `#/about`): its parts, their order and every word (tested)
@@ -486,6 +490,7 @@ docs/           the user documentation: Markdown files that read on GitHub and a
                 The app's help links (header, bridge panel, empty home, bridge page) go here
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
+js/oldbridge.js  at mote.watch, a bridge from before 0.10.1 (it answers the old address only) told from no bridge, and the words (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
 js/audioguard.js  whether a film's sound plays (header or probe), and keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)

@@ -1628,7 +1628,7 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 
 ```json
 { "available": true, "on": true, "wanted": true, "waiting": null, "port": 6683, "addr": "192.168.1.20",
-  "tailscale": "100.101.102.103", "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
+  "tailscale": "100.101.102.103", "vpn": false, "vpnAddr": null, "addrVpn": false, "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
   "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
                "used": 1797616425, "from": "192.168.1.33" } ],
   "plays": [ { "id": "k0a1b2c3", "key": "p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100, "state": "open", "left": 540 } ] }
@@ -1655,9 +1655,16 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 - `tailscale` (0.7): its Tailscale address, or `null`. Read from the interfaces, without the Tailscale
   program: an address in `100.64.0.0/10` on an interface whose name starts with `tailscale`, or with
   a /32 mask on one that is not a modem (carriers use the same block).
+- `vpn` (0.10.1): a VPN seems to carry this computer's default route now (its interface is a tunnel by its name, by a TAP
+  adapter's hardware address, or by having none while another interface has one, and no modem or dial-up line; Tailscale
+  only as an exit node). Devices at home may then be kept out: whether they are, the bridge cannot tell. Never which VPN.
+- `vpnAddr` (0.10.1): this computer's address on that VPN, when others there could reach it and `addr` is another one; else
+  `null`. The VPN may be the owner's own. Only this route and the links and hints the page makes from it name it.
+- `addrVpn` (0.10.1): `addr` itself is one on a VPN, since this computer is on no home network. A link must then hold it only when
+  the owner asks, as `vpnAddr`; a play code may.
 - `site` (0.7): the page's address, for links made by a page served locally. `name` (0.7): the name other bridges see.
 - The page builds the **join link** `<page>/#j=<addr>.<port>.<key>` from these, followed by
-  `-<tailscale>` when both addresses exist (Tailscale's alone when there is no other). A page or
+  `-<tailscale>` (without Tailscale `-<vpnAddr>`, 0.10.1: in a play code always, in a link only when its owner ticks it, since a link's key goes out in clear with the first request) when both addresses exist (Tailscale's alone when there is no other). A page or
   bridge of 0.6 reads the first address and ignores the rest; a bridge of 0.7 tries Tailscale first by
   itself when it runs there (below). The page shows Tailscale first; the link keeps this order.
 - `plays` (0.10): the [play links](#play-links-010), which may also play: codes for one device each. A bridge without this
@@ -2127,7 +2134,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 
 ```json
 { "available": true, "name": "DESK-PC", "visible": true, "asks": true, "port": true,
-  "net": { "here": "192.168.1.0/24", "allowed": true },
+  "net": { "here": "192.168.1.0/24", "allowed": true, "elsewhere": false },
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
@@ -2145,6 +2152,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   `GET /share`), else `null`. `new` (0.10): a play link made it and the owner has not acknowledged it; kept over restarts. Show it
   until then, with **remove**: whoever got hold of the code first would appear here.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
+  `elsewhere` (0.10.1): also, or only, visible on another network this machine is on now (a VPN's, made visible on by 0.10.0).
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
   `held`: addresses turned away by the limits in the last 2 minutes.
 - `out`: asks of this bridge. `state` is `wait`, `yes` (then `remote` is the new bridge's id), `no` (denied or blocked), `off` (it takes no requests now: `404` to the first knock), `timeout`, `silent` (three polls without
@@ -2155,7 +2163,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 #### `PUT /{token}/nearby`
 
 Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`. `here` and `visible: true` make this bridge visible
-on the network it is on now (`409` when on none). `asks: false` drops what waits; a bridge allowed a moment ago is still told.
+on the network it is on now (`409` when on none). `visible: false` also forgets the networks it is on now
+(0.10.1), so that a later `here` brings back only the one it is on then. `asks: false` drops what waits; a bridge allowed a moment ago is still told.
 Answers like `GET`.
 
 After an update from 0.6 a bridge is not visible until its owner says so.

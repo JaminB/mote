@@ -52,7 +52,7 @@ export function hintFrom (info, share) {
   const m = info?.meet
   if (!m || typeof m !== 'object') return null
   if (m.on !== true) return ''
-  return encodeHint({ port: m.port, ips: [share?.addr, share?.tailscale] })
+  return encodeHint({ port: m.port, ips: [share?.addr, share?.tailscale, share?.vpnAddr] })
 }
 
 /**

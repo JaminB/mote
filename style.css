@@ -195,6 +195,7 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .bridgebar.wide { max-width: none; }
 .fr-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2) var(--s5); padding-top: var(--s4); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--t-small); }
 .fr-credits { flex: 1 0 100%; }
+.fr-top.alone { grid-template-columns: minmax(0, 720px); } /* inside the Android app: no bridge panel */
 @media (max-width: 900px) {
   .front { gap: var(--s6); }
   .fr-top { grid-template-columns: minmax(0, 1fr); }

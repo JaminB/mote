@@ -1825,6 +1825,7 @@ mod tests {
                 &crate::nearby::Facts {
                     name: "x",
                     here: None,
+                    nets: vec![],
                     port: true
                 }
             )["pairs"][0]["used"]
@@ -1871,6 +1872,7 @@ mod tests {
             let f = crate::nearby::Facts {
                 name: "x",
                 here: None,
+                nets: vec![],
                 port: true,
             };
             n.view(0, &f)["pairs"][0]["used"].clone()
@@ -2351,6 +2353,7 @@ pub mod testkit {
         let facts = crate::nearby::Facts {
             name: "DESK-PC",
             here: None,
+            nets: vec![],
             port: true,
         };
         let rid = n.view(10, &facts)["asking"][0]["rid"]
