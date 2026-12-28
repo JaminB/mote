@@ -89,7 +89,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, itemActions, panelArgs, readImage, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -5997,7 +5997,7 @@ function fillPluginImages (root, pid, store = PL.pictures, owner = null) {
   const hosts = PL.host?.get(pid)?.rec.granted.hosts || []
   const viaBridge = engine.mode === 'bridge' && C.state?.fetch === true
   const load = async url => {
-    const pic = await readImage(await (viaBridge ? bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts }) : fetch(url, IMAGE_FETCH)), { bridge: viaBridge }) // status and type first, then at most the limit is read
+    const pic = await pictureAnswer(await (viaBridge ? bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts }) : fetch(url, IMAGE_FETCH)), { bridge: viaBridge }) // status and type first, then at most the limit is read
     return pic && URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
   }
   ;[...root.querySelectorAll('img[data-psrc]')].forEach((img, n) => {
@@ -6008,6 +6008,7 @@ function fillPluginImages (root, pid, store = PL.pictures, owner = null) {
     img.addEventListener('error', () => { img.hidden = true }, { once: true })
     store.get(url, () => load(url)).then(b => { if (b) img.src = b }, () => { if (!viaBridge) img.hidden = true })
   })
+  store.end()
 }
 
 /* ---- what a book is about: summary, author, year (bookinfo.js) ---- */

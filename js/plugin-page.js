@@ -214,6 +214,17 @@ export async function readImage (res, { bridge = false } = {}) {
   return { bytes, type: type.split(';')[0].trim() }
 }
 
+/**
+ * The same, for a picture that may be asked for again: a site that is busy or down (408, 429, 5xx) has not said that
+ * there is no picture, so that throws. null stays for an answer that will not change: not found, no picture, too large.
+ */
+export async function pictureAnswer (res, { bridge = false } = {}) {
+  const status = bridge && res.status === 200 ? +res.headers.get('x-mote-status') : res.status
+  if (status !== 408 && status !== 429 && !(status >= 500)) return readImage(res, { bridge })
+  await res.body?.cancel().catch(() => {})
+  throw new Error('answered ' + status)
+}
+
 /** A direct image answer worth showing: 200, an image type, within the size limit. */
 export const imageAnswerOk = (status, type, bytes) => status === 200 && imageType(type) && bytes <= IMAGE_LIMITS.bytes
 
@@ -467,12 +478,14 @@ export function removeModel (row) {
  * asked for each picture once, not once per drawing: also while the first answer is still on its way.
  * begin(owner) starts a drawing; another owner (another tab) frees what the last one had. get(address, load)
  * gives the picture's blob: URL, or null when there is none to show; load() fetches it and is called only for an
- * address not held. An answer without a picture is held too; a fetch that failed is not, so the next drawing tries
- * again. At most max are held: the longest unused goes first, never one of the present drawing (which has at most
+ * address not held. An answer without a picture is held too. A fetch that failed is held for PICTURE_PAUSE, so that
+ * a site in trouble is not asked at every drawing; the next drawing after that tries again. end() closes the drawing:
+ * at most max are held then, the longest unused goes first, never one of this drawing (which has at most
  * IMAGE_LIMITS.perView). clear() frees everything, and what arrives after that is revoked at once.
  */
-export function pictureStore (revoke, max = 2 * IMAGE_LIMITS.perView) {
-  const held = new Map() // address -> { url, draw, pic }, the longest unused first
+export const PICTURE_PAUSE = 30000
+export function pictureStore (revoke, { max = 2 * IMAGE_LIMITS.perView, now = Date.now } = {}) {
+  const held = new Map() // address -> { url, draw, pic, failed }, the longest unused first
   let owner = null
   let draw = 0
   const free = (address, e) => { held.delete(address); if (e.url) revoke(e.url) }
@@ -480,22 +493,25 @@ export function pictureStore (revoke, max = 2 * IMAGE_LIMITS.perView) {
   return {
     begin (who = null) { if (who !== owner) clear(); owner = who; draw++ },
     get (address, load) {
-      const e = held.get(address) || { url: null }
+      let e = held.get(address)
+      if (!e || (e.failed != null && now() - e.failed >= PICTURE_PAUSE)) {
+        const one = e = { url: null, failed: null }
+        e.pic = load().then(url => {
+          if (url && held.get(address) !== one) { revoke(url); return null }
+          one.url = url || null
+          return one.url
+        }, err => { one.failed = now(); throw err })
+      }
       e.draw = draw
       held.delete(address)
       held.set(address, e)
-      if (e.pic) return e.pic
-      const mine = () => held.get(address) === e
-      e.pic = load().then(url => {
-        if (url && !mine()) { revoke(url); return null }
-        e.url = url || null
-        return e.url
-      }, err => { if (mine()) held.delete(address); throw err })
-      for (const [a, x] of held) {
-        if (held.size <= max || x.draw === draw) break
-        free(a, x)
-      }
       return e.pic
+    },
+    end () {
+      for (const [address, e] of held) {
+        if (held.size <= max || e.draw === draw) break
+        free(address, e)
+      }
     },
     clear,
     size: () => held.size
