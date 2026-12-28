@@ -23,6 +23,7 @@ class WorkService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     here = this
+    coming = false
     last = startId
     try {
       front(work.state) // Android wants the notification once it was promised, also when all has ended meanwhile
@@ -68,6 +69,15 @@ class WorkService : Service() {
     const val ENDED = 2
     private const val CHANNEL = "work"
     private var here: WorkService? = null
+    private var coming = false // asked for, not arrived
+
+    val there get() = here != null || coming
+
+    /** Throws when Android allows none now. */
+    fun start(context: Context) {
+      context.startForegroundService(Intent(context, WorkService::class.java))
+      coming = true
+    }
 
     fun show(s: Background.State) {
       val it = here ?: return // not there yet: it asks for the state itself

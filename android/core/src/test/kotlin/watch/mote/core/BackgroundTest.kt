@@ -26,6 +26,14 @@ class FetchingTest {
     assertEquals(Fetching(1, 0), Fetching.read("""{"items":[1,{"files":1},{"files":[2,{"why":"keep","down":"x"}]}]}"""))
     assertEquals(Fetching(1, 0), Fetching.read(list(file("keep", "fetching", "-5"))))
   }
+
+  @Test fun `which files those are, never the one that is watched`() {
+    val h = "ab".repeat(20)
+    fun answer(hash: String, index: String) = """{"items":[{"infoHash":$hash,"files":[{"index":$index,"why":"keep","status":"fetching"},{"index":2,"why":"watching","status":"fetching"},{"index":3,"why":"warm","status":"paused"}]}]}"""
+    assertEquals(listOf(Save.Part(h, 1)), Fetching.parts(answer("\"$h\"", "1")))
+    assertEquals(emptyList<Save.Part>(), Fetching.parts("""{"items":[{"infoHash":"x"}]}"""))
+    for (t in listOf("", answer("\"$h/../x\"", "1"), answer("1", "1"), answer("\"$h\"", "-1"), answer("\"$h\"", "\"1\""), answer("\"$h\"", "1000001"))) assertNull(t, Fetching.parts(t))
+  }
 }
 
 class BackgroundTest {

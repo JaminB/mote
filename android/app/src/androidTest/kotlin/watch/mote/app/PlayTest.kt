@@ -44,12 +44,23 @@ class PlayTest : OnScreen() {
 
   private fun goesOn(): String {
     val from = time()
+    val drawn = drawn()
     until("it stands still at $from") { time() > from + 1.5 }
-    return "$from to ${time()}"
+    until("no new picture after $drawn, width ${now("document.querySelector('video').videoWidth")}", 10) { drawn() > drawn + 5 }
+    return "$from to ${time()}, pictures $drawn to ${drawn()}"
   }
 
-  /** Opens a film as from a .torrent file and presses play. */
+  /** Pictures on the screen so far; none without a width. */
+  private fun drawn() = now("(v => v?.videoWidth ? v.getVideoPlaybackQuality().totalVideoFrames : 0)(document.querySelector('video'))").toInt()
+
   private fun play(ext: String, seconds: Long = 60) {
+    open(ext)
+    tap("document.querySelector('.row .go')")
+    until("it does not play", seconds) { time() > 2 }
+  }
+
+  /** Opens a film as from a .torrent file. */
+  private fun open(ext: String) {
     now("location.hash = '#/'; 0")
     Thread.sleep(500)
     val known = routes[ext]
@@ -65,8 +76,6 @@ class PlayTest : OnScreen() {
     )
     until("the torrent did not open") { now("/^#\\/t\\/[0-9a-f]{40}/.test(location.hash) && !!document.querySelector('.row .go')") == "true" }
     routes[ext] = now("location.hash").trim('"')
-    tap("document.querySelector('.row .go')")
-    until("it does not play", seconds) { time() > 2 }
   }
 
   /** What the bridge says to a player, asked as the page would. */
@@ -175,7 +184,44 @@ class PlayTest : OnScreen() {
       until("the page did not turn back") { now(wide) == "false" }
       on
     }
+    check("a download that gets nothing ends, and the film beside it goes on") { held() }
     assertEquals(emptyList<String>(), bad)
+  }
+
+  /** The bridge's list: "<why> <status> <have> <length>" of a torrent's only file, by the start of its name. */
+  private fun listed(name: String) =
+    later("fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/downloads`).then(r => r.json()).then(d => d.items.filter(t => t.name.startsWith('$name')).map(t => t.files[0]).map(f => [f.why, f.status, f.have, f.length].join(' ')).join())").trim('"')
+
+  // The real bridge's "stop everything" holds what is watched as well: the film would run empty. The clock is Mote's own, moved on by half an hour.
+  private fun held(): String {
+    val work = (device.targetContext.applicationContext as MoteApp).work
+    open("lost")
+    val hash = routes["lost"]!!.substringAfterLast('/')
+    later("import('${Page.ORIGIN}/js/bridge.js').then(m => m.setMode('$hash', 0, 'keep')).then(() => 1)")
+    until("nothing is to be kept: ${listed("Fifth")}") { listed("Fifth").startsWith("keep ") }
+    play("slow")
+    until("the app has not seen the download") { work.state.doing.fetching.files > 0 }
+    val clock = work.clock
+    shell("input keyevent KEYCODE_SLEEP")
+    try {
+      until("no service", 10) { "isForeground=true" in shell("dumpsys activity services watch.mote.app.debug/watch.mote.app.WorkService") }
+      val at = time()
+      device.runOnMainSync { work.clock = { clock() + 31 * 60_000 }; work.playing(true, at.toLong() + 1) }
+      until("the download goes on: ${listed("Fifth")}") { " paused " in listed("Fifth") }
+      val first = listed("Sixth")
+      Thread.sleep(45_000)
+      val later = listed("Sixth")
+      val off = time()
+      val have = { s: String -> s.split(' ')[2].toLong() }
+      assertTrue("the film was held, too: $first, then $later", first.startsWith("watching ") && " paused " !in later && have(later) > have(first) + 5_000_000)
+      assertTrue("the film stood still: $at to $off", off - at > 40)
+      return "$at to $off; the film: $first, then $later"
+    } finally {
+      work.clock = clock
+      shell("input keyevent KEYCODE_WAKEUP")
+      shell("wm dismiss-keyguard")
+      until("it did not come back") { screen.hasWindowFocus() }
+    }
   }
 
   private fun node(text: String): AccessibilityNodeInfo? =
@@ -195,7 +241,8 @@ class PlayTest : OnScreen() {
     node("Save")!!.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     until("the page did not say that it is saved") { now("document.body.innerText.includes('Saved ')") == "true" }
     shell("timeout 20 screencap -p /data/local/tmp/play-saved.png")
-    val listed = shell("find /sdcard/ -name Other* -type f").trim()
+    val listed = shell("find /sdcard/Download -name Other* -type f").trim() // not the bridge's own cache
+    assertEquals("one file: $listed", 1, listed.lines().size)
     val sum = MessageDigest.getInstance("SHA-256").digest(webm).joinToString("") { "%02x".format(it) }
     val got = shell("sha256sum $listed")
     assertTrue("listed: $listed; other bytes: $got, wanted $sum", sum in got)

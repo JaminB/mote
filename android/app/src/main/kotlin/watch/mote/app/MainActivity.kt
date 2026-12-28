@@ -117,19 +117,19 @@ class MainActivity : Activity() {
 
   override fun onResume() {
     super.onResume()
-    app.work.visible(true)
+    app.work.visible(this, true)
   }
 
   // What goes on out of sight begins here, while Mote is still in sight: Android allows it no later than on the way out,
   // and onStop may come late. Behind a dialog, or beside another app, it is there as well, and ends with onResume.
   override fun onPause() {
-    app.work.visible(false)
+    app.work.visible(this, false)
     super.onPause()
   }
 
   // once more: a press just before leaving may have been answered only now
   override fun onStop() {
-    app.work.visible(false)
+    app.work.visible(this, false)
     super.onStop()
   }
 

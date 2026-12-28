@@ -1,7 +1,6 @@
 package watch.mote.app
 
 import android.content.Context
-import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -12,6 +11,7 @@ import watch.mote.core.Doing
 import watch.mote.core.Fetching
 import watch.mote.core.Page
 import watch.mote.core.Pairing
+import watch.mote.core.Save
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -63,6 +63,10 @@ class Work(private val app: MoteApp) {
   var serving = false
     private set
   private var closing = false
+  private var front: Any? = null // the screen that was in sight last
+
+  /** A test moves it. */
+  internal var clock: () -> Long = SystemClock::elapsedRealtime
 
   val state get() = background.state()
 
@@ -89,8 +93,10 @@ class Work(private val app: MoteApp) {
   fun playing(yes: Boolean, at: Long) = change(doing.copy(playing = yes, at = at))
   fun copies(n: Int) = change(doing.copy(copies = n))
 
-  /** In sight, or on the way out: called with false when the user begins to leave (Android still allows a service then) and again when the screen is gone. */
-  fun visible(yes: Boolean) {
+  /** In sight, or on the way out: called with false when the user begins to leave (Android still allows a service then) and again when the
+   *  screen is gone. A screen that goes late does not speak for the one that came after it. */
+  fun visible(who: Any, yes: Boolean) {
+    if (yes) front = who else if (front !== who) return
     if (yes) said = false else if (seen) leftAt = now()
     if (yes != seen) screen?.say(Call.event("now", mapOf("do" to if (yes) "seen" else "leave"))) // it answers with what plays now, and keeps a book's place
     seen = yes
@@ -148,6 +154,17 @@ class Work(private val app: MoteApp) {
     }
   }
 
+  /** The files to keep or to warm, one by one: "stop everything" would also hold the film that plays on. */
+  private fun pauseDownloads() {
+    val p = pairing ?: return
+    asker.execute {
+      val parts = request(p, "GET", "downloads")?.let(Fetching::parts)
+      if (parts == null || !parts.all { pause(p, it) || pause(p, it) }) main.post { if (pairing === p) stopFetching() }
+    }
+  }
+
+  private fun pause(p: Pairing, f: Save.Part) = request(p, "POST", "t/${f.hash}/${f.index}/pause") != null
+
   private fun stopFetching() {
     val p = pairing ?: return
     asker.execute {
@@ -184,23 +201,23 @@ class Work(private val app: MoteApp) {
     }
   }
 
-  private fun now() = SystemClock.elapsedRealtime()
+  private fun now() = clock()
 
   private fun act(s: Background.State) {
     val why = s.told
     if (why != null && !said) {
       said = true
-      if (why != Background.Told.REFUSED) stopFetching() // or the word would not be true while the screen still has the bridge
+      // or the word would not be true while the screen still has the bridge
+      if (Background.Kind.PLAYBACK in s.kinds) pauseDownloads() else if (why != Background.Told.REFUSED) stopFetching()
       WorkService.tell(app, why)
     }
     if (s.kinds.isNotEmpty()) {
       awake.acquire(60_000) // renewed with each look, so none is left behind
       try {
         if (!serving || closing) app.openBridge(this) { _, _ -> }
-        val starts = !serving
         serving = true
         closing = false
-        if (starts) app.startForegroundService(Intent(app, WorkService::class.java)) else WorkService.show(s)
+        if (WorkService.there) WorkService.show(s) else WorkService.start(app) // Android may have ended it while the bridge was still closing
       } catch (_: IllegalStateException) { // Android allows none now
         return refused()
       }
@@ -211,11 +228,12 @@ class Work(private val app: MoteApp) {
   private fun end() {
     closing = true
     val mine = ++ending
-    awake.acquire(CLOSES)
+    awake.acquire(ASKS + CLOSES)
     if (!seen) WorkService.show(state)
     // after what is still being asked: "stop fetching" has its answer before its bridge goes
     asker.execute {
       main.post {
+        if (closing && ending == mine) awake.acquire(CLOSES)
         if (closing && ending == mine) app.closeBridge(this) {
           if (closing && ending == mine) {
             closing = false
@@ -238,6 +256,7 @@ class Work(private val app: MoteApp) {
 
   companion object {
     private const val MOST = 4 * 1024 * 1024
+    private const val ASKS = 60_000L // what may still be asked before that, each with its own limit
     private const val CLOSES = 110_000L // the library ends a stop after 100 s
 
     /** Whether the user was asked for notifications before: once is enough. */

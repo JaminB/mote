@@ -760,7 +760,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**). It begins in `onPause`, while the app is still in
   sight: later Android may refuse. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
   A film ends there when it has not moved for five minutes, a download when nothing arrived for 30, or just before Android's six hours; the last
-  two are said, and the bridge is told to stop too. The notification names no title: it is read on a locked phone.
+  two are said, and the bridge is told to stop too: everything, or only the files to keep and warm while a film plays on. The notification names no title: it is read on a locked phone.
 * The end has one order: "stop fetching" answered (asked twice, else the page and its bridge go), the bridge closed and saved, then the
   service and the wake lock. Without them Android may end the process in the middle of it.
 * The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on:
@@ -768,7 +768,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
 * `android/debug.keystore` is public on purpose: it signs debug builds alone (`watch.mote.app.debug`, never the real app), protects nothing and says
-  only "a test build", so that one installs over another and keeps the library. A release (`watch.mote.app`) is not built without its own key
+  only "a test build", so that one installs over another and keeps the library. Beside every APK goes: "Anyone can build an app that installs over this one and then reads everything in it, including saved keys. Install only the file we give you, and check its SHA-256." with that sum. A release (`watch.mote.app`) is not built without its own key
   and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
   the first and looks for the library.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
@@ -787,7 +787,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
   Played there in each CI run (job `playing`): short mp4, webm and AC-3 (converted) clips through the bridge from one peer, turned, in full
   screen, with subtitles from a stand-in source, a minute behind another app and a minute locked (the clock went on; nobody listened), a
-  copy saved through Android's real dialog, byte for byte, and a film nobody has, which let go after five minutes. On the image without
+  copy saved through Android's real dialog, byte for byte, and a film nobody has, which let go after five minutes; a large film that came from its peer at little more than its own speed
+  while the phone was locked; and a film that went on when a download beside it was given up. On the image without
   Google's apps (WebView `com.android.webview`, same version) the AC-3 converter hung each time: it stayed at "preparing audio, 0 s of 20 s",
   and the console said nothing. Not looked into. Never tried in it: a long film, a real swarm, a night in deep
   sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
