@@ -27,7 +27,7 @@ class UpdateTest : OnScreen() {
     }
     if (real) {
       connected()
-      assertEquals("5000000000", later("$BRIDGE.then(m => m.saveSettings({ cacheLimit: 5e9 })).then(() => $LIMIT)"))
+      assertEquals("\"5000000000\"", later("$BRIDGE.then(m => m.saveSettings({ cacheLimit: 5e9 })).then(() => $LIMIT)"))
     }
     Thread.sleep(10_000) // the WebView writes to disk some seconds later
   }
@@ -39,12 +39,12 @@ class UpdateTest : OnScreen() {
     assertEquals(there, last)
     if (real) {
       connected()
-      assertEquals("5000000000", later(LIMIT))
+      assertEquals("\"5000000000\"", later(LIMIT))
     }
   }
 
   private companion object {
     const val BRIDGE = "import('${Page.ORIGIN}/js/bridge.js')"
-    const val LIMIT = "fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/bridge`).then(r => r.json()).then(b => b.settings.cacheLimit)"
+    const val LIMIT = "fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/bridge`).then(r => r.json()).then(b => String(b.settings.cacheLimit))" // as text: a WebView writes a number this large as a double
   }
 }
