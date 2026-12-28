@@ -53,8 +53,9 @@ New titles are data only: an entry in the list, with its reason and its date her
 **Live concerts.** etree.org is a community for sharing the live recordings of trade-friendly artists: bands that allow
 taping and trading without profit. That is the bands' permission, not a license.
 
-**Search.** Only items the Archive lists with a public domain mark or a Creative Commons license. Whoever uploaded them
-set it.
+**Search.** Only items the Archive lists with a public domain mark or a Creative Commons license. Anyone can upload there, and
+whoever uploaded a title named its license: nobody here checked it, unlike the shelves, and it can be wrong. The line under the
+field says so, and a title's page shows the license.
 
 ## What it asks, and when
 

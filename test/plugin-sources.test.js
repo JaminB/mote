@@ -416,8 +416,8 @@ describe('plugin-sources: titles written into the definition', () => {
 describe('plugin-sources: a search in the tab', () => {
   const films = n => ({ label: 'chosen', kind: 'movie', items: Array.from({ length: n }, (_, i) => ({ id: 'f' + i, title: ['Low Tide', 'Déjà Two'][i] || 'Film ' + i, year: 1940 + i, infoHash: String(i).padStart(40, 'a'), imdb: 'tt000000' + i })) })
   const other = { 'mote-source': 1, id: 'quiet', name: 'Quiet', description: 'No search.', kinds: ['album'], requests: { feed: { url: 'https://example.org/feed', response: 'json' } }, lists: { shows: { label: 'shows', kind: 'album', request: 'feed', reuse: 1800, onPress: true, rows: 'results', fields: { id: 'id', title: 'name', artist: 'by', infoHash: 'hash' } } } }
-  async function tab ({ list = films(3), fetch, permissions, second } = {}) {
-    const d = definition(); d.lists = { chosen: list }; d.detail = { request: 'item', fields: { title: 'name', infoHash: 'hash' } }
+  async function tab ({ list = films(3), fetch, permissions, second, licensed } = {}) {
+    const d = definition(); if (licensed) d.search.fields = { ...d.search.fields, license: 'lic' }; d.lists = { chosen: list }; d.detail = { request: 'item', fields: { title: 'name', infoHash: 'hash' } }
     const m = manifest({ permissions: ['net', 'ui', 'search', 'trackers'], files: ['sources/demo.json', 'quiet.json'], contributes: { sources: ['sources/demo.json', 'quiet.json'], search: [{ id: 'demo', label: 'demo' }], tabs: [{ id: 'browse', label: 'demo', shelves: [{ source: 'demo', list: 'chosen' }, { source: 'quiet', list: 'shows' }] }] } })
     const site = net({
       '/api': u => ({ total: u.searchParams.get('q').trim() === 'nothing' ? 0 : 60, results: u.searchParams.get('q').trim() === 'nothing' ? [] : [{ name: 'Found ' + u.searchParams.get('p'), id: 'x' + u.searchParams.get('p'), hash: H, year: 1950 }] }),
@@ -439,6 +439,20 @@ describe('plugin-sources: a search in the tab', () => {
     t.done = q => waitFor(async () => { const v = await t.view(q); return !JSON.stringify(v).includes('asking ') && v })
     return t
   }
+  it('titles with a license somebody named: the field says nobody checked them, and a found one without says so', async () => {
+    const row = (id, lic) => ({ name: 'Found ' + id, id, hash: H, lic })
+    const site = net({ '/api': { total: 2, results: [row('x1', 'https://creativecommons.org/publicdomain/mark/1.0/'), row('x2')] }, '/item/x9': { name: 'Nine', hash: H } })
+    const t = await tab({ licensed: true, fetch: site.fetch })
+    const v = await t.done('low')
+    expect(v.children.find(c => c.type === 'form').about).toContain("What Demo finds was put there by others and is not checked: look at a title's page for its license. Quiet has no search")
+    const page = async id => JSON.stringify(await t.view('low', 'found/demo/' + id))
+    expect(await page('x1')).toContain('Marked as public domain')
+    expect(await page('x2')).toContain('No license given.')
+    expect(site.asked).toHaveLength(1)
+    // read by its id, and the detail here has no license to read: nothing is said of one
+    expect(await page('x9')).not.toContain('icense')
+    t.p.close()
+  })
   const texts = v => v.children.map(c => [c.type, c.title || c.text || c.label || (c.children || []).map(x => x.label).join()])
   it('a field over the shelves: what it searches and what it does not; typing asks nothing, Enter puts the words into the address', async () => {
     const t = await tab()
