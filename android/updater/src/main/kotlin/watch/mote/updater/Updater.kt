@@ -145,7 +145,7 @@ class Updater(
       memory["note"] = bytes.toString("ISO-8859-1")
       memory["answered"] = clock().toString()
       known = n
-      if (n.sha256 != before?.sha256) { fetched = false; file.delete() }
+      if (before == null || before.code != n.code || before.sha256 != n.sha256) { fetched = false; file.delete() }
       if (newer() == null) set("latest") else rest(null)
     }
   }
