@@ -46,7 +46,7 @@ test_it () {
   adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" || return 1
   adb shell pm grant $app android.permission.POST_NOTIFICATIONS || return 1
   adb shell settings put secure immersive_mode_confirmations confirmed || return 1 # Android's own card at the first full screen takes the back key
-  adb shell settings put global hide_error_dialogs 1 || return 1 # the launcher's took the taps once (Android's log named it); for Mote itself the log is asked
+  bash android/quiet.sh || return 1
   films || return 1
   adb logcat > "$out/log.txt" &
   (while sleep 15; do pictures; done) & # as they come: the emulator may not live to the end
