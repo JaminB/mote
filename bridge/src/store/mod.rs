@@ -2987,6 +2987,7 @@ mod tests {
                         "pubasyncfnpause_files(",
                         "pubasyncfnresume_files(",
                         "pubasyncfnstop_all(",
+                        "pubasyncfnstop_unwatched(",
                         "pubasyncfnresume_all(",
                     ][..],
                 ),
