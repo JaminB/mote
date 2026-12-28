@@ -64,6 +64,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 [patch.crates-io]
 librqbit = { git = "https://github.com/JaminB/rqbit", rev = "d58e52913c38727e31957313c5dc321ba6138cfc" }
 
+# The library in Mote's Android app: the same lock file and the same librqbit. A plain `cargo build` here leaves it out.
+[workspace]
+members = ["../android/bridge-jni"]
+
 [profile.release]
 opt-level = "z"
 lto = true
