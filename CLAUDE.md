@@ -684,6 +684,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   Library's `search.json?q=key:/works/OL<digits>W`), and the name the user typed in the picker's search (an album's artist,
   a book's author too, a book's both in one `q=`; never the year). Metadata and pictures only, never torrents or video; another host needs
   its own approval.
+  `plugins/xray` (Cast and facts) asks nine hosts, for metadata and pictures only, never torrents or video:
+  `v3-cinemeta.strem.io`, `api.tvmaze.com`, `static.tvmaze.com`, `query.wikidata.org`, `www.wikidata.org`,
+  `en.wikipedia.org`, `commons.wikimedia.org`, `thumb.wikimedia.org` and `upload.wikimedia.org`. The owner asked on
+  2026-12-27 for a plugin that uses "only publically available sources". Its tests use openly licensed titles.
 
 ## Git workflow
 
@@ -1996,6 +2000,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   with its track on the video, two plugins' tracks at once, and any of it with the bridge attached.
   Torrent subtitles lose their cue positions and styles now that
   they go through the same parser. Only UTF-8 files read correctly, as before.
+* Cast and facts (`plugins/xray`, actions on `item`): unit-tested, also in the real plugin host with faked sites and
+  Mote's real search. Run in headless Chrome without a bridge, against the real sites, with five openly licensed
+  titles: installing from a zip, the panel on a film's and a show's page and over a video that was still finding
+  peers, at 1280 and 390 px, the panel closing on another page, the pass over that library, and the people tab. Never
+  run: a real library of hundreds of titles (the reading of more than 100 items is tested only with the real search
+  in Node), the sites' own limits over a long pass, two tabs at once, a bridge carrying the requests, a playing
+  video, a phone, a screen reader. Beyond the 100th item of exactly the same size added on one day, items are not
+  found by the pass. A `detail` with a picture in a plugin's view covers the whole page (`.dart` has no position), and
+  a `back` that is an event is drawn as the browser's grey button: the plugin draws both another way.
 * Library files (`#/settings/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
   `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
   plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard

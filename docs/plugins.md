@@ -18,10 +18,11 @@ Every way leads to the same dialog, below. A plugin that fails Mote's checks is 
 
 With the bridge, what you install is also copied to the bridge's disk. Another browser paired with the same bridge then lists it under **on the bridge’s disk**, with **install**, so you do not have to find it again. A [library file](files.md#back-up-your-library) can carry plugins too, and their settings when you tick them; they are never installed without the same dialog. A plugin with a name Mote took for itself later (`network`, `backup`) can still be installed from a library file or the bridge's disk, but not from a zip or a repository.
 
-Mote's own repository has two plugins:
+Mote's own repository has three plugins:
 
 - **Internet Archive** searches the Internet Archive's films, audio and LibriVox audiobooks from the search box, and adds an **archive** tab with popular films and new LibriVox recordings. Its torrents need the bridge in practice: the Archive shares them with ordinary BitTorrent programs, not with browsers.
 - **Subtitles** finds subtitles for the video that is playing, from OpenSubtitles (through Stremio's public add-on) and Gestdown, and shows them on it. It adds a **subtitles** button under the player. No account is needed.
+- **Cast and facts** shows who is in a film or show, whom they play, where else in your library they are, and what is known about it, from Wikidata, Wikipedia and TVmaze. It adds a **cast & facts** button under the player and on the pages of films and shows, and a **people** tab. What tells the story is shown only after you press **show it**. Unless you turn off **look up the whole library** in its settings, it sends the title of every film and show in your library to those sites (and Cinemeta) once. No account is needed. Run in headless Chrome without the bridge, with five openly licensed titles.
 
 ## Plugins on your other Motes
 
