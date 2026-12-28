@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -95,6 +96,7 @@ abstract class Screen {
       val start = SystemClock.uptimeMillis()
       try { send(MotionEvent.ACTION_DOWN, start, start) } catch (e: RuntimeException) {
         if ("not directed at a window" !in e.message.orEmpty() || start > end) throw e
+        Log.w("MoteTest", "a tap was refused") // scripts/android-log.mjs warns of it: something lies over Mote
         Thread.sleep(500)
         continue
       }

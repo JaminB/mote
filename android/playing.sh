@@ -53,7 +53,8 @@ passed=$?
 sleep 2
 kill $(jobs -p) 2> /dev/null
 timeout 60 adb logcat -d >> "$out/log.txt" 2> /dev/null # what Android still holds: the log above may have broken off
-node scripts/android-log.mjs "$out/log.txt" || exit 1
+ran=(); [ $passed = 0 ] && ran=(--ran)
+node scripts/android-log.mjs "$out/log.txt" "${ran[@]}" || exit 1
 [ $passed = 0 ] && exit 0
 if ! grep -hq '^FAILED' "$out/PlayTest.txt" "$out/outside.txt" 2> /dev/null && { [ $unheard = yes ] || grep -q 'System has crashed' "$out/PlayTest.txt" 2> /dev/null || ! alive; }; then
   echo "::warning::the emulator itself died under a film, or lost its connection before one (try $1)"

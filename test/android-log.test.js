@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { fell } from '../scripts/android-log.mjs'
+import { fell, started, refused } from '../scripts/android-log.mjs'
 
 const at = (pid, rest) => `12-28 10:58:44.866  ${pid}  4719 ${rest}`
 const crash = (app, why, pid = 4548) => [at(pid, 'E AndroidRuntime: FATAL EXCEPTION: main'), at(pid, `E AndroidRuntime: Process: ${app}, PID: ${pid}`), at(77, 'I Other: between'), at(pid, `E AndroidRuntime: ${why}`)].join('\r\n')
@@ -23,11 +23,21 @@ describe('scripts/android-log.mjs', () => {
     // another process that falls with the system does not excuse Mote
     expect(fell(crash('watch.mote.app.debug', 'java.lang.Error') + '\n' + crash('com.example', 'DeadSystemException: x', 9))).toHaveLength(1)
   })
+  it('knows a log in which Mote was started', () => {
+    expect(started(at(550, 'I ActivityManager: Start proc 2571:watch.mote.app.debug/u0a209 for added application watch.mote.app.debug'))).toBe(true)
+    expect(started('')).toBe(false)
+    expect(started(at(550, 'I ActivityManager: Start proc 2571:com.example/u0a209 for watch.mote.app.debug'))).toBe(false)
+    expect(started(at(550, 'I ActivityManager: Start proc 2571:watch.mote.app.debug.test/u0a209 for x'))).toBe(false)
+  })
+  it('counts the taps that were refused', () => {
+    expect(refused(at(1, 'I Other: a tap was refused'))).toBe(0)
+    expect(refused([1, 2].map(p => at(p, 'W MoteTest: a tap was refused')).join('\r\n'))).toBe(2)
+  })
   it('both emulator scripts hide the windows, and ask the log instead', () => {
     for (const f of ['emulator.sh', 'playing.sh']) {
       const s = readFileSync(new URL('../android/' + f, import.meta.url), 'utf8')
       expect(s).toContain('settings put global hide_error_dialogs 1')
-      expect(s).toContain('node scripts/android-log.mjs "$out/log.txt"')
+      expect(s).toContain('node scripts/android-log.mjs "$out/log.txt" "${ran[@]}"')
     }
   })
 })
