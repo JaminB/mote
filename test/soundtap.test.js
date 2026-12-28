@@ -141,6 +141,21 @@ describe('the tap', () => {
     ctx.state = 'running'
     expect(tap.read()).not.toBeNull()
   })
+  it('turns to another element, also one that has no track yet, and lets go of the first', () => {
+    const b = browser(); const other = browser({ tracks: 0 }); const tap = b.make()
+    tap.turn(b.el)
+    expect(b.made.contexts).toHaveLength(0) // nobody listens
+    tap.set(on); tap.turn(other.el)
+    expect(b.made.streams[0].list[0].stopped).toBe(true)
+    expect(tap.read()).toBeNull()
+    other.made.tracks = 1
+    for (let k = 0; k < 10; k++) tap.read()
+    expect(tap.read()).not.toBeNull()
+    expect([b.made.streams.length, b.made.contexts.length, other.made.contexts.length]).toEqual([1, 1, 0])
+    tap.turn(b.el)
+    expect([other.made.streams.at(-1).list[0].stopped, b.made.streams.length]).toEqual([true, 2])
+    expect(tap.read()).not.toBeNull()
+  })
   it('a refusal counts for the song: the next one is asked again', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const b = browser({ fails: true }); const tap = b.make()

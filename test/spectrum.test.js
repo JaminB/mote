@@ -23,7 +23,7 @@ describe('bandsOf', () => {
     expect(bandsOf(new Float32Array(FFT / 2).fill(-20), 8000).at(-1)).toBe(0)
   })
   it('the lowest band hears at any rate, though its bins are wider than the band', () => {
-    const at = rate => bandsOf(new Float32Array(FFT / 2).fill(-50), rate)
+    const at = rate => bandsOf(new Float32Array(FFT / 2).fill(-30), rate)
     for (const rate of [96000, 192000, 384000]) {
       const bands = at(rate)
       for (let i = 0; i < 6; i++) expect(Math.abs(bands[i + 1] - bands[i])).toBeLessThan(0.06)

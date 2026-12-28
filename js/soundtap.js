@@ -27,6 +27,7 @@ const AGAIN = { capture: 6, resume: 60 } // calls of read() between two tries
  * The browser's part. el: the audio element. converter(): the PcmPlayer that plays it ({ ctx, bus }), or null. AudioContext,
  * later, never: the browser's own (setTimeout, clearTimeout).
  * -> { set(facts): as tapFor wants them, but for converted and capture; fresh(): the element has another file (loadedmetadata);
+ *      turn(el): another element plays from now on, its file may be there already;
  *      read(): { db, time, rate }, or null while it does not listen; close() }
  */
 export function createTap ({ el, converter = () => null, AudioContext, later = (fn, ms) => setTimeout(fn, ms), never = t => clearTimeout(t) }) {
@@ -77,9 +78,11 @@ export function createTap ({ el, converter = () => null, AudioContext, later = (
       if (source === 'capture') refused = true // it would say so every time
     }
   }
+  const fresh = () => { refused = false; if (tap?.source === 'capture') drop(); look() }
   return {
     set (f) { facts = f; look() },
-    fresh () { refused = false; if (tap?.source === 'capture') drop(); look() },
+    fresh,
+    turn (to) { el = to; fresh() },
     read () {
       calls++
       if (timer != null) return null
