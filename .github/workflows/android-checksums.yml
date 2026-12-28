@@ -1,0 +1,50 @@
+name: Android checksums
+
+# When what the app's build fetches may have changed: writes the list of checksums anew, on a computer that has fetched nothing yet, and
+# compares it with the one in the repository (android/checksums.sh). A difference is red, and the new list is this run's artifact: look
+# through what changed, then commit it.
+on:
+  push:
+    branches: ['android-**']
+    paths: &parts
+      - 'android/gradle/**'
+      - 'android/gradle.properties'
+      - 'android/checksums.sh'
+      - 'android/**/*.gradle.kts'
+      - '.github/workflows/android-checksums.yml'
+  pull_request:
+    paths: *parts
+  workflow_dispatch:
+
+concurrency:
+  group: android-checksums-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checksums:
+    name: Checksums of what the build fetches
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm run build # copies files, needs no package
+      - uses: actions/setup-java@v6 # no cache: each file is fetched here
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: bash android/checksums.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verification-metadata
+          path: android/gradle/verification-metadata.xml
+      - name: The same as in the repository
+        run: |
+          git add -N android/gradle/verification-metadata.xml
+          git diff --exit-code --stat -p -- android/gradle/verification-metadata.xml || { echo '::error::the build fetches other files than android/gradle/verification-metadata.xml names: the new list is the artifact of this run'; exit 1; }
