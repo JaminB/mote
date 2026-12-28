@@ -815,8 +815,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
   plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
   converted file, an iPhone or an Android page out of sight. The song after it is named in the lease's `next` in the last
-  90 s of the one that plays. Not
-  tried on a phone or in a browser yet. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  90 s of the one that plays. Seen in
+  headless Chrome only, not tried on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
