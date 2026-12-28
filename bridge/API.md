@@ -2462,7 +2462,12 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                its code, 120 in all, and its data-check lines by text, 1000 a minute ("… repeated
                                K more times"). A file that cannot be rotated is emptied in place, which its first
                                line says. None in a temporary run (--no-cache, or another bridge holds the data
-                               directory). From 0.8.0 the start line gives the peer limit in effect, and on
+                               directory). From 0.10.2 a start refused because --site, --data-dir, --cache-dir or
+                               --keep-dir has no value, or has it after a "=", says so here too: "not started:"
+                               and the reason, which names the flag and never what was given with it. It goes to the
+                               log in --data-dir, or in the usual data directory when that flag is not given or is
+                               itself the wrong one; not with --no-cache, not into a directory that is not there
+                               yet, and not while another bridge holds it. From 0.8.0 the start line gives the peer limit in effect, and on
                                macOS, Linux and Android a line "Files: this program may hold N open at once" (the
                                open-file limit after raising it to the system's maximum; "Files: no limit on open
                                files" when there is none). When the raise fails the line is a WARN: "Files: could not

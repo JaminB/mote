@@ -163,7 +163,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and `log::no_paths` and without its address and path fields, so a peer's address written as librqbit writes one, a quoted
    path and an absolute path never reach it; a kept file is named by hash and index, and a librqbit error the bridge logs
    goes through `log::no_paths`; an unquoted relative file name in librqbit's text is not caught, so read the log before
-   sending it to anyone; none in a temporary run), and reads only
+   sending it to anyone; none in a temporary run; a start that `check_args` refuses writes one line there, `log_refusal`:
+   only into a data directory that is there and that no bridge holds, and it names the flag, never its value), and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
