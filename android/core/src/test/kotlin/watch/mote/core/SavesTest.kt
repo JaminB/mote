@@ -77,12 +77,23 @@ class SavesTest {
     assertTrue(saves.chosen(null)) // the user went back
     assertEquals(event(1, "cancelled"), said.single())
     assertFalse(saves.chosen("late"))
-    repeat(Saves.MOST) { file(); saves.chosen("x") }
+    repeat(Saves.MOST) { file(); saves.chosen("x$it") }
     assertEquals("busy", file()["error"])
     assertEquals("busy", call("save.begin", "name" to "a", "size" to 1L)["error"])
     saves.finished(asked.last(), "write")
     assertEquals(event(asked.last().id, "failed", error = "write"), said.last())
     assertEquals(true, file()["ok"])
+  }
+
+  @Test fun `two copies never write in one place`() {
+    file(); saves.chosen("x")
+    file(); assertTrue(saves.chosen("x"))
+    assertEquals(event(2, "failed", error = "busy"), said.last())
+    assertEquals(1, copies.size)
+    saves.finished(asked[0], "lost")
+    assertEquals(event(1, "failed", error = "lost"), said.last())
+    file(); saves.chosen("x")
+    assertEquals(2, copies.size)
   }
 
   @Test fun `a copy ends when the user or the page's end says so`() {

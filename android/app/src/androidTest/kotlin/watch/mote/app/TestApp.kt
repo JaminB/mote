@@ -57,10 +57,11 @@ object FakeBridge : BridgeLib {
       "/$token/ping" -> "200 OK" to "pong"
       "/$token/t/${"a".repeat(40)}/2" -> "200 OK" to FILM
       "/$token/t/${"b".repeat(40)}/2" -> "200 OK" to "" // says it is as long as the other, and ends
+      "/$token/t/${"d".repeat(40)}/2" -> "200 OK" to "" // larger than any disk
       else -> "404 Not Found" to ""
     }
     it.getOutputStream().write(
-      "HTTP/1.1 $code\r\nAccess-Control-Allow-Origin: https://appassets.androidplatform.net\r\nContent-Length: ${if ("/t/bbb" in path) FILM.length else body.length}\r\nConnection: close\r\n\r\n$body".toByteArray(),
+      "HTTP/1.1 $code\r\nAccess-Control-Allow-Origin: https://appassets.androidplatform.net\r\nContent-Length: ${if ("/t/bbb" in path) FILM.length.toLong() else if ("/t/ddd" in path) 1_000_000_000_000_000 else body.length.toLong()}\r\nConnection: close\r\n\r\n$body".toByteArray(),
     )
   }
 

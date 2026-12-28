@@ -132,7 +132,7 @@ export function createSaver (channel) {
     }
   }
 }
-const SAVE_FAILED = { busy: 'Some copies are still being made. Wait for them, then try again.', read: 'The file did not arrive whole.', write: 'Android could not write the file. Is there room for it?', timeout: 'The app did not answer.' }
+const SAVE_FAILED = { busy: 'Some copies are still being made. Wait for them, then try again.', read: 'The file did not arrive whole.', write: 'Android could not write the file. Is there room for it?', lost: 'The file at that place is not whole now, and what was in it before is gone. Save it again.', timeout: 'The app did not answer.' }
 /** Why a copy was not made, in words. */
 export const saveFailed = err => 'Not saved. ' + ((Object.hasOwn(SAVE_FAILED, err?.message || '') && SAVE_FAILED[err.message]) || 'The app refused it.')
 

@@ -35,6 +35,7 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
   private var asked: Save? = null
   private var coming: Coming? = null
   private val running = LinkedHashMap<Long, Save>()
+  private val places = HashMap<Long, String>() // of the running ones
 
   private class Coming(val id: Long, val name: String, val bytes: ByteArray) { var at = 0 }
 
@@ -101,7 +102,9 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
     val s = asked ?: return false
     asked = null
     if (where == null) { tell(s, "cancelled"); return true }
+    if (where in places.values) { tell(s, "failed", error = "busy"); return true } // two at once would mix there
     running[s.id] = s
+    places[s.id] = where
     tell(s, "saving")
     copy(s, where)
     return true
@@ -111,8 +114,9 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
     if (s.id in running && !s.cancelled) tell(s, "saving", done)
   }
 
-  /** error: a word of [Copy.run], or null when all of it is written. */
+  /** error: a word of [Copy.run], "lost" when what lay in that place before is gone and nothing whole is there, or null when all of it is written. */
   fun finished(s: Save, error: String?) {
+    places -= s.id
     if (running.remove(s.id) == null) return
     when (error) {
       null -> tell(s, "saved")
@@ -127,6 +131,7 @@ class Saves(private val choose: (Save) -> Unit, private val copy: (Save, String)
     coming = null
     val all = running.values.toList()
     running.clear()
+    places.clear()
     all.forEach(Save::cancel)
   }
 
