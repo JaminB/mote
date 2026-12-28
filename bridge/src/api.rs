@@ -1487,17 +1487,28 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
     Json(info_json(&app)).into_response()
 }
 
+const NO_DOOR: &str = "browsers cannot find this bridge by themselves";
+
 /// The owner's choice in `door.rs`, saved and in effect at once.
 async fn door_put(State(app): S, body: Bytes) -> Response {
     let Some(door) = &app.door else {
-        return jerr(
-            StatusCode::CONFLICT,
-            "browsers cannot find this bridge by themselves",
-        );
+        return jerr(StatusCode::CONFLICT, NO_DOOR);
     };
-    let r = door.lock().unwrap().change(&body);
+    let r = {
+        let mut d = door.lock().unwrap();
+        // the pages a new pairing shuts out still have the old token for a moment: they must not open the
+        // door to the new one. Looked at under the door's lock, as `pairing_rotate` holds it.
+        if crate::door::Door::asks_on(&body) && app.next_token.lock().unwrap().is_some() {
+            return jerr(StatusCode::CONFLICT, "a new pairing is being made");
+        }
+        d.change(&body)
+    };
     match r {
-        Ok(()) => Json(info_json(&app)).into_response(),
+        Ok(()) => {
+            #[cfg(any(windows, target_os = "linux"))]
+            crate::hello::follow(&app, false).await;
+            Json(info_json(&app)).into_response()
+        }
         Err(None) => jerr(
             StatusCode::BAD_REQUEST,
             r#"body must be {"on": true|false}, {"told": true} or both"#,
@@ -1641,7 +1652,7 @@ async fn restart(State(app): S) -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "restarting": true }))).into_response()
 }
 
-/// `/quit`, `/update` and `/pairing/rotate` carry nothing.
+/// `/quit` and `/update` carry nothing, `/pairing/rotate` at most `{"door":false}`.
 const NO_BODY_LIMIT: usize = 16;
 const STOP_BODY_LIMIT: usize = 64;
 
@@ -1713,13 +1724,30 @@ async fn update(State(app): S, body: Bytes) -> Response {
 }
 
 /// A new token, saved, then a restart: every page holding the old link loses the bridge, and the
-/// new process opens its pairing link on this computer.
+/// new process opens its pairing link on this computer, unless browsers here find it by themselves.
+/// With `{"door":false}` they no longer do: that is off, and saved, before there is a new token, so what a
+/// crash or a full disk leaves in between lets in fewer, not more.
 async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
-    if !body.is_empty() {
-        return jerr(StatusCode::BAD_REQUEST, "no body");
+    let alone = body.is_empty();
+    if !alone && serde_json::from_slice::<Value>(&body).ok() != Some(json!({ "door": false })) {
+        return jerr(StatusCode::BAD_REQUEST, r#"no body, or {"door": false}"#);
     }
     if let Some(r) = host_owns(&app) {
         return r;
+    }
+    // held until the new token is there: nobody turns the door on in between (`door_put`). The door's lock
+    // first, then `next_token`'s.
+    let mut door = app.door.as_ref().map(|d| d.lock().unwrap());
+    if !alone {
+        let Some(door) = &mut door else {
+            return jerr(StatusCode::CONFLICT, NO_DOOR);
+        };
+        if let Err(e) = door.turn_off() {
+            return jerr(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("saving {}: {e}; nothing changed", crate::door::FILE),
+            );
+        }
     }
     let saved = crate::pairing::rotate(&app.next_token, |t| {
         if !app.store.persistent {
@@ -1727,18 +1755,25 @@ async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
         }
         crate::pairing::save(&app.store.dirs.data, app.port, t)
     });
-    if let Err(e) = saved {
-        return jerr(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("saving the pairing: {e}"),
-        );
-    }
+    drop(door);
+    let token = match saved {
+        Ok(t) => t,
+        Err(e) => {
+            let mut say = json!({ "error": format!("saving the pairing: {e}") });
+            if !alone {
+                say["door"] = json!(false); // the pairing is the old one, but this did change
+            }
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(say)).into_response();
+        }
+    };
     let a = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         a.restart.notify_one();
     });
-    (StatusCode::ACCEPTED, Json(json!({ "rotating": true }))).into_response()
+    // never the token itself: whoever is being shut out can ask this too
+    let say = json!({ "rotating": true, "proof": crate::pairing::proof(&token) });
+    (StatusCode::ACCEPTED, Json(say)).into_response()
 }
 
 /// This page's lease: replaces its last one; an empty one releases it at once. Any torrent named
@@ -2121,7 +2156,7 @@ pub fn share_port(app: &App) -> Option<u16> {
 }
 
 /// The port the share listener has, or would take next: open, saved, else the default.
-fn share_port_wanted(app: &App) -> u16 {
+pub(crate) fn share_port_wanted(app: &App) -> u16 {
     share_port(app)
         .or_else(|| app.shares.as_ref().and_then(|s| s.lock().unwrap().port))
         .unwrap_or(crate::share::DEFAULT_PORT)
@@ -5115,6 +5150,106 @@ mod tests {
         ] {
             assert_eq!(share_ask(body.as_bytes()), want, "{body}");
         }
+    }
+
+    /// What is saved and what is still served when each step of it fails, and when none does.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_pairing_can_shut_the_door_and_does_that_first() {
+        let d = std::env::temp_dir().join(format!("mote-rotate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let data = d.join("index");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let ask = |app: &Arc<App>, body: &'static str| {
+            let app = app.clone();
+            async move {
+                let r = pairing_rotate(State(app), Bytes::from(body)).await;
+                let code = r.status().as_u16();
+                let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+                (code, serde_json::from_slice::<Value>(&b).unwrap())
+            }
+        };
+        const OFF: &str = r#"{"door":false}"#;
+        // a system without a door
+        assert_eq!(ask(&app, OFF).await.0, 409);
+        assert!(app.next_token.lock().unwrap().is_none());
+
+        let mut door = crate::door::Door::load(&data, true, 5);
+        door.change(br#"{"told":true}"#).unwrap();
+        let task = tokio::spawn(std::future::pending());
+        door.tried(Some((16_683, task)), Vec::new());
+        Arc::get_mut(&mut app).unwrap().door = Some(Mutex::new(door));
+        let state = |app: &App| {
+            let door = app.door.as_ref().unwrap().lock().unwrap();
+            let saved = crate::door::Door::load(&data, true, 6).json()["on"].clone();
+            let new = app.next_token.lock().unwrap().is_some();
+            (door.is_open(), saved == json!(true), new)
+        };
+        for bad in [
+            "{}",
+            "x",
+            "null",
+            "false",
+            r#"{"door":true}"#,
+            r#"{"door":null}"#,
+            r#"{"door":0}"#,
+            r#"{"on":false}"#,
+        ] {
+            assert_eq!(ask(&app, bad).await.0, 400, "{bad}");
+        }
+        assert_eq!(state(&app), (true, true, false));
+
+        // "off" cannot be saved
+        let block = data.join("door.json.tmp");
+        std::fs::create_dir(&block).unwrap();
+        let (code, say) = ask(&app, OFF).await;
+        assert_eq!((code, &say["door"]), (500, &Value::Null));
+        assert!(say["error"].as_str().unwrap().contains("nothing changed"));
+        assert_eq!(state(&app), (true, true, false));
+        std::fs::remove_dir(&block).unwrap();
+
+        // the token cannot be: with no body nothing changes, else the door is shut and the answer says so
+        let block = data.join("pairing.json.tmp");
+        std::fs::create_dir(&block).unwrap();
+        let (code, say) = ask(&app, "").await;
+        assert_eq!((code, &say["door"]), (500, &Value::Null));
+        assert_eq!(say["proof"], Value::Null, "of nothing");
+        assert_eq!(state(&app), (true, true, false));
+        let (code, say) = ask(&app, OFF).await;
+        assert_eq!((code, &say["door"]), (500, &json!(false)));
+        assert_eq!(say["proof"], Value::Null, "of nothing");
+        assert_eq!(state(&app), (false, false, false));
+        std::fs::remove_dir(&block).unwrap();
+
+        let first = ask(&app, OFF).await;
+        assert_eq!(state(&app), (false, false, true));
+        // the proof is of the token that is saved and that the restart hands over, which is not told
+        let token = app.next_token.lock().unwrap().clone().unwrap();
+        let file = std::fs::read(data.join(crate::pairing::FILE)).unwrap();
+        let file: Value = serde_json::from_slice(&file).unwrap();
+        assert_eq!(file["token"], json!(token));
+        let proof = crate::plugins::sha256_hex(token.as_bytes());
+        assert_eq!(first, (202, json!({ "rotating": true, "proof": proof })));
+        // asked again: the same token, the same proof
+        assert_eq!(ask(&app, "").await, first);
+        assert_eq!(ask(&app, OFF).await, first);
+        assert_eq!(app.next_token.lock().unwrap().as_ref(), Some(&token));
+        assert!(!info_json(&app).to_string().contains(&proof));
+
+        // who is being shut out still has the old token, and may not open the door to the new one
+        let put = |body: &'static str| door_put(State(app.clone()), Bytes::from(body));
+        for on in [r#"{"on":true}"#, r#"{"told":true,"on":true}"#] {
+            assert_eq!(put(on).await.status(), 409, "{on}");
+            assert_eq!(state(&app), (false, false, true));
+        }
+        assert_eq!(
+            put(r#"{"on":false}"#).await.status(),
+            200,
+            "off may be said"
+        );
+        assert_eq!(state(&app), (false, false, true));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The share port is held on 127.0.0.1 by the test, so sharing never opens. Linux only: elsewhere
