@@ -55,7 +55,7 @@ The bridge answers only on `127.0.0.1`, and only to a page that holds its token,
 
 ### Details looked up online
 
-Films, shows, albums and books are looked up at Cinemeta, TVmaze, Apple and Open Library, sent the title (and an album's artist or a book's author). Pictures come from `images.metahub.space` (Cinemeta's posters, loaded each time they are shown; that host sees your address, the site's address as the referrer, and which poster it is), `static.tvmaze.com`, `mzstatic.com`, and `covers.openlibrary.org`, which sends the browser on to `archive.org` for the file. [The library](library.md#details-looked-up-online) has the full list, and the switch that turns it off.
+Films, shows, albums and books are looked up at Cinemeta, TVmaze, Apple and Open Library, sent the title (and an album's artist or a book's author). Pictures come from `images.metahub.space` (Cinemeta's posters, loaded each time they are shown, also on a plugin's shelves of films; that host sees your address, the site's address as the referrer, and which poster it is), `static.tvmaze.com`, `mzstatic.com`, and `covers.openlibrary.org`, which sends the browser on to `archive.org` for the file. [The library](library.md#details-looked-up-online) has the full list, and the switch that turns it off.
 
 ### Remotes
 

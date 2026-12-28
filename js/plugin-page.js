@@ -49,6 +49,8 @@ export function ownTrackerOk (t, hosts) {
 const ownTracker = ownTrackerOk
 export const LINK_NAME_MAX = 200
 const KNOWN = new Map(KNOWN_TRACKERS.map(t => [t.replace(/\/+$/, ''), t]))
+/** The line over a plugin's tab: whose it is. A tab that has the plugin's own name does not say it twice. */
+export const attributionOf = (tab, name) => tab.trim().toLowerCase() === name.trim().toLowerCase() ? ' a plugin' : ` ${tab} · from ${name}, a plugin`
 /** A reduced link that kept some of the plugin's own trackers (the `trackers` permission): it may be a private torrent. */
 export const carriesOwn = link => !!link && link.trackers.some(t => !KNOWN.has(t.replace(/\/+$/, '')))
 export const plainName = s => cutText(String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim(), LINK_NAME_MAX)

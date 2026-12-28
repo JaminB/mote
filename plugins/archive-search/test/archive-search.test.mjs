@@ -81,14 +81,20 @@ describe('archive-search: in the host', () => {
     const net = served(answer('list-films-1.json'), answer('list-librivox-1.json'), answer('search-sintel-2.json'))
     const deps = fakeDeps()
     const opened = []
-    deps.page = { open: async (f, pid) => { opened.push([f.infoHash, pid]); return true }, add: async () => true }
+    deps.page = { play: async (f, pid) => { opened.push([f.infoHash, pid]); return true } }
     deps.net = { bridge: () => null, fetch: net.fetch }
     const p = await runPlugin(pkg, { deps })
-    const v = await p.call('view', { tab: 'browse', path: '' })
+    let v
+    for (let n = 0; n < 100; n++) {
+      v = await p.call('view', { tab: 'browse', path: '' })
+      if (!JSON.stringify(v).includes('asking ')) break
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
     expect(v.children.filter(c => c.type === 'shelf').map(c => c.title)).toEqual(['popular feature films', 'new on LibriVox'])
-    const item = await p.call('view', { tab: 'browse', path: 'item/archive/films/0' })
+    const route = v.children.find(c => c.type === 'shelf').children[0].action.route
+    const item = await p.call('view', { tab: 'browse', path: route })
     expect(item.children[1]).toMatchObject({ type: 'detail' })
-    await p.call('event', { tab: 'browse', path: 'item/archive/films/0', event: 'open', value: { source: 'archive', list: 'films', n: 0 } })
+    await p.call('event', { tab: 'browse', event: 'play', value: item.children[1].children[0].children[0].action.value })
     expect(opened).toHaveLength(1)
     expect(opened[0][1]).toBe('io.github.jaminb.archive-search')
     p.close()
