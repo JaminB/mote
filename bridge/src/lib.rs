@@ -10,6 +10,7 @@
 mod log;
 mod api;
 mod cache;
+mod door;
 mod downloads;
 mod fetch;
 mod health;
@@ -140,6 +141,8 @@ pub(crate) struct App {
     pub started: u64,
     /// What the page saved (`<data>/settings.json`); `None` without a persistent data directory.
     pub settings: Option<Mutex<settings::Settings>>,
+    /// Whether browsers here may find this bridge by themselves; `None` where they never can.
+    pub door: Option<Mutex<door::Door>>,
     /// The process id of another bridge that holds the data directory (this one then runs in a temp dir).
     pub held_by: Option<u32>,
     /// What is in effect now: start-time fields as this run started, live fields as last applied.
@@ -712,6 +715,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     } else {
         None
     };
+    let has_door = door::HERE && persistent && PROGRAM && app_only(host).is_none();
+    let door = has_door.then(|| door::Door::load(&dirs.data, saved.is_some(), api::now()));
     let s = saved.clone().unwrap_or_default();
     // the phone's storage may be small, and nearly full
     let cache_default =
@@ -888,6 +893,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         fetch_on: AtomicBool::new(s.fetch),
         discover_on: AtomicBool::new(s.discover),
         settings: saved.map(Mutex::new),
+        door: door.map(Mutex::new),
         held_by,
         running: Mutex::new(running),
         locks,

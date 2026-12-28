@@ -1114,7 +1114,8 @@ mod tests {
             // the port is never free for somebody else meanwhile
             #[cfg(unix)]
             while of(&h.status())["seq"].as_i64() < Some(since + 2) {
-                assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+                // not asked by connecting: one that comes just as the old listener closes is reset
+                assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
                 std::thread::sleep(Duration::from_millis(1));
             }
             let v = until(h, "running", since);
