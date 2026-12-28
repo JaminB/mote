@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT } from '../js/playlink.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT } from '../js/playlink.js'
 
 const KEY = 'p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40'
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -126,6 +126,20 @@ describe('why a torrent is not played from another Mote', () => {
     for (const name of [null, '', 'Desk']) {
       expect(whyNot({ attached: false, why: 'no-list' }, name)).toMatchObject({ text: expect.stringMatching(/did not answer.*\.$/), act: { id: 'again' } })
     }
+  })
+  it('is silent about what is complete here', () => {
+    for (const why of ['no-list', 'unreachable', 'off-here']) expect(whyNot({ attached: false, why }, 'Desk', true)).toBe(null)
+  })
+  it('"try again" asks those that can answer', () => {
+    const ids = l => l.map(x => x.id)
+    const on = who => new Map(R.map(x => [x.id, who.includes(x.id) ? 'online' : 'offline']))
+    expect(ids(againOf(R, lists(['a']), on([]), HASH, 'unreachable'))).toEqual(['a'])
+    // a list is missing: whoever is away, also one with an old list that does not name it
+    const old = new Map([['b', { torrents: [] }]])
+    expect(ids(againOf(R, old, on(['a']), HASH, 'no-list'))).toEqual(['b'])
+    expect(ids(againOf(R, new Map(), new Map(), HASH, 'no-list'))).toEqual(['a', 'b'])
+    expect(ids(againOf(R, lists(['a', 'b']), on(['a', 'b']), HASH, 'no-list'))).toEqual(['a', 'b'])
+    expect(againOf(null, null, null, HASH, 'no-list')).toEqual([])
   })
   it('says how to allow it', () => {
     expect(howLines('Desk')[0]).toMatch(/^On Desk, /)

@@ -160,6 +160,13 @@ export function torrentSummary (t, live = null) {
   return { files, total, cached, kept, keptFiles, warming, mark, text: parts.length ? parts.join(' · ') : 'nothing on disk' }
 }
 
+/** Is file i of a /state torrent, or all of it (i null), on this disk? Then nothing of it is fetched from anywhere. */
+export function completeHere (t, i = null) {
+  const files = t?.files || []
+  const these = i == null ? files : files.slice(i, i + 1)
+  return these.length > 0 && these.every(f => fileState(f).ready)
+}
+
 export const MARK_LABEL = { kept: 'kept', cached: 'cached', partial: 'part cached' }
 
 /**

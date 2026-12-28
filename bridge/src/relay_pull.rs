@@ -1418,13 +1418,24 @@ pub fn list_due(
     silenced: u32,
     now: u64,
 ) -> bool {
-    let waited = failed.is_none_or(|(_, until)| now >= until);
-    let since_asked = |ms: u64| asked.is_none_or(|t| now >= t + ms);
+    now >= list_at(known, asked, failed, silenced)
+}
+
+/// When `list_due` holds next.
+fn list_at(
+    known: Option<u64>,
+    asked: Option<u64>,
+    failed: Option<(u32, u64)>,
+    silenced: u32,
+) -> u64 {
+    let since_asked = |ms: u64| asked.map_or(0, |t| t + ms);
     if silenced > 0 {
-        return since_asked(list_backoff(silenced))
-            && (waited || failed.is_some_and(|(n, _)| n < LIST_QUICK));
+        let waited = failed.filter(|(n, _)| *n >= LIST_QUICK);
+        return since_asked(list_backoff(silenced)).max(waited.map_or(0, |f| f.1));
     }
-    since_asked(LIST_EVERY_MS) && waited && known.is_none_or(|k| now >= k + LIST_FRESH_MS)
+    since_asked(LIST_EVERY_MS)
+        .max(failed.map_or(0, |f| f.1))
+        .max(known.map_or(0, |k| k + LIST_FRESH_MS))
 }
 
 /// The wait after `fails` lists in a row could not be had from a bridge.
@@ -1863,14 +1874,29 @@ impl Pull {
             // one asked for later is in
             None if self.tried_since(&id, since + 1) => {}
             None => {
-                let mut f = self.list_fails.lock().unwrap();
-                let e = f.entry(id.clone()).or_insert((0, 0));
-                e.0 = e.0.saturating_add(1);
-                e.1 = self.now() + list_backoff(e.0);
-                let n = e.0;
-                drop(f);
-                logln!("{}", no_list_line(n, list_backoff(n)));
-                self.tried.lock().unwrap().insert(id, since);
+                let (n, wait) = {
+                    let k = self.known.lock().unwrap();
+                    let a = self.asked.lock().unwrap();
+                    let mut f = self.list_fails.lock().unwrap();
+                    // taken away since the look above: `forget_host` waits for these locks, or was here
+                    if self.motes.forgotten_since(&id, since) {
+                        return;
+                    }
+                    let now = self.now();
+                    let e = f.entry(id.clone()).or_insert((0, 0));
+                    e.0 = e.0.saturating_add(1);
+                    e.1 = now + list_backoff(e.0);
+                    let at = list_at(
+                        k.get(&id).map(|k| k.at),
+                        a.get(&id).copied(),
+                        Some(*e),
+                        self.motes.silenced(&id),
+                    );
+                    let n = e.0;
+                    self.tried.lock().unwrap().insert(id, since);
+                    (n, at.saturating_sub(now))
+                };
+                logln!("{}", no_list_line(n, wait));
             }
         }
     }
@@ -3458,6 +3484,10 @@ mod tests {
             }
             assert!(word(&t, false).is_null(), "{end}");
         }
+        // a lender left for its silence is asked again after its own wait, not after that of failed lists
+        let (at, failed) = (1_000_000, Some((3, 1_000_000 + list_backoff(3))));
+        assert_eq!(list_at(None, Some(at), failed, 1) - at, 60_000);
+        assert_eq!(list_at(None, Some(at), failed, 0) - at, 15 * 60_000);
         // a list known from before is gone by, had again or not
         let known = HashMap::from([("a".to_string(), Known::default())]);
         let fails = |id: &str| HashMap::from([(id.to_string(), (1, 0))]);
@@ -3468,6 +3498,24 @@ mod tests {
             no_list_line(2, list_backoff(2)),
             "Motes: a paired bridge's list could not be had (2 in a row), a play asks again after 300 s"
         );
+    }
+
+    /// A bridge taken away while the answer of its list is being noted leaves no reason behind.
+    #[tokio::test]
+    async fn a_list_that_failed_of_a_bridge_taken_away_meanwhile_is_not_noted() {
+        let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+        let since = pull.generation();
+        let mut fails = pull.list_fails.lock().unwrap();
+        let p = pull.clone();
+        let noting = std::thread::spawn(move || p.listed("p1234567".into(), None, since));
+        // it has looked whether the bridge was taken away, and waits for the lock
+        std::thread::sleep(ms(200));
+        pull.motes().forget("p1234567");
+        fails.remove("p1234567");
+        drop(fails);
+        noting.join().unwrap();
+        assert!(pull.list_fails.lock().unwrap().is_empty());
+        assert!(pull.tried.lock().unwrap().is_empty());
     }
 
     /// A lender that had pieces refuses (404) while one is on its way: the cut piece counts as failed
@@ -4797,6 +4845,10 @@ mod tests {
         ] {
             let got = list_due(known, asked, failed, silenced, now);
             assert_eq!(got, want, "{why}: {silenced}");
+            // the log's wait is this one, to the millisecond
+            let at = list_at(known, asked, failed, silenced);
+            assert!(list_due(known, asked, failed, silenced, at), "{why}");
+            assert!(at == 0 || !list_due(known, asked, failed, silenced, at - 1));
         }
         let t = three();
         let other = torrent(vec![f("o.bin", 20_000)], 16384, false);

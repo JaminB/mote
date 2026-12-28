@@ -177,9 +177,10 @@ export function listerOf (remotes, listings, hash) {
  * Why a torrent another Mote lists is not played from it: one sentence and at most one press, or null. why: `/state`'s
  * `fromMotes.why`, a word this page knows (bridges before it say none); name: listerOf.
  * -> { text, act: null | { id: 'how' | 'on' | 'again', label } }
+ * here: what the line is about is complete on this disk (cache.js completeHere): nothing to say.
  */
-export function whyNot (fromMotes, name) {
-  if (!plain(fromMotes) || fromMotes.attached === true) return null
+export function whyNot (fromMotes, name, here = false) {
+  if (here || !plain(fromMotes) || fromMotes.attached === true) return null
   // the one reason that holds for a torrent no list names: a list is what is missing
   if (fromMotes.why === 'no-list') return { text: 'One of your other Motes did not answer, so this device cannot tell whether it has this one.', act: { id: 'again', label: 'try again' } }
   if (name == null) return null
@@ -199,3 +200,15 @@ export function whyNot (fromMotes, name) {
 
 /** What to do on the other computer so that this one may play from it. */
 export const howLines = name => [`On ${name || 'the other computer'}, open devices, then sharing, and press “new link”.`, `Tick “${TEXT.box}”, make the link, and open its code on this device within 10 minutes.`]
+
+/**
+ * The Motes "try again" asks: those whose list names the torrent. When a list is missing, every one that is not
+ * online, whatever its last list said; all of them when each seems to be, since the bridge says otherwise.
+ * status: Map id -> statusOf().
+ */
+export function againOf (remotes, listings, status, hash, why) {
+  const all = remotes || []
+  if (why !== 'no-list') return all.filter(x => listings?.get(x.id)?.torrents.some(t => t.infoHash === hash))
+  const off = all.filter(x => status?.get(x.id) !== 'online')
+  return off.length ? off : all
+}
