@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Size lab: turns the knobs of one variant. Run in bridge/, after "Short source paths" (it adds to that RUSTFLAGS).
+#   bash ../lab/apply.sh <target> <knob>...
+set -euo pipefail
+target=$1; shift
+win=false; [ "$target" = x86_64-pc-windows-msvc ] && win=true
+rf="${RUSTFLAGS:-}"
+cargs=""
+cflags=""
+out() { echo "$1=$2" >> "$GITHUB_ENV"; echo "  $1=$2"; }
+for k in "$@"; do
+  echo "knob: $k"
+  case $k in
+    base) ;;
+    sym) out CARGO_PROFILE_RELEASE_STRIP false; $win && out CARGO_PROFILE_RELEASE_DEBUG line-tables-only ;;
+    opt-s) out CARGO_PROFILE_RELEASE_OPT_LEVEL s ;;
+    # the C runtime's universal part from the system (ucrtbase.dll, in every Windows 10 and 11); vcruntime stays inside
+    ucrt) rf+=" -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib" ;;
+    # aws-lc without its large precomputed tables
+    small) cflags+=" -DOPENSSL_SMALL" ;;
+    idna) cargo update -p idna_adapter --precise 1.1.0 ;;
+    relr) rf+=" -C link-arg=-Wl,-z,pack-relative-relocs" ;;
+    packrel) rf+=" -C link-arg=-Wl,--pack-dyn-relocs=android" ;;
+    nounwind) rf+=" -C force-unwind-tables=no"; cflags+=" -fno-asynchronous-unwind-tables -fno-unwind-tables" ;;
+    icf) rf+=" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=all" ;;
+    nobuildid) rf+=" -C link-arg=-Wl,--build-id=none" ;;
+    nstd) cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size" ;;
+    imm) cargs+=" -Zpanic-immediate-abort"; out CARGO_PROFILE_RELEASE_PANIC immediate-abort ;;
+    loc) rf+=" -Zlocation-detail=none" ;;
+    fmt) rf+=" -Zfmt-debug=none" ;;
+    linkargs) rf+=" --print=link-args" ;;
+    patch:*) p="../lab/patches/${k#patch:}"; if [ -f "$p.sh" ]; then bash "$p.sh"; else git apply --verbose "$p.diff"; fi ;;
+    *) echo "unknown knob $k"; exit 1 ;;
+  esac
+done
+out RUSTFLAGS "$rf"
+out LAB_CARGO_ARGS "$cargs"
+if [ -n "$cflags" ]; then
+  if [ "$target" = universal-apple-darwin ]; then ts="aarch64-apple-darwin x86_64-apple-darwin"; else ts=$target; fi
+  for t in $ts; do
+    v="CFLAGS_${t//-/_}"
+    out "$v" "${!v:-}$cflags"
+  done
+fi

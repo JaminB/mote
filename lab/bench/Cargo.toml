@@ -1,0 +1,24 @@
+# A stand-in for the bridge's crypto: the same crates, features and release profile. Not part of the product.
+[package]
+name = "lab-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+aws = ["dep:aws-lc-rs", "rustls/aws_lc_rs"]
+ring = ["dep:ring", "rustls/ring"]
+
+[dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"], optional = true }
+ring = { version = "0.17", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
