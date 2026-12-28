@@ -128,6 +128,25 @@ describe('sweeps() counts at least what changes', () => {
     const l = { shape: 'line', color: 'ink' }; const at = d => formOf(l, { x: 0.2 + d / W, x2: 0.45 + d / W, y: 0.4 + d / H, y2: 0.4 + d / H, width: 0.5 }, W, H)
     for (const d of [4, 10, 20]) expect(changed(pixels(l, at(0)), pixels(l, at(d)))).toBeLessThanOrEqual(sweeps(l, at(0), at(d), W, H))
   })
+  it('a very short line, nearly as thick as long, that shifts slantwise: its short sides count', () => {
+    const l = { shape: 'line', color: 'ink' }; const [long, thick] = [12, 10]
+    for (const d of [0.2, 0.5, 0.9]) {
+      const by = d / Math.SQRT2; const at = m => formOf(l, { x: (60 + m) / W, x2: (60 + long + m) / W, y: (60 + m) / H, y2: (60 + m) / H, width: thick / Math.min(W, H) }, W, H)
+      expect([at(0).long, at(0).thick].map(Math.round)).toEqual([long, thick])
+      expect(sweeps(l, at(0), at(by), W, H)).toBeGreaterThanOrEqual(2 * (long * thick - (long - by) * (thick - by))) // what one covers and the other does not
+    }
+  })
+  it('a disc that only grows or shrinks: all of the ring that comes or goes', () => {
+    const l = { shape: 'disc', color: 'ink' }; const at = r => formOf(l, { x: 0.5, y: 0.5, r }, W, H)
+    for (const [r, more] of [[0.1, 0.004], [0.3, 0.01], [0.4, 0.05]]) {
+      const [a, b] = [at(r), at(r + more)]; const ring = Math.PI * (b.out ** 2 - a.out ** 2)
+      for (const got of [sweeps(l, a, b, W, H), sweeps(l, b, a, W, H)]) { expect(got).toBeGreaterThanOrEqual(ring); expect(got).toBeLessThan(ring * 1.3) }
+    }
+  })
+  it('letters by their strokes, as measured in a browser: the test above draws words as blocks and cannot see them', () => {
+    const l = { shape: 'text', align: 'left' }; const count = say => sweeps(l, ...[0, 0.1].map(x => formOf(l, { x, y: 0.5 }, W, H, { say, long: 40, size: 20 })), W, H) / (20 * 0.1 * W)
+    for (const [say, n] of [['a', 4], ['Tide', 16], ['\u0e17', 4], ['\u2019', 4], ['\u0bf5', 16], ['\u0914', 16], ['\u102a', 16], ['\u24fe', 16], ['\u2500', 16], ['\u2593', 16], ['\u6f6e', 16], ['a\u6f6e', 20], ['\u{1f30a}', 16]]) expect(count(say), say).toBeCloseTo(n, 6)
+  })
   it('and around() and paints() at least what is drawn', () => {
     for (const shape of Object.keys(SHAPES).filter(s => s !== 'cover' && s !== 'text')) {
       for (let n = 0; n < 150; n++) {

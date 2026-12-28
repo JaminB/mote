@@ -42,8 +42,11 @@ export function formOf (l, v, w, h, line) {
   const top = l.shape === 'bar' ? y - at('h') : y // a bar stands on its y and grows upwards
   return { left: x, top, right: x + at('w'), bottom: top + at('h') }
 }
-// The edges of a line of words, in heights of a letter: each is a few strokes with two edges; Chinese signs have many.
-const strokesOf = say => [...say].reduce((n, c) => n + (c.codePointAt(0) >= 0x2e80 ? 16 : 4), 0)
+// The edges of a line of words, in heights of a letter: most are a few strokes with two edges. The scripts of India and Burma,
+// signs, shaded blocks, Chinese signs and emoji have many. Measured in Chrome on Windows, at both weights: a wide M has 5, a
+// Tamil sign up to 12, the densest Chinese ones 18; what is taken is for a line of them, not for the worst one.
+const DENSE = /[\u0900-\u0dff\u1000-\u109f\u20a0-\u{10ffff}]/u
+const strokesOf = say => [...say].reduce((n, c) => n + (DENSE.test(c) ? 16 : 4), 0)
 
 /**
  * At most how many px² of the stage the edges of a shape pass over on the way from form p to form q; and on any part of that
