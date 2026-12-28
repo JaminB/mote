@@ -2,8 +2,9 @@
 //! what was said and done with it, in `<data>/door.json`. The listener that goes by it comes later.
 //!
 //! Not in `settings.json`: a bridge of before would set that whole file aside for a field it does not know, and
-//! every setting with it. And a file that cannot be read here means "off", now and at the next start: it may
-//! have said so.
+//! every setting with it. And a file that is there and cannot be used here means "off": it may have said so.
+//! One that is no `door.json` is replaced by one that says off, so that the next start is off too; one that could
+//! not be read this time (a virus scanner may have it) is left alone.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ pub const PORTS: [u16; 3] = [16_683, 21_683, 26_683];
 pub const HERE: bool = cfg!(any(windows, target_os = "linux"));
 pub const BODY_LIMIT: usize = 64;
 const VERSION: u64 = 1;
+/// Longer than any of ours.
+const MOST: u64 = 4096;
 /// Times kept of when a browser was given the pairing.
 const LAST: usize = 8;
 
@@ -39,6 +42,9 @@ impl Default for Saved {
 
 impl Saved {
     fn parse(b: &[u8]) -> Result<Saved, String> {
+        if b.len() as u64 > MOST {
+            return Err("too long".into());
+        }
         let v: Value = serde_json::from_slice(b).map_err(|_| "not JSON")?;
         let o = v.as_object().ok_or("not an object")?;
         if o.keys()
@@ -65,8 +71,8 @@ impl Saved {
             .into_bytes()
     }
 
-    /// What a page asks for: `{"on": bool}`, `{"told": true}` or both.
-    fn ask(&self, body: &[u8]) -> Option<Saved> {
+    /// What a page asks for: `{"on": bool}`, `{"told": true}` or both. And whether `on` was in it.
+    fn ask(&self, body: &[u8]) -> Option<(Saved, bool)> {
         let v: Value = serde_json::from_slice(body).ok()?;
         let o = v.as_object().filter(|o| !o.is_empty())?;
         let mut s = self.clone();
@@ -77,14 +83,14 @@ impl Saved {
                 _ => return None,
             }
         }
-        Some(s)
+        Some((s, o.contains_key("on")))
     }
 }
 
 /// Why it stays shut although nobody turned it off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shut {
-    /// `door.json` could not be read.
+    /// `door.json` could not be used.
     Own,
     /// `settings.json` could not be, and not be set aside either.
     Settings,
@@ -94,32 +100,52 @@ pub struct Door {
     dir: PathBuf,
     saved: Saved,
     shut: Option<Shut>,
+    /// There is a `door.json` that was not read: what it says is not known.
+    unread: bool,
 }
 
 impl Door {
     /// `settings`: that file could be read, or was set aside.
     pub fn load(dir: &Path, settings: bool, now: u64) -> Door {
-        let (saved, own) = match std::fs::read(dir.join(FILE)) {
+        let off = Saved {
+            on: false,
+            ..Saved::default()
+        };
+        let mut unread = false;
+        let (saved, own) = match read(dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Saved::default(), None),
-            r => match r
-                .map_err(|e| format!("cannot read it: {e}"))
-                .and_then(|b| Saved::parse(&b))
-            {
+            Err(e) => {
+                elogln!(
+                    "{FILE}: cannot read it ({e}); browsers do not connect by themselves this time"
+                );
+                unread = true;
+                (off, Some(Shut::Own))
+            }
+            Ok(b) => match Saved::parse(&b) {
                 Ok(s) => (s, None),
-                Err(why) => (replace(dir, &why, now), Some(Shut::Own)),
+                Err(why) => {
+                    replace(dir, &off, &why, now);
+                    (off, Some(Shut::Own))
+                }
             },
         };
         Door {
             dir: dir.to_path_buf(),
             saved,
             shut: if settings { own } else { Some(Shut::Settings) },
+            unread,
         }
     }
 
     /// What the page asks for, saved before it counts. `Err(None)`: not a request.
     pub fn change(&mut self, body: &[u8]) -> Result<(), Option<std::io::Error>> {
-        let next = self.saved.ask(body).ok_or(None)?;
+        let (next, chosen) = self.saved.ask(body).ok_or(None)?;
+        if self.unread && !chosen {
+            // it would write a choice over the owner's that nobody made
+            return Err(Some(std::io::Error::other("it could not be read")));
+        }
         save(&self.dir, &next).map_err(Some)?;
+        self.unread = false;
         if next.on && self.shut == Some(Shut::Own) {
             self.shut = None;
         }
@@ -144,28 +170,34 @@ impl Door {
     }
 }
 
-fn save(dir: &Path, s: &Saved) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, s.bytes())?;
-    std::fs::rename(&tmp, dir.join(FILE))
+/// One byte more than ours can have, at most.
+fn read(dir: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    let f = std::fs::File::open(dir.join(FILE))?;
+    f.take(MOST + 1).read_to_end(&mut b)?;
+    Ok(b)
 }
 
-/// "Off" in the place of a file that cannot be read, which is copied aside. At no moment is there none: that
-/// would be "on" at the next start. If it cannot be replaced it stays, and is unreadable then too.
-fn replace(dir: &Path, why: &str, now: u64) -> Saved {
-    let off = Saved {
-        on: false,
-        told: true,
-        last: Vec::new(),
-    };
+/// On the disk before it counts: an "off" that a power cut took back would be "on".
+fn save(dir: &Path, s: &Saved) -> std::io::Result<()> {
+    crate::pairing::save_private(dir, FILE, &s.bytes())
+}
+
+/// `off` in the place of a file that makes no sense, which is copied aside. At no moment is there none: that
+/// would be "on" at the next start. If it cannot be replaced it stays, without a copy, and is found again then.
+fn replace(dir: &Path, off: &Saved, why: &str, now: u64) {
     let aside = format!("{FILE}.unusable-{now}");
-    let kept = std::fs::copy(dir.join(FILE), dir.join(&aside)).is_ok();
+    let copy = dir.join(&aside);
+    let kept = std::fs::copy(dir.join(FILE), &copy).is_ok();
     let kept = if kept { aside.as_str() } else { "nowhere" };
-    match save(dir, &off) {
+    match save(dir, off) {
         Ok(()) => elogln!("{FILE}: {why}; copied to {kept}, and browsers do not connect by themselves until that is turned on again"),
-        Err(e) => elogln!("{FILE}: {why}, and it could not be replaced ({e}); browsers do not connect by themselves"),
+        Err(e) => {
+            let _ = std::fs::remove_file(&copy);
+            elogln!("{FILE}: {why}, and it could not be replaced ({e}); browsers do not connect by themselves");
+        }
     }
-    off
 }
 
 #[cfg(test)]
@@ -232,7 +264,7 @@ mod tests {
             told: true,
             last: (1..=8).collect(),
         };
-        assert_eq!(Saved::parse(&s.bytes()), Ok(s));
+        assert_eq!(Saved::parse(&s.bytes()), Ok(s.clone()));
         for bad in [
             "",
             "{",
@@ -249,6 +281,9 @@ mod tests {
         ] {
             assert!(Saved::parse(bad.as_bytes()).is_err(), "{bad}");
         }
+        let long = [&s.bytes()[..], &[b' '; MOST as usize]].concat();
+        assert!(serde_json::from_slice::<Value>(&long).is_ok());
+        assert!(Saved::parse(&long).is_err());
     }
 
     /// The file may have said "off".
@@ -268,6 +303,42 @@ mod tests {
         assert_eq!(told(&Door::load(&d.0, true, 7)), (true, Value::Null));
     }
 
+    fn copies(d: &Path) -> usize {
+        let all = std::fs::read_dir(d).unwrap();
+        all.filter(|f| {
+            let name = f.as_ref().unwrap().file_name();
+            name.to_str().unwrap().contains(".unusable-")
+        })
+        .count()
+    }
+
+    /// Something else has it for the moment. A directory in its place cannot be read either, on any system.
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_alone_and_off_for_this_run() {
+        let d = dir("place");
+        std::fs::create_dir(d.0.join(FILE)).unwrap();
+        for settings in [true, false] {
+            let mut door = Door::load(&d.0, settings, 5);
+            let which = if settings { FILE } else { "settings.json" };
+            assert_eq!(told(&door), (false, json!(which)));
+            assert!(d.0.join(FILE).is_dir());
+            assert_eq!(copies(&d.0), 0);
+            // it can be written again, but nobody has chosen
+            std::fs::remove_dir(d.0.join(FILE)).unwrap();
+            let there = Saved::default().bytes();
+            std::fs::write(d.0.join(FILE), &there).unwrap();
+            assert!(matches!(door.change(br#"{"told":true}"#), Err(Some(_))));
+            assert_eq!(std::fs::read(d.0.join(FILE)).unwrap(), there);
+            assert_eq!(told(&Door::load(&d.0, true, 6)), (true, Value::Null));
+            // now the owner has
+            door.change(br#"{"on":false}"#).unwrap();
+            assert!(!told(&Door::load(&d.0, true, 7)).0);
+            door.change(br#"{"told":true}"#).unwrap();
+            std::fs::remove_file(d.0.join(FILE)).unwrap();
+            std::fs::create_dir(d.0.join(FILE)).unwrap();
+        }
+    }
+
     #[test]
     fn a_file_that_cannot_be_replaced_stays_and_is_off_again() {
         let d = dir("stuck");
@@ -280,16 +351,7 @@ mod tests {
             assert!(matches!(door.change(br#"{"on":true}"#), Err(Some(_))));
             assert_eq!(told(&door), (false, json!(FILE)), "not saved, not on");
             assert_eq!(std::fs::read(d.0.join(FILE)).unwrap(), b"x");
-        }
-        // it could not even be read: a directory in its place
-        let d = dir("place");
-        std::fs::create_dir(d.0.join(FILE)).unwrap();
-        for now in [5, 6] {
-            assert_eq!(
-                told(&Door::load(&d.0, true, now)),
-                (false, json!(FILE)),
-                "{now}"
-            );
+            assert_eq!(copies(&d.0), 0, "none for each start");
         }
         // turned on again by the owner in the same run
         let d = dir("again");
