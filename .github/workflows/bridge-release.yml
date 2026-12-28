@@ -12,7 +12,7 @@ on:
   push:
     tags: ['bridge-v*']
   pull_request:
-    paths: ['bridge/**', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs']
+    paths: ['bridge/**', 'android/bridge-jni/Cargo.toml', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs']
   workflow_dispatch:
 
 permissions:

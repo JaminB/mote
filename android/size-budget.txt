@@ -1,0 +1,5 @@
+# The most bytes the bridge's library in Mote's Android app may have, per kind of processor, stripped and as it lies in
+# the APK. Read as bridge/size-budget.txt is; checked in .github/workflows/android-bridge.yml.
+# First numbers: the first build of 27 December 2026 plus 1 %.
+libmote_bridge_jni-arm64-v8a.so 8550006
+libmote_bridge_jni-x86_64.so 9884636
