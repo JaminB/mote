@@ -34,7 +34,19 @@ While a video loads from the network, a small picture above the steps shows who 
 
 It is drawn from what the bridge measures once a second, and only that: no dot without a peer, no line without data. It cannot show who or where a peer is, since the page is only given a number for each one. At most 24 lines and 256 connected peers are drawn; the count in the words is the whole one. With a bridge that sends the page only a count of peers (0.9 and older), there are as many dots as peers, all waiting, and only the square and the diamond say that data arrives. Without the bridge it shows the WebRTC peers.
 
-**hide peers**, at the right of **cancel**, turns the picture off for this browser from then on, and **show peers** brings it back. There is no picture when the whole file is already on disk, after a seek, or when the window is too low for it (a phone held sideways). It stops when the video starts, and while the tab is hidden. When your system asks for reduced motion, it is a still picture that changes once a second.
+**hide peers**, at the right of **cancel**, turns the picture off for this browser from then on, and **show peers** brings it back. There is no picture when the whole file is already on disk, after a seek, or when the window is too low for it (a phone held sideways). It stops when the video starts (the [icon](#the-peers-icon) opens it again), and while the tab is hidden. When your system asks for reduced motion, it is a still picture that changes once a second.
+
+### The peers' icon
+
+A small square with three dots stands at the end of the details of what plays, for a film, an episode, a song and an audiobook: beside the video's details, and in the dock and its full screen under the title. The square is filled and the dots fall into it while data comes in. Else it is still.
+
+- **Press it** to see the same picture with who sends and how fast. What plays goes on. Press it again, or press `Esc` or your phone's Back, to close it. A remote's arrows reach it in the player and in full screen. The panel never covers the player's buttons. In a very low window it is only words.
+- While a video loads, the picture is already in the loader: there the icon is the same as **hide peers** and **show peers**.
+- When everything is here and nobody shares it, there is no icon. Without the bridge it is there only while the page itself has found peers.
+- The speed and the peers are those of the whole torrent, so on an album the next song may still come in while this one is all here.
+- With reduced motion the dots stay where they are, and only the square says that data comes in.
+
+The icon has been checked in headless Chrome with a stand-in for the bridge, not on a phone or with a real remote.
 
 ## Stream health
 
@@ -141,7 +153,7 @@ Mote gets the next song ready shortly before the end, so it starts sooner also w
 - **Queue** (or `Q`) opens the queue beside the picture, or over it on a phone and in a narrow window.
 - **More** has **add to playlist…**, **share**, **download**, **speed** and **stop**.
 - After 30 seconds without a key, a press or a move, the buttons leave and the picture fills the view. Any of them brings the buttons back. A key does only that, except the ones for play or pause, next and previous. The buttons stay while the music is paused or loading, and while the queue, a menu or a dialog is open.
-- `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
+- `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the peers, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
 
 The cover is at first the small picture Mote keeps. When the song's file holds a larger one, it takes that one's place once the song has loaded. It is read from the file that plays, only when Mote may read tags and covers from files, and is not stored. Nor is it read when your browser says that you save data or use mobile data; Safari and Firefox do not tell Mote.
 
@@ -202,7 +214,7 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Where | Key | What it does |
 | --- | --- | --- |
 | Everywhere but the player and dialogs | `/` | go to the search box |
-| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the player, the queue in the playing view, then the full-screen dock |
+| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the peers, the player, the queue in the playing view, then the full-screen dock |
 | Video player | `Space` or `K` | play or pause |
 | Video player | `Left`, `Right` | back or ahead 10 seconds |
 | Video player | `F` | full screen |
