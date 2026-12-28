@@ -4,7 +4,7 @@
 //
 // A Ref is { h, i }: torrent hash + file index. Items keep `refs` (every file that makes them up).
 import { slug, sortTitle, subtitlesFor, applyOverride, discNo } from './naming.js'
-import { clean, RX, extOf } from './infer.js'
+import { clean, RX, extOf, encodingOrder } from './infer.js'
 import { chapterOrder, chapterTitle, realChapters, bookMarks, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
 import { validPick } from './matchpick.js'
 
@@ -178,6 +178,11 @@ export function torrentItem (cat, e) {
 
 /* -------------------------------------------------------------- play state */
 
+export const ON_DECK_MIN_SECONDS = 60 // a minute in; less than that was probably a misclick
+const FINISHED = 0.9
+/** A resume point worth offering: a minute in, not at the end. */
+export const inProgress = p => !!p && p.t >= ON_DECK_MIN_SECONDS && !(p.d > 0 && p.t >= FINISHED * p.d)
+
 // watched: any file watched. progress: the latest resume point. lastPlayed: latest of either.
 function play (xs) {
   let watched = false; let progress = null; let lastPlayed = 0
@@ -193,16 +198,41 @@ function play (xs) {
   return { watched, progress, lastPlayed }
 }
 
+// A film in parts whose parts come in several formats: each format is a version of its own and holds every part, a
+// missing one taken from the format that plays best. Files that do not say this clearly (a part twice in one format,
+// no number) stay one stack.
+function partVersions (xs) {
+  const byFormat = new Map()
+  for (const x of xs) push(byFormat, x.m.fmt, x)
+  const clear = [...byFormat.values()].every(own => own.every(x => x.m.part && x.m.fmt) && new Set(own.map(x => x.m.part)).size === own.length)
+  if (byFormat.size < 2 || !clear) return [{ xs }]
+  const best = [...xs].sort((a, b) => encodingOrder(a.f, b.f))
+  const nums = [...new Set(xs.map(x => x.m.part))]
+  const out = new Map() // the files a version plays -> it: two formats that would play the same are one
+  // of two formats that play the same, the one that has more of it, or its first part, names the version
+  const first = own => Math.min(...own.map(x => x.m.part))
+  for (const own of [...byFormat.values()].sort((a, b) => b.length - a.length || first(a) - first(b))) {
+    const all = nums.map(n => own.find(x => x.m.part === n) || best.find(x => x.m.part === n))
+    const k = all.map(x => x.i).join()
+    if (!out.has(k)) out.set(k, { xs: all, own })
+  }
+  return [...out.values()]
+}
+
 // Files of one movie or episode -> versions; split parts of one release stack into one version.
 // prefer: see build; a version here goes before any other, then the best first
 const hereFirst = (prefer, a, b) => prefer ? !!prefer(b.parts[0]) - !!prefer(a.parts[0]) : 0
 function versions (list, prefer = null) {
   const byKey = new Map()
   for (const x of list) push(byKey, x.e.h + '|' + (x.m.stack ?? x.i), x)
-  return [...byKey.values()].map(xs => {
+  const sets = [...byKey.values()].flatMap(xs => xs.some(x => x.m.fmt) ? partVersions(xs) : [{ xs }])
+  const out = sets.map(({ xs, own }) => {
     xs.sort((a, b) => (a.m.part || 0) - (b.m.part || 0) || natural(a.f.p, b.f.p))
     const m = xs[0].m
+    // one film's formats in one torrent share this
+    const formats = own ? xs[0].e.h + '|' + m.stack : m.enc == null || m.stack != null ? undefined : xs[0].e.h + '|' + m.enc
     return {
+      ...(formats ? { formats, path: (own || xs)[0].f.p } : {}),
       parts: xs.map(x => ({ h: x.e.h, i: x.i })),
       resolution: m.resolution,
       source: m.source,
@@ -214,6 +244,18 @@ function versions (list, prefer = null) {
       subs: subtitlesFor(xs[0].e.files, xs[0].i).map(s => ({ ...s, h: xs[0].e.h }))
     }
   }).sort((a, b) => hereFirst(prefer, a, b) || resN(b.resolution) - resN(a.resolution) || b.size - a.size)
+  // among the formats of one film, a whole one a browser plays takes the first of the places they hold together
+  const groups = new Map()
+  for (const v of out) if (v.formats) push(groups, v.formats, v)
+  for (const vs of groups.values()) {
+    const places = vs.map(v => out.indexOf(v))
+    const file = v => ({ p: v.path, l: v.size })
+    if (vs.length > 1) for (const v of vs) v.label ||= extOf(v.path).toUpperCase()
+    vs.sort((a, b) => b.parts.length - a.parts.length || encodingOrder(file(a), file(b)))
+    places.forEach((n, k) => { out[n] = vs[k] })
+    for (const v of vs) { delete v.path; if (vs.length < 2) delete v.formats }
+  }
+  return out
 }
 
 /* ------------------------------------------------------------------ movies */
@@ -738,13 +780,19 @@ function art (cat) {
 /* -------------------------------------------------------------- per torrent */
 
 // What to play when a whole torrent is chosen: the first episode of a season pack, the main
-// film, the first track of an album, else the biggest picture.
+// film, the first track of an album, else the biggest picture. A video that comes in several formats: the one a
+// browser plays.
 export function defaultRef (e) {
   const fs = (e?.files || []).map((f, i) => ({ f, i, m: f.m || {} }))
   const main = fs.filter(x => x.m.kind === 'video' && !x.m.sample && x.m.type !== 'extra').sort((a, b) => b.f.l - a.f.l)
   if (main.length) {
-    if (main[0].m.type !== 'episode') return main[0].i
-    return main.filter(x => x.m.type === 'episode').sort((a, b) => episodeOrder(a.m, b.m) || natural(a.f.p, b.f.p))[0].i
+    const pick = main[0].m.type !== 'episode' ? main[0] : main.filter(x => x.m.type === 'episode').sort((a, b) => episodeOrder(a.m, b.m) || natural(a.f.p, b.f.p))[0]
+    if (pick.m.enc == null) return pick.i
+    // of its formats: the one left halfway since any of them was finished, else the one a browser plays
+    const same = main.filter(x => x.m.enc === pick.m.enc && x.m.type === pick.m.type)
+    const seen = Math.max(...same.map(x => e.w?.[x.i] || 0))
+    const at = ({ i }) => { const [t, d, on] = e.pos?.[i] || []; return on > seen && inProgress({ t, d }) ? on : 0 }
+    return same.sort((a, b) => at(b) - at(a) || encodingOrder(a.f, b.f))[0].i
   }
   const audio = fs.filter(x => x.m.kind === 'audio').sort(fileOrder)
   if (audio.length) return audio[0].i

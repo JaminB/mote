@@ -19,29 +19,40 @@ const fetches = s => s === 'warming' || s === 'keeping'
 
 /* ------------------------------------------------------------- which files */
 
+/** targetsOf's `held` for one file's state (cache.js fileState), or null. */
+export const holdOf = fs => fs?.mode === 'keep' ? 2 : fs?.ready || fs?.mode === 'warm' ? 1 : 0
+
 /**
  * The files an item's press covers: the version **play** would play. item: a catalog film, show, album or book,
- * or a library entry (kind 'torrent'); season: only that season's episodes; length(h, i): a file's size.
+ * or a library entry (kind 'torrent'); season: only that season's episodes; length(h, i): a file's size;
+ * held(h, i): how much of a hold the bridge has on that file (2 kept, 1 warm or whole, 0 nothing). Where a film comes in
+ * several formats, the one it holds most of counts: a film kept in one format is kept.
  * -> [{ h, i, l, u }] (u: which episode or track it belongs to, so they can be counted) or null when a torrent
  * has no file list yet. A file that holds two episodes is listed once.
  */
-export function targetsOf (item, kind, { season = null, length = () => 0 } = {}) {
+export function targetsOf (item, kind, { season = null, length = () => 0, held = () => 0 } = {}) {
   const out = []; const seen = new Set()
   const add = (r, u) => {
     const k = refKey(r.h, r.i)
     if (seen.has(k)) return
     seen.add(k); out.push({ h: r.h, i: r.i, l: num(length(r.h, r.i)), u })
   }
-  const version = v => v?.parts || []
+  const version = vs => {
+    let [v] = vs
+    if (!v?.formats) return v?.parts || []
+    const hold = x => Math.min(...x.parts.map(r => held(r.h, r.i)))
+    for (const x of vs) if (x.formats === v.formats && hold(x) > hold(v)) v = x
+    return v.parts
+  }
   if (kind === 'torrent') {
     if (!item?.files?.length) return null
     // a list still being read holds only the media files: its gaps are not files to ask for by a size of 0
     return item.files.map((f, i) => ({ h: item.h, i, l: num(f?.l), u: i }))
   }
   if (kind === 'show') {
-    item.seasons.filter(s => season == null || s.n === season).flatMap(s => s.episodes).forEach((ep, u) => version(ep.versions[0]).forEach(r => add(r, u)))
+    item.seasons.filter(s => season == null || s.n === season).flatMap(s => s.episodes).forEach((ep, u) => version(ep.versions).forEach(r => add(r, u)))
   } else if (kind === 'album') item.tracks.forEach((t, u) => add(t.ref, u))
-  else version(item.versions[0]).forEach(r => add(r, 0))
+  else version(item.versions).forEach(r => add(r, 0))
   return out
 }
 
@@ -189,6 +200,28 @@ export function modePlan (refs, mode, torrentOf) {
     else for (const idx of todo) puts.push({ hash, idx })
   }
   return { resolve, puts }
+}
+
+/** What the user asked of a file: the ask still under way, else the mode the bridge has. -> 'keep' | 'warm' | 'stream' */
+export const askedMode = (pending, fs, h, i) => askOf(pending, h, i) || fs?.mode || 'stream'
+
+/**
+ * What "stop" may take back of these files, and what has to stay: two versions of a film in parts can share a file (one
+ * format lacks that part), and one of them that is kept or warmed still needs it. versionsOf(ref): the versions of the
+ * film or episode that file belongs to; modeOf(ref): askedMode; wholeOf(ref): all of it is on disk. A version whose
+ * every file is among refs is being stopped itself. A finished part keeps its mode after a stop, so nobody can tell
+ * whether its version is still wanted: a shared file is held back only by a press that stops something else. The next
+ * press then stops it, and no stop ever does nothing. -> { stop: refs, stay: refs }
+ */
+export function stopPlan (refs, { versionsOf, modeOf, wholeOf }) {
+  const these = new Set(refs.map(r => refKey(r.h, r.i)))
+  const inHere = p => these.has(refKey(p.h, p.i))
+  const needed = r => (versionsOf(r) || []).some(v => v.parts.some(p => p.h === r.h && p.i === r.i) &&
+    !v.parts.every(inHere) && v.parts.every(p => modeOf(p) !== 'stream'))
+  const going = r => !wholeOf(r) && modeOf(r) !== 'stream'
+  const stay = refs.filter(r => going(r) && needed(r))
+  const stop = refs.filter(r => !stay.includes(r))
+  return stop.some(going) ? { stop, stay } : { stop: refs, stay: [] }
 }
 
 /* ------------------------------------------------------- how the set stands */
@@ -518,7 +551,8 @@ export function focusAfter ({ at = -1, count = 0, held = -1, onLine = false } = 
 }
 
 /** What a screen reader is told once, at the press and at the finish; '' for a press that says nothing. */
-export function pressWords (mode, name, size) {
+export function pressWords (mode, name, size, { stay = 0 } = {}) {
+  if (mode === 'stream' && stay) return `Stopped fetching ${name}, but not ${plural(stay, 'file')} that another version needs.`
   if (mode === 'stream') return `Stopped fetching ${name}. What is on disk stays cached.`
   return `${mode === 'keep' ? 'Keeping' : 'Warming'} ${name}${size > 0 ? ', ' + fmtBytes(size) : ''}`
 }
