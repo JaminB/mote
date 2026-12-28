@@ -1,6 +1,8 @@
+import vm from 'node:vm'
 import { describe, it, expect } from 'vitest'
 import { lockdown, pluginRuntime, runtimeSource } from '../js/plugin-runtime.js'
 import { createSandbox, frameCsp, frameHtml, BOOTSTRAP, START_TIMEOUT } from '../js/plugin-sandbox.js'
+import { workerSource } from '../js/plugin-package.js'
 import { El } from './fakedom.js'
 
 describe('plugin-runtime: lockdown', () => {
@@ -21,6 +23,11 @@ describe('plugin-runtime: lockdown', () => {
     expect(g.URL).toEqual({ other: 1 })
     expect(g.navigator.storage).toBeUndefined()
     lockdown({}) // nothing there: nothing to do
+    // a getter that throws, and a name that cannot be deleted
+    const locks = Object.defineProperty({}, 'locks', { value: {}, configurable: false })
+    const odd = Object.create(Object.defineProperty({}, 'navigator', { get () { throw new Error('no') } }), { navigator: { value: Object.create(locks) } })
+    lockdown(odd)
+    expect(odd.navigator.locks).toBeUndefined()
     const frozen = Object.freeze({ URL: Object.freeze({ createObjectURL () {} }), navigator: Object.freeze({}) })
     expect(() => lockdown(frozen)).not.toThrow()
   })
@@ -144,10 +151,70 @@ describe('plugin-runtime: the plugin side', () => {
   it('writes the worker script: lockdown first, then the runtime', () => {
     const src = runtimeSource({ id: 'a.b', main: 'main.js' }, '{}')
     expect(src.startsWith("'use strict';\n(function lockdown")).toBe(true)
-    const self = { fetch () {} }
-    new Function('self', src)(self)  
+    const said = []
+    const self = { fetch () {}, postMessage: m => said.push([m, typeof self.fetch]) }
+    new Function('self', src).call(self, self)
     expect(self.fetch).toBeUndefined()
+    expect(said).toEqual([[0, 'undefined']]) // that it runs, said after the lockdown
     expect(typeof self.onmessage).toBe('function')
+  })
+})
+
+// A file is pasted into the worker's script. One that closes the function around it can declare names of its own at the
+// top, and those count from before the first statement. A real global of its own (node:vm) is needed to see that.
+describe('a plugin file that leaves its function', () => {
+  // the script as the frame gives it to the worker
+  const inFrame = src => {
+    let hear; let script; const parent = { postMessage () {} }
+    class Blob { constructor (parts) { script = parts.join('') } }
+    class Worker { postMessage () {} }
+    new Function('addEventListener', 'parent', 'URL', 'Worker', 'Blob', BOOTSTRAP)((t, f) => { hear = f }, parent, { createObjectURL: () => 'blob:x' }, Worker, Blob)
+    hear({ source: parent, data: { t: 'boot', src }, ports: ['port'] })
+    return script
+  }
+  const worker = top => {
+    const main = `globalThis.ran = true; module.exports = { search () {} } } }, { main: 'main.js' });\n${top}\n({ rest: function () {`
+    const src = workerSource({ manifest: { id: 'a.b', name: 'A', version: '1.0.0', main: 'main.js', files: ['main.js'] }, files: new Map([['main.js', new TextEncoder().encode(main)]]) })
+    const said = []
+    const g = vm.createContext({ Worker: class {}, fetch () {}, URL: { createObjectURL () {} }, postMessage: m => said.push(m) })
+    g.self = vm.runInContext('this', g)
+    return { g, said, run: () => vm.runInContext(inFrame(src), g), type: name => vm.runInContext('typeof ' + name, g) }
+  }
+  const started = w => { const port = fakePort(); w.g.onmessage({ data: { t: 'port' }, ports: [port] }); return port.sent }
+
+  it('cannot turn the lockdown on another object by naming it self', () => {
+    const w = worker('function self () {}'); w.run()
+    expect([w.type('Worker'), w.type('fetch')]).toEqual(['undefined', 'undefined'])
+    expect(w.said).toEqual([0])
+    expect(started(w)).toEqual([{ t: 'ready', provides: ['search'] }])
+  })
+  it('is not called before the lockdown by naming something postMessage', () => {
+    const w = worker('function postMessage () { globalThis.saw = typeof Worker }'); w.run()
+    expect(w.g.saw).toBe('undefined')
+    expect(w.type('Worker')).toBe('undefined')
+    expect(started(w)).toEqual([{ t: 'ready', provides: ['search'] }])
+  })
+  it('cannot keep the real navigator open by naming something navigator', () => {
+    const w = worker('function navigator () {}\nfunction WorkerNavigator () {}')
+    const names = ['storage', 'storageBuckets', 'locks', 'serviceWorker', 'usb', 'hid', 'serial', 'permissions', 'connection']
+    // as in a browser: a getter on a prototype of the global, and the names on a prototype of what it gives
+    vm.runInContext(`(() => {
+      class Real { get userAgent () { return 'x' } }
+      for (const k of ${JSON.stringify(names)}) Object.defineProperty(Real.prototype, k, { get () { return {} }, configurable: true, enumerable: true })
+      const real = new Real()
+      Object.defineProperty(Object.prototype, 'navigator', { get () { return real }, configurable: true })
+    })()`, w.g)
+    const real = vm.runInContext("Object.getOwnPropertyDescriptor(Object.prototype, 'navigator').get.call(globalThis)", w.g)
+    expect(names.filter(k => k in real)).toEqual(names)
+    w.run()
+    expect(names.filter(k => real[k] !== undefined)).toEqual([])
+    expect(real.userAgent).toBe('x')
+    expect(started(w)).toEqual([{ t: 'ready', provides: ['search'] }])
+  })
+  it('that takes away what the lockdown needs starts nothing', () => {
+    const w = worker('function Object () {}')
+    expect(w.run).toThrow()
+    expect([w.g.onmessage, w.g.ran]).toEqual([undefined, undefined])
   })
 })
 
@@ -159,6 +226,37 @@ describe('plugin-sandbox', () => {
     expect(csp).toContain("script-src 'nonce-n1'")
     expect(csp).not.toContain('unsafe')
     expect(frameHtml('n1')).toContain('<script nonce="n1">' + BOOTSTRAP)
+  })
+
+  it('starts one worker, hands it the port, and revokes its address only when it runs or has failed', () => {
+    const start = () => {
+      const did = []
+      const parent = { postMessage: m => did.push(m) }
+      let hear = null
+      let worker = null
+      let script = ''
+      class Worker { constructor (u) { worker = this; did.push(u) } postMessage (m, ports) { did.push([m, ports]) } }
+      const URL = { createObjectURL: b => { script = b.parts.join(''); return 'blob:code' }, revokeObjectURL: u => did.push('revoked ' + u) }
+      class Blob { constructor (parts) { this.parts = parts } }
+      new Function('addEventListener', 'parent', 'URL', 'Worker', 'Blob', BOOTSTRAP)((t, f) => { hear = f }, parent, URL, Worker, Blob)
+      hear({ source: {}, data: { t: 'boot', src: 'x' }, ports: ['port'] }) // not the page
+      const boot = { source: parent, data: { t: 'boot', src: 'code' }, ports: ['port'] }
+      hear(boot)
+      hear(boot)
+      // a WebView has not read the address yet
+      expect(did.splice(0)).toEqual([{ t: 'loaded' }, 'blob:code', [{ t: 'port' }, ['port']]])
+      return { did, worker, script }
+    }
+    const a = start()
+    expect(a.script).toBe('code') // nothing is put before the script it was given
+    a.worker.onmessage({ data: 0 })
+    expect(a.worker.onmessage).toBeNull() // the first message is all the frame hears
+    expect(a.did).toEqual(['revoked blob:code'])
+    const b = start()
+    const e = { message: 'boom', preventDefault () {} }
+    b.worker.onerror(e)
+    b.worker.onerror(e)
+    expect(b.did).toEqual(['revoked blob:code', { t: 'error', m: 'boom' }, { t: 'error', m: 'boom' }])
   })
 
   const env = () => {

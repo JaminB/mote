@@ -427,6 +427,13 @@ export function rateChoices (current, rates = RATES) {
 }
 
 /**
+ * Whether an error event on a video or audio element is about its file. Android's WebView gives a video without a
+ * poster one of its own, cannot load it for a video with `crossorigin`, and says so with the same event; the
+ * element has no error then, and the file plays.
+ */
+export const mediaFailed = el => !!el?.error
+
+/**
  * What the player says when the video element failed before it ever played. Through the bridge the
  * element's error says nothing about why, so the bridge's own word goes first: the torrent's error from
  * the events stream (`err`), or the stream's answer (`probe`: { ok, status, error, busy, retry, text } from a 1-byte

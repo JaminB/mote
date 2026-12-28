@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, FEW_AFTER, FEW_SCORE, FEW_SEEDERS, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
+import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, FEW_AFTER, FEW_SCORE, FEW_SEEDERS, STILL_LOOKING_AFTER, noPeersAfter, mediaFailed, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
 import { K } from '../js/health.js'
 
 const ids = r => r.steps.map(s => s.id)
@@ -484,6 +484,14 @@ describe('dockState: what the audio dock waits for', () => {
 
   it('an error wins over everything', () => {
     expect(dockState({ ...opening, error: 'gone' })).toMatchObject({ phase: 'error', busy: false, warn: true, label: 'cannot play', detail: 'gone' })
+  })
+})
+
+describe('mediaFailed', () => {
+  it('takes an error event for the file\'s only when the element has an error', () => {
+    expect(mediaFailed({ error: { code: 4, message: '' } })).toBe(true)
+    expect(mediaFailed({ error: null })).toBe(false) // a WebView's own poster that did not load
+    expect(mediaFailed(null)).toBe(false)
   })
 })
 
