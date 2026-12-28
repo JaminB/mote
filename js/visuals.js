@@ -153,7 +153,7 @@ export function fitted (c, s, { text, weight, size, wide, least = 0.45 }) {
   size *= Math.max(least, Math.min(1, wide / (long() || 1)))
   let n
   for (n = long(); n > wide && say.length > 2; n = long()) say = [...say].slice(0, Math.max(1, Math.min([...say].length - 2, Math.floor([...say].length * wide / n) - 1))).join('').trimEnd() + '…'
-  return (s[weight] = { key, say, font: c.font, long: n })
+  return (s[weight] = { key, say, font: c.font, long: n, size })
 }
 const disc = picture({
   low (c, w, h, f, t, s, { a }) {
@@ -245,19 +245,21 @@ export const givenUpLine = ({ name, from }, late) => `The picture “${name}”$
 /**
  * What a picture may cost: over 12 ms a frame to draw, or under 25 frames a second whoever is slow (what is drawn is painted
  * later, out of sight of any clock here), on average for 30 frames, it is drawn at half the resolution, then on every second
- * frame. off: even so it stays far over that, and is not worth the battery. -> add(ms, gap: since the frame before)
+ * frame. off: even so it stays far over that (`patience` times), and is not worth the battery. hold: each step comes also
+ * after so many ms, however few frames those were. -> add(ms, gap: since the frame before)
  * -> { scale, every, off }
  */
-export function createBudget ({ limit = 12, late = 40, frames = 30 } = {}) {
-  let avg = 0; let wait = 0; let over = 0
+export function createBudget ({ limit = 12, late = 40, frames = 30, patience = 3, hold = Infinity } = {}) {
+  let avg = 0; let wait = 0; let over = 0; let long = 0
   const now = { scale: 1, every: 1, off: false }
   return (ms, gap = 0) => {
     avg += (ms - avg) * 0.1; wait += (Math.min(gap, 250) - wait) * 0.1
-    const much = now.every > 1 ? 3 : 1
+    const much = now.every > 1 ? patience : 1
     over = avg > limit * much || wait > late * much ? over + 1 : 0
-    if (over >= frames) {
+    long = over ? long + gap * now.every : 0
+    if (over >= frames || long >= hold) {
       if (now.scale === 1) now.scale = 0.5; else if (now.every === 1) now.every = 2; else now.off = true
-      over = 0; avg = 0; wait = 0
+      over = 0; long = 0; avg = 0; wait = 0
     }
     return now
   }
@@ -273,6 +275,8 @@ export function artSize (w, h, { wide, high, ratio = 1 }) {
   return [w, h].map(v => Math.max(1, Math.round(v * k)))
 }
 
+// A plugin's picture may only be a little slower: what Mote did not write cannot be trusted to be worth it.
+const STRANGER = { patience: 1.25, hold: 1500 }
 const SETTLE = 2 // seconds it goes on after a pause: the bars come down
 
 /**
@@ -285,13 +289,13 @@ const SETTLE = 2 // seconds it goes on after a pause: the bars come down
  */
 export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, strong = () => false, failed = () => {}, frame, cancel, now, ratio = () => 1 }) {
   const c = canvas.getContext('2d')
-  let spend = createBudget()
+  let spend = null
   let budget = { scale: 1, every: 1 }
   let id = null; let raf = 0; let last = null; let t = 0; let rest = 0; let count = 0
   let calmed = newCalm(); let own = {}; let drawn = ''; let art = null; let broken = null; let hears = false
   const stop = () => { if (raf) cancel(raf); raf = 0; last = null }
   const next = () => { raf = frame(step) }
-  const afresh = () => { broken = null; spend = createBudget(); budget = { scale: 1, every: 1 } }
+  const afresh = () => { broken = null; spend = null; budget = { scale: 1, every: 1 } }
 
   function paint (v, w, h, f, on) {
     const d = Math.min(2, ratio() || 1) * budget.scale
@@ -338,6 +342,7 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     const values = calm(calmed, raw, dt)
     const from = now()
     paint(v, w, h, bold ? steady(values) : values, on)
+    spend ||= createBudget(v.from ? STRANGER : {})
     budget = spend(now() - from, gap / budget.every)
     if (budget.off && broken !== v) {
       console.warn('picture off, too slow:', v.id)

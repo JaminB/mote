@@ -165,10 +165,21 @@ This is a rule of the design, checked by automatic tests, not a medical promise.
 
 - 4 pictures in a plugin, 16 KiB for each file.
 - 16 layers, and 256 shapes in all, each `repeat` counted.
-- Numbers from -10 to 10.
+- Numbers from -10 to 10, and a text or a cover needs a `size` over 0. What comes out in the end, with `step` and `by` added, is cut to a range:
+
+| number | from | to |
+|---|---|---|
+| `x`, `y`, `x2`, `y2` | -1 | 2 |
+| `w`, `h`, `r` | 0 | 2 |
+| `width` | 0 | 0.5 |
+| `strength` | 0 | 1 |
+| `size` of a text | 0.01 | 1 |
+| `size` of a cover | 0.01 | 2 |
+
+- A line is never drawn wider than it is long.
 - All shapes together may cover the whole picture at most 8 times over, each counted at its largest: 16 discs as large as the picture are refused.
 - Titles are shortened to fit, and written in small letters.
 
 A file with a mistake is refused as a whole, and Mote says which layer and what is wrong. That includes every word it does not know. There is no way to add text, pictures or addresses of your own.
 
-A picture that is too slow for a device is stopped, and the song shows its cover. When you turn the plugin off or remove it, whoever had chosen its picture sees the cover; the choice comes back with the plugin.
+A picture that is too slow for a device is stopped, sooner than one of Mote's own. The cover shows then, until somebody chooses the picture again. When you turn the plugin off or remove it, whoever had chosen its picture sees the cover; the choice comes back with the plugin.

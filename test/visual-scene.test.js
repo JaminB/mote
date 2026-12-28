@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { BANDS, calm, newCalm, steady } from '../js/spectrum.js'
 import { PLAIN, stronger } from '../js/palette.js'
-import { COLORS, FROM, parseScene } from '../js/visual-def.js'
-import { FADE, SWEPT, pacesOf, sceneDraw } from '../js/visual-scene.js'
+import { COLORS, FROM, RANGE, SHAPES, around, paints, parseScene, valueAt } from '../js/visual-def.js'
+import { FADE, SWEPT, drawShape, formOf, pacesOf, sceneDraw, sweeps } from '../js/visual-scene.js'
 import { FLASH_AREA, cover, flashing, gridCanvas } from './flash.js'
 
 const song = { key: 'x', title: 'Low Tide Radio', artist: 'Halden Row', album: 'Paper Lanterns', art: null, pal: PLAIN }
@@ -33,6 +33,8 @@ const HOSTILE = {
   'discs that jump about': [{ shape: 'disc', color: 'ink', repeat: 24, x: go('band', 1, 0, 0.02), y: go('beat', 1, 0, 0.02), r: 0.1 }],
   'a fan of lines': [{ shape: 'line', color: 'ink', repeat: 40, x: 0.5, y: 0.5, x2: go('mid', 2, -1, 0.05), y2: go('beat', 1), width: go('level', 0.05, 0.01) }],
   'words that run': [1, 2, 3].map(n => ({ shape: 'text', field: 'title', color: 'ink', size: 0.3, x: go('beat', n / 4), y: n / 3 })),
+  'a short, very thick line that turns': [{ shape: 'line', color: 'ink', repeat: 64, x: 0.5, y: 0.5, x2: { base: 0.498333, step: 0.000052, from: 'beat', by: 0.000156 }, y2: 0.502326, width: 0.5 }],
+  'plates that jump from one corner to the other': [1, 2, 3, 4].map(n => ({ shape: 'rect', color: n % 2 ? 'ink' : 'bg', x: go('beat', 2.4, -1), y: go('beat', 2.4, -1), w: 0.8, h: 0.8 })),
   'many small ones at once': Array.from({ length: 10 }, (_, n) => ({ shape: 'rect', color: 'ink', x: n / 10, y: 0.1, w: 0.05, h: go('level', 0.2) }))
 }
 // scenes put together by chance
@@ -67,6 +69,14 @@ describe('no scene flashes, whoever wrote it', () => {
       for (const sound of [square(2.5), noise()]) expect(flashing(draw, sound, { song, seconds: 2.5 })).toBeLessThan(FLASH_AREA)
     }, 60000)
   }
+  it('stripes beside a text whose size is under 0: refused, and counted as it is drawn if it ever came through', () => {
+    const layers = size => [stripes('ink', go('beat', 0.5, 0, 1 / 64)), { shape: 'text', field: 'title', color: 'bg', size, x: go('beat', 1), y: 0.5 }]
+    for (const size of [-10, 0]) {
+      expect(parseScene({ mote: 'visual', id: 'x', name: 'x', layers: layers(size) }).errors).toEqual(['layer 2: "size" must be more than 0'])
+      const def = defOf(layers(1)); def.layers[1].size = size
+      expect(flashing(sceneDraw(def), square(2.5), { song, seconds: 3 })).toBeLessThan(FLASH_AREA)
+    }
+  }, 60000)
   it('on a large stage neither', () => {
     for (const name of ['stripes that shift with the beat', 'rings that breathe']) expect(flashing(sceneDraw(defOf(HOSTILE[name])), square(3.1), { song, w: 1920, h: 860, seconds: 3 })).toBeLessThan(FLASH_AREA)
   }, 60000)
@@ -77,6 +87,59 @@ describe('no scene flashes, whoever wrote it', () => {
     }
     expect(flashing(naive, square(2.5), { song, seconds: 4 })).toBeGreaterThan(FLASH_AREA)
   }, 60000)
+})
+
+// What the limit hangs on: the count is never under the pixels that really change. By chance, from a fixed seed, with the
+// ends of every range among it; on the whole way from one place to another, and on a small part of it.
+describe('sweeps() counts at least what changes', () => {
+  const W = 240; const H = 120
+  let x = 4711 // mulberry32: with a plain product the lowest digits repeat after a few numbers, and some cases never come
+  const part = () => { x = x + 0x6d2b79f5 | 0; let t = Math.imul(x ^ x >>> 15, 1 | x); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 2 ** 32 }
+  const any = n => Math.floor(part() * n)
+  const pal = { ...PLAIN, bg: '#000000', ink: '#ffffff' }
+  const pick = k => { const [lo, hi] = RANGE[k]; const n = any(6); return n === 0 ? lo : n === 1 ? hi : n === 2 ? 0 : n === 3 ? lo + (hi - lo) * part() : k.startsWith('x') || k.startsWith('y') ? part() : 0.3 * part() }
+  const near = (v, k) => Math.min(RANGE[k][1], Math.max(RANGE[k][0], v + (part() - 0.5) * [0.02, 0.2][any(2)]))
+  const text = say => ({ say, long: say.length * 10, size: 20, font: '300 20px x' })
+  const pixels = (l, o, line) => { const c = gridCanvas(W, H, [1, 1]); drawShape(c, l, o, 1, { w: W, h: H, song, pal, line }); return Uint8Array.from({ length: W * H }, (_, i) => c.rgb[i * 3] > 0 ? 1 : 0) }
+  const changed = (a, b) => a.reduce((n, v, i) => n + (v !== b[i]), 0)
+  for (const shape of Object.keys(SHAPES).filter(s => s !== 'cover')) {
+    it(shape, () => {
+      const names = SHAPES[shape].needs; const straight = ['rect', 'bar', 'text'].includes(shape); let met = 0
+      for (let n = 0; n < 500; n++) {
+        const l = { shape, color: 'ink', align: ['left', 'center', 'right'][any(3)] }; const line = shape === 'text' ? text('abcdefgh'.slice(0, 1 + any(8))) : null
+        const p = Object.fromEntries(names.map(k => [k, pick(k)])); const q = Object.fromEntries(names.map(k => [k, any(4) ? any(2) ? near(p[k], k) : pick(k) : p[k]]))
+        const way = shape === 'line' ? any(3) : 0
+        if (way === 1) { const [dx, dy] = [(part() - 0.5) * 0.2, (part() - 0.5) * 0.2]; Object.assign(p, { x: part(), y: part(), x2: part(), y2: part() }); Object.assign(q, { x: p.x + dx, y: p.y + dy, x2: p.x2 + dx, y2: p.y2 + dy, width: p.width }) } // shifted as a whole
+        if (way === 2) for (const v of [p, q]) { v.x2 = near(v.x, 'x2'); v.y2 = near(v.y, 'y2') } // short ones that turn
+        const form = at => formOf(l, Object.fromEntries(names.map(k => [k, p[k] + (q[k] - p[k]) * at])), W, H, line)
+        const all = sweeps(l, form(0), form(1), W, H)
+        expect(all).toBeGreaterThanOrEqual(0)
+        const from = 0.9 * part()
+        for (const [a, b] of [[0, 1], [from, from + 0.1]]) {
+          const saw = changed(pixels(l, form(a), line), pixels(l, form(b), line)); met += saw
+          // the grid has whole points only: a slanted edge of n of them can be out by some, one along the grid by all n
+          expect(saw, JSON.stringify({ l, p, q, a, b, all })).toBeLessThanOrEqual(all * (b - a) * 1.02 + 6 + (straight ? 2 * (W + H) : 4 * Math.sqrt(saw)))
+        }
+      }
+      expect(met).toBeGreaterThan(50000) // it did see something
+    }, 60000)
+  }
+  it('a square made of a line, moved across a corner', () => {
+    const l = { shape: 'line', color: 'ink' }; const at = d => formOf(l, { x: 0.2 + d / W, x2: 0.45 + d / W, y: 0.4 + d / H, y2: 0.4 + d / H, width: 0.5 }, W, H)
+    for (const d of [4, 10, 20]) expect(changed(pixels(l, at(0)), pixels(l, at(d)))).toBeLessThanOrEqual(sweeps(l, at(0), at(d), W, H))
+  })
+  it('and around() and paints() at least what is drawn', () => {
+    for (const shape of Object.keys(SHAPES).filter(s => s !== 'cover' && s !== 'text')) {
+      for (let n = 0; n < 150; n++) {
+        const l = { shape, color: 'ink', repeat: 1, values: Object.fromEntries(SHAPES[shape].needs.map(k => [k, { base: pick(k), step: 0, from: 'beat', by: any(2) ? part() - 0.5 : 0 }])) }
+        const to = part(); const saw = pixels(l, formOf(l, Object.fromEntries(SHAPES[shape].needs.map(k => [k, valueAt(l, k, 0, to)])), W, H)).reduce((a, b) => a + b, 0)
+        const room = 6 + (shape === 'rect' || shape === 'bar' ? W + H : 6 * Math.sqrt(saw))
+        expect(saw, JSON.stringify(l)).toBeLessThanOrEqual(around(l, 0, W, H).area + room)
+        expect(saw, JSON.stringify(l)).toBeLessThanOrEqual(paints(l, W, H) * W * H * 1.02 + room)
+      }
+    }
+  }, 60000)
+  it('the two limits are the ones the reckoning in visual-scene.js was made with', () => { expect([SWEPT, FADE]).toEqual([50000, 0.15]) })
 })
 
 // draws `n` frames after each other, a sound of this loudness. -> what the last one drew

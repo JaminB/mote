@@ -46,7 +46,7 @@ export function checkPackage (entries) {
     if (TEXT_EXT.has(ext)) {
       let s
       try { s = td.decode(data) } catch { errors.push(`"${name}" is not valid UTF-8 text`); continue }
-      if (ext === 'json') { try { JSON.parse(s) } catch { errors.push(`"${name}" is not valid JSON`) } }
+      if (ext === 'json') { try { JSON.parse(s) } catch { errors.push(`"${name}" is not valid JSON: look at line ${faultLine(s)}`) } }
     } else {
       const m = MAGIC[ext === 'jpg' ? 'jpg' : ext]
       const ok = m && m.every((b, i) => data[i] === b) && (ext !== 'webp' || String.fromCharCode(...data.subarray(8, 12)) === 'WEBP')
@@ -87,6 +87,31 @@ function checkSources (manifest, entries, errors) {
     }
   }
   return out
+}
+
+/** The line of the first fault in a text JSON.parse refused: browsers name it only for some faults, each in its own words. */
+export function faultLine (text) {
+  let i = 0
+  const eat = re => { re.lastIndex = i; const m = re.exec(text); if (m) i += m[0].length; return !!m }
+  // eslint-disable-next-line no-control-regex -- JSON forbids them in a text
+  const plain = () => eat(/"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*"/y) || eat(/-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y) || eat(/(?:true|false|null)/y)
+  const space = () => eat(/[ \t\r\n]*/y); const key = () => eat(/(?="(?:[^"\\]|\\.)*"[ \t\r\n]*:)/y) && plain() && space() && eat(/:/y)
+  const open = [] // what stands around this place, '}' or ']'
+  for (let fresh = false; ;) { // fresh: a list or an object just begun may end at once
+    space()
+    const end = open.at(-1)
+    if (!(fresh && eat(end === '}' ? /\}/y : /\]/y))) {
+      if (end === '}' && !key()) break
+      space()
+      if (eat(/\{/y)) { open.push('}'); fresh = true; continue }
+      if (eat(/\[/y)) { open.push(']'); fresh = true; continue }
+      if (!plain()) break
+    } else open.pop()
+    space(); fresh = false
+    while (open.length && eat(open.at(-1) === '}' ? /\}/y : /\]/y)) { open.pop(); space() }
+    if (!open.length || !eat(/,/y)) break
+  }
+  return text.slice(0, i).split('\n').length
 }
 
 // The plugin's pictures (visual-def.js), in the manifest's order. -> [{ id, name, layers }]

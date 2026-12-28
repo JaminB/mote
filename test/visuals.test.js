@@ -270,6 +270,12 @@ describe('the budget', () => {
     expect(slow(1, 60)).toEqual({ scale: 0.5, every: 2, off: false })
     expect(hopeless(1, 400).off).toBe(true)
   })
+  it('with less patience it gives up a picture that keeps every frame waiting, by the time as well', () => {
+    const steps = more => { const add = createBudget(more); let ms = 0; let now = add(1, 17); while (!now.off && ms < 60000) { ms += 110 * now.every; now = add(1, 110) } return ms }
+    expect(steps({})).toBeGreaterThanOrEqual(60000) // 110 ms a frame at half the rate: Mote's own go on
+    const quick = steps({ patience: 1.25, hold: 1500 }); expect(quick).toBeLessThan(8000)
+    expect(steps({ patience: 1.25 })).toBeGreaterThan(quick * 1.5)
+  })
   it('one slow frame changes nothing', () => {
     const add = createBudget()
     add(100)
@@ -288,7 +294,7 @@ describe('the stage', () => {
     const draw = (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title, a: song.pal.a }); clock += on.cost }
     const visuals = [{ id: 'one', name: 'one', draw }, { id: 'two', name: 'two', draw }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
     const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, strong: () => on.strong, failed: (id, slow) => { on.failed.push([id, slow]) }, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
-    const run = (n = 1) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += 1000 / 60) } return k }
+    const run = (n = 1, ms = 1000 / 60) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += ms) } return k }
     return { c, canvas, at, on, seen, stage, run, asleep: () => !asked }
   }
   it('draws frame after frame at the canvas\'s size, at most two pixels to one', () => {
@@ -394,6 +400,11 @@ describe('the stage', () => {
     expect(s.seen.length - was).toBe(10)
     s.stage.show('two'); s.run(1) // another one is not to pay for it
     expect(s.canvas.width).toBe(400)
+  })
+  it('a plugin\'s picture has less patience than Mote\'s own', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const draw = () => {}; const lazy = from => { const s = setup({ visuals: () => [{ id: 'one', name: 'one', draw, from }] }); s.on.cost = 0; s.stage.show('one'); s.run(600, 100); return s.on.failed }
+    expect(lazy(undefined)).toEqual([]); expect(lazy('Alpha')).toEqual([['one', true]])
   })
   it('one that stays far over the budget is stopped, and nothing but the ground is left', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

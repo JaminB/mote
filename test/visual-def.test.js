@@ -44,7 +44,7 @@ describe('a picture of a plugin', () => {
   it('has no words, pictures or addresses of its own, and nothing that is run', () => {
     const text = more => ({ shape: 'text', field: 'title', color: 'ink', x: 0, y: 0.5, size: 0.1, ...more })
     expect(why(scene([text({ field: 'Update your bridge' })]))).toMatch('"field" must be one of "title", "artist", "album"')
-    expect(why(scene([text({ field: undefined })]))).toMatch('"field" must be one of')
+    expect(why(scene([text({ field: undefined })]))).toBe('layer 1: "field" is missing')
     expect(why(scene([text({ text: 'Hello' })]))).toMatch('a text has no "text"')
     expect(why(scene([text({ repeat: 9 })]))).toMatch('a text has no "repeat"')
     expect(why(scene([text({ size: { base: 0.1 } })]))).toMatch('"size" must be a number')
@@ -55,7 +55,8 @@ describe('a picture of a plugin', () => {
   })
   it('caps layers, copies, shapes in a frame and numbers', () => {
     const { layers, repeat, marks, number } = SCENE_LIMITS
-    expect(why(scene([]))).toMatch('1 to 16 layers'); expect(why(scene('x'))).toMatch('1 to 16 layers')
+    expect(why(scene([]))).toMatch('1 to 16 layers'); expect(why(scene('x'))).toBe('"layers" must be a list, not "x"')
+    expect(why(scene({ ...disc() }))).toBe('"layers" must be a list, not an object'); expect(why({ mote: 'visual', id: 'one', name: 'One' })).toBe('"layers" is missing')
     expect(why(scene(Array(layers + 1).fill(disc())))).toMatch('1 to 16 layers')
     for (const n of [0, 1.5, repeat + 1, '3']) expect(why(scene([disc({ repeat: n })]))).toMatch('"repeat" must be a whole number from 1 to 64')
     const full = Array(marks / repeat).fill(disc({ repeat, r: 0.05 }))
@@ -65,6 +66,16 @@ describe('a picture of a plugin', () => {
     expect(why(scene([disc({ x: { base: 0, step: 99 } })]))).toMatch('"step" of layer 1: "x"')
     expect(why(scene([disc({ x: { base: 0, from: 'bass' } })]))).toMatch('"from" and "by" together')
     expect(why(scene([disc({ x: { base: 0, by: 1 } })]))).toMatch('"from" and "by" together')
+  })
+  it('says what is missing, and what 1 is to somebody who thought in pixels', () => {
+    expect(why(scene([disc({ r: undefined })]))).toBe('layer 1: "r" is missing')
+    expect(why(scene([disc({ color: undefined })]))).toBe('layer 1: "color" is missing')
+    expect(why(scene([{ color: 'a' }]))).toBe('layer 1: "shape" is missing')
+    expect(why(scene([disc({ x: 640 })]))).toBe('layer 1: "x" must be a number from -10 to 10, not 640; 1 is the full width')
+    expect(why(scene([disc({ y: { base: 300 } })]))).toMatch('not 300; 1 is the full height')
+    expect(why(scene([disc({ r: 120 })]))).toMatch('not 120; 1 is the shorter side')
+    const text = size => ({ shape: 'text', field: 'title', color: 'ink', x: 0, y: 0.5, size })
+    for (const size of [0, -10]) for (const l of [text(size), { shape: 'cover', x: 0.5, y: 0.5, size }]) expect(why(scene([l]))).toBe('layer 1: "size" must be more than 0')
   })
   it('refuses what would paint the stage again and again, and names the layer', () => {
     const big = disc({ repeat: 16, r: 2 })
