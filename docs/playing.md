@@ -127,10 +127,10 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 
 ### The playing view
 
-**Full screen** in the dock (or `F`) opens a view of its own for music. At the top stands what is playing: an album, an artist or all your music. Below it are the cover and the song's words, very large, and at the bottom the title, the bar and the buttons.
+**Full screen** in the dock (or `F`) opens a view of its own for music. At the top stands what is playing: an album, an artist, a playlist or all your music. Below it are the cover and the song's words, very large, and at the bottom the title, the bar and the buttons.
 
 - **Queue** (or `Q`) opens the queue beside the picture, or over it on a phone and in a narrow window.
-- **More** has **share**, **download**, **speed** and **stop**.
+- **More** has **add to playlist…**, **share**, **download**, **speed** and **stop**.
 - After 30 seconds without a key, a press or a move, the buttons leave and the picture fills the view. Any of them brings the buttons back. A key does only that, except the ones for play or pause, next and previous. The buttons stay while the music is paused or loading, and while the queue, a menu or a dialog is open.
 - `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
 

@@ -5557,7 +5557,7 @@ function drawOpening () {
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
-    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, SB?.add, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
+    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
@@ -5997,7 +5997,7 @@ function drawDock () {
       chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide tp' }),
       book ? by30('back30', 'Back 30 seconds', -30) : SB?.prev || ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
       book ? by30('ahead30', 'Ahead 30 seconds', 30) : SB?.fwd || ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
-      SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, SB?.add, // on a phone's full screen the rest goes on a line below
+      SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, // on a phone's full screen the rest goes on a line below
       chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
@@ -6203,8 +6203,6 @@ function songButtons () {
     fwd: ib('next', 'Next track', () => stepAudio(1), { cls: 'tp' }),
     repeat: ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
     queue: ib('queue', 'Queue', showQueue, { cls: 'queueb tp', 'aria-haspopup': 'dialog' }),
-    // in the full screen only: the bar has no room for it
-    add: ib('listadd', 'Add to playlist', () => { const s = songNow(); if (s) { const song = namedSong({ h: s.h, i: s.i }); chooseList([song], song.title || 'this song') } }, { cls: 'listb tp', 'aria-haspopup': 'dialog' }),
     mark: h('span', { class: 'modemark', role: 'img' }, icon('shuffle'), h('span', { class: 'rep' }, icon('repeat'))) // where the bar has no room for the two
   }
   SB.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))
@@ -6310,7 +6308,7 @@ function drawKept () {
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB.mark, f.m.title || f.p.split('/').pop()),
       h('div', { class: 'ar' }, playingLine(f.m) || e.n),
       h('div', { class: 'seek' }, h('time', {}, fmtTime(at)), h('input', { type: 'range', min: 0, max: Math.ceil(dur) || 1, value: Math.floor(at), disabled: true, 'aria-label': 'Seek', 'aria-valuetext': fmtTime(at) + (dur ? ' of ' + fmtTime(dur) : '') }), h('time', {}, dur ? fmtTime(dur) : '–:––'))),
-    h('div', { class: 'ctl' }, SB.shuffle, SB.prev, ib('play', 'Play', playKept, { cls: 'go', data: { padStart: '' } }), SB.fwd, SB.repeat, h('i', { class: 'brk' }), SB.queue, SB.add, DS.full, ib('close', 'Stop', stopAudio)), DS.live)
+    h('div', { class: 'ctl' }, SB.shuffle, SB.prev, ib('play', 'Play', playKept, { cls: 'go', data: { padStart: '' } }), SB.fwd, SB.repeat, h('i', { class: 'brk' }), SB.queue, DS.full, ib('close', 'Stop', stopAudio)), DS.live)
   dock.classList.remove('book', 'busy')
   dock.hidden = false
   document.body.classList.add('has-dock')

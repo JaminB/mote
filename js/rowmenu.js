@@ -12,9 +12,10 @@ import { isolate } from './format.js'
  */
 export function rowMenu ({ kind, queueFull = false, dockEmpty = false, plays = true, album = false, artist = false, list = null, loading = false, kept = false, rate = 1 } = {}) {
   if (kind === 'playing') {
+    const list = { id: 'list-add', label: 'add to playlist…', why: '' }
     const stop = { id: 'stop', label: 'stop', why: '' }
-    if (loading) return [stop]
-    return [{ id: 'share', label: 'share', why: '' }, { id: 'download', label: 'download', why: '' }, ...(kept ? [] : [{ id: 'speed', label: 'speed', why: '', note: rate + '×' }]), stop]
+    if (loading) return [list, stop]
+    return [list, { id: 'share', label: 'share', why: '' }, { id: 'download', label: 'download', why: '' }, ...(kept ? [] : [{ id: 'speed', label: 'speed', why: '', note: rate + '×' }]), stop]
   }
   if (kind !== 'song') return []
   const why = queueFull && !dockEmpty ? 'The queue is full' : ''

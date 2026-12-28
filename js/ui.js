@@ -29,7 +29,6 @@ const PATHS = {
   shuffle: 'M10.6 9.2 5.4 4 4 5.4l5.2 5.2zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4zM14.8 13.4l-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2z',
   repeat: 'M7 7h10v3l4-4-4-4v3H5v6h2zM17 17H7v-3l-4 4 4 4v-3h12v-6h-2z',
   queue: 'M3 5h13v2H3zM3 10h13v2H3zM3 15h8v2H3zM14 14v7l6-3.5z',
-  listadd: 'M3 5h13v2H3zM3 10h13v2H3zM3 15h7v2H3zM16 13h2v3h3v2h-3v3h-2v-3h-3v-2h3z',
   more: 'M10 4h4v4h-4zM10 10h4v4h-4zM10 16h4v4h-4z',
   up: 'M12 5l7 7-1.4 1.4L13 8.8V20h-2V8.8l-4.6 4.6L5 12z',
   down: 'M12 19l-7-7 1.4-1.4 4.6 4.6V4h2v11.2l4.6-4.6L19 12z',
