@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, afterAskFocus, trapMove, rowToRefocus } from '../js/keys.js'
-import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut, SHORTCUT_KEYS } from '../js/keys.js'
+import { keyAction, closes, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut, SHORTCUT_KEYS } from '../js/keys.js'
 import { backdropCloses, BACKDROP, onBackdrop, pressHeld, pressStarts } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
@@ -299,11 +299,12 @@ describe('keys while a song is in the dock', () => {
     expect(on('ArrowRight', {}, { shiftKey: true })).toBe('music-next')
     expect(on('ArrowLeft')).toBeNull() // the page scrolls
     expect(on('s', { full: true })).toBe('music-shuffle')
+    expect([on('q'), on('Q', { full: true, queue: true })]).toEqual(['music-queue', 'music-queue'])
   })
   it('a focused control keeps Space and the arrows, not the letters', () => {
     expect(on(' ', { onControl: true })).toBeNull()
     expect(on('ArrowRight', { onControl: true }, { shiftKey: true })).toBeNull()
-    for (const key of ['k', 'f', 's', 'r']) expect(on(key, { onControl: true })).not.toBeNull()
+    for (const key of ['k', 'f', 's', 'r', 'q']) expect(on(key, { onControl: true })).not.toBeNull()
   })
   it('nothing while typing, under a dialog, with a modifier, or while the remote has the keys', () => {
     for (const key of [' ', 'k', 'f', 's', 'r']) {
@@ -322,7 +323,18 @@ describe('keys while a song is in the dock', () => {
     expect(on('x', {}, { repeat: true })).toBeNull()
   })
   it('a book has no shuffle or repeat', () => {
-    for (const key of ['s', 'r']) expect(keyAction({ key }, { book: true })).toBeNull()
+    for (const key of ['s', 'r', 'q']) expect(keyAction({ key }, { book: true })).toBeNull()
+  })
+})
+
+describe('the playing view and what lies over it', () => {
+  it('closes from the top: menu, dialog, queue, view', () => {
+    const all = { menu: true, modal: true, queue: true, full: true }
+    for (const [k, act] of [['menu', 'close-menu'], ['modal', 'close-modal'], ['queue', 'close-queue'], ['full', 'dock-full']]) {
+      expect([keyAction({ key: 'Escape' }, all), closes(all)]).toEqual([act, act])
+      all[k] = false
+    }
+    expect(closes(all)).toBeNull()
   })
 })
 

@@ -5,10 +5,18 @@ import { isolate } from './format.js'
 /**
 /**
  * ctx: { kind: what the row is ('song'), queueFull, dockEmpty: a song would play at once, plays: can it be played, album,
- * artist: has it a page to go to, list: { name, first, last } the playlist whose row it is }. -> [{ id, label, why }];
- * why: the reason it cannot be pressed now, '' when it can. Nothing to offer: [].
+ * artist: has it a page to go to, list: { name, first, last } the playlist whose row it is }, or for the song the playing view
+ * shows { kind: 'playing', loading, kept: it came back after a reload and nothing is loaded, rate }.
+ * -> [{ id, label, why, note }]; why: the reason it cannot be pressed now, '' when it can; note: a second line that stops
+ * nothing. Nothing to offer: [].
  */
-export function rowMenu ({ kind, queueFull = false, dockEmpty = false, plays = true, album = false, artist = false, list = null } = {}) {
+export function rowMenu ({ kind, queueFull = false, dockEmpty = false, plays = true, album = false, artist = false, list = null, loading = false, kept = false, rate = 1 } = {}) {
+  if (kind === 'playing') {
+    const list = { id: 'list-add', label: 'add to playlist…', why: '' }
+    const stop = { id: 'stop', label: 'stop', why: '' }
+    if (loading) return [list, stop]
+    return [list, { id: 'share', label: 'share', why: '' }, { id: 'download', label: 'download', why: '' }, ...(kept ? [] : [{ id: 'speed', label: 'speed', why: '', note: rate + '×' }]), stop]
+  }
   if (kind !== 'song') return []
   const why = queueFull && !dockEmpty ? 'The queue is full' : ''
   return [
