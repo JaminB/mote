@@ -27,7 +27,8 @@ private class FakeLib(var answers: List<String> = emptyList()) : BridgeLib {
   override fun stop(): String { calls += "stop"; if ("false" in stops) return stops; state = "stopped"; return """{"v":1,"ok":true}""" }
   val changes = ArrayDeque<String>()
   override fun waitForChange(seq: Long) = changes.removeFirstOrNull()?.also { calls += "after $seq" }
-  override fun status() = """{"v":1,"seq":1,"state":"$state","port":null,"error":null}"""
+  override fun status() = """{"v":1,"seq":1,"state":"$state","port":null,"error":$error}"""
+  var error = "null"
 }
 
 private fun running(port: Int) = """{"v":1,"ok":true,"port":$port,"token":"$TOKEN","bridge":"0.10.2"}"""
@@ -98,7 +99,11 @@ class BridgeTest {
     val a = k.open("x") as Started.Running
     lib.state = "restarting"
     assertSame(a.pairing, (k.open("x") as Started.Running).pairing)
+    assertNull(k.failure())
     lib.state = "failed"
+    assertNull(k.failure())
+    lib.error = """{"code":"storage","message":"words"}"""
+    assertEquals(Started.Failed("storage", "words"), k.failure())
     assertFalse(k.alive())
     assertNotSame(a.pairing, (k.open("x") as Started.Running).pairing)
   }
@@ -129,6 +134,7 @@ class BridgeTest {
   @Test fun `each failure has its words`() {
     assertEquals(Started.Why.NO_LIBRARY, Started.why("library"))
     for (c in listOf("busy", "running", "stopped")) assertEquals(Started.Why.STILL_BUSY, Started.why(c))
+    assertEquals(Started.Why.STORAGE, Started.why("storage"))
     for (c in listOf("start", "panic", "config", "answer", "new")) assertEquals(Started.Why.OTHER, Started.why(c))
   }
 
@@ -143,6 +149,7 @@ class BridgeTest {
   @Test fun `says each time a bridge that ran is gone, and ends with the library`() {
     val lib = FakeLib()
     val k = keeper(lib)
+    assertNull(k.failure())
     k.watch { throw AssertionError("nothing started yet") }
     k.open("x")
     lib.calls.clear()

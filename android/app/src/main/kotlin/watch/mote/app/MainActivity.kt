@@ -58,7 +58,10 @@ class MainActivity : Activity() {
 
   // The page is never open without its bridge: another app could take the port.
   private fun checkBridge() {
-    if (web != null && !app.bridgeAlive()) say(getString(R.string.bridge_gone), R.string.start_again)
+    if (web == null || app.bridgeAlive()) return
+    drop() // before anything else
+    val storage = app.bridgeFailure()?.let { Started.why(it.code) } == Started.Why.STORAGE
+    say(getString(if (storage) R.string.storage_silent else R.string.bridge_gone), R.string.start_again)
   }
 
   override fun onDestroy() {
@@ -71,13 +74,17 @@ class MainActivity : Activity() {
   private fun open() {
     drop()
     root.removeAllViews()
+    val wait = Runnable { root.addView(line(getString(R.string.starting))) } // a second or two needs no words
+    root.postDelayed(wait, 3000)
     app.openBridge(this) { r ->
+      root.removeCallbacks(wait)
       if (isDestroyed) return@openBridge
       when (r) {
         is Started.Running -> show(r.pairing)
         is Started.Failed -> say(when (Started.why(r.code)) {
           Started.Why.NO_LIBRARY -> getString(R.string.no_library)
           Started.Why.STILL_BUSY -> getString(R.string.bridge_busy)
+          Started.Why.STORAGE -> getString(R.string.storage_silent)
           Started.Why.OTHER -> getString(R.string.bridge_failed, r.message.ifEmpty { r.code })
         })
       }
@@ -87,6 +94,7 @@ class MainActivity : Activity() {
   @SuppressLint("SetJavaScriptEnabled") // the page in the APK is the only one that loads here (PageClient)
   private fun show(pairing: Pairing) {
     drop()
+    root.removeAllViews()
     if (WebViewCompat.getCurrentWebViewPackage(this) == null) return say(getString(R.string.no_webview))
     // No other way to tell the page: addJavascriptInterface, an address or a script run later would reach more than the page.
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return say(getString(R.string.old_webview))
@@ -141,17 +149,19 @@ class MainActivity : Activity() {
       gravity = Gravity.CENTER
       setPadding(pad, pad, pad, pad)
     }
-    column.addView(TextView(this).apply {
-      this.text = text
-      textSize = 16f
-      gravity = Gravity.CENTER
-      setTextColor(getColor(R.color.text))
-    })
+    column.addView(line(text), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     column.addView(Button(this).apply {
       setText(button)
       setOnClickListener { open() }
     }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = pad })
     root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+  }
+
+  private fun line(text: String) = TextView(this).apply {
+    this.text = text
+    textSize = 16f
+    gravity = Gravity.CENTER
+    setTextColor(getColor(R.color.text))
   }
 
   private fun outside(address: Uri) {

@@ -53,13 +53,19 @@ sealed interface Started {
   data class Failed(val code: String, val message: String) : Started
 
   /** Which words the user gets; each has "try again" and nothing repeats itself. */
-  enum class Why { NO_LIBRARY, STILL_BUSY, OTHER }
+  enum class Why { NO_LIBRARY, STILL_BUSY, STORAGE, OTHER }
 
   companion object {
     fun why(code: String): Why = when (code) {
       "library" -> Why.NO_LIBRARY
-      "busy", "running", "stopped" -> Why.STILL_BUSY // the last run, or a write on a slow card, has not ended yet
+      "busy", "running", "stopped" -> Why.STILL_BUSY // the last run, or another process, still holds the files
+      "storage" -> Why.STORAGE // the phone's storage or card does not answer
       else -> Why.OTHER
+    }
+
+    fun failure(error: Any?): Failed? {
+      val e = error as? Map<*, *> ?: return null
+      return Failed(e["code"] as? String ?: return null, (e["message"] as? String).orEmpty().take(200))
     }
 
     /** Why a stop did not stop it, or null when it did. */
@@ -72,11 +78,7 @@ sealed interface Started {
       if (answer == null) return Failed("panic", "")
       val a = Json.readObject(answer) ?: return Failed("answer", "")
       if (a["v"] != 1L) return Failed("answer", "")
-      val error = a["error"] as? Map<*, *>
-      if (a["ok"] == false && error != null) {
-        val code = error["code"] as? String ?: return Failed("answer", "")
-        return Failed(code, (error["message"] as? String).orEmpty().take(200))
-      }
+      if (a["ok"] == false) return failure(a["error"]) ?: Failed("answer", "")
       val port = a["port"] as? Long
       val token = a["token"] as? String
       if (a["ok"] != true || port == null || token == null || port !in 1024L..65535L) return Failed("answer", "")
@@ -140,6 +142,12 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
 
   /** At once, from any thread. False when the bridge stopped or broke down by itself. */
   fun alive(): Boolean = runs(lib?.status()?.let(Json::readObject))
+
+  /** Why the bridge broke down, or null when it did not say. */
+  fun failure(): Started.Failed? {
+    val s = lib?.status()?.let(Json::readObject) ?: return null
+    return if (s["state"] == "failed") Started.failure(s["error"]) else null
+  }
 
   private fun runs(status: Map<String, Any?>?) = status?.get("state") in setOf("running", "restarting")
 }

@@ -7,7 +7,9 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import watch.mote.bridge.NativeBridge
 import watch.mote.core.Page
+import watch.mote.core.Started
 import java.io.IOException
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -84,6 +86,13 @@ class RealBridgeTest : OnScreen() {
     connected()
     assertNotEquals(old, token())
     assertTrue(ask(old, Page.ORIGIN) in 400..499)
+  }
+
+  @Test fun theLibraryRefusesAConfigurationThatIsNone() {
+    connected()
+    close()
+    until("the bridge did not stop") { !(device.targetContext.applicationContext as MoteApp).bridgeAlive() }
+    for (bad in listOf(null, "", "{}", "{\"v\":1,\"port\":1}")) assertEquals("$bad", "config", (Started.read(NativeBridge.start(bad)) as Started.Failed).code)
   }
 
   @Test fun noServiceWorkerAnywhere() {

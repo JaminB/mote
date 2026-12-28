@@ -57,4 +57,5 @@ open class MoteApp : Application() {
   fun closeBridge(user: Any) = worker.execute { keeper.close(user) }
 
   fun bridgeAlive() = keeper.alive()
+  fun bridgeFailure() = keeper.failure()
 }
