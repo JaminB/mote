@@ -5,11 +5,6 @@ import { readCapped } from './plugin-net.js'
 import { doorOf } from './bridgeinfo.js'
 import { samePairing } from './pairlink.js'
 
-// Off until bridge 0.10.2 is out: a browser that was never paired cannot know whether its bridge has a door, so the button
-// would raise the browser's question for nothing. Until then a browser with DOOR_TRY = '1' in localStorage has the button;
-// the page never sets it. The key goes away with this constant.
-export const DOOR_OUT = false
-export const DOOR_TRY = 'mote:door-try'
 export const DOOR_PROOF = 'mote:door-proof'
 export const DOOR_NOTE = 'mote:door-note'
 
@@ -22,8 +17,8 @@ const DOOR_SYSTEMS = ['windows', 'linux-x64', 'linux-arm64']
 
 /** May this page ask at all? origin: its own; top: it is no frame; app: inside the Android app, which has its bridge. */
 export const mayAsk = ({ origin, top, app }) => origin === DOOR_ORIGIN && top === true && !app
-/** Is the button there? mark: what DOOR_TRY holds; platform: currentPlatform(): the bridge has a door on Windows and Linux only. */
-export const offersDoor = ({ mark = null, platform = null, out = DOOR_OUT, ...page }) => mayAsk(page) && (out || mark === '1') && DOOR_SYSTEMS.includes(platform)
+/** Is the button there? platform: currentPlatform(): the bridge has a door on Windows and Linux only. */
+export const offersDoor = ({ platform = null, ...page }) => mayAsk(page) && DOOR_SYSTEMS.includes(platform)
 
 /** An answer of the door -> { port, token }, or null for anything that is not exactly one. */
 export function readAnswer (text) {

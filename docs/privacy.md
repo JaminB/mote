@@ -55,7 +55,7 @@ The page also announces to the torrent's own trackers (the ones in its magnet li
 
 The bridge answers only on `127.0.0.1`, and only to a page that holds its token, unless you turn on **lan mode**, sharing or the meeting point.
 
-- **Browsers that connect by themselves** (bridge 0.10.2, Windows and Linux; not released yet): once a page here has shown you a notice about it, the bridge gives its pairing to a page of `https://mote.watch` in a browser of your own user account on the same computer. Nothing about it leaves the computer. While it is on:
+- **Browsers that connect by themselves** (bridge 0.10.2, Windows and Linux): once a page here has shown you a notice about it, the bridge gives its pairing to a page of `https://mote.watch` in a browser of your own user account on the same computer. Nothing about it leaves the computer. While it is on:
   - any program or permitted site on this computer that looks can tell that a Mote bridge runs here, though not get in;
   - anyone who can use a proxy or tunnel you run on this computer can get the pairing, and so can whoever is handed a connection by a program of yours;
   - a sandboxed program of your user account that shares this computer's network (a Flatpak, a container on the host's network) can get it, also when it may not read your files, where the pairing lies too;

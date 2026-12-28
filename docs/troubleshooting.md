@@ -31,7 +31,7 @@ The header says `looking…` or `webrtc` although the bridge runs.
 
 1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link. If the program is gone, [Windows may have removed it](#windows-removed-the-bridge).
 2. Open that link in the browser you use Mote in. Each browser profile pairs once. If the page says that no bridge answers at this link, the link is an old one or that bridge is not running: start the bridge program again, and it opens the right one. If it asks whether to connect to another bridge, press **connect** when the link comes from your own bridge.
-   With bridge 0.10.2 on Windows or Linux you can press **connect to the bridge on this computer** instead (not released yet). If it finds nothing although the bridge runs, use the link. Reasons can be:
+   With bridge 0.10.2 on Windows or Linux you can press **connect to the bridge on this computer** instead. If it finds nothing although the bridge runs, use the link. Reasons can be:
    - The browser does not let mote.watch reach programs on this device. The page says so when it can tell: allow it in the site's settings, left of the address.
    - The bridge has not shown its notice yet, or **browsers on this computer** is off under **settings**, then **network**.
    - Other programs have all three of its ports, for example the bridges of other users of this computer. The same switch then says so and has **try again**.
