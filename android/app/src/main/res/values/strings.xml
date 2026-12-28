@@ -15,6 +15,7 @@
     <string name="no_webview">Mote needs Android System WebView. Install it or turn it on, then try again.</string>
     <string name="old_webview">Android System WebView is too old for Mote. Update it, then try again.</string>
     <string name="page_gone">The page stopped, perhaps because the device ran out of memory.</string>
+    <string name="not_for_mote">Mote opens magnet links, .torrent files and links to a title. This is none of them, or it could not be read.</string>
     <string name="no_browser">No app here opens this link.</string>
     <string name="channel">Working in the background</string>
     <string name="note_playing">Playing</string>

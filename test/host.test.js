@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow, createSaver, createNow, saveFailed, backStep } from '../js/host.js'
+import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow, createSaver, createNow, createTaker, saveFailed, backStep } from '../js/host.js'
 import { readFileSync } from 'node:fs'
 import { linkBase } from '../js/remotes.js'
 import { bridgeNotice } from '../js/onboard.js'
@@ -188,6 +188,51 @@ describe('save a copy', () => {
   })
   it('a backup is there before anything is replaced', () => {
     expect(readFileSync('js/app.js', 'utf8')).toMatch(/if \(!await downloadBytes\(bytes, libFileName\(new Date\(\), 'before-import'\)\)\) throw/)
+  })
+})
+
+describe('what another app handed over', () => {
+  // items: what waits in the app; a file's bytes come in pieces of `piece`
+  const app = (items, piece = 32768) => {
+    const c = { asked: [], on: (_, fn) => { c.say = fn }, ask: async (what, args) => {
+      c.asked.push(what)
+      if (what === 'take.next') return items.shift() ?? null
+      if (!c.bytes || args.at >= c.bytes.length) throw new Error('refused')
+      return btoa(String.fromCharCode(...c.bytes.subarray(args.at, args.at + piece)))
+    } }
+    return c
+  }
+  const ears = () => ({ text: vi.fn(), file: vi.fn(), failed: vi.fn() })
+  it('nothing waits: nothing happens', async () => {
+    const on = ears(); await createTaker(app([]), on)
+    for (const f of Object.values(on)) expect(f).not.toHaveBeenCalled()
+  })
+  it('text at the start, and more when the app says so', async () => {
+    const items = [{ text: 'magnet:?a' }]; const c = app(items); const on = ears()
+    await createTaker(c, on); items.push({ text: 'b' }); await c.say()
+    expect(on.text.mock.calls).toEqual([['magnet:?a'], ['b']])
+  })
+  it('one that comes while another is read is not forgotten', async () => {
+    const items = [{ text: 'a' }]; const c = app(items); const on = ears()
+    on.text.mockImplementationOnce(async () => { items.push({ text: 'b' }); await c.say() })
+    await createTaker(c, on); expect(on.text.mock.calls).toEqual([['a'], ['b']])
+  })
+  it('a file comes in pieces and is the same', async () => {
+    const c = app([{ id: 3, kind: 'torrent', size: 70000 }, { id: 4, kind: 'library', size: 70000 }]); c.bytes = Uint8Array.from({ length: 70000 }, (_, i) => i * 7)
+    const on = ears(); await createTaker(c, on); await c.say()
+    expect(on.file.mock.calls.map(([f]) => f.name)).toEqual(['shared.torrent', 'shared.mote'])
+    expect(new Uint8Array(await on.file.mock.calls[0][0].arrayBuffer())).toEqual(c.bytes)
+    expect(c.asked.filter(w => w === 'take.part')).toHaveLength(6)
+  })
+  it('one that breaks off is said, and the next one still opens', async () => {
+    const items = [{ id: 3, kind: 'torrent', size: 9 }]; const c = app(items); const on = ears()
+    await createTaker(c, on); expect(on.failed).toHaveBeenCalledTimes(1); expect(on.file).not.toHaveBeenCalled()
+    c.bytes = new Uint8Array(0); items.push({ id: 4, kind: 'torrent', size: 9 }); await c.say(); expect(on.failed).toHaveBeenCalledTimes(2)
+    items.push({ text: 'a' }); await c.say(); expect(on.text).toHaveBeenCalledWith('a')
+  })
+  it('the page looks at shared text as at a web page\'s: no link with a key', () => {
+    const app = readFileSync('js/app.js', 'utf8'); const taker = app.slice(app.indexOf('createTaker(takeLine'), app.indexOf('remotes (pad-*.js) */'))
+    expect(taker).toContain('sharedHash(text)'); expect(taker).not.toMatch(/openInput|openLink|linkIn/)
   })
 })
 

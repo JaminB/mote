@@ -1,8 +1,11 @@
 package watch.mote.app
 
+import android.content.ContentValues
 import android.content.Intent
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
@@ -99,6 +102,14 @@ abstract class Screen {
       document.body.append(f)
     })""",
   )
+
+  /** A file that a content provider answers for, gone again after the test's look at it. */
+  protected fun file(bytes: ByteArray, look: (Uri) -> Unit) {
+    val resolver = device.targetContext.contentResolver
+    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, "mote-test-${System.nanoTime()}.bin") })!!
+    resolver.openOutputStream(uri)!!.use { it.write(bytes) }
+    try { look(uri); Thread.sleep(1500) } finally { resolver.delete(uri, null, null) }
+  }
 
   /** A plugin of test/fixtures/android, added as a user does it: the zip, then the question. */
   protected fun install(folder: String, names: List<String>, edit: (String) -> String) {

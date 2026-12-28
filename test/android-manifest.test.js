@@ -41,6 +41,11 @@ describe('scripts/android-manifest.mjs', () => {
   it('refuses another exported part, also one that does not say', () => {
     for (const x of ['true', '']) expect(problems(tree({ app: part('provider', x) }), 'github', 'debug')).toEqual(['exports the provider x.Y'])
   })
+  it('refuses what no other app should hand over', () => {
+    const data = (k, v) => `            E: data (line=40)\n              A: ${ns}:${k}(0x01010027)="${v}" (Raw: "${v}")`
+    expect(problems(tree({ app: [data('scheme', 'magnet'), data('mimeType', 'text/plain')].join('\n') }), 'play', 'debug')).toEqual([])
+    expect(problems(tree({ app: [data('scheme', 'file'), data('mimeType', '*/*'), data('host', 'mote.watch')].join('\n') }), 'play', 'debug')).toEqual(['takes scheme file from other apps', 'takes mimeType */* from other apps', 'takes host mote.watch from other apps'])
+  })
   it('refuses backup, plain http everywhere and a release that can be debugged', () => {
     expect(problems(release({ backup: 'true' }), 'github', 'release')).toEqual(['lets its data be backed up'])
     expect(problems(tree({ app: `        A: ${ns}:usesCleartextTraffic(0x010104ec)=true` }), 'github', 'debug')).toEqual(['allows plain http everywhere'])

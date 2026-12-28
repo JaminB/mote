@@ -3,7 +3,7 @@
 //   node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release>
 //
 // Reads the manifest out of the APK itself, so a permission or a part that a library brings along is seen too, and exits 1 when:
-// it asks for a permission not listed here, exports anything but the one screen, lets its data be backed up, is a release that
+// it asks for a permission not listed here, exports anything but the one screen, takes anything unlisted from other apps, lets its data be backed up, is a release that
 // can be debugged, has the other build's name, or is signed with the wrong key: the public test key (android/debug.keystore.txt)
 // belongs to debug builds alone. A Play build with an updater in it could be taken off the store.
 import { execFileSync } from 'node:child_process'
@@ -15,6 +15,8 @@ export const PERMISSIONS = { all: ['INTERNET', ...OUT_OF_SIGHT].map(p => 'androi
 export const EXPORTED = ['watch.mote.app.MainActivity']
 export const IDS = { debug: 'watch.mote.app.debug', release: 'watch.mote.app' }
 export const TEST_KEY = 'a425ae5a0d184400ff718069687ffffd319fc5b74c737c5836d0733fb6dbec02' // SHA-256 of the certificate in android/debug.keystore
+// what other apps may hand to that screen (Arrivals)
+export const HANDED = ['scheme magnet', 'scheme content', 'mimeType application/x-bittorrent', 'mimeType application/x-mote-library', 'mimeType text/plain']
 const PARTS = new Set(['activity', 'activity-alias', 'service', 'receiver', 'provider'])
 
 // `aapt2 dump xmltree` text -> [{ name, attrs: { 'android:name' or name: value } }], in the file's order
@@ -44,6 +46,9 @@ export function problems (tree, channel, build) {
   }
   for (const e of els.filter(e => PARTS.has(e.name))) {
     if (e.attrs['android:exported'] !== 'false' && !EXPORTED.includes(e.attrs['android:name'])) out.push(`exports the ${e.name} ${e.attrs['android:name']}`)
+  }
+  for (const e of els.filter(e => e.name === 'data')) {
+    for (const [k, v] of Object.entries(e.attrs)) if (!HANDED.includes(`${k.replace('android:', '')} ${v}`)) out.push(`takes ${k.replace('android:', '')} ${v} from other apps`)
   }
   const a = app[0].attrs
   if (a['android:allowBackup'] !== 'false') out.push('lets its data be backed up')

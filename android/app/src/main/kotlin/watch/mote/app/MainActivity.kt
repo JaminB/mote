@@ -49,6 +49,8 @@ class MainActivity : Activity() {
   private var files: Files? = null // this page's
   private var side: Work.Screen? = null // this page's, too
   private val full = FullScreen(this)
+  private val arrivals = Arrivals(this, ::arrived)
+  private var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
   private val app get() = application as MoteApp
 
   override fun onCreate(state: Bundle?) {
@@ -62,7 +64,21 @@ class MainActivity : Activity() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
     }
+    if (state == null) arrivals.take(intent) // else Android made the screen anew, and the intent is an old one
     open()
+  }
+
+  override fun onNewIntent(intent: Intent?) {
+    super.onNewIntent(intent)
+    arrivals.take(intent)
+  }
+
+  /** Something from another app waits: the page asks for it at its start, and when it hears of it. No address is ever made of it. */
+  private fun arrived() {
+    val view = web ?: return
+    full.leave()
+    if (view.url?.substringBefore('#') == Page.HOME) line?.postMessage(Call.event("take", emptyMap()))
+    else view.loadUrl(Page.HOME) // the documentation, or this device as a remote
   }
 
   @SuppressLint("GestureBackNavigation") // for Android 12 and older; newer ones use the callback above
@@ -205,8 +221,7 @@ class MainActivity : Activity() {
         return true
       }
     }
-    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save now")
-    var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
+    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save now take")
     val tell = { it: String -> if (web === view) line?.postMessage(it) }
     val f = Files(this, pairing, app.work::copies) { tell(it) }
     files = f
@@ -230,7 +245,7 @@ class MainActivity : Activity() {
           if (call.what == "now.state") {
             app.work.playing(call.args["playing"] == true, call.args["at"] as? Long ?: 0)
             call.ok(null)
-          } else f.call(call),
+          } else arrivals.call(call) ?: f.call(call),
         )
       }
     }
@@ -245,6 +260,7 @@ class MainActivity : Activity() {
     val view = web ?: return
     web = null
     full.leave()
+    line = null
     files?.end()
     files = null
     side?.let(app.work::detach)

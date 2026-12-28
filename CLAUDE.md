@@ -442,7 +442,7 @@ js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a cle
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
-js/host.js      the Android app around the page: its bridge's address, saving a copy, the back button, its updates; null in a browser (tested)
+js/host.js      the Android app around the page: its bridge's address, saving a copy, what other apps hand over, the back button, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
 js/front.js     the front page (home with no bridge and an empty library, and `#/about`): its parts, their order and every word (tested)
@@ -618,10 +618,10 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
                 `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
-                `Background` (what goes on out of sight)
+                `Background` (what goes on out of sight), `Incoming` and `Inbox` (what other apps hand over)
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
                 `Files` (Android's
-                dialogs), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                dialogs), `Arrivals` (intents of other apps), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
                 emulator's WebView against a stand-in server that is only in the test APK
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
@@ -732,8 +732,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Up to Android 10 other apps can change files on the shared storage, so the cache and kept files lie in `filesDir` there while it
   has room (`Place`); the choice is made once and written in `filesDir/place`. With the chosen one away nothing starts:
   the bridge would forget its files.
-* The top window opens only the pages in the APK (`Links.decide`); other https sites open in the browser, http and
-  everything else nowhere, frames open nothing.
+* The top window opens only the pages in the APK (`Links.decide`); other http and https sites open in the browser when the user
+  presses, everything else nowhere (this device's own addresses above all), frames open nothing.
+* What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 32 MB, known by
+  their first bytes (`Incoming`). It waits in the app until the page takes it (`take.next`, once); no address is ever made of it. The page
+  reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
@@ -769,7 +772,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `com.android.webview`, same version) the AC-3 converter hung each time, for a reason not known. Never tried in it: a long film, a real swarm, a night in deep
   sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
   under it. Not in it yet: the camera (no page asks for one), the lock screen's
-  and a headset's buttons, opening links from other apps, updates. Nothing is copied to a new phone.
+  and a headset's buttons, updates. What other apps hand over came from `adb` and from the test itself, never from
+  a real browser or file manager; a `.mote` file is offered to Mote only where the other app knows its type, else use import. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses
