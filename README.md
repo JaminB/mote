@@ -2,9 +2,9 @@
 
 Mote is a small media center for BitTorrent, made for watching and listening. Paste a magnet link or open a `.torrent` file and it starts playing while it downloads. What you add sorts itself, from file names and tags, into films, shows (by season and episode), music (by album) and audiobooks, with posters and details looked up for you. Mote remembers where you stopped and plays the next episode. It has a search with filters, subtitles, a phone remote, a fix for sound your browser cannot play, and plugins that add places to search.
 
-**Open it:** [jaminb.github.io/mote](https://jaminb.github.io/mote/)
+**Open it:** [mote.watch](https://mote.watch/) (its first address, [jaminb.github.io/mote](https://jaminb.github.io/mote/), still works; with the bridge, mote.watch needs bridge 0.10.1)
 
-**Read how to use it:** [the documentation](https://jaminb.github.io/mote/docs/), also in [`docs/`](docs/README.md): getting started, the library and search, playing, remotes, plugins, backups and offline use, the bridge, other devices and sharing, privacy, troubleshooting, and a page for developers.
+**Read how to use it:** [the documentation](https://mote.watch/docs/), also in [`docs/`](docs/README.md): getting started, the library and search, playing, remotes, plugins, backups and offline use, the bridge, other devices and sharing, privacy, troubleshooting, and a page for developers.
 
 ## How it is built
 

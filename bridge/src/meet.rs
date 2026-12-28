@@ -206,6 +206,7 @@ mod tests {
             ip: ip.parse().unwrap(),
             mask: mask.parse().unwrap(),
             internal: false,
+            mac: None,
         }
     }
 

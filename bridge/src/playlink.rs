@@ -13,7 +13,7 @@
 
 use crate::{
     nearby::{
-        bid_ok, commitment, derive_with, hex, mac, mac_ok, object, on_link, pid_ok, random,
+        bid_ok, commitment, derive_with, hex, mac, mac_ok, object, on_route, pid_ok, random,
         sent_name, tag_msg, text, unhex, Host, KeyPair, Net, Parties, KNOCK_BODY_LIMIT,
     },
     share::{clean_name, v4_cgnat},
@@ -524,11 +524,11 @@ pub fn ways(
     all.into_iter()
         .filter_map(|to| {
             let from = if v4_cgnat(to) {
-                tailscale.filter(|m| *m != to)?
+                tailscale.filter(|m| *m != to && route(to) == Some(IpAddr::V4(*m)))?
             } else {
-                on_link(nets, to).filter(|n| n.ip != to)?.ip
+                on_route(nets, to, route(to))?
             };
-            (route(to) == Some(IpAddr::V4(from))).then_some((to, from))
+            Some((to, from))
         })
         .collect()
 }
@@ -1102,6 +1102,20 @@ pub mod tests {
         assert!(ways(pc, None, None, home, vpn).is_empty());
         // itself
         assert!(ways(mine, Some(my_ts), Some(my_ts), home, route).is_empty());
+        // a VPN's /24 inside the office's /16, whichever is listed first
+        let net = |i: &str, m: &str| Net {
+            ip: ip(i),
+            mask: ip(m),
+        };
+        let wg = net("10.8.1.2", "255.255.255.0");
+        let eth = net("10.8.0.1", "255.255.0.0");
+        let to = ip("10.8.1.33");
+        for nets in [[wg, eth], [eth, wg]] {
+            let by = |a: Net| move |_: Ipv4Addr| Some(IpAddr::V4(a.ip));
+            assert_eq!(ways(to, None, None, &nets, by(wg)), [(to, wg.ip)]);
+            assert_eq!(ways(to, None, None, &nets, by(eth)), [(to, eth.ip)]);
+            assert!(ways(wg.ip, None, None, &nets, by(eth)).is_empty(), "itself");
+        }
     }
 
     /// `claim` itself: past an address that is not the bridge, the reveal again when its answer was

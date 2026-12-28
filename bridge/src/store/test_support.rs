@@ -145,7 +145,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         session: test_session(d, None).await,
         token: String::new(),
         port: 0,
-        origin: String::new(),
+        origins: Vec::new(),
         lan: false,
         site_port: None,
         store: Store::new(dirs, true, limit),

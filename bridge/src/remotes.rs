@@ -10,7 +10,7 @@
 //! object of at most 16 MiB. Loopback is reachable only through `Scope::TestLoopback`, which exists
 //! under `cfg(test)`.
 
-use crate::nearby::{bid_ok, on_link, Net, Window};
+use crate::nearby::{bid_ok, on_route, Net, Window};
 use crate::netguard::{port_ok, v4_private};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
@@ -189,8 +189,7 @@ pub fn learn_home(
 /// (`route`: `local_ip_toward(to)`). A home address elsewhere is not asked: behind a VPN or a gateway the
 /// same numbers are other people's machines.
 pub fn via_home(route: Option<IpAddr>, nets: &[Net], to: Ipv4Addr) -> Option<Ipv4Addr> {
-    let mine = on_link(nets, to)?.ip;
-    (route == Some(IpAddr::V4(mine))).then_some(mine)
+    on_route(nets, to, route)
 }
 
 /// The addresses `r` should keep after its list, which came from `from`, named the home address `said`,
@@ -1684,6 +1683,19 @@ mod tests {
         );
         assert_eq!(via_home(from("192.168.1.5"), &nets, mine), None, "itself");
         assert_eq!(via_home(from("192.168.1.5"), &[], to), None);
+        // a VPN's /24 inside the office's /16, whichever is listed first
+        let net = |i: &str, m: &str| Net {
+            ip: i.parse().unwrap(),
+            mask: m.parse().unwrap(),
+        };
+        let wg = net("10.8.1.2", "255.255.255.0");
+        let eth = net("10.8.0.1", "255.255.0.0");
+        let to = "10.8.1.33".parse().unwrap();
+        for nets in [[wg, eth], [eth, wg]] {
+            assert_eq!(via_home(from("10.8.1.2"), &nets, to), Some(wg.ip));
+            assert_eq!(via_home(from("10.8.0.1"), &nets, to), Some(eth.ip));
+            assert_eq!(via_home(from("10.8.0.1"), &nets, wg.ip), None, "itself");
+        }
     }
 
     #[tokio::test]

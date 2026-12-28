@@ -39,6 +39,7 @@ describe('checkNearby', () => {
       asks: true,
       here: true,
       allowed: true,
+      elsewhere: false,
       port: true,
       held: 0,
       lends: false,
@@ -59,7 +60,7 @@ describe('checkNearby', () => {
     for (const v of [null, 7, [], {}, { available: false }, JSON.parse('{"__proto__":{"available":true}}')]) expect(checkNearby(v)).toBe(null)
   })
   it('stands anything missing or odd', () => {
-    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, port: false, held: 0, lends: false, pairs: [], blocked: [], asking: [], out: [] })
+    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, elsewhere: false, port: false, held: 0, lends: false, pairs: [], blocked: [], asking: [], out: [] })
     expect(model({ name: 7, net: [], held: -1, visible: 1, pairs: {}, blocked: 'x' })).toMatchObject({ name: '', here: false, held: 0, visible: false, pairs: [], blocked: [] })
   })
   it('leaves out requests it could not show honestly', () => {
@@ -233,6 +234,15 @@ describe('the owner’s side', () => {
     [{ net: { here: '10.0.0.0/24', allowed: false } }, 'Not visible on this network.', 'make visible here', { here: true }],
     [{ asks: false }, 'Not taking requests.', 'take requests', { asks: true }]
   ])('%j', (over, text, label, change) => expect(nearbyLine(model(over))).toEqual({ text, act: { label, change } }))
+  it('says so when it is visible on another network of this computer', () => {
+    const net = allowed => ({ net: { here: '10.0.0.0/24', allowed, elsewhere: true } })
+    const hide = { label: 'hide', change: { visible: false } }
+    const not = nearbyLine(model(net(false)))
+    expect(not).toMatchObject({ act: hide, more: { label: 'make visible here', change: { here: true } } })
+    expect(not.text).toMatch(/^Not visible on this network, but visible on another one/)
+    expect(nearbyLine(model(net(true)))).toMatchObject({ text: expect.stringMatching(/^Visible as DESK-PC, on this network and on another one/), act: hide })
+    expect(nearbyLine(model({ ...net(false), visible: false })).text).toMatch(/^Hidden/)
+  })
   it('offers nothing it cannot do', () => {
     expect(nearbyLine(model({ port: false }))).toEqual({ text: 'Another program uses the discovery port, so this bridge cannot be found. Links still work.', act: null })
     expect(nearbyLine(model({ net: { here: null, allowed: false } })).act).toBe(null)

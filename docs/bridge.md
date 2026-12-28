@@ -44,7 +44,7 @@ If you downloaded the macOS file with a browser instead, macOS blocks it. Clear 
 ## First start and pairing
 
 1. Run the program. On Windows, macOS and Linux a release build started without flags first installs itself for your user (no administrator rights), turns on start at login, and starts the installed copy. Windows may ask whether to allow it on networks: it asks for the installed program. This first start has not yet been run as a release build on any system.
-2. The bridge opens a tab in your default browser with its pairing link, `https://jaminb.github.io/mote/#b=<port>.<token>`. Opening that link pairs that browser with the bridge. The header's dot turns to `bridge`.
+2. The bridge opens a tab in your default browser with its pairing link, `https://mote.watch/#b=<port>.<token>` (a bridge before 0.10.1 opens `https://jaminb.github.io/mote/` instead). Opening that link pairs that browser with the bridge. The header's dot turns to `bridge`.
 3. If no tab opened, or you want to pair another browser or profile, open the link the bridge printed in its window there.
 
 Only the pairing link pairs a browser. **I’ve started it** on the home page does not: it only looks again for a bridge this browser is already paired with (after you started one that was not running).
@@ -181,11 +181,11 @@ To go back to an older version, see [Troubleshooting](troubleshooting.md#going-b
 
 ## Start flags
 
-Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` or `--autostart` runs where it is instead of installing itself (`--install` overrides that), and so does any copy started with `--no-install` or with the environment variable `MOTE_NO_INSTALL` set.
+Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` or `--autostart` runs where it is instead of installing itself (`--install` overrides that), and so does any copy started with `--no-install` or with the environment variable `MOTE_NO_INSTALL` set. A value follows its flag after a space, not after `=`: from 0.10.1 on, `--site` and the three folder flags stop the start with an error when their value is missing.
 
 | Flag | What it does |
 | --- | --- |
-| `--site <url>` | The page to pair with. Default: the hosted site. For a copy of the page you serve yourself. |
+| `--site <url>` | The page to pair with, and then the only one the bridge answers. Default: the hosted site, at both its addresses (`mote.watch`, from 0.10.1 on, and `jaminb.github.io/mote`). For a copy of the page you serve yourself. It holds for this run only: a bridge that starts at login starts without it and answers the hosted site again. |
 | `--no-open` | Do not open a browser tab. |
 | `--lan` | LAN mode for this run: listen on every network, so phones on your network can use it with its link. The page cannot turn it off. |
 | `--cache-limit <size>` | The cache limit, such as `500MB` or `1.5GiB`. The page cannot change it while this is given. |
