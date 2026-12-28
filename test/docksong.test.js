@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { about, setOrder, asked, plays, failed, cameBack, leave, heldOf, rename } from '../js/docksong.js'
+import { about, setOrder, asked, hold, plays, failed, cameBack, leave, heldOf, rename } from '../js/docksong.js'
 import { newOrder, next, queueAdd, passOf, upcoming } from '../js/playorder.js'
 import { pack, unpack, hearAgain } from '../js/comeback.js'
 import { entriesOf, everyEntry, idsAfter, keepPlace, spareNo, standAt } from '../js/listview.js'
@@ -23,6 +23,14 @@ describe('which song the dock is about', () => {
     expect(s.kept).toBeNull()
     plays(s, file(list[1]), order)
     expect(about(s)).toEqual({ from: 'play', h: H(2), i: 0, order })
+  })
+  it('a pause holds what is on its way, play lets it go, and the next one asked for is not held', () => {
+    const s = empty()
+    hold(s, true); expect(s.opening).toBeNull()
+    asked(s, { ...file(list[1]), order: from(1) }); const o = s.opening
+    hold(s, true); expect(s.opening).toBe(o); expect(o.held).toBe(true); expect(about(s).h).toBe(H(2))
+    hold(s, false); expect(o.held).toBe(false)
+    hold(s, true); asked(s, { ...file(list[1]), order: from(1) }); expect(s.opening.held).toBeFalsy()
   })
   it('a file played without having been announced ends the song that came back', () => {
     const s = back(0)

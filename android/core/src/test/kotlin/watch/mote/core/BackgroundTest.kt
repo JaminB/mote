@@ -62,6 +62,19 @@ class BackgroundTest {
     assertEquals("in sight it does", setOf(PLAYBACK), b.visible(true, 23 * minute).kinds)
   }
 
+  @Test fun `a press on play renews the ten minutes until the page has answered`() {
+    b.look(film, 0)
+    b.look(held, minute)
+    b.visible(false, minute)
+    b.pressed(11 * minute + 1) // over since a moment, but nobody has looked
+    assertEquals(setOf(PLAYBACK), b.look(held, 11 * minute + 2).kinds)
+    assertEquals(setOf(PLAYBACK), b.look(film, 11 * minute + 3).kinds)
+    b.look(held, 12 * minute)
+    assertEquals(emptySet<Background.Kind>(), b.look(held, 22 * minute).kinds)
+    b.pressed(22 * minute)
+    assertEquals("one that is gone does not come back", emptySet<Background.Kind>(), b.look(held, 22 * minute).kinds)
+  }
+
   @Test fun `a pause alone begins nothing`() {
     assertEquals(emptySet<Background.Kind>(), b.look(held, 0).kinds)
     assertEquals(emptySet<Background.Kind>(), b.visible(false, 1).kinds)

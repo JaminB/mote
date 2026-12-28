@@ -264,11 +264,11 @@ describe('what plays, for the app', () => {
     tell(true, 5, true); tell(false, 6, true); tell(false, 6, true); tell(false, 0, false); tell(false, 0)
     expect(c.heard.map(h => h.slice(1))).toEqual([[true, 5], [false, 6, 'held'], [false, 0]])
   })
-  it('hears the user\'s stop and play, and that the page is out of sight and back; nothing else', () => {
-    const on = { pause: vi.fn(), play: vi.fn(), leave: vi.fn(), seen: vi.fn() }; const c = line(); createNow(c, on)
+  it('hears the user\'s pause, stop and play, and that the page is out of sight and back; nothing else', () => {
+    const on = { pause: vi.fn(), stop: vi.fn(), play: vi.fn(), leave: vi.fn(), seen: vi.fn() }; const c = line(); createNow(c, on)
     for (const v of [null, {}, { do: 'dance' }, { do: 'constructor' }]) c.say(v)
-    expect([on.pause, on.play, on.leave, on.seen].flatMap(f => f.mock.calls)).toEqual([])
-    c.say({ do: 'pause' }); c.say({ do: 'play' }); c.say({ do: 'leave' }); c.say({ do: 'seen' })
+    expect([on.pause, on.stop, on.play, on.leave, on.seen].flatMap(f => f.mock.calls)).toEqual([])
+    c.say({ do: 'pause' }); c.say({ do: 'stop' }); c.say({ do: 'play' }); c.say({ do: 'leave' }); c.say({ do: 'seen' })
     for (const f of Object.values(on)) expect(f).toHaveBeenCalledTimes(1)
   })
 })

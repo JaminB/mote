@@ -78,7 +78,7 @@ class WorkTest : OnScreen() {
     home()
     button("Stop")
     until("stop did not end it") { !runs() && notes.isEmpty() }
-    assertEquals("\"leave,seen,leave,pause\"", now("window.__said.join()"))
+    assertEquals("\"leave,seen,leave,stop\"", now("window.__said.join()"))
     back()
     Thread.sleep(6000)
     assertFalse("it began again by itself", runs())
@@ -125,6 +125,8 @@ class WorkTest : OnScreen() {
     playing(true)
     until("the next film has none") { runs() && notes.isNotEmpty() }
     playing(false)
+    until("it says that something plays, or can be played on", 5) { title() == "Nothing playing" }
+    assertEquals(listOf("Stop"), buttons())
     until("it stayed after the film") { !runs() && notes.isEmpty() }
   }
 

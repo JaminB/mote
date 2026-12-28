@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete, songNear } from '../js/viewing.js'
+import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, wishes, inHand, createLeaseSender, streamingIncomplete, songNear } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -166,6 +166,25 @@ describe('wishes', () => {
     [{ paused: true, player: { holding: true, want: true } }, true], [{ paused: true, player: { holding: true, want: false } }, false],
     [{ paused: true, player: { holding: false, want: true } }, false], [undefined, false]
   ])('%o: %s', (player, yes) => expect(wishes(player)).toBe(yes))
+})
+
+describe('inHand: what the app is told of the film, the dock and what is on its way to it', () => {
+  const film = { paused: true }; const dock = { on: false }
+  const says = (o, playing, held) => expect(inHand(o)).toEqual({ playing, held })
+  it('nothing there', () => { says({}, false, false); says(undefined, false, false) })
+  it('a song that is still being opened plays; paused, it is held and arrives so, whatever is there beside it', () => {
+    says({ opening: {} }, true, false)
+    says({ opening: { held: true } }, false, true)
+    says({ opening: { held: true }, dock: { on: false, ended: true } }, false, true)
+    says({ opening: { held: true }, dock: { on: true } }, true, false) // the one before it sounds on
+  })
+  it('a film or a song that is paused is held; one that ended or failed is neither', () => {
+    says({ film: { paused: false } }, true, false); says({ film }, false, true); says({ film: { phase: 'start', wantPlay: false } }, false, true)
+    says({ film: { ...film, ended: true } }, false, false); says({ film: { ...film, failed: true } }, false, false)
+    says({ dock: { on: true } }, true, false); says({ dock }, false, true)
+    says({ dock: { ...dock, ended: true } }, false, false); says({ dock: { on: true, failed: true } }, false, false)
+  })
+  it('a film that ended is not the dock\'s to play on', () => says({ film: { ...film, ended: true }, dock }, false, false))
 })
 
 describe('playerState', () => {
