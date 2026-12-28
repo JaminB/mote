@@ -151,7 +151,8 @@ class FilesTest : OnScreen() {
     assertEquals("\"#/movies\"", now("location.hash"))
     back()
     until("back did not go back") { now("location.hash").trim('"') in listOf("", "#/") }
-    now("location.href = '/docs/'; 0")
+    button("location.href = '/docs/'") // with a press: back passes over a page that nobody touched
+    press()
     until("no documentation") { now("document.readyState + location.pathname") == "\"complete/docs/\"" }
     back()
     until("back did not leave the documentation") { now("document.readyState + location.pathname") == "\"complete/\"" }
