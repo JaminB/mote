@@ -95,9 +95,11 @@ export const LOOK_TEXT = {
   tabs: ' Close other Mote tabs if this stays.',
   held: 'Mote looks for the bridge again when what plays or downloads here is over.'
 }
-/** The words while a paired page has no bridge. held: something plays or downloads in this page, which a switch would break. silent:
- * said after a while instead of the line about other tabs (inside the Android app). */
-export const lookWords = ({ waited = 0, held = false, silent = '' } = {}) => silent && !held ? (waited < 20000 ? LOOK_TEXT.line : silent) : held ? LOOK_TEXT.held : (waited < 60000 ? LOOK_TEXT.line : LOOK_TEXT.silent) + (waited < 20000 ? '' : LOOK_TEXT.tabs)
+const lookLine = waited => (waited < 60000 ? LOOK_TEXT.line : LOOK_TEXT.silent) + (waited < 20000 ? '' : LOOK_TEXT.tabs)
+/** The words while a paired page has no bridge. held: something plays or downloads in this page, which a switch would break;
+ * refused: what to say when it answers and refuses this address (oldbridge.js), '' when it does not;
+ * silent: said after a while instead of the lines for a browser (inside the Android app). */
+export const lookWords = ({ waited = 0, held = false, refused = '', silent = '' } = {}) => held ? LOOK_TEXT.held : refused || (silent && waited >= 20000 ? silent : lookLine(waited))
 
 /**
  * Looks for the paired bridge until it is there. io: { paired(), connected(), blocked() -> not now (out of sight, or
