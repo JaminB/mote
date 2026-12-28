@@ -104,6 +104,7 @@ const PAD_STORE = 'mote:pads'
 const PHONE_STORE = 'mote:pad' // the remote's own record: the Motes this device controls (remote/remote.js STORE)
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const MEET = { word: null, none: 0, busy: false } // meetHint's memory, and when a bridge last had no meeting point
+const HANDED = { dlg: null, next: null } // what another app sent (askHanded): the question on the screen, and what waits for another dialog
 const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
 // the remote mode's ring (padRing): the box, what watches its target's size, and the target it is on
 const padRingEl = h('div', { id: 'padring', 'aria-hidden': 'true', hidden: true })
@@ -9231,7 +9232,6 @@ if ('launchQueue' in window) {
 // The same from the Android app: what another app handed to it, never a link that carries a key (handed.js).
 // Any app in front can send something without a press here, so: one question, a newer one in its place, and before the answer nothing is in
 // the library, no tracker is asked, no swarm joined, and what plays goes on. A dialog the user has open is not taken away for it.
-const HANDED = { dlg: null, next: null }
 function askHanded (name, run) {
   const open = $('#modal').firstElementChild
   if (open && open !== HANDED.dlg) {
