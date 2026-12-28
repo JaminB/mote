@@ -21,7 +21,7 @@ Neither the page nor the bridge has analytics or telemetry.
 
 ### The page itself
 
-The page and these documents load from GitHub Pages (`jaminb.github.io`), which sees your address and which files are fetched, as any web host does. Share links keep the torrent in the part of the address after `#`, which browsers never send to a server.
+The page and these documents load from GitHub Pages (`mote.watch`, or `jaminb.github.io`), which sees your address and which files are fetched, as any web host does. Share links keep the torrent in the part of the address after `#`, which browsers never send to a server.
 
 One exception: when you share a link into the installed app from another app, the platform puts it in the address's query. The app moves it out at once and its service worker keeps it from reaching the server, but if the service worker is not in place that one request carries it to GitHub Pages.
 
