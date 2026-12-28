@@ -6,8 +6,8 @@
 //! Whoever is refused, for whatever reason, sees the connection close and not a byte. So this reads the request
 //! itself: hyper answers what it cannot parse.
 
-use crate::api::App;
 use crate::owner::No;
+use crate::App;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
