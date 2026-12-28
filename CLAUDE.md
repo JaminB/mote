@@ -822,8 +822,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `fader.end`, and a pause pauses first, or the end is heard at full volume. A song left by hand goes quiet with `decks.leave`. The listener's volume
   is `decks.volume`, the page's own part of it (sleep timer) `decks.level`: never set `audio.volume`. A volume below full stays, so the dock says it (`DS.vol`).
   A film does not stop the dock (it never did); it ends a fade. The song after it is named in the lease's `next` in the last
-  90 s of the one that plays. Not
-  tried on a phone or in a browser yet. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  90 s of the one that plays. Seen in
+  headless Chrome only, not tried on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
