@@ -243,33 +243,38 @@ pub fn none() {
 }
 
 /// Open `<data>/bridge.log` and write what was kept so far. A file that cannot be opened is said
-/// once on stderr; the bridge runs on without one.
+/// once on stderr; the bridge runs on without one. In an app the next `start` of the bridge tries again.
 pub fn start(data: &Path) {
+    start_in(data, &SINK, &OUT);
+}
+
+fn start_in(data: &Path, sink: &Mutex<Sink>, out: &'static OnceLock<Mutex<Out>>) {
     let path = data.join(FILE);
     let file = match open(&path) {
         Ok(f) => f,
         Err(e) => {
             eprintln!(
-                "log: could not open {} ({e}); no log file in this run",
+                "log: could not open {} ({e}); no log file for now",
                 path.display()
             );
             FAILED.store(true, Ordering::SeqCst);
-            none();
+            // lines are still kept, at most `EARLY`
             return;
         }
     };
     let len = file.metadata().map_or(0, |m| m.len());
-    if OUT
+    if out
         .set(Mutex::new(Out::new(path, Some(file), len)))
         .is_err()
     {
         return; // started already
     }
     let (tx, rx) = mpsc::sync_channel::<String>(QUEUE);
+    FAILED.store(false, Ordering::SeqCst);
     let spawned = std::thread::Builder::new()
         .name("mote-log".into())
-        .spawn(move || writer(rx, OUT.get().expect("set above")));
-    let mut s = sink();
+        .spawn(move || writer(rx, out.get().expect("set above")));
+    let mut s = sink.lock().unwrap_or_else(|e| e.into_inner());
     if spawned.is_err() {
         s.state = State::Off;
         return;
@@ -1540,6 +1545,26 @@ mod tests {
         s.open(tx, 0);
         s.accept(Level::Info, "no", B, 0);
         assert_eq!(rx.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_log_that_could_not_be_opened_is_opened_by_a_later_start() {
+        static S: Mutex<Sink> = Mutex::new(Sink::new());
+        static O: OnceLock<Mutex<Out>> = OnceLock::new();
+        let d = std::env::temp_dir().join(format!("mote-log-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        start_in(&d, &S, &O); // no such directory
+        S.lock().unwrap().accept(Level::Info, "before", B, 0);
+        assert!(O.get().is_none());
+        std::fs::create_dir_all(&d).unwrap();
+        start_in(&d, &S, &O);
+        S.lock().unwrap().accept(Level::Info, "after", B, 0);
+        let whole = |t: &str| t.contains("before") && t.contains("after");
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !std::fs::read_to_string(d.join(FILE)).is_ok_and(|t| whole(&t)) {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
