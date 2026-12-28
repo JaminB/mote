@@ -7,7 +7,7 @@
 // (a list that holds a file more than once). The place in the song is not here:
 // the library has it. `heard` would be a line for every song of a large library, so only what differs from "all up to `at`"
 // is stored: m, songs before it not heard; e, songs after it heard already. Without order or queue there is no key.
-import { BACK_MAX, QUEUE_MAX } from './playorder.js'
+import { BACK_MAX, QUEUE_MAX, settled } from './playorder.js'
 
 export const NOW_KEY = 'mote:now'
 export const NOW_MAX = 64 * 1024 // characters
@@ -34,6 +34,7 @@ function oddOnes (order, pass) {
  */
 export function pack ({ order, queue }, facts = () => ({})) {
   if (!order && !queue.length) return ''
+  if (order) order = settled(order) // a song that never came is not the one to come back to
   const { pass = null, picks = [] } = order ? facts() : {}
   const write = full => {
     const r = []; const places = new Map()
@@ -97,18 +98,31 @@ export function hearAgain (order, odd, pass) {
 
 /**
  * Without the songs of torrents that left the library. gone(h). The song itself gone: no order, the queue stays.
+ * The place in the list gone: the last list song heard before it, else the song itself, stands in for it.
  * -> { order, queue }, null when nothing changes.
  */
 export function without ({ order, queue }, gone) {
   const stay = list => list.some(s => gone(s.h)) ? list.filter(s => !gone(s.h)) : list
   const was = { order, queue }
   queue = stay(queue)
+  if (order?.lost?.id) order = gone(order.lost.h) ? { ...order, lost: true } : gone(order.now.h) ? settled(order) : order
   if (order && gone(order.now.h)) order = null
   else if (order) {
     const back = stay(order.back); const ahead = stay(order.ahead)
-    if (back !== order.back || ahead !== order.ahead) order = { ...order, back, ahead }
+    let { at, first } = order
+    if (gone(at.h)) {
+      const s = back.findLast(x => !x.q) || order.now
+      at = { id: s.q ? s.h + ':' + s.i : s.id, h: s.h, i: s.i }
+    }
+    if (gone(named(first).h)) first = at.id
+    if (back !== order.back || ahead !== order.ahead || at !== order.at || first !== order.first) order = { ...order, back, ahead, at, first }
   }
   return order === was.order && queue === was.queue ? null : { order, queue }
+}
+
+/** Written by a newer Mote: not read, and not dropped until there is something to write. */
+function newer (text) {
+  try { return JSON.parse(text)?.v > VERSION } catch { return false }
 }
 
 /** The key in this browser. storage: localStorage or a stand-in. Every failure is silent: this is never worth a word. */
@@ -120,7 +134,8 @@ export function createKeeper (storage) {
     read (newId) {
       let text = null
       try { text = storage.getItem(NOW_KEY) } catch { /* no storage */ }
-      return text == null ? null : unpack(text, newId)
+      if (text == null) return null
+      return newer(text) ? { order: null, queue: [], odd: null } : unpack(text, newId)
     },
     /** This is what the key holds already: a tab that only opened writes nothing over another's. */
     seen ({ order, queue }) { last = { order, queue } },

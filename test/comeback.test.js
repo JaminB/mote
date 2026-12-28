@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { NOW_KEY, NOW_MAX, pack, unpack, hearAgain, without, createKeeper } from '../js/comeback.js'
-import { newOrder, next, passOf, queueAdd, QUEUE_MAX, BACK_MAX } from '../js/playorder.js'
+import { newOrder, next, prev, missed, passOf, queueAdd, QUEUE_MAX, BACK_MAX } from '../js/playorder.js'
 import { MemStorage } from './storage.js'
 
 const H = n => n.toString(16).padStart(40, '0')
@@ -80,7 +80,7 @@ describe('a damaged or foreign value is dropped whole', () => {
   it('any part that is not what it should be', () => {
     for (const text of ['', 'x', 'null', '[]', '1', '"a"', '{}', null, undefined, 7]) expect(unpack(text, newId)).toBeNull()
     const bad = {
-      v: [0, 2, '1'],
+      v: [0, '1'],
       r: [null, {}, ['x'], [H(1) + 'A'], [7]],
       c: [7, null, {}],
       s: [-1, 1.5, 2 ** 32, '1', null],
@@ -116,6 +116,55 @@ describe('without: torrents that left the library', () => {
   })
 })
 
+describe('without: no removed hash is left in the stored text', () => {
+  const [a, b, c, d] = [1, 2, 3, 4].map(k => songs(1, H(k))[0])
+  const text = (order, gone, queue = []) => { const left = without({ order, queue }, h => h === gone.h); return [left, pack(left, factsOf([a, b, c, d].filter(s => s !== gone), left.order))] }
+  it('the place in the list: the last list song heard before it, else the song itself', () => {
+    const queued = { id: 'q1', h: d.h, i: 0, q: true }
+    const order = { ...newOrder('music', 1, b), now: queued, back: [a, { ...c, id: 'q0', q: true }, b] }
+    const [left, stored] = text(order, b)
+    expect(left.order).toMatchObject({ at: { id: a.id }, first: a.id, now: queued })
+    expect(stored).not.toContain(b.h)
+    const [bare, alone] = text({ ...order, back: [b] }, b)
+    expect(bare.order).toMatchObject({ at: { id: d.id, h: d.h, i: 0 }, first: d.id })
+    expect(alone).not.toContain(b.h)
+  })
+  it('the song the pass began with', () => {
+    const order = play([a, b, c, d], newOrder('music', 1, b), {}, 1)
+    const [left, stored] = text({ ...order, back: [] }, b)
+    expect(left.order).toMatchObject({ at: { id: c.id }, first: c.id })
+    expect(stored).not.toContain(b.h)
+  })
+  it('a song that never came: the one heard last stays, whichever of the two is gone', () => {
+    const was = newOrder('music', 1, a)
+    const order = missed(next([a, b, c], was).order, was)
+    const [left, stored] = text(order, b)
+    expect(left.order).toMatchObject({ now: { id: a.id }, at: { id: a.id }, lost: false })
+    expect(stored).not.toContain(b.h)
+    const [other, rest] = text(order, a)
+    expect(other.order).toMatchObject({ now: { id: b.id }, lost: true })
+    expect(rest).not.toContain(a.h)
+  })
+})
+
+describe('a song that never came', () => {
+  it('is not the one that comes back, and what follows goes on past it', () => {
+    const list = songs(5); const was = play(list, newOrder('music', 1, list[0]), {}, 1)
+    const once = missed(next(list, was).order, was)
+    const twice = missed(next(list, once).order, once)
+    for (const [order, then] of [[once, 3], [twice, 4]]) {
+      const got = back(list, { order, queue: [] })
+      expect(got.order.now.i).toBe(1)
+      expect(next(list, got.order).song.i).toBe(then)
+    }
+  })
+  it('also when it was gone back to', () => {
+    const list = songs(5); const was = play(list, newOrder('music', 1, list[0]), {}, 2)
+    const got = back(list, { order: missed(prev(list, was).order, was), queue: [] })
+    expect(got.order).toMatchObject({ now: { i: 2 }, ahead: [] })
+  })
+})
+
 describe('the key in this browser', () => {
   const list = songs(9)
   const order = newOrder('music', 1, list[0])
@@ -135,6 +184,16 @@ describe('the key in this browser', () => {
     expect(createKeeper(st).read(newId)).toMatchObject({ order: null, queue: [{ i: 0 }, { i: 1 }] })
     keep.save({ order: null, queue: [] })
     expect(st.getItem(NOW_KEY)).toBeNull()
+  })
+  it('a value of a newer version is left alone until something changes', () => {
+    const st = new MemStorage(); const text = '{"v":2,"r":"other"}'
+    st.setItem(NOW_KEY, text)
+    const keep = createKeeper(st); const got = keep.read(newId)
+    expect(got).toEqual({ order: null, queue: [], odd: null })
+    keep.seen(got); keep.save(got)
+    expect(st.getItem(NOW_KEY)).toBe(text)
+    keep.save({ order, queue: got.queue })
+    expect(createKeeper(st).read(newId).order.now.i).toBe(0)
   })
   it('two tabs: one that only opened writes nothing, the one that changed something last counts', () => {
     const st = new MemStorage(); const one = createKeeper(st); const two = createKeeper(st)

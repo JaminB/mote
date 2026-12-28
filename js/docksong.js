@@ -1,0 +1,73 @@
+// Which song the dock is about. app.js keeps the facts in S; they change together here, and nowhere else but to null:
+//   opening  { hash, idx, order, kept }: asked for, not there yet. order: null for a book; kept: what it took the place of
+//   kept     { order, from }: came back after a reload, nothing in the element. from: seconds, when not the saved place
+//   play     { hash, idx }: in the element, with its order in `order` (null for a book, or until it is asked for)
+// Each function changes s in place: an opening is known by its identity.
+import { continues, missed } from './playorder.js'
+import { without } from './comeback.js'
+
+/** -> { from: 'opening' | 'kept' | 'play', h, i, order } | null. A book on its way is not a song: what it follows still counts. */
+export function about ({ opening, kept, play, order }) {
+  if (opening?.order) return { from: 'opening', h: opening.hash, i: opening.idx, order: opening.order }
+  if (kept) return { from: 'kept', h: kept.order.now.h, i: kept.order.now.i, order: kept.order }
+  return play ? { from: 'play', h: play.hash, i: play.idx, order } : null
+}
+
+export function setOrder (s, order) {
+  if (s.opening?.order) s.opening.order = order
+  else if (s.kept) s.kept.order = order
+  else s.order = order
+}
+
+/** A file was asked for. o: { hash, idx, at, order }. */
+export function asked (s, o) {
+  s.opening = { ...o, kept: s.kept || s.opening?.kept || null }
+  s.kept = null
+}
+
+/** A file is in the element, also one that was never announced (a link to a torrent not known yet): nothing else is left. */
+export function plays (s, play, order = null) {
+  s.opening = s.kept = null
+  s.play = play
+  s.order = order
+}
+
+/**
+ * What was asked for did not come, or was stopped: next and previous go on from it, not to it again. A bridge that is not
+ * up yet does not cost the song that came back; Stop does.
+ */
+export function failed (s, stopped = false) {
+  const { order, kept } = s.opening
+  s.opening = null
+  if (continues(s.order, order)) s.order = missed(order, s.order)
+  if (!kept || s.play || stopped) return
+  s.kept = continues(kept.order, order) && order.now.id !== kept.order.now.id ? { order: missed(order, kept.order) } : kept
+}
+
+/** The song of before the reload, unless something was asked for already. */
+export function cameBack (s, order) {
+  if (!s.play && !s.opening) s.kept = { order }
+}
+
+/**
+ * Torrents left the library: their songs leave every order and the queue. The song that plays or is on its way stays what
+ * it is. -> { queued: how many left the queue, dropped: the song that came back is gone } | null when nothing changed.
+ */
+export function leave (s, gone) {
+  let changed = false; let dropped = false
+  const { queue } = without({ order: null, queue: s.queue }, gone) || s
+  const queued = s.queue.length - queue.length
+  s.queue = queue
+  // -> does the song itself stay?
+  const strip = holder => {
+    const left = holder?.order && without({ order: holder.order, queue: [] }, gone)
+    if (!left) return true
+    changed = true
+    if (left.order) holder.order = left.order
+    return !!left.order
+  }
+  strip(s); strip(s.opening)
+  if (s.opening && !strip(s.opening.kept)) s.opening.kept = null
+  if (!strip(s.kept)) { s.kept = null; dropped = true }
+  return changed || queued ? { queued, dropped } : null
+}
