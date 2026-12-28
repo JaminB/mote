@@ -222,7 +222,11 @@ describe('createLeaseSender', () => {
     const first = s.update(w)
     s.released()
     expect(s.holds()).toBe(false)
-    const again = s.update(w) // back from the back/forward cache
+    s.update(w) // the browser tells a page that leaves that it is hidden only after pagehide
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(s.holds()).toBe(false)
+    s.back() // from the back/forward cache
+    const again = s.update(w)
     wait[0]('failed'); await first
     expect(send).toHaveBeenCalledTimes(2)
     wait[1]('ok'); await again

@@ -300,7 +300,7 @@ pub(super) fn save_later(
     if !store.saves.ask(h) {
         return;
     }
-    let (session, cache) = (session.clone(), store.dirs.cache.clone());
+    let (session, dirs) = (session.clone(), store.dirs.clone());
     let (saves, ops) = (store.saves.clone(), store.ops.clone());
     let mut h = h.clone();
     let task = Task {
@@ -311,7 +311,7 @@ pub(super) fn save_later(
     };
     tokio::spawn(async move {
         loop {
-            let r = save(&session, &cache, &saves, &ops, &h, sync.clone()).await;
+            let r = save(&session, &dirs, &saves, &ops, &h, sync.clone()).await;
             if let Err(os) = r {
                 if saves.wanted(&session, &h) {
                     elogln!("{}", flush_failed_line(1, os));
@@ -336,7 +336,7 @@ pub(super) fn save_later(
 /// file (it only makes durable what is there, as librqbit's own does).
 async fn save(
     session: &Arc<librqbit::Session>,
-    cache: &Path,
+    dirs: &Dirs,
     saves: &Arc<Saves>,
     ops: &Arc<tokio::sync::Mutex<()>>,
     h: &Handle,
@@ -350,12 +350,7 @@ async fn save(
         return Ok(Flush::Skip);
     };
     let one = saves.sync_lock(h.info_hash());
-    let (c, s, all, of) = (
-        cache.to_path_buf(),
-        session.clone(),
-        saves.clone(),
-        h.clone(),
-    );
+    let (d, s, all, of) = (dirs.clone(), session.clone(), saves.clone(), h.clone());
     let synced = tokio::task::spawn_blocking(move || {
         let _one = one.lock().unwrap_or_else(|e| e.into_inner());
         let files = std::cell::RefCell::new(HashSet::new());
@@ -366,7 +361,7 @@ async fn save(
             all.note(&of, snap.covered(&files.borrow()));
             Ok(())
         };
-        let done = snap.sync(&c, noting, || all.wanted(&s, &of))?;
+        let done = snap.sync(&d.engine, &d.cache, noting, || all.wanted(&s, &of))?;
         Ok(done.map(|d| (snap, d)))
     });
     let slow = || {
@@ -387,9 +382,9 @@ async fn save(
     if !saves.wanted(session, h) {
         return Ok(Flush::Skip);
     }
-    let c = cache.to_path_buf();
+    let engine = dirs.engine.clone();
     tokio::task::spawn_blocking(move || {
-        let (how, file) = snap.write(&c, &synced)?;
+        let (how, file) = snap.write(&engine, &synced)?;
         drop(guard);
         file.map_or(Ok(()), |f| f.sync_all())?;
         Ok(how)

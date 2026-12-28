@@ -136,7 +136,7 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 
 The cover is at first the small picture Mote keeps. When the song's file holds a larger one, it takes that one's place once the song has loaded. It is read from the file that plays, only when Mote may read tags and covers from files, and is not stored. Nor is it read when your browser says that you save data or use mobile data; Safari and Firefox do not tell Mote.
 
-An audiobook has its own full-screen player, without these. The playing view has not been checked in a browser yet.
+An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome only, not on a phone or with a remote.
 
 ### The queue
 

@@ -112,5 +112,5 @@ export function guideFor (id, got = false) {
   const { steps } = BUILDS[id]
   if (id !== 'windows') return { said: '', download: { text: 'download the file instead', button: false }, steps }
   if (!got) return { said: '', download: { text: 'download', button: true }, steps }
-  return { said: 'The download has started.', download: { text: 'download again', button: false }, steps: steps.map(s => s.got ? { ...s, text: s.got } : s) }
+  return { said: 'Your download should start now.', download: { text: 'download again', button: false }, steps: steps.map(s => s.got ? { ...s, text: s.got } : s) }
 }
