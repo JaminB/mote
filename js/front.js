@@ -60,7 +60,7 @@ export const FRONT_TEXT = {
 
 /** The plugins of Mote's own repository, a tile each (a test compares them with mote-plugins.json). noPlay: not offered here in the app from Google Play. */
 export const FRONT_PLUGINS = [
-  { id: 'io.github.jaminb.archive-search', name: 'Internet Archive', tagline: 'Films, music and audiobooks from archive.org. Needs the bridge; not every title is being shared.' },
+  { id: 'io.github.jaminb.archive-search', name: 'Free to Share', tagline: 'Open movies, classic films and live concerts. Needs the bridge; not every title is being shared.' },
   { id: 'io.github.jaminb.subtitles', name: 'Subtitles', noPlay: true, tagline: 'Find subtitles while a film plays. Twenty languages, no account.' }
 ]
 

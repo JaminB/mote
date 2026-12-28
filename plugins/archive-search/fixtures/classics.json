@@ -1,0 +1,22 @@
+{
+  "mote-fixture": 1,
+  "source": "classics",
+  "run": "list",
+  "input": { "list": "classics" },
+  "responses": [],
+  "expect": {
+    "count": 7,
+    "more": false,
+    "items": [
+      {
+        "id": "his_girl_friday",
+        "title": "His Girl Friday",
+        "kind": "movie",
+        "year": 1940,
+        "directors": ["Howard Hawks"],
+        "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"],
+        "url": "https://archive.org/details/his_girl_friday"
+      }
+    ]
+  }
+}

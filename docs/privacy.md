@@ -21,7 +21,7 @@ Neither the page nor the bridge has analytics or telemetry.
 
 ### The page itself
 
-The page and these documents load from GitHub Pages (`jaminb.github.io`), which sees your address and which files are fetched, as any web host does. Share links keep the torrent in the part of the address after `#`, which browsers never send to a server.
+The page and these documents load from GitHub Pages (`mote.watch`, or `jaminb.github.io`), which sees your address and which files are fetched, as any web host does. Share links keep the torrent in the part of the address after `#`, which browsers never send to a server.
 
 One exception: when you share a link into the installed app from another app, the platform puts it in the address's query. The app moves it out at once and its service worker keeps it from reaching the server, but if the service worker is not in place that one request carries it to GitHub Pages.
 
@@ -55,7 +55,7 @@ The bridge answers only on `127.0.0.1`, and only to a page that holds its token,
 
 ### Details looked up online
 
-Films, shows, albums and books are looked up at Cinemeta, TVmaze, Apple and Open Library, sent the title (and an album's artist or a book's author). Pictures come from `images.metahub.space` (Cinemeta's posters, loaded each time they are shown; that host sees your address, the site's address as the referrer, and which poster it is), `static.tvmaze.com`, `mzstatic.com`, and `covers.openlibrary.org`, which sends the browser on to `archive.org` for the file. [The library](library.md#details-looked-up-online) has the full list, and the switch that turns it off.
+Films, shows, albums and books are looked up at Cinemeta, TVmaze, Apple and Open Library, sent the title (and an album's artist or a book's author). Pictures come from `images.metahub.space` (Cinemeta's posters, loaded each time they are shown, also on a plugin's shelves of films; that host sees your address, the site's address as the referrer, and which poster it is), `static.tvmaze.com`, `mzstatic.com`, and `covers.openlibrary.org`, which sends the browser on to `archive.org` for the file. [The library](library.md#details-looked-up-online) has the full list, and the switch that turns it off.
 
 ### Remotes
 
