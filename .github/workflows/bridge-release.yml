@@ -70,6 +70,26 @@ jobs:
           cargo build --release --locked --target ${{ matrix.target }}
           cp target/${{ matrix.target }}/release/mote-bridge.exe "$GITHUB_WORKSPACE/${{ matrix.out }}"
 
+      # bridge/build.rs, read back by Windows itself
+      - name: What Windows shows of the program
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $exe = (Get-Item "$env:GITHUB_WORKSPACE/${{ matrix.out }}").FullName
+          $v = (Get-Item $exe).VersionInfo
+          $v | Format-List CompanyName, ProductName, FileDescription, FileVersion, ProductVersion, LegalCopyright, OriginalFilename, Comments
+          $want = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($v.FileVersion -ne $want -or $v.ProductVersion -ne $want -or "$($v.FileVersionRaw)" -ne "$want.0") { throw "version $($v.FileVersion), $($v.FileVersionRaw), not $want" }
+          if ($v.ProductName -ne 'Mote' -or $v.FileDescription -ne 'Mote bridge') { throw 'its name is missing' }
+          Add-Type -Namespace Shell -Name Icons -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, IntPtr large, IntPtr small, uint n);'
+          $icons = [Shell.Icons]::ExtractIconExW($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0)
+          if ($icons -ne 1) { throw "$icons icons, not 1" }
+          $kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Select-Object -Last 1
+          & $kit.FullName -nologo "-inputresource:$exe;#1" "-out:$env:RUNNER_TEMP\bridge.manifest"
+          if ($LASTEXITCODE -or -not (Select-String -Quiet -Path "$env:RUNNER_TEMP\bridge.manifest" -Pattern 'level="asInvoker"')) { throw 'no manifest, or not asInvoker' }
+          & $exe --version
+          if ($LASTEXITCODE) { throw 'it does not start' }
+
       - name: Build (macOS, Apple silicon + Intel in one file)
         if: matrix.target == 'universal-apple-darwin'
         env:
