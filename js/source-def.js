@@ -3,7 +3,7 @@
 // (source-run.js). A definition is data, never code: there is no expression language and no way to
 // name a function, only the fixed parts checked here. SOURCES.md documents every key. Pure;
 // validateDefinition() returns plain-language errors and never throws.
-import { FIELDS, KINDS } from './source-fields.js'
+import { FIELDS, FIELD_NAMES, KINDS, normalizeFields } from './source-fields.js'
 import { compilePattern, PatternError } from './source-regex.js'
 import { compileSelector } from './source-dom.js'
 import { hostAllowed, hostProblem } from './plugin-manifest.js'
@@ -11,6 +11,10 @@ import { hostAllowed, hostProblem } from './plugin-manifest.js'
 export const SOURCE_FORMAT = 1
 export const SOURCE_LIMITS = {
   bytes: 64 * 1024, // the definition file
+  items: 50, // titles written into one list
+  about: 200, // the line under a list's heading
+  show: [4, 50], // titles of a list shown on one day
+  reuse: [60, 86400], // seconds one answer of a list serves
   requests: 8,
   lists: 8,
   fields: 32,
@@ -130,7 +134,9 @@ export function validateDefinition (json, { hosts = null, trackers = false } = {
 
   // requests
   const requests = {}
-  if (!isObj(json.requests) || !Object.keys(json.requests).length) err('', '"requests" must name at least one request')
+  // a definition that only writes its titles out asks no site
+  const written = json.search == null && json.detail == null && isObj(json.lists) && Object.keys(json.lists).length > 0 && Object.values(json.lists).every(q => q?.items != null)
+  if (json.requests == null && written) { /* none needed */ } else if (!isObj(json.requests) || !Object.keys(json.requests).length) err('', '"requests" must name at least one request')
   else {
     if (Object.keys(json.requests).length > SOURCE_LIMITS.requests) err('requests', `more than ${SOURCE_LIMITS.requests} requests`)
     for (const [name, r] of Object.entries(json.requests).slice(0, SOURCE_LIMITS.requests)) {
@@ -161,7 +167,7 @@ export function validateDefinition (json, { hosts = null, trackers = false } = {
       if (Object.keys(json.lists).length > SOURCE_LIMITS.lists) err('lists', `more than ${SOURCE_LIMITS.lists} lists`)
       for (const [name, q] of Object.entries(json.lists).slice(0, SOURCE_LIMITS.lists)) {
         if (!ID.test(name)) err('lists', `"${name}" is not a short lowercase name`)
-        const nq = query(q, `lists.${name}`, ctxBase, true)
+        const nq = isObj(q) && q.items != null ? writtenList(q, `lists.${name}`, err, hosts) : query(q, `lists.${name}`, ctxBase, true)
         if (nq) def.lists[name] = nq
       }
     }
@@ -263,19 +269,49 @@ function request (r, where, err, hosts) {
   return out
 }
 
+// A list whose titles stand in the definition: no request is made for it.
+function writtenList (q, where, err, hosts) {
+  for (const k of Object.keys(q)) if (!['label', 'kind', 'about', 'show', 'items'].includes(k)) err(where, `unknown key "${k}" (a list with "items" has only "label", "kind", "about", "show" and "items")`)
+  const out = { items: [], fields: {}, ...listHead(q, where, err) }
+  if (!Array.isArray(q.items) || !q.items.length || q.items.length > SOURCE_LIMITS.items) { err(where, `"items" must be 1 to ${SOURCE_LIMITS.items} titles`); return out }
+  q.items.forEach((x, n) => {
+    const w = `${where}.items[${n}]`
+    if (!isObj(x)) return err(w, 'must be an object of standard fields')
+    for (const k of Object.keys(x)) if (!FIELD_NAMES.includes(k)) err(w, `"${k}" is not a standard field`)
+    const { fields } = normalizeFields({ ...(out.kind ? { kind: out.kind } : {}), ...x }, { allowed: h => !hosts || hostAllowed(h, hosts) })
+    for (const k of Object.keys(x)) if (FIELD_NAMES.includes(k) && fields[k] === undefined && k !== 'magnet') err(w, `"${k}" is not a valid value`)
+    if (!fields.title || !fields.infoHash) err(w, 'needs a "title" and an "infoHash"')
+    for (const k of Object.keys(fields)) out.fields[k] = true
+    out.items.push(fields)
+  })
+  return out
+}
+function listHead (q, where, err) {
+  if (typeof q.label !== 'string' || !q.label.trim() || q.label.length > 32 || CONTROL.test(q.label)) err(where, '"label" must be a short name for the list')
+  if (q.kind != null && !KINDS.includes(q.kind)) err(where, `"kind" must be one of: ${KINDS.join(', ')}`)
+  const about = typeof q.about === 'string' && q.about.trim() && q.about.length <= SOURCE_LIMITS.about && !CONTROL.test(q.about) ? q.about.trim() : null
+  if (q.about != null && !about) err(where, `"about" must be a line of at most ${SOURCE_LIMITS.about} characters`)
+  const [least, most] = SOURCE_LIMITS.show
+  if (q.show != null && (!Number.isInteger(q.show) || q.show < least || q.show > most)) err(where, `"show" (how many titles are shown on one day) must be ${least} to ${most}`)
+  return { label: typeof q.label === 'string' ? q.label.trim() : '', kind: q.kind || null, about, show: q.show ?? null }
+}
+
 function query (q, where, ctx, isList) {
   const { requests, err } = ctx
   if (!isObj(q)) { err(where, 'must be an object'); return null }
-  const KEYS = ['request', 'vars', 'kinds', 'sorts', 'paging', 'rows', 'fields', 'keep', 'limit', ...(isList ? ['label', 'kind'] : [])]
+  const KEYS = ['request', 'vars', 'kinds', 'sorts', 'paging', 'rows', 'fields', 'keep', 'limit', ...(isList ? ['label', 'kind', 'about', 'show', 'reuse', 'onPress', 'bridge'] : [])]
   for (const k of Object.keys(q)) if (!KEYS.includes(k)) err(where, `unknown key "${k}"`)
   const req = typeof q.request === 'string' && Object.hasOwn(requests, q.request) ? requests[q.request] : null
   if (typeof q.request !== 'string' || !req) { err(where, '"request" must name one of "requests"'); return null }
   const out = { request: q.request, vars: {}, kinds: null, sorts: null, paging: null, rows: null, fields: {}, keep: [], limit: 50 }
   if (isList) {
-    if (typeof q.label !== 'string' || !q.label.trim() || q.label.length > 32 || CONTROL.test(q.label)) err(where, '"label" must be a short name for the list')
-    out.label = typeof q.label === 'string' ? q.label.trim() : ''
-    if (q.kind != null && !KINDS.includes(q.kind)) err(where, `"kind" must be one of: ${KINDS.join(', ')}`)
-    out.kind = q.kind || null
+    const [min, max] = SOURCE_LIMITS.reuse
+    if (q.reuse != null && (!Number.isInteger(q.reuse) || q.reuse < min || q.reuse > max)) err(where, `"reuse" (how long one answer serves) must be ${min} to ${max} seconds`)
+    if (q.reuse != null && q.paging != null) err(where, 'a list with "reuse" has one page: leave out "paging"')
+    if (q.show != null && (q.reuse == null || q.onPress === true)) err(where, '"show" needs "items", or "reuse" without "onPress"')
+    for (const k of ['onPress', 'bridge']) if (q[k] != null && typeof q[k] !== 'boolean') err(where, `"${k}" must be true or false`)
+    if (q.onPress === true && q.reuse == null) err(where, '"onPress" needs "reuse"')
+    Object.assign(out, listHead(q, where, err), { reuse: q.reuse ?? null, onPress: q.onPress === true, bridge: q.bridge === true })
   }
   const varNames = new Set(BUILTIN_VARS)
   if (q.vars != null) {

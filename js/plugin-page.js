@@ -49,6 +49,42 @@ export function ownTrackerOk (t, hosts) {
 const ownTracker = ownTrackerOk
 export const LINK_NAME_MAX = 200
 const KNOWN = new Map(KNOWN_TRACKERS.map(t => [t.replace(/\/+$/, ''), t]))
+/** Whose a list or a tab is. One that has the plugin's own name does not say it twice. */
+const ownName = (label, name) => label.trim().toLowerCase() === name.trim().toLowerCase()
+export const fromWords = (label, name) => ownName(label, name) ? 'a plugin' : 'from ' + name
+/** The line over a plugin's tab. */
+export const attributionOf = (tab, name) => ownName(tab, name) ? ' a plugin' : ` ${tab} · from ${name}, a plugin`
+
+/**
+ * How many people share a torrent, for one line on a screen that is drawn again when the answer is in.
+ * known(hash): the number, null (cannot be known), undefined (no answer yet); check(hash): asks the bridge, whose answer
+ * can be "pending" while no tracker spoke. Asked once, once more after two seconds, and then the line is left out: the
+ * screen's own redraw must never ask, or the two go round until the bridge's limit, which the library's marks share.
+ * -> (hash, changed) => the number, 'asking' (changed() follows) or null
+ */
+export const SHARING = { again: 2000, rest: 10 * 60000 }
+export function createSharing ({ known, check, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now }) {
+  const asked = new Map() // hash -> { over: when it was given up, 0 while asking; changed }
+  async function ask (hash, a) {
+    try {
+      await check(hash)
+      if (known(hash) === undefined) { await sleep(SHARING.again); await check(hash) }
+    } catch { /* not known: the line is left out */ }
+    a.over = now()
+    a.changed()
+  }
+  return (hash, changed) => {
+    const n = known(hash)
+    if (n !== undefined) return n
+    let a = asked.get(hash)
+    if (a && !a.over) { a.changed = changed; return 'asking' }
+    if (a && Math.abs(now() - a.over) < SHARING.rest) return null
+    a = { over: 0, changed }
+    asked.set(hash, a)
+    ask(hash, a)
+    return 'asking'
+  }
+}
 /** A reduced link that kept some of the plugin's own trackers (the `trackers` permission): it may be a private torrent. */
 export const carriesOwn = link => !!link && link.trackers.some(t => !KNOWN.has(t.replace(/\/+$/, '')))
 export const plainName = s => cutText(String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim(), LINK_NAME_MAX)
@@ -252,7 +288,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
     nothing: !permissions.length,
     note: manifest.main
       ? 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.'
-      : 'This plugin contains no code: it is a description of ' + (manifest.contributes.sources.length === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer.',
+      : 'This plugin contains no code: it is a description of ' + (manifest.contributes.sources.length === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer' + (manifest.permissions.includes('health') ? ', and have Mote ask public trackers how many people share a title.' : '.'),
     dataOnly: !manifest.main,
     // a plugin from a library file can bring the settings it had there: applied after a new install, while the
     // user's own stay unless they choose otherwise
@@ -471,9 +507,19 @@ export function settingInput (s) {
 /** Buttons plugins add under what is playing: only a video has a place for them. */
 export const playerActions = (contrib, kind) => kind === 'video' ? contrib.actions.filter(a => a.on === 'player') : []
 
+/** Buttons plugins add on a film's or a show's page: none when no part of it is in this library. */
+export const itemActions = (contrib, remoteOnly) => remoteOnly ? [] : contrib.actions.filter(a => a.on === 'item')
+
 /**
- * What a plugin's panel is told about the video that is playing (needs player.read): names as plain text,
- * numbers as numbers, null where Mote does not know. e: a library entry; i: the file. -> object or null
+ * What every call of a plugin's panel says. p: the open panel (openPanel); e: the library entry of its file;
+ * showing: the plugin's own subtitles on the video, or null. `at` says where the panel was opened, `opened` counts
+ * the openings since the page was loaded, so that a plugin can tell a panel opened anew from one drawn again.
+ */
+export const panelArgs = (p, e, showing) => ({ panel: p.id, at: p.at, h: p.h, i: p.i, opened: p.opened, media: playerMedia(e, p.i), showing: p.at === 'player' ? showing ?? null : null })
+
+/**
+ * What a plugin's panel is told about its video, the one playing (needs player.read) or the one a page's play button
+ * starts (needs library.read): names as plain text, numbers as numbers, null where Mote does not know. e: a library entry; i: the file. -> object or null
  */
 export function playerMedia (e, i) {
   const f = e?.files?.[i]

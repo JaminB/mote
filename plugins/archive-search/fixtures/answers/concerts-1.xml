@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<rss version="2.0">
+<channel>
+<title>bt.etree.org</title>
+<link>http://bt.etree.org/</link>
+<description>etree.org BitTorrent Tracker</description>
+
+<item>
+<title>The Glass Hours 2026-07-29 Harbor Hall Example City, NY mk4&#x3E;preamp&#x3E;recorder 24bit/96khz</title>
+<description>The Glass Hours&#x3C;br /&#x3E;
+2026-07-29&#x3C;br /&#x3E;
+Harbor Hall&#x3C;br /&#x3E;
+Example City, NY&#x3C;br /&#x3E;
+&#x3C;br /&#x3E;
+mk4&#x26;gt;preamp&#x26;gt;recorder 24bit/96khz&#x3C;br /&#x3E;
+&#x3C;br /&#x3E;
+Set 1&#x3C;br /&#x3E;
+01 Low Tide</description>
+<guid isPermaLink="true">http://bt.etree.org/details.php?id=101</guid>
+<pubDate>Mon, 28 Dec 2026 01:20:00 -0000</pubDate>
+<enclosure url="http://bt.etree.org/download.php/101/show101.flac16.torrent" type="application/x-bittorrent" />
+</item>
+<item>
+<title>Salt Roads - 2003/02/15 - Long Barn - Sampleton, NV</title>
+<description>Salt Roads &#x3C;br /&#x3E;
+2/15/2003&#x3C;br /&#x3E;
+Long Barn - Sampleton, NV&#x3C;br /&#x3E;
+&#x3C;br /&#x3E;
+Source: mk4 &#x26;gt; recorder&#x3C;br /&#x3E;
+Transfer: DAT &#x26;gt; WAV &#x26;gt; FLAC</description>
+<guid isPermaLink="true">http://bt.etree.org/details.php?id=102</guid>
+<pubDate>Mon, 28 Dec 2026 01:10:00 -0000</pubDate>
+<enclosure url="http://bt.etree.org/download.php/102/show102.flac16.torrent" type="application/x-bittorrent" />
+</item>
+<item>
+<title>Paper Lanterns &#x26; Friends Mill Room Testville, Georgia 12/12/2026 (FOB 24 Bit)</title>
+<description>Paper Lanterns &#x26;amp; Friends&#x3C;br /&#x3E;
+Late Show&#x3C;br /&#x3E;
+Mill Room&#x3C;br /&#x3E;
+Testville, Georgia&#x3C;br /&#x3E;
+12/12/2026&#x3C;br /&#x3E;
+&#x3C;br /&#x3E;
+Source: mk4&#x26;gt;recorder (48/32)</description>
+<guid isPermaLink="true">http://bt.etree.org/details.php?id=103</guid>
+<pubDate>Sun, 27 Dec 2026 22:00:00 -0000</pubDate>
+<enclosure url="http://bt.etree.org/download.php/103/show103.flac16.torrent" type="application/x-bittorrent" />
+</item>
+<item>
+<title>Quiet Engines - 2026-12-18 Example Falls MA</title>
+<description>Quiet Engines - 2026-12-18 Example Falls MA&#x3C;br /&#x3E;
+&#x3C;br /&#x3E;
+Pocket recorder &#x26;gt; Wav (44.1/16) &#x26;gt; FLAC 8</description>
+<guid isPermaLink="true">http://bt.etree.org/details.php?id=104</guid>
+<pubDate>Sun, 27 Dec 2026 21:00:00 -0000</pubDate>
+<enclosure url="http://bt.etree.org/download.php/104/show104.flac16.torrent" type="application/x-bittorrent" />
+</item>
+</channel>
+</rss>
