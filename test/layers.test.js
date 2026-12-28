@@ -114,7 +114,7 @@ describe('what Back closes', () => {
   })
   it('one that has nothing to do with the view stays when the view closes', () => {
     view.open(); queue.open(); menu.open()
-    shown.delete('view'); layers.shut(view.close, c => c === menu.close); b.settle()
+    shown.delete('view'); layers.shut(view.close, [menu.close]); b.settle()
     expect([[...shown], b.at]).toEqual([['menu'], 1])
     back(); expect([shown.size, b.at]).toEqual([0, 0])
   })
