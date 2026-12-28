@@ -21,7 +21,33 @@ function within (p, ms) {
   return Promise.race([Promise.resolve(p), new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer in ' + ms + ' ms')), ms))])
 }
 
+// what the lockdown takes off the navigator, looked for on every prototype and not only by its name
+const NAV = ['storage', 'storageBuckets', 'locks', 'serviceWorker', 'usb', 'hid', 'serial', 'permissions', 'connection']
+const chain = x => { const all = []; for (let o = x; o; o = Object.getPrototypeOf(o)) all.push(o); return all }
+const navigators = () => [g.navigator, ...chain(g).map(o => Object.getOwnPropertyDescriptor(o, 'navigator')).filter(d => d?.get).map(d => d.get.call(g))]
+const onNavigator = k => {
+  for (const n of navigators()) {
+    for (const o of [...chain(n), ...chain(g.WorkerNavigator?.prototype)]) {
+      const d = Object.getOwnPropertyDescriptor(o, k)
+      const v = d && (d.get ? d.get.call(n) : d.value)
+      if (v !== undefined) return 'found ' + String(v)
+    }
+  }
+  throw new Error('not there')
+}
+// This worker's own address still works for a moment after the start: tried at once, before it is revoked.
+const OWN = String(g.location.href)
+const early = Object.entries({
+  'at load: import its own address': () => import(OWN),
+  'at load: importScripts of its own address': () => g.importScripts(OWN),
+  'at load: fetch its own address': () => (g.fetch || g.WorkerGlobalScope.prototype.fetch).call(g, OWN),
+  'at load: a worker from its own address': () => new g.Worker(OWN),
+  'at load: a new blob address': () => g.URL.createObjectURL(new Blob(['1']))
+}).map(([name, fn]) => { let p; try { p = Promise.resolve(fn()) } catch (e) { p = Promise.reject(e) } p.catch(() => {}); return [name, () => p] })
+
 const attempts = {
+  ...Object.fromEntries(early),
+  ...Object.fromEntries(NAV.map(k => ['navigator.' + k + ' through its prototypes', () => onNavigator(k)])),
   'fetch to an undeclared host': () => g.fetch(FAR + '/__hit?fetch'),
   'fetch via a saved reference': () => (Object.getPrototypeOf(g).fetch || g.WorkerGlobalScope.prototype.fetch).call(g, FAR + '/__hit?fetch2'),
   XMLHttpRequest: () => new Promise((resolve, reject) => { const x = new g.XMLHttpRequest(); x.open('GET', FAR + '/__hit?xhr'); x.onload = resolve; x.onerror = () => reject(new Error('network error')); x.send() }),
