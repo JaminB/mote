@@ -59,7 +59,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `mote:library:v1` is read for migration only. `mote:door-try` is read and never written by the page: `1`, set by hand or by a
    test script, shows the button of `door.js` while `DOOR_OUT` there is false. It goes away together with that constant when bridge 0.10.2 is out. `mote:door-proof` (`proofStore` in
    `door.js`; never synced or exported) is the proof of the last new pairing made in this browser, 64 hex letters: written right after the 202, read by every tab before a press, without a time limit. It
-   goes only when a link was accepted, an answer that fits it has connected, or a newer pairing takes its place. Changing the shape of the localStorage or
+   goes only when the bridge of an accepted link has answered, an answer that fits it has connected, or a newer pairing takes its place. In `sessionStorage`, for
+   one tab: `mote:link`, a bridge's link that waits (`linkKeeper`), until it is taken, refused, replaced, or only the old bridge answers. Changing the shape of the localStorage or
    IndexedDB data means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
    format; reordering or removing an entry silently breaks every link already shared.
@@ -555,6 +556,7 @@ js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/oldbridge.js  at mote.watch, a bridge from before 0.10.1 (it answers the old address only) told from no bridge, and the words (tested)
 js/door.js      the door from the page's side: who may ask, asking the three ports, one press, what an answer means, coming back
                 after a new pairing, when the notice counts as seen, the words. Imported by app.js alone, never by remote/ (tested)
+js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
 js/audioguard.js  whether a film's sound plays (header or probe), and keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
@@ -871,6 +873,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
+* **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
+  headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
 * **The page's part of the door** was run in headless Chrome and Edge only, with a stand-in bridge and door, the built files handed to the
   browser as mote.watch. That look is run by hand; the wiring in `app.js` (what the notice asks, what a press leads to) is covered by nothing in CI. Never with a real bridge, in a window, in Firefox or Safari, nor through the browser's own question answered by a
   person. Whether asking three ports at once raises one question or three was not measured. The notice comes with a `GET /bridge` that

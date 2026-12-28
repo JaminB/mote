@@ -18,7 +18,7 @@ export async function init (ms, may) { // -> this probe reached a bridge
   return found
 }
 export const pair = bridge.pair
-export { hearOver, sayOver, savedPairing, liveToken, restorePairing, setDoor } from './bridge.js'
+export { hearOver, sayOver, answers, inTouch, savedPairing, liveToken, restorePairing, setDoor } from './bridge.js'
 export const forgetBridge = () => { bridge.forgetPairing(); mode = 'webtorrent' }
 
 let clientP = null

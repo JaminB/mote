@@ -9,6 +9,7 @@ import { ZIP_LIMITS } from './plugin-zip.js'
 import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 import { HOST, HOST_TEXT } from './host.js'
 import { refuses as refusesPage } from './oldbridge.js'
+import { isPairing } from './pairlink.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
@@ -94,7 +95,7 @@ export const alive = () => !!cfg?.alive
 // Inside the Android app the pairing is the app's (host.js): `mote:bridge` is then neither read nor written.
 export function pair (port, token) {
   if (HOST) throw new Error(HOST_TEXT.noPairing)
-  if (!/^\d{2,5}$/.test(port) || !/^[0-9a-f]{32}$/.test(token)) throw new Error('bad bridge pairing link')
+  if (!isPairing({ port, token })) throw new Error('bad bridge pairing link')
   localStorage.setItem(KEY, JSON.stringify({ port, token }))
 }
 const savedNow = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null') } catch { return null } }
@@ -116,25 +117,40 @@ export const restorePairing = was => { if (HOST) return; if (was) localStorage.s
 export const forgetPairing = () => { if (!HOST) localStorage.removeItem(KEY); cfg = null }
 export const paired = () => !!HOST || !!localStorage.getItem(KEY)
 
-/** The paired bridge answers, but not this address: one from before 0.10.1, at mote.watch (oldbridge.js). */
-export function refuses () {
+/** The paired bridge (or the one of a link) answers, but not this address: one from before 0.10.1, at mote.watch (oldbridge.js). */
+export function refuses (link = null) {
   if (HOST) return Promise.resolve(false) // the app's own bridge knows this origin
-  let saved
-  try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* as in probe */ }
+  let saved = link
+  if (!link) try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* as in probe */ }
   if (!saved) return Promise.resolve(false)
   return refusesPage({ host: location.hostname, root: `http://127.0.0.1:${saved.port}/`, token: saved.token, get: (url, o) => fetch(url, o) })
 }
 
 let looking = null // gives up the look under way
 // Open the SSE channel; resolves true if a bridge answers within ms. may(): asked when it answers, may it take over now?
+function baseOf ({ port, token }) {
+  // Page opened from another device over the LAN (plain http, IP host)? Then the bridge lives on that same machine.
+  const lan = location.protocol === 'http:' && /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) && location.hostname !== '127.0.0.1'
+  return `http://${lan ? location.hostname : '127.0.0.1'}:${port}/${token}`
+}
+/** Does a bridge with this pairing ({ port, token }) answer? Asked as probe asks, but nothing is saved and the bridge in use stays. */
+export const answers = (pairing, ms = FIRST_MS, signal = null) => new Promise(resolve => {
+  let es = null; let timer = null
+  if (signal?.aborted) return resolve(false)
+  const over = yes => { clearTimeout(timer); es?.close(); signal?.removeEventListener('abort', stop); resolve(yes) }
+  const stop = () => over(false)
+  try { es = new EventSource(baseOf(pairing) + '/events') } catch { return over(false) }
+  timer = setTimeout(over, ms, false); signal?.addEventListener('abort', stop)
+  es.onopen = () => over(true); es.onerror = () => over(false)
+})
+/** Is this page connected with the pairing this browser has saved, as far as the open stream tells? */
+export const inTouch = () => { const saved = savedPairing(); return !!(saved && events && !resting && cfg?.alive && cfg.base === baseOf(saved)) }
 export function probe (ms = FIRST_MS, may = () => true) {
   looking?.()
   let saved = HOST
   if (!HOST) try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* unreadable pairing: treat as unpaired */ }
   if (!saved) return Promise.resolve(false)
-  // Page opened from another device over the LAN (plain http, IP host)? Then the bridge lives on that same machine.
-  const lan = location.protocol === 'http:' && /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) && location.hostname !== '127.0.0.1'
-  const base = `http://${lan ? location.hostname : '127.0.0.1'}:${saved.port}/${saved.token}`
+  const base = baseOf(saved)
   return new Promise(resolve => {
     let tries = 0
     const open = first => {
