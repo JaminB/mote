@@ -31,9 +31,10 @@ export function gains (p) {
   return { out: Math.cos(x), into: Math.sin(x) }
 }
 
-/** What the setting does, for settings. settable: the browser lets a page set the volume. -> lines */
-export function fadeWords (setting, settable = true) {
+/** What the setting does, for settings. settable: the browser lets a page set the volume; can: and play a second element. -> lines */
+export function fadeWords (setting, { settable = true, can = true } = {}) {
   if (!settable) return ['This browser does not let a page set the volume, so songs do not fade here. Each song plays to its end, then the next one starts.']
+  if (!can) return ['This browser did not play a second song beside the one that plays, so songs do not fade now. Each song plays to its end, then the next one starts. Mote tries again when you open it anew.']
   if (!setting) return ['Each song plays to its end, then the next one starts.']
   return [
     `The last ${setting} seconds of a song and the first ${setting} of the next are heard together: one gets quieter, the other louder. In a short song it is a quarter of it at most.`,

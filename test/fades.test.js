@@ -38,6 +38,7 @@ describe('the setting', () => {
   it('says what it does', () => {
     expect(fadeWords(6)[0]).toContain('The last 6 seconds')
     expect(fadeWords(0)).toHaveLength(1)
-    expect(fadeWords(6, false)[0]).toContain('does not let')
+    expect(fadeWords(6, { settable: false, can: false })[0]).toContain('does not let')
+    expect(fadeWords(6, { can: false })[0]).toContain('do not fade now')
   })
 })

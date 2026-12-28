@@ -14,8 +14,9 @@ import { rowMenu } from './rowmenu.js'
 import { createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { createDecks, deviceOf, mayLoad } from './decks.js'
-import { FADES, SKIP, fadeOf, fadePref, fadeNow, fadeWords, gains } from './fades.js'
+import { createDecks, deviceOf, mayLoad, volumeWords } from './decks.js'
+import { FADES, fadeOf, fadePref, fadeWords } from './fades.js'
+import { createFader } from './fader.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
@@ -3916,7 +3917,6 @@ let theaterOpener = null // focus returns here when the theater closes
 let untrapTheater = null
 
 function openTheater (hash, idx) {
-  endFade()
   setFull(false)
   disposeTheater()
   const e = lib.get(hash); const f = e.files[idx]
@@ -5118,6 +5118,15 @@ const DS = { waiting: false, recv: -1, recvAt: 0, busy: false, said: '', ownFs: 
 DS.lab = h('span', { class: 'dl' }); DS.det = h('span', { class: 'dd' })
 DS.box = h('div', { class: 'dstate' }, h('span', { class: 'dspin', 'aria-hidden': 'true' }), DS.lab, DS.det)
 DS.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
+// a volume below full, from a remote: the page has no other way to undo it
+DS.vol = h('button', { class: 'volb', type: 'button', hidden: true, title: 'Back to full volume', onclick: () => { decks.rise(1) } })
+decks.volumed(() => {
+  const words = volumeWords(decks)
+  if (words) { setText(DS.vol, words); DS.vol.setAttribute('aria-label', words + ', back to full') }
+  else if (document.activeElement === DS.vol) quietly(() => dock.querySelector('.ctl > .go')?.focus({ preventScroll: true }))
+  DS.vol.hidden = !words
+  padSoon()
+})
 DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('full')), { cls: 'fullb', tip: 'Full screen (f)' })
 
 /* the playing view: the dock's full screen for music (playing.js). Its parts stay for the whole visit, so a new song neither
@@ -5154,7 +5163,7 @@ function sameRecording (o) {
 function startOpening (hash, idx, order = orderOf(hash, idx)) {
   if (S.play && !sameRecording({ hash, idx })) {
     savePlace(); lib.flush()
-    if (!FD.own) leaveSong(!!order)
+    if (!fader.own) fader.leave(!!order)
     sleeper.set(0); wayBack.clear(); decks.level = 1
     dk = null // the paused dock's handlers must not act on the book coming in
   }
@@ -5462,7 +5471,7 @@ let audioAsk = 0 // the latest request to play (or stop): an older one still wai
 async function playAudio (t, idx, opening = null) {
   const ask = ++audioAsk
   await engine.readyToStream().catch(() => {})
-  await FD.left // the song left by hand goes quiet first
+  await decks.leaving // the song left by hand goes quiet first
   if (ask !== audioAsk || (opening && S.opening !== opening)) return
   const hash = t.infoHash
   const e = lib.get(hash)
@@ -5476,7 +5485,7 @@ async function playAudio (t, idx, opening = null) {
   DO.plays(S, { hash, idx, kept: nowSec() }, opening?.order)
   if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
   S.wayBack = null; early = null
-  if (!sameSong(decks.held, { h: hash, i: idx })) endFade()
+  if (!sameSong(decks.held, { h: hash, i: idx })) fader.end()
   dud = null; decks.settle()
   const faded = decks.fading
   const taken = decks.take({ h: hash, i: idx }, f.streamURL) // it waits in the other element: that one plays now
@@ -5557,9 +5566,9 @@ const heldPause = () => !!dc?.player?.expectPause
 // The listener's pause and play. While converting, the element may already be paused (held) or have no
 // source yet: the converter has to hear it.
 function pauseAudio () {
-  endFade()
   if (dc) { dc.want = false; dc.player?.pause() }
   audio.pause()
+  fader.end() // silent already: it makes what is left as loud as ever
   syncPlayIcon(); drawState()
 }
 function playElement () {
@@ -5706,7 +5715,7 @@ function drawDock () {
       book
         ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
         : h('div', { class: 'ar' }, playingLine(m) || e.n),
-      h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
+      h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur, DS.vol)),
     h('div', { class: 'ctl' },
       // .tp: the transport a remote reaches in the full-screen dock (pad-focus.js)
       SB?.shuffle,
@@ -5909,12 +5918,10 @@ function tidyNext () {
 }
 const sameSong = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
 decks.changed(() => updateViewing())
-hear('timeupdate', () => { readyNext(); beginFade() })
-hear('pause', () => { if (!audio.ended) { endFade(); decks.drop() } })
-hear('seeking', () => endFade())
+hear('timeupdate', readyNext)
 addEventListener('visibilitychange', () => {
   if (!awayPhone()) return
-  endFade(); decks.drop()
+  fader.end(); decks.drop()
 })
 // What was asked for does not come: it may be the one that waits, or sounds already under the last seconds of this one.
 function dropNext () {
@@ -5922,70 +5929,22 @@ function dropNext () {
   decks.drop()
 }
 
-/* ---- songs that run into each other (fades.js says when and how loud, decks.js has the two elements) ---- */
-// timer: while they do. own: the step to the next song is the fade's, not the listener's. from: the song that goes quiet, once
-// the dock is about the next one. left: settles when a song left by hand is quiet.
-// never: the play that is not to fade any more.
-const FD = { timer: 0, own: false, from: null, left: null, never: null }
+/* ---- songs that run into each other (fader.js; when and how loud: fades.js; the two elements: decks.js) ---- */
 const awayPhone = () => document.hidden && (DEVICE === 'android' || DEVICE === 'ios')
-function beginFade () {
-  const { held } = decks
-  if (!held || FD.never === S.play || decks.fading || S.opening || !S.play || audio.paused || !theater.hidden) return
-  const length = fadeNow({
-    setting: fadeOf(lib.pref('fade')),
-    rate: audio.playbackRate,
-    at: audio.currentTime,
-    duration: audio.duration,
-    into: decks.length,
-    neighbours: sameSong(around(S.play.hash, S.play.idx).next, held),
-    away: awayPhone(),
-    can: decks.can
-  })
-  if (length && decks.join(length)) FD.timer = setInterval(stepFade, 50)
-}
-function stepFade () {
-  const at = decks.step(performance.now())
-  if (at === 'half') { if (!S.opening) fadeOver() } // else the end came first
-  else if (at === 'late' || at === 'silent') { if (decks.held) FD.never = S.play; endFade() } // not once more in this song
-  else if (at === 'over' && !decks.held) endFade()
-  if (!decks.fading) clearInterval(FD.timer)
-}
-// Half way the dock goes over to the next song, by the same way as at an end; the last one's sound goes on beside it.
-function fadeOver () {
-  const song = songNow()
-  if (!song || !sameSong(songAfter(), decks.held)) { // the queue or the order changed
-    endFade()
-    if (song && audio.ended) stepSong('end', song)
-    return
-  }
-  FD.from = { hash: S.play.hash, idx: S.play.idx }
-  FD.own = true
-  try { stepSong('end', song) } finally { FD.own = false }
-}
-// However it ends, one element is left, at the listener's volume. The song that went quiet has its own place, or was heard.
-function endFade () {
-  clearInterval(FD.timer)
-  const was = decks.cut()
-  if (was && FD.from) lib.setProgress(FD.from.hash, FD.from.idx, was.at, was.duration)
-  FD.from = null
-}
-// Another file was asked for by hand. A song goes quiet quickly before a song, where songs fade; anything else stops at once.
-function leaveSong (song) {
-  endFade()
-  if (!song || dk?.book || dc || audio.paused || awayPhone() || !decks.can || !fadeOf(lib.pref('fade'))) return pauseAudio()
-  if (FD.left) return // two presses in one breath
-  const t0 = performance.now()
-  FD.left = new Promise(resolve => {
-    const timer = setInterval(() => {
-      const p = (performance.now() - t0) / 1000 / SKIP
-      decks.level = gains(p).out
-      if (p < 1 && !audio.paused && S.opening) return
-      clearInterval(timer)
-      pauseAudio(); decks.level = 1
-      FD.left = null; resolve()
-    }, 25)
-  })
-}
+const fader = createFader(decks, {
+  play: () => S.play,
+  song: () => songNow(),
+  next: () => songAfter(),
+  neighbour: () => around(S.play.hash, S.play.idx).next,
+  opening: () => S.opening && { h: S.opening.hash, i: S.opening.idx },
+  film: () => !theater.hidden,
+  book: () => !!dk?.book || !!dc,
+  away: awayPhone,
+  setting: () => fadeOf(lib.pref('fade')),
+  step: song => stepSong('end', song),
+  pause: () => pauseAudio(),
+  heard: (play, at, duration) => lib.setProgress(play.hash, play.idx, at, duration)
+})
 function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
@@ -6224,7 +6183,7 @@ function drawQueue () {
   const k = queueFocus(had, at, S.queue)
   ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
-function stopAudio () { endFade(); dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
+function stopAudio () { audio.pause(); fader.end(); dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1; audioAsk++; dropConversion(false); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 hear('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
@@ -6302,7 +6261,7 @@ addEventListener('pagehide', () => {
   if (engine.mode !== 'bridge' || !VW.sender.holds()) return
   engine.releaseViewing(VW.client); VW.sender.released()
 })
-hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fadeOver() } else if (song) stepSong('end', song); else stepAudio(1) } } })
+hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false
@@ -6336,7 +6295,7 @@ async function reloadAudio (delay = 0) {
 setInterval(() => { if (S.play && !heldFor(dlSnap(), S.play.hash, S.play.idx) && audioGuard.sample({ t: audio.currentTime, playing: !audio.paused && !audio.ended && !audio.seeking && !audio.error, now: Date.now() })) reloadAudio() }, 1000)
 hear('error', () => {
   if (dud) return void dud(false)
-  endFade()
+  fader.end()
   if (!S.play || dc) return // a converted file's stand-in is in memory; the converter reports its own failures
   const wait = audioGuard.error()
   if (wait != null) return void reloadAudio(wait)
@@ -9018,16 +8977,16 @@ function showPlayback ({ quiet = false } = {}) {
   renderTabs(r); renderSubnav(null)
   if (document.activeElement !== qInput) qInput.value = ''
   document.title = 'playback · Mote'
-  const now = fadeOf(lib.pref('fade'))
+  const now = decks.can ? fadeOf(lib.pref('fade')) : 0
   const fk = focusKeyOf(document.activeElement)
   view.replaceChildren(
     h('h1', { class: 'display' }, 'playback'),
     h('p', { class: 'small' }, 'Kept in this browser.'),
     h('div', { class: 'bset' }, h('div', { class: 'bfield' },
       h('label', { class: 'field', for: 'set-fade' }, 'fade between songs', h('span', {},
-        h('select', { id: 'set-fade', data: { k: 'set-fade' }, disabled: !decks.settable || null, 'aria-describedby': 'set-fade-n', onchange: ev => { lib.setPref('fade', fadePref(+ev.target.value)); showPlayback({ quiet: true }) } },
-          FADES.map(n => h('option', { value: String(n), selected: n === (decks.settable ? now : 0) || null }, n ? n + ' seconds' : 'off'))))),
-      h('small', { id: 'set-fade-n', 'aria-live': 'polite' }, fadeWords(now, decks.settable).map(t => h('span', { class: 'bnote' }, t))))))
+        h('select', { id: 'set-fade', data: { k: 'set-fade' }, disabled: !decks.can || null, 'aria-describedby': 'set-fade-n', onchange: ev => { lib.setPref('fade', fadePref(+ev.target.value)); showPlayback({ quiet: true }) } },
+          FADES.map(n => h('option', { value: String(n), selected: n === now || null }, n ? n + ' seconds' : 'off'))))),
+      h('small', { id: 'set-fade-n', 'aria-live': 'polite' }, fadeWords(now, decks).map(t => h('span', { class: 'bnote' }, t))))))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 

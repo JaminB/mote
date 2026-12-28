@@ -7,6 +7,8 @@ import { gains } from './fades.js'
 const LEAD = 20 // seconds before the end, or before the fade
 const FAILS = 3 // songs in a row that the second element could not load: then it is left alone
 const LATE = 400 // ms between two steps of a fade: a tab that is held back makes no curve
+const STILL = 500 // ms without a move: the song that goes quiet has stopped, though it never ended
+const TICK = 25 // ms between two steps of what is set in motion here
 const TO_END = 1 // seconds: a length worked out from the bit rate can lie past what there is
 
 /** Is the song in the element from `at` to `end`? buffered: a TimeRanges. */
@@ -30,6 +32,9 @@ export const deviceOf = (platform, touchPoints = 0) => /^linux/.test(platform ||
 
 const same = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
 
+/** What the dock says of a volume below full; '' at full, or where the browser keeps it. */
+export const volumeWords = ({ volume, muted, settable }) => settable && (muted || volume < 1) ? `volume ${muted ? 0 : Math.min(99, Math.round(volume * 100))}%` : ''
+
 export function createDecks (make) {
   let now = make()
   let other = null // made when first needed
@@ -38,11 +43,14 @@ export function createDecks (make) {
   let off = false // this browser refused to play it, or it failed too often
   let fails = 0
   let bad = null // the song that could not be loaded there
-  let fade = null // { out, into, from, length, half, last }: both sound. From take on, `now` is into
-  let volume = 1; let level = 1 // the listener's, and what the page makes of it (a sleep timer, a song left by hand)
+  let fade = null // { out, into, from, length, whole, half, last, seen }: both sound. From take on, `now` is into
+  let volume = 1; let level = 1 // the listener's, and what the page makes of it (a sleep timer)
+  let quit = null // { gain, done }: the song that plays is left by hand and goes quiet
+  let rising = null // the timer of the volume on its way back to full
   const heard = []
   const told = []
   let changed = () => {}
+  let volumed = () => {}
   // an iPhone keeps the volume to itself
   now.volume = 0.5
   const settable = now.volume === 0.5
@@ -51,7 +59,7 @@ export function createDecks (make) {
   const part = () => fade.out.ended ? 1 : (fade.out.currentTime - fade.from) / fade.length
   const sound = () => {
     const loud = (el, gain) => { el.volume = Math.min(1, Math.max(0, volume * level * gain)) }
-    if (!fade) return loud(now, 1)
+    if (!fade) return loud(now, quit ? quit.gain : 1)
     const g = gains(part())
     loud(fade.out, g.out); loud(fade.into, g.into)
   }
@@ -80,6 +88,18 @@ export function createDecks (make) {
     sound()
     for (const fn of told) fn(now)
   }
+  // step(p) from 0 to 1 in so many seconds by the clock, however seldom the timer comes; it stops when step says false
+  const during = (seconds, step, { clock = () => performance.now(), timers = globalThis } = {}) => {
+    const from = clock()
+    const timer = timers.setInterval(() => {
+      const p = Math.min(1, (clock() - from) / 1000 / seconds)
+      let on = false
+      try { on = step(p) && p < 1 } finally { if (!on) stop() }
+    }, TICK)
+    const stop = () => timers.clearInterval(timer)
+    return stop
+  }
+  const stay = () => { rising?.(); rising = null }
   const settle = () => { if (left && !fade) { left = false; clear(other) } }
   return {
     get now () { return now },
@@ -92,9 +112,19 @@ export function createDecks (make) {
     get settable () { return settable },
     /** The listener's volume, whatever a fade makes of it at the moment. */
     get volume () { return settable ? volume : now.volume },
-    set volume (v) { volume = v; sound() },
+    set volume (v) { stay(); volume = v; sound(); volumed() },
     get muted () { return now.muted },
-    set muted (v) { now.muted = v; if (fade) alike(other, now) },
+    set muted (v) { now.muted = v; if (fade) alike(other, now); volumed() },
+    /** fn(): the listener's volume changed, or whether it is muted. */
+    volumed (fn) { volumed = fn },
+    /** The listener's volume goes back to full in so many seconds, from silence when it was muted. Setting one stops it. */
+    rise (seconds, by) {
+      stay()
+      if (now.muted) { this.muted = false; volume = 0 }
+      const from = volume
+      sound(); volumed()
+      rising = during(seconds, p => { volume = from + (1 - from) * p; sound(); volumed(); return true }, by)
+    },
     set level (v) { level = v; sound() },
     set rate (r) { now.defaultPlaybackRate = r; now.playbackRate = r; if (fade) alike(other, now) },
     /** Hears an event of the element that plays, whichever it is. */
@@ -148,7 +178,7 @@ export function createDecks (make) {
     /** The song held starts beside the one that plays, for the `length` seconds that are left of that. -> false: it is not ready for it */
     join (length) {
       if (!held || fade || other.readyState < 3 || !loadedTo(other.buffered, held.at, held.at + length)) return false
-      const mine = fade = { out: now, into: other, from: now.currentTime, length, half: false, last: null }
+      const mine = fade = { out: now, into: other, from: now.currentTime, length, whole: now.duration, half: false, last: null, seen: null }
       alike(other, now)
       sound()
       other.play().catch(err => {
@@ -160,14 +190,17 @@ export function createDecks (make) {
     /**
      * Makes them as loud as they are to be now, at the place the first has come to. t: ms, any clock. -> 'late': the steps come too
      * seldom, so the fade is to be cut; 'half': the second is to be taken (said once); 'silent': it does not move, so
-     * the fade is to be cut; 'over': the first has ended; else null
+     * the fade is to be cut; 'over': the first has ended, or once the second is taken it stopped in any other way; else null
      */
     step (t) {
       if (!fade) return null
       const late = fade.last != null && t - fade.last > LATE
       fade.last = t
+      const { out } = fade
+      if (fade.seen?.at !== out.currentTime) fade.seen = { at: out.currentTime, t }
       if (late) return 'late'
       sound()
+      if (!held && (out.error || (out.paused && !out.ended) || t - fade.seen.t >= STILL)) return 'over'
       const p = part()
       if (held && !fade.half && p >= 0.5) {
         if (fade.into.currentTime <= held.at) return 'silent'
@@ -182,7 +215,7 @@ export function createDecks (make) {
      */
     cut () {
       if (!fade) return null
-      const { out, into } = fade
+      const { out, into, whole, seen } = fade
       const over = part() >= 1
       fade = null
       if (held) {
@@ -190,10 +223,33 @@ export function createDecks (make) {
         sound()
         return null
       }
-      const { currentTime, duration } = out
+      const at = over ? whole : out.currentTime || seen?.at || 0 // one that failed may have lost its place
       out.pause()
       settle(); sound()
-      return { at: over ? duration : currentTime, duration }
+      return { at, duration: whole }
+    },
+    /** A song left by hand goes quiet: a promise while it does, else null. */
+    get leaving () { return quit?.done || null },
+    /**
+     * The one that plays goes quiet in so many seconds, from as loud as it is, and is paused; at once when it is paused meanwhile or
+     * wanted() says no. Then `now` is as loud as the listener has it again. Asked again meanwhile, it goes on as it does.
+     */
+    leave (seconds, wanted = () => true, by) {
+      if (quit) return quit.done
+      const from = fade ? gains(part())[now === fade.out ? 'out' : 'into'] : 1
+      const mine = quit = { gain: from, done: null }
+      mine.done = new Promise(resolve => {
+        during(seconds, p => {
+          let on = false
+          try {
+            mine.gain = from * gains(p).out
+            on = p < 1 && !now.paused && wanted()
+            if (on) sound()
+          } finally { if (!on) { now.pause(); quit = null; sound(); resolve() } }
+          return on
+        }, by)
+      })
+      return mine.done
     }
   }
 }
