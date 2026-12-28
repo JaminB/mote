@@ -9,16 +9,26 @@ adb install -r "$apks/github/debug/app-github-debug.apk"
 adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk"
 adb shell dumpsys package com.google.android.webview | grep -m1 versionName | tee "$out/webview.txt" || true
 
+# `am instrument` ends with 0 whatever the tests did
+run () { # <class> [more arguments]
+  local name=$1; shift
+  adb shell am instrument -w "$@" -e class "watch.mote.app.$name" watch.mote.app.debug.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/$name.txt"
+  grep -Eq '^OK \([1-9][0-9]* tests?\)' "$out/$name.txt"
+}
+
 adb logcat -c
-adb shell am instrument -w watch.mote.app.debug.test/watch.mote.app.TestRunner | tee "$out/tests.txt"
+trap 'adb logcat -d > "$out/log.txt"' EXIT
+run PageTest
+if unzip -l "$apks/github/debug/app-github-debug.apk" | grep -q libmote_bridge_jni.so; then
+  adb shell pm clear watch.mote.app.debug
+  run RealBridgeTest -e bridge real
+  adb shell pm clear watch.mote.app.debug
+fi
 
 adb shell am start -W -n watch.mote.app.debug/watch.mote.app.MainActivity
 sleep 20
 adb exec-out screencap -p > "$out/started.png"
-adb logcat -d > "$out/log.txt"
-
-# `am instrument` ends with 0 whatever the tests did
-tr -d '\r' < "$out/tests.txt" | grep -Eq '^OK \([1-9][0-9]* tests?\)'
-# the tests' page knew the test server's token all along: the device's log must not
-if grep -q 00112233445566778899aabbccddeeff "$out/log.txt"; then echo '::error::the token is in the log'; exit 1; fi
 adb shell pidof watch.mote.app.debug
+# the tests' page knew the test server's token all along: the device's log must not
+adb logcat -d > "$out/log.txt"
+if grep -q 00112233445566778899aabbccddeeff "$out/log.txt"; then echo '::error::the token is in the log'; exit 1; fi

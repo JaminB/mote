@@ -2,6 +2,7 @@ package watch.mote.app
 
 import android.app.Application
 import android.content.Context
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.AndroidJUnitRunner
 import watch.mote.core.BridgeLib
 import java.net.InetAddress
@@ -16,7 +17,8 @@ class TestRunner : AndroidJUnitRunner() {
 }
 
 class TestApp : MoteApp() {
-  override fun library(): BridgeLib = FakeBridge
+  // `-e bridge real`: the native library, for RealBridgeTest
+  override fun library(): BridgeLib = if (InstrumentationRegistry.getArguments().getString("bridge") == "real") super.library() else FakeBridge
 }
 
 /** NOT the bridge: a loopback server that knows one address, to prove how the page reaches one from the WebView. */

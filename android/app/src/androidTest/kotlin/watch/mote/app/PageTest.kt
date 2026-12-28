@@ -1,62 +1,16 @@
 package watch.mote.app
 
-import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import watch.mote.core.Page
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /** What only a real WebView can show: the page from the APK, what reaches it, what does not reach its frames, and loopback. */
 @RunWith(AndroidJUnit4::class)
-class PageTest {
-  private val device = InstrumentationRegistry.getInstrumentation()
-  private lateinit var screen: MainActivity
-
-  @Before fun open() {
-    screen = device.startActivitySync(Intent(device.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-    until("the page did not load") { screen.web != null && now("document.readyState + location.href") == "\"complete${Page.HOME}\"" }
-  }
-
-  @After fun close() {
-    device.runOnMainSync { screen.finish() }
-    device.waitForIdleSync()
-  }
-
-  private fun until(why: String, ok: () -> Boolean) {
-    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-    while (!ok()) {
-      if (System.nanoTime() > end) throw AssertionError(why)
-      Thread.sleep(100)
-    }
-  }
-
-  /** The value of an expression, as JSON. */
-  private fun now(js: String): String {
-    val done = CountDownLatch(1)
-    var value = ""
-    device.runOnMainSync {
-      val web = screen.web
-      if (web == null) done.countDown() else web.evaluateJavascript(js) { value = it; done.countDown() }
-    }
-    assertTrue("no answer from the page", done.await(60, TimeUnit.SECONDS))
-    return value
-  }
-
-  /** The value a promise comes to, as JSON; "failed" in quotes when it fails. */
-  private fun later(js: String): String {
-    now("window.__r = undefined; ($js).then(v => { window.__r = v }, () => { window.__r = 'failed' }); 0")
-    until("no answer to $js") { now("window.__r !== undefined") == "true" }
-    return now("window.__r")
-  }
-
+class PageTest : OnScreen() {
   /** What a script in a new frame posts to the page. */
   private fun frame(attributes: String) = later(
     """new Promise(ok => {
