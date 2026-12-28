@@ -50,6 +50,7 @@ class MainActivity : Activity() {
   private var side: Work.Screen? = null // this page's, too
   private val full = FullScreen(this)
   private val arrivals = Arrivals(this, ::arrived)
+  private var asks: AlertDialog? = null
   private var tell: (String) -> Unit = {} // to this page
   private val app get() = application as MoteApp
 
@@ -78,7 +79,14 @@ class MainActivity : Activity() {
     val view = web ?: return
     full.leave()
     if (view.url?.substringBefore('#') == Page.HOME) tell(Call.event("take", emptyMap()))
-    else view.loadUrl(Page.HOME) // the documentation, or this device as a remote
+    else if (Uri.parse(view.url.orEmpty()).path?.startsWith("/remote/") != true) view.loadUrl(Page.HOME) // the documentation
+    else if (asks?.isShowing != true) { // this device is a remote: that does not end because some app sent something
+      asks = AlertDialog.Builder(this).setMessage(R.string.leave_remote)
+        .setPositiveButton(R.string.leave_remote_yes) { _, _ -> web?.loadUrl(Page.HOME) }
+        .setNegativeButton(R.string.note_ask_no) { _, _ -> arrivals.drop() }
+        .setOnCancelListener { arrivals.drop() }
+        .show()
+    }
   }
 
   @SuppressLint("GestureBackNavigation") // for Android 12 and older; newer ones use the callback above
@@ -152,6 +160,7 @@ class MainActivity : Activity() {
 
   override fun onDestroy() {
     if (app.onBridgeGone == ::checkBridge) app.onBridgeGone = null
+    asks?.dismiss()
     drop() // the page first, then its bridge
     app.closeBridge(this)
     super.onDestroy()

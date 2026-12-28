@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.InputStream
 import java.util.Base64
 
 class IncomingTest {
@@ -43,16 +44,28 @@ class IncomingTest {
     assertEquals(Incoming.Refused, Incoming.of(view, "magnet:?" + "a".repeat(Incoming.MAX_TEXT), null))
   }
 
+  private fun pieces(bytes: ByteArray) = Incoming.read(bytes.inputStream())!!
+  private fun kind(bytes: ByteArray) = Incoming.kind(pieces(bytes))
+
   @Test fun `what a file is, its bytes say`() {
-    assertEquals("torrent", Incoming.kind("d8:announce".toByteArray()))
-    assertEquals("library", Incoming.kind(byteArrayOf(0x1f, 0x8b.toByte(), 8)))
-    for (b in listOf("", "d", "de", "<html>", "PK", "{}")) assertNull(b, Incoming.kind(b.toByteArray()))
-    assertNull(Incoming.kind(byteArrayOf(0x1f, 0)))
+    assertEquals("torrent", kind("d8:announce".toByteArray()))
+    assertEquals("library", kind(byteArrayOf(0x1f, 0x8b.toByte(), 8)))
+    for (b in listOf("", "d", "de", "<html>", "PK", "{}")) assertNull(b, kind(b.toByteArray()))
+    assertNull(kind(byteArrayOf(0x1f, 0)))
   }
 
   @Test fun `a file is read whole or not at all`() {
     val bytes = ByteArray(200_000) { it.toByte() }
-    assertArrayEquals(bytes, Incoming.read(bytes.inputStream(), 200_000))
+    val all = Incoming.read(bytes.inputStream(), 200_000)!!
+    assertArrayEquals(bytes, all.from(0, 200_000))
+    assertArrayEquals(bytes.copyOfRange(65_530, 65_550), all.from(65_530, 20))
+    assertArrayEquals(bytes.copyOfRange(199_990, 200_000), all.from(199_990, 20))
+    val drops = object : InputStream() { // as from a pipe: a few bytes at a time
+      val from = bytes.inputStream()
+      override fun read() = from.read()
+      override fun read(b: ByteArray, off: Int, len: Int) = from.read(b, off, minOf(len, 777))
+    }
+    assertArrayEquals(bytes, Incoming.read(drops)!!.from(0, 200_000))
     assertNull(Incoming.read(bytes.inputStream(), 199_999))
     assertEquals(0, Incoming.read(ByteArray(0).inputStream())!!.size)
   }
@@ -69,12 +82,14 @@ class IncomingTest {
     inbox.text("a")
     inbox.text("b")
     assertEquals(mapOf("text" to "b"), value(ask("take.next")))
+    inbox.text("c")
+    inbox.drop()
     assertNull(value(ask("take.next")))
   }
 
   @Test fun `a file goes over in pieces that fit a message, once`() {
     val bytes = ByteArray(Inbox.PIECE * 2 + 5) { (it * 7).toByte() }
-    inbox.file("torrent", bytes)
+    inbox.file("torrent", pieces(bytes))
     val it = value(ask("take.next")) as Map<*, *>
     assertEquals(mapOf("id" to 1L, "kind" to "torrent", "size" to bytes.size.toLong()), it)
     var got = ByteArray(0)
@@ -88,7 +103,7 @@ class IncomingTest {
   }
 
   @Test fun `only the file that was given, and only what is in it`() {
-    inbox.file("library", ByteArray(9))
+    inbox.file("library", pieces(ByteArray(9)))
     refused(ask("take.part", "id" to 1L, "at" to 0L)) // not taken yet
     ask("take.next")
     for (args in listOf(listOf("id" to 2L, "at" to 0L), listOf("id" to 1L, "at" to -1L), listOf("id" to 1L, "at" to 9L), listOf("id" to 1L, "at" to Long.MAX_VALUE), listOf("id" to 1L), listOf("at" to 0L), listOf("id" to "1", "at" to "0"))) {

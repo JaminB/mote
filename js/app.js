@@ -34,6 +34,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
+import { handedText, torrentName } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
@@ -74,7 +75,7 @@ import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel,
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
 import { headerModel, bridgeMark, NARROW } from './topbar.js'
-import { parseRoute, pivotOf, href, launchHash, sharedHash, canonicalHash, docsHref } from './routes.js'
+import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, afterAskFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
@@ -9227,15 +9228,32 @@ if ('launchQueue' in window) {
   })
 }
 
-// The same from the Android app: what another app handed to it, never a link that carries a key (sharedHash knows none).
+// The same from the Android app: what another app handed to it, never a link that carries a key (handed.js).
+// Any app in front can send something without a press here, so: one question, a newer one in its place, and before the answer nothing is in
+// the library, no tracker is asked, no swarm joined, and what plays goes on. A dialog the user has open is not taken away for it.
+const HANDED = { dlg: null, next: null }
+function askHanded (name, run) {
+  const open = $('#modal').firstElementChild
+  if (open && open !== HANDED.dlg) {
+    if (!HANDED.next) open.addEventListener('closed', () => setTimeout(() => { const next = HANDED.next; HANDED.next = null; askHanded(...next) }), { once: true })
+    HANDED.next = [name, run]
+    return
+  }
+  confirmBox(`Open ${name}?`, [h('p', {}, 'Another app sent it.')], [{ label: 'open', run, padNo: true }])
+  HANDED.dlg = $('#modal').firstElementChild
+}
 const takeLine = channelFor(window, 'take')
 if (takeLine) {
   createTaker(takeLine, {
-    text (text) {
-      const target = sharedHash(text)
-      if (target) location.hash = target; else toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
+    async text (text) {
+      const it = await handedText(text)
+      if (!it) return toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
+      askHanded(it.name || it.hash.slice(0, 12), () => { if (location.hash === it.target) route(); else location.hash = it.target })
     },
-    file: f => fileKind(f.name) === 'library' ? openLibraryFiles([f]) : openTorrentFile(f),
+    async file (f) {
+      if (fileKind(f.name) === 'library') return askHanded('a library file', () => openLibraryFiles([f]))
+      askHanded(await torrentName(new Uint8Array(await f.arrayBuffer())) || 'a .torrent file', () => openTorrentFile(f))
+    },
     failed: () => toast('Could not read what the other app sent. Try again.', 'bad')
   })
 }

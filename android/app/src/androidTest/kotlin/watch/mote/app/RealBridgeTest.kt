@@ -52,6 +52,8 @@ class RealBridgeTest : OnScreen() {
     val hash = MessageDigest.getInstance("SHA-1").digest(info).joinToString("") { "%02x".format(it) }
     file("d8:announce20:http://127.0.0.1:1/a4:info".toByteArray() + info + "e".toByteArray()) {
       device.runOnMainSync { device.callActivityOnNewIntent(screen, Intent(Intent.ACTION_VIEW).setDataAndType(it, "application/x-bittorrent")) }
+      until("no question") { now("document.querySelector('#modal:not([hidden]) h3')?.textContent") == "\"Open Test.mp4?\"" }
+      now("[...document.querySelectorAll('#modal button')].find(b => b.textContent === 'open').click(); 0")
       until("the title did not open; the page is at ${now("location.hash")}") { now("location.hash") == "\"#/t/$hash\"" }
     }
   }

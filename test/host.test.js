@@ -231,8 +231,11 @@ describe('what another app handed over', () => {
     items.push({ text: 'a' }); await c.say(); expect(on.text).toHaveBeenCalledWith('a')
   })
   it('the page looks at shared text as at a web page\'s: no link with a key', () => {
-    const app = readFileSync('js/app.js', 'utf8'); const taker = app.slice(app.indexOf('createTaker(takeLine'), app.indexOf('remotes (pad-*.js) */'))
-    expect(taker).toContain('sharedHash(text)'); expect(taker).not.toMatch(/openInput|openLink|linkIn/)
+    const app = readFileSync('js/app.js', 'utf8'); const taker = app.slice(app.indexOf('const HANDED'), app.indexOf('remotes (pad-*.js) */'))
+    expect(taker).toContain('handedText(text)'); expect(taker).not.toMatch(/openInput|openLink|linkIn|autoplay/)
+    // all three kinds behind the question
+    expect(taker.match(/openLibraryFiles|openTorrentFile|location\.hash = /g)).toHaveLength(3)
+    expect(taker.match(/askHanded\([^\n]+=> (openLibraryFiles|openTorrentFile|\{ if)/g)).toHaveLength(3)
   })
 })
 

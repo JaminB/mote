@@ -453,6 +453,7 @@ js/queue.js     what the queue's buttons and dialog do and say: can a song be pl
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
+js/handed.js    what another app handed to the Android app, read for the question before it is opened (tested)
 js/host.js      the Android app around the page: its bridge's address, saving a copy, what other apps hand over, the back button, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
@@ -750,9 +751,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the bridge would forget its files.
 * The top window opens only the pages in the APK (`Links.decide`); other http and https sites open in the browser when the user
   presses, everything else nowhere (this device's own addresses above all), frames open nothing.
-* What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 32 MB, known by
+* What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 16 MB, known by
   their first bytes (`Incoming`). It waits in the app until the page takes it (`take.next`, once); no address is ever made of it. The page
-  reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way.
+  reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way, and asks first (`askHanded`): any app in front can send
+  something without a press. Before the answer nothing is added, asked or joined, and a link's `play` never counts.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.

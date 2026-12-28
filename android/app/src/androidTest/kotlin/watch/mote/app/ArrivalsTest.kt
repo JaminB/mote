@@ -15,11 +15,23 @@ import java.util.zip.GZIPOutputStream
 /** Links, text and files from other apps, as the system hands them over; the page is Mote's own. */
 @RunWith(AndroidJUnit4::class)
 class ArrivalsTest : OnScreen() {
-  private val hash = "c".repeat(40)
+  private val hash = ("c" + System.nanoTime().toString(16)).padEnd(40, 'c') // the library stays from test to test
+  private val short get() = hash.take(12)
 
   private fun give(intent: Intent) {
     device.runOnMainSync { device.callActivityOnNewIntent(screen, intent) }
   }
+
+  private val question = "(document.querySelector('#modal:not([hidden]) h3')?.textContent ?? '')"
+
+  /** The one question; before the press nothing is there. */
+  private fun asked(name: String, hash: String? = null) {
+    until("no question for $name, but ${now(question)}") { now(question) == "\"Open $name?\"" }
+    if (hash != null) assertEquals("it is in the library already", "false", known(hash))
+  }
+
+  private fun known(hash: String) = later("import('${Page.ORIGIN}/js/library.js').then(m => m.all().some(e => e.h === '$hash'))")
+  private fun yes() = now("[...document.querySelectorAll('#modal button')].find(b => b.textContent === 'open').click(); 0")
 
   private fun opened(hash: String) = until("the title did not open; the page is at ${now("location.hash")}") { now("location.hash") == "\"#/t/$hash\"" }
 
@@ -31,13 +43,57 @@ class ArrivalsTest : OnScreen() {
   /** As another app asks for it: through the system, which finds Mote by its filters. */
   @Test fun aMagnetLinkOpensItsTitle() {
     shell("am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d magnet:?xt=urn:btih:$hash -p ${device.targetContext.packageName}")
+    asked(short, hash)
+    yes()
     opened(hash)
     assertTrue(now("location.href").startsWith("\"${Page.HOME}#"))
   }
 
   @Test fun sharedTextOpensWhatItNames() {
     give(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "look at this: magnet:?xt=urn:btih:$hash and that"))
+    asked(short, hash)
+    yes()
     opened(hash)
+  }
+
+  /** A link with "play at once" from an app in front: a question, nothing before the answer, and no player after it. */
+  @Test fun aSharedLinkNeverPlays() {
+    home()
+    val link = later("import('${Page.ORIGIN}/js/codec.js').then(m => m.encodeLink({ hash: '$hash', name: 'A\\u202e made-up film', file: 0, play: true }))").trim('"')
+    give(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "https://mote.watch/#$link"))
+    asked("A made-up film", hash)
+    assertEquals("\"#/\"", now("location.hash"))
+    yes()
+    opened(hash)
+    Thread.sleep(3000)
+    assertEquals("true", now("document.querySelector('#theater').hidden && !document.querySelector('video')?.src"))
+  }
+
+  /** One place: the newest is asked for, and "cancel" leaves nothing. */
+  @Test fun aNewerOneTakesThePlace() {
+    home()
+    for (c in listOf("1", "2", "3")) give(Intent(Intent.ACTION_VIEW, Uri.parse("magnet:?xt=urn:btih:${c + hash.drop(1)}")))
+    asked("3" + short.drop(1), "3" + hash.drop(1))
+    now("[...document.querySelectorAll('#modal button')].find(b => b.textContent === 'cancel').click(); 0")
+    Thread.sleep(1000)
+    assertEquals("\"\"", now(question))
+    for (c in listOf("1", "2", "3")) assertEquals("false", known(c + hash.drop(1)))
+    assertEquals("\"#/\"", now("location.hash"))
+  }
+
+  /** An app whose file never ends holds the place for half a minute, no longer. */
+  @Test fun anEndlessFileLosesItsTurn() {
+    home()
+    val bytes = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write("{}".toByteArray()) } }.toByteArray()
+    give(Intent(Intent.ACTION_VIEW, Uri.parse("content://watch.mote.test.endless/a")))
+    Thread.sleep(2000)
+    file(bytes) { give(Intent(Intent.ACTION_VIEW, it)) }
+    assertEquals("a second one was read beside it", "\"\"", now(question))
+    Thread.sleep(30_000)
+    file(bytes) {
+      give(Intent(Intent.ACTION_VIEW, it))
+      asked("a library file")
+    }
   }
 
   @Test fun fromTheDocumentationThePageComesBack() {
@@ -45,6 +101,8 @@ class ArrivalsTest : OnScreen() {
     until("no documentation") { now("location.pathname + document.readyState") == "\"/docs/complete\"" }
     give(Intent(Intent.ACTION_VIEW, Uri.parse("magnet:?xt=urn:btih:$hash")))
     until("the page did not come back") { now("location.pathname") == "\"/\"" }
+    asked(short)
+    yes()
     opened(hash)
   }
 
@@ -73,6 +131,8 @@ class ArrivalsTest : OnScreen() {
     home()
     val bytes = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write("{\"v\":2,\"items\":{}}".toByteArray()) } }.toByteArray()
     file(bytes) { give(Intent(Intent.ACTION_VIEW).setDataAndType(it, "application/x-bittorrent")) }
+    asked("a library file")
+    yes()
     until("the file did not open; the page is at ${now("location.hash")}") { now("location.hash") == "\"#/settings/backup\"" }
   }
 

@@ -1,6 +1,5 @@
 package watch.mote.core
 
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
 /**
@@ -23,7 +22,9 @@ sealed class Incoming {
     private const val VIEW = "android.intent.action.VIEW"
     private const val SEND = "android.intent.action.SEND"
     const val MAX_TEXT = 16384 // as much as the page looks at
-    const val MAX_FILE = 32 * 1024 * 1024
+    // A .torrent has 20 bytes for each piece and about 100 for each file: 10 MB is one of a hundred thousand files. A larger library
+    // file still goes in through the settings.
+    const val MAX_FILE = 16 * 1024 * 1024
     private val MAGNET = Regex("""magnet:\?[^\s"'<>\p{Cntrl}]+""", RegexOption.IGNORE_CASE)
     private val BRIDGE = Regex("(?:#|%23)b(?:=|%3d)", RegexOption.IGNORE_CASE)
 
@@ -43,24 +44,39 @@ sealed class Incoming {
       if (t.isBlank() || t.length > MAX_TEXT || BRIDGE.containsMatchIn(t) || Json.quote(t).length > Json.MAX_LENGTH - 1024) Refused else Text(t)
 
     /** "torrent" | "library" by how the bytes begin, whatever the other app says it is; null: neither. */
-    fun kind(bytes: ByteArray): String? = when {
-      bytes.size < 2 -> null
-      bytes[0] == 'd'.code.toByte() && bytes[1] in '0'.code..'9'.code -> "torrent"
-      bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte() -> "library"
-      else -> null
+    fun kind(file: Pieces): String? {
+      val bytes = file.from(0, 2)
+      return when {
+        bytes.size < 2 -> null
+        bytes[0] == 'd'.code.toByte() && bytes[1] in '0'.code..'9'.code -> "torrent"
+        bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte() -> "library"
+        else -> null
+      }
     }
 
     /** All of a stream, or null when it is longer than max. */
-    fun read(from: InputStream, max: Int = MAX_FILE): ByteArray? {
-      val out = ByteArrayOutputStream()
-      val piece = ByteArray(64 * 1024)
+    fun read(from: InputStream, max: Int = MAX_FILE): Pieces? {
+      val out = mutableListOf<ByteArray>()
+      var size = 0
       while (true) {
-        val n = from.read(piece)
-        if (n < 0) return out.toByteArray()
-        if (out.size() + n > max) return null
-        out.write(piece, 0, n)
+        val at = size % Pieces.SIZE
+        if (at == 0 && size / Pieces.SIZE == out.size) out += ByteArray(Pieces.SIZE)
+        val n = from.read(out.last(), at, Pieces.SIZE - at)
+        if (n < 0) return Pieces(out, size)
+        size += n
+        if (size > max) return null
       }
     }
+  }
+}
+
+/** A file in memory, in pieces as they came: one long array would be made anew and copied as it grows. */
+class Pieces(private val list: List<ByteArray>, val size: Int) {
+  /** At most n bytes from at on. */
+  fun from(at: Int, n: Int) = ByteArray(minOf(n, size - at)) { list[(at + it) / SIZE][(at + it) % SIZE] }
+
+  companion object {
+    const val SIZE = 65536
   }
 }
 
@@ -69,14 +85,15 @@ sealed class Incoming {
  * which brings the page down does not do so again when the page is back. Main thread only.
  */
 class Inbox(private val encode: (ByteArray) -> String) {
-  private class Item(val id: Long, val text: String?, val kind: String?, val bytes: ByteArray?)
+  private class Item(val id: Long, val text: String?, val kind: String?, val bytes: Pieces?)
 
   private var last = 0L
   private var waits: Item? = null
   private var given: Item? = null // a file on its way to the page
 
   fun text(text: String) { waits = Item(++last, text, null, null) }
-  fun file(kind: String, bytes: ByteArray) { waits = Item(++last, null, kind, bytes) }
+  fun drop() { waits = null }
+  fun file(kind: String, bytes: Pieces) { waits = Item(++last, null, kind, bytes) }
 
   /** The page's calls: `take.next` -> null or what waits; `take.part` -> a file's bytes from `at` on. Null: none of them. */
   fun call(c: Call): String? = when (c.what) {
@@ -97,9 +114,9 @@ class Inbox(private val encode: (ByteArray) -> String) {
     val bytes = it?.bytes
     val at = c.args["at"] as? Long
     if (bytes == null || at == null || c.args["id"] != it.id || at !in 0 until bytes.size) return c.refused("refused")
-    val end = minOf(at + PIECE, bytes.size.toLong()).toInt()
-    if (end == bytes.size) given = null
-    return c.ok(encode(bytes.copyOfRange(at.toInt(), end)))
+    val part = bytes.from(at.toInt(), PIECE)
+    if (at + part.size == bytes.size.toLong()) given = null
+    return c.ok(encode(part))
   }
 
   companion object {

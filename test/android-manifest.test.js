@@ -41,10 +41,16 @@ describe('scripts/android-manifest.mjs', () => {
   it('refuses another exported part, also one that does not say', () => {
     for (const x of ['true', '']) expect(problems(tree({ app: part('provider', x) }), 'github', 'debug')).toEqual(['exports the provider x.Y'])
   })
-  it('refuses what no other app should hand over', () => {
-    const data = (k, v) => `            E: data (line=40)\n              A: ${ns}:${k}(0x01010027)="${v}" (Raw: "${v}")`
-    expect(problems(tree({ app: [data('scheme', 'magnet'), data('mimeType', 'text/plain')].join('\n') }), 'play', 'debug')).toEqual([])
-    expect(problems(tree({ app: [data('scheme', 'file'), data('mimeType', '*/*'), data('host', 'mote.watch')].join('\n') }), 'play', 'debug')).toEqual(['takes scheme file from other apps', 'takes mimeType */* from other apps', 'takes host mote.watch from other apps'])
+  it('holds each filter as a whole', () => {
+    const one = (name, k, v) => `              E: ${name} (line=40)\n                A: ${ns}:${k}(0x01010003)="${v}" (Raw: "${v}")`
+    const filter = (action, categories, ...data) => ['            E: intent-filter (line=39)', one('action', 'name', 'android.intent.action.' + action), ...categories.map(c => one('category', 'name', 'android.intent.category.' + c)), ...data.map(([k, v]) => one('data', k, v))].join('\n')
+    const of = (...fs) => problems(tree({ app: fs.join('\n') }), 'play', 'debug')
+    const files = [['scheme', 'content'], ['mimeType', 'application/x-bittorrent'], ['mimeType', 'application/x-mote-library']]
+    expect(of(filter('MAIN', ['LAUNCHER']), filter('VIEW', ['DEFAULT', 'BROWSABLE'], ['scheme', 'magnet']), filter('VIEW', ['DEFAULT'], ...files), filter('SEND', ['DEFAULT'], ['mimeType', 'text/plain']))).toEqual([])
+    // each part is known, but not together: a web page could send files, and an app shared ones
+    for (const f of [filter('VIEW', ['DEFAULT', 'BROWSABLE'], ...files), filter('SEND', ['DEFAULT'], ...files), filter('VIEW', ['DEFAULT']), filter('VIEW', ['DEFAULT'], ['scheme', 'content']), filter('SEND_MULTIPLE', ['DEFAULT'], ['mimeType', 'text/plain'])]) expect(of(f)).toHaveLength(1)
+    expect(of(filter('VIEW', ['DEFAULT'], ['scheme', 'file'], ['mimeType', '*/*']))).toEqual(['takes from other apps: action VIEW, category DEFAULT, mimeType */*, scheme file'])
+    expect(of(one('data', 'scheme', 'magnet'))).toHaveLength(1)
   })
   it('refuses backup, plain http everywhere and a release that can be debugged', () => {
     expect(problems(release({ backup: 'true' }), 'github', 'release')).toEqual(['lets its data be backed up'])

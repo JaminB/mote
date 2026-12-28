@@ -15,8 +15,13 @@ export const PERMISSIONS = { all: ['INTERNET', ...OUT_OF_SIGHT].map(p => 'androi
 export const EXPORTED = ['watch.mote.app.MainActivity']
 export const IDS = { debug: 'watch.mote.app.debug', release: 'watch.mote.app' }
 export const TEST_KEY = 'a425ae5a0d184400ff718069687ffffd319fc5b74c737c5836d0733fb6dbec02' // SHA-256 of the certificate in android/debug.keystore
-// what other apps may hand to that screen (Arrivals)
-export const HANDED = ['scheme magnet', 'scheme content', 'mimeType application/x-bittorrent', 'mimeType application/x-mote-library', 'mimeType text/plain']
+// Each intent filter as a whole: only these actions, with these categories, addresses and types together. BROWSABLE: a web page can send it.
+export const FILTERS = [
+  'action MAIN, category LAUNCHER',
+  'action VIEW, category BROWSABLE, category DEFAULT, scheme magnet', // Arrivals
+  'action VIEW, category DEFAULT, mimeType application/x-bittorrent, mimeType application/x-mote-library, scheme content',
+  'action SEND, category DEFAULT, mimeType text/plain'
+]
 const PARTS = new Set(['activity', 'activity-alias', 'service', 'receiver', 'provider'])
 
 // `aapt2 dump xmltree` text -> [{ name, attrs: { 'android:name' or name: value } }], in the file's order
@@ -29,6 +34,18 @@ export function elements (text) {
     if (a && out.length) out.at(-1).attrs[(a[1] ? 'android:' : '') + a[2]] = a[3] ?? a[4]
   }
   return out
+}
+
+// -> each intent filter in one line, its parts in the order of the alphabet
+function filters (els) {
+  const out = []
+  let f = null
+  for (const e of els) {
+    if (e.name === 'intent-filter') out.push(f = Object.entries(e.attrs).map(([k, v]) => `${k} ${v}`))
+    else if (!['action', 'category', 'data'].includes(e.name)) f = null
+    else for (const [k, v] of Object.entries(e.attrs)) (f ?? (out.push(f = ['no filter']), f)).push(e.name === 'data' ? `${k.replace('android:', '')} ${v}` : `${e.name} ${v.replace(/^android\.intent\.(action|category)\./, '')}`)
+  }
+  return out.map(f => f.sort().join(', '))
 }
 
 // -> [what is wrong, in words]; empty: all as promised
@@ -47,9 +64,7 @@ export function problems (tree, channel, build) {
   for (const e of els.filter(e => PARTS.has(e.name))) {
     if (e.attrs['android:exported'] !== 'false' && !EXPORTED.includes(e.attrs['android:name'])) out.push(`exports the ${e.name} ${e.attrs['android:name']}`)
   }
-  for (const e of els.filter(e => e.name === 'data')) {
-    for (const [k, v] of Object.entries(e.attrs)) if (!HANDED.includes(`${k.replace('android:', '')} ${v}`)) out.push(`takes ${k.replace('android:', '')} ${v} from other apps`)
-  }
+  for (const f of filters(els)) if (!FILTERS.includes(f)) out.push(`takes from other apps: ${f}`)
   const a = app[0].attrs
   if (a['android:allowBackup'] !== 'false') out.push('lets its data be backed up')
   for (const k of ['dataExtractionRules', 'networkSecurityConfig']) if (!a['android:' + k]) out.push(`has no ${k}`)
