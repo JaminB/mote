@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { createDecks, deviceOf, loadedTo, mayLoad, volumeWords } from '../js/decks.js'
+import { createAhead, createDecks, deviceOf, loadedTo, mayLoad, volumeWords } from '../js/decks.js'
 import { gains } from '../js/fades.js'
 import { Deck, ranges, standInClock } from './fakedeck.js'
 
@@ -31,6 +31,28 @@ describe('when the next song may be loaded', () => {
   })
   it('a hole ahead is not the end', () => {
     expect(loadedTo(ranges([0, 50], [60, 200]), 40, 200)).toBe(false)
+  })
+})
+
+describe('whether the next song\'s torrent is opened ahead', () => {
+  const song = { h: 'a', i: 1 }; const play = {}
+  it('once in a play, however often it fails', () => {
+    const ahead = createAhead()
+    expect(ahead(play, song)).toBe(true)
+    expect(ahead(play, { ...song }, { ready: false })).toBe(false)
+    expect(ahead(play, { ...song })).toBe(false)
+    expect(ahead(play, { h: 'b', i: 0 })).toBe(true) // another song follows now
+  })
+  it('again in another play: the same two songs once more, after Stop let go of it', () => {
+    const ahead = createAhead()
+    ahead(play, song)
+    expect(ahead({}, song)).toBe(true)
+  })
+  it('again when it was open and is gone, and never while it is there', () => {
+    const ahead = createAhead()
+    ahead(play, song)
+    expect(ahead(play, song, { ready: true })).toBe(false)
+    expect(ahead(play, song)).toBe(true)
   })
 })
 
