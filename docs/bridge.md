@@ -12,7 +12,7 @@ The page works without the bridge (see [Getting started](getting-started.md#what
 
 ## Get it
 
-The page offers the right download: select the `webrtc` dot in the header, or use the panel on the home page. It always lists every system as well, because a browser's guess can be wrong. The files come from the [latest release](https://github.com/JaminB/mote/releases/latest) on GitHub, built from the code in [bridge/](../bridge).
+The page offers the right download: select the `webrtc` dot in the header, or use **the bridge** on the front page (home while your library is empty, or `#/about`). It always lists every system as well, because a browser's guess can be wrong. The files come from the [latest release](https://github.com/JaminB/mote/releases/latest) on GitHub, built from the code in [bridge/](../bridge).
 
 | System | File | Notes |
 | --- | --- | --- |

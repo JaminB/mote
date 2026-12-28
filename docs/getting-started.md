@@ -6,10 +6,14 @@ Open Mote, add a torrent, and play it. This page also says what works without th
 
 Go to [jaminb.github.io/mote](https://jaminb.github.io/mote/) in a current browser. There is no account and nothing to sign in to. What you add is kept in this browser, and with the bridge also on your computer (see [Privacy](privacy.md)).
 
-On a first visit without the bridge, the home page shows **get the bridge** first, with the download for your system. You can:
+On a first visit, the home page says what Mote is and has a box for a link. Beside it and below:
 
-- get the bridge now: see [The bridge](bridge.md), or
-- choose **continue without the bridge** to use the page on its own. You can get the bridge later from the `webrtc` dot in the header.
+- **the bridge**: the button downloads it (Windows) or opens the commands for your system, and the steps come with it. **other systems** lists the rest, **I’ve started it** looks for the bridge again, and **continue without it** folds this part away. See [The bridge](bridge.md).
+- **plugins**: a tile for each plugin of Mote's own repository. A press adds that repository to your list and opens the usual question, which lists the plugin's access. Nothing is installed until you agree there. See [Plugins and sources](plugins.md).
+
+You can get the bridge later from the `webrtc` dot in the header.
+
+Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, open [`#/about`](https://jaminb.github.io/mote/#/about).
 
 On iPhone and iPad there is no bridge (iOS does not let a page reach a program on the device), so the page says so and works with WebRTC peers only.
 
@@ -23,7 +27,7 @@ Any of these opens a torrent and adds it to your library:
 - Paste a magnet link anywhere on the page (not into a field).
 - Open a Mote share link someone sent you.
 
-To try it with something openly licensed, press **load sample (Sintel)** on the empty home page. Sintel is a short film by the Blender Foundation (CC BY).
+To try it with something openly licensed, press **play the sample** on the empty home page. Sintel is a short film by the Blender Foundation (CC BY).
 
 Adding a torrent fetches its file list and small parts of some files, to read their tags and covers. Whole files are fetched when you play them, or when you tell the bridge to warm or keep them.
 
