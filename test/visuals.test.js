@@ -1,13 +1,16 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { BANDS, FFT, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
+import { BANDS, FFT, WAVE, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
 import { PLAIN, stronger, tint } from '../js/palette.js'
 import { VISUALS, createBudget, createStage, picture } from '../js/visuals.js'
-import { FLASH_AREA, flashing, gridCanvas } from './flash.js'
+import { FLASH_AREA, cover, flashing, gridCanvas } from './flash.js'
 
 afterEach(() => { vi.restoreAllMocks() })
 const song = { key: 'x', title: 'Low Tide Radio', artist: 'Halden Row', album: 'Paper Lanterns', art: null, pal: PLAIN }
 const all = v => Array(BANDS).fill(v)
-const square = hz => t => ({ bands: all(Math.floor(t * hz * 2) % 2 ? 0 : 1) })
+// the hardest covers: black and white next to each other, coarse and fine, and not square
+const check = n => (x, y) => (Math.floor(x / n) + Math.floor(y / n)) % 2 ? [255, 255, 255] : [0, 0, 0]
+const COVERS = [cover(check(8)), cover(check(1)), cover(() => [255, 255, 255], 320, 200)]
+const square = hz => t => { const on = Math.floor(t * hz * 2) % 2 ? 0 : 1; return { bands: all(on), wave: Array(WAVE).fill(on * 2 - 1) } }
 
 describe('no picture flashes', () => {
   for (const { id, draw } of VISUALS) {
@@ -16,8 +19,15 @@ describe('no picture flashes', () => {
       // on a large window everything is larger, the limit is not
       for (const [w, h] of [[1920, 860], [2560, 1300]]) expect(flashing(draw, square(3.1), { song, w, h, seconds: 4 })).toBeLessThan(FLASH_AREA)
       let x = 7
-      const noise = () => ({ bands: all(0).map(() => (x = Math.imul(x, 48271) >>> 1) % 1000 / 1000) })
+      const any = () => (x = Math.imul(x, 48271) >>> 1) % 1000 / 1000
+      const noise = () => ({ bands: all(0).map(any), wave: Array.from({ length: WAVE }, () => any() * 2 - 1) })
       expect(flashing(draw, noise, { song })).toBeLessThan(FLASH_AREA / 2)
+    }, 60000)
+    it(id + ', whatever the cover', () => {
+      for (const art of COVERS) {
+        for (const hz of [3.1, 6]) expect(flashing(draw, square(hz), { song: { ...song, art } })).toBeLessThan(FLASH_AREA / 2)
+        expect(flashing(draw, square(3.1), { song: { ...song, art }, w: 2560, h: 1300, seconds: 3 })).toBeLessThan(FLASH_AREA)
+      }
     }, 60000)
   }
   it('with more contrast asked for, a is further from the ground and nothing jumps', () => {
@@ -58,9 +68,9 @@ describe('each picture', () => {
   for (const { id, draw } of VISUALS) {
     it(id + ' draws only real numbers, heard or by the clock, with names missing', () => {
       for (const [w, h] of sizes) {
-        for (const on of [song, { pal: PLAIN }, { ...song, title: 'x'.repeat(5000), artist: ' ', album: null }]) {
+        for (const on of [song, { ...song, art: COVERS[2] }, { ...song, art: { width: 0, height: 0 } }, { pal: PLAIN }, { ...song, title: 'x'.repeat(5000), artist: ' ', album: null }]) {
           const c = gridCanvas(w, h); const own = {}
-          const f = { bands: all(1), wave: [], level: 1, bass: 1, mid: 1, treble: 1, beat: 1, room: 10000, slow: { bands: all(1), level: 1, bass: 1, mid: 1, treble: 1, beat: 1 } }
+          const f = { bands: all(1), wave: Array(WAVE).fill(-1), level: 1, bass: 1, mid: 1, treble: 1, beat: 1, room: 10000, slow: { bands: all(1), level: 1, bass: 1, mid: 1, treble: 1, beat: 1 } }
           let faint = 0
           Object.defineProperty(c, 'globalAlpha', { get: () => 1, set: v => { if (v !== 1) faint++ } })
           for (const t of [0, 0.02, 500]) draw(c, w, h, { ...f }, t, own, on)
@@ -72,6 +82,57 @@ describe('each picture', () => {
       }
     })
   }
+})
+
+describe('tiles', () => {
+  const { draw } = VISUALS.find(v => v.id === 'tiles')
+  const run = (art, w, h, bands = 0) => { const c = gridCanvas(w, h); draw(c, w, h, { ...calm(newCalm(), { bands: all(bands) }, 1) }, 0, {}, { ...song, art }); return c }
+  it('are the whole width and height of the stage, the cover\'s middle, and never hundreds in a narrow strip', () => {
+    for (const [w, h] of [[1280, 488], [390, 340], [2000, 40], [40, 2000]]) {
+      const all = run(COVERS[2], w, h).calls.slice(1)
+      expect(all.length).toBeLessThan(150)
+      expect(Math.min(...all.map(a => a[4]))).toBeLessThanOrEqual(0.001)
+      expect(Math.max(...all.map(a => a[4] + a[6]))).toBeGreaterThanOrEqual(w - 0.001)
+      expect(Math.max(...all.map(a => a[5] + a[7]))).toBeGreaterThanOrEqual(h - 0.001)
+      const [left, right] = [Math.min(...all.map(a => a[0])), 320 - Math.max(...all.map(a => a[0] + a[2]))]
+      expect(left).toBeCloseTo(right)
+    }
+  })
+  it('give way as they sound', () => {
+    expect(run(COVERS[2], 1280, 488, 1).calls[1][6]).toBeLessThan(run(COVERS[2], 1280, 488).calls[1][6] * 0.9)
+  })
+  it('without a cover, or before it has loaded, they are plain squares', () => {
+    for (const art of [null, { width: 0, height: 0, naturalWidth: 0, naturalHeight: 0 }]) expect(run(art, 1280, 488).calls[1]).toHaveLength(5)
+  })
+})
+
+it('the record\'s names fit the stage, however long, and stand beside it only when it is wide', () => {
+  const { draw } = VISUALS.find(v => v.id === 'disc')
+  for (const [w, h, title] of [[1280, 488, 'x'.repeat(5000)], [920, 488, 'Low Tide Radio'], [700, 488, '山'.repeat(80)], [390, 340, 'Low Tide Radio']]) {
+    const c = gridCanvas(w, h); const said = []; const s = {}
+    c.fillText = function (text, x) { said.push([text, x + this.measureText(text).width]) }
+    for (const t of [0, 1]) draw(c, w, h, calm(newCalm(), { bands: all(0.5) }, 0.1), t, s, { ...song, title })
+    expect(said).toHaveLength(w > h * 1.3 ? 4 : 0)
+    for (const [, end] of said) expect(end).toBeLessThanOrEqual(w * 0.961)
+    if (said.length) { expect(said[1][0].startsWith(title[0].toLowerCase())).toBe(true); expect(said[1]).toEqual(said[3]) }
+  }
+})
+
+it('ridge: what sounds walks back, hill by hill', () => {
+  const { draw } = VISUALS.find(v => v.id === 'ridge')
+  const c = gridCanvas(1280, 488); const s = newCalm(); const own = {}
+  // the height of the hills at the left edge, the far one first
+  const tops = (t, loud) => { c.calls.length = 0; draw(c, 1280, 488, calm(s, { bands: all(loud) }, 0.25), t, own, song); return c.calls.filter((a, n) => a.length === 2 && a[0] === 0 && a[1] < 488 && c.calls[n - 1]?.[1] === 488).map(a => a[1]) }
+  const quiet = tops(0, 0)
+  expect(quiet).toHaveLength(4)
+  let far = 0; let near = 0
+  for (let k = 1; k <= 20; k++) {
+    const now = tops(k * 0.25, 1)
+    if (!near && now[3] < quiet[3] - 100) near = k
+    if (!far && now[0] < quiet[0] - 60) far = k
+  }
+  expect(near).toBeGreaterThan(0)
+  expect(far).toBeGreaterThan(near + 4)
 })
 
 it('words begin where they are read from, and cover the width as they go round', () => {

@@ -435,7 +435,7 @@ js/listview.js  a playlist's page and tile: what a row says (here, on a linked l
 js/spectrum.js  what a picture knows of the sound: bands, wave, beat, the clock form; calm(), the limit on flashing (tested)
 js/palette.js   a picture's four colours from a cover's pixels (tested)
 js/soundtap.js  listening beside the sound for the pictures: which source, when to open and close (tested)
-js/visuals.js   the stage that draws a picture frame by frame, its budget, and the pictures `words` and `bars` (tested)
+js/visuals.js   the stage that draws a picture frame by frame, its budget, and the pictures: words, tiles, bars, disc, ridge (tested)
 js/adding.js    "add to playlist": an album's or artist's songs, the chooser, a song already there, undo (tested)
 js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
@@ -748,6 +748,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   that can change in a frame stays under 10,000 px²; slow ones for everything else, sizes and places included. `picture()` in visuals.js keeps this by its two layers (`low` jumps, `rest` is slow and opaque);
   a picture gets its values from there, never from `f.bands`. `test/flash.js` counts flashes per pixel on a stand-in canvas:
   every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output; a converted file gives a branch beside its way out).
+  The record's cover does not turn and the hills are slow: a turning fine pattern flickers, and hills stand in front of other colours.
   Nothing in the page uses these modules yet, and no browser or phone has run them.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
   step that plays it, not once it has loaded, so what the user changes meanwhile stands; one that never loads is gone from both.

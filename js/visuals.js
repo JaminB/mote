@@ -95,7 +95,122 @@ const bars = picture({
   }
 })
 
-export const VISUALS = [{ id: 'words', name: 'words', draw: words }, { id: 'bars', name: 'bars', draw: bars }]
+// What of a cover fills w × h: { size: px on the stage for one of its own, x, y: where the picture begins in it }.
+// null while there is none, or it has not loaded.
+function covering (art, w, h) {
+  const aw = art?.naturalWidth || art?.width; const ah = art?.naturalHeight || art?.height
+  if (!(aw > 0 && ah > 0)) return null
+  const size = Math.max(w / aw, h / ah)
+  return { size, x: (aw - w / size) / 2, y: (ah - h / size) / 2 }
+}
+
+// The cover as a wall of squares, each opening as its band sounds. The picture itself stays where it
+// is, only the edges move: a fine pattern that moved would flicker. Without a cover the squares are plain, and jump.
+function wall (w, h) {
+  const cell = Math.max(Math.min(w, h) / 5, Math.max(w, h) / 24) // a narrow strip does not get hundreds of them
+  const cols = Math.ceil(w / cell); const rows = Math.ceil(h / cell)
+  return { cell, cols, rows, left: (w - cols * cell) / 2, top: (h - rows * cell) / 2 }
+}
+function squares ({ cell, cols, rows, left, top }, f, put) {
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      const side = cell * (1 - 0.45 * f.bands[(i * 7 + j * 5) % BANDS]); const in2 = (cell - side) / 2
+      put(left + i * cell + in2, top + j * cell + in2, side)
+    }
+  }
+}
+const tiles = picture({
+  low (c, w, h, f, t, s, { art }) {
+    if (covering(art, w, h)) return
+    squares(wall(w, h), f, (x, y, side) => c.fillRect(x, y, side, side))
+  },
+  rest (c, w, h, f, t, s, { art }) {
+    const at = wall(w, h)
+    const pic = covering(art, at.cols * at.cell, at.rows * at.cell)
+    if (!pic) return
+    squares(at, f, (x, y, side) => c.drawImage(art, pic.x + (x - at.left) / pic.size, pic.y + (y - at.top) / pic.size, side / pic.size, side / pic.size, x, y, side, side))
+  }
+})
+
+// A large record, half off the stage: its rim is the wave of the sound and goes round. The cover in the middle stands still:
+// turning, its fine stripes would flicker past.
+function record (w, h) {
+  const wide = w > h * 1.3
+  return { wide, x: w * (wide ? 0.7 : 0.5), y: h * (wide ? 0.56 : 0.54), r: wide ? h * 0.78 : Math.min(w, h) * 0.42 }
+}
+const TURN = Math.PI * 2
+const RIM = 128
+function round (c, x, y, r) { c.beginPath(); c.arc(x, y, r, 0, TURN) }
+// As much of a line as fits, smaller first down to `least` of its size, then cut off.
+function fitted (c, s, { text, weight, size, wide, least = 0.45 }) {
+  let say = [...String(text || '')].slice(0, LETTERS).join('').toLowerCase().trim()
+  const key = [say, weight, size, wide].join('|')
+  if (s[weight]?.key === key) return s[weight]
+  const long = () => { c.font = `${weight} ${Math.round(size)}px ${FONT}`; return c.measureText(say).width }
+  size *= Math.max(least, Math.min(1, wide / (long() || 1)))
+  for (let n = long(); n > wide && say.length > 2; n = long()) say = [...say].slice(0, Math.max(1, Math.min([...say].length - 2, Math.floor([...say].length * wide / n) - 1))).join('').trimEnd() + '…'
+  return (s[weight] = { key, say, font: c.font })
+}
+const disc = picture({
+  low (c, w, h, f, t, s, { a }) {
+    const { x, y, r } = record(w, h)
+    c.beginPath()
+    for (let k = 0; k < RIM; k++) {
+      // there and back, so that the ends meet
+      const far = r * (1 + 0.07 * f.wave[k < RIM / 2 ? k : RIM - 1 - k]); const at = t * 0.5 + k / RIM * TURN
+      if (k) c.lineTo(x + Math.cos(at) * far, y + Math.sin(at) * far); else c.moveTo(x + Math.cos(at) * far, y + Math.sin(at) * far)
+    }
+    c.closePath(); c.fill()
+    c.strokeStyle = a(0); c.lineWidth = Math.max(1, r * 0.006)
+    for (const g of [0.55, 0.7, 0.85]) { round(c, x, y, r * g * (1 + 0.02 * f.bass)); c.stroke() }
+  },
+  rest (c, w, h, f, t, s, { title, artist, art, pal }) {
+    const { wide, x, y, r } = record(w, h); const label = r * 0.34
+    const pic = covering(art, label * 2, label * 2)
+    if (pic) {
+      c.fillStyle = pal.bg; round(c, x, y, label); c.fill() // a cover may be see-through
+      c.save(); round(c, x, y, label); c.clip()
+      c.drawImage(art, pic.x, pic.y, label * 2 / pic.size, label * 2 / pic.size, x - label, y - label, label * 2, label * 2)
+      c.restore()
+    }
+    c.fillStyle = pal.bg; round(c, x, y, r * 0.03); c.fill()
+    if (!wide) return // the view has the names beside it
+    c.textBaseline = 'alphabetic'; c.textAlign = 'left'
+    const line = (text, weight, size, at, color) => {
+      const { say, font } = fitted(c, s, { text, weight, size, wide: w * 0.92 })
+      c.font = font; c.fillStyle = color; c.direction = RTL.test(say) ? 'rtl' : 'ltr'
+      if (say) c.fillText(say, w * 0.04, at)
+    }
+    line(artist, 600, h * 0.045, h * 0.7, pal.b)
+    line(title, 300, h * 0.13, h * 0.86, pal.ink)
+  }
+})
+
+// The last few seconds as a landscape: what sounds now is the near hill, it walks back and fades. All of it is slow, since
+// the hills stand in front of the sun and of each other.
+const WALK = 0.7 // seconds from one hill to the next
+const HILLS = [0.22, 1, 0.6, 0.34] // strength of `a`, the near one first
+const ridge = picture({
+  rest (c, w, h, f, t, s, { pal }) {
+    s.past ||= HILLS.map(() => f.bands)
+    const k = Math.floor(t / WALK)
+    if (s.k !== k) { s.k = k; s.past = [f.bands, ...s.past].slice(0, HILLS.length) }
+    const gone = t / WALK - k
+    c.fillStyle = pal.b
+    round(c, w * 0.76, h * 0.4, Math.min(w, h) * (0.2 + 0.035 * f.bass)); c.fill()
+    const x = i => i / (BANDS - 1) * w
+    for (let n = HILLS.length - 1; n >= 0; n--) {
+      const foot = h * (0.94 - n * 0.15); const high = h * (0.34 - n * 0.04)
+      const y = i => foot - high * (n ? s.past[n][i] + (s.past[n - 1][i] - s.past[n][i]) * gone : f.bands[i])
+      c.fillStyle = tint(pal.a, pal.bg, HILLS[n])
+      c.beginPath(); c.moveTo(0, h); c.lineTo(0, y(0))
+      for (let i = 1; i < BANDS; i++) c.quadraticCurveTo(x(i - 1), y(i - 1), (x(i - 1) + x(i)) / 2, (y(i - 1) + y(i)) / 2)
+      c.lineTo(w, y(BANDS - 1)); c.lineTo(w, h); c.closePath(); c.fill()
+    }
+  }
+})
+
+export const VISUALS = Object.entries({ words, tiles, bars, disc, ridge }).map(([id, draw]) => ({ id, name: id, draw }))
 
 /**
  * What a frame may cost: over 12 ms on average for 30 frames, the picture is drawn at half the resolution, then on every
