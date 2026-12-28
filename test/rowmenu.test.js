@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { rowMenu, actAfter } from '../js/rowmenu.js'
+import { rowMenu } from '../js/rowmenu.js'
 
 describe('rowMenu', () => {
   it('a song can be played next, put at the end of the queue or added to a playlist', () => {
@@ -22,16 +22,12 @@ describe('rowMenu', () => {
   it('a list named from right to left does not turn the words before it', () => {
     expect(rowMenu({ kind: 'song', list: { name: 'שיר' } }).at(-1).label).toBe('remove from \u2068שיר\u2069')
   })
-  it('an entry of a sheet acts only once the browser has gone back, any other at once', () => {
-    const log = []; let back = null
-    const press = sheet => actAfter({ sheet, close: () => log.push('close'), left: fn => { back = fn }, run: () => log.push('run') })
-    press(false)
-    expect(log).toEqual(['close', 'run'])
-    log.length = 0
-    press(true)
-    expect(log).toEqual(['close'])
-    back()
-    expect(log).toEqual(['close', 'run'])
+  it('the song in the playing view: share, download, speed, stop', () => {
+    const ids = ctx => rowMenu({ kind: 'playing', ...ctx }).map(a => a.id)
+    expect(ids()).toEqual(['share', 'download', 'speed', 'stop'])
+    expect(ids({ kept: true })).toEqual(['share', 'download', 'stop']) // nothing is loaded that a speed could be set for
+    expect(ids({ loading: true })).toEqual(['stop'])
+    expect(rowMenu({ kind: 'playing', rate: 1.25, queueFull: true }).map(a => [a.why, a.note])).toEqual([['', undefined], ['', undefined], ['', '1.25×'], ['', undefined]])
   })
   it('nothing for a chapter, a book or anything else', () => {
     for (const kind of ['chapter', 'book', 'episode', undefined]) expect(rowMenu({ kind })).toEqual([])
