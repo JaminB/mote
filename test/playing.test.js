@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
+import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
 import { keyAction } from '../js/keys.js'
 
 const file = { p: 'Ada Wren/01 - Open.wav', m: { title: 'Open', artist: 'Ada Wren', album: 'Salt Roads' } }
@@ -128,5 +128,16 @@ describe('when the rows leave', () => {
   it('the same for a remote', () => {
     expect(['up', 'down', 'left', 'right', 'ok', 'back'].every(padOnlyWakes)).toBe(true)
     expect(['toggle', 'next', 'prev', 'vol-up', 'home', 'fill'].some(padOnlyWakes)).toBe(false)
+  })
+})
+
+describe('where the music comes from', () => {
+  it('names it, and says when a playlist is gone', () => {
+    expect(sourceWords({ music: true })).toBe('all your music')
+    expect(sourceWords({ from: { title: 'Salt Roads' } })).toBe('Salt Roads')
+    expect(sourceWords({ from: { name: 'Ada Wren' } })).toBe('Ada Wren')
+    expect(sourceWords({ list: true, from: { name: 'Kitchen' } })).toBe('Kitchen')
+    expect(sourceWords({ list: true })).toBe('a deleted playlist')
+    expect(sourceWords({})).toBe('its album')
   })
 })

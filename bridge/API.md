@@ -1627,7 +1627,7 @@ start and brings a new version with itself. The code of `/update` is not even in
 ### `POST /{token}/pairing/rotate`
 
 Added in 0.6. No body, or since 0.10.2 `{"door":false}` (below). Makes a new token, saves it in `pairing.json`, answers
-`202 {"rotating": true}` and restarts (as `POST /restart`, same port). Every page holding the old
+`202 {"rotating": true, "proof": "<64 hex>"}` (`proof` below, since 0.10.2) and restarts (as `POST /restart`, same port). Every page holding the old
 link, this one included, loses the bridge; the new process opens its new pairing link on its own
 computer (environment `MOTE_NEW_PAIRING=1` and `MOTE_OPEN_PAIRING=1`, set only by this restart), unless
 [the door](#the-door-post-hello) was open: then it opens no tab, and browsers there connect again through the door (a
@@ -1640,6 +1640,13 @@ as off and closed, then the token is made, so what a crash leaves in between let
 be saved: `500`, nothing changes. If the token cannot be saved after that: `500` with `"door": false` beside `error`:
 the pairing is the old one, but the door is off. `409` where `door` of `GET /bridge` is `null`, `400` for any other body.
 A bridge before 0.10.2 answers `400` to it and changes nothing.
+
+`proof` is the SHA-256 of the new token, as 64 lowercase hex digits. What is hashed are the token's 32 characters as they
+stand in the pairing link (ASCII, lowercase hex digits; 32 bytes, not the 16 they spell), with nothing before or after
+them. While the bridge restarts, a program of another account can take its ports and answer at the door with a token of
+its own; the page that asked knows the right one by the proof, and must not go by the port. The proof does not give the
+token away. It is only in this answer: not in `GET /bridge`, at the door or in the log. A second request before the restart gets
+the same one. A bridge that sends none is older: then only a press or the link connects.
 
 ### `POST /{token}/update`
 
