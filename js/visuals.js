@@ -231,7 +231,7 @@ export function createGivenUp () {
   return {
     add (id, song, { late = false, plugin = false } = {}) { last = { id, song }; if (late && plugin) slow.add(id) },
     again (id) { last = null; slow.delete(id) },
-    has: (id, song) => slow.has(id) || (last?.id === id && last.song === song)
+    has: (id, song) => slow.has(id) || (!!last && last.id === id && last.song === song)
   }
 }
 /** The words on a picture's button. list: { id, name, from: its plugin's name, none for Mote's own }. label: what is read aloud, when that is more than the text. */
