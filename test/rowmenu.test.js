@@ -33,6 +33,13 @@ describe('rowMenu', () => {
     back()
     expect(log).toEqual(['close', 'run'])
   })
+  it('the song in the playing view: add to playlist, share, download, speed, stop', () => {
+    const ids = ctx => rowMenu({ kind: 'playing', ...ctx }).map(a => a.id)
+    expect(ids()).toEqual(['list-add', 'share', 'download', 'speed', 'stop'])
+    expect(ids({ kept: true })).toEqual(['list-add', 'share', 'download', 'stop']) // nothing is loaded that a speed could be set for
+    expect(ids({ loading: true })).toEqual(['list-add', 'stop'])
+    expect(rowMenu({ kind: 'playing', rate: 1.25, queueFull: true }).map(a => [a.why, a.note])).toEqual([['', undefined], ['', undefined], ['', undefined], ['', '1.25×'], ['', undefined]])
+  })
   it('with nothing in the dock a song plays at once: a full queue does not matter', () => {
     expect(rowMenu({ kind: 'song', queueFull: true, dockEmpty: true }).map(a => a.why)).toEqual(['', '', ''])
   })

@@ -75,6 +75,8 @@ const PAGE = `
 `
 const FULL = '<div id="dock" class="dock full"><div class="ctl"><button class="ib tp" data-want="target">back 30</button><button class="ib go" data-want="target">play</button><button class="ib" data-want="skip">share</button><input type="range" data-want="skip"></div><button class="chap" data-want="target">chapters</button></div>'
 
+const VIEW = '<div id="dock" class="dock full pv"><div class="pvhead"><button class="ib" data-want="target">queue</button><button class="ib" data-want="target">leave</button></div><aside class="pvqueue"><div class="queue"><div class="row trk"><span class="qact"><button class="ib" data-want="target">up</button></span></div><button class="btn sec sm" data-pad="skip" data-want="skip">clear</button></div></aside><div class="ctl"><button class="ib mode tp" data-want="target">shuffle</button><button class="ib go" data-want="target">play</button></div><div class="pvmore"><button class="ib" data-want="target">more</button></div></div>'
+
 const up = n => { const out = []; for (let p = n; p && p.tag && p.tag !== '#document'; p = p.parent) out.push(p); return out }
 const attr = (n, k) => n.attrs?.[k]
 function facts (doc, n) {
@@ -93,7 +95,7 @@ const verdicts = html => { const doc = parseDocument(html); return selectAll(doc
 
 describe('the target table', () => {
   it('reaches what a TV remote should, and nothing a pointer is for', () => {
-    const wrong = verdicts(PAGE + FULL).filter(([, got, want]) => got !== want).map(([n, got]) => `${n.tag}.${attr(n, 'class') || ''} "${attr(n, 'data-want')}" got ${got}`)
+    const wrong = [...verdicts(PAGE + FULL), ...verdicts(VIEW)].filter(([, got, want]) => got !== want).map(([n, got]) => `${n.tag}.${attr(n, 'class') || ''} "${attr(n, 'data-want')}" got ${got}`)
     expect(wrong).toEqual([])
   })
   it('has nothing of the real header\'s first line: a remote\'s arrows start at the pivots', () => {
