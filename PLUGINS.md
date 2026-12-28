@@ -416,8 +416,8 @@ plugin in the real host with a faked page (`runPlugin`, `fakeDeps`).
 
 Reference plugins:
 
-* `plugins/archive-search`: **Free to Share**, with **no code**: four source definitions, fixtures for each. Open movies
-  and classic films written out, etree.org's newest concerts from its feed, and a search of the Internet Archive (films,
+* `plugins/archive-search`: **Free to Share**, with **no code**: four source definitions, fixtures for each. Open movies,
+  classic films, Prelinger films and audiobooks written out, etree.org's newest concerts from its feed, and a search of the Internet Archive (films,
   audio and LibriVox audiobooks; only items with a torrent and a public domain mark or Creative Commons license, most
   downloaded first). It asks for `trackers`: the definitions name the Archive's (`http://bt1.archive.org:6969/announce` and
   `bt2`, what the items' `.torrent` files announce to; the metadata API does not list them) and etree's, without which

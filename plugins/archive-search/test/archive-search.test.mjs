@@ -33,16 +33,17 @@ describe('archive-search: the definition against saved answers', () => {
     expect(Object.keys(pkg.sources)).toEqual(['openmovies', 'classics', 'etree', 'archive'])
   })
   it('says of every film written down why it may be shared, and names its torrent', () => {
-    for (const f of [...pkg.sources.openmovies.lists.open.items, ...pkg.sources.classics.lists.classics.items]) {
-      expect(f.license, f.title).toMatch(/^Public domain in the United States|^https:\/\/creativecommons\.org\/licenses\//)
+    const { classics, prelinger, audiobooks } = pkg.sources.classics.lists
+    for (const f of [...pkg.sources.openmovies.lists.open.items, ...classics.items, ...prelinger.items, ...audiobooks.items]) {
+      expect(f.license, f.title).toMatch(/^Public domain in the United States|^Given to the public domain by the Prelinger|^https:\/\/creativecommons\.org\/licenses\//)
       expect(f.infoHash, f.title).toMatch(/^[0-9a-f]{40}$/)
-      expect(f.imdb, f.title).toMatch(/^tt\d+$/)
+      expect(f.imdb || f.poster, f.title).toMatch(/^tt\d+$|^https:\/\/archive\.org\/cors\//)
     }
+    for (const l of [classics, prelinger, audiobooks]) expect(l.about).toMatch(/Somebody was sharing each of them when we looked, on [A-Z][a-z]+ \d+, \d{4}\. That can change\./)
   })
-  it('has no film twice, and shows each of them within three days', () => {
-    const { items, show } = pkg.sources.classics.lists.classics
-    for (const k of ['id', 'imdb', 'infoHash']) expect(new Set(items.map(f => f[k])).size).toBe(items.length)
-    expect(show * 3).toBeGreaterThanOrEqual(items.length)
+  it('has no title twice', () => {
+    const items = Object.values(pkg.sources.classics.lists).flatMap(l => l.items)
+    for (const k of ['id', 'title', 'infoHash']) expect(new Set(items.map(f => f[k])).size).toBe(items.length)
   })
   it('reads etree\'s feed on a press only and at most every half hour', () => {
     expect(pkg.sources.etree.lists.concerts).toMatchObject({ onPress: true, reuse: 1800, bridge: true })
@@ -110,8 +111,8 @@ describe('archive-search: in the host', () => {
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     check(v, { hosts: pkg.manifest.hosts, own: true })
-    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 30, true]])
-    expect(v.children.find(c => c.title === 'classic films').children).toHaveLength(14)
+    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 11, true], ['Prelinger Archives', 6, undefined], ['audiobooks', 6, undefined]])
+    expect(v.children.find(c => c.title === 'audiobooks').square).toBe(true)
     expect(v.children.at(-1)).toMatchObject({ type: 'row', children: [{ label: 'show live concerts' }] })
     expect(net.asked).toEqual([])
     const item = await p.call('view', { tab: 'browse', path: 'item/classics/classics/suddenly' })
