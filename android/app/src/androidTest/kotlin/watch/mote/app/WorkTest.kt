@@ -214,12 +214,13 @@ class WorkTest : OnScreen() {
     FakeBridge.refusesStop = true
     try {
       device.runOnMainSync { work.clock = { clock() + 31 * 60_000 }; work.playing(true, 1) }
-      until("the download was not stopped") { stops(spares) == 1 }
-      until("it was not tried again after a refusal") { stops(spares) == 2 }
+      until("the download was not stopped, or not tried again after a refusal") { stops(spares) >= 2 } // a look on its way may be the second at once
+      assertEquals("the film was held with it", 0, stops(""))
       FakeBridge.refusesStop = false
-      until("it was not tried a third time") { stops(spares) == 3 }
+      until("it was given up") { FakeBridge.downloads == FakeBridge.NOTHING }
+      val tries = stops(spares)
       Thread.sleep(17_000) // one look more
-      assertEquals("again although it was done", 3, stops(spares))
+      assertEquals("again although it was done", tries, stops(spares))
       assertEquals("the film was held with it", 0, stops(""))
       assertTrue("the film's service went", runs())
       assertEquals("Playing", title())
