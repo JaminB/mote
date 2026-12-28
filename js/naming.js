@@ -7,7 +7,7 @@
 //
 // Rules marked "Plex" follow support.plex.tv naming; the rest are for real-world scene and torrent
 // names. Each rule is a named constant or a single regex so a correction is a one-line change.
-import { parseFile, kindOf, RX, clean, title as titleCase } from './infer.js'
+import { parseFile, kindOf, RX, clean, title as titleCase, encodings, bareEncoding, formatOf, SAMPLE_MAX_BYTES } from './infer.js'
 import { TAG_KEYS } from './tags.js'
 // used inside functions only: books.js imports this module too
 import { DISC_DIR, NUM_WORDS } from './books.js'
@@ -30,7 +30,7 @@ export function hintsUndecodableAudio (path) {
   if (DECODABLE_AUDIO.test(name)) return false
   return parts.some(p => UNDECODABLE_AUDIO.test(p))
 }
-export const SAMPLE_MAX_BYTES = 50 * 1024 * 1024
+export { SAMPLE_MAX_BYTES }
 export const ART_MAX_BYTES = 3 * 1024 * 1024
 
 // Plex: inline "-trailer" suffixes and extras folders. Extras/Bonus/Special Features are not Plex
@@ -461,40 +461,73 @@ function absParts (path) {
 const dirsOf = p => dirOf(p) ? dirOf(p).split('/') : []
 const flag = (m, k) => { if (!m.unsure?.includes(k)) m.unsure = [...(m.unsure || []), k] }
 
-export function identifyAll (files, torrentName = '') {
-  const ms = files.map(f => identify(f.p, f.l, torrentName))
-  const vids = ms.map((m, i) => ({ m, i, f: files[i] })).filter(x => x.m.kind === 'video')
+/**
+ * apart: indexes of files that are never taken for another file's format (the user said they are something else).
+ * A video that is one of several formats of the same film or episode carries `enc`, the same for all of them.
+ */
+export function identifyAll (files, torrentName = '', apart = null) {
+  const enc = new Map()
+  for (const group of new Set(encodings(files.map((f, i) => apart?.has(i) ? null : f)).values())) for (const i of group) enc.set(i, group)
+  // A group that does not hold is dropped and the torrent read again, as if the names had nothing to do with each other.
+  for (;;) {
+    const ms = readAll(files, torrentName, enc)
+    const wrong = [...new Set(enc.values())].filter(g => !holds(g, ms, files))
+    if (!wrong.length) { for (const [i, g] of enc) ms[i].enc = g[0]; return ms }
+    for (const g of wrong) for (const i of g) enc.delete(i)
+  }
+}
+function holds (g, ms, files) {
+  const first = ms[g[0]]
+  // samples and trailers are told by their size too: each file for itself
+  if (g.some(i => ms[i].sample || ms[i].type === 'extra')) return false
+  // an album's bonus clip, in however many formats, is no film: only a video that is big, dated or an episode is one there
+  return first.type === 'episode' || !!first.year || g.some(i => files[i].l >= MOVIE_MIN_BYTES) || files.filter(f => kindOf(f.p) === 'audio').length < 2
+}
+
+function readAll (files, torrentName, enc) {
+  // one film in several formats: each is named after the film, not "Film 512kb"
+  const named = files.map((f, i) => enc.has(i) ? { p: bareEncoding(f.p), l: f.l } : f)
+  const ms = named.map(f => identify(f.p, f.l, torrentName))
+  const vids = ms.map((m, i) => ({ m, i, f: named[i] })).filter(x => x.m.kind === 'video')
   seasonDigits(vids)
   absolute(vids)
-  parts(vids)
+  parts(vids, enc)
+  stackFormats(vids, enc, files)
 
-  // A small video beside a bigger one with the same title is a sample (episodes share a title).
+  // A small video beside a bigger one with the same title is a sample (episodes share a title), unless it is
+  // the same film in another format.
   const biggest = new Map()
   const titleKey = m => slug(m.title) + '~' + (m.year ?? '')
-  for (const y of vids) if (y.m.type !== 'extra') { const k = titleKey(y.m); biggest.set(k, Math.max(biggest.get(k) || 0, y.f.l)) }
+  for (const y of vids) if (y.m.type !== 'extra') { const k = titleKey(y.m); if (!(biggest.get(k)?.f.l >= y.f.l)) biggest.set(k, y) }
   for (const x of vids) {
     if (x.m.sample || x.m.part || x.m.type === 'episode' || x.m.type === 'extra' || x.f.l >= SAMPLE_MAX_BYTES) continue
-    if (biggest.get(titleKey(x.m)) > x.f.l) { x.m.sample = true; x.m.type = 'other' }
+    const top = biggest.get(titleKey(x.m))
+    if (top?.f.l > x.f.l && !enc.get(x.i)?.includes(top.i)) { x.m.sample = true; x.m.type = 'other' }
   }
 
   junk(vids)
+  // the big original is a film by its size: so are the smaller formats beside it
+  for (const { m, i } of vids) if (m.type === 'other' && !m.sample && enc.get(i)?.some(j => ms[j].type === 'movie')) m.type = 'movie'
+  // videos counted once however many formats each comes in
+  const units = list => new Set(list.map(x => enc.get(x.i)?.[0] ?? x.i)).size
   // a short undated video in a folder of songs is a music video, never the torrent's film
   // (several of them beside several songs: a film beside its own theme stays the film)
   const songs = new Map()
   for (const f of files) if (kindOf(f.p) === 'audio') songs.set(dirOf(f.p), (songs.get(dirOf(f.p)) || 0) + 1)
-  const maybe = vids.filter(x => x.m.type !== 'episode' && x.m.type !== 'extra' && !x.m.sample && !x.m.year && x.f.l < MOVIE_MIN_BYTES && songs.get(dirOf(x.f.p)) >= 2)
-  const clips = new Set(maybe.length >= 2 ? maybe : [])
+  const maybe = vids.filter(x => x.m.type !== 'episode' && x.m.type !== 'extra' && !x.m.sample && !x.m.year && (enc.get(x.i) || [x.i]).every(j => files[j].l < MOVIE_MIN_BYTES) && songs.get(dirOf(x.f.p)) >= 2)
+  const clips = new Set(units(maybe) >= 2 ? maybe : [])
   for (const x of clips) x.m.type = 'other'
 
   // A torrent's only feature video is a film, however short and whether or not its name has a year
   // (a short such as "Sintel/Sintel.mp4"). Samples, extras and music videos do not count as features.
   const features = vids.filter(x => !x.m.sample && x.m.type !== 'extra' && !clips.has(x))
-  if (features.length === 1 && features[0].m.type === 'other') features[0].m.type = 'movie'
+  const count = units(features)
+  if (count === 1) for (const { m } of features) if (m.type === 'other') m.type = 'movie'
   ordinals(vids)
   for (const { m } of features) {
     if (m.type !== 'movie') continue
     // a film only because it is big, among other videos: it may be an episode or a part
-    if (!m.year && !m.part && features.length > 1) flag(m, 'size-only')
+    if (!m.year && !m.part && count > 1) flag(m, 'size-only')
     if (techIn(m.title)) flag(m, 'noise')
   }
 
@@ -605,18 +638,22 @@ function absolute (vids) {
 
 // "Glass Hours part 1" … "part 8" in one folder, none dated: one film in parts, its year from the folder.
 // A lone "… Part 2 (2011)" is a title, not a part.
-function parts (vids) {
+function parts (vids, enc) {
   const stacks = new Map()
   for (const x of vids) {
     const m = x.m
     if (m.type === 'episode' || m.type === 'extra' || m.sample || m.part || m.year || seasonDir(dirsOf(x.f.p))) continue
     const r = PART_WORD.exec(absName(x.f.p))
-    if (r) push(stacks, dirOf(x.f.p) + '|' + slug(r[1]), { m, l: x.f.l, n: +r[2], of: r[3] ? +r[3] : null, stem: tidy(r[1]) })
+    if (r) push(stacks, dirOf(x.f.p) + '|' + slug(r[1]), { m, i: x.i, l: x.f.l, n: +r[2], of: r[3] ? +r[3] : null, stem: tidy(r[1]) })
   }
   for (const [k, list] of stacks) {
-    const ns = list.map(y => y.n).sort((a, b) => a - b)
+    // a part that comes in several formats counts once, by its biggest
+    const byPart = new Map()
+    for (const y of list) push(byPart, enc.get(y.i)?.[0] ?? y.i, y)
+    const each = [...byPart.values()].map(ys => ({ n: ys[0].n, l: Math.max(...ys.map(y => y.l)) }))
+    const ns = each.map(y => y.n).sort((a, b) => a - b)
     // each a whole film by its size ("… Part 1", "… Part 2" of 3 GB each), or a mini-series: never joined
-    if (list.every(y => y.l >= 2 * MOVIE_MIN_BYTES)) continue
+    if (each.every(y => y.l >= 2 * MOVIE_MIN_BYTES)) continue
     if (ns.length < 2 || ns.some((n, j) => n !== j + 1) || list.some(y => y.of != null && y.of !== ns.length)) continue
     const dir = k.slice(0, k.lastIndexOf('|'))
     const folder = dir ? parseFile(baseOf(dir) + '.mkv') : null
@@ -628,6 +665,17 @@ function parts (vids) {
       m.label = m.year ? `${name} (${m.year})` : name
       flag(m, 'parts')
     }
+  }
+}
+
+// "Film cd1.avi", "Film cd1.mp4", "Film cd2.avi", "Film cd2.mp4": one film in parts, twice. `fmt` keeps the formats
+// apart, so each is a whole version of the film.
+function stackFormats (vids, enc, files) {
+  const stacks = new Map()
+  for (const x of vids) if (x.m.stack) push(stacks, x.m.stack, x)
+  for (const list of stacks.values()) {
+    if (!list.some(x => enc.get(x.i)?.some(j => j !== x.i && list.some(y => y.i === j)))) continue
+    for (const x of list) x.m.fmt = formatOf(files[x.i].p)
   }
 }
 
@@ -799,12 +847,14 @@ export function subtitleInfo (path) {
 }
 
 // Subtitles for the video at idx: same folder or a Subs/ folder beside it, matched to the video
-// whose name they start with; a lone video takes every subtitle in its folder.
+// whose name they start with; a lone video takes every subtitle in its folder. Formats of one film (f.m.enc) are one
+// video here: what belongs to one of them belongs to all.
 export function subtitlesFor (files, idx) {
   const v = files[idx]
   if (!v || kindOf(v.p) !== 'video') return []
   const vdir = dirOf(v.p)
   const vids = files.map((f, i) => ({ f, i })).filter(x => kindOf(x.f.p) === 'video' && dirOf(x.f.p) === vdir && !SAMPLE_RX.test(baseOf(x.f.p)))
+  const same = (a, b) => a === b || (files[a]?.m?.enc != null && files[a].m.enc === files[b]?.m?.enc)
   const out = []
   files.forEach((f, i) => {
     const s = subtitleInfo(f.p)
@@ -813,12 +863,12 @@ export function subtitlesFor (files, idx) {
     if (/^(?:subs|subtitles)$/i.test(baseOf(sdir))) sdir = dirOf(sdir)
     if (sdir !== vdir) return
     let owner
-    if (vids.length === 1) owner = vids[0].i
+    if (vids.length && vids.every(x => same(x.i, vids[0].i))) owner = vids[0].i
     else {
       const hits = vids.filter(x => { const st = stripExt(baseOf(x.f.p)); return s.base.startsWith(st) || (s.base.length > 2 && st.startsWith(s.base)) })
       owner = hits.sort((a, b) => b.f.p.length - a.f.p.length)[0]?.i
     }
-    if (owner === idx) out.push({ i, lang: s.lang, forced: s.forced, sdh: s.sdh, loadable: s.loadable })
+    if (owner != null && same(owner, idx)) out.push({ i, lang: s.lang, forced: s.forced, sdh: s.sdh, loadable: s.loadable })
   })
   return out.sort((a, b) => (b.loadable - a.loadable) || (a.forced - b.forced) || (a.lang == null) - (b.lang == null) || String(a.lang ?? '').localeCompare(String(b.lang ?? '')))
 }

@@ -1682,7 +1682,9 @@ impl Pull {
         self.motes.now()
     }
 
-    /// A paired bridge's list as it arrived: what it lends.
+    /// A paired bridge's list as it arrived: what it lends (the bridge says since when,
+    /// `note_list_since`).
+    #[cfg(test)]
     pub fn note_list(&self, host: &str, plain: &[u8]) {
         self.note_list_since(host, plain, self.generation());
     }
