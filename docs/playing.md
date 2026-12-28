@@ -134,7 +134,7 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 - After 30 seconds without a key, a press or a move, the buttons leave and the picture fills the view. Any of them brings the buttons back. A key does only that, except the ones for play or pause, next and previous. The buttons stay while the music is paused or loading, and while the queue, a menu or a dialog is open.
 - `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
 
-An audiobook has its own full-screen player, without these. The playing view has not been checked in a browser yet.
+An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome only, not on a phone or with a remote.
 
 ### The queue
 

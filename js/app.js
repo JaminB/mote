@@ -5327,7 +5327,7 @@ new MutationObserver(() => { if ($('#modal').hidden) LAYERS.shut(shutModal); els
 function fitStage () {
   const { clientWidth: w, clientHeight: hi } = PV.stage
   if (!PV.on || !w || !hi) return
-  const { cover, lines } = stagePlan({ w, h: hi, side: PV.img ? Math.min(PV.img.naturalWidth, PV.img.naturalHeight) : 0, dpr: devicePixelRatio || 1, least: dockCover(innerWidth, innerHeight) })
+  const { cover, lines } = stagePlan({ w, h: hi, side: PV.img ? Math.min(PV.img.naturalWidth, PV.img.naturalHeight) : 0, dpr: devicePixelRatio || 1, least: dockCover(innerWidth, innerHeight), edge: parseFloat(getComputedStyle(PV.head).paddingLeft) || 16 })
   PV.pic.hidden = !cover
   if (cover) Object.assign(PV.pic.style, { left: cover.x + 'px', top: cover.y + 'px', width: cover.size + 'px', height: cover.size + 'px' })
   for (const [k, el] of Object.entries(PV.words)) {
@@ -5347,6 +5347,7 @@ function playingMenu () {
 function pickRate () {
   const close = modal(h('h2', {}, 'speed'), h('div', { class: 'picks' }, rateChoices(audio.playbackRate).map(r =>
     h('button', { class: 'btn sec', type: 'button', 'aria-pressed': String(r === audio.playbackRate), onclick: () => { setRate(r); close() } }, r + '×'))))
+  $('#modal [aria-pressed="true"]')?.focus()
 }
 
 /* its rows leave when nobody touches anything for a while (playing.js restAt) */
