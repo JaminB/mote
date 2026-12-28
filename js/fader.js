@@ -6,6 +6,19 @@ const EVERY = 50 // ms between two steps
 const same = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
 
 /**
+ * createFader's dock, from the page's state S. around(hash, idx): a file's neighbours; book(), converting(): what the dock has
+ * besides songs; progress(hash, idx, at, duration). The rest is passed on.
+ */
+export const fadeDock = ({ S, around, book, converting, progress, ...rest }) => ({
+  ...rest,
+  play: () => S.play,
+  neighbour: () => around(S.play.hash, S.play.idx).next,
+  opening: () => S.opening && { h: S.opening.hash, i: S.opening.idx },
+  book: () => !!book() || !!converting(),
+  heard: ({ hash, idx }, at, duration) => progress(hash, idx, at, duration)
+})
+
+/**
  * dock: what it knows, asked when it is needed; a song is { h, i } or null.
  *   play()       the play in the dock ({ hash, idx }, the same object as long as it lasts)
  *   song()       that song as the order has it, for step

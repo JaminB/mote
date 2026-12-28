@@ -390,8 +390,9 @@ input[type=range]::-moz-range-track { height: 2px; background: var(--line); }
 input[type=range]::-moz-range-progress { height: 2px; background: var(--accent); }
 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; border-radius: 0; background: var(--text); border: 0; }
 input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 0; background: var(--text); border: 0; }
+.seek input { min-width: 0; } /* gives way to the volume beside it on a phone */
 /* a volume below full (from a remote): a press brings it back */
-.dock .volb { flex: none; margin: calc(-1 * var(--s2)) 0; padding: var(--s2) 0; background: none; border: 0; color: var(--accent); font: inherit; cursor: pointer; }
+.dock .volb { flex: none; margin: calc(-1 * var(--s2)) 0; padding: var(--s2) 0; background: none; border: 0; color: var(--accent); font: inherit; white-space: nowrap; cursor: pointer; }
 .dock .volb:hover { color: var(--accent-hi); }
 .dock .ctl { display: flex; gap: var(--s1); align-items: center; }
 

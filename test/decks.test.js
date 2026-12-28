@@ -251,12 +251,23 @@ describe('the volume', () => {
     const told = []; decks.volumed(() => told.push(decks.volume))
     decks.volume = 0.4; decks.rise(1, time)
     time.run(500); expect(decks.volume).toBeCloseTo(0.7); expect(made[0].volume).toBeCloseTo(0.7)
-    time.run(600, 600); expect([decks.volume, made[0].volume, told.at(-1), time.waiting]).toEqual([1, 1, 1, 0])
+    time.run(600); expect([decks.volume, made[0].volume, told.at(-1), time.waiting]).toEqual([1, 1, 1, 0])
   })
   it('muted: from silence', () => {
+    // silent before it is heard again
+    let first = null; Object.defineProperty(made[0], 'muted', { get () { return this.m }, set (v) { if (!v && this.m) first ??= this.volume; this.m = v } })
     decks.muted = true; decks.rise(1, time)
-    expect([decks.muted, made[0].volume]).toEqual([false, 0])
+    expect([first, decks.muted, made[0].volume]).toEqual([0, false, 0])
     time.run(1100); expect(made[0].volume).toBe(1)
+  })
+  it('muted meanwhile: it stops there', () => {
+    decks.volume = 0.4; decks.rise(1, time); time.run(500); decks.muted = true; const { volume } = decks
+    time.run(2000); expect([decks.volume, decks.muted, time.waiting]).toEqual([volume, true, 0]); expect(volume).toBeLessThan(0.75)
+  })
+  it('a tab held back: in steps of a tenth, never by a leap', () => {
+    const told = []; decks.volume = 0.2; decks.rise(1, time)
+    for (let n = 0; n < 9; n++) { time.run(1000, 1000); told.push(Math.round(decks.volume * 100)) }
+    expect([told, time.waiting]).toEqual([[30, 40, 50, 60, 70, 80, 90, 100, 100], 0])
   })
   it('one set meanwhile stays, and so does the page’s own part', () => {
     decks.volume = 0.2; decks.level = 0.5; decks.rise(1, time); time.run(300); decks.volume = 0.3
