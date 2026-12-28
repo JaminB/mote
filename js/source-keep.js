@@ -27,7 +27,8 @@ export function createKeep ({ notes, lock = null, now = Date.now }) {
   // further ahead than any pause is a clock that was set back since: no reason to wait for it
   const wait = (r, seconds) => r && r.until > now() && r.until - now() <= seconds * 1000 * PAUSE.busy ? r.until : 0
   const short = seconds => now() + Math.min(PAUSE.claim, seconds * 1000)
-  const after = (seconds, err) => err?.status ? now() + seconds * 1000 * (BUSY.has(err.status) ? PAUSE.busy : PAUSE.failed) : short(seconds)
+  // 'host': it sent the request on to a site the plugin did not declare, which is an answer too
+  const after = (seconds, err) => err?.status || err?.code === 'host' ? now() + seconds * 1000 * (BUSY.has(err.status) ? PAUSE.busy : PAUSE.failed) : short(seconds)
   const saysBusy = (until, err) => BUSY.has(err?.status) ? { held: until } : {}
   const words = err => String(err?.message || err).slice(0, 200)
   const live = failed => Object.fromEntries(Object.entries(failed || {}).filter(([, t]) => t > now()))

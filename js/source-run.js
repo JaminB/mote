@@ -538,14 +538,14 @@ export function createSource (def, deps) {
     if (!fields.infoHash && fields.torrent) {
       const res = await get({ url: fields.torrent, method: 'GET', headers: {}, body: null, maxBytes: TORRENT_LIMITS.bytes, as: 'bytes' }, run)
       if (res.status !== 200) throw answered(`the .torrent file could not be fetched (the site answered ${res.status})`, res)
-      if (res.truncated) throw fail('the .torrent file is larger than 2 MiB')
+      if (res.truncated) throw answered('the .torrent file is larger than 2 MiB', res)
       try {
         const t = await torrentInfo(res.body, sha1)
         fields.infoHash = t.infoHash
         // the same checks and caps as any field the site supplies
         if (!fields.size && t.size) { const s = normalize('size', t.size); if (s != null) fields.size = s }
         if (!fields.files && t.files.length) { const f = normalize('files', t.files); if (f) fields.files = f }
-      } catch (e) { throw fail(e instanceof TorrentError ? e.message : 'the .torrent file could not be read') }
+      } catch (e) { throw answered(e instanceof TorrentError ? e.message : 'the .torrent file could not be read', res) } // a bot check's page, say
     }
     stopped(run)
     return fields
