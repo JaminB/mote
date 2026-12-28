@@ -552,7 +552,7 @@ export function focusAfter ({ at = -1, count = 0, held = -1, onLine = false } = 
 
 /** What a screen reader is told once, at the press and at the finish; '' for a press that says nothing. */
 export function pressWords (mode, name, size, { stay = 0 } = {}) {
-  if (mode === 'stream' && stay) return `Stopped fetching ${name}, but not ${plural(stay, 'file')} that another version needs. Stop again to stop ${stay === 1 ? 'it' : 'them'} too.`
+  if (mode === 'stream' && stay) return `Stopped fetching ${name}, but not ${plural(stay, 'file')} that another version needs.`
   if (mode === 'stream') return `Stopped fetching ${name}. What is on disk stays cached.`
   return `${mode === 'keep' ? 'Keeping' : 'Warming'} ${name}${size > 0 ? ', ' + fmtBytes(size) : ''}`
 }

@@ -119,8 +119,8 @@ describe('stopPlan: a stop never takes a file another version needs', () => {
     expect(stopPlan([{ h: D, i: 0 }], { versionsOf, modeOf: () => 'keep', wholeOf: () => false })).toEqual({ stop: [{ h: D, i: 0 }], stay: [] })
   })
   it('says what goes on', () => {
-    expect(pressWords('stream', 'AVI', 0, { stay: 1 })).toBe('Stopped fetching AVI, but not 1 file that another version needs. Stop again to stop it too.')
-    expect(pressWords('stream', 'AVI', 0, { stay: 2 })).toBe('Stopped fetching AVI, but not 2 files that another version needs. Stop again to stop them too.')
+    expect(pressWords('stream', 'AVI', 0, { stay: 1 })).toBe('Stopped fetching AVI, but not 1 file that another version needs.')
+    expect(pressWords('stream', 'AVI', 0, { stay: 2 })).toBe('Stopped fetching AVI, but not 2 files that another version needs.')
   })
 })
 
