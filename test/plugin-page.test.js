@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -551,6 +551,24 @@ describe('plugin-page: the player panel', () => {
     const contrib = { actions: [{ id: 't', on: 'torrent' }, a] }
     expect(playerActions(contrib, 'video')).toEqual([a])
     expect(playerActions(contrib, 'image')).toEqual([])
+  })
+  it('offers buttons on a film or a show page, never for one only another Mote holds', () => {
+    const a = { id: 'a', on: 'item' }
+    const contrib = { actions: [{ id: 't', on: 'torrent' }, { id: 'p', on: 'player' }, a] }
+    expect(itemActions(contrib, false)).toEqual([a])
+    expect(itemActions(contrib, true)).toEqual([])
+    expect(playerActions(contrib, 'video').map(x => x.id)).toEqual(['p'])
+  })
+  it('tells a panel where it was opened and about which file', () => {
+    const e = { n: 'Sintel', files: [{ p: 'Sintel.2010.mkv', l: 9, m: { type: 'movie', title: 'Sintel', year: 2010 } }] }
+    const showing = { label: 'x', offset: 0 }
+    const p = { id: 'facts', h: 'a'.repeat(40), i: 0, at: 'player', root: {}, pid: 'x', opened: 3 }
+    // opened: which opening this is, the same for every drawing and press of it
+    expect(panelArgs(p, e, showing)).toEqual({ panel: 'facts', at: 'player', h: p.h, i: 0, opened: 3, media: playerMedia(e, 0), showing })
+    expect(panelArgs(p, e, undefined).showing).toBeNull()
+    // on a page nothing plays: another video's subtitles are not this file's
+    expect(panelArgs({ ...p, at: 'item' }, e, showing)).toMatchObject({ at: 'item', media: { title: 'Sintel' }, showing: null })
+    expect(panelArgs(p, undefined, null).media).toBeNull()
   })
   it('says what is playing, as plain values', () => {
     const f = { p: 'Show/S01/Show.S01E02.mkv', l: 9, m: { type: 'episode', title: 'Show', show: 'Show', season: 1, episode: 2, epTitle: 'Two', year: 2010, dur: 60.4, ids: { imdb: 'tt1234567' } } }
