@@ -1608,7 +1608,7 @@ measurement and the DHT sample weigh against it).
 
 Answers `202 {"restarting": true}`, then shuts down as Ctrl+C does (library saved, torrents paused)
 and starts the same executable again (the program path it read once at start, so after an update it
-is the new program at the same path), with the arguments it was started with plus `--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token, so
+is the new program at the same path), with the arguments it was started with plus `--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token (the new process takes it out of its environment at once: nothing it starts gets it), so
 the page stays paired; the new process waits up to 10 s for the old one to release the port and the
 data directory lock. Nothing from the page reaches the command line. With LAN mode turned on in the
 settings, the new process listens on every interface and its console says the setting came from the

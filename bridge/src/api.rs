@@ -5224,6 +5224,12 @@ mod tests {
             assert_eq!(put(on).await.status(), 409, "{on}");
             assert_eq!(state(&app), (false, false, true));
         }
+        assert_eq!(
+            put(r#"{"on":false}"#).await.status(),
+            200,
+            "off may be said"
+        );
+        assert_eq!(state(&app), (false, false, true));
         let _ = std::fs::remove_dir_all(&d);
     }
 

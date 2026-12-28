@@ -326,7 +326,7 @@ impl Flags {
             no_open: on("--no-open"),
             autostart: on("--autostart"),
             background: on("--background"),
-            resume: var("MOTE_RESUME").and_then(|s| settings::parse_resume(&s)),
+            resume: var(RESUME).and_then(|s| settings::parse_resume(&s)),
             new_pairing: var(NEW_PAIRING).is_some(),
             open_pairing: var(OPEN_PAIRING).is_some(),
         }
@@ -473,10 +473,21 @@ impl<'a> Start<'a> {
     }
 }
 
+/// Set only by a restart: the port and token (`settings::parse_resume`).
+const RESUME: &str = "MOTE_RESUME";
 /// Set only by a restart after `POST /pairing/rotate`: the token is a new one.
 const NEW_PAIRING: &str = "MOTE_NEW_PAIRING";
 /// Set only by such a restart: open the new pairing link (`opens_tab`).
 const OPEN_PAIRING: &str = "MOTE_OPEN_PAIRING";
+const HANDED_OVER: [&str; 3] = [RESUME, NEW_PAIRING, OPEN_PAIRING];
+
+/// What a restart handed over is for this process only: the browser it opens, and a bridge somebody starts from
+/// there, must not have it. Only while there is one thread: others may read the environment.
+fn forget_handed_over() {
+    for name in HANDED_OVER {
+        std::env::remove_var(name);
+    }
+}
 
 /// The process id of a bridge holding this data directory's lock, if one runs (0: unknown).
 /// Opens an existing lock file only; creates nothing.
@@ -511,6 +522,7 @@ pub fn program() -> Result<(), String> {
     let flags = Flags::read(&args, |k| {
         std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
     });
+    forget_handed_over(); // from here on `flags` alone knows of the restart
     log::panic_hook();
     log::tap();
     // Before any runtime, socket or lock: the first run of a release build installs itself and
@@ -1099,7 +1111,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     }
     // the path read once at start: after an update swapped the file, this is the new program; on
     // Linux /proc/self/exe would now say "(deleted)"
-    let next = app.next_token.lock().unwrap().take();
+    // it stays set until the process ends: connections still live, and `door_put` looks at it
+    let next = app.next_token.lock().unwrap().clone();
     Ok(Some(Restart {
         exe: app.exe.clone(),
         port,
@@ -1201,7 +1214,7 @@ fn relaunch(r: &Restart) -> Result<(), String> {
     let mut cmd = std::process::Command::new(&r.exe);
     cmd.args(std::env::args().skip(1).filter(|a| a != "--no-open"))
         .arg("--no-open")
-        .env("MOTE_RESUME", format!("{}.{}", r.port, r.token));
+        .env(RESUME, format!("{}.{}", r.port, r.token));
     for (name, set) in [(NEW_PAIRING, r.new_pairing), (OPEN_PAIRING, r.open)] {
         if set {
             cmd.env(name, "1");
@@ -1911,6 +1924,36 @@ mod tests {
         let start = code.split("pub fn program()").nth(1).unwrap();
         let at = |s: &str| start.find(s).unwrap();
         assert!(at("check_args(&args)?") < at("paths::Env::current()"));
+        // and before there is a second thread
+        assert!(at("Flags::read(&args") < at("forget_handed_over();"));
+        assert!(at("forget_handed_over();") < at("log::panic_hook();"));
+    }
+
+    /// This test program again as the restarted bridge, and from there as the browser it opens.
+    #[test]
+    fn what_a_restart_hands_over_goes_no_further() {
+        const PART: &str = "MOTE_TEST_PART";
+        let run = |part: &str, env: &[&str]| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--test-threads=1"])
+                .arg("tests::what_a_restart_hands_over_goes_no_further")
+                .env(PART, part)
+                .envs(env.iter().map(|k| (*k, "1")))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        };
+        let there = || HANDED_OVER.map(|k| std::env::var_os(k).is_some());
+        match std::env::var(PART).as_deref() {
+            Ok("bridge") => {
+                assert_eq!(there(), [true; 3]);
+                forget_handed_over();
+                run("browser", &[]);
+            }
+            Ok(_) => assert_eq!(there(), [false; 3]),
+            Err(_) => run("bridge", &HANDED_OVER),
+        }
     }
 
     /// The one place that reads the flags. A value is the word after its flag, whatever it is
@@ -2997,6 +3040,10 @@ mod tests {
             .unwrap();
         let at = |s: &str| start.find(s).unwrap();
         assert!(at("held.after_run(&restart)") < at("rt.shutdown_timeout("));
+        // a page still connected while it ends must find that a new pairing is being made
+        let code = start.split("mod tests {").next().unwrap();
+        assert!(code.contains("next_token.lock().unwrap().clone()"));
+        assert!(!code.contains("next_token.lock().unwrap().take()"));
         let _ = std::fs::remove_file(&d);
     }
 
