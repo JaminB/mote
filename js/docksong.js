@@ -50,6 +50,18 @@ export function cameBack (s, order) {
 }
 
 /**
+ * The torrents of the songs here that are in the library, has(h). One that was among them and is not in the library any more
+ * was removed after its songs were put here; one a linked Mote has, put here after that, never is: leave tells them apart.
+ */
+export function heldOf (s, has) {
+  const held = new Set()
+  for (const list of [s.queue, ...[s, s.opening, s.kept, s.opening?.kept].map(x => x?.order).filter(Boolean).map(o => [o.now, o.at, ...o.back, ...o.ahead])]) {
+    for (const { h } of list) if (!held.has(h) && has(h)) held.add(h)
+  }
+  return held
+}
+
+/**
  * Torrents left the library: their songs leave every order and the queue. The song that plays or is on its way stays what
  * it is. -> { queued: how many left the queue, dropped: the song that came back is gone } | null when nothing changed.
  */

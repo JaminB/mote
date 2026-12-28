@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { about, setOrder, asked, plays, failed, cameBack, leave } from '../js/docksong.js'
+import { about, setOrder, asked, plays, failed, cameBack, leave, heldOf } from '../js/docksong.js'
 import { newOrder, next, queueAdd } from '../js/playorder.js'
 
 const H = n => n.toString(16).padStart(40, '0')
@@ -109,6 +109,24 @@ describe('torrents that left the library', () => {
     expect(leave(t, gone)).toEqual({ queued: 0, dropped: false })
     failed(t)
     expect(t.kept).toBeNull()
+  })
+  it('one a linked Mote still has: queued before the removal it leaves, queued after it stays', () => {
+    const s = empty(); const lib = new Set([H(1), H(2)]); const has = h => lib.has(h)
+    s.queue = queueAdd([], list[1], 'q1')
+    const held = heldOf(s, has)
+    lib.delete(H(2))
+    const removed = was => h => was.has(h) && !has(h)
+    expect(leave(s, removed(held))).toEqual({ queued: 1, dropped: false })
+    s.queue = queueAdd([], list[1], 'q2')
+    expect(leave(s, removed(heldOf(s, has)))).toBeNull()
+    expect(s.queue).toHaveLength(1)
+  })
+  it('held: every song of the queue and the orders, of the torrents that are here', () => {
+    const s = back(0)
+    asked(s, { ...file(list[1]), order: { ...from(1), back: [list[2]] } })
+    s.queue = queueAdd([], list[3], 'q1')
+    expect([...heldOf(s, h => h !== H(3))].sort()).toEqual([H(1), H(2), H(4)])
+    expect(heldOf(empty(), () => true).size).toBe(0)
   })
   it('a song that plays stays the one that plays', () => {
     const s = empty()
