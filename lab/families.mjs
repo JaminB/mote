@@ -46,5 +46,5 @@ for (const s of syms) if (s.kind === 'text') { const f = family(s.name); const e
 console.log('\n== families (copies of one function): bytes, copies')
 for (const [f, e] of [...fams].filter(([, e]) => e.n > 1).sort((a, b) => b[1].size - a[1].size).slice(0, 70)) console.log(`FAM ${num(e.size)} ${String(e.n).padStart(5)}  ${cut(f)}`)
 
-const closures = syms.filter(s => s.kind === 'text' && /\{\{closure\}\}/.test(s.name))
+const closures = syms.filter(s => s.kind === 'text' && /\{closure|async_fn|async_block/.test(s.name))
 console.log(`\nclosures and async bodies: ${closures.length} functions, ${num(closures.reduce((a, s) => a + s.size, 0))} bytes; of ${own}: ${num(closures.filter(s => crateOf(s.name) === own).reduce((a, s) => a + s.size, 0))}`)

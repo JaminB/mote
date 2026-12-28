@@ -28,27 +28,24 @@ jobs:
       matrix:
         include:
           - { id: win-base, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: base linkargs }
-          - { id: win-sym, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: sym, bloat: true }
-          - { id: win-opt-s, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: opt-s }
-          - { id: win-ucrt, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt }
-          - { id: win-small, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: small }
-          - { id: win-idna, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: idna }
-          - { id: win-nstd, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: nstd, tc: nightly }
-          - { id: win-nstd-imm, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: nstd imm, tc: nightly }
-          - { id: win-nstd-all, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: nstd imm loc fmt, tc: nightly }
-          - { id: lin-base, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: base }
+          - { id: win-bstd, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd }
+          - { id: win-bstd-imm, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: bstd imm }
+          - { id: win-ucrt-bstd, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt bstd }
+          - { id: win-ucrt-bstd-imm, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: ucrt bstd imm }
+          - { id: win-fork, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork" }
+          - { id: win-trim, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:trim" }
+          - { id: win-ring, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: "patch:fork patch:noprov patch:ring" }
+          - { id: win-traceoff, os: windows-latest, target: x86_64-pc-windows-msvc, knobs: traceoff }
           - { id: lin-sym, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: sym, bloat: true }
-          - { id: lin-opt-s, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: opt-s }
-          - { id: lin-small, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: small }
-          - { id: lin-idna, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: idna }
-          - { id: lin-relr, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr }
-          - { id: lin-nounwind, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: nounwind }
-          - { id: lin-icf, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: icf }
-          - { id: lin-nstd, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: nstd, tc: nightly }
-          - { id: lin-nstd-all, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: nstd imm loc fmt, tc: nightly }
-          - { id: mac-base, os: macos-latest, target: universal-apple-darwin, knobs: base }
-          - { id: arm-base, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, knobs: base }
-          - { id: and-base, os: ubuntu-latest, target: aarch64-linux-android, knobs: base }
+          - { id: lin-nounwind-rs, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: nounwind-rs }
+          - { id: lin-link, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind-c nobuildid }
+          - { id: lin-link-bstd, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: relr icf nounwind-c nobuildid bstd }
+          - { id: lin-fork, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork" }
+          - { id: lin-trim, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:trim" }
+          - { id: lin-ring, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: "patch:fork patch:noprov patch:ring" }
+          - { id: lin-traceoff, os: ubuntu-latest, target: x86_64-unknown-linux-musl, knobs: traceoff }
+          - { id: arm-link, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, knobs: relr icf nounwind-c nobuildid }
+          - { id: and-link, os: ubuntu-latest, target: aarch64-linux-android, knobs: packrel icfa }
     defaults:
       run:
         shell: bash
@@ -77,7 +74,7 @@ jobs:
       - name: Build (Windows)
         if: matrix.target == 'x86_64-pc-windows-msvc'
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)' | cut -c1-3000
+          cargo build --release $LAB_LOCKED --target ${{ matrix.target }} $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)' | awk '{ if (length($0) > 4000) print substr($0, 1, 300) " ... " substr($0, length($0) - 2500); else print }'
           bash ../lab/report.sh ${{ matrix.id }} ${{ matrix.target }} target/${{ matrix.target }}/release/mote-bridge.exe
           target/${{ matrix.target }}/release/mote-bridge.exe --version && echo "STARTS id=${{ matrix.id }} yes" || echo "STARTS id=${{ matrix.id }} NO"
 
@@ -86,8 +83,8 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
-          cargo build --release --locked --target aarch64-apple-darwin $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
-          cargo build --release --locked --target x86_64-apple-darwin $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
+          cargo build --release $LAB_LOCKED --target aarch64-apple-darwin $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
+          cargo build --release $LAB_LOCKED --target x86_64-apple-darwin $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
           mkdir -p u && lipo -create -output u/mote-bridge target/aarch64-apple-darwin/release/mote-bridge target/x86_64-apple-darwin/release/mote-bridge
           brew install zopfli zstd brotli >/dev/null 2>&1 || true
           bash ../lab/report.sh ${{ matrix.id }} universal-apple-darwin u/mote-bridge
@@ -99,10 +96,11 @@ jobs:
         if: endsWith(matrix.target, '-linux-musl')
         run: |
           sudo apt-get update -q >/dev/null && sudo apt-get install -y -q musl-tools lld zopfli zstd brotli >/dev/null
-          cargo build --release --locked --target ${{ matrix.target }} $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
+          cargo build --release $LAB_LOCKED --target ${{ matrix.target }} $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
           file target/${{ matrix.target }}/release/mote-bridge
           bash ../lab/report.sh ${{ matrix.id }} ${{ matrix.target }} target/${{ matrix.target }}/release/mote-bridge
           target/${{ matrix.target }}/release/mote-bridge --version && echo "STARTS id=${{ matrix.id }} yes" || echo "STARTS id=${{ matrix.id }} NO"
+          cargo tree $LAB_LOCKED --target ${{ matrix.target }} -e normal -i aws-lc-sys 2>&1 | head -8 || true
 
       - name: Build (Android, for Termux)
         if: matrix.target == 'aarch64-linux-android'
@@ -112,7 +110,7 @@ jobs:
           sudo apt-get update -q >/dev/null && sudo apt-get install -y -q zopfli zstd brotli >/dev/null
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo install cargo-ndk --version 4.1.2 --locked 2>&1 | tail -1
-          cargo ndk --target arm64-v8a --platform 24 build --release --locked $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
+          cargo ndk --target arm64-v8a --platform 24 build --release $LAB_LOCKED $LAB_CARGO_ARGS 2>&1 | grep -v -E '^\s*(Compiling|Downloaded|Downloading)'
           bash ../lab/report.sh ${{ matrix.id }} ${{ matrix.target }} target/${{ matrix.target }}/release/mote-bridge
 
       # As the release job's scan: on demand, nothing sent to Microsoft. A find is printed, it does not fail the job.
@@ -151,17 +149,23 @@ jobs:
         run: |
           cargo install cargo-bloat --locked 2>&1 | tail -1
           echo "== BLOAT crates ${{ matrix.id }}"
-          cargo bloat --release --locked --target ${{ matrix.target }} --crates -n 90 2>&1 | grep -v -E '^\s*(Compiling|Finished|Analyzing)'
+          cargo bloat --release $LAB_LOCKED --target ${{ matrix.target }} --crates -n 90 2>&1 | grep -v -E '^\s*(Compiling|Finished|Analyzing)'
           echo "== BLOAT functions ${{ matrix.id }}"
-          cargo bloat --release --locked --target ${{ matrix.target }} -n 120 -w 2>&1 | grep -v -E '^\s*(Compiling|Finished|Analyzing)' | cut -c1-200
+          cargo bloat --release $LAB_LOCKED --target ${{ matrix.target }} -n 120 -w 2>&1 | grep -v -E '^\s*(Compiling|Finished|Analyzing)' | cut -c1-200
           echo "== BLOAT own ${{ matrix.id }}"
-          cargo bloat --release --locked --target ${{ matrix.target }} --filter mote_bridge -n 80 -w 2>&1 | grep -v -E '^\s*(Compiling|Finished|Analyzing)' | cut -c1-200
+          cargo bloat --release $LAB_LOCKED --target ${{ matrix.target }} --filter mote_bridge -n 80 -w 2>&1 | grep -v -E '^\s*(Compiling|Finished|Analyzing)' | cut -c1-200
           if [ "${{ runner.os }}" = Linux ]; then
             nm -S --size-sort -C target/${{ matrix.target }}/release/mote-bridge > "$RUNNER_TEMP/nm.txt"
             echo "== NM ${{ matrix.id }}"
             node ../lab/families.mjs "$RUNNER_TEMP/nm.txt"
+            echo "== EHFRAME ${{ matrix.id }}"
+            readelf --debug-dump=frames target/${{ matrix.target }}/release/mote-bridge 2>/dev/null | grep ' FDE ' > "$RUNNER_TEMP/fde.txt"
+            nm -S -C target/${{ matrix.target }}/release/mote-bridge > "$RUNNER_TEMP/nm2.txt"
+            node ../lab/ehframe.mjs "$RUNNER_TEMP/fde.txt" "$RUNNER_TEMP/nm2.txt"
+            echo "== AWSLC symbols"
+            grep -E ' [tTrRdD] (aws_lc_|L?curve25519|edwards25519|ml|bignum_|p[0-9]{3}_|k[A-Z])' "$RUNNER_TEMP/nm.txt" | tail -70 | perl -ne 'printf "AWS %d %s %s\n", hex($1), $2, $3 if /^\S+ (\S+) (\S) (.*)$/'
             echo "== DUPLICATES"
-            cargo tree --locked --target ${{ matrix.target }} -e normal -d 2>&1 | grep -E '^[a-z]' | sort -u
+            cargo tree $LAB_LOCKED --target ${{ matrix.target }} -e normal -d 2>&1 | grep -E '^[a-z]' | sort -u
           fi
 
   bench:

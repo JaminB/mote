@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The provider without the post-quantum key exchange and without loading private keys (no client certificates). After noprov.sh.
+set -euo pipefail
+perl -0pi -e 's/pub\(crate\) fn provider\(\) -> rustls::crypto::CryptoProvider \{\n    rustls::crypto::aws_lc_rs::default_provider\(\)\n\}/pub(crate) fn provider() -> rustls::crypto::CryptoProvider {\n    use rustls::crypto::aws_lc_rs as p;\n    let d = p::default_provider();\n    rustls::crypto::CryptoProvider {\n        cipher_suites: p::DEFAULT_CIPHER_SUITES.to_vec(),\n        kx_groups: vec![p::kx_group::X25519, p::kx_group::SECP256R1, p::kx_group::SECP384R1],\n        signature_verification_algorithms: d.signature_verification_algorithms,\n        secure_random: d.secure_random,\n        key_provider: &NoKeys,\n    }\n}\n\n#[derive(Debug)]\nstruct NoKeys;\n\nimpl rustls::crypto::KeyProvider for NoKeys {\n    fn load_private_key(\n        &self,\n        _: rustls::pki_types::PrivateKeyDer<\x27static>,\n    ) -> Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {\n        Err(rustls::Error::General("no client certificates".into()))\n    }\n}/' src/fetch.rs
+grep -n 'NoKeys' src/fetch.rs

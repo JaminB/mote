@@ -22,6 +22,12 @@ for k in "$@"; do
     relr) rf+=" -C link-arg=-Wl,-z,pack-relative-relocs" ;;
     packrel) rf+=" -C link-arg=-Wl,--pack-dyn-relocs=android" ;;
     nounwind) rf+=" -C force-unwind-tables=no"; cflags+=" -fno-asynchronous-unwind-tables -fno-unwind-tables" ;;
+    nounwind-rs) rf+=" -C force-unwind-tables=no" ;;
+    nounwind-c) cflags+=" -fno-asynchronous-unwind-tables -fno-unwind-tables" ;;
+    icfa) rf+=" -C link-arg=-Wl,--icf=all" ;;
+    # a stable compiler that takes the unstable options: the version can be pinned like any stable one
+    bstd) out RUSTC_BOOTSTRAP 1; cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size" ;;
+    traceoff) sed -i 's/release_max_level_info/release_max_level_off/' Cargo.toml; grep -n release_max Cargo.toml ;;
     icf) rf+=" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=all" ;;
     nobuildid) rf+=" -C link-arg=-Wl,--build-id=none" ;;
     nstd) cargs+=" -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size" ;;
@@ -33,8 +39,10 @@ for k in "$@"; do
     *) echo "unknown knob $k"; exit 1 ;;
   esac
 done
+[ -f ../lab/.more-rustflags ] && rf+="$(cat ../lab/.more-rustflags)"
 out RUSTFLAGS "$rf"
 out LAB_CARGO_ARGS "$cargs"
+if [ -f ../lab/.unlocked ]; then out LAB_LOCKED ""; else out LAB_LOCKED --locked; fi
 if [ -n "$cflags" ]; then
   if [ "$target" = universal-apple-darwin ]; then ts="aarch64-apple-darwin x86_64-apple-darwin"; else ts=$target; fi
   for t in $ts; do

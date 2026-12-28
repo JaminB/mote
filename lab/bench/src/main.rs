@@ -106,7 +106,7 @@ fn download(suite: rustls::SupportedCipherSuite, total: usize) -> f64 {
         let t = Instant::now();
         let mut got = 0;
         while got < total {
-            for _ in 0..16 {
+            for _ in 0..3 {
                 server.writer().write_all(&chunk).unwrap();
             }
             got += flow(&mut server, &mut client, &mut wire, &mut sink);
