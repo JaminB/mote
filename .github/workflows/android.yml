@@ -17,6 +17,7 @@ on:
       - 'docs/**'
       - 'scripts/**'
       - 'test/fixtures/android/**'
+      - 'plugins/subtitles/**'
       - '.github/workflows/android.yml'
   pull_request:
     paths: *parts
@@ -189,5 +190,68 @@ jobs:
         if: always()
         with:
           name: emulator-${{ matrix.api }}
+          path: emulator-out
+          if-no-files-found: ignore
+
+  # Films through the real bridge: played, out of sight, turned, saved. Drawn another way than above, with which the emulator itself
+  # dies under most films. It still may, hence the second try, which a film that stands still does not get (playing.sh).
+  playing:
+    name: Films on an emulator
+    needs: native
+    if: needs.native.outputs.have == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm run build
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/download-artifact@v8
+        with:
+          name: mote-bridge-jni
+          path: android/native
+      - name: Let the emulator use the processor's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build before the emulator takes the memory
+        working-directory: android
+        run: ./gradlew --no-daemon -Pmote.abis=x86_64 assembleGithubDebug assembleGithubDebugAndroidTest
+      - name: Make the films
+        run: |
+          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          bash android/films.sh
+      - name: Play
+        id: first
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash android/playing.sh 1
+      - name: Play again, the emulator having died
+        if: steps.first.outputs.dead == 'yes'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash android/playing.sh 2
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: emulator-films
           path: emulator-out
           if-no-files-found: ignore

@@ -782,6 +782,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
+* The job `playing` plays films (`android/films.sh` makes them, `films.py` is tracker and only peer, nothing asks anybody outside): `PlayTest`
+  in the app, then `outside.mjs` through `adb` alone, since Android allows an app under test more than a real one. It runs once more only when
+  the emulator itself died and no check had failed; a film that stands still is a failure.
 * A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
 
 ## Known gaps (do not paper over them)
@@ -789,10 +792,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
-  Played there by a test that is not kept (its emulator image dies too often): short mp4, webm and AC-3 (converted) clips through the
-  bridge, turned, in full screen, with subtitles from a stand-in source, 12 s with the screen off and 12 s behind another app (the clock
-  went on; nobody listened), and a copy saved through Android's real dialog, byte for byte. On the image without Google's apps (WebView
-  `com.android.webview`, same version) the AC-3 converter hung each time, for a reason not known. Never tried in it: a long film, a real swarm, a night in deep
+  Played there in each CI run (job `playing`): short mp4, webm and AC-3 (converted) clips through the bridge from one peer, turned, in full
+  screen, with subtitles from a stand-in source, a minute behind another app and a minute locked (the clock went on; nobody listened), a
+  copy saved through Android's real dialog, byte for byte, and a film nobody has, which let go after five minutes; a large film that came from its peer at little more than its own speed
+  while the phone was locked; and a film that went on when a download beside it was given up. On the image without
+  Google's apps (WebView `com.android.webview`, same version) the AC-3 converter hung each time: it stayed at "preparing audio, 0 s of 20 s",
+  and the console said nothing. Not looked into. Never tried in it: a long film, a real swarm, a night in deep
   sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
   under it. Not in it yet: the camera (no page asks for one), the lock screen's
   and a headset's buttons, opening links from other apps, updates. Nothing is copied to a new phone.
