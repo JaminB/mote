@@ -10,7 +10,7 @@ const N = nonce()
 const M = 'A'.repeat(43)
 // what a state and a play carry from level 2 on, when the page says none of it
 const STATE2 = { pivot: '', layer: 'page', offer: false }
-const PLAY2 = { art: '', shape: '', prev: false, next: false, fill: false, loading: false, chap: null, subs: [], rates: [] }
+const PLAY2 = { art: '', shape: '', prev: false, next: false, fill: false, loading: false, shuffle: false, repeat: '', chap: null, subs: [], rates: [] }
 
 describe('decode / encode', () => {
   it('reads a plain object with a string t', () => {
@@ -36,7 +36,7 @@ describe('fromPad', () => {
     expect(fromPad({ t: 'submit', s: 7 })).toEqual({ t: 'submit', s: 7 })
     expect(fromPad({ t: 'search', s: 8 })).toEqual({ t: 'search', s: 8 })
     expect(fromPad({ t: 'ping', x: 1 })).toEqual({ t: 'ping' })
-    for (const k of KEYS) expect(fromPad({ t: 'key', k, s: 0 })?.k).toBe(k)
+    for (const k of KEYS) expect(fromPad({ t: 'key', k, s: 0, to: { shuffle: true, repeat: 'all' }[k] })?.k).toBe(k)
   })
   it.each([
     { t: 'hello', v: 2, id: PAD.id, n: N },
@@ -166,7 +166,7 @@ const WEBP = 'data:image/webp;base64,' + b64([...Buffer.from('RIFF'), 1, 2, 3, 4
 
 describe('level 2: the feature level', () => {
   it('reads f in auth and ok; absent or malformed is level 1', () => {
-    expect(FEATURES).toBe(3)
+    expect(FEATURES).toBe(4)
     expect(fromPad({ t: 'auth', mac: M, inst: INST, f: 2 }).f).toBe(2)
     expect(fromTv({ t: 'ok', name: 'TV', f: 2 }).f).toBe(2)
     for (const f of [0, -1, 1.5, '2', null, 1001, {}]) {
@@ -198,6 +198,31 @@ describe('level 2: phone -> TV', () => {
     expect(fromPad({ t: 'key', k: 'chap-prev', s: 1 })).toEqual({ t: 'key', k: 'chap-prev', s: 1, r: false })
     expect(fromPad({ t: 'key', k: 'chap-next', s: 1 })).toEqual({ t: 'key', k: 'chap-next', s: 1, r: false })
     expect(fromPad({ t: 'key', k: 'chap-last', s: 1 })).toBeNull()
+  })
+})
+
+describe('level 4: shuffle and repeat', () => {
+  const song = { kind: 'audio', title: 'T', pos: 1, at: 2 }
+  it('takes the two keys with what is wanted, and nothing else', () => {
+    for (const to of [true, false]) expect(fromPad({ t: 'key', k: 'shuffle', s: 1, to })).toEqual({ t: 'key', k: 'shuffle', s: 1, r: false, to })
+    for (const to of ['off', 'all', 'one']) expect(fromPad({ t: 'key', k: 'repeat', s: 1, to })).toEqual({ t: 'key', k: 'repeat', s: 1, r: false, to })
+    for (const to of [undefined, null, 1, 'on', {}, ['one'], 'x'.repeat(3000)]) for (const k of ['shuffle', 'repeat']) expect(fromPad({ t: 'key', k, s: 1, to })).toBeNull()
+    expect([fromPad({ t: 'key', k: 'shuffle', s: 1, to: 'one' }), fromPad({ t: 'key', k: 'repeat', s: 1, to: true })]).toEqual([null, null])
+    expect(fromPad({ t: 'key', k: 'next', s: 1, to: 'one' })).toEqual({ t: 'key', k: 'next', s: 1, r: false })
+  })
+  it('reads the two of a song', () => {
+    for (const repeat of ['off', 'all', 'one']) expect(checkPlay({ ...song, shuffle: true, repeat })).toMatchObject({ shuffle: true, repeat })
+    expect(checkPlay({ ...song, shuffle: 1, repeat: 'off' })).toMatchObject({ shuffle: false, repeat: 'off' })
+  })
+  it('has neither for an older page, a book, a film or anything malformed', () => {
+    const none = { shuffle: false, repeat: '' }
+    expect(checkPlay(song)).toMatchObject(none)
+    for (const kind of ['book', 'video']) expect(checkPlay({ ...song, kind, shuffle: true, repeat: 'all' })).toMatchObject(none)
+    for (const repeat of ['ONE', 'x'.repeat(5000), 1, null, ['one'], {}]) expect(checkPlay({ ...song, shuffle: true, repeat })).toMatchObject(none)
+  })
+  it('adds little to the message', () => {
+    const size = play => JSON.stringify(stateMessage({ play })).length
+    expect(size({ ...song, shuffle: false, repeat: 'one' }) - size(song)).toBeLessThan(40)
   })
 })
 

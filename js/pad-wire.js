@@ -12,6 +12,8 @@
 // Level 2 adds go, sub, rate and the chapter keys (phone -> TV); pivot, layer and offer in state, the
 // picture's id, prev/next, fill, chapter, subtitles and speeds in play, and art chunks (TV -> phone).
 // Level 3 adds at (TV -> phone): where its bridge tells the phone its address (pad-meet.js), '' for nowhere.
+// Level 4 adds the keys shuffle and repeat (phone -> TV; to: what it is to be, so one sent twice changes nothing), and shuffle and repeat in play (TV -> phone) while a song
+// plays: the phone offers the two only then, so neither an older page nor a book is ever asked.
 // Both MACs cover the DTLS fingerprints of the two ends as each saw them in the SDP. The tracker that
 // carried the SDP could put itself in the middle with fingerprints of its own, but then the two ends see
 // different fingerprints, the MACs cannot match, and nothing after the handshake is accepted. With the
@@ -22,13 +24,14 @@
 import { b64uEncode, b64uDecode } from './codec.js'
 import { isId, isInst, cleanName, cleanLine } from './pad-pair.js'
 import { decodeHint } from './pad-meet.js'
+import { REPEATS } from './playorder.js'
 
 export const MAX_MSG = 4096 // characters of one message
 export const MAX_TEXT = 512 // characters of a field's value either way
 export const NONCE_BYTES = 16
-export const FEATURES = 3 // the feature level this code speaks
+export const FEATURES = 4 // the feature level this code speaks
 
-export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
+export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next', 'shuffle', 'repeat'])
 export const NO_WHY = new Set(['gone', 'used', 'bad', 'busy'])
 export const NOPE_WHY = new Set(['edge']) // a nope with no why (or one this remote does not know) is a refusal
 export const NOPE_OF = new Set(['text', 'go', 'sub', 'rate']) // what a nope may be about besides a key
@@ -97,7 +100,11 @@ export function fromPad (m) {
   switch (m.t) {
     case 'hello': return m.v === 1 && isId(m.id) && NONCE.test(m.n ?? '') ? { t: 'hello', id: m.id, n: m.n } : null
     case 'auth': return MAC.test(m.mac ?? '') && isInst(m.inst) && str(m.name ?? '', 256) ? { t: 'auth', mac: m.mac, inst: m.inst, name: cleanName(m.name), f: level(m.f) } : null
-    case 'key': return KEYS.has(m.k) && seqOk(m.s) && (m.r === undefined || bool(m.r)) ? { t: 'key', k: m.k, s: m.s, r: !!m.r } : null
+    case 'key': {
+      if (!KEYS.has(m.k) || !seqOk(m.s) || !(m.r === undefined || bool(m.r))) return null
+      const wants = m.k === 'shuffle' ? bool(m.to) : m.k === 'repeat' ? REPEATS.includes(m.to) : null
+      return wants === false ? null : { t: 'key', k: m.k, s: m.s, r: !!m.r, ...(wants && { to: m.to }) }
+    }
     // a section of the strip by its name in GO_TO; the phone never sends a route, a link or an id
     case 'go': return GO_TO.includes(m.to) && seqOk(m.s) ? { t: 'go', to: m.to, s: m.s } : null
     // a subtitle track by its place in the list the page sent (play.subs), or -1 for none
@@ -114,6 +121,9 @@ export function fromPad (m) {
 }
 
 const cut = (s, n) => String(s ?? '').slice(0, n)
+
+/** A song's two modes as the TV or its page says them: { shuffle, repeat }, one of REPEATS; repeat '' for anything but a song. */
+export const songModes = p => p.kind === 'audio' && REPEATS.includes(p.repeat) ? { shuffle: p.shuffle === true, repeat: p.repeat } : { shuffle: false, repeat: '' }
 
 /** The playing item as the TV reports it, checked; null for nothing playing or anything malformed. */
 export function checkPlay (p) {
@@ -135,6 +145,7 @@ export function checkPlay (p) {
     next: p.next === true,
     fill: p.fill === true,
     loading: p.loading === true,
+    ...songModes(p),
     chap: checkChap(p.chap),
     subs: Array.isArray(p.subs) ? p.subs.slice(0, MAX_SUBS).filter(s => isObj(s) && str(s.label, MAX_SUB_LABEL * 2)).map(s => ({ label: cleanLine(s.label, MAX_SUB_LABEL), on: s.on === true })) : [],
     rates: Array.isArray(p.rates) ? p.rates.slice(0, MAX_RATES).filter(r => num(r, 0.25, 4)) : []
