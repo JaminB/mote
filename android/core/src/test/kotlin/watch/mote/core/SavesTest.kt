@@ -122,7 +122,7 @@ class SavesTest {
   }
 
   @Test fun `all of them can be stopped at once`() {
-    repeat(2) { file(); saves.chosen("x") }
+    repeat(2) { file(); saves.chosen("x$it") }
     saves.stop()
     assertTrue(asked.all { it.cancelled })
   }
