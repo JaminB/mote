@@ -163,6 +163,7 @@ class MainActivity : Activity() {
     asks?.dismiss()
     drop() // the page first, then its bridge
     app.closeBridge(this)
+    app.work.gone(this)
     super.onDestroy()
   }
 
