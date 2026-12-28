@@ -1,0 +1,63 @@
+name: gate-lab
+on:
+  push:
+    branches: [gate-lab]
+permissions:
+  contents: read
+concurrency:
+  group: gate-lab
+  cancel-in-progress: true
+jobs:
+  lab:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build
+      - name: Wintun, firewall, capture (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          export MSYS_NO_PATHCONV=1
+          curl -sSfo wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          echo "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51  wintun.zip" | sha256sum -c
+          7z x -y wintun.zip > /dev/null
+          echo "WINTUN=$(cygpath -w "$PWD/wintun/bin/amd64/wintun.dll")" >> $GITHUB_ENV
+          netsh advfirewall set allprofiles state off
+          pktmon start --capture --comp nics --pkt-size 160 --file-name gate.etl --file-size 512
+      - name: Capture (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then IF=$(ip route show default | sed 's/.* dev \([^ ]*\).*/\1/' | head -1); else IF=$(route -n get default | awk '/interface:/{print $2}'); fi
+          sudo tcpdump -i "$IF" -s 160 -U -w gate.pcap 'port 53 or net 198.51.100.0/24 or net 203.0.113.0/24 or net 2001:db8::/32' > tcpdump.txt 2>&1 &
+          sleep 2; cat tcpdump.txt
+      - name: Lab
+        run: |
+          [ "$RUNNER_OS" = Windows ] && S= || S=sudo
+          for x in tie in noroute nov6 best dns life-none life-addr life-if life-ifaddr life-dev; do
+            [ $x = life-dev ] && [ "$RUNNER_OS" != Linux ] && continue
+            $S timeout 240 target/debug/gate-lab $x 2>&1 | tee -a lab.txt
+            sleep 2
+          done
+      - name: Join
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then pktmon stop; pktmon etl2pcap gate.etl --out gate.pcap; else sudo pkill tcpdump; sleep 1; sudo chmod a+r gate.pcap; fi
+          PYTHONUTF8=1 python3 join.py gate.pcap lab.txt | tee join.md
+          cat join.md >> $GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lab-${{ runner.os }}
+          path: |
+            lab.txt
+            join.md
+          retention-days: 30
