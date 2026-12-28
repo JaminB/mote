@@ -60,6 +60,46 @@ jobs:
       # shown: what they measured is the point of them.
       - run: cargo test --locked -- --skip relay_proof_
       - run: cargo test --locked relay_proof_ -- --nocapture
+      - name: A program of another account is refused
+        env:
+          MOTE_OTHER_USER: "sudo -n -u daemon bash -c 'exec 3<>/dev/tcp/127.0.0.1/PORT; sleep 5'"
+        run: cargo test --locked owner:: -- --ignored --nocapture
+
+  # Whose a connection is, asked of Windows itself: nothing else of the bridge is tested there.
+  owner-windows:
+    name: Bridge (connection owner, Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+      - run: cargo test --locked owner::
+      # an account of this runner only, gone with it
+      - name: A program of another account is refused
+        shell: pwsh
+        run: |
+          $chars = [char[]]([char]'a'..[char]'z') + [char[]]([char]'A'..[char]'Z') + [char[]]'23456789'
+          $pass = -join (1..24 | ForEach-Object { $chars | Get-SecureRandom }) + 'aA2!'
+          Write-Output "::add-mask::$pass"
+          $secret = ConvertTo-SecureString $pass -AsPlainText -Force
+          New-LocalUser -Name moteother -Password $secret | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member moteother
+          @'
+          param($port)
+          $secret = ConvertTo-SecureString $env:MOTE_OTHER_PASS -AsPlainText -Force
+          $who = [pscredential]::new("$env:COMPUTERNAME\moteother", $secret)
+          $do = "`$c = [Net.Sockets.TcpClient]::new('127.0.0.1', $port); Start-Sleep 5"
+          Start-Process powershell.exe -Credential $who -WorkingDirectory C:\Windows -ArgumentList '-NoProfile', '-Command', $do -Wait
+          '@ | Set-Content "$env:RUNNER_TEMP\other.ps1"
+          $env:MOTE_OTHER_PASS = $pass
+          $env:MOTE_OTHER_USER = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$RUNNER_TEMP/other.ps1" PORT'
+          cargo test --locked owner:: -- --ignored --nocapture
+          exit $LASTEXITCODE
 
   # Publishes the static page to GitHub Pages once every check has passed, on main only.
   deploy:
