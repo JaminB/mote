@@ -617,9 +617,10 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
                 branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
-                `Json`, `Redact`
+                `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie)
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
-                `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                `Files` (Android's
+                dialogs), `FullScreen`, `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
                 emulator's WebView against a stand-in server that is only in the test APK
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
