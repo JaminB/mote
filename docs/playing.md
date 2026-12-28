@@ -167,7 +167,7 @@ With shuffle or repeat on, each song that follows starts at its beginning. With 
 
 Only music in your library is played this way. Songs that only a linked library has are left out until you add them; **play** or **shuffle** on an album of a linked library adds the torrent it starts with. Audiobooks, other sound files and files a plugin has claimed are never shuffled or repeated.
 
-The previous and next buttons of a [remote](remotes.md), a headset or a keyboard, and of a plugin that controls the player, follow the same order. The order is covered by tests; the buttons, keys and layout have not been checked in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+The previous and next buttons of a [remote](remotes.md), a headset or a keyboard, and of a plugin that controls the player, follow the same order. The order is covered by tests, and the buttons, keys and layout have been checked in headless Chrome; headset and lock-screen buttons, a phone and a remote have not been tried.
 
 ## Audiobooks
 
