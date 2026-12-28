@@ -14,7 +14,7 @@ import { rowMenu } from './rowmenu.js'
 import { createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { playingModel, playingLayout, stagePlan, dockCover, restAt, onlyWakes, padOnlyWakes } from './playing.js'
+import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -5110,13 +5110,13 @@ DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('fu
 
 /* the playing view: the dock's full screen for music (playing.js). Its parts stay for the whole visit, so a new song neither
    takes the focus nor clears the stage; the dock's own parts are its foot */
-const PV = { on: false, rest: false, input: 0, timer: 0, at: '', song: '', cover: null, img: null }
-PV.src = h('h2', { class: 'pvsrc' })
+const PV = { on: false, rest: false, guard: false, quiet: false, input: 0, timer: 0, at: '', song: '', cover: null, img: null }
+PV.src = h('h2', { class: 'pvsrc', dir: 'auto' })
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
 PV.head = h('div', { class: 'pvhead' }, PV.src, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
 PV.pic = h('div', { class: 'pvcover', hidden: true })
-PV.words = { artist: h('span', { class: 'pvw artist' }), title: h('span', { class: 'pvw title' }), album: h('span', { class: 'pvw album' }) }
-PV.line = h('p', { class: 'pvline' })
+PV.words = { artist: h('div', { class: 'pvw artist', dir: 'auto' }), title: h('div', { class: 'pvw title', dir: 'auto' }), album: h('div', { class: 'pvw album', dir: 'auto' }) }
+PV.line = h('p', { class: 'pvline', dir: 'auto' })
 PV.stage = h('div', { class: 'pvstage', 'aria-hidden': 'true' }, PV.pic, Object.values(PV.words), PV.line)
 PV.panel = h('aside', { class: 'pvqueue', 'aria-label': 'Queue', tabindex: '-1', hidden: true })
 PV.menu = ib('more', 'More', () => ROW.menu?.btn === PV.menu ? closeRowMenu() : playingMenu(), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
@@ -5206,7 +5206,9 @@ function drawState () {
   if (dock.hidden || (!S.play && !S.opening)) return
   const r = dockState(dockFacts())
   if (r.busy && !DS.busy) DS.recvAt = Date.now() // a stall is counted from when the wait began
+  const turned = r.busy !== DS.busy
   DS.busy = r.busy
+  if (turned) restSoon() // a stall brings the rows back: they say what it waits for
   dock.classList.toggle('busy', r.busy)
   DS.box.classList.toggle('warn', r.warn)
   setText(DS.lab, r.label); setText(DS.det, r.detail)
@@ -5266,6 +5268,7 @@ function dressFull () {
       shutQueue(false)
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
+      PV.guard = false
       LAYERS.shut(leaveView)
     }
   }
@@ -5274,14 +5277,14 @@ function dressFull () {
 function drawView () {
   const now = songNow()
   const e = now && lib.get(now.h)
-  const v = playingModel({ file: e?.files?.[now.i], name: e?.n, source: now ? sourceName(now.order) : '' })
-  if (!v) return
+  const v = playingModel({ file: e?.files?.[now.i], name: e?.n, source: now ? sourceName(now.order) : '' }) || { source: '', title: '', artist: '', album: '', line: '' } // its torrent is gone
   setText(PV.src, v.source); setText(PV.line, v.line)
   for (const k in PV.words) setText(PV.words[k], v[k])
-  const song = key(now.h, now.i)
+  const song = now ? key(now.h, now.i) : ''
   if (song !== PV.song && ROW.menu?.btn === PV.menu) closeRowMenu() // it was the other song's
   PV.song = song
-  if ((SB.cover || null) !== PV.cover) viewCover(SB.cover || null)
+  const cover = v.title ? SB.cover || null : null
+  if (cover !== PV.cover) viewCover(cover)
   fitView()
   restSoon()
 }
@@ -5299,7 +5302,15 @@ async function viewCover (k) {
   PV.pic.style.backgroundImage = img ? `url(${url})` : ''
   fitStage()
 }
-function fitView () { if (PV.on) { dock.dataset.lay = playingLayout(innerWidth, innerHeight); fitStage() } }
+function fitView () {
+  if (!PV.on) return
+  dock.dataset.lay = playingLayout(innerWidth, innerHeight)
+  if (!PV.panel.hidden && dock.dataset.lay !== 'wide') LAYERS.open(shutQueue) // the window became narrow: a sheet now
+  fitStage()
+}
+// A dialog opened over the view: Back closes it, not the view under it.
+const shutModal = () => { if (!$('#modal').hidden) $('#modal').click() }
+new MutationObserver(() => { if ($('#modal').hidden) LAYERS.shut(shutModal); else if (PV.on) LAYERS.open(shutModal) }).observe($('#modal'), { attributeFilter: ['hidden'] })
 function fitStage () {
   const { clientWidth: w, clientHeight: hi } = PV.stage
   if (!PV.on || !w || !hi) return
@@ -5331,12 +5342,12 @@ function restSoon () {
   if (!PV.on) return
   const over = !PV.panel.hidden || !!ROW.menu || !$('#modal').hidden || !theater.hidden || !!askbar.querySelector('.askcard')
   const at = restAt({ last: PV.input, playing: dockOn(), loading: onItsWay() || DS.busy, over })
-  if (at == null) { wakeView(); PV.timer = setTimeout(restSoon, 5000); return }
+  if (at == null) { wakeView(); PV.input = Date.now(); PV.timer = setTimeout(restSoon, 5000); return }
   if (PV.rest) return
   if (at > Date.now()) { PV.timer = setTimeout(restSoon, at - Date.now()); return }
   PV.rest = true
-  if (document.activeElement !== dock) dock.focus({ preventScroll: true }) // no focus on a button that is not there
-  dock.classList.add('leaving') // the rows slide out, then the stage takes their place
+  // the rows slide out, then the stage lies over them: gone for the eye only, a screen reader still finds them
+  dock.classList.add('leaving')
   setTimeout(() => { if (PV.rest) dock.classList.add('rest') }, calm() ? 0 : 240)
 }
 function wakeView () {
@@ -5351,17 +5362,23 @@ function stirView () {
   wakeView(); restSoon()
   return was
 }
-addEventListener('pointermove', ev => {
-  const at = ev.screenX + ',' + ev.screenY
-  if (at === PV.at) return // the page moved under a pointer that lies still
-  PV.at = at
-  if (PV.on) stirView()
-}, { capture: true, passive: true })
-for (const type of ['pointerdown', 'wheel']) addEventListener(type, () => { if (PV.on) stirView() }, { capture: true, passive: true })
-addEventListener('keydown', ev => {
-  if (!PV.on || !stirView() || !onlyWakes(ev, keyAction(ev, { music: true }))) return
-  ev.preventDefault(); ev.stopImmediatePropagation()
-}, true)
+function quietly (fn) { PV.quiet = true; try { fn() } finally { PV.quiet = false } }
+for (const type of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'click', 'wheel', 'focusin', 'keydown']) {
+  addEventListener(type, ev => {
+    if (type === 'pointermove') {
+      const at = ev.screenX + ',' + ev.screenY
+      if (at === PV.at) return // the page moved under a pointer that lies still
+      PV.at = at
+    }
+    if (!PV.on) return
+    const to = onInput(ev, PV)
+    PV.guard = to.guard
+    PV.input = Date.now()
+    const woke = to.stir && stirView()
+    if (!to.swallow && !(type === 'keydown' && woke && onlyWakes(ev, keyAction(ev, { music: true, onControl: !!ev.target?.closest?.('button, a[href], summary') })))) return
+    ev.preventDefault(); ev.stopImmediatePropagation()
+  }, { capture: true, passive: type === 'wheel' || type === 'pointermove' })
+}
 // a link in the dock (the book's page) leads to a screen the full-screen player would cover
 dock.addEventListener('click', e => { if (e.target.closest?.('a[href]')) setFull(false) })
 let audioAsk = 0 // the latest request to play (or stop): an older one still waiting gives way
@@ -5529,7 +5546,7 @@ function renderDock () {
   dressFull()
   if (!DS.focus) return
   const b = SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
-  if (b && document.activeElement === document.body) { if (b.disabled) return; b.focus({ preventScroll: true }) }
+  if (b && document.activeElement === document.body) { if (b.disabled) return; quietly(() => b.focus({ preventScroll: true })) }
   DS.focus = null
 }
 function drawDock () {
@@ -9687,7 +9704,7 @@ function padAfterDraw () {
     padRing()
   }
 }
-function padDrawn () { if (document.body.classList.contains('pad') && !PAD.drawT) PAD.drawT = requestAnimationFrame(padAfterDraw) }
+function padDrawn () { if (document.body.classList.contains('pad') && !PAD.drawT) PAD.drawT = requestAnimationFrame(() => quietly(padAfterDraw)) }
 new MutationObserver(padDrawn).observe(view, { childList: true, subtree: true })
 for (const el of [theater, dock, $('#modal'), $('#subnav')]) new MutationObserver(padDrawn).observe(el, { childList: true, subtree: true })
 // focus moved by other means (a dialog opening, the page's own restore): the ring follows or goes

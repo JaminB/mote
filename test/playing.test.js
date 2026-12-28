@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playingModel, playingLayout, stagePlan, dockCover, restAt, onlyWakes, padOnlyWakes, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
+import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
 import { keyAction } from '../js/keys.js'
 
 const file = { p: 'Ada Wren/01 - Open.wav', m: { title: 'Open', artist: 'Ada Wren', album: 'Salt Roads' } }
@@ -88,6 +88,30 @@ describe('when the rows leave', () => {
     for (const key of ['s', 'q', 'f', 'Tab', 'Enter', 'Escape', 'ArrowUp', 'Shift', '/']) expect(only({ key }), key).toBe(true)
     for (const ev of [{ key: ' ' }, { key: 'k' }, { key: 'ArrowRight', shiftKey: true }, { key: 'ArrowLeft', shiftKey: true }]) expect(only(ev), ev.key).toBe(false)
     for (const ev of [{ key: 'F11' }, { key: 'MediaPlayPause' }, { key: 'r', ctrlKey: true }, { key: 'l', metaKey: true }, { key: 'd', altKey: true }, {}]) expect(only(ev)).toBe(false)
+  })
+  it('a tap that brings them back presses nothing, the next one does', () => {
+    let at = { rest: true, guard: false }
+    const send = (type, detail) => { const r = onInput({ type, detail }, at); at = { rest: at.rest && !r.stir, guard: r.guard }; return r.swallow }
+    expect(send('pointerdown')).toBe(false)
+    expect(at).toEqual({ rest: false, guard: true })
+    expect(['mousedown', 'mouseup'].map(t => send(t, 1))).toEqual([true, true])
+    expect(send('click', 1)).toBe(true)
+    expect(['pointerdown', 'mousedown', 'mouseup', 'click'].map(t => send(t, 1))).toEqual([false, false, false, false])
+  })
+  it('a waking press that became no click does not cost the next click', () => {
+    expect(onInput({ type: 'click', detail: 0 }, { guard: true })).toMatchObject({ stir: true, swallow: false }) // a screen reader's
+    expect(onInput({ type: 'pointerdown' }, { guard: true }).guard).toBe(false)
+    expect(onInput({ type: 'keydown' }, { guard: true })).toEqual({ stir: true, guard: false, swallow: false })
+  })
+  it('a move brings them back and otherwise only counts; so does the focus, unless the page moves it', () => {
+    expect(onInput({ type: 'pointermove' }, { rest: true }).stir).toBe(true)
+    expect(onInput({ type: 'pointermove' }).stir).toBe(false)
+    expect(onInput({ type: 'focusin' }, { rest: true }).stir).toBe(true)
+    expect(onInput({ type: 'focusin' }, { rest: true, quiet: true }).stir).toBe(false)
+    expect(onInput({ type: 'wheel' }, { rest: true }).stir).toBe(true)
+  })
+  it('Space on a button only brings them back: nobody sees which button', () => {
+    expect(onlyWakes({ key: ' ' }, keyAction({ key: ' ' }, { music: true, onControl: true }))).toBe(true)
   })
   it('the same for a remote', () => {
     expect(['up', 'down', 'left', 'right', 'ok', 'back'].every(padOnlyWakes)).toBe(true)

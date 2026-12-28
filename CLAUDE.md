@@ -732,7 +732,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   title can come twice. Not seen in a browser yet. Its full screen is the playing view (`playing.js`, `PV` in app.js; a book
   keeps the dock's own): the parts in `PV_PARTS` stay in the dock for the whole visit and are hidden without `.pv`, the rest
   of the dock is its foot. Its stage shows the cover from the stored picture (at most 320 px, so small on a dense display)
-  and the words, both still. Not seen in a browser yet: real full screen, Back and the remotes' focus least of all. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  and the words, both still. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
+  screen is the browser's: the page only learns that it ended, and closes the topmost layer, so with nothing over the view one
+  Escape closes both. Not seen in a browser yet: real full screen, Back and the remotes' focus least of all. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
