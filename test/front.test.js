@@ -57,7 +57,7 @@ describe('who gets the front page', () => {
   })
   it('no plugins where they cannot run; an installed one says so', () => {
     expect(frontModel({ ...win, installed: null }).plugins).toBeNull()
-    expect(frontModel({ ...win, installed: [FRONT_PLUGINS[1].id] }).plugins.list.map(p => p.installed)).toEqual([false, true])
+    expect(frontModel({ ...win, installed: [FRONT_PLUGINS[1].id] }).plugins.list.map(p => p.installed)).toEqual([false, true, false])
   })
   it('where the library is kept: this device on a phone', () => {
     expect(['windows', null, 'android', 'ios'].map(platform => /on your computer/.test(frontModel({ platform }).lead))).toEqual([true, true, false, false])

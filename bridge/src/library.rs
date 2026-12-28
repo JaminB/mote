@@ -970,6 +970,42 @@ mod tests {
         assert!(o.echo.is_empty(), "{:?}", o.echo);
     }
 
+    /// Playlists (js/playlists.js) are documents `_pl` + 12 letters: the page counts on a bridge that
+    /// never heard of them to take, merge and give back one, up to a full list of 1,000 songs.
+    #[test]
+    fn a_playlist_is_a_document_like_any_other() {
+        const ID: &str = "_plabcdefghijkl";
+        assert!(id_ok(ID));
+        assert_eq!(att_parent(ID), None);
+        let list = |u: u64, n: &str| {
+            item(
+                ID,
+                u,
+                &format!(
+                    r#","n":"{n}","c":1,"r":["{A}","{B}"],"e":[[0,3,"One","Band"],[1,0,"Two",""]]"#
+                ),
+            )
+        };
+        let mut lib = Lib::default();
+        assert_eq!(run(&mut lib, &[&list(5, "a")], false).accepted, 1);
+        let o = run(&mut lib, &[&list(4, "older")], false);
+        assert!(o.accepted == 0 && o.echo.contains(ID));
+        assert_eq!(run(&mut lib, &[&list(6, "b")], false).accepted, 1);
+        assert_eq!(doc(&lib, ID), list(6, "b"));
+        // a browser that lacks it gets it with a full push; its torrent's removal does not touch it
+        let o = run(&mut lib, &[&item(A, 7, r#","x":1"#)], true);
+        assert!(o.echo.contains(ID) && !lib.items[ID].tomb);
+        // the most the page makes of one (240 KiB)
+        let long = list(8, &"n".repeat(240 * 1024 - list(8, "").len()));
+        assert_eq!(run(&mut lib, &[&long], false).accepted, 1);
+        // deleted: an older copy does not bring it back, and the tombstone goes after its time
+        run(&mut lib, &[&item(ID, 9, r#","x":1"#)], false);
+        assert_eq!(run(&mut lib, &[&list(8, "back")], false).accepted, 0);
+        assert!(lib.items[ID].tomb);
+        prune(&mut lib, 10 + TOMBSTONE_TTL_MS);
+        assert!(!lib.items.contains_key(ID));
+    }
+
     #[test]
     fn duplicates_in_one_batch() {
         let mut lib = Lib::default();
