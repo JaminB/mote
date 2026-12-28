@@ -14,7 +14,7 @@ android {
     applicationId = "watch.mote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
+    versionCode = providers.gradleProperty("mote.build").map(String::toInt).getOrElse(1) // set by CI alone, for a second build
     versionName = "0.1.0"
     testInstrumentationRunner = "watch.mote.app.TestRunner"
     ndk { abiFilters += abis.get() }
@@ -34,9 +34,18 @@ android {
     }
   }
 
+  // public on purpose, it protects nothing (../debug.keystore.txt): one test build installs over another and keeps the library
+  signingConfigs.getByName("debug") {
+    storeFile = rootDir.resolve("debug.keystore")
+    storeType = "pkcs12"
+    storePassword = "android"
+    keyAlias = "androiddebugkey"
+    keyPassword = "android"
+  }
+
   buildTypes {
     debug {
-      // beside the real app, never over it: a debug build is signed with whatever key its build machine made
+      // beside the real app, never over it
       applicationIdSuffix = ".debug"
     }
     release {
@@ -52,7 +61,10 @@ android {
   buildFeatures { buildConfig = true }
 
   // plugins to try, in the tests' own APK only
-  sourceSets.getByName("androidTest") { assets.directories.add(rootDir.resolve("../test/fixtures/android").path) }
+  sourceSets.getByName("androidTest") {
+    assets.directories.add(rootDir.resolve("../test/fixtures/android").path)
+    assets.directories.add(rootDir.resolve("../plugins").path)
+  }
   sourceSets.getByName("main") { jniLibs.directories.add(rootDir.resolve("native").path) }
 
   lint {
@@ -63,6 +75,13 @@ android {
     disable += "UsableSpace" // asks for space that must be claimed at once; the bridge fills its cache over months
   }
 }
+
+// A release has its own key or is not built at all: neither unsigned nor, by mistake, with the public one.
+val releaseKey = tasks.register("releaseKey") {
+  val key = android.buildTypes.getByName("release").signingConfig?.takeIf { it.name != "debug" && it.storeFile != null }?.name
+  doLast { if (key == null) throw GradleException("no release key: a release is never signed with the test key") }
+}
+tasks.matching { Regex("pre\\w+ReleaseBuild").matches(it.name) }.configureEach { dependsOn(releaseKey) }
 
 dependencies {
   implementation(project(":core"))

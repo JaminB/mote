@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { about, setOrder, asked, plays, failed, cameBack, leave, heldOf } from '../js/docksong.js'
-import { newOrder, next, queueAdd } from '../js/playorder.js'
+import { about, setOrder, asked, plays, failed, cameBack, leave, heldOf, rename } from '../js/docksong.js'
+import { newOrder, next, queueAdd, passOf, upcoming } from '../js/playorder.js'
+import { pack, unpack, hearAgain } from '../js/comeback.js'
+import { entriesOf, everyEntry, idsAfter, keepPlace, spareNo, standAt } from '../js/listview.js'
 
 const H = n => n.toString(16).padStart(40, '0')
 const list = [1, 2, 3, 4].map(k => ({ id: H(k) + ':0', h: H(k), i: 0, by: 'a' }))
@@ -133,5 +135,79 @@ describe('torrents that left the library', () => {
     plays(s, file(list[1]), from(1))
     expect(leave(s, gone)).toEqual({ queued: 0, dropped: false })
     expect(about(s).h).toBe(H(2))
+  })
+})
+
+describe('an order that goes through a playlist', () => {
+  const CTX = 'playlist:p'
+  const songs = text => [...text].map(c => ({ h: H(c.charCodeAt(0) - 64), i: 0, artist: 'artist ' + c }))
+  const at = (text, n) => newOrder(CTX, 7, entriesOf(songs(text))[n])
+  const id = (c, n = 0) => H(c.charCodeAt(0) - 64) + ':0#' + n
+  const change = (was, now, edit) => ctx => ctx === CTX ? idsAfter(songs(was), songs(now), edit, () => spareNo(4294967295)) : null
+  const stored = (order, list) => {
+    const pass = o => passOf(everyEntry(songs(list)), o, true)
+    const got = unpack(pack({ order, queue: [] }, () => ({ pass: pass(order), picks: [] })), () => 'new')
+    return got && hearAgain(got.order, got.odd, pass(got.order))
+  }
+
+  it('its new ids reach the order that plays, the one on its way, and the one that came back, also behind that', () => {
+    const change1 = change('ABAC', 'BAC', { out: [0] })
+    const s = empty()
+    cameBack(s, at('ABAC', 2))
+    rename(s, change1)
+    expect(about(s).order.now.id).toBe(id('A'))
+
+    const later = back(0) // an order of all music: no list of ours
+    s.kept = { order: at('ABAC', 2) }
+    asked(s, { ...file(list[1]), order: at('ABAC', 3) })
+    rename(s, change1)
+    expect([s.opening.kept.order.now.id, s.opening.order.now.id]).toEqual([id('A'), id('C')])
+    failed(s) // the bridge was not up: the song that came back is there again, and knows its place
+    expect(about(s)).toMatchObject({ from: 'kept', order: { now: { id: id('A') } } })
+
+    plays(s, file(list[0]), at('ABAC', 2))
+    rename(s, change1)
+    expect(s.order.now.id).toBe(id('A'))
+    const other = later.kept.order
+    rename(later, change1)
+    expect(later.kept.order).toBe(other)
+  })
+  it('asks once for a list, and the order that plays still leads to the one on its way', () => {
+    const s = empty(); const order = at('ABAC', 0); let asks = 0
+    plays(s, file(list[0]), order)
+    asked(s, { ...file(list[1]), order: next(entriesOf(songs('ABAC')), order).order })
+    rename(s, ctx => { asks++; return change('ABAC', 'BAC', { out: [0] })(ctx) })
+    expect(asks).toBe(1)
+    failed(s)
+    expect(s.order).toMatchObject({ now: { id: id('B') }, lost: { h: H(1) } })
+  })
+  it('after a reload it goes on, and follows a change of the list from then on', () => {
+    const s = empty()
+    cameBack(s, stored(at('ABAC', 2), 'ABAC'))
+    expect(s.kept.order.now.id).toBe(id('A', 1))
+    rename(s, change('ABAC', 'BAC', { out: [0] }))
+    const { order } = s.kept
+    expect(next(entriesOf(songs('BAC')), order, {}, () => true).song.id).toBe(id('C'))
+  })
+  it('a song taken out while it played comes back too: its id can be read again', () => {
+    const s = empty()
+    plays(s, file(list[1]), next(entriesOf(songs('ABC')), at('ABC', 0)).order)
+    rename(s, change('ABC', 'AC', { out: [1] }))
+    const order = stored(s.order, 'AC')
+    expect(order.now).toEqual(s.order.now)
+    // the list is not stored, so its place is not known any more: on from the song before it
+    const now = keepPlace([], entriesOf(songs('AC')), order.at).songs
+    expect(next(now, standAt(now, order), {}, () => true).song.id).toBe(id('C'))
+  })
+  it('shuffled, a song of a linked library that was heard is not played again when that library answers late', () => {
+    const text = 'ABCDEFGH'; const all = entriesOf(songs(text)).map(e => ({ ...e, by: e.id }))
+    for (let n = 0; n < all.length; n++) {
+      let order = at(text, n)
+      for (let k = 0; k < 4; k++) order = next(all, order, { shuffle: true }).order
+      const again = stored(order, text)
+      expect([...again.heard].sort()).toEqual([...order.heard].sort())
+      const left = upcoming(all, again, { shuffle: true }, 20)
+      expect(left.map(x => x.id).sort()).toEqual(all.map(x => x.id).filter(x => !order.heard.includes(x)).sort())
+    }
   })
 })

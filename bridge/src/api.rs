@@ -21,6 +21,7 @@
 //!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
+//!   PUT    /{token}/door                  may browsers here find this bridge by themselves (door.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
 //!   POST   /{token}/quit                  shut down cleanly, like Ctrl+C
 //!   POST   /{token}/update                update the installed program (signed releases only, update.rs)
@@ -143,7 +144,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/{token}/downloads", get(downloads_get))
         .route(
             "/{token}/downloads/stop",
-            post(downloads_stop).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+            post(downloads_stop).layer(DefaultBodyLimit::max(STOP_BODY_LIMIT)),
         )
         .route(
             "/{token}/downloads/resume",
@@ -186,6 +187,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/{token}/settings",
             put(settings_put).layer(DefaultBodyLimit::max(SETTINGS_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/door",
+            put(door_put).layer(DefaultBodyLimit::max(crate::door::BODY_LIMIT)),
         )
         .route("/{token}/restart", post(restart))
         .route(
@@ -461,10 +466,31 @@ async fn resume_file(
 }
 
 async fn downloads_stop(State(app): S, body: Bytes) -> Response {
-    if !body.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "no body");
+    let v = match stop_ask(&body) {
+        Some(StopAsk::All) => store::stop_all(&app).await,
+        Some(StopAsk::Unwatched) => store::stop_unwatched(&app).await,
+        None => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                r#"no body, or {"except":"watched"}"#,
+            )
+        }
+    };
+    Json(v).into_response()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StopAsk {
+    All,
+    Unwatched,
+}
+
+fn stop_ask(body: &[u8]) -> Option<StopAsk> {
+    if body.is_empty() {
+        return Some(StopAsk::All);
     }
-    Json(store::stop_all(&app).await).into_response()
+    let v: Value = serde_json::from_slice(body).ok()?;
+    (v == json!({ "except": "watched" })).then_some(StopAsk::Unwatched)
 }
 
 async fn downloads_resume(State(app): S, body: Bytes) -> Response {
@@ -1240,6 +1266,7 @@ fn info_json(app: &App) -> Value {
         "health": health_json(app),
         "fromMotes": app.pull.bridge_json(),
         "meet": meet_json(app),
+        "door": app.door.as_ref().map(|d| d.lock().unwrap().json()),
     })
 }
 
@@ -1460,6 +1487,28 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
     Json(info_json(&app)).into_response()
 }
 
+/// The owner's choice in `door.rs`, saved and in effect at once.
+async fn door_put(State(app): S, body: Bytes) -> Response {
+    let Some(door) = &app.door else {
+        return jerr(
+            StatusCode::CONFLICT,
+            "browsers cannot find this bridge by themselves",
+        );
+    };
+    let r = door.lock().unwrap().change(&body);
+    match r {
+        Ok(()) => Json(info_json(&app)).into_response(),
+        Err(None) => jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"on": true|false}, {"told": true} or both"#,
+        ),
+        Err(Some(e)) => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("saving {}: {e}", crate::door::FILE),
+        ),
+    }
+}
+
 /// Start at login changes the system first; if that fails nothing is saved, and if saving fails the
 /// login entry goes back to what the saved settings say.
 fn save_with_login(
@@ -1594,6 +1643,7 @@ async fn restart(State(app): S) -> Response {
 
 /// `/quit`, `/update` and `/pairing/rotate` carry nothing.
 const NO_BODY_LIMIT: usize = 16;
+const STOP_BODY_LIMIT: usize = 64;
 
 /// Inside an app (`host.rs`) the app ends the bridge, updates it and hands out its token: a page asking for
 /// that is refused.
@@ -4221,6 +4271,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_stop_has_no_body_or_exactly_one() {
+        assert_eq!(stop_ask(b""), Some(StopAsk::All));
+        for b in [
+            &br#"{"except":"watched"}"#[..],
+            br#" { "except" : "watched" } "#,
+        ] {
+            assert_eq!(stop_ask(b), Some(StopAsk::Unwatched));
+            assert!(b.len() <= STOP_BODY_LIMIT);
+        }
+        for bad in [
+            &b"{}"[..],
+            b"null",
+            b"x",
+            br#"{"except":"next"}"#,
+            br#"{"except":["watched"]}"#,
+            br#"{"except":"watched","all":true}"#,
+        ] {
+            assert_eq!(stop_ask(bad), None);
+        }
+    }
+
     /// The 0.6 routes (`/viewing`, `/quit`, `/update`, `/pairing/rotate`) sit behind the same gate as
     /// every other: the token, a loopback Host and the site's Origin (none for a plain request).
     #[tokio::test]
@@ -4243,6 +4315,7 @@ mod tests {
         }
         let app = Router::new()
             .route("/{token}/viewing", put(|| async { StatusCode::NO_CONTENT }))
+            .route("/{token}/door", put(|| async { "{}" }))
             .route("/{token}/quit", post(|| async { StatusCode::ACCEPTED }))
             .route("/{token}/update", post(|| async { StatusCode::ACCEPTED }))
             .route(
@@ -4292,6 +4365,7 @@ mod tests {
         let site = Some("https://jaminb.github.io");
         for (m, route) in [
             (Method::PUT, "viewing"),
+            (Method::PUT, "door"),
             (Method::POST, "quit"),
             (Method::POST, "update"),
             (Method::POST, "pairing/rotate"),
