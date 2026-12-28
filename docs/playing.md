@@ -134,6 +134,8 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 - After 30 seconds without a key, a press or a move, the buttons leave and the picture fills the view. Any of them brings the buttons back. A key does only that, except the ones for play or pause, next and previous. The buttons stay while the music is paused or loading, and while the queue, a menu or a dialog is open.
 - `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
 
+The cover is at first the small picture Mote keeps. When the song's file holds a larger one, it takes that one's place a moment after the song starts. It is read from the file that plays, only when Mote may read tags and covers from files, and is not stored.
+
 An audiobook has its own full-screen player, without these. The playing view has not been checked in a browser yet.
 
 ### The queue

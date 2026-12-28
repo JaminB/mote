@@ -470,6 +470,7 @@ body.dock-full { overflow: hidden; }
 .pvhead .ib .i, .pvmore .ib .i { width: 24px; height: 24px; }
 .pvstage { grid-area: 2 / 1 / 3 / -1; align-self: stretch; position: relative; overflow: hidden; min-width: 0; min-height: 0; background: #000; }
 .pvcover { position: absolute; background: #000 center / cover no-repeat; }
+.pvcover canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
 .pvw { position: absolute; font-family: var(--font-display); font-weight: var(--w-light); line-height: 1.2; letter-spacing: -.02em; text-transform: lowercase; white-space: pre; }
 .pvw.artist { font-weight: var(--w-bold); color: var(--faint); }
 .pvw.album { color: var(--ctl); }

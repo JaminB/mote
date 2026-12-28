@@ -14,6 +14,7 @@ import { rowMenu } from './rowmenu.js'
 import { createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
+import { fullPlan, samePicture, ALIKE } from './fullcover.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
@@ -5114,7 +5115,8 @@ const PV = { on: false, rest: false, input: 0, timer: 0, at: '', song: '', cover
 PV.src = h('h2', { class: 'pvsrc' })
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
 PV.head = h('div', { class: 'pvhead' }, PV.src, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
-PV.pic = h('div', { class: 'pvcover', hidden: true })
+PV.full = h('canvas', { hidden: true }) // the embedded cover in full, over the small one
+PV.pic = h('div', { class: 'pvcover', hidden: true }, PV.full)
 PV.words = { artist: h('span', { class: 'pvw artist' }), title: h('span', { class: 'pvw title' }), album: h('span', { class: 'pvw album' }) }
 PV.line = h('p', { class: 'pvline' })
 PV.stage = h('div', { class: 'pvstage', 'aria-hidden': 'true' }, PV.pic, Object.values(PV.words), PV.line)
@@ -5266,6 +5268,7 @@ function dressFull () {
       shutQueue(false)
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
+      freeFull()
       LAYERS.shut(leaveView)
     }
   }
@@ -5280,6 +5283,7 @@ function drawView () {
   for (const k in PV.words) setText(PV.words[k], v[k])
   const song = key(now.h, now.i)
   if (song !== PV.song && ROW.menu?.btn === PV.menu) closeRowMenu() // it was the other song's
+  if (song !== PV.song) freeFull()
   PV.song = song
   if ((SB.cover || null) !== PV.cover) viewCover(SB.cover || null)
   fitView()
@@ -5287,6 +5291,7 @@ function drawView () {
 }
 // The picture before stays until this one is read.
 async function viewCover (k) {
+  freeFull()
   PV.cover = k
   const url = !k ? null : k.startsWith('data:') ? k : await lib.thumb(k)
   let img = null
@@ -5299,6 +5304,49 @@ async function viewCover (k) {
   PV.pic.style.backgroundImage = img ? `url(${url})` : ''
   fitStage()
 }
+/* the embedded cover in full, for the song the view shows: read again as the tag reader reads it, with its caps for one file,
+   once the song sounds. One at a time, in memory only (fullcover.js) */
+const FC = { ask: null, run: Promise.resolve() } // ask: { gone } of the song shown, kept when it is done, so it is asked once
+function freeFull () {
+  if (!FC.ask) return
+  FC.ask.gone.abort(); FC.ask = null
+  PV.full.hidden = true
+  PV.full.getContext('bitmaprenderer')?.transferFromImageBitmap(null)
+}
+function wantFull () {
+  if (FC.ask || !PV.on || !PV.img || document.hidden || !peekOn() || onItsWay() || S.kept || DS.busy || !(audio.currentTime > 1)) return
+  const now = songNow()
+  const file = now && key(now.h, now.i) === PV.song && S.live.get(now.h)?.files?.[now.i]
+  if (!file) return
+  const ask = FC.ask = { gone: new AbortController() }
+  FC.run = FC.run.then(() => readFull(ask, file)).catch(() => {}) // the small one stays
+}
+async function readFull (ask, file) {
+  const { signal } = ask.gone
+  if (signal.aborted) return
+  const raw = async (start, want) => {
+    const b = await readRange(file, start, start + want - 1, LIMITS.readMs, signal, true)
+    if (b.length < want) throw new ShortRead(want, b.length)
+    return b
+  }
+  const r = await readTags(file, { read: metered(raw, { length: file.length }, { meter: meter(LIMITS.fileBytes, 'file') }) })
+  if (signal.aborted || !r?.picture || !PV.img) return
+  const bytes = new Uint8Array(await r.picture.arrayBuffer())
+  const plan = fullPlan(bytes, Math.min(PV.img.naturalWidth, PV.img.naturalHeight))
+  if (!plan) return
+  const bmp = await createImageBitmap(new Blob([bytes], { type: plan.type }), { resizeWidth: plan.width, resizeQuality: 'high' })
+  if (signal.aborted || !PV.img || !samePicture(tiny(PV.img), tiny(bmp))) return bmp.close()
+  PV.full.getContext('bitmaprenderer').transferFromImageBitmap(bmp)
+  PV.full.hidden = false // in the small one's box: nothing moves
+}
+function tiny (picture) {
+  const c = document.createElement('canvas'); c.width = c.height = ALIKE
+  const x = c.getContext('2d', { willReadFrequently: true })
+  x.imageSmoothingQuality = 'high'
+  x.drawImage(picture, 0, 0, ALIKE, ALIKE)
+  return x.getImageData(0, 0, ALIKE, ALIKE).data
+}
+audio.addEventListener('timeupdate', wantFull)
 function fitView () { if (PV.on) { dock.dataset.lay = playingLayout(innerWidth, innerHeight); fitStage() } }
 function fitStage () {
   const { clientWidth: w, clientHeight: hi } = PV.stage
