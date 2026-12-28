@@ -181,11 +181,11 @@ To go back to an older version, see [Troubleshooting](troubleshooting.md#going-b
 
 ## Start flags
 
-Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` or `--autostart` runs where it is instead of installing itself (`--install` overrides that), and so does any copy started with `--no-install` or with the environment variable `MOTE_NO_INSTALL` set.
+Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` or `--autostart` runs where it is instead of installing itself (`--install` overrides that), and so does any copy started with `--no-install` or with the environment variable `MOTE_NO_INSTALL` set. A value follows its flag after a space, not after `=`: from 0.10.1 on, `--site` and the three folder flags stop the start with an error when their value is missing.
 
 | Flag | What it does |
 | --- | --- |
-| `--site <url>` | The page to pair with, and then the only one the bridge answers. Default: the hosted site, at both its addresses (`jaminb.github.io/mote` and, from 0.10.1 on, `mote.watch`). For a copy of the page you serve yourself. |
+| `--site <url>` | The page to pair with, and then the only one the bridge answers. Default: the hosted site, at both its addresses (`jaminb.github.io/mote` and, from 0.10.1 on, `mote.watch`). For a copy of the page you serve yourself. It holds for this run only: a bridge that starts at login starts without it and answers the hosted site again. |
 | `--no-open` | Do not open a browser tab. |
 | `--lan` | LAN mode for this run: listen on every network, so phones on your network can use it with its link. The page cannot turn it off. |
 | `--cache-limit <size>` | The cache limit, such as `500MB` or `1.5GiB`. The page cannot change it while this is given. |

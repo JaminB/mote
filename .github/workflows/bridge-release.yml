@@ -190,5 +190,5 @@ jobs:
           sha256sum mote-bridge-* > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Bridge ${GITHUB_REF_NAME#bridge-v}" --latest \
-            --notes "Bridge builds for Windows, macOS, Linux and Android (Termux). Open the page and select the webrtc indicator for install steps. Built for ${MOTE_SITE}." \
+            --notes "Bridge builds for Windows, macOS, Linux and Android (Termux). Open the page and select the webrtc indicator for install steps. Built for ${MOTE_SITE}${MOTE_SITE_ALSO:+ and ${MOTE_SITE_ALSO}}." \
             mote-bridge-* mote-bridge.manifest mote-bridge.manifest.sig SHA256SUMS

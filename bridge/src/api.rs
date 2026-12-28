@@ -290,7 +290,9 @@ fn origin_allowed(origin: &str, sites: &[String], lan: bool, site_port: Option<u
     let Some((h, p)) = rest.rsplit_once(':') else {
         return false;
     };
-    h.parse::<std::net::Ipv4Addr>().is_ok() && p.parse::<u16>().ok() == site_port
+    h.parse::<std::net::Ipv4Addr>().is_ok()
+        && site_port.is_some()
+        && p.parse::<u16>().ok() == site_port
 }
 
 /// Host must be our loopback address (DNS-rebinding), Origin (if any) must be the page, token in path.
@@ -325,6 +327,10 @@ impl Gate<'_> {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         if !host_allowed(host, self.port, self.lan) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        // a browser sends one: of two, the one checked here need not be the one read elsewhere
+        if h.get_all(header::ORIGIN).iter().count() > 1 {
             return Err(StatusCode::FORBIDDEN);
         }
         if let Some(o) = h.get(header::ORIGIN) {
@@ -4520,7 +4526,9 @@ mod tests {
     }
 
     /// Everything near the two built-in origins that is neither.
-    const NOT_OURS: [&str; 17] = [
+    const NOT_OURS: [&str; 19] = [
+        "http://192.168.1.5:abc",
+        "http://192.168.1.5:99999",
         "http://mote.watch",
         "https://mote.watch.",
         "https://mote.watch/",
@@ -4632,6 +4640,16 @@ mod tests {
             // no Origin (a plain request): answered, and no page is named
             let got = send(Method::GET, route, None).await;
             assert_eq!(got, (StatusCode::OK, String::new(), true));
+        }
+        // two of them, even two of ours
+        for second in ["https://mote.watch", "https://evil.example"] {
+            let r = Request::builder()
+                .uri(format!("/{TOKEN}/state"))
+                .header("host", "127.0.0.1:5000")
+                .header("origin", "https://mote.watch")
+                .header("origin", second);
+            let r = app.clone().oneshot(r.body(Body::empty()).unwrap()).await;
+            assert_eq!(r.unwrap().status(), StatusCode::FORBIDDEN, "{second}");
         }
         // the real router uses these two, and nothing else lets an origin in
         let code: String = include_str!("api.rs")

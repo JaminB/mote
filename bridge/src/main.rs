@@ -213,6 +213,45 @@ pub struct App {
     pub health: Arc<healthnet::Health>,
 }
 
+/// The flags whose value says which page is trusted or where data goes. Left out by a slip (`--site=x`, or
+/// nothing after it) they would fall back to the built-in pages or the usual folders without a word.
+const NEED_VALUE: [&str; 4] = ["--site", "--data-dir", "--cache-dir", "--keep-dir"];
+
+/// Stops the start when one of `NEED_VALUE` is there without its value.
+fn check_args(args: &[String]) -> Result<(), String> {
+    for (i, a) in args.iter().enumerate() {
+        let (flag, joined) = match a.split_once('=') {
+            Some((f, _)) => (f, true),
+            None => (a.as_str(), false),
+        };
+        if !NEED_VALUE.contains(&flag) {
+            continue;
+        }
+        if joined {
+            return Err(format!(
+                "write {flag} and its value with a space between, not \"=\""
+            ));
+        }
+        if args
+            .get(i + 1)
+            .is_none_or(|v| v.trim().is_empty() || v.starts_with("--"))
+        {
+            return Err(format!("{flag} needs a value after it"));
+        }
+    }
+    Ok(())
+}
+
+/// What `--version` says. A bridge about to install reads the first two words (`ask_version`).
+fn version_line() -> String {
+    let also = SITE_ALSO.filter(|a| !a.is_empty());
+    let also = also.map(|a| format!(" and {a}")).unwrap_or_default();
+    format!(
+        "mote-bridge {} (pairs with {SITE}{also})",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn arg(name: &str) -> Option<String> {
     let a: Vec<String> = std::env::args().collect();
     a.iter()
@@ -291,21 +330,19 @@ fn running_bridge(data: &Path) -> Option<u32> {
 
 fn main() -> anyhow_free::Result {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!(
-            "mote-bridge {} (pairs with {SITE})",
-            env!("CARGO_PKG_VERSION")
-        );
+        println!("{}", version_line());
         return Ok(());
     }
     if flag("--licenses") {
         licenses::print();
         return Ok(());
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    check_args(&args)?;
     log::panic_hook();
     log::tap();
     // Before any runtime, socket or lock: the first run of a release build installs itself and
     // hands over, so only the installed copy ever listens (one firewall prompt, for one path).
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let env = paths::Env::current();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = install::target(&env);
@@ -1593,6 +1630,43 @@ mod anyhow_free {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_without_its_value_stops_the_start() {
+        let of = |a: &str| check_args(&a.split(' ').map(str::to_string).collect::<Vec<_>>());
+        for ok in [
+            "",
+            "--no-open --autostart",
+            "--site http://127.0.0.1:8137",
+            "--lan --site https://a.example/mote/?x=1 --no-open",
+            "--data-dir /a --cache-dir /b --keep-dir /c",
+            "--sitemap=x",
+        ] {
+            assert_eq!(of(ok), Ok(()), "{ok}");
+        }
+        for name in NEED_VALUE {
+            for bad in ["", "=", "=https://a.example", " ", " --lan"] {
+                let said = of(&format!("--no-open {name}{bad}"));
+                assert!(said.is_err_and(|e| e.contains(name)), "{name}{bad}");
+            }
+        }
+        // looked at before anything is installed, opened or listened on
+        let code = include_str!("main.rs");
+        let start = code.split("fn main()").nth(1).unwrap();
+        let at = |s: &str| start.find(s).unwrap();
+        assert!(at("check_args(&args)?") < at("paths::Env::current()"));
+    }
+
+    #[test]
+    fn the_version_line_names_what_it_pairs_with() {
+        let l = version_line();
+        let start = format!("mote-bridge {} (pairs with ", env!("CARGO_PKG_VERSION"));
+        assert!(
+            l.starts_with(&start) && l.ends_with(')') && l.contains(SITE),
+            "{l}"
+        );
+        assert!(SITE_ALSO.is_none_or(|a| l.contains(a)));
+    }
 
     #[test]
     fn the_sharing_line_names_the_page_section_that_turns_it_off() {
