@@ -124,6 +124,24 @@ class BridgeTest {
     assertTrue(k.open("x") is Started.Running) // the user pressed "try again"
   }
 
+  @Test fun `a bridge that hangs is known from a stop that failed for the storage and never ended`() {
+    val lib = FakeLib()
+    val k = keeper(lib)
+    val storage = Started.Failed("storage", "words")
+    assertFalse(k.hangs(storage)) // none yet
+    k.open("x")
+    assertNull(k.close("y"))
+    lib.stops = failed("storage")
+    assertEquals(storage, k.close("x"))
+    assertFalse(k.hangs(storage)) // given up, but ended
+    lib.state = "stopping"
+    assertTrue(k.hangs(storage))
+    assertFalse(k.hangs(Started.Failed("busy", "words")))
+    lib.stops = ""
+    k.open("x")
+    assertNull(k.close("x"))
+  }
+
   @Test fun `reads the answer to a stop`() {
     assertNull(Started.stopped("""{"v":1,"ok":true}"""))
     assertEquals(Started.Failed("busy", "words"), Started.stopped(failed("busy")))

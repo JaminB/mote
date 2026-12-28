@@ -81,7 +81,9 @@ class MainActivity : Activity() {
       if (isDestroyed) return@openBridge
       when (r) {
         is Started.Running -> show(r.pairing)
-        is Started.Failed -> say(when (Started.why(r.code)) {
+        is Started.Failed -> if (app.bridgeHangs(r)) {
+          say(getString(R.string.storage_hangs), R.string.end) { finishAndRemoveTask(); app.end() }
+        } else say(when (Started.why(r.code)) {
           Started.Why.NO_LIBRARY -> getString(R.string.no_library)
           Started.Why.STILL_BUSY -> getString(R.string.bridge_busy)
           Started.Why.STORAGE -> getString(R.string.storage_silent)
@@ -140,7 +142,7 @@ class MainActivity : Activity() {
   }
 
   /** The page goes before anything is said, and nothing starts again until the button is pressed. */
-  private fun say(text: String, button: Int = R.string.try_again) {
+  private fun say(text: String, button: Int = R.string.try_again, press: () -> Unit = ::open) {
     drop()
     root.removeAllViews()
     val pad = (24 * resources.displayMetrics.density).toInt()
@@ -152,7 +154,7 @@ class MainActivity : Activity() {
     column.addView(line(text), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     column.addView(Button(this).apply {
       setText(button)
-      setOnClickListener { open() }
+      setOnClickListener { press() }
     }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = pad })
     root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
   }

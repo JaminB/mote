@@ -114,12 +114,16 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
     return answer
   }
 
+  /** -> why the bridge did not stop, or null: it did, or another still needs it. */
   @Synchronized
-  fun close(user: Any) {
-    if (!users.remove(user) || users.isNotEmpty()) return
+  fun close(user: Any): Started.Failed? {
+    if (!users.remove(user) || users.isNotEmpty()) return null
     held = null
-    lib?.stop()
+    return lib?.let { Started.stopped(it.stop()) }
   }
+
+  /** The bridge's own thread hangs on the storage: every further start fails too, and only the end of the process frees its port. */
+  fun hangs(why: Started.Failed) = why.code == "storage" && lib?.status()?.let(Json::readObject)?.get("state") == "stopping"
 
   /**
    * Blocks for as long as the library answers: a thread of its own. [gone] is called each time a bridge that ran no longer

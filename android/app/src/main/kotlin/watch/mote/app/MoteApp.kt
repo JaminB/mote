@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.provider.Settings
 import watch.mote.bridge.NativeBridge
 import watch.mote.core.BridgeConfig
@@ -54,7 +55,14 @@ open class MoteApp : Application() {
     main.post { then(r) }
   }
 
-  fun closeBridge(user: Any) = worker.execute { keeper.close(user) }
+  /** The page is gone by then. With no screen left to say it on, a bridge that hangs takes the process with it. */
+  fun closeBridge(user: Any) = worker.execute {
+    val why = keeper.close(user)
+    if (why != null && keeper.hangs(why)) main.post { if (onBridgeGone == null) end() }
+  }
+
+  fun bridgeHangs(why: Started.Failed) = keeper.hangs(why)
+  fun end() = Process.killProcess(Process.myPid())
 
   fun bridgeAlive() = keeper.alive()
   fun bridgeFailure() = keeper.failure()
