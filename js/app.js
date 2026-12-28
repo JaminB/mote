@@ -8390,7 +8390,7 @@ const plainFileName = n => String(n || 'library file').replace(/[\p{Cc}\p{Cf}]/g
 function replan () {
   IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, hasArt: lib.hasArt, kindOf: IO.file.kindOf })
 }
-const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h)])
+const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h)])
 
 function cancelImport () {
   Object.assign(IO, { stage: 'idle', file: null, plan: null, local: null, error: null, status: '' })
@@ -8441,7 +8441,7 @@ async function runImport () {
       showBackup({ quiet: true }); return
     }
     IO.undo = undoOf(p, before, res.stamps)
-    Object.assign(IO, { stage: 'result', result: resultModel(p, true), progress: null })
+    Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting), progress: null })
   } catch (err) {
     Object.assign(IO, { stage: 'preview', error: err.code === 'readonly' ? IO_TEXT.readOnly : String(err.message || err), progress: null })
   }
@@ -8476,7 +8476,7 @@ function previewBlock () {
   const row = r => {
     const head = [h('b', { class: r.bad ? 'bad' : null }, r.verb + ' ' + r.n), h('span', {}, r.words)]
     if (!r.names) return h('div', { class: 'plain' }, head)
-    return h('details', {}, h('summary', { data: { k: 'io-row:' + r.verb } }, head),
+    return h('details', {}, h('summary', { data: { k: 'io-row:' + (r.key || r.verb) } }, head),
       h('ul', {}, r.names.map(n => h('li', {}, n)), r.more && h('li', {}, r.more)))
   }
   return [
@@ -8642,6 +8642,12 @@ const sync = createSync({
 })
 let SW = { hadController: false, changed: false } // of the service worker (pwa.js controllerChanged)
 
+// Another tab saved: heard from before the first read, so nothing written while this page starts is missed, and
+// taken over once plugins and lookups have started (a view may be drawn then).
+let hear
+const hearing = new Promise(resolve => { hear = resolve })
+addEventListener('storage', e => { hearing.then(() => e.key === MANIFEST ? lib.refresh() : lib.refreshList(e.key)) })
+
 // Detail (file lists, thumbnails) lives in IndexedDB; navigator.locks keeps two tabs from writing
 // the index at the same moment. Without either the library still works (see library.js).
 const idb = await openIdb()
@@ -8658,7 +8664,7 @@ try { await startPlugins(idb) } catch (err) { console.warn('plugins unavailable'
 await startBookInfo(idb)
 await startMediaInfo(idb)
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
-addEventListener('storage', e => { if (e.key === MANIFEST) lib.refresh() })
+hear()
 
 // Sync with the bridge's copy of the library (bridge/API.md, "library"). The bridge only stores
 // documents; js/sync.js decides what to send and adopt.

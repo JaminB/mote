@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest'
-import { Store, MANIFEST, PREFIX, FORMAT, TARGET, bucketOf, bitsFor, idBits, encode, decode } from '../js/db.js'
-import { MemStorage } from './storage.js'
+import { Store, MANIFEST, PREFIX, FORMAT, TARGET, bucketOf, bitsFor, idBits, encode, decode, isQuota } from '../js/db.js'
+import { MemStorage, QuotaExceededError } from './storage.js'
 
 const H = n => n.toString(16).padStart(8, '0') + 'a'.repeat(32)
 const doc = (n, u = 1, more = {}) => ({ h: H(n), u, n: 'item ' + n, ...more })
@@ -139,6 +139,19 @@ describe('db: torn writes', () => {
     await expect(s.commit()).rejects.toMatchObject({ quota: true })
     expect(st.m).toEqual(snapshot)
     expect(s.dirty.size).toBe(1) // still to be saved
+  })
+
+  it('only a full store is reported as one; any other failure keeps its own error', async () => {
+    const st = new MemStorage()
+    const s = await library(st, 3, 1)
+    st.quota = 10
+    await expect(s.commit()).rejects.toMatchObject({ quota: true, cause: expect.any(QuotaExceededError), merged: [] })
+    st.quota = Infinity; st.failAt = 1
+    const err = await s.commit().catch(e => e)
+    expect(err.message).toBe('killed')
+    expect(err.quota).toBeUndefined()
+    for (const full of [{ name: 'NS_ERROR_DOM_QUOTA_REACHED' }, { code: 22 }, { code: 1014 }]) expect(isQuota(full)).toBe(true)
+    for (const other of [null, undefined, new Error('x'), { code: 18 }]) expect(isQuota(other)).toBe(false)
   })
 
   it('sweeps orphaned segments once they are old', async () => {
