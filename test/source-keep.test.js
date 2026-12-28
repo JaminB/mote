@@ -82,6 +82,7 @@ describe('source-keep: a list its site is asked for rarely', () => {
     const s = shared()
     const files = { items: [{ id: '1', title: 'One', files: [{ path: 'a', size: 1 }] }] }
     expect((await s.tab().ask('k', 1800, site(files))).items).toEqual([{ id: '1', title: 'One' }])
+    expect(s.m.get('k')).not.toContain('files')
     await expect(s.tab().ask('big', 1800, site({ items: [{ id: '1', title: 'x'.repeat(KEEP_MAX) }] }))).rejects.toThrow('too large')
     expect(await s.tab().read('big')).toMatchObject({ until: s.t + 60 * MIN, err: 'the answer is too large to keep' })
   })

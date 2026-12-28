@@ -69,7 +69,7 @@ export function createSharing ({ known, check, sleep = ms => new Promise(resolve
     try {
       await check(hash)
       if (known(hash) === undefined) { await sleep(SHARING.again); await check(hash) }
-    } catch {}
+    } catch { /* not known: the line is left out */ }
     a.over = now()
     a.changed()
   }

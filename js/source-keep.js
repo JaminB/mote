@@ -36,7 +36,7 @@ export function createKeep ({ notes, lock = null, now = Date.now }) {
   function taken (x, was, seconds) {
     // a row whose torrent was read before keeps its info-hash: that file is not fetched again
     const known = new Map((was?.items || []).filter(f => f.id && f.infoHash).map(f => [f.id, f.infoHash]))
-    const items = x.same ? was.items : x.items.map(({ files, ...f }) => !f.infoHash && known.has(f.id) ? { ...f, infoHash: known.get(f.id) } : f)
+    const items = x.same ? was.items : x.items.map(f => ({ ...f, files: undefined, infoHash: f.infoHash || known.get(f.id) }))
     const rec = { at: now(), until: now() + seconds * 1000, items, err: null, failed: live(was?.failed) }
     if (JSON.stringify(rec).length > KEEP_MAX) throw Object.assign(new PluginError('limit', 'the answer is too large to keep'), { status: 200 })
     return rec

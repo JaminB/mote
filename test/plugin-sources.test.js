@@ -148,6 +148,7 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     expect(c.dataOnly).toBe(true)
     expect(c.note).toMatch('contains no code')
     expect(c.note).not.toMatch('trackers')
+    expect(consentModel({ ...pkg.manifest, permissions: [...pkg.manifest.permissions, 'health'] }, { kind: 'zip' }).note).toMatch('ask public trackers how many people share a title')
   })
   it('runs in the host without a sandbox: search, tab, item, open, add, resolve', async () => {
     const site = net({
