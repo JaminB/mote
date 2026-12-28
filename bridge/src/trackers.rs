@@ -2516,10 +2516,10 @@ mod tests {
                 .map(|i| format!("udp://t{n}-{i}{HANGS}:1337/announce"))
                 .collect();
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let got = rt.block_on(tokio::time::timeout(
-                wait,
-                resolve_in(places.clone(), [list.as_slice()]),
-            ));
+            let got = rt.block_on(async {
+                let all = resolve_in(places.clone(), [list.as_slice()]);
+                tokio::time::timeout(wait, all).await
+            });
             rt.shutdown_background();
             got
         };
