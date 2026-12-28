@@ -57,6 +57,7 @@ android {
     warningsAsErrors = true
     // these turn red when somebody else publishes something, not when this code changes
     disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
+    disable += "ChromeOsAbiSupport" // phones first: x86_64 is built for the emulator alone
   }
 }
 

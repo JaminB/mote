@@ -8,8 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import watch.mote.core.Page
+import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /** The page with the real bridge inside the app. No torrent and no tracker: only what the two say to each other. */
 @RunWith(AndroidJUnit4::class)
@@ -33,16 +40,32 @@ class RealBridgeTest : OnScreen() {
   @Test fun onlyTheTokenOpensTheBridge() {
     connected()
     assertEquals(200, ask(token(), Page.ORIGIN))
-    assertTrue(ask("0".repeat(32), Page.ORIGIN) in 400..499)
-    assertTrue(ask(token(), "https://mote.watch") in 400..499)
-    assertTrue(ask(token(), "https://example.org") in 400..499)
+    assertEquals(404, ask("0".repeat(32), Page.ORIGIN))
+    assertEquals(403, ask(token(), "https://mote.watch"))
+    assertEquals(403, ask(token(), "https://example.org"))
   }
 
   @Test fun aRestartFromThePageKeepsIt() {
     connected()
     val before = token()
-    later("fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/restart`, { method: 'POST' }).then(r => r.status)")
-    Thread.sleep(3000)
+    val port = now("moteHost.port").toInt()
+    val end = AtomicBoolean()
+    val tries = AtomicInteger()
+    val refused = AtomicInteger()
+    // the port is never free meanwhile: another app could take it and pose as the bridge
+    val knocking = thread {
+      while (!end.get()) {
+        try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 5000) } } catch (_: ConnectException) { refused.incrementAndGet() } catch (_: IOException) {}
+        tries.incrementAndGet()
+        Thread.sleep(1)
+      }
+    }
+    assertEquals("\"asked\"", later("fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/restart`, { method: 'POST' }).then(r => r.ok ? 'asked' : r.status)"))
+    Thread.sleep(6000)
+    end.set(true)
+    knocking.join()
+    assertTrue("only $tries tries", tries.get() > 100)
+    assertEquals("refused, of $tries tries", 0, refused.get())
     connected()
     assertEquals(before, token())
     assertEquals(200, ask(before, Page.ORIGIN))

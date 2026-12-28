@@ -89,7 +89,9 @@ class MainActivity : Activity() {
     drop()
     if (WebViewCompat.getCurrentWebViewPackage(this) == null) return say(getString(R.string.no_webview))
     // No other way to tell the page: addJavascriptInterface, an address or a script run later would reach more than the page.
-    if (NEEDED.any { !WebViewFeature.isFeatureSupported(it) }) return say(getString(R.string.old_webview))
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return say(getString(R.string.old_webview))
+    // for the calls of the next steps; asked for now, so that no update of the app needs a newer WebView than this one
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return say(getString(R.string.old_webview))
     PageFiles.refuseServiceWorkers()
     val view = WebView(this)
     view.setBackgroundColor(getColor(R.color.bg))
@@ -167,10 +169,5 @@ class MainActivity : Activity() {
       return WindowInsets.CONSUMED
     }
     return v.onApplyWindowInsets(all) // older: the system has already kept the bars clear
-  }
-
-  private companion object {
-    // the second is for the calls of the next steps; asked for now, so that no app update needs a newer WebView than this one
-    val NEEDED = listOf(WebViewFeature.DOCUMENT_START_SCRIPT, WebViewFeature.WEB_MESSAGE_LISTENER)
   }
 }
