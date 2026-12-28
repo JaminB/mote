@@ -40,7 +40,7 @@ describe('what the bridge says of its gate', () => {
 
 describe('what the browser itself may do', () => {
   it('no answer, or one that is not whole, says nothing', () => {
-    for (const x of [undefined, null, {}, 'direct', [], 0, { way: 'direct' }, { way: 'new', n: 1 }, { way: 'closed', n: -1 }, raw({ v: 2 }), raw({ way: undefined })]) expect(holdSeen(x), JSON.stringify(x)).toBe('keep')
+    for (const x of [undefined, null, {}, 'direct', [], 0, { way: 'direct' }, { way: 'new', n: 1 }, { way: 'closed', n: -1 }, { way: 'direct', n: 1 }, { v: 1, way: 'direct', why: null, n: 1 }, raw({ stop: undefined }), raw({ v: 2 }), raw({ way: undefined })]) expect(holdSeen(x), JSON.stringify(x)).toBe('keep')
   })
   it('only one plain answer says that nothing is held', () => {
     expect(holdSeen({ way: 'direct', why: null, n: 3 })).toBe('clear'); expect(holdSeen(raw())).toBe('clear')
@@ -57,7 +57,10 @@ describe('what the browser itself may do', () => {
     expect(writes).toBe(1); expect(gateMemory(storage).on()).toBe(true) // another tab, or the next visit
     expect(m.hear({ way: 'direct', why: null, n: 4 })).toBe(true); expect(m.on()).toBe(false); expect(kept.size).toBe(0)
     m.keep(); m.drop(); expect(m.on()).toBe(false)
-    full = true; expect(m.hear(raw({ stop: true }))).toBe(true); expect(m.on()).toBe(true); m.drop(); expect(m.on()).toBe(false)
+    m.keep(); const { getItem, removeItem } = storage; storage.removeItem = () => { throw new Error('no') }; expect(() => m.drop()).toThrow(); expect(m.on()).toBe(true); storage.removeItem = removeItem; m.drop()
+    storage.getItem = () => { throw new Error('no') }; expect(m.on()).toBe(false); expect(m.hear({ way: 'vpn', why: null, n: 5 })).toBe(true); storage.getItem = getItem; expect(m.on()).toBe(true); m.drop()
+    full = true; storage.removeItem = () => { throw new Error('no') }; m.keep(); expect(() => m.drop()).toThrow(); expect(m.on()).toBe(true); storage.removeItem = removeItem; m.drop()
+    expect(m.hear(raw({ stop: true }))).toBe(true); expect(m.on()).toBe(true); m.drop(); expect(m.on()).toBe(false)
   })
   it('a torrent: without the bridge and without a hold; a plugin’s request: never past a hold', () => {
     expect(mayGoDirect('torrent')).toBe(true); expect(mayGoDirect('torrent', { bridge: true })).toBe(false)
@@ -137,6 +140,11 @@ describe('what may be pressed', () => {
     expect(row(gate({ way: 'vpn', hold: { ...VPN, v6: false } }), 'hold').text).toMatch(GATE_TEXT.noV6)
     expect(row(gate({ way: 'proxy', proxy: PROXY }), 'hold')).toMatchObject({ on: true, locked: true, text: GATE_TEXT.holdProxy })
     expect(row(closed('unreadable', { hold: null }), 'hold')).toMatchObject({ on: true, text: whyWords(closed('unreadable')) })
+  })
+  it('a way without its details is still that way, never the normal connection', () => {
+    const vpn = gate({ way: 'vpn' }); const proxy = gate({ way: 'proxy' })
+    expect(row(vpn, 'hold')).toMatchObject({ on: true, text: 'Torrents connect only through your VPN. When it is off, they stop.' }); expect(ids(row(vpn, 'without').acts)).toEqual(['off'])
+    expect(row(proxy, 'hold')).toMatchObject({ on: true, locked: true, text: GATE_TEXT.holdProxy }); expect(row(proxy, 'proxy')).toMatchObject({ text: 'A proxy is in use.', acts: [{ id: 'proxy' }, { id: 'off' }] })
   })
   it('the stop, the proxy', () => {
     expect(ids(row(gate(), 'stop').acts)).toEqual(['stop']); expect(row(closed('stopped'), 'stop')).toMatchObject({ text: GATE_TEXT.stopped, acts: [{ id: 'go' }] })
