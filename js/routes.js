@@ -44,6 +44,7 @@ const PIVOT_OF = {
   bridge: null,
   network: null,
   backup: null,
+  about: null, // the front page, at any time (front.js)
   remote: null // a layer over whatever page is open (pad-mount.js overPage)
 }
 export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
@@ -169,6 +170,7 @@ export function parseRoute (hash = '') {
       if (n === 2 && a === 'backup') return { view: 'backup', query: {} } // export and import the library
       return home()
     case 'remote': return n === 1 ? { view: 'remote', query: {} } : home() // this device as another Mote's remote
+    case 'about': return n === 1 ? { view: 'about', query: {} } : home() // what Mote is, how to get the bridge
     case 'apps': return n === 1 ? { view: 'apps', query: {} } : home() // every plugin tab, by plugin
     // devices: this one and the libraries linked to it, bridges nearby, sharing this one's list
     case 'devices':
@@ -263,6 +265,7 @@ function qs (query) {
 
 export const href = {
   home: () => '#/',
+  about: () => '#/about',
   remote: () => '#/remote',
   list: (view, query) => (view === 'home' ? '#/' : '#/' + view) + qs(query),
   movie: id => '#/movies/' + enc(id),

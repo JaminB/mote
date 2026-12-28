@@ -1322,6 +1322,10 @@ mod tests {
             "Pairing link: https://jaminb.github.io/[redacted]"
         );
         assert_eq!(
+            redact(&format!("Opening https://mote.watch/#b=50123.{TOKEN}")),
+            "Opening https://mote.watch/[redacted]"
+        );
+        assert_eq!(
             redact(&format!("Opening http://192.168.1.5:8137/#b=50123.{TOKEN}")),
             "Opening http://192.168.1.5:8137/[redacted]"
         );

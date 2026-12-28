@@ -1,10 +1,11 @@
 //! Mote-to-Mote streaming ("relay"): the pure decisions and the wire, shared by the bridge that
-//! lends pieces (`relay_host.rs`) and the one that plays them (`relay_pull.rs`, through the loopback
-//! seeder `relay_shim.rs`).
+//! lends pieces (`relay_host.rs`) and the one that plays them (`relay_pull.rs`, as one more
+//! peer of its own librqbit: `relay_peer.rs`).
 
 use crate::nearby::{hex, mac, mac_ok, pid_ok, unhex};
 use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 use librqbit::dht::Id20;
+use std::time::Duration;
 
 /// The largest piece ever lent or relayed: a bigger one is fetched from the swarm only.
 pub const MAX_PIECE: u64 = 16 << 20;
@@ -61,7 +62,7 @@ impl Geometry {
 }
 
 /// A whole piece, exactly as long as the torrent says (the last one short) and with the SHA-1 the
-/// torrent's own info dict names: the only bytes the shim ever hands librqbit.
+/// torrent's own info dict names: the only bytes a lender ever hands librqbit.
 pub fn piece_ok(bytes: &[u8], index: u32, g: &Geometry) -> bool {
     let Some(len) = g.len_of(index) else {
         return false;
@@ -69,6 +70,19 @@ pub fn piece_ok(bytes: &[u8], index: u32, g: &Geometry) -> bool {
     let i = index as usize * 20;
     bytes.len() as u64 == len
         && digest(&SHA1_FOR_LEGACY_USE_ONLY, bytes).as_ref() == &g.hashes[i..i + 20]
+}
+
+/// The least time one piece is given on its way.
+pub const PIECE_TIMEOUT: Duration = Duration::from_secs(8);
+/// The slowest path a whole piece is waited for: 2 Mbit/s (a Tailscale relay is slower than
+/// 2 MB/s, where 8 s would fail every 16 MiB piece).
+pub const SLOWEST_BPS: u64 = 256 * 1024;
+
+/// How long one piece is given to be sent, and at most to come: `PIECE_TIMEOUT`, or the piece at
+/// `SLOWEST_BPS`, whichever is longer, never more than a `MAX_PIECE` piece at that rate.
+pub fn piece_timeout(len: u64) -> Duration {
+    let at_slowest = Duration::from_millis(len.min(MAX_PIECE).saturating_mul(1000) / SLOWEST_BPS);
+    at_slowest.max(PIECE_TIMEOUT)
 }
 
 /// Bit `i` of a BitTorrent bitfield (high bit first).
@@ -766,6 +780,23 @@ mod tests {
             "Zm8", "Zm9=", "Z===", "A===", "====", "Zm=8", "Zg==Zg==", "Zm8*", "Zh==",
         ] {
             assert_eq!(b64_decode(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_bigger_piece_is_given_longer() {
+        let s = |n: u64| Duration::from_secs(n);
+        for (len, want) in [
+            (0, s(8)),
+            (16384, s(8)),
+            (2 << 20, s(8)),
+            ((2 << 20) + 262_144, s(9)),
+            (4 << 20, s(16)),
+            (16 << 20, s(64)),
+            (32 << 20, s(64)),
+            (u64::MAX, s(64)),
+        ] {
+            assert_eq!(piece_timeout(len), want, "{len}");
         }
     }
 }

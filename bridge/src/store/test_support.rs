@@ -111,6 +111,23 @@ pub(super) fn test_store(d: &Path) -> Store {
     )
 }
 
+/// Its info dict in the index and the torrent loaded, as `add` does once it has both. No name is
+/// looked up (a load only notes what `tracker_upkeep` should ask).
+#[cfg(not(windows))]
+pub(crate) async fn test_register(app: &App, info: &[u8]) -> Handle {
+    let hx = register(app, info.to_vec(), vec![], vec![]).await;
+    let hx = hx.unwrap_or_else(|e| panic!("{}", e.logged()));
+    let id = Id20::from_str(&hx).unwrap();
+    app.session.get(TorrentIdOrHash::Hash(id)).unwrap()
+}
+
+/// A play in a test with `test_app` stays off the network only while its torrent is loaded and has no
+/// tracker: its load then checks none, and none known is given to it.
+#[cfg(not(windows))]
+pub(crate) fn assert_no_tracker_asked(app: &App) {
+    assert!(app.store.seen.lock().unwrap().asked_nothing());
+}
+
 /// The whole `App` over `test_session`, for what only it can show (the tick, a request beside
 /// another). It must stay off the network: no listener is bound, no DHT, no discovery, no upkeep or
 /// housekeeping task started, every directory in `d`; a test with it runs no torrent that has a
@@ -128,7 +145,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         session: test_session(d, None).await,
         token: String::new(),
         port: 0,
-        origin: String::new(),
+        origins: Vec::new(),
         lan: false,
         site_port: None,
         store: Store::new(dirs, true, limit),
@@ -136,6 +153,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         peers: 1,
         library: None,
         seen: Default::default(),
+        tv_waits: Default::default(),
         plugins: None,
         fetch_slots: sem(1),
         ssdp_slot: sem(1),

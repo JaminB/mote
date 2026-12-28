@@ -93,11 +93,12 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-pub fn router(app: Arc<App>) -> Router {
-    let a = app.clone();
-    let cors = CorsLayer::new()
+/// The headers an allowed page reads answers by: they name the origin that asked, never `*`, and say
+/// that the answer depends on it (`Vary`).
+fn cors(allowed: impl Fn(&str) -> bool + Clone + Send + Sync + 'static) -> CorsLayer {
+    CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |o: &HeaderValue, _| {
-            o.to_str().is_ok_and(|o| origin_ok(&a, o))
+            o.to_str().is_ok_and(&allowed)
         }))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([header::RANGE, header::CONTENT_TYPE])
@@ -112,7 +113,12 @@ pub fn router(app: Arc<App>) -> Router {
             HeaderName::from_static(X_TRUNC),
             HeaderName::from_static(X_DROPPED),
         ])
-        .allow_private_network(true);
+        .allow_private_network(true)
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let a = app.clone();
+    let cors = cors(move |o| origin_ok(&a, o));
     let api = Router::new()
         .route("/{token}/t", post(add))
         .route("/{token}/state", get(state))
@@ -266,13 +272,13 @@ fn host_allowed(host: &str, port: u16, lan: bool) -> bool {
         .is_some_and(|h| h.parse::<std::net::Ipv4Addr>().is_ok())
 }
 
-/// The page's origin: the configured site; with --lan also the same scheme/port served from an IPv4 literal.
+/// The page's origin: one of the configured ones, whole; with --lan also the same scheme/port served from an IPv4 literal.
 fn origin_ok(app: &App, origin: &str) -> bool {
-    origin_allowed(origin, &app.origin, app.lan, app.site_port)
+    origin_allowed(origin, &app.origins, app.lan, app.site_port)
 }
 
-fn origin_allowed(origin: &str, site: &str, lan: bool, site_port: Option<u16>) -> bool {
-    if origin == site {
+fn origin_allowed(origin: &str, sites: &[String], lan: bool, site_port: Option<u16>) -> bool {
+    if sites.iter().any(|s| s == origin) {
         return true;
     }
     if !lan {
@@ -284,7 +290,9 @@ fn origin_allowed(origin: &str, site: &str, lan: bool, site_port: Option<u16>) -
     let Some((h, p)) = rest.rsplit_once(':') else {
         return false;
     };
-    h.parse::<std::net::Ipv4Addr>().is_ok() && p.parse::<u16>().ok() == site_port
+    h.parse::<std::net::Ipv4Addr>().is_ok()
+        && site_port.is_some()
+        && p.parse::<u16>().ok() == site_port
 }
 
 /// Host must be our loopback address (DNS-rebinding), Origin (if any) must be the page, token in path.
@@ -292,7 +300,7 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
     let gate = Gate {
         port: app.port,
         lan: app.lan,
-        site: &app.origin,
+        sites: &app.origins,
         site_port: app.site_port,
         token: &app.token,
     };
@@ -307,7 +315,7 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
 struct Gate<'a> {
     port: u16,
     lan: bool,
-    site: &'a str,
+    sites: &'a [String],
     site_port: Option<u16>,
     token: &'a str,
 }
@@ -321,10 +329,14 @@ impl Gate<'_> {
         if !host_allowed(host, self.port, self.lan) {
             return Err(StatusCode::FORBIDDEN);
         }
+        // a browser sends one: of two, the one checked here need not be the one read elsewhere
+        if h.get_all(header::ORIGIN).iter().count() > 1 {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if let Some(o) = h.get(header::ORIGIN) {
             if !o
                 .to_str()
-                .is_ok_and(|o| origin_allowed(o, self.site, self.lan, self.site_port))
+                .is_ok_and(|o| origin_allowed(o, self.sites, self.lan, self.site_port))
             {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -647,7 +659,7 @@ async fn have(State(app): S, Path((_t, hash, idx)): Path<(String, String, usize)
     }
 }
 
-async fn file(
+pub(crate) async fn file(
     State(app): S,
     Path((_t, hash, idx)): Path<(String, String, usize)>,
     Query(q): Query<HashMap<String, String>>,
@@ -796,6 +808,9 @@ async fn serve(
     } else {
         Tracked::new(reader.take(n), act, kept, start)
     };
+    // before the plan is made below: with no page in touch it selects nothing for this read otherwise
+    let tv = (renderer && !kept).then(|| app.tv_waits.clone());
+    let tracked = crate::streams::Waits::new(tracked, tv);
     drop(opening);
     if !kept {
         // to its end like the load above: `apply` may restart or reload the torrent
@@ -1071,9 +1086,9 @@ async fn events(
             });
             // the peers one by one only for a torrent a page plays now
             if watched.contains(&id.as_string()) {
-                let lent = app.pull.given_by(&id.0);
+                let lent = app.pull.lent(&id.0);
                 let mut last = before.remove(&id.0).unwrap_or_default();
-                if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids, &mut last) {
+                if let Some(v) = crate::peers::swarm(&h, lent, &app.peer_ids, &mut last) {
                     t["swarm"] = v;
                     told.insert(id.0, last);
                 }
@@ -1189,6 +1204,7 @@ fn info_json(app: &App) -> Value {
         "started": app.started,
         "uptime": now().saturating_sub(app.started),
         "site": app.site,
+        "origins": app.origins,
         "port": app.port,
         "lan": { "on": app.lan, "address": lan_address, "sitePort": app.site_port },
         "persistent": app.store.persistent,
@@ -1486,7 +1502,8 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.tracker_list = s.tracker_list;
     r.health = s.health;
     r.meet = s.meet;
-    r.from_motes = crate::relay_pull::usable(s.from_motes, crate::relay_pull::AVAILABLE);
+    r.share_plugins = s.share_plugins;
+    r.from_motes = s.from_motes;
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
@@ -1769,7 +1786,7 @@ async fn ticket_issue(
             }
             crate::tickets::local_ip_toward(SocketAddr::V4(a))
         }
-        None => crate::lan_ip(),
+        None => lan_address(),
     };
     let Some(std::net::IpAddr::V4(ip)) = ip else {
         return jerr(
@@ -1812,7 +1829,7 @@ async fn ticket_revoke(State(app): S, Path((_t, ticket)): Path<(String, String)>
 }
 
 /// The tokenless route. Every refusal is a bare status with an empty body.
-async fn ticket_stream(
+pub(crate) async fn ticket_stream(
     State(app): S,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((ticket, _name)): Path<(String, String)>,
@@ -2013,6 +2030,7 @@ fn share_json(app: &App, own: bool) -> Value {
             keep.share.waiting(listening.is_some(), reachable),
         )
     };
+    let (ifs, route) = (crate::nearby::ifaces().unwrap_or_default(), crate::lan_ip());
     let facts = crate::share::ShareFacts {
         available: app.shares.is_some(),
         listening,
@@ -2020,6 +2038,9 @@ fn share_json(app: &App, own: bool) -> Value {
         waiting,
         addr: a.lan.map(|i| i.to_string()),
         tailscale: a.tailscale.map(|i| i.to_string()),
+        addr_vpn: a.lan.is_some_and(|i| crate::nearby::on_vpn(&ifs, i)),
+        vpn: crate::nearby::vpn_on(&ifs, route),
+        vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
         name: crate::share::host_name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
@@ -2612,6 +2633,12 @@ fn name_self(app: &App, v: &mut Value) {
     }
 }
 
+/// The installed plugins, while the owner tells allowed bridges (`sharePlugins`): for `pair_list` only.
+fn told_plugins(app: &App) -> Option<Value> {
+    let on = app.running.lock().unwrap().share_plugins;
+    app.plugins.as_ref().filter(|_| on).map(|p| p.list())
+}
+
 async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> Response {
     let Ok(slot) = app.guest_slots.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -2742,10 +2769,11 @@ async fn pair_list(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     cell.lock().unwrap().note_use(&pid, now(), peer.ip());
-    let full = crate::share::listing(
+    let full = crate::share::pair_listing(
         &crate::share::host_name(),
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
+        told_plugins(&app).as_ref(),
     );
     let mut v = crate::share::list_answer(full, Some(etag));
     name_self(&app, &mut v);
@@ -2839,7 +2867,7 @@ fn change_nearby<R>(
 
 /// The network this machine is on now, as nearby.json names it.
 fn here_net() -> Option<String> {
-    crate::nearby::here(&home_nets(), crate::lan_ip()).map(|n| n.cidr())
+    crate::nearby::home(&crate::nearby::ifaces()?, crate::lan_ip()).map(|n| n.cidr())
 }
 
 fn nearby_json(app: &App) -> Response {
@@ -2849,6 +2877,7 @@ fn nearby_json(app: &App) -> Response {
     let facts = crate::nearby::Facts {
         name: &crate::share::host_name(),
         here: here_net(),
+        nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
     };
     Json(cell.lock().unwrap().view(mono(app), &facts)).into_response()
@@ -2867,10 +2896,11 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
         );
     };
     let here = here_net();
+    let on: Vec<String> = home_nets().iter().map(|n| n.cidr()).collect();
     let done = change_nearby(&app, |d| {
         match (&c, here) {
-            (Change::Visible(false), _) => d.visible = false,
-            (Change::Asks(on), _) => d.asks = *on,
+            (Change::Visible(false), _) => d.hide(&on),
+            (Change::Asks(take), _) => d.asks = *take,
             // visible means visible somewhere: here
             (Change::Visible(true) | Change::Here, Some(net)) => d.show_on(&net),
             (Change::Visible(true) | Change::Here, None) => {
@@ -3573,6 +3603,8 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
     } else {
         Ok(())
     };
+    // what it listed is no reason any more why a torrent is not played from it
+    app.pull.forget_host(&id);
     forget_reached_if_gone(done, &app.reached, &id)
         .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
@@ -3723,6 +3755,8 @@ async fn remotes_relay_list(
         };
         let got = fetch_any(Scope::Lan, &r, ts, etag, LIST_TIMEOUT).await;
         if let Ok((b, from)) = &got {
+            // what it lists: a link never lends, and the page says why
+            app.pull.note_link(&r.id, b, since);
             // its install id and its home address, in its own words (0.10)
             if let Some(bid) = said_bid(b).filter(|x| r.bid.as_ref() != Some(x)) {
                 change_link(&app, |x| x.learn_bid(&r.id, &r.key, &bid));
@@ -3969,7 +4003,8 @@ mod tests {
             "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
             "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
-            "r.from_motes=crate::relay_pull::usable(s.from_motes,crate::relay_pull::AVAILABLE);",
+            "app.pull.note_link(&r.id,b,since);",
+            "app.pull.set_on(s.from_motes);",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
             "{app.pull.forget_host(gone);}drop(n);",
             // a play key in any path ends its link before anything else is looked at
@@ -4103,10 +4138,11 @@ mod tests {
         use tower::ServiceExt;
         const TOKEN: &str = "0123456789abcdef0123456789abcdef";
         async fn gate(req: Request, next: Next) -> Response {
+            let sites = two_sites();
             let g = Gate {
                 port: 5000,
                 lan: false,
-                site: "https://jaminb.github.io",
+                sites: &sites,
                 site_port: None,
                 token: TOKEN,
             };
@@ -4491,20 +4527,151 @@ mod tests {
         assert!(!host_allowed("[::1]:5000", 5000, true));
     }
 
+    fn two_sites() -> [String; 2] {
+        ["https://mote.watch", "https://jaminb.github.io"].map(str::to_string)
+    }
+
+    /// Everything near the two built-in origins that is neither.
+    const NOT_OURS: [&str; 19] = [
+        "http://192.168.1.5:abc",
+        "http://192.168.1.5:99999",
+        "http://mote.watch",
+        "https://mote.watch.",
+        "https://mote.watch/",
+        "https://mote.watch:443",
+        "https://mote.watch:444",
+        "https://www.mote.watch",
+        "https://mote.watch.evil.example",
+        "https://evilmote.watch",
+        "https://mote.watch@evil.example",
+        "https://MOTE.watch",
+        "http://jaminb.github.io",
+        "https://jaminb.github.io/mote",
+        "https://github.io",
+        "https://other.github.io",
+        "https://evil.example",
+        "null",
+        "",
+    ];
+
     #[test]
     fn origin_exact_site_always_ok() {
-        let site = "https://jaminb.github.io";
-        assert!(origin_allowed(site, site, false, None));
-        assert!(!origin_allowed("https://evil.example", site, false, None));
+        let sites = two_sites();
+        for s in &sites {
+            assert!(origin_allowed(s, &sites, false, None), "{s}");
+        }
+        for o in NOT_OURS {
+            assert!(!origin_allowed(o, &sites, false, None), "{o}");
+            // a hosted page has no port of its own, so `--lan` adds nothing to it
+            assert!(!origin_allowed(o, &sites, true, None), "{o} with --lan");
+        }
         assert!(
-            !origin_allowed("http://192.168.1.5:8137", site, false, Some(8137)),
+            !origin_allowed("http://192.168.1.5:8137", &sites, false, Some(8137)),
             "LAN origin without --lan"
         );
+        // `--site`: that one alone, neither built-in one
+        let own = ["http://127.0.0.1:8137".to_string()];
+        assert!(origin_allowed(&own[0], &own, false, Some(8137)));
+        for s in &sites {
+            assert!(!origin_allowed(s, &own, true, Some(8137)), "{s}");
+        }
+    }
+
+    /// The guard and the CORS headers together, as `router` lays them: an answer names the origin that
+    /// asked and varies by it, a preflight too, the events stream too; any other origin gets no header
+    /// and a refusal.
+    #[tokio::test]
+    async fn an_answer_names_the_origin_that_asked_and_no_other() {
+        use tower::ServiceExt;
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        async fn gate(req: Request, next: Next) -> Response {
+            let sites = two_sites();
+            let g = Gate {
+                port: 5000,
+                lan: false,
+                sites: &sites,
+                site_port: None,
+                token: TOKEN,
+            };
+            match g.check(req.headers(), req.uri().path()) {
+                Ok(()) => next.run(req).await,
+                Err(c) => c.into_response(),
+            }
+        }
+        let app = Router::new()
+            .route("/{token}/state", get(|| async { "{}" }))
+            .route("/{token}/events", get(|| async { "data: 1" }))
+            .layer(axum::middleware::from_fn(gate))
+            .layer(cors(|o| origin_allowed(o, &two_sites(), false, None)));
+        let send = |m: Method, route: &str, origin: Option<&str>| {
+            let mut b = Request::builder()
+                .method(m.clone())
+                .uri(format!("/{TOKEN}/{route}"))
+                .header("host", "127.0.0.1:5000");
+            if m == Method::OPTIONS {
+                b = b.header("access-control-request-method", "PUT");
+            }
+            if let Some(o) = origin {
+                b = b.header("origin", o);
+            }
+            let r = app.clone().oneshot(b.body(Body::empty()).unwrap());
+            async move {
+                let r = r.await.unwrap();
+                let all = |k: &str| {
+                    let v: Vec<_> = r.headers().get_all(k).iter().collect();
+                    v.iter()
+                        .map(|v| v.to_str().unwrap().to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                (
+                    r.status(),
+                    all("access-control-allow-origin"),
+                    all("vary").split(", ").any(|v| v == "origin"),
+                )
+            }
+        };
+        for route in ["state", "events"] {
+            for m in [Method::GET, Method::OPTIONS] {
+                for o in two_sites() {
+                    let got = send(m.clone(), route, Some(&o)).await;
+                    assert_eq!(got, (StatusCode::OK, o.clone(), true), "{m} {route}");
+                }
+                for o in NOT_OURS {
+                    let (code, said, _) = send(m.clone(), route, Some(o)).await;
+                    assert_eq!(said, "", "{m} {route} {o}");
+                    assert!(m == Method::OPTIONS || code == StatusCode::FORBIDDEN, "{o}");
+                }
+            }
+            // no Origin (a plain request): answered, and no page is named
+            let got = send(Method::GET, route, None).await;
+            assert_eq!(got, (StatusCode::OK, String::new(), true));
+        }
+        // two of them, even two of ours
+        for second in ["https://mote.watch", "https://evil.example"] {
+            let r = Request::builder()
+                .uri(format!("/{TOKEN}/state"))
+                .header("host", "127.0.0.1:5000")
+                .header("origin", "https://mote.watch")
+                .header("origin", second);
+            let r = app.clone().oneshot(r.body(Body::empty()).unwrap()).await;
+            assert_eq!(r.unwrap().status(), StatusCode::FORBIDDEN, "{second}");
+        }
+        // the real router uses these two, and nothing else lets an origin in
+        let code: String = include_str!("api.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert!(code.contains("letcors=cors(move|o|origin_ok(&a,o));"));
+        assert!(code.contains(".layer(from_fn_with_state(app.clone(),guard)).layer(cors);"));
+        assert_eq!(code.matches("AllowOrigin::").count(), 1);
     }
 
     #[test]
     fn origin_lan_requires_http_ipv4_and_site_port() {
-        let site = "http://192.168.1.9:8137";
+        let site = &["http://192.168.1.9:8137".to_string()];
         assert!(origin_allowed(
             "http://192.168.1.77:8137",
             site,
@@ -4702,9 +4869,9 @@ mod tests {
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
             "letwatched=app.viewers.lock().unwrap().watched(now());",
-            "ifwatched.contains(&id.as_string()){letlent=app.pull.given_by(&id.0);",
+            "ifwatched.contains(&id.as_string()){letlent=app.pull.lent(&id.0);",
             "letmutlast=before.remove(&id.0).unwrap_or_default();",
-            "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
+            "crate::peers::swarm(&h,lent,&app.peer_ids,&mutlast){t[\"swarm\"]=v;told.insert(id.0,last);}",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }
@@ -4723,6 +4890,7 @@ mod tests {
             info.contains("\"fromMotes\": app.pull.bridge_json(),"),
             "{info}"
         );
+        assert!(info.contains("\"origins\": app.origins,"), "{info}");
     }
 
     /// The UDP port: each question has its own switch (a search sharing, a STUN request `meet`), so
@@ -4831,6 +4999,97 @@ mod tests {
         assert_eq!(put(r#"{"on":false}"#).await.status(), StatusCode::OK);
         assert_eq!(state(), (false, false));
         assert!(share_port(&app).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The plugins an allowed bridge may be told of have one way out: the sealed list, by the setting.
+    #[test]
+    fn plugins_are_told_in_the_pairs_list_only() {
+        let code = include_str!("api.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let body = |name: &str| {
+            let s = &code[code.find(name).unwrap()..];
+            s[..s[1..].find("asyncfn").unwrap()].to_string()
+        };
+        let (guest, pair) = (body("asyncfnguest_list("), body("asyncfnpair_list("));
+        assert!(guest.contains("crate::share::listing(") && !guest.contains("plugins"));
+        assert!(
+            pair.contains("crate::share::pair_listing(") && pair.contains("told_plugins(&app)")
+        );
+        for want in [
+            "told_plugins(&app)",
+            "share::pair_listing(",
+            "leton=app.running.lock().unwrap().share_plugins;app.plugins.as_ref().filter(|_|on).map(|p|p.list())",
+            "r.share_plugins=s.share_plugins;",
+        ] {
+            assert_eq!(code.matches(want).count(), 1, "{want}");
+        }
+    }
+
+    /// Both list routes for real over the whole `App`, with no listener: off, on, off again.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allowed_bridge_is_told_the_plugins_and_a_guest_never() {
+        use crate::nearby::{list_path, open, Data, Nearby, Pair};
+        let d = std::env::temp_dir().join(format!("mote-told-plugins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        // one pair a request: each may ask once a second
+        let pair = |i: u8| Pair {
+            pid: format!("p000000{i}"),
+            secret: [i; 32],
+            name: format!("den {i}"),
+            bid: format!("{i:016x}"),
+            ip: Ipv4Addr::new(192, 168, 1, 9),
+            made: 1,
+            stream: false,
+            via: None,
+            new: false,
+        };
+        let data = Data {
+            pairs: (0..3).map(pair).collect(),
+            ..Data::default()
+        };
+        let meta = crate::plugins::Meta {
+            version: "1.2.0".into(),
+            sha256: "ab".repeat(32),
+            bytes: 1234,
+            updated: 5,
+        };
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            a.nearby = Some(Mutex::new(Nearby::new(data).unwrap().0));
+            a.plugins = Some(crate::plugins::Plugins::listed(
+                &d,
+                &[("org.example.one", meta)],
+            ));
+        }
+        let read = |r: Response| async {
+            assert_eq!(r.status(), StatusCode::OK);
+            axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()
+        };
+        let query = |uri: &str| Query::try_from_uri(&uri.parse().unwrap()).unwrap();
+        let n = "000102030405060708090a0b";
+        for (i, on) in [(0u8, false), (1, true), (2, false)] {
+            app.running.lock().unwrap().share_plugins = on;
+            let (pid, secret) = (format!("p000000{i}"), [i; 32]);
+            let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)));
+            let q = query(&list_path(&secret, &pid, n, None));
+            let r = pair_list(State(app.clone()), peer, Path(pid.clone()), q).await;
+            let sealed = read(r).await;
+            let v: Value =
+                serde_json::from_slice(&open(&secret, &pid, n, &sealed).unwrap()).unwrap();
+            assert_eq!(v["v"], 1);
+            let told =
+                json!([{ "id": "org.example.one", "version": "1.2.0", "sha256": "ab".repeat(32) }]);
+            assert_eq!(v.get("plugins"), on.then_some(&told), "{on}");
+            let guest = read(guest_list(State(app.clone()), query("/list")).await).await;
+            let guest = String::from_utf8(guest.to_vec()).unwrap();
+            assert!(guest.contains("\"torrents\""), "{guest}");
+            assert!(!guest.contains("plugins") && !guest.contains("org.example"));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

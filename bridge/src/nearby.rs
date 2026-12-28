@@ -140,6 +140,8 @@ pub struct Iface {
     pub ip: Ipv4Addr,
     pub mask: Ipv4Addr,
     pub internal: bool,
+    /// Its hardware address in lowercase hex digits. `None`: it has none, or the system does not say.
+    pub mac: Option<String>,
 }
 
 /// This machine's address on one network.
@@ -186,6 +188,16 @@ fn named_tailscale(name: &str) -> bool {
 }
 
 /// The switch a virtual machine or container system puts on this computer (WSL, Hyper-V, Docker, …).
+/// A Hyper-V switch joined to a real network ("external") takes the hardware address of the card that leads
+/// there, and Windows then has that network's address on the switch: one of Hyper-V's own (00-15-5D) is
+/// internal, and so is one that is not said.
+fn is_virtual(i: &Iface) -> bool {
+    let own = |m: &String| m.starts_with("00155d");
+    named_virtual(&i.name)
+        && !(i.name.to_ascii_lowercase().starts_with("vethernet")
+            && i.mac.as_ref().is_some_and(|m| !own(m)))
+}
+
 fn named_virtual(name: &str) -> bool {
     const SWITCHES: [&str; 11] = [
         "vethernet",
@@ -204,9 +216,34 @@ fn named_virtual(name: &str) -> bool {
     SWITCHES.iter().any(|s| n.starts_with(s))
 }
 
+/// A modem or a dial-up line: it has no hardware address either and may hold the default route.
+fn named_line(name: &str) -> bool {
+    const LINES: [&str; 6] = ["ppp", "wwan", "rmnet", "ccmni", "pdp", "cellular"];
+    let n = name.to_ascii_lowercase();
+    let n = n.strip_prefix("v4-").unwrap_or(&n); // Android's IPv4 over an IPv6-only line
+    LINES.iter().any(|l| n.starts_with(l))
+}
+
+/// Is `i` a VPN's, or another way out that is no home network (`named_line`)? Not told by the default route, which a VPN need not take, nor by the address: a VPN may
+/// give a /16 or a /24 like a home's. A tunnel has no hardware address, where the system says those of the
+/// others (Android says none); OpenVPN's TAP adapter has one that begins with 00-FF; else by the name.
+fn is_tunnel(ifaces: &[Iface], i: &Iface) -> bool {
+    const BEGIN: [&str; 5] = ["utun", "tun", "tap", "wg", "ipsec"];
+    const WITHIN: [&str; 5] = ["vpn", "wintun", "wireguard", "nordlynx", "mullvad"];
+    let n = i.name.to_ascii_lowercase();
+    named_line(&n)
+        || BEGIN.iter().any(|t| n.starts_with(t))
+        || WITHIN.iter().any(|t| n.contains(t))
+        || match &i.mac {
+            Some(m) => m.starts_with("00ff"),
+            None => ifaces.iter().any(|o| !o.internal && o.mac.is_some()),
+        }
+}
+
 /// The home networks this machine is on: a private (RFC 1918) address with a /16 to /30 mask, on an
 /// interface that is neither internal nor Tailscale's. Every address inside such a network is
-/// private too, which `on_link` relies on. Virtual switches come last, then networks this machine
+/// private too, which `on_link` relies on. Real networks come first, then VPNs (`is_tunnel`; the owner's
+/// own may be where his other devices are), then virtual switches; within each, last those this machine
 /// is the router of (it holds the subnet's first address: Windows' connection sharing always takes
 /// `192.168.137.1`, a hotspot does the same): when the default route leads elsewhere (a VPN, an exit
 /// node) the first network is taken for the home (`here`).
@@ -221,7 +258,12 @@ pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
         })
         .collect();
     let routes = |i: &Iface| u32::from(i.ip) == (u32::from(i.ip) & u32::from(i.mask)) + 1;
-    real.sort_by_key(|i| (named_virtual(&i.name), routes(i)));
+    let kind = |i: &Iface| match is_virtual(i) {
+        true => 2,
+        false => u8::from(is_tunnel(ifaces, i)),
+    };
+    // name and address last: Linux gives the interfaces in another order each time
+    real.sort_by_key(|i| (kind(i), routes(i), i.name.clone(), i.ip));
     real.iter()
         .map(|i| Net {
             ip: i.ip,
@@ -230,12 +272,24 @@ pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
         .collect()
 }
 
-/// The home network another machine's address is on, if it is on one.
+/// The home networks another machine's address is on. Two can overlap: a VPN's /24 inside an office's /16.
+/// None for an address of this machine's own on any of them.
+fn links_of(nets: &[Net], ip: Ipv4Addr) -> impl Iterator<Item = Net> + '_ {
+    let own = nets.iter().any(|n| n.ip == ip);
+    nets.iter().filter(move |n| !own && n.holds(ip)).copied()
+}
+
+/// The home network another machine's address is on, if it is on one: the narrowest, as routes go.
 pub fn on_link(nets: &[Net], ip: Ipv4Addr) -> Option<Net> {
-    if nets.iter().any(|n| n.ip == ip) {
-        return None;
-    }
-    nets.iter().find(|n| n.holds(ip)).copied()
+    links_of(nets, ip).min_by_key(|n| std::cmp::Reverse(n.bits()))
+}
+
+/// This machine's address toward `ip`, when that is on a home network and the OS would go there from this
+/// machine's address on it (`route`: `local_ip_toward(ip)`).
+pub fn on_route(nets: &[Net], ip: Ipv4Addr, route: Option<IpAddr>) -> Option<Ipv4Addr> {
+    links_of(nets, ip)
+        .map(|n| n.ip)
+        .find(|a| route == Some(IpAddr::V4(*a)))
 }
 
 /// This machine's Tailscale address: one in `100.64.0.0/10` on an interface called `tailscale…` or
@@ -257,12 +311,20 @@ pub fn tailscale_ip(ifaces: &[Iface]) -> Option<Ipv4Addr> {
         .map(|i| i.ip)
 }
 
+/// An interface's hardware address as `Iface` keeps it; an empty one or all zeros is none (Linux says a
+/// tunnel's as an empty text).
+fn mac_digits(mac: &str) -> Option<String> {
+    let d: String = mac.chars().filter(char::is_ascii_hexdigit).collect();
+    d.chars().any(|c| c != '0').then(|| d.to_ascii_lowercase())
+}
+
 /// This machine's IPv4 addresses; `None` when the system does not list them.
 pub fn ifaces() -> Option<Vec<Iface>> {
     use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
     let all = NetworkInterface::show().ok()?;
     let mut out = Vec::new();
     for i in all {
+        let mac = i.mac_addr.as_deref().and_then(mac_digits);
         for a in &i.addr {
             if let Addr::V4(v) = a {
                 let Some(mask) = v.netmask else { continue };
@@ -271,11 +333,54 @@ pub fn ifaces() -> Option<Vec<Iface>> {
                     ip: v.ip,
                     mask,
                     internal: i.internal || v.ip.is_loopback(),
+                    mac: mac.clone(),
                 });
             }
         }
     }
     Some(out)
+}
+
+/// The home network this machine is on, as the page and nearby.json name it. `default_route`: the
+/// address the OS uses toward the internet; a VPN's own does not count.
+pub fn home(ifaces: &[Iface], default_route: Option<IpAddr>) -> Option<Net> {
+    let dr = default_route.filter(|_| !tunnel_routes(ifaces, default_route));
+    here(&home_nets(ifaces), dr)
+}
+
+/// Does the default route lead through a VPN, a modem or a dial-up line? Then it does not tell which home
+/// network is in use.
+pub fn tunnel_routes(ifaces: &[Iface], default_route: Option<IpAddr>) -> bool {
+    ifaces
+        .iter()
+        .any(|i| default_route == Some(IpAddr::V4(i.ip)) && is_tunnel(ifaces, i))
+}
+
+/// May a VPN carry this computer's traffic, and keep devices at home out (`vpn` in `GET /share`)?
+pub fn vpn_on(ifaces: &[Iface], default_route: Option<IpAddr>) -> bool {
+    ifaces.iter().any(|i| {
+        default_route == Some(IpAddr::V4(i.ip)) && is_tunnel(ifaces, i) && !named_line(&i.name)
+    })
+}
+
+/// This machine's address on a VPN that has the default route, when others there could reach it: the VPN
+/// may be the owner's own (`vpnAddr` in `GET /share`). A point-to-point address is nobody else's to reach.
+pub fn vpn_addr(ifaces: &[Iface], default_route: Option<IpAddr>) -> Option<Ipv4Addr> {
+    let Some(IpAddr::V4(dr)) = default_route else {
+        return None;
+    };
+    let near = |i: &&Iface| i.ip == dr && prefix(i.mask).is_some_and(|p| (8..=30).contains(&p));
+    (v4_private(dr) && vpn_on(ifaces, default_route) && ifaces.iter().any(|i| near(&i)))
+        .then_some(dr)
+        .filter(|a| share_addrs_from(Some(ifaces), default_route).lan != Some(*a))
+}
+
+/// Is this address of this machine's one on a VPN (`addrVpn` in `GET /share`)? The home address given to others
+/// is, when there is no home network.
+pub fn on_vpn(ifaces: &[Iface], ip: Ipv4Addr) -> bool {
+    ifaces
+        .iter()
+        .any(|i| i.ip == ip && is_tunnel(ifaces, i) && !named_line(&i.name))
 }
 
 /// The home network the default route uses (`lan`), else the first one.
@@ -304,9 +409,10 @@ impl ShareAddrs {
 /// the OS uses toward the internet, which is a VPN's own (often a /32 nobody else can reach) while one
 /// runs. So the home address is, in this order: the home network the default route uses; a private
 /// default-route address on a wider network than `home_nets` takes (a `10.0.0.0/8` office), unless it is
-/// a point-to-point (/31, /32), Tailscale's or a tunnel's (`utun`, `tun`, `wg`, `ppp`, `ipsec`: macOS
-/// gives those a /8 mask); else the first home network (`home_nets` puts virtual switches last). With no
-/// list of interfaces, a private default-route address is all there is.
+/// a point-to-point (/31, /32) or Tailscale's. While a VPN has the default route (`tunnel_routes`) that
+/// says nothing, and it is the first real home network, else such a wider one. Else the first of
+/// `home_nets`, a VPN's or a virtual switch only when there is nothing better. With no list of interfaces,
+/// a private default-route address is all there is.
 pub fn share_addrs_from(ifaces: Option<&[Iface]>, default_route: Option<IpAddr>) -> ShareAddrs {
     let dr = match default_route {
         Some(IpAddr::V4(v)) if v4_private(v) => Some(v),
@@ -318,21 +424,28 @@ pub fn share_addrs_from(ifaces: Option<&[Iface]>, default_route: Option<IpAddr>)
             tailscale: None,
         };
     };
-    const TUNNELS: [&str; 5] = ["utun", "tun", "wg", "ppp", "ipsec"];
-    let wide = dr.filter(|d| {
-        ifs.iter().any(|i| {
-            let n = i.name.to_ascii_lowercase();
-            i.ip == *d
-                && !i.internal
-                && !named_tailscale(&i.name)
-                && !TUNNELS.iter().any(|t| n.starts_with(t))
-                && prefix(i.mask).is_some_and(|p| (8..=30).contains(&p))
-        })
-    });
+    let real = |i: &Iface| {
+        !i.internal
+            && !named_tailscale(&i.name)
+            && !is_tunnel(ifs, i)
+            && v4_private(i.ip)
+            && prefix(i.mask).is_some_and(|p| (8..=30).contains(&p))
+    };
     let nets = home_nets(ifs);
-    let on_route = nets.iter().find(|n| dr == Some(n.ip)).map(|n| n.ip);
+    let first = nets.first().map(|n| n.ip);
+    let lan = if tunnel_routes(ifs, default_route) {
+        let solid = |i: &&Iface| real(i) && !is_virtual(i);
+        let is_solid = |a: &Ipv4Addr| ifs.iter().filter(solid).any(|i| i.ip == *a);
+        first.filter(is_solid).or(ifs
+            .iter()
+            .filter(solid)
+            .min_by_key(|i| (&i.name, i.ip))
+            .map(|i| i.ip))
+    } else {
+        dr.filter(|d| nets.iter().any(|n| n.ip == *d) || ifs.iter().any(|i| i.ip == *d && real(i)))
+    };
     ShareAddrs {
-        lan: on_route.or(wide).or(nets.first().map(|n| n.ip)),
+        lan: lan.or(first),
         tailscale: tailscale_ip(ifs),
     }
 }
@@ -972,6 +1085,13 @@ impl Data {
         }
     }
 
+    /// Not findable any more, and not on `now`, the networks this machine is on, when it is made findable
+    /// again elsewhere: a VPN's, saved by 0.10.0, would otherwise come back with the home network.
+    pub fn hide(&mut self, now: &[String]) {
+        self.visible = false;
+        self.nets.retain(|n| !now.contains(n));
+    }
+
     /// Store a bridge that allowed this one. The same bridge again keeps its id and place.
     pub fn put_host(&mut self, h: Host) -> Host {
         match self.hosts.iter_mut().find(|x| x.bid == h.bid) {
@@ -1566,6 +1686,8 @@ pub struct Facts<'a> {
     pub name: &'a str,
     /// The network this machine is on now.
     pub here: Option<String>,
+    /// All of its networks, that one too, as nearby.json names them (`home_nets`).
+    pub nets: Vec<String>,
     /// The discovery port is open.
     pub port: bool,
 }
@@ -1636,9 +1758,10 @@ impl Nearby {
         (429, None)
     }
 
-    /// Is `src` on a home network the owner made this bridge visible on?
+    /// Is `src` on a home network the owner made this bridge visible on? Where two overlap its address does
+    /// not tell which it is on, so either counts.
     fn shown_on(&self, nets: &[Net], src: Ipv4Addr) -> bool {
-        on_link(nets, src).is_some_and(|n| self.data.nets.contains(&n.cidr()))
+        links_of(nets, src).any(|n| self.data.nets.contains(&n.cidr()))
     }
 
     /// The answer to a search, or silence. `nets`: this machine's home networks.
@@ -1663,7 +1786,10 @@ impl Nearby {
         self.sweep(now);
         // a bridge that was just allowed still gets its yes
         let allowed = self.asks.iter().any(|a| a.pk == k.pk && !a.open());
-        if !(self.data.asks || allowed) || !self.shown_on(nets, src) {
+        // hidden since: a request already here goes on, for the address it came from
+        let known = self.asks.iter().any(|a| a.pk == k.pk && a.ip == src);
+        let reached = self.shown_on(nets, src) || (known && on_link(nets, src).is_some());
+        if !(self.data.asks || allowed) || !reached {
             return nothing();
         }
         if k.hpk != self.key.pk {
@@ -2241,8 +2367,13 @@ impl Nearby {
             .collect();
         let out: Vec<Value> = self.out.iter().map(|o| o.to_json(now)).collect();
         let allowed = f.here.as_ref().is_some_and(|h| d.nets.contains(h));
+        // whom `shown_on` answers beside: those on a VPN, for one
+        let elsewhere = f
+            .nets
+            .iter()
+            .any(|n| Some(n) != f.here.as_ref() && d.nets.contains(n));
         json!({ "available": true, "name": f.name, "visible": d.visible, "asks": d.asks,
-                "net": { "here": f.here, "allowed": allowed }, "port": f.port, "pairs": pairs,
+                "net": { "here": f.here, "allowed": allowed, "elsewhere": elsewhere }, "port": f.port, "pairs": pairs,
                 "blocked": blocked, "asking": asking, "out": out, "held": self.held.len(),
                 "lends": true })
     }
@@ -2279,6 +2410,7 @@ mod tests {
             ip: ip(i),
             mask: ip(mask),
             internal: i.starts_with("127."),
+            mac: None,
         }
     }
 
@@ -2326,6 +2458,7 @@ mod tests {
         Facts {
             name: "DESK-PC",
             here: Some("192.168.1.0/24".into()),
+            nets: vec!["192.168.1.0/24".into()],
             port: true,
         }
     }
@@ -2614,6 +2747,285 @@ mod tests {
         assert_eq!(at("203.0.113.7"), ShareAddrs::default());
         assert_eq!(at("::1"), ShareAddrs::default());
         assert_eq!(share_addrs_from(None, None), ShareAddrs::default());
+    }
+
+    /// A VPN that takes the default route, as Windows lists each kind: the address given to others stays
+    /// the home network's, and so does "this network".
+    #[test]
+    fn a_vpn_holding_the_default_route_is_not_the_home_network() {
+        let nic = |name: &str, i: &str, mask: &str| Iface {
+            mac: Some("10ff00aabbcc".into()),
+            ..iface(name, i, mask)
+        };
+        let wifi = nic("Wi-Fi 2", "192.168.50.23", "255.255.255.0");
+        let lan = |l: &[Iface], dr: &str| {
+            let dr = Some(dr.parse().unwrap());
+            let shared = share_addrs_from(Some(l), dr).lan;
+            (shared, super::home(l, dr).map(|n| n.ip))
+        };
+        let same = |i: &str| (Some(ip(i)), Some(ip(i)));
+        let tap = |name: &str| Iface {
+            mac: Some("00ff12345678".into()),
+            ..iface(name, "10.8.4.6", "255.255.255.0")
+        };
+        let vpns = [
+            // OpenVPN over WinTUN with the server's whole /16: a private subnet like a home's
+            iface("PIA OpenVPN WinTUN Adapter", "10.99.112.7", "255.255.0.0"),
+            iface("wgpia0", "10.99.112.7", "255.255.255.255"),
+            iface("Local Area Connection", "10.99.112.7", "255.255.0.0"),
+            iface("NordLynx", "10.5.0.2", "255.255.0.0"),
+            iface("ProtonVPN", "10.2.0.2", "255.255.255.255"),
+            iface("ProtonVPN TUN", "10.96.0.9", "255.255.0.0"),
+            iface("Mullvad", "10.64.1.2", "255.255.255.255"),
+            iface("Some new tunnel", "172.16.3.4", "255.255.255.0"),
+            // a TAP adapter passes for Ethernet and has a hardware address, always 00-FF-...
+            tap("OpenVPN TAP-Windows6"),
+            tap("Local Area Connection"),
+            tap("Ethernet 7"),
+        ];
+        let wsl = Iface {
+            mac: Some("00155d0a0b0c".into()),
+            ..iface("vEthernet (WSL)", "172.20.0.5", "255.255.240.0")
+        };
+        let ts = iface("Tailscale", "169.254.83.107", "255.255.0.0"); // not connected
+        for v in &vpns {
+            let dr = v.ip.to_string();
+            let l = [wsl.clone(), v.clone(), ts.clone(), wifi.clone()];
+            assert_eq!(lan(&l, &dr), same("192.168.50.23"), "{}", v.name);
+            // said to the owner only while it has the default route
+            assert!(vpn_on(&l, dr.parse().ok()), "{}", v.name);
+            assert!(!vpn_on(&l, "192.168.50.23".parse().ok()));
+            assert!(!vpn_on(&l, None));
+            // an office on a /16, and one on a /8, which is no home network but still where this machine is
+            let office = nic("Ethernet", "10.20.30.40", "255.255.0.0");
+            let l = [wsl.clone(), v.clone(), office];
+            assert_eq!(lan(&l, &dr), same("10.20.30.40"), "{}", v.name);
+            let office = nic("Ethernet", "10.20.30.40", "255.0.0.0");
+            let l = [wsl.clone(), v.clone(), office];
+            assert_eq!(lan(&l, &dr).0, Some(ip("10.20.30.40")), "{}", v.name);
+        }
+        // no VPN: the office's address, with a virtual switch beside it
+        for mask in ["255.255.0.0", "255.0.0.0"] {
+            let l = [wsl.clone(), nic("Ethernet", "10.20.30.40", mask)];
+            assert_eq!(lan(&l, "10.20.30.40").0, Some(ip("10.20.30.40")), "{mask}");
+        }
+        // Android says no hardware address of any interface: only a name can tell there
+        let wlan = iface("wlan0", "192.168.50.23", "255.255.255.0");
+        for dr in ["10.8.0.2", "192.168.50.23"] {
+            let l = [iface("tun0", "10.8.0.2", "255.255.255.0"), wlan.clone()];
+            assert_eq!(lan(&l, dr), same("192.168.50.23"), "{dr}");
+        }
+        assert_eq!(lan(&[wlan], "192.168.50.23"), same("192.168.50.23"));
+        // a VPN of the owner's own and nothing else: still the one network others can be on
+        let own = iface("wg0", "10.13.7.9", "255.255.255.0");
+        assert_eq!(lan(&[own], "10.13.7.9"), same("10.13.7.9"));
+        // a Hyper-V switch joined to the network has the card's hardware address and its place
+        let external = nic("vEthernet (External)", "192.168.50.23", "255.255.255.0");
+        for v in &vpns {
+            let l = [wsl.clone(), v.clone(), external.clone()];
+            assert_eq!(lan(&l, &v.ip.to_string()), same("192.168.50.23"));
+        }
+        let l = [vpns[0].clone(), wsl.clone()];
+        assert_eq!(
+            home_nets(&l)[0].ip,
+            vpns[0].ip,
+            "an internal one stays last"
+        );
+        // every network stays one of this machine's (`knock`, the meeting point, a search)
+        assert_eq!(home_nets(&[vpns[0].clone(), wifi]).len(), 2);
+    }
+
+    /// A dial-up line or a modem holds the default route without a hardware address: the home network is
+    /// still the home network, and it is not called a VPN.
+    #[test]
+    fn a_line_that_holds_the_default_route_is_no_vpn() {
+        let wifi = Iface {
+            mac: Some("10ff00aabbcc".into()),
+            ..iface("eth0", "192.168.50.23", "255.255.255.0")
+        };
+        for (name, a, mask) in [
+            ("ppp0", "203.0.113.7", "255.255.255.255"),
+            ("wwan0", "10.44.5.6", "255.255.255.252"),
+            ("rmnet_data0", "10.44.5.6", "255.255.255.252"),
+            ("v4-rmnet_data0", "192.0.0.4", "255.255.255.255"),
+        ] {
+            let l = [iface(name, a, mask), wifi.clone()];
+            let dr = a.parse().ok();
+            assert!(!vpn_on(&l, dr), "{name}");
+            assert_eq!(vpn_addr(&l, dr), None, "{name}");
+            assert_eq!(super::home(&l, dr).unwrap().ip, wifi.ip, "{name}");
+            let shared = share_addrs_from(Some(&l), dr).lan;
+            assert_eq!(shared, Some(wifi.ip), "{name}");
+        }
+        // a phone that shares its line: Android says no hardware address
+        let l = [
+            iface("rmnet_data0", "10.44.5.6", "255.255.255.252"),
+            iface("wlan0", "192.168.43.1", "255.255.255.0"),
+        ];
+        let dr = "10.44.5.6".parse().ok();
+        assert!(!vpn_on(&l, dr));
+        assert_eq!(super::home(&l, dr).unwrap().ip, ip("192.168.43.1"));
+        let vpn = [iface("tun0", "10.8.0.2", "255.255.255.0"), wifi];
+        assert!(vpn_on(&vpn, "10.8.0.2".parse().ok()));
+        assert!(!vpn_on(&vpn, "192.168.50.23".parse().ok()));
+    }
+
+    /// The owner's own VPN, with this computer in a cafe: the cafe's address comes first, and the VPN's is
+    /// given too, when others on it could reach it.
+    #[test]
+    fn a_vpns_address_is_given_beside_the_home_one() {
+        let wifi = Iface {
+            mac: Some("10ff00aabbcc".into()),
+            ..iface("Wi-Fi", "192.168.50.23", "255.255.255.0")
+        };
+        let of = |v: &Iface, dr: &str| vpn_addr(&[v.clone(), wifi.clone()], dr.parse().ok());
+        let own = iface("wg0", "10.13.7.9", "255.255.255.0");
+        assert_eq!(of(&own, "10.13.7.9"), Some(ip("10.13.7.9")));
+        assert_eq!(of(&own, "192.168.50.23"), None, "not where traffic goes");
+        let alone = iface("wg0", "10.13.7.9", "255.255.255.255");
+        assert_eq!(of(&alone, "10.13.7.9"), None, "nobody else is on it");
+        let ts = iface("Tailscale", "100.101.102.103", "255.192.0.0");
+        assert_eq!(of(&ts, "100.101.102.103"), None, "given as Tailscale's");
+        // which address is a VPN's, whoever has the default route
+        let l = [own.clone(), wifi.clone()];
+        assert!(on_vpn(&l, own.ip) && !on_vpn(&l, wifi.ip) && !on_vpn(&l, ip("10.9.9.9")));
+        // mobile data and a VPN, no home network (Termux, where no hardware address is said)
+        let l = [
+            iface("rmnet_data0", "100.70.1.2", "255.255.255.252"),
+            iface("tun0", "10.8.0.2", "255.255.255.0"),
+        ];
+        let lan = share_addrs_from(Some(&l), "100.70.1.2".parse().ok()).lan;
+        assert_eq!(lan, Some(ip("10.8.0.2")));
+        assert!(on_vpn(&l, ip("10.8.0.2")) && !on_vpn(&l, ip("100.70.1.2")));
+        // the only network there is: the home address already
+        let dr = "10.13.7.9".parse().ok();
+        assert_eq!(vpn_addr(std::slice::from_ref(&own), dr), None);
+        assert_eq!(
+            share_addrs_from(Some(&[own]), dr).lan,
+            Some(ip("10.13.7.9"))
+        );
+        assert_eq!(vpn_addr(&[], None), None);
+    }
+
+    #[test]
+    fn two_real_networks_keep_their_order_however_the_system_lists_them() {
+        let nic = |name: &str, i: &str, mask: &str| Iface {
+            mac: Some("10ff00aabbcc".into()),
+            ..iface(name, i, mask)
+        };
+        let vpn = iface("tun0", "10.8.0.2", "255.255.255.0");
+        for mask in ["255.255.0.0", "255.0.0.0"] {
+            let a = nic("eth0", "10.20.30.40", mask);
+            let b = nic("wlan0", "10.77.0.4", mask);
+            let one = [a.clone(), b.clone(), vpn.clone()];
+            let two = [vpn.clone(), b, a];
+            let dr = "10.8.0.2".parse().ok();
+            for l in [&one, &two] {
+                let shared = share_addrs_from(Some(l), dr).lan;
+                assert_eq!(shared, Some(ip("10.20.30.40")), "{mask}");
+            }
+            assert_eq!(home_nets(&one), home_nets(&two));
+        }
+        // one card with two addresses
+        let (x, y) = (
+            nic("eth0", "192.168.1.9", "255.255.255.0"),
+            nic("eth0", "192.168.2.9", "255.255.255.0"),
+        );
+        assert_eq!(home_nets(&[x.clone(), y.clone()]), home_nets(&[y, x]));
+    }
+
+    /// A VPN's /24 inside an office's /16, in either order: the address the OS would use picks the network, a
+    /// saved one counts whichever it is, and this machine's own addresses are nobody else's on both.
+    #[test]
+    fn overlapping_networks_are_told_apart_by_the_route() {
+        let wg = net("10.8.1.2", "255.255.255.0");
+        let eth = net("10.8.0.1", "255.255.0.0");
+        let at = |s: &str| Some(IpAddr::V4(ip(s)));
+        for nets in [[wg, eth], [eth, wg]] {
+            for (to, route, want) in [
+                ("10.8.1.33", "10.8.1.2", Some("10.8.1.2")),
+                ("10.8.1.33", "10.8.0.1", Some("10.8.0.1")),
+                ("10.8.7.7", "10.8.0.1", Some("10.8.0.1")),
+                ("10.8.7.7", "10.8.1.2", None), // not on that network
+                ("10.8.1.33", "192.168.1.5", None),
+                ("10.9.0.1", "10.8.0.1", None),
+                ("10.8.1.2", "10.8.0.1", None), // this machine itself
+                ("10.8.0.1", "10.8.1.2", None),
+            ] {
+                assert_eq!(on_route(&nets, ip(to), at(route)), want.map(ip), "{to}");
+            }
+            assert_eq!(on_route(&nets, ip("10.8.1.33"), None), None);
+            assert_eq!(on_link(&nets, ip("10.8.1.33")), Some(wg), "the narrowest");
+            assert_eq!(on_link(&nets, ip("10.8.7.7")), Some(eth));
+            let mut n = host();
+            for (saved, near, far) in [
+                ("10.8.1.0/24", true, false),
+                ("10.8.0.0/16", true, true),
+                ("192.168.1.0/24", false, false),
+            ] {
+                n.data.nets = vec![saved.into()];
+                assert_eq!(n.shown_on(&nets, ip("10.8.1.33")), near, "{saved}");
+                assert_eq!(n.shown_on(&nets, ip("10.8.7.7")), far, "{saved}");
+                for own in ["10.8.1.2", "10.8.0.1"] {
+                    assert!(!n.shown_on(&nets, ip(own)), "{own}");
+                }
+            }
+        }
+    }
+
+    /// 0.10.0 saved a VPN's network when "make visible here" was pressed with it on: this bridge still
+    /// answers there, and says so.
+    #[test]
+    fn being_visible_on_another_of_its_networks_is_said() {
+        let nets = [
+            net("192.168.1.20", "255.255.255.0"),
+            net("10.99.112.7", "255.255.0.0"),
+        ];
+        let mut n = host();
+        n.data.nets = vec!["10.99.0.0/16".into()];
+        let all: Vec<String> = nets.iter().map(Net::cidr).collect();
+        let mut said = |nets: &[String]| {
+            let f = Facts {
+                nets: nets.to_vec(),
+                ..facts()
+            };
+            n.view(0, &f)["net"].clone()
+        };
+        let v = said(&all);
+        assert_eq!(
+            (&v["allowed"], &v["elsewhere"]),
+            (&json!(false), &json!(true))
+        );
+        // with the VPN off it is on no saved network, and "elsewhere" is never the home one itself
+        assert_eq!(said(&all[..1])["elsewhere"], false);
+        n.data.show_on("192.168.1.0/24");
+        assert_eq!(
+            n.data.nets.len(),
+            2,
+            "a saved network is never dropped for it"
+        );
+        assert!(n.shown_on(&nets, ip("10.99.4.4")) && n.shown_on(&nets, ip("192.168.1.9")));
+        // hide, then "let them find it": at home only, and a network it is not on now is kept
+        n.data.nets.push("10.1.0.0/16".into());
+        n.data.hide(&all);
+        let asked = |n: &mut Nearby, src: &str| {
+            n.discovery(0, &query(NONCE), ip(src), &nets, "x", 6683)
+                .is_some()
+        };
+        assert!(!asked(&mut n, "192.168.1.9") && !asked(&mut n, "10.99.4.4"));
+        n.data.show_on("192.168.1.0/24");
+        assert_eq!(n.data.nets, ["10.1.0.0/16", "192.168.1.0/24"]);
+        assert!(!asked(&mut n, "10.99.4.4"), "the VPN's is forgotten");
+        assert!(asked(&mut n, "192.168.1.9"));
+    }
+
+    #[test]
+    fn a_hardware_address_of_nothing_is_none() {
+        for no in ["", "00:00:00:00:00:00", "::"] {
+            assert_eq!(mac_digits(no), None, "{no}");
+        }
+        assert_eq!(mac_digits("00:FF:1A:00:00:01"), Some("00ff1a000001".into()));
+        assert_eq!(mac_digits("00-ff-1a-00-00-01"), Some("00ff1a000001".into()));
     }
 
     // ---- discovery ----
@@ -3713,14 +4125,43 @@ mod tests {
         n.data.asks = false;
         assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Off);
         n.data.asks = true;
-        n.data.visible = false;
+        n.data.hide(&["192.168.1.0/24".into()]);
         assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Off);
-        n.data.visible = true;
+        n.data.show_on("192.168.1.0/24");
         assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Reveal);
         assert_eq!(turn(&mut n, &mut a, 1, "192.168.1.33"), Step::Wait);
         n.drop_requests();
         assert_eq!(n.asking(2), 0);
         assert_eq!(turn(&mut n, &mut a, 2000, "192.168.1.33"), Step::Silent);
+    }
+
+    #[test]
+    fn a_request_on_screen_goes_on_after_hide_and_nobody_else_gets_in() {
+        let src = "192.168.1.33";
+        for hide_first in [true, false] {
+            let mut n = host();
+            let mut a = asker(&n);
+            assert_eq!(turn(&mut n, &mut a, 0, src), Step::Reveal);
+            assert_eq!(turn(&mut n, &mut a, 1, src), Step::Wait);
+            let r = rid(&mut n, 2);
+            let hide = |n: &mut Nearby| n.data.hide(&["192.168.1.0/24".into()]);
+            if hide_first {
+                hide(&mut n);
+                assert_eq!(turn(&mut n, &mut a, 3, src), Step::Wait);
+            }
+            n.answer(4, 1, &verdict(&r, true, false), saved).unwrap();
+            hide(&mut n);
+            // a stranger, and the request's own body from elsewhere
+            let mut b = asker(&n);
+            assert_eq!(turn(&mut n, &mut b, 5, src), Step::Off);
+            assert_eq!(turn(&mut n, &mut b, 5, "192.168.1.34"), Step::Off);
+            for from in ["192.168.1.34", "192.168.2.33", "192.168.1.20"] {
+                assert_eq!(n.knock(5, ip(from), &home(), &body(&a)).0, 404, "{from}");
+            }
+            // this computer has left the network it asked on
+            assert_eq!(n.knock(5, ip(src), &[], &body(&a)).0, 404);
+            assert!(matches!(turn(&mut n, &mut a, 2000, src), Step::Yes(_)));
+        }
     }
 
     #[test]
@@ -4356,7 +4797,7 @@ mod tests {
         let v = n.view(1000, &facts());
         assert_eq!(
             v["net"],
-            json!({ "here": "192.168.1.0/24", "allowed": true })
+            json!({ "here": "192.168.1.0/24", "allowed": true, "elsewhere": false })
         );
         assert_eq!(v["pairs"][0]["used"], 99);
         assert_eq!(v["pairs"][0]["from"], "192.168.1.34");

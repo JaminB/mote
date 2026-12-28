@@ -211,10 +211,16 @@ describe('hasMetadata: waiting for a film that may never load', () => {
     v.dispatchEvent(new Event('loadedmetadata'))
     expect(await wait).toBe(true)
   })
+  it('goes on after an error event that is not about the file', async () => {
+    const v = media(); const wait = hasMetadata(v)
+    v.dispatchEvent(new Event('error')) // a WebView's own poster did not load
+    v.dispatchEvent(new Event('loadedmetadata'))
+    expect(await wait).toBe(true)
+  })
   it('ends when the element fails, before or during the wait, or when nobody waits any more', async () => {
     expect(await hasMetadata(media({ error: { code: 4 } }))).toBe(false)
     const v = media(); const wait = hasMetadata(v)
-    v.dispatchEvent(new Event('error'))
+    v.error = { code: 4 }; v.dispatchEvent(new Event('error'))
     expect(await wait).toBe(false)
     const stop = new AbortController(); const left = hasMetadata(media(), stop.signal)
     stop.abort()

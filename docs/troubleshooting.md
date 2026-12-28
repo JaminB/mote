@@ -32,7 +32,7 @@ The header says `looking…` or `webrtc` although the bridge runs.
 1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link.
 2. Open that link in the browser you use Mote in. Each browser profile pairs once.
 3. If you pressed **new pairing**, every browser has to pair again from the new link.
-4. The bridge only answers the site it was built for (by default `https://jaminb.github.io/mote/`). A copy of the page on another address needs a bridge started with `--site` for that address.
+4. The bridge only answers the site it was built for: `https://mote.watch/` (from 0.10.1 on) and Mote's first address, `https://jaminb.github.io/mote/`. A browser keeps the two apart: open the bridge's pairing link once at the address you want to use. A copy of the page on another address needs a bridge started with `--site` for that address.
 5. On a phone or another computer, the bridge is not reachable: it listens on `127.0.0.1` only, unless you use **lan mode** with a copy of the page served on your network (see [The bridge](bridge.md#network)).
 
 ## The page stays empty, or the bridge does not answer
@@ -52,17 +52,20 @@ The phone and the TV must be able to reach each other directly, and Mote must be
 
 ## VPNs, kill switches and Tailscale
 
-Remotes, links between bridges and bridges nearby all need your devices to reach each other directly. A VPN on either one can prevent that. Mote cannot see whether one does, so it only says that it may be the reason.
+Remotes, links between bridges and bridges nearby all need your devices to reach each other directly. A VPN on either one can prevent that. Mote cannot see whether one does, so it only says that it may be the reason. A bridge from 0.10.1 on says under **devices**, then **sharing**, when a VPN seems to be on. It says so only while sharing is on and the VPN carries the computer's traffic: with split tunneling, or with sharing off, a VPN can be on without a note.
 
 - **A VPN hides the computer's home address from the browser.** While a VPN carries all traffic, the browser may offer a phone only the VPN's own addresses, which nothing at home can reach. Seen in Chrome on one Windows computer, with the kill switch on and off. A remote then connects only if the computer can reach the phone first. With bridge 0.10, [the meeting point](remotes.md#the-meeting-point) can tell both their home address; whether that is enough depends on the VPN, and it was not tried with one.
 - **Let the VPN use your home network.** Many VPN apps have a setting for it, often called "allow LAN" or "local network". Without it nothing at home may reach the computer.
-- **A kill switch** stops traffic that does not go through the VPN. It can also stop Tailscale, which then shows as offline or signed out. If your VPN has split tunneling, let Tailscale's programs bypass the VPN, then sign in to Tailscale again. This was not tried.
+- **A link or code made while a VPN was on.** Bridge 0.10.0 and older could put the VPN's own address into it, which only devices on the same VPN can reach, if the VPN lets them. Newer bridges name your home network's address first; if a VPN is the only network the computer is on, a link can only hold the VPN's address, and **sharing** asks you first. **sharing** shows the VPN's address below it. If the VPN is your own and your devices use it away from home, tick **also in links** there: links then hold that address too, unless the computer has a Tailscale address, which works from anywhere already. A code that lets a device play from here holds it without the tick. Make a new link or code after the update; the VPN can stay on. A bridge that was already connected keeps the address it has.
+- **Visible to bridges on the VPN.** With bridge 0.10.0, **make visible here** pressed while a VPN was on made the computer visible on the VPN's network. **sharing** says so from 0.10.1 on; **hide** ends it for every network the computer is on then, and **let them find it** afterwards counts for the network it is on then: the home network, if there is one.
+- **A kill switch** stops traffic that does not go through the VPN. It can also stop Tailscale, which then shows as offline or signed out. If your VPN has split tunneling, let Tailscale's programs bypass the VPN, then sign in to Tailscale again. That may not be enough, see the next point.
+- **A VPN and Tailscale together.** On one Windows computer Tailscale did not connect while a VPN using OpenVPN was on, even with Tailscale's service left out of the VPN; with the VPN off it did. At home, use the Wi-Fi: a phone on the same network reached that computer with the VPN on. Away from home, turn the VPN off to use Tailscale. A bridge gives out a Tailscale address only while Tailscale's network adapter has one. It cannot see whether Tailscale works, so an address left from before may still be in a link.
 - **Tailscale** must be on and signed in on both devices. It helps links between bridges: a link holds the computer's Tailscale address too, if it had one when the link was made. Bridges nearby are never found over it.
 
-To find out whether the VPN is the reason, you can turn it off on both devices for a minute and try again.
+To find out whether the VPN is the reason, you can turn it off on both devices for a minute and try again, after reading this:
 
 > [!WARNING]
-> While a VPN is off, sites and torrent peers see your home address. Pause what is downloading and quit the bridge before you turn it off (**quit the bridge** on its page), and turn the VPN on again before you start it. A remote does not need the bridge.
+> While a VPN is off, sites and torrent peers see your home address. To try a remote, which does not need the bridge, quit the bridge first (**quit the bridge** on its page), and turn the VPN on again before you start it. Links between bridges and Tailscale can only be tried with the bridge running: it may then contact trackers and peers from your home address, also with your downloads paused. If you do not want that, leave the VPN on and look for its "allow LAN" setting instead.
 
 ## A file will not play
 
@@ -77,15 +80,15 @@ Free some space on the disk that holds the cache, then play the file again. To k
 An installed bridge never replaces itself with an older version: an older one you run finds the installed one newer and starts that instead. To go back:
 
 > [!WARNING]
-> A 0.7 bridge cannot read a 0.8.0 settings file that holds **public tracker list** off, **incoming connections** on or an **incoming port**, a 0.8.0 or older bridge cannot read one that holds **stream health** off, and a bridge before 0.10 cannot read one that holds **meeting point** on. It then sets the whole file aside and starts with every setting at its default, not only the one it could not read: **send to peers** is on again, the **download** and **upload** limits are gone, **lan mode** is off, **plugin requests** and **find devices** are on, **dht**, **local peer discovery**, **peers per torrent** and **start at login** are back to their defaults, and the **cache limit** is 20 GB again, so cached data above that is deleted (kept files never are).
+> A 0.7 bridge cannot read a 0.8.0 settings file that holds **public tracker list** off, **incoming connections** on or an **incoming port**, a 0.8.0 or older bridge cannot read one that holds **stream health** off, a bridge before 0.10 cannot read one that holds **meeting point** on, and a bridge before 0.10.1 cannot read one that holds **tell your other Motes your plugins** on. It then sets the whole file aside and starts with every setting at its default, not only the one it could not read: **send to peers** is on again, the **download** and **upload** limits are gone, **lan mode** is off, **plugin requests** and **find devices** are on, **dht**, **local peer discovery**, **peers per torrent** and **start at login** are back to their defaults, and the **cache limit** is 20 GB again, so cached data above that is deleted (kept files never are).
 
-1. Under **settings**, then **network**, set **stream health** on, **public tracker list** on, **incoming connections** off, **meeting point** off and **incoming port** empty, and save. The file then holds nothing a 0.7 bridge cannot read, and your other settings carry over.
+1. Under **settings**, then **network**, set **stream health** on, **public tracker list** on, **incoming connections** off, **meeting point** off, **tell your other Motes your plugins** off and **incoming port** empty, and save. The file then holds nothing a 0.7 bridge cannot read, and your other settings carry over.
 2. Quit the bridge (**quit the bridge** on its page).
 3. Run the 0.8.0 program with `--uninstall` (see [Uninstalling](bridge.md#uninstalling)).
 4. Run the older release without flags. It installs itself. (Any flag but `--no-open` would make it run where it is instead.)
 5. Open **settings**, then **bridge** and **network**, and check the settings are as you left them.
 
-From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** under **settings**, then **network**.
+From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** under **settings**, then **network**. A bridge before 0.10.1 does the same with a file in which **tell your other Motes your plugins** (`sharePlugins`) was turned on: untick it in the same place first.
 
 Or run the older one with `--no-install`: it runs from where it is and leaves the installed one in place (which still starts at the next login while **start at login** is on). A 0.5 bridge refuses a settings file that holds **start at login** in the same way.
 

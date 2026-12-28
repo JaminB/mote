@@ -19,7 +19,7 @@ While sharing is on, **sharing** shows this computer's addresses, the bridges ne
 
 There are two ways to connect another Mote: a link, for any of your computers, or **nearby**, for one on the same home network.
 
-**What each gives you.** A link shares the list only: names, file lists and magnet links. Playing from what the other Mote has downloaded needs its owner's yes, in one of two ways: [a code that may also play from here](#a-code-that-may-also-play-from-here) (bridge 0.10 on both), at home or over Tailscale, or allowing yours under **nearby**, where asking works on the same home network only. Once allowed there, it goes on working over Tailscale too. A bridge on Android or macOS cannot play from another Mote yet.
+**What each gives you.** A link shares the list only: names, file lists and magnet links. Playing from what the other Mote has downloaded needs its owner's yes, in one of two ways: [a code that may also play from here](#a-code-that-may-also-play-from-here) (bridge 0.10 on both), at home or over Tailscale, or allowing yours under **nearby**, where asking works on the same home network only. Once allowed there, it goes on working over Tailscale too. A 0.9 bridge on Android or macOS cannot play from another Mote; from 0.10 on it can.
 
 ### With a link
 
@@ -69,11 +69,12 @@ A bridge can also give another of your bridges the parts of a torrent it has alr
 - **On the computer that has the files:** under **sharing**, then **allowed**, tick **can play from here** beside the other bridge. You can also tick "also let … play what this computer has downloaded" on the card when you allow it.
 - **On the computer that plays:** open **settings**, then **network**, and turn on **play from your other Motes** (under **other devices**).
 
-While pieces come from your other Mote, the player says so where it names peers: "from Desk", or "from Desk and 3 peers". This works with a bridge 0.9 or newer, on Windows and Linux only: on macOS and Android the setting is replaced by a line saying it is not available on that computer. It is never used for a private torrent. [Streaming between your Motes](motes.md) says exactly what happens, and when it falls back to the swarm.
+While pieces come from your other Mote, the player says so where it names peers: "from Desk", or "from Desk and 3 peers". This works with a bridge 0.9 or newer; with 0.9 on Windows and Linux only, where on macOS and Android a line says it is not available on that computer. It is never used for a private torrent. [Streaming between your Motes](motes.md) says exactly what happens, and when it falls back to the swarm.
 
 ## What each side learns
 
 - A computer with a link, or one you allowed: the names, file lists and magnet links of every torrent this bridge knows, this computer's name and addresses, and when it asks.
+- A computer you allowed, only while the bridge's setting `sharePlugins` is on (bridge 0.10.1, off by default): also which plugins are installed here, by id, version and checksum. Never the plugins themselves, their settings or their data, or where you got them. A computer with a link never learns this.
 - The computer that shares: the address of each computer that asks, and when.
 - Anyone on the home network: that a computer shares, and its name, while it is visible there.
 - The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.

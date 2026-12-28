@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   trackersToRestore, RESTORE_MAX, restoreSupported, restoreCheckDue, RESTORE_ASK,
-  pct, fileState, fileWords, keptPlace, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
+  pct, completeHere, fileState, fileWords, keptPlace, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
   mergeState, cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
 } from '../js/cache.js'
 
@@ -20,6 +20,15 @@ describe('pct', () => {
     expect(pct(2)).toBe('100%')
     expect(pct(NaN)).toBe('0%')
     expect(pct(-1)).toBe('0%')
+  })
+})
+
+describe('completeHere', () => {
+  const t = { files: [{ length: 5, have: 5, complete: true }, { length: 5, have: 2, complete: false }] }
+  it('is said of one file, or of all of them', () => {
+    expect([completeHere(t, 0), completeHere(t, 1), completeHere(t, 2), completeHere(t)]).toEqual([true, false, false, false])
+    expect(completeHere({ files: [t.files[0]] })).toBe(true)
+    for (const no of [null, {}, { files: [] }]) expect(completeHere(no)).toBe(false)
   })
 })
 

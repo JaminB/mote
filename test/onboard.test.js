@@ -15,14 +15,20 @@ describe('bridgeNotice', () => {
     }
   })
 
-  it('puts the bridge panel first on the home screen without a bridge', () => {
-    expect(bridgeNotice({ view: 'home', platform: 'windows' })).toBe('panel')
-    expect(bridgeNotice({ view: 'home', platform: null })).toBe('panel') // unknown device: the panel lists every build
-    expect(bridgeNotice({ view: 'home', platform: 'android' })).toBe('panel')
+  it('shows the front page at home without a bridge and with nothing in the library', () => {
+    for (const platform of ['windows', 'android', 'ios', null]) expect(bridgeNotice({ view: 'home', platform })).toBe('front')
   })
 
-  it('stops showing the panel once the visitor chose to continue without it', () => {
-    expect(bridgeNotice({ view: 'home', platform: 'macos', declined: true })).toBe('none')
+  it('never hides a library behind it: one line at the top', () => {
+    const at = { view: 'home', platform: 'windows', empty: false }
+    expect(bridgeNotice(at)).toBe('banner')
+    expect(bridgeNotice({ ...at, declined: true })).toBe('none')
+    expect(bridgeNotice({ ...at, webrtc: false })).toBe('required')
+    expect(bridgeNotice({ ...at, webrtc: false, declined: true })).toBe('required')
+  })
+
+  it('folds the bridge once the visitor chose to continue without it', () => {
+    expect(bridgeNotice({ view: 'home', platform: 'macos', declined: true })).toBe('front-folded')
     expect(bridgeNotice({ view: 'torrent', platform: 'macos', declined: true })).toBe('none')
   })
 
@@ -34,27 +40,28 @@ describe('bridgeNotice', () => {
     expect(bridgeNotice({ view: 'other', platform: 'windows' })).toBe('none')
   })
 
-  it('never blocks on iOS: one quiet line on home, nothing elsewhere', () => {
-    expect(bridgeNotice({ view: 'home', platform: 'ios' })).toBe('ios')
+  it('never blocks on iOS: one quiet line above a library, nothing elsewhere', () => {
+    expect(bridgeNotice({ view: 'home', platform: 'ios', empty: false })).toBe('ios')
     expect(bridgeNotice({ view: 'torrent', platform: 'ios' })).toBe('none')
-    expect(bridgeNotice({ view: 'home', platform: 'ios', declined: true })).toBe('ios')
-    expect(bridgeNotice({ view: 'home', platform: 'ios', webrtc: false })).toBe('ios')
+    expect(bridgeNotice({ view: 'home', platform: 'ios', declined: true, empty: false })).toBe('ios')
+    expect(bridgeNotice({ view: 'home', platform: 'ios', webrtc: false, empty: false })).toBe('ios')
   })
 
   it('requires the bridge when in-page streaming cannot run, even after declining', () => {
-    expect(bridgeNotice({ view: 'home', platform: 'windows', webrtc: false })).toBe('required')
+    expect(bridgeNotice({ view: 'home', platform: 'windows', webrtc: false })).toBe('front-required')
+    expect(bridgeNotice({ view: 'home', platform: 'windows', webrtc: false, declined: true })).toBe('front-required')
     expect(bridgeNotice({ view: 'torrent', platform: 'windows', webrtc: false, declined: true })).toBe('required')
     expect(bridgeNotice({ view: 'other', platform: 'windows', webrtc: false })).toBe('none')
   })
 
-  it('defaults to the home panel', () => {
-    expect(bridgeNotice()).toBe('panel')
+  it('defaults to the front page', () => {
+    expect(bridgeNotice()).toBe('front')
   })
 })
 
 describe('notice text', () => {
   it('has words for every answer that shows something', () => {
-    for (const k of ['panel', 'required', 'banner', 'ios', 'decline']) expect(NOTICE_TEXT[k]).toMatch(/\w/)
+    for (const k of ['required', 'banner', 'ios']) expect(NOTICE_TEXT[k]).toMatch(/\w/)
   })
   it('explains what happens after "I\'ve started it"', () => {
     expect(recheckMessage(true)).toBe('Bridge connected.')

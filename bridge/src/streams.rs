@@ -10,7 +10,10 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -113,10 +116,62 @@ impl<R: AsyncRead + Unpin> AsyncRead for Guarded<R> {
     }
 }
 
+/// A TV's read, counted in `n` while it waits for bytes (from before its first poll, so that the plan
+/// made then already sees it): a TV that waits is as good as a page in touch (`store::page_alive`). One
+/// that has its bytes, stopped reading or ended counts no more.
+pub struct Waits<R> {
+    inner: R,
+    n: Option<Arc<AtomicUsize>>,
+    on: bool,
+}
+
+impl<R> Waits<R> {
+    /// `n`: `None` for a read that is not a TV's, or that waits for no peer.
+    pub fn new(inner: R, n: Option<Arc<AtomicUsize>>) -> Self {
+        let mut w = Waits {
+            inner,
+            n,
+            on: false,
+        };
+        w.waiting(true);
+        w
+    }
+
+    fn waiting(&mut self, on: bool) {
+        let Some(n) = &self.n else { return };
+        if std::mem::replace(&mut self.on, on) == on {
+            return;
+        }
+        if on {
+            n.fetch_add(1, Ordering::Relaxed);
+        } else {
+            n.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Waits<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+        self.waiting(r.is_pending());
+        r
+    }
+}
+
+impl<R> Drop for Waits<R> {
+    fn drop(&mut self) {
+        self.waiting(false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -232,6 +287,35 @@ mod tests {
             io::ErrorKind::TimedOut
         );
         assert_eq!(Instant::now() - t1, STALL);
+    }
+
+    #[tokio::test]
+    async fn a_tvs_read_counts_only_while_it_waits() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let count = || n.load(Ordering::Relaxed);
+        let (mut tx, rx) = tokio::io::duplex(64);
+        let mut w = Waits::new(rx, Some(n.clone()));
+        assert_eq!(count(), 1, "before its first poll");
+        let mut b = [0u8; 8];
+        tx.write_all(b"x").await.unwrap();
+        assert_eq!(w.read(&mut b).await.unwrap(), 1);
+        assert_eq!(
+            count(),
+            0,
+            "it has its bytes; a TV that stops reading here is not counted"
+        );
+        for _ in 0..2 {
+            let wait = tokio::time::timeout(Duration::from_millis(5), w.read(&mut b));
+            assert!(wait.await.is_err());
+            assert_eq!(count(), 1, "waits, counted once");
+        }
+        drop(w);
+        assert_eq!(count(), 0, "ended while it waited");
+        // any other read
+        let (_tx, rx) = tokio::io::duplex(64);
+        let mut w = Waits::new(rx, None);
+        let wait = tokio::time::timeout(Duration::from_millis(5), w.read(&mut b));
+        assert!(wait.await.is_err());
     }
 
     #[tokio::test(start_paused = true)]

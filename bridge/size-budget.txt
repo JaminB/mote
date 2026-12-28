@@ -8,8 +8,11 @@
 # released 0.9.2 file x (its CI artifact in run 52051824038 / its CI artifact in the 0.9.2 run 52047674707).
 # The same sum from 0.9.1 to 0.9.2 was off by at most 0.11 %.
 # Lowered with debug logs left out and short source paths: the table of that pull request's own run.
-mote-bridge-windows-x64.exe 6780995
+# Windows raised by 45,568 bytes, what playing from another Mote through the engine adds: 6,800,896 against
+# 6,755,328 for main at b8082fa, both built on one PC with the release settings.
+# Android raised for keeping a VPN's address out of links: 1,829 bytes over in that pull request's run; its size + 1 %.
+mote-bridge-windows-x64.exe 6826563
 mote-bridge-macos.tar.gz 6502364
 mote-bridge-linux-x64.tar.gz 3838645
 mote-bridge-linux-arm64.tar.gz 3491055
-mote-bridge-android-arm64.tar.gz 4175017
+mote-bridge-android-arm64.tar.gz 4218615

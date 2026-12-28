@@ -926,6 +926,12 @@ impl Seen {
         self.usable.insert(t.to_string());
     }
 
+    /// Tests elsewhere: no tracker was checked, with an answer or without.
+    #[cfg(all(test, not(windows)))]
+    pub(crate) fn asked_nothing(&self) -> bool {
+        self.usable.is_empty() && self.waiting.is_empty()
+    }
+
     /// Of `list`, the ones usable now (anything not known to be usable is not).
     pub fn usable(&self, list: &[String]) -> Vec<String> {
         list.iter()

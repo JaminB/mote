@@ -68,13 +68,14 @@ const attachedOf = m => m !== null && typeof m === 'object' && m.attached === tr
  * "Playing from a pair"): once a Mote holds pieces of it (`/state` `fromMotes.attached`) and has given some
  * (`pieces` > 0), that link is connected, and it is not a stranger in the swarm. Before it gave any, the link
  * may be open already and counted: then this count is one more than the strangers, for a moment. An older
- * bridge sends no `fromMotes`: the count is as it was. giving: moteWatch() said it gives pieces now.
+ * bridge sends no `fromMotes`: the count is as it was. A bridge from 0.10 on counts no such link (motesNow's
+ * `apart`): nothing is taken off. giving: moteWatch() said it gives pieces now.
  * -> { peers: strangers, mote: a Mote gives pieces now }
  */
 export function peersOf (count, fromMotes, giving = false) {
   const n = Number.isSafeInteger(count) && count > 0 ? count : 0
   const linked = attachedOf(fromMotes) && fromMotes.pieces > 0
-  return { peers: linked ? Math.max(0, n - 1) : n, mote: linked && giving === true }
+  return { peers: linked && fromMotes.apart !== true ? Math.max(0, n - 1) : n, mote: linked && giving === true }
 }
 
 /** Seconds a Mote counts as giving a torrent pieces after its count last grew (moteWatch). */
@@ -455,6 +456,13 @@ export function rateChoices (current, rates = RATES) {
   if (!Number.isFinite(current) || rates.includes(current)) return rates
   return [...rates, current].sort((a, b) => a - b)
 }
+
+/**
+ * Whether an error event on a video or audio element is about its file. Android's WebView gives a video without a
+ * poster one of its own, cannot load it for a video with `crossorigin`, and says so with the same event; the
+ * element has no error then, and the file plays.
+ */
+export const mediaFailed = el => !!el?.error
 
 /**
  * What the player says when the video element failed before it ever played. Through the bridge the

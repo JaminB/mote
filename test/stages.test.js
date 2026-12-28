@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, FEW_AFTER, FEW_SCORE, FEW_SEEDERS, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
+import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, FEW_AFTER, FEW_SCORE, FEW_SEEDERS, STILL_LOOKING_AFTER, noPeersAfter, mediaFailed, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
 import { K } from '../js/health.js'
 
 const ids = r => r.steps.map(s => s.id)
@@ -522,6 +522,14 @@ describe('dockState: what the audio dock waits for', () => {
   })
 })
 
+describe('mediaFailed', () => {
+  it('takes an error event for the file\'s only when the element has an error', () => {
+    expect(mediaFailed({ error: { code: 4, message: '' } })).toBe(true)
+    expect(mediaFailed({ error: null })).toBe(false) // a WebView's own poster that did not load
+    expect(mediaFailed(null)).toBe(false)
+  })
+})
+
 describe('playError', () => {
   const format = 'This browser cannot play .mkv files. Download to play elsewhere.'
   it('blames the format without the bridge, or when the bridge served bytes', () => {
@@ -632,6 +640,7 @@ describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => 
       [3, { attached: false, pieces: 0, bytes: 0 }, true, { peers: 3, mote: false }, 'none attached'],
       [3, { attached: true, pieces: 0, bytes: 0 }, true, { peers: 3, mote: false }, 'attached, nothing given yet: the link may not be up'],
       [3, { attached: true, pieces: 4, bytes: 65536 }, true, { peers: 2, mote: true }, 'giving now: one of the peers is the link'],
+      [3, { attached: true, pieces: 4, bytes: 65536, apart: true }, true, { peers: 3, mote: true }, 'bridge 0.10 counts no link'],
       [3, { attached: true, pieces: 4, bytes: 65536 }, false, { peers: 2, mote: false }, 'gave, gives nothing now: still the link, not a source'],
       [3, { attached: true, pieces: 4 }, undefined, { peers: 2, mote: false }, 'giving not said'],
       [3, { attached: true, pieces: 4 }, 'yes', { peers: 2, mote: false }, 'giving must be true'],

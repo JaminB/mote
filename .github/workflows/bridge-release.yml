@@ -23,8 +23,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The page the bridge pairs with and accepts requests from. Forks: set a repository variable MOTE_SITE.
-  MOTE_SITE: ${{ vars.MOTE_SITE || 'https://jaminb.github.io/mote' }}
+  # MOTE_SITE: the page the bridge opens, names and accepts requests from. MOTE_SITE_ALSO: a second address of the
+  # same page, only accepted: Mote's first one, which people still have open. Forks: set a repository variable
+  # MOTE_SITE; their bridge then accepts that one alone.
+  MOTE_SITE: ${{ vars.MOTE_SITE || 'https://mote.watch' }}
+  MOTE_SITE_ALSO: ${{ !vars.MOTE_SITE && 'https://jaminb.github.io/mote' || '' }}
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -187,5 +190,5 @@ jobs:
           sha256sum mote-bridge-* > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Bridge ${GITHUB_REF_NAME#bridge-v}" --latest \
-            --notes "Bridge builds for Windows, macOS, Linux and Android (Termux). Open the page and select the webrtc indicator for install steps. Built for ${MOTE_SITE}." \
+            --notes "Bridge builds for Windows, macOS, Linux and Android (Termux). Open the page and select the webrtc indicator for install steps. Built for ${MOTE_SITE}${MOTE_SITE_ALSO:+ and ${MOTE_SITE_ALSO}}." \
             mote-bridge-* mote-bridge.manifest mote-bridge.manifest.sig SHA256SUMS

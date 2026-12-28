@@ -1,18 +1,29 @@
 {
   "mote": 1,
   "id": "io.github.jaminb.archive-search",
-  "name": "Internet Archive",
-  "version": "2.1.0",
-  "description": "Search the Internet Archive's films, audio and LibriVox audiobooks from Mote's search, and browse its popular films and new LibriVox recordings. No code: a source definition Mote reads itself.",
+  "name": "Free to Share",
+  "version": "3.0.0",
+  "description": "Open movies, classic films in the public domain in the US, and live concerts from etree.org, plus a search of the Internet Archive's freely licensed films, audio and LibriVox audiobooks. No code: source definitions Mote reads itself.",
   "author": "Mote",
   "license": "MIT",
   "homepage": "https://github.com/JaminB/mote/tree/main/plugins/archive-search",
-  "files": ["sources/archive.json", "README.md"],
-  "permissions": ["net", "search", "ui", "trackers"],
-  "hosts": ["archive.org", "*.archive.org"],
+  "api": 5,
+  "files": ["sources/openmovies.json", "sources/classics.json", "sources/etree.json", "sources/archive.json", "README.md"],
+  "permissions": ["net", "search", "ui", "trackers", "health"],
+  "hosts": ["archive.org", "*.archive.org", "bt.etree.org", "tracker.etree.org"],
   "contributes": {
-    "sources": ["sources/archive.json"],
-    "search": [{ "id": "items", "label": "internet archive", "source": "archive" }],
-    "tabs": [{ "id": "browse", "label": "archive", "shelves": [{ "source": "archive", "list": "films" }, { "source": "archive", "list": "librivox" }] }]
+    "sources": ["sources/openmovies.json", "sources/classics.json", "sources/etree.json", "sources/archive.json"],
+    "search": [{ "id": "items", "label": "free to share", "source": "archive" }],
+    "tabs": [
+      {
+        "id": "browse",
+        "label": "free to share",
+        "shelves": [
+          { "source": "openmovies", "list": "open" },
+          { "source": "classics", "list": "classics" },
+          { "source": "etree", "list": "concerts" }
+        ]
+      }
+    ]
   }
 }

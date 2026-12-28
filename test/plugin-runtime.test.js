@@ -161,6 +161,40 @@ describe('plugin-sandbox', () => {
     expect(frameHtml('n1')).toContain('<script nonce="n1">' + BOOTSTRAP)
   })
 
+  it('starts one worker, hands it the port, and revokes its address only when it runs or has failed', () => {
+    const start = () => {
+      const did = []
+      const parent = { postMessage: m => did.push(m) }
+      let hear = null
+      let worker = null
+      let script = ''
+      class Worker { constructor (u) { worker = this; did.push(u) } postMessage (m, ports) { did.push([m, ports]) } }
+      const URL = { createObjectURL: b => { script = b.parts.join(''); return 'blob:code' }, revokeObjectURL: u => did.push('revoked ' + u) }
+      class Blob { constructor (parts) { this.parts = parts } }
+      new Function('addEventListener', 'parent', 'URL', 'Worker', 'Blob', BOOTSTRAP)((t, f) => { hear = f }, parent, URL, Worker, Blob)
+      hear({ source: {}, data: { t: 'boot', src: 'x' }, ports: ['port'] }) // not the page
+      const boot = { source: parent, data: { t: 'boot', src: 'code' }, ports: ['port'] }
+      hear(boot)
+      hear(boot)
+      // a WebView has not read the address yet
+      expect(did.splice(0)).toEqual([{ t: 'loaded' }, 'blob:code', [{ t: 'port' }, ['port']]])
+      return { did, worker, script }
+    }
+    const a = start()
+    const said = []
+    new Function('self', a.script.replace(/code$/, 'self.strict = !(function () { return this })()'))(a.self = { postMessage: m => said.push(m) })
+    expect(said).toEqual([0]) // that it runs, before the script it was given
+    expect(a.self.strict).toBe(true)
+    a.worker.onmessage({ data: 0 })
+    a.worker.onmessage({ data: 0 })
+    expect(a.did).toEqual(['revoked blob:code'])
+    const b = start()
+    const e = { message: 'boom', preventDefault () {} }
+    b.worker.onerror(e)
+    b.worker.onerror(e)
+    expect(b.did).toEqual(['revoked blob:code', { t: 'error', m: 'boom' }, { t: 'error', m: 'boom' }])
+  })
+
   const env = () => {
     const listeners = new Set()
     const win = { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) }

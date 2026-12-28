@@ -116,6 +116,8 @@ describe('motesNow', () => {
     expect(motesNow({ n: 4, p: [], q: [], mote: null }, st)).toMatchObject({ attached: false, pieces: 0, peers: 4 })
     expect(motesNow(undefined, st)).toEqual({ attached: true, pieces: 300, bytes: 300, peers: null, live: false })
     expect(motesNow('x', { attached: true, pieces: 3 }).pieces).toBe(3)
+    expect(motesNow(undefined, { ...st, used: 0, of: 0, why: null }).apart).toBe(true)
+    expect(motesNow(undefined, { ...st, used: 'x' }).apart).toBeUndefined()
     for (const x of [null, undefined, 5]) expect(motesNow(undefined, x)).toBeNull()
   })
   it('never makes a Mote seem to send by going from one source to the other', () => {

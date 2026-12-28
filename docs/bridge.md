@@ -12,7 +12,7 @@ The page works without the bridge (see [Getting started](getting-started.md#what
 
 ## Get it
 
-The page offers the right download: select the `webrtc` dot in the header, or use the panel on the home page. It always lists every system as well, because a browser's guess can be wrong. The files come from the [latest release](https://github.com/JaminB/mote/releases/latest) on GitHub, built from the code in [bridge/](../bridge).
+The page offers the right download: select the `webrtc` dot in the header, or use **the bridge** on the front page (home while your library is empty, or `#/about`). It always lists every system as well, because a browser's guess can be wrong. The files come from the [latest release](https://github.com/JaminB/mote/releases/latest) on GitHub, built from the code in [bridge/](../bridge).
 
 | System | File | Notes |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ If you downloaded the macOS file with a browser instead, macOS blocks it. Clear 
 ## First start and pairing
 
 1. Run the program. On Windows, macOS and Linux a release build started without flags first installs itself for your user (no administrator rights), turns on start at login, and starts the installed copy. Windows may ask whether to allow it on networks: it asks for the installed program. This first start has not yet been run as a release build on any system.
-2. The bridge opens a tab in your default browser with its pairing link, `https://jaminb.github.io/mote/#b=<port>.<token>`. Opening that link pairs that browser with the bridge. The header's dot turns to `bridge`.
+2. The bridge opens a tab in your default browser with its pairing link, `https://mote.watch/#b=<port>.<token>` (a bridge before 0.10.1 opens `https://jaminb.github.io/mote/` instead). Opening that link pairs that browser with the bridge. The header's dot turns to `bridge`.
 3. If no tab opened, or you want to pair another browser or profile, open the link the bridge printed in its window there.
 
 Only the pairing link pairs a browser. **I’ve started it** on the home page does not: it only looks again for a bridge this browser is already paired with (after you started one that was not running).
@@ -122,7 +122,7 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 - **find devices**: finds other bridges on your network, and lets plugins look for TVs and speakers on it. On by default; applies at once.
 - **meeting point** (`meet`, bridge 0.10): off by default; applies at once. On: your bridge answers one kind of question, "what is my address?", to devices on a private network this computer is connected to (your home network, but also a VPN that puts this computer on a shared private subnet) and, while Tailscale runs here, on your Tailscale network. A phone and this computer can then find each other on a network they share, also when a VPN on this computer hides its home address. Nothing else is answered, and never to an address on the internet. It uses UDP port 6683, the one bridges nearby use; while another program has that port the bridge keeps trying. Windows may ask once whether to allow the bridge through the firewall. It is also a switch under **devices**, then **remotes** (see [Remotes](remotes.md#the-meeting-point)). It has never been tried between two devices. See [Privacy](privacy.md#the-bridge).
 - **lan mode**: lets phones and other devices on your network use the bridge with its link. Anyone on the network who has the link can drive the bridge. Applies at restart. It is meant for a copy of the page served on your own network over plain http (see [`--site`](#start-flags)); the hosted https page cannot reach a bridge over http. A start with `--lan` fixes it on. A restart into LAN mode has not been run. While it is on, the address phones on your network open stands under the switch.
-- **play from your other Motes** (bridge 0.9): off by default. When another of your computers running Mote has ticked **can play from here** for this one, the parts of a torrent it has downloaded come from it over your home network or Tailscale, and the rest from peers as usual. That computer learns which of its torrents you play and which parts you fetch. Never for a private torrent; while it gives pieces, peers of that torrent may learn that a Mote is there, not your address. Applies at once. Not on macOS or Android, where the bridge cannot tell which program connects to it: there the page shows one line instead of the switch. See [Streaming between your Motes](motes.md) and [Privacy](privacy.md#the-bridge).
+- **play from your other Motes** (bridge 0.9): off by default. When another of your computers running Mote has ticked **can play from here** for this one, the parts of a torrent it has downloaded come from it over your home network or Tailscale, and the rest from peers as usual. That computer learns which of its torrents you play and which parts you fetch. Never for a private torrent; the torrent's peers learn nothing of it. Applies at once. With a 0.9 bridge not on macOS or Android: there the page shows one line instead of the switch. See [Streaming between your Motes](motes.md) and [Privacy](privacy.md#the-bridge).
 - **tell your other Motes your plugins** (bridge 0.10.1): off by default; applies at once. The bridges you allowed see which plugins are installed here, by id, version and checksum, so that their owner can add them there too. Never the plugins, their settings or their data. An id can show which sites you use. A computer that only has a link never sees them. See [Plugins on your other Motes](plugins.md#plugins-on-your-other-motes).
 
 ### Finding peers
@@ -181,11 +181,11 @@ To go back to an older version, see [Troubleshooting](troubleshooting.md#going-b
 
 ## Start flags
 
-Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` or `--autostart` runs where it is instead of installing itself (`--install` overrides that), and so does any copy started with `--no-install` or with the environment variable `MOTE_NO_INSTALL` set.
+Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` or `--autostart` runs where it is instead of installing itself (`--install` overrides that), and so does any copy started with `--no-install` or with the environment variable `MOTE_NO_INSTALL` set. A value follows its flag after a space, not after `=`: from 0.10.1 on, `--site` and the three folder flags stop the start with an error when their value is missing.
 
 | Flag | What it does |
 | --- | --- |
-| `--site <url>` | The page to pair with. Default: the hosted site. For a copy of the page you serve yourself. |
+| `--site <url>` | The page to pair with, and then the only one the bridge answers. Default: the hosted site, at both its addresses (`mote.watch`, from 0.10.1 on, and `jaminb.github.io/mote`). For a copy of the page you serve yourself. It holds for this run only: a bridge that starts at login starts without it and answers the hosted site again. |
 | `--no-open` | Do not open a browser tab. |
 | `--lan` | LAN mode for this run: listen on every network, so phones on your network can use it with its link. The page cannot turn it off. |
 | `--cache-limit <size>` | The cache limit, such as `500MB` or `1.5GiB`. The page cannot change it while this is given. |
