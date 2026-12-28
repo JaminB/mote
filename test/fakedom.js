@@ -35,6 +35,7 @@ export class El {
   remove () { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null }
   get elements () { return this.children.filter(c => !c.isText) }
   all () { const out = []; for (const c of this.elements) out.push(c, ...c.all()); return out }
+  closest (sel) { for (let p = this; p?.tagName; p = p.parent) if (p.matches(sel)) return p; return null }
   matches (sel) { return sel.split(',').some(s => matchChain(this, s.trim().split(/\s+/))) }
   querySelectorAll (sel) {
     if (/[>+~:]/.test(sel)) throw new Error('unsupported selector')

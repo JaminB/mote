@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url'
 import { code } from './app-release.mjs'
 
 const OUT_OF_SIGHT = ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK'] // WorkService
-export const PERMISSIONS = { all: ['INTERNET', ...OUT_OF_SIGHT].map(p => 'android.permission.' + p), github: [], play: [] }
+// for the app's own updater, which Google Play forbids (android/app/src/github)
+const UPDATER = ['REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION'].map(p => 'android.permission.' + p)
+export const PERMISSIONS = { all: ['INTERNET', ...OUT_OF_SIGHT].map(p => 'android.permission.' + p), github: UPDATER, play: [] }
 export const EXPORTED = ['watch.mote.app.MainActivity']
 export const IDS = { debug: 'watch.mote.app.debug', release: 'watch.mote.app' }
 export const TEST_KEY = 'a425ae5a0d184400ff718069687ffffd319fc5b74c737c5836d0733fb6dbec02' // SHA-256 of the certificate in android/debug.keystore

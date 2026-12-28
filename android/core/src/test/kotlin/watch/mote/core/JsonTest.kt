@@ -36,5 +36,7 @@ class JsonTest {
     assertEquals(false, text.any { it == '<' || it == '\u2028' || it == '\u2029' || it < ' ' })
     assertEquals(mapOf("a" to odd, "n" to 5L, "l" to 6L), Json.readObject(text))
     assertThrows(IllegalArgumentException::class.java) { Json.write(mapOf("a" to listOf(1))) }
+    assertEquals(mapOf("d" to 0.07), Json.readObject(Json.write(mapOf("d" to 0.07))))
+    assertThrows(IllegalArgumentException::class.java) { Json.write(mapOf("a" to Double.NaN)) }
   }
 }

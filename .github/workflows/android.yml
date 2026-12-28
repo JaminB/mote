@@ -102,7 +102,7 @@ jobs:
           path: android/native
       - name: Decisions (JVM tests and their coverage gate)
         working-directory: android
-        run: ./gradlew --no-daemon :core:test :core:koverLog :core:koverVerify
+        run: ./gradlew --no-daemon :core:test :updater:test :core:koverLog :updater:koverLog :core:koverVerify :updater:koverVerify
       - name: Lint and build
         working-directory: android
         run: ./gradlew --no-daemon lintGithubDebug lintPlayDebug assembleGithubDebug assemblePlayDebug
@@ -123,7 +123,10 @@ jobs:
             "$tools/zipalign" -c -P 16 4 "$apk"
             unzip -l "$apk" | grep -c 'assets/www/'
             unzip -l "$apk" 'lib/*' || true
+            unzip -q "$apk" -d $c-app
           done
+          node scripts/play-clean.mjs --must-have github-app
+          node scripts/play-clean.mjs play-app
           cp android/app/build/outputs/apk/github/debug/app-github-debug.apk mote-debug.apk
           ls -l mote-debug.apk
           sha256sum mote-debug.apk
@@ -197,8 +200,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Build before the emulator takes the memory
         working-directory: android
-        run: | # next.apk: another build, to be installed over the first
-          ./gradlew --no-daemon -Pmote.abis=x86_64 -Pmote.build=2 assembleGithubDebug
+        run: | # next.apk: a newer build, to be installed over the first; with a version code as a release has it (scripts/app-release.mjs)
+          ./gradlew --no-daemon -Pmote.abis=x86_64 -Pmote.build="$(node ../scripts/app-release.mjs code "$(node ../scripts/app-release.mjs version)")" assembleGithubDebug
           mv app/build/outputs/apk/github/debug/app-github-debug.apk next.apk
           ./gradlew --no-daemon -Pmote.abis=x86_64 assembleGithubDebug assembleGithubDebugAndroidTest
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0

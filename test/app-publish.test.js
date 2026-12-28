@@ -63,14 +63,14 @@ function job (hub, version) {
   try {
     const apk = join(dir, `mote-${version}.apk`)
     if (!look(hub.gh, REPO, version, dir, KEYS)) { expect(existsSync(apk)).toBe(false); writeFileSync(apk, `build ${++build} of ${version}`) }
-    writeFileSync(join(dir, 'mote-app.manifest'), note(readFileSync(apk), version, PEM))
+    writeFileSync(join(dir, 'mote-app.manifest'), note(readFileSync(apk), version, '2026-12-03', PEM))
     publish(hub.gh, REPO, version, dir, KEYS)
   } finally { rmSync(dir, { recursive: true }) }
 }
 function whole (hub, version) {
   const s = hub.seen()
   const apk = s[`app-v${version}`][`mote-${version}.apk`]
-  expect(s['app-latest']['mote-app.manifest']).toBe(note(Buffer.from(apk), version, PEM))
+  expect(s['app-latest']['mote-app.manifest']).toBe(note(Buffer.from(apk), version, '2026-12-03', PEM))
   expect(s[`app-v${version}`].SHA256SUMS).toMatch(new RegExp(`^[0-9a-f]{64}  mote-${version}\\.apk\\n$`))
   expect(hub.releases.filter(r => r.draft)).toEqual([])
 }
@@ -131,7 +131,7 @@ describe('scripts/app-publish.mjs', () => {
     hub.releases.find(r => r.tag_name === 'app-v0.1.0').assets = []
     expect(() => job(hub, '0.1.0')).toThrow('without mote-0.1.0.apk')
     writeFileSync(join(dir, 'mote-0.3.0.apk'), 'one')
-    writeFileSync(join(dir, 'mote-app.manifest'), note(Buffer.from('two'), '0.3.0', PEM))
+    writeFileSync(join(dir, 'mote-app.manifest'), note(Buffer.from('two'), '0.3.0', '2026-12-03', PEM))
     expect(() => publish(hub.gh, REPO, '0.3.0', dir, KEYS)).toThrow('not about this file')
     rmSync(dir, { recursive: true })
   })
@@ -142,10 +142,10 @@ describe('scripts/app-publish.mjs', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mote-app-'))
     const [apk, about] = [join(dir, 'mote-0.1.0.apk'), join(dir, 'mote-app.manifest')]
     writeFileSync(apk, 'another build')
-    writeFileSync(about, note(readFileSync(apk), '0.1.0', PEM))
+    writeFileSync(about, note(readFileSync(apk), '0.1.0', '2026-12-03', PEM))
     expect(() => publish(hub.gh, REPO, '0.1.0', dir, KEYS)).toThrow('another file')
     writeFileSync(apk, s['app-v0.1.0']['mote-0.1.0.apk'])
-    writeFileSync(about, note(readFileSync(apk), '0.1.0', PEM))
+    writeFileSync(about, note(readFileSync(apk), '0.1.0', '2026-12-03', PEM))
     publish(hub.gh, REPO, '0.1.0', dir, KEYS)
     for (const a of hub.releases.find(r => r.tag_name === 'app-v0.1.0').assets) delete a.digest
     expect(() => publish(hub.gh, REPO, '0.1.0', dir, KEYS)).toThrow('another file')
