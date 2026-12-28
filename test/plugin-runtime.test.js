@@ -1,6 +1,8 @@
+import vm from 'node:vm'
 import { describe, it, expect } from 'vitest'
 import { lockdown, pluginRuntime, runtimeSource } from '../js/plugin-runtime.js'
 import { createSandbox, frameCsp, frameHtml, BOOTSTRAP, START_TIMEOUT } from '../js/plugin-sandbox.js'
+import { workerSource } from '../js/plugin-package.js'
 import { El } from './fakedom.js'
 
 describe('plugin-runtime: lockdown', () => {
@@ -148,6 +150,47 @@ describe('plugin-runtime: the plugin side', () => {
     new Function('self', src)(self)  
     expect(self.fetch).toBeUndefined()
     expect(typeof self.onmessage).toBe('function')
+  })
+})
+
+// A file is pasted into the worker's script. One that closes the function around it can declare names of its own at the
+// top, and those count from before the first statement. A real global of its own (node:vm) is needed to see that.
+describe('a plugin file that leaves its function', () => {
+  // the script as the frame gives it to the worker
+  const inFrame = src => {
+    let hear; let script; const parent = { postMessage () {} }
+    class Blob { constructor (parts) { script = parts.join('') } }
+    class Worker { postMessage () {} }
+    new Function('addEventListener', 'parent', 'URL', 'Worker', 'Blob', BOOTSTRAP)((t, f) => { hear = f }, parent, { createObjectURL: () => 'blob:x' }, Worker, Blob)
+    hear({ source: parent, data: { t: 'boot', src }, ports: ['port'] })
+    return script
+  }
+  const worker = top => {
+    const main = `globalThis.ran = true; module.exports = { search () {} } } }, { main: 'main.js' });\n${top}\n({ rest: function () {`
+    const src = workerSource({ manifest: { id: 'a.b', name: 'A', version: '1.0.0', main: 'main.js', files: ['main.js'] }, files: new Map([['main.js', new TextEncoder().encode(main)]]) })
+    const said = []
+    const g = vm.createContext({ Worker: class {}, fetch () {}, URL: { createObjectURL () {} }, postMessage: m => said.push(m) })
+    g.self = vm.runInContext('this', g)
+    return { g, said, run: () => vm.runInContext(inFrame(src), g), type: name => vm.runInContext('typeof ' + name, g) }
+  }
+  const started = w => { const port = fakePort(); w.g.onmessage({ data: { t: 'port' }, ports: [port] }); return port.sent }
+
+  it('cannot turn the lockdown on another object by naming it self', () => {
+    const w = worker('function self () {}'); w.run()
+    expect([w.type('Worker'), w.type('fetch')]).toEqual(['undefined', 'undefined'])
+    expect(w.said).toEqual([0])
+    expect(started(w)).toEqual([{ t: 'ready', provides: ['search'] }])
+  })
+  it('is not called before the lockdown by naming something postMessage', () => {
+    const w = worker('function postMessage () { globalThis.saw = typeof Worker }'); w.run()
+    expect(w.g.saw).toBe('undefined')
+    expect(w.type('Worker')).toBe('undefined')
+    expect(started(w)).toEqual([{ t: 'ready', provides: ['search'] }])
+  })
+  it('that takes away what the lockdown needs starts nothing', () => {
+    const w = worker('function Object () {}')
+    expect(w.run).toThrow()
+    expect([w.g.onmessage, w.g.ran]).toEqual([undefined, undefined])
   })
 })
 
