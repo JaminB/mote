@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
 import {
-  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, songsOfRows, keepPlace, gripKey
+  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, songsOfRows, keepPlace, standAt, gripKey
 } from '../js/listview.js'
+import { newOrder, next } from '../js/playorder.js'
 import { entry } from './fixtures.js'
 
 const H = n => String(n).repeat(40)
@@ -109,6 +110,36 @@ describe('keepPlace: the song that plays is taken out of its list', () => {
     expect(ids(keepPlace(was, [s('b'), s('c')], s('a')))).toBe('abc')
     expect(ids(keepPlace(was, [], s('b')))).toBe('b')
     expect(keepPlace(was, [s('a')], s('z'))).toEqual({ songs: [s('a')], kept: null })
+  })
+})
+
+describe('an order in a playlist (playorder.js)', () => {
+  const s = (id, by = id) => ({ id, h: H(1), i: 0, by }) // one file, several entries
+  const list = [s('a'), s('b'), s('c'), s('d')]
+  const has = () => true
+  const go = (songs, order, modes = {}) => next(songs, order, modes, has)
+  it('goes on with what followed the song that was taken out, and then without it', () => {
+    const order = newOrder('playlist:x', 7, list[1])
+    const now = [list[0], list[2], list[3]]
+    const { songs } = keepPlace(list, now, order.at)
+    const to = go(songs, standAt(songs, order))
+    expect(to.song.id).toBe('c')
+    expect(keepPlace(songs, now, to.order.at)).toEqual({ songs: now, kept: null })
+    expect(go(now, to.order).song.id).toBe('d')
+  })
+  it('a file that is there twice plays twice, shuffled too', () => {
+    for (const shuffle of [false, true]) {
+      let order = newOrder('playlist:x', 5, list[0]); const heard = ['a']
+      for (let to; (to = go(list, order, { shuffle }));) { heard.push(to.song.id); order = to.order }
+      expect(heard.sort()).toEqual(['a', 'b', 'c', 'd'])
+    }
+  })
+  it('stands at the last song played that is still there when its own is gone', () => {
+    const order = { at: s('z'), now: { ...s('q1'), q: true }, back: [s('a'), s('b'), s('y')] }
+    expect(standAt(list, order).at.id).toBe('b')
+    expect(standAt(list, { ...order, at: s('c') }).at.id).toBe('c')
+    const lost = { at: s('z'), now: s('z'), back: [] }
+    expect(standAt(list, lost)).toBe(lost)
   })
 })
 

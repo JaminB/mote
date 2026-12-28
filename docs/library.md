@@ -15,7 +15,7 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **home**: continue (what you are part way through, and the next episode), recently added and recently played.
 - **movies**: all, unwatched, collections (a torrent of several films), other videos, and the **needs a look** and **no details** tabs when they have something.
 - **shows**: all, unwatched, then each show by season and episode.
-- **music**: artists, albums and your playlists (below).
+- **music**: artists, albums and your playlists (below). **shuffle all** plays all of it in a random order (see [Playing](playing.md#music)).
 - **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
 - **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
@@ -86,9 +86,11 @@ A wrong match is still possible when the site's answer holds only an unrelated w
 
 ## Playlists
 
-**playlists**, in music, holds the lists you make. **new playlist** asks for a name and opens the list. Its picture is made of the first four different album covers in it, or of one cover while there are fewer.
+**playlists**, in music, holds the lists you make. **new playlist** asks for a name and opens the list. To fill it, use **add to playlist…**: in the menu at the end of a song's row (the three dots), on an album's or an artist's page for all its songs, and in the full-screen player for the song that plays. It lists your playlists, the one changed last first, after **new playlist…**. If a song is already in the list, Mote asks once whether to add it again. **undo** takes back what you just added. Audiobooks cannot go into a playlist. Its picture is made of the first four different album covers in it, or of one cover while there are fewer.
 
-- **Move a song** by the grip at the start of its row. With the keyboard: `Space` on the grip picks the row up, the arrow keys move it, `Space` drops it, `Escape` puts it back. A phone shows no grips.
+- **play** starts at the first song, **shuffle** plays the list in a random order, and a song you press goes on with the songs after it. Songs that cannot be played now are passed over. See [Playing](playing.md#music).
+- The button with the three dots at the end of a row has **play next**, **add to queue**, **add to playlist…**, **go to album**, **go to artist**, **move up**, **move down** and **remove from** the list. A song you take out while it plays is played to its end, and the next one follows.
+- **Move a song** by the grip at the start of its row. With the keyboard: `Space` on the grip picks the row up, the arrow keys move it, `Space` drops it, `Escape` puts it back. On a narrow window there are no grips: use **move up** and **move down**.
 - **rename** and **delete** are on the list's page. Deleting asks first, and removes the list from every browser that shares this library. The songs stay in the library.
 - A song whose torrent you removed keeps its row and says **not in this library**. **add it back** adds the torrent again and opens its page. The song can play once its list of files has arrived, so somebody has to share the torrent.
 - A song that only a linked library has says which one. Playing it adds its torrent to yours.
