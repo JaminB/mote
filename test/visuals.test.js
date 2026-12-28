@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BANDS, FFT, WAVE, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
-import { PLAIN, stronger, tint } from '../js/palette.js'
+import { PLAIN, contrast, paletteOf, stronger, tint } from '../js/palette.js'
 import { VISUALS, createBudget, createStage, picture } from '../js/visuals.js'
 import { FLASH_AREA, cover, flashing, gridCanvas } from './flash.js'
 
@@ -44,6 +44,12 @@ describe('no picture flashes', () => {
     expect(rest.f).toBe(f.slow)
     expect(rest.song.quick(6000)).toBe(f)
     expect(rest.song.quick(6000)).toBe(f.slow)
+  })
+  it('what low leaves behind does not reach rest', () => {
+    let seen
+    const low = c => { c.globalAlpha = 0.3; c.fillStyle = '#ffffff'; c.globalCompositeOperation = 'lighter' }
+    picture({ low, rest: c => { seen = [c.globalAlpha, c.globalCompositeOperation] } })(gridCanvas(99, 99), 99, 99, calm(newCalm(), { bands: all(1) }, 0.1), 0, {}, song)
+    expect(seen).toEqual([1, 'source-over'])
   })
   it('why nothing may be see-through over what jumps: the same veil in one opaque colour does not flash', () => {
     const jump = (c, w, h, f) => { c.fillStyle = PLAIN.bg; c.fillRect(0, 0, w, h); c.fillStyle = PLAIN.a; c.fillRect(0, 0, w, f.level * h) }
@@ -102,20 +108,53 @@ describe('tiles', () => {
     expect(run(COVERS[2], 1280, 488, 1).calls[1][6]).toBeLessThan(run(COVERS[2], 1280, 488).calls[1][6] * 0.9)
   })
   it('without a cover, or before it has loaded, they are plain squares', () => {
-    for (const art of [null, { width: 0, height: 0, naturalWidth: 0, naturalHeight: 0 }]) expect(run(art, 1280, 488).calls[1]).toHaveLength(5)
+    for (const art of [null, { width: 300, height: 300, naturalWidth: 0, naturalHeight: 0 }]) expect(run(art, 1280, 488).calls[1]).toHaveLength(5)
   })
 })
 
 it('the record\'s names fit the stage, however long, and stand beside it only when it is wide', () => {
   const { draw } = VISUALS.find(v => v.id === 'disc')
-  for (const [w, h, title] of [[1280, 488, 'x'.repeat(5000)], [920, 488, 'Low Tide Radio'], [700, 488, '山'.repeat(80)], [390, 340, 'Low Tide Radio']]) {
+  for (const [w, h, title] of [[1280, 488, 'x'.repeat(5000)], [844, 390, 'The Long Way to Marrow'], [920, 488, 'Low Tide Radio'], [700, 488, '山'.repeat(80)], [390, 340, 'Low Tide Radio']]) {
     const c = gridCanvas(w, h); const said = []; const s = {}
     c.fillText = function (text, x) { said.push([text, x + this.measureText(text).width]) }
     for (const t of [0, 1]) draw(c, w, h, calm(newCalm(), { bands: all(0.5) }, 0.1), t, s, { ...song, title })
     expect(said).toHaveLength(w > h * 1.3 ? 4 : 0)
-    for (const [, end] of said) expect(end).toBeLessThanOrEqual(w * 0.961)
+    for (const [, end] of said) expect(end).toBeLessThanOrEqual(w * 0.7 - h * 0.78 * 0.34)
     if (said.length) { expect(said[1][0].startsWith(title[0].toLowerCase())).toBe(true); expect(said[1]).toEqual(said[3]) }
   }
+})
+
+it('words can be read over whatever lies under them: 4.5 to 1, very large ones 3 to 1', () => {
+  // black, white, grey, and every hue pale and full
+  const pixels = [[0, 0, 0], [255, 255, 255], [120, 120, 120], ...[[1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1], [1, 0, 1]].flatMap(c => [c.map(v => v * 255), c.map(v => 130 + v * 60)])]
+  const pals = [PLAIN, ...pixels.map(p => paletteOf(new Uint8ClampedArray(Array(64).fill([...p, 255]).flat())))]
+  for (const { id, draw } of VISUALS) {
+    for (const base of pals) {
+      for (const pal of [base, stronger(base)]) {
+        for (const loud of [0, 1]) {
+          const c = gridCanvas(1280, 488); c.words = []; const s = newCalm(); let f
+          for (let k = 0; k < 40; k++) f = calm(s, { bands: all(loud) }, 0.1)
+          draw(c, 1280, 488, f, 0, {}, { ...song, art: COVERS[0], pal })
+          for (const { text, color, under } of c.words) {
+            if (id === 'words' && text === song.album.toLowerCase()) continue // in a, and it is said below the picture too
+            const least = id === 'words' || pal !== base ? 3 : 4.5
+            for (const on of under) expect(contrast(color, on), `${id}: ${text}, ${color} on ${on}`).toBeGreaterThanOrEqual(least)
+          }
+        }
+      }
+    }
+  }
+})
+
+it('ridge follows the slow values alone, the sun and every hill', () => {
+  const { draw } = VISUALS.find(v => v.id === 'ridge')
+  const drawn = (fast, slow) => {
+    const c = gridCanvas(1280, 488); const own = {}
+    for (const t of [0, 0.5, 1, 1.5, 2]) draw(c, 1280, 488, { ...calm(newCalm(), { bands: all(fast) }, 0.2), slow: { bands: all(slow), level: slow, bass: slow, mid: slow, treble: slow, beat: 0 } }, t, own, song)
+    return c.calls
+  }
+  expect(drawn(1, 0.3)).toEqual(drawn(0, 0.3))
+  expect(drawn(1, 0.3)).not.toEqual(drawn(1, 0.6))
 })
 
 it('ridge: what sounds walks back, hill by hill', () => {
@@ -172,6 +211,13 @@ describe('the budget', () => {
     for (let k = 0; k < 2000; k++) expect(slow(20).off).toBeFalsy()
     while (!hopeless(100).off && n < 500) n++
     expect(n).toBeGreaterThan(85); expect(n).toBeLessThan(150)
+  })
+  it('counts what is painted out of its sight, by the time between frames', () => {
+    const smooth = createBudget(); const half = createBudget(); const slow = createBudget(); const hopeless = createBudget()
+    for (let k = 0; k < 500; k++) { smooth(1, 17); half(1, 34); slow(1, 60); hopeless(1, 400) }
+    expect([smooth, half].map(b => b(1, 17).scale)).toEqual([1, 1]) // a display of 30 frames a second is not slow
+    expect(slow(1, 60)).toEqual({ scale: 0.5, every: 2, off: false })
+    expect(hopeless(1, 400).off).toBe(true)
   })
   it('one slow frame changes nothing', () => {
     const add = createBudget()
@@ -294,7 +340,9 @@ describe('the stage', () => {
     expect(warn).toHaveBeenCalledTimes(1)
     s.stage.wake(); const n = s.seen.length; s.run(5)
     expect(s.seen).toHaveLength(n)
-    s.on.cost = 1; s.stage.show('two'); s.run(5)
+    s.on.cost = 1; s.on.now = { ...song, key: 'next' }; s.stage.wake(); s.run(5) // another song, another try
     expect(s.seen).toHaveLength(n + 5)
+    s.stage.show('two'); s.run(5)
+    expect(s.seen).toHaveLength(n + 10)
   })
 })

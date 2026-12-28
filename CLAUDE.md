@@ -747,7 +747,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   sound only through `pace(f, color)` and `quick(f, area)`: fast values for what is painted in `a` straight on the bare `bg`, whose luminances are under 0.1 apart, with nothing see-through over it, and for thin marks while all
   that can change in a frame stays under 10,000 px²; slow ones for everything else, sizes and places included. `picture()` in visuals.js keeps this by its two layers (`low` jumps, `rest` is slow and opaque);
   a picture gets its values from there, never from `f.bands`. `test/flash.js` counts flashes per pixel on a stand-in canvas:
-  every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output; a converted file gives a branch beside its way out).
+  every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output, once for each element and never stopped: of several captures of one element Chromium lets only one hear; a converted file gives a branch beside its way out).
   The record's cover does not turn and the hills are slow: a turning fine pattern flickers, and hills stand in front of other colours.
   Nothing in the page uses these modules yet, and no browser or phone has run them.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the

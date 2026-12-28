@@ -26,8 +26,10 @@ function ground (c, w, h, pal) {
  */
 export const picture = ({ low, rest }) => (c, w, h, f, t, s, { pal, ...song }) => {
   ground(c, w, h, pal)
+  c.save() // a strength or a clip that low leaves behind is not for rest
   c.fillStyle = pal.a
   low?.(c, w, h, pace(f, 'a'), t, s, { ...song, a: k => tint(pal.a, pal.bg, k) })
+  c.restore()
   rest?.(c, w, h, f.slow, t, s, { ...song, pal, quick: area => quick(f, area) })
 }
 
@@ -53,7 +55,7 @@ const words = picture({
     wordLine(c, w, t, s, { text: album, weight: 300, size: h * 0.1, y: h * 0.88, speed: 0.03, color: a(0.7 + 0.5 * f.treble) })
   },
   rest (c, w, h, f, t, s, { title, artist, pal, quick }) {
-    wordLine(c, w, t, s, { text: artist, weight: 600, size: h * 0.15, y: h * 0.27, speed: -0.01, color: tint(pal.b, pal.bg, 0.45 + 0.7 * f.bass) })
+    wordLine(c, w, t, s, { text: artist, weight: 600, size: h * 0.15, y: h * 0.27, speed: -0.01, color: tint(pal.b, pal.bg, 0.65 + 0.5 * f.bass) })
     wordLine(c, w, t, s, { text: title, weight: 300, size: h * 0.44, y: h * 0.66, speed: 0.018, color: tint(pal.ink, pal.bg, 0.65 + 0.45 * f.mid) })
     const thick = Math.min(4, Math.max(1, h * 0.004))
     c.fillStyle = pal.b
@@ -98,7 +100,8 @@ const bars = picture({
 // What of a cover fills w × h: { size: px on the stage for one of its own, x, y: where the picture begins in it }.
 // null while there is none, or it has not loaded.
 function covering (art, w, h) {
-  const aw = art?.naturalWidth || art?.width; const ah = art?.naturalHeight || art?.height
+  // an image's width is that of its box, there before the picture is
+  const [aw, ah] = !art ? [] : 'naturalWidth' in art ? [art.naturalWidth, art.naturalHeight] : [art.width, art.height]
   if (!(aw > 0 && ah > 0)) return null
   const size = Math.max(w / aw, h / ah)
   return { size, x: (aw - w / size) / 2, y: (ah - h / size) / 2 }
@@ -133,7 +136,7 @@ const tiles = picture({
 })
 
 // A large record, half off the stage: its rim is the wave of the sound and goes round. The cover in the middle stands still:
-// turning, its fine stripes would flicker past.
+// turning, its fine stripes would flicker past. The names end before it.
 function record (w, h) {
   const wide = w > h * 1.3
   return { wide, x: w * (wide ? 0.7 : 0.5), y: h * (wide ? 0.56 : 0.54), r: wide ? h * 0.78 : Math.min(w, h) * 0.42 }
@@ -177,11 +180,11 @@ const disc = picture({
     if (!wide) return // the view has the names beside it
     c.textBaseline = 'alphabetic'; c.textAlign = 'left'
     const line = (text, weight, size, at, color) => {
-      const { say, font } = fitted(c, s, { text, weight, size, wide: w * 0.92 })
+      const { say, font } = fitted(c, s, { text, weight, size, wide: x - label - h * 0.04 - w * 0.04 })
       c.font = font; c.fillStyle = color; c.direction = RTL.test(say) ? 'rtl' : 'ltr'
       if (say) c.fillText(say, w * 0.04, at)
     }
-    line(artist, 600, h * 0.045, h * 0.7, pal.b)
+    line(artist, 600, h * 0.045, h * 0.7, pal.ink)
     line(title, 300, h * 0.13, h * 0.86, pal.ink)
   }
 })
@@ -213,18 +216,21 @@ const ridge = picture({
 export const VISUALS = Object.entries({ words, tiles, bars, disc, ridge }).map(([id, draw]) => ({ id, name: id, draw }))
 
 /**
- * What a frame may cost: over 12 ms on average for 30 frames, the picture is drawn at half the resolution, then on every
- * second frame. off: even so it stays at three times that, and is not worth the battery. -> add(ms) -> { scale, every, off }
+ * What a picture may cost: over 12 ms a frame to draw, or under 25 frames a second whoever is slow (what is drawn is painted
+ * later, out of sight of any clock here), on average for 30 frames, it is drawn at half the resolution, then on every second
+ * frame. off: even so it stays far over that, and is not worth the battery. -> add(ms, gap: since the frame before)
+ * -> { scale, every, off }
  */
-export function createBudget ({ limit = 12, frames = 30 } = {}) {
-  let avg = 0; let over = 0
+export function createBudget ({ limit = 12, late = 40, frames = 30 } = {}) {
+  let avg = 0; let wait = 0; let over = 0
   const now = { scale: 1, every: 1, off: false }
-  return ms => {
-    avg += (ms - avg) * 0.1
-    over = avg > (now.every > 1 ? limit * 3 : limit) ? over + 1 : 0
+  return (ms, gap = 0) => {
+    avg += (ms - avg) * 0.1; wait += (Math.min(gap, 250) - wait) * 0.1
+    const much = now.every > 1 ? 3 : 1
+    over = avg > limit * much || wait > late * much ? over + 1 : 0
     if (over >= frames) {
       if (now.scale === 1) now.scale = 0.5; else if (now.every === 1) now.every = 2; else now.off = true
-      over = 0; avg = 0
+      over = 0; avg = 0; wait = 0
     }
     return now
   }
@@ -247,6 +253,7 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
   let calmed = newCalm(); let own = {}; let drawn = ''; let art = null; let broken = null; let hears = false
   const stop = () => { if (raf) cancel(raf); raf = 0; last = null }
   const next = () => { raf = frame(step) }
+  const afresh = () => { broken = null; spend = createBudget(); budget = { scale: 1, every: 1 } }
 
   function paint (v, w, h, f, on) {
     const d = Math.min(2, ratio() || 1) * budget.scale
@@ -266,21 +273,23 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     raf = 0
     const st = state(); const w = canvas.clientWidth; const h = canvas.clientHeight
     const v = visuals().find(x => x.id === id)
-    if (!st.shown || !v || v === broken || !(w > 0 && h > 0)) return stop()
+    if (!st.shown || !v || !(w > 0 && h > 0)) return stop()
     const on = { ...song() }; on.pal ||= PLAIN
+    if (own.key !== on.key) { own = { key: on.key }; if (broken) afresh() } // another song, another try
+    if (v === broken) return stop()
     const bold = strong()
     if (bold) on.pal = stronger(on.pal)
     if (still()) {
       const face = [id, on.key, on.title, on.artist, on.album, w, h, ratio(), on.pal.a, on.pal.b].join('|')
-      if (face !== drawn || on.art !== art) { own = {}; t = 12.3; paint(v, w, h, stillFrame(), on) }
+      if (face !== drawn || on.art !== art) { own = { key: on.key }; t = 12.3; paint(v, w, h, stillFrame(), on) }
       drawn = face; art = on.art
       return stop()
     }
     drawn = ''
     if (last != null && ++count % budget.every) return next()
-    const dt = last == null ? 0 : Math.min(0.25, Math.max(0, (time - last) / 1000))
+    const gap = last == null ? 0 : Math.max(0, time - last)
+    const dt = Math.min(0.25, gap / 1000)
     last = time
-    if (own.key !== on.key) own = { key: on.key }
     rest = st.playing ? 0 : rest + dt
     if (st.playing) t += dt
     const heard = read()
@@ -290,7 +299,7 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     const values = calm(calmed, raw, dt)
     const from = now()
     paint(v, w, h, bold ? steady(values) : values, on)
-    budget = spend(now() - from)
+    budget = spend(now() - from, gap / budget.every)
     if (budget.off && broken !== v) {
       console.warn('picture off, too slow:', v.id)
       broken = v
@@ -301,7 +310,7 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
   }
   return {
     show (to) {
-      if (to !== id) { id = to; broken = null; own = {}; calmed = newCalm(); spend = createBudget(); budget = { scale: 1, every: 1 } }
+      if (to !== id) { id = to; own = {}; calmed = newCalm(); afresh() }
       this.wake()
     },
     wake () { rest = 0; if (!raf) next() },
