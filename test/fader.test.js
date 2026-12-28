@@ -86,7 +86,7 @@ describe('the dock while songs fade', () => {
     start(3); stop(); go(soon, x => { b.currentTime += x })
     alone(b)
   })
-  it.each([['first', 1, 0], ['second', 2.5, 1]])('a page in sight that hangs in the %s half fades on', (_, at, n) => {
+  it.each([['first', 1], ['second', 2.5]])('a page in sight that hangs in the %s half fades on', (_, at) => {
     start(at); time.run(900, 900, x => { for (const el of made) if (!el.paused) el.currentTime += x })
     expect([decks.fading, sounding().length]).toEqual([true, 2])
     go(4 - at - 1); a.ended = true; go(0.1)
