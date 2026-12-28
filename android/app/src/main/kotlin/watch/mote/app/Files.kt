@@ -73,7 +73,8 @@ class Files(private val screen: Activity, private val pairing: Pairing, private 
       val why = try {
         val out = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("no stream")
         out.use { to ->
-          if (save.part != null) fromBridge(save, save.part, to, main::post)
+          val part = save.part
+          if (part != null) fromBridge(save, part, to, main::post)
           else Copy.run(ByteArrayInputStream(save.bytes), to, null, { save.cancelled }) {}
         }
       } catch (_: Exception) { // whatever the other app that owns the place throws
