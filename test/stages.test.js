@@ -414,6 +414,12 @@ describe('dockState: what the audio dock waits for', () => {
     expect(dockState({ ...opening, waited: 3, peers: 2 })).toMatchObject({ label: DOCK.meta, detail: '2 peers' })
   })
 
+  it('one that was paused on its way waits for nobody: it says so, and why when it does not come', () => {
+    for (const f of [{}, { waited: 3, peers: 2 }, { metadata: true, peers: 2 }, { local: 'kept' }]) expect(dockState({ ...opening, ...f, held: true })).toMatchObject({ phase: 'pause', busy: false, warn: false, label: DOCK.held, detail: '' })
+    expect(dockState({ ...opening, held: true, waited: NO_PEERS_AFTER })).toMatchObject({ warn: true, detail: WARN.peersWebrtc })
+    expect(dockState({ ...playing, held: true }).phase).toBe('play')
+  })
+
   it('warns, once, when no peer turns up or none sends the file list', () => {
     const none = dockState({ ...opening, waited: NO_PEERS_AFTER })
     expect(none).toMatchObject({ busy: true, warn: true, detail: WARN.peersWebrtc })
