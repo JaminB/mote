@@ -17,6 +17,7 @@ import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT 
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
+import { frontModel, pluginIn, elsewhere, FRONT_TEXT, FRONT_COLS } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
@@ -35,7 +36,7 @@ import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealt
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
-  ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
+  ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
 import { targetsOf, holdOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
@@ -46,7 +47,7 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
 } from './nearby.js'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT as LTEXT } from './playlink.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
@@ -1535,14 +1536,14 @@ function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } 
 }
 // Why a torrent another Mote lists is not played from it (a bridge that says so: `/state` `fromMotes.why`), kept up by
 // updateLive's tick. Empty and hidden otherwise.
-function whyNotLine (hh) {
-  const el = h('p', { class: 'small whynot', data: { wn: hh }, hidden: true })
+function whyNotLine (hh, i = null) { // i: the one file it is about
+  const el = h('p', { class: 'small whynot', data: { wn: hh, ...(i == null ? {} : { wi: String(i) }) }, hidden: true })
   paintWhyNot(el)
   return el
 }
 function paintWhyNot (el) {
   const hh = el.dataset.wn
-  const w = engine.mode === 'bridge' ? whyNot(cacheTorrent(hh)?.fromMotes, listerOf(R.list, R.listings, hh)) : null
+  const w = engine.mode === 'bridge' ? whyNot(cacheTorrent(hh)?.fromMotes, listerOf(R.list, R.listings, hh), completeHere(cacheTorrent(hh), el.dataset.wi ? +el.dataset.wi : null)) : null
   const sig = JSON.stringify(w)
   if (el.dataset.sig === sig) return
   el.dataset.sig = sig; el.hidden = !w
@@ -1551,7 +1552,7 @@ function paintWhyNot (el) {
 async function whyNotAct (id, hh) {
   if (id === 'how') { confirmBox(LTEXT.howAsk, howLines(listerOf(R.list, R.listings, hh)).map(t => h('p', {}, t)), []); return }
   if (id === 'on') try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info) } catch (e) { toast(e.message || 'not saved', 'bad') }
-  if (id === 'again') await Promise.all(R.list.filter(x => R.listings.get(x.id)?.torrents.some(t => t.infoHash === hh)).map(x => askListing(x.id)))
+  if (id === 'again') await Promise.all(againOf(R.list, R.listings, R.status, hh, cacheTorrent(hh)?.fromMotes?.why).map(x => askListing(x.id)))
   await refreshCache(); paintWhyNots()
 }
 const paintWhyNots = () => { for (const el of view.querySelectorAll('[data-wn]')) paintWhyNot(el) }
@@ -1699,7 +1700,7 @@ const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 const docsLink = (text, page, anchor, k) => h('a', { class: 'link', href: docsHref(page, anchor), target: '_blank', rel: 'noopener', data: { pad: 'no', ...(k && { k }) } }, text)
 
 // The build for one system: install steps, the download, and every other build because the
-// user-agent guess can be wrong. Shared by the home panel and the dialog. onPick(id) switches.
+// user-agent guess can be wrong. onPick(id) switches.
 function bridgeGuide (id, onPick) {
   const b = BUILDS[id]
   const out = []
@@ -1727,7 +1728,9 @@ async function bridgeHelp (pick) {
   const body = id === 'ios'
     ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
     : [bridgeGuide(id, repick)]
-  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
+  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), id !== 'ios' && elsewhere(location.hostname) && h('p', { class: 'notice' }, elsewhere(location.hostname)), ...body,
+    h('p', { class: 'hint' }, id !== 'ios' && !elsewhere(location.hostname) && [words(FRONT_TEXT.corner), ' '], frontDoc(FRONT_TEXT.bridgeHow)),
+    ['ios', 'android'].includes(id) && h('p', { class: 'hint' }, FRONT_TEXT.remote.before, frontDoc(FRONT_TEXT.remote.link), FRONT_TEXT.remote.after),
     h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
 }
@@ -1741,7 +1744,7 @@ function installState () {
   return installOffer({ prompt: !!INST.prompt, standalone: standalone(), installed: INST.installed, dismissed: INST.dismissed, platform })
 }
 const noticeFor = view => bridgeNotice({
-  bridge: engine.mode === 'bridge', looking: LOOK.on, platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported()
+  bridge: engine.mode === 'bridge', looking: LOOK.on, platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: view === 'home' && nothingHere()
 })
 
 // Probe for the bridge again: after "I've started it", or when another tab of this page paired.
@@ -1796,30 +1799,123 @@ const noBridge = (...said) => h('p', { class: 'quietline' }, ...(LOOK.on ? [h('s
 // The bridge opens its pairing link in a new tab; that tab saves the pairing and this one hears it.
 addEventListener('storage', e => { if (e.key === PAIRING_KEY && e.newValue && engine.mode !== 'bridge') recheckBridge().then(() => LOOK.start()) })
 
-// The home screen without a bridge: getting it comes first, the open box second.
-function bridgePanel (kind, pick = platform) {
-  const msg = h('span', { class: 'msg', role: 'status' })
+// "I've started it": looks for the bridge again, and says so beside the button when there is none.
+function startedButton () {
+  const msg = h('span', { class: 'small', role: 'status' })
   const again = h('button', {
-    class: 'btn sec',
+    class: 'link',
     type: 'button',
+    data: { pad: 'target', k: 'front-again' },
     onclick: async () => {
       again.disabled = true; msg.textContent = 'Looking for the bridge…'
       const found = await recheckBridge()
-      if (!found && document.contains(again)) { again.disabled = false; msg.textContent = recheckMessage(false) }
+      if (!found && document.contains(again)) { again.disabled = false; msg.textContent = recheckMessage(false); if ([document.body, view].includes(document.activeElement)) again.focus() }
     }
-  }, 'I’ve started it')
-  const panel = h('section', { class: 'bridgefirst', 'aria-labelledby': 'bf-h' },
-    h('h1', { id: 'bf-h' }, 'get the bridge'),
-    h('p', { class: 'lead' }, NOTICE_TEXT[kind]),
-    h('p', {}, BRIDGE_ABOUT, ' ', docsLink('How the bridge works', 'bridge')),
-    bridgeGuide(BUILDS[pick] ? pick : null, k => { const next = bridgePanel(kind, k); panel.replaceWith(next); next.querySelector('.for')?.focus() }),
-    h('div', { class: 'recheck' }, again, msg))
-  return panel
+  }, FRONT_TEXT.started)
+  return { again, msg }
 }
-function declineBlock () {
-  return h('section', { class: 'decline' },
-    h('button', { class: 'link', type: 'button', onclick: () => { lib.setPref(PREF, 1); showSection(pageRoute(), { quiet: true }); $('#open-q')?.focus() } }, 'continue without the bridge'),
-    h('span', {}, ' · ' + NOTICE_TEXT.decline))
+
+/* the front page (front.js decides and words it) */
+
+const FRONT = { form: null, busy: null, widths: FRONT_COLS.map(([w, n]) => [matchMedia(`(min-width: ${w}px)`), n]) }
+for (const [mq] of FRONT.widths) mq.addEventListener('change', () => { if (view.querySelector('.fr-tiles')) refreshSection(true) })
+const newTab = (text, to) => h('a', { class: 'link', href: to, target: '_blank', rel: 'noopener', data: { pad: 'no' } }, text)
+const words = list => list.map(x => x.b ? h('b', {}, x.b) : x.code ? h('span', { class: 'mono' }, x.code) : x)
+const frontDoc = l => docsLink(l.text, l.page)
+function declineBridge () {
+  lib.setPref(PREF, 1)
+  showSection(pageRoute(), { quiet: true })
+  ;(byFocusKey('k:front-get') || view).focus({ preventScroll: true })
+}
+const getBridge = () => h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-get' }, onclick: () => bridgeHelp() }, FRONT_TEXT.get)
+const withoutBridge = (text = FRONT_TEXT.declineLong) => h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-without' }, onclick: declineBridge }, text)
+
+// Words with ' · ' between them; what is false is left out.
+const dotted = (...kids) => kids.filter(Boolean).flatMap((k, i) => i ? [' · ', k] : [k])
+// The field for a link and the line under it; without the field (box) only what works there. A redraw keeps the field
+// as it stands, with what is being typed.
+function linkBox ({ whole, box }, quiet) {
+  if (box && !FRONT.form?.isConnected) FRONT.form = openForm()
+  return [box && FRONT.form, quiet,
+    h('p', { class: 'hint' }, dotted(
+      box && h('button', { class: 'link', type: 'button', onclick: chooseFile }, FRONT_TEXT.choose),
+      box && h('button', { class: 'link', type: 'button', title: FRONT_TEXT.sampleNote, 'aria-description': FRONT_TEXT.sampleNote, data: { pad: 'no' }, onclick: () => openMagnet(DEMO) }, FRONT_TEXT.sample),
+      h('a', { class: 'link', href: href.backup() }, FRONT_TEXT.import),
+      frontDoc(FRONT_TEXT.how), !whole && h('a', { class: 'link', href: href.about() }, FRONT_TEXT.about)))]
+}
+function frontBridge (p) {
+  const line = (...kids) => h('p', { class: 'fr-quiet' }, dotted(...kids))
+  const remote = p.remote && h('p', { class: 'fr-quiet' }, p.remote.before, frontDoc(p.remote.link), p.remote.after)
+  const top = [h('h2', { id: 'fr-bridge' }, p.title), h('p', {}, p.lead), p.required && h('p', { class: 'notice' }, p.required)]
+  if (p.state === 'ios') return [...top, remote]
+  if (p.state === 'connected') return [...top, line(FRONT_TEXT.connected, h('a', { class: 'link', href: href.bridge(), data: { pad: 'target' } }, FRONT_TEXT.connectedLink))]
+  if (p.state === 'looking') return [...top, noBridge()]
+  if (p.state === 'folded') return [...top, line(getBridge()), p.place && line(p.place)]
+  const { again, msg } = startedButton()
+  const b = p.button
+  return [...top,
+    h('p', { class: 'fr-go' }, b.href
+      // the file, and what to do with it: the steps come with the press
+      ? h('a', { class: 'btn', href: b.href, download: '', data: { pad: 'no', k: 'front-go' }, onclick: () => { bridgeHelp(platform) } }, b.text)
+      : h('button', { class: 'btn', type: 'button', data: { pad: 'target', k: 'front-go' }, onclick: () => bridgeHelp() }, b.text)),
+    p.place && line(p.place),
+    line(p.others && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), p.started && again, p.decline && withoutBridge(FRONT_TEXT.decline)),
+    p.started && h('p', { class: 'fr-msg' }, msg)]
+}
+function frontTile (x) {
+  const inside = [h('b', {}, x.name), h('span', { class: 'fr-line' }, x.tagline)]
+  if (x.installed) return h('a', { class: 'fr-tile', href: href.plugins(), data: { pad: 'no', k: 'front-pl:' + x.id } }, inside, h('span', { class: 'fr-state' }, FRONT_TEXT.installed))
+  // installing is for the person at the screen, never a remote's (as in settings, plugins)
+  return h('button', { class: 'fr-tile', type: 'button', title: FRONT_TEXT.see, data: { pad: 'no', k: 'front-pl:' + x.id }, 'aria-disabled': FRONT.busy ? 'true' : null, onclick: () => frontPlugin(x.id) },
+    inside, h('span', { class: 'fr-state' }, FRONT.busy === x.id ? FRONT_TEXT.seeing : ''))
+}
+const frontPlugins = p => h('section', { class: 'fr-plugins', 'aria-labelledby': 'fr-plugins' },
+  h('div', { class: 'fr-head' }, h('h2', { id: 'fr-plugins' }, FRONT_TEXT.plugins), h('p', {}, FRONT_TEXT.pluginsLead, ' ', frontDoc(FRONT_TEXT.pluginsHow))),
+  h('div', { class: 'fr-tiles', style: { gridTemplateColumns: `repeat(${p.cols}, minmax(0, 1fr))` } }, p.list.map(frontTile),
+    h('a', { class: 'fr-tile more', href: href.plugins(), style: { gridColumn: `span ${p.span}` }, data: { pad: 'no', k: 'front-more' } }, p.more)))
+
+const ownRepo = () => PL.repos.find(x => canonRepo(x.repo.address) === canonRepo(SUGGESTED_REPO))
+// The press that adds Mote's own repository (as "add it" does in settings) and opens the consent dialog for one plugin
+// of it. Nothing is installed here.
+async function frontPlugin (id) {
+  if (FRONT.busy) return
+  const at = pageHash()
+  const redraw = () => { if (pageHash() === at) refreshSection(true) }
+  FRONT.busy = id; redraw(); say(FRONT_TEXT.seeing)
+  try {
+    if (!ownRepo()) await addRepo(SUGGESTED_REPO)
+    const r = ownRepo()
+    // read now, and again when the last time this plugin could not be
+    if (r && !pluginIn(r, id).entry) await (r.loading ? r.reading : loadRepo(r))
+    if (pageHash() !== at || !$('#modal').hidden) return // the user went on
+    const { entry, error } = pluginIn(r, id)
+    if (entry) await installFromRepo(r, entry)
+    else toast(error, 'bad')
+  } finally { FRONT.busy = null; drawFrontButtons() }
+}
+// The tiles again as they were: also under the dialog that is open now, which hands the focus back to one of them.
+function drawFrontButtons () {
+  for (const b of view.querySelectorAll('button.fr-tile')) { b.removeAttribute('aria-disabled'); setText(b.querySelector('.fr-state'), '') }
+}
+
+const nothingHere = () => !lib.all().length && !merged().remote.size
+const frontFacts = about => ({
+  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), host: location.hostname, cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
+})
+/** The front page's children, or null where home shows the library. */
+function frontView (about = false, quiet = null) {
+  const m = frontModel(frontFacts(about))
+  if (!m) return null
+  const plugins = m.plugins && frontPlugins(m.plugins)
+  if (!m.whole) return [h('section', { class: 'welcome' + (plugins ? ' with-parts' : '') }, linkBox(m, quiet)), plugins && h('div', { class: 'front' }, plugins)]
+  return [h('div', { class: 'front' },
+    h('div', { class: 'fr-top' },
+      h('section', { class: 'fr-lead' }, h('h1', {}, FRONT_TEXT.title), h('p', {}, m.lead), linkBox(m, quiet)),
+      h('section', { class: 'fr-bridge', 'aria-labelledby': 'fr-bridge' }, frontBridge(m.bridge))),
+    plugins,
+    h('footer', { class: 'fr-foot' },
+      h('p', {}, dotted(FRONT_TEXT.open, newTab(SOURCE.repo.replace('https://', ''), SOURCE.repo))),
+      h('p', {}, dotted(FRONT_TEXT.privacy, frontDoc(FRONT_TEXT.privacyLink))), about && h('p', { class: 'fr-credits' }, FRONT_TEXT.credits)))]
 }
 function codeBlock (code) {
   const btn = h('button', { class: 'link', onclick: async () => { try { await navigator.clipboard.writeText(code); btn.textContent = 'Copied' } catch { toast('Could not copy. Select the text instead.', 'bad') } } }, 'Copy')
@@ -1911,7 +2007,7 @@ async function fillArt () {
   }))
 }
 const KIND_LABEL = { movie: 'movie', series: 'series', episode: 'episode', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', other: 'files' }
-const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'audiobooks', 'book', 'files', 'disk'])
+const SECTION_VIEWS = new Set(['home', 'about', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'audiobooks', 'book', 'files', 'disk'])
 const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
@@ -2280,6 +2376,7 @@ function showSection (r, { quiet = false } = {}) {
     case 'book': kids = bookView(c, r.id); break
     case 'files': kids = filesView(items); break
     case 'disk': kids = diskView(); break
+    case 'about': kids = frontView(true); break
     default: kids = homeView(c, items)
   }
   if (STRIP.draws === draws) renderSubnav(null)
@@ -2356,7 +2453,7 @@ function rememberOrigin () {
 
 function openForm () {
   return h('form', { class: 'omni', data: { pad: 'no' }, onsubmit: e => { e.preventDefault(); const i = e.target.q; const v = i.value; i.value = ''; openInput(v) } },
-    h('input', { name: 'q', id: 'open-q', placeholder: 'Magnet link or info-hash', 'aria-label': 'Magnet link or info-hash', autocomplete: 'off', spellcheck: 'false' }),
+    h('input', { name: 'q', id: 'open-q', data: { k: 'open-q' }, placeholder: 'Magnet link or info-hash', 'aria-label': 'Magnet link or info-hash', autocomplete: 'off', spellcheck: 'false' }),
     h('button', { class: 'btn', type: 'submit' }, 'open'))
 }
 const chooseFile = () => $('#file-input').click()
@@ -2440,17 +2537,15 @@ const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.t
 function homeView (c, items) {
   const notice = noticeFor('home')
   if (notice === 'looking' && !engine.supported()) return [noBridge()]
-  if (notice === 'panel') return [bridgePanel('panel'), declineBlock()]
-  if (notice === 'required') return [bridgePanel('required')]
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
-  const quiet = notice === 'looking' ? noBridge() : (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
-  const welcome = () => [h('section', { class: 'welcome' }, openForm(), quiet,
-    h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
-      h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
-      h('button', { class: 'link', type: 'button', data: { pad: 'no' }, onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
-      h('a', { class: 'link', href: href.backup() }, 'import a library'), ' · ',
-      docsLink('how this works', 'getting-started')))]
-  if (!items.length && !merged().remote.size) return welcome()
+  // without the bridge a library stays what home shows, under one line
+  const quiet = notice === 'looking'
+    ? noBridge()
+    : notice === 'banner' || notice === 'required'
+      ? h('p', { class: 'notice bridgebar wide' }, NOTICE_TEXT[notice], ' ', getBridge(), notice === 'banner' && [' · ', withoutBridge()])
+      : (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
+  const front = frontView(false, quiet)
+  if (front) return front
   // continue and recently played: the library's own (the next episode is never one only another bridge has),
   // none while a bridge's library alone is shown
   const own = remoteFilter() ? null : localCat()
@@ -2468,8 +2563,8 @@ function homeView (c, items) {
     const recent = items.slice(0, 12)
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
   }
-  // nothing here, and the linked libraries list nothing the collection shows (a PDF): the way in, as on a first visit
-  if (!out.length) return welcome()
+  // nothing here, and the linked libraries list nothing the collection shows (a PDF): the way in
+  if (!out.length) return [h('section', { class: 'welcome' }, linkBox({ whole: false, box: true }, quiet))]
   return quiet ? [quiet, ...out] : out
 }
 
@@ -2886,7 +2981,7 @@ function movieView (c, id) {
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(lineItem(mv))),
         healthLine(first.h, { need: versionNeed(v), local: !!refMark(first.h, first.i) }),
-        whyNotLine(first.h),
+        whyNotLine(first.h, v.parts.length === 1 ? first.i : null),
         mediaAbout('movie', mv),
         ...movieState(mv),
         // a source's words, unless what was looked up goes first (mediaAbout shows them then, after its own)
@@ -6557,7 +6652,7 @@ async function offerPackage (pkg, source, opts = {}) {
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
     hand && h('label', { class: 'opt', for: 'pin-data' }, hand, model.dataChoice),
     hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
-  ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', run: go }])
+  ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', padNo: true, run: go }])
   label()
 }
 
@@ -6618,7 +6713,8 @@ async function repoFetch (url, max) {
   if (truncated) throw new Error(`${url.split('/').pop()} is too large`)
   return bytes
 }
-async function loadRepo (r) {
+function loadRepo (r) { r.reading = readRepo(r); return r.reading }
+async function readRepo (r) {
   const done = refreshRepo(r, async () => {
     // the ref resolved to one commit first; the listing, the install and the consent all use it
     const { list, commit } = await readPinned(r.repo, repoFetch)
@@ -8550,9 +8646,9 @@ LOOK.start()
 // the search index is built when the page is idle, so the first search does not pay for it
 ;(window.requestIdleCallback || setTimeout)(() => lib.warmSearch())
 if (!engine.supported() && held?.kind !== 'bridge') {
-  // no in-page streaming here (plain http): the bridge is the only way, so that is all this shows
+  // no in-page streaming here (plain http): the bridge is the only way, so home (or #/about) is all this shows
   renderTabs(parseRoute(''))
-  view.replaceChildren(...homeView(cat(), lib.all()))
+  view.replaceChildren(...(parseRoute(location.hash).view === 'about' ? frontView(true) : homeView(cat(), lib.all())).filter(Boolean))
   if (held) { const link = held; held = null; openLink(link) }
 } else {
   await route()
