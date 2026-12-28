@@ -25,8 +25,8 @@ album; what they may be used for could not be shown clearly enough, so they are 
 | D.O.A. (1950), Gulliver's Travels (1939), His Girl Friday (1940), Rain (1932), The Strange Love of Martha Ivers (1946), The Stranger (1946), Suddenly (1954) | copyright not renewed | Wikipedia, List of films in the public domain in the United States, each with its source |
 | Dressed to Kill (1946), Sherlock Holmes and the Secret Weapon (1943) | copyright not renewed | Wikipedia, Sherlock Holmes (1939 film series) |
 
-Checked in December 2026. Left out: The Cabinet of Dr. Caligari (3.0.0 had it; this copy has no H.264 file, so a browser may show no
-picture), Scarlet Street (named as public domain, but no reason given), silent films whose copy has a score of unknown origin, and films with no source for their
+Checked in December 2026. Left out: The Cabinet of Dr. Caligari (3.0.0 had it; this copy lists no file that browsers
+surely play), Scarlet Street (named as public domain, but no reason given), silent films whose copy has a score of unknown origin, and films with no source for their
 status or with somebody claiming them, and films whose own copyright ended while the play or novel behind them is still protected
 (Life with Father, Beat the Devil, Algiers, The Animal Kingdom and others). Second Chorus is left out too: it is widely called
 public domain, but we found no source for its renewal records that could be cited. A film goes in only with a reason that can be shown.
