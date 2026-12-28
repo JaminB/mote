@@ -228,7 +228,15 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
       addRows(r, items)
     }
     r.err = null
-    r.loading = (ask ? keep.ask(key, reuse, since => source(src).list(list, { since })) : keep.read(key))
+    // "since" only through the bridge: in a browser that header makes a request the site did not agree to
+    const askSite = async since => {
+      let status = 0
+      try { return await source(src).list(list, { since: page?.bridge?.() ? since : null, answered: s => { status = s } }) } catch (err) {
+        // an answer nobody can read is an answer: the site was asked
+        throw status && !err.status ? Object.assign(err, { status }) : err
+      }
+    }
+    r.loading = (ask ? keep.ask(key, reuse, askSite) : keep.read(key))
       .then(take, async err => {
         r.err = String(err.message || err).slice(0, 200)
         take(await keep.read(key).catch(() => null))
@@ -239,7 +247,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   }
   function listOf (src, list) {
     const k = src + '/' + list
-    if (!lists.has(k)) lists.set(k, { items: [], page: 0, more: false, err: null, loading: null, found: new Map(), done: new Set(), failed: new Map(), rec: null, opened: false })
+    if (!lists.has(k)) lists.set(k, { items: [], page: 0, more: false, err: null, loading: null, found: new Map(), done: new Set(), rec: null, opened: false })
     return lists.get(k)
   }
   // The tab's shelves that were not read yet, one after another; the page is told of each as it arrives, and a
@@ -317,7 +325,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   // newer ones once the site may be asked again.
   function keptView (src, list, q, r) {
     const def = pkg.sources[src]
-    const head = [{ type: 'heading', level: 2, text: q.label, ...(r.items.length ? { count: r.items.length } : {}) }, ...(q.about ? [{ type: 'text', tone: 'dim', size: 'small', text: q.about }] : [])]
+    const head = [{ type: 'heading', level: 2, text: q.label, ...(q.about ? { about: q.about } : {}), ...(r.items.length ? { count: r.items.length } : {}) }]
     if (r.loading) head.push({ type: 'text', tone: 'dim', text: `asking ${def.name}…` })
     const rows = r.items.length
       ? [{
@@ -435,16 +443,14 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     if (completing.has(at)) return completing.get(at)
     const work = (async () => {
       if (kept) {
-        const again = r.failed.get(key)
-        if (again > clockNow()) throw new PluginError('limit', `${pkg.sources[src].name} did not give this one. Try again at ${clockWords(again, clockNow())}.`)
-        await keep.mayFetch(keepKey(src, list), kept.reuse, t => `${pkg.sources[src].name} asked for a pause. Try again at ${clockWords(t, clockNow())}.`)
+        await keep.mayFetch(keepKey(src, list), key, kept.reuse, (t, busy) => `${pkg.sources[src].name} ${busy ? 'asked for a pause' : 'did not give this one'}. Try again at ${clockWords(t, clockNow())}.`)
       }
       let full
       try {
         full = await resolve({ source: src, fields: f }, kept ? {} : { signal })
       } catch (err) {
         if (wasStopped(err, signal)) throw err
-        if (kept) { r.failed.set(key, clockNow() + kept.reuse * 1000); await keep.rest(keepKey(src, list), kept.reuse, err).catch(() => {}) }
+        if (kept) await keep.missed(keepKey(src, list), key, kept.reuse, err).catch(() => {})
         if (!f.infoHash) throw err
         return f
       }

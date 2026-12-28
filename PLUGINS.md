@@ -318,7 +318,7 @@ and a site that does not allow cross-origin use (the Internet Archive's thumbnai
 picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
 `{ play: { h, i }, at }` (needs `player.control`). A `shelf`, `tile` or `detail` may be `square` or `portrait` (2:3); a
-`shelf` may have a line under its heading (`about`) and, while it has no tiles yet, `waiting`: empty tiles, and these words
+`shelf` or a `heading` may have a line under it (`about`), and a shelf, while it has no tiles yet, `waiting`: empty tiles, and these words
 for screen readers. `poster:` images and `{ page }` links are for the shelves Mote draws from source definitions.
 
 When a screen is drawn again (after an `event`, or by `ui.refresh()`), Mote keeps what the user changed in a named

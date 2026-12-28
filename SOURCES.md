@@ -161,10 +161,12 @@ A **list** takes these as well:
 
 **A site that wants few requests.** With `reuse`, Mote keeps the answer in this browser, with its own notes about the
 plugin: every tab and every reload uses it until it is that old, and only then may the site be asked again, with
-`if-modified-since`. Two tabs never ask at the same time. After an error the list waits twice as long, after a 429 or 503
-four times, and says when it may be asked again; nothing is tried again by itself. An item's address asks nothing: a title
-that is not kept is no longer listed. A `.torrent` is fetched only when the user plays or adds that item, once, also
-after a reload; one that failed waits for `reuse`, and a 429 or 503 for one rests all of them.
+`if-modified-since` when the bridge asks. Two tabs never ask at the same time. After an error of the site the list waits
+twice as long, after a 429 or 503 four times; when the site never answered (offline, the bridge busy), five minutes. The
+shelf says when it may be asked again; nothing is tried again by itself. An item's address asks nothing: a title that is
+not kept is no longer listed. A `.torrent` is fetched only when the user plays or adds that item, once, also after a reload;
+one that failed waits as the list does, also after a reload. A 429 or 503, for the list or for a `.torrent`, stops both. The
+rows are kept without their file lists; an answer over 1 MiB is refused.
 
 **Titles written into the definition.** A list with `items` instead of `request` asks no site: 1 to 50 objects of
 standard fields, each with a `title` and an `infoHash`, checked like the fields of an answer. Besides `items` it takes

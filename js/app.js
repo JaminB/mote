@@ -88,7 +88,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -5807,6 +5807,10 @@ async function sourceResult (pid, x, provider) {
   if (!link) throw new Error('no torrent for this result')
   return { magnet: link.magnet, fields }
 }
+const sharingOf = createSharing({
+  known: hash => { const e = HL.cache.get(hash); return e && e.facts.state !== 'pending' ? e.facts.s ?? null : undefined },
+  check: async hash => { if (!await healthForPlugins.available()) throw new Error('off'); await healthForPlugins.check([hash]) }
+})
 const pageActions = {
   // a tab of shelves got another one: drawn again only while it is still the one on screen
   changed: (pid, tab) => { const r = pageRoute(); if (r.view === 'plugin' && r.pid === pid && r.tab === tab) showPluginTab(r) },
@@ -5817,10 +5821,7 @@ const pageActions = {
   sharing: (fields, pid, tab) => {
     const hash = fields.infoHash
     if (engine.mode !== 'bridge' || HL.on === false || !holdsHealth(PL.host.get(pid)?.rec.granted) || carriesOwn(sourceLink(fields, rulesOf(pid)))) return null
-    const known = HL.cache.get(hash)
-    if (known && known.facts.state !== 'pending') return known.facts.s ?? null
-    healthForPlugins.available().then(on => on && healthForPlugins.check([hash])).then(() => pageActions.changed(pid, tab), () => {})
-    return 'asking'
+    return sharingOf(hash, () => pageActions.changed(pid, tab))
   },
   // as a share link that says play: it starts as soon as its files are known
   play: (fields, pid) => { S.autoplay = { hash: fields.infoHash, idx: null }; return pageActions.open(fields, pid) },
@@ -6450,7 +6451,7 @@ function fillProvider (sec, s, text, rec) {
   const btn = !button ? null
     : button === 'check' ? h('button', { class: 'link hsort', type: 'button', data: { k: 'hcheck:' + s.pid + ':' + s.id }, onclick: () => { rec.healthAsked = true; rerenderProvider(s, text) } }, 'check health')
       : h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
-  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name), btn && h('span', { class: 'acts' }, btn))
+  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, fromWords(s.label, s.name)), btn && h('span', { class: 'acts' }, btn))
   const state = providerState(rec)
   if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
