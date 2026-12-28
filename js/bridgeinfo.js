@@ -256,6 +256,59 @@ export function meetNote (info) {
   return `answering on UDP port ${m.port} · ${heard}`
 }
 
+const isDoor = d => d !== null && typeof d === 'object' && !Array.isArray(d) && typeof d.on === 'boolean'
+/** `door` of GET /bridge, or null: an older bridge does not have it, and some never open one. */
+export const doorOf = info => isDoor(info?.door) ? info.door : null
+export const DOOR_LABEL = 'browsers on this computer'
+export const CLOSE_OUT = 'new pairing, and close this computer’s browsers out too'
+/**
+ * The control for browsers that connect by themselves (GET /bridge `door`, 0.10.2), or null where there is none: an older
+ * bridge, or one that never opens a door. now: Unix seconds. -> { on, help, lines, again: a "try again", out: CLOSE_OUT stands under it }
+ */
+export function doorModel (info, now) {
+  const d = doorOf(info)
+  if (!d) return null
+  const lines = []
+  const last = Array.isArray(d.last) ? d.last.filter(Number.isSafeInteger) : []
+  const again = d.on && !d.open && d.why === 'ports'
+  if (d.unreadable === 'settings.json') lines.push('The bridge could not read its settings, so none gets in until it starts again.')
+  else if (d.unreadable) lines.push('The bridge could not use the file this choice is kept in, so it is off until you turn it on again.')
+  if (!d.on) lines.push('Browsers that are already connected stay connected.')
+  else if (d.why === 'untold') lines.push('It starts once a page here has shown you the notice about it.')
+  if (again) lines.push('None of its three ports is free, so none gets in now.')
+  if (d.on && Array.isArray(d.inUse)) for (const p of d.inUse) if (Number.isInteger(p)) lines.push(`Port ${p} was in use by another program. That can be the Mote bridge of another user of this computer.`)
+  if (last.length) {
+    const s = Math.max(0, now - Math.max(...last))
+    lines.push(`browsers connected by themselves: ${last.length >= 8 ? '8 or more' : last.length}, last ${s < 60 ? 'just now' : fmtUptime(s) + ' ago'}`)
+  }
+  return { on: d.on, help: 'Every browser of your user account here connects at mote.watch without the link; one that was never paired, after one press.', lines, again, out: !d.on }
+}
+
+/**
+ * The dialog for a new pairing. here: this page can ask the door (door.js mayAsk).
+ * -> { lines, out: the second choice is offered, back: this page connects again by itself, after: the message when it is done }
+ */
+export function pairingPlan (info, here) {
+  const d = doorOf(info)
+  const why = 'Use this if the bridge’s link reached someone it should not have.'
+  const link = 'The bridge restarts and opens its new pairing link on its own computer.'
+  const after = 'The bridge has a new pairing link. Open it from the bridge’s computer to pair this page again.'
+  if (!d) return { lines: ['Every page paired with this bridge, this one included, loses it. ' + why, link], out: false, back: false, after }
+  const back = d.open === true && here
+  return {
+    lines: [
+      'Every page paired with this bridge loses it. Sharing links, paired Motes and remotes stay: remove those under devices. ' + why,
+      d.open !== true ? link : back ? 'This page connects again by itself; other browsers on this computer ask once before they do.' : 'Browsers on this computer ask once before they connect again. For this page, start the bridge again on its computer: it opens the link.',
+      `With “${CLOSE_OUT}” none connects by itself any more. The new link opens in your default browser.`
+    ],
+    out: true,
+    back,
+    after: d.open === true ? 'The bridge has a new pairing. Start the bridge again on its computer: it opens the link.' : after
+  }
+}
+/** What to say when a new pairing failed. doorShut: the answer said that the door is off all the same. */
+export const pairingFailed = (words, doorShut) => doorShut ? words + ' The pairing is the old one, but browsers on this computer no longer connect by themselves.' : words
+
 // A saved value as the text box shows it ('' = the default / no limit).
 function toInput (kind, v) {
   if (kind === 'toggle') return !!v
