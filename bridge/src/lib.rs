@@ -45,8 +45,8 @@ mod relay_pull;
 mod remotes;
 mod settings;
 mod share;
-#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
-mod signature;
+#[allow(dead_code)] // android/bridge-jni asks it too
+pub mod signature;
 mod space;
 mod ssdp;
 mod steady;
