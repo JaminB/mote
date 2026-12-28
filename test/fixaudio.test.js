@@ -118,24 +118,80 @@ describe('PcmPlayer with cells', () => {
     for (let i = 0; i < 12; i++) expect(player.chunks.get(i).buf.length).toBe(96000)
     player.destroy()
   })
-  // sound stored `behind` s after its picture: a run lacks what is stored past the end of its slice
-  const stored = behind => {
-    let tail = 0
-    return { read: r => { tail = r.tail }, make: args => { const x = sound(args); const n = Math.round((+args[args.indexOf('-t') + 1] - 0.1 + tail - behind) * 48000) * 4; return n < x.length ? x.slice(0, Math.max(4, n)) : x } }
+  // A film whose sound is stored `behind` s after its picture, with holes [from, to] in it: a run has no sound that is
+  // stored past the end of its slice, and ends with the last there is.
+  const film = (behind, holes = []) => {
+    let end = 0
+    const there = t => t >= 0 && !holes.some(([a, b]) => t >= a && t < b)
+    const make = args => {
+      const x = sound(args); const y = new Int16Array(x.buffer); const from = +args[args.indexOf('-ss') + 1]; let last = 0
+      for (let k = 0; k < y.length / 2; k++) { const t = from + k / 48000; if (there(t) && t + behind < end) last = k + 1; else y[2 * k] = y[2 * k + 1] = 0 }
+      return x.slice(0, Math.max(1, last) * 4)
+    }
+    return { there, read: r => { end = r.b + r.tail }, make }
   }
+  // every tenth of a second to 60 s: is the film's sound in its place?
+  const lost = (player, there) => { let n = 0; for (let t = 0.05; t < 60; t += 0.1) { const i = Math.floor(t / 2); const k = Math.round((t - i * 2) * 48000); if (there(t) && left(player, i, k) !== place(i, k)) n++ } return n / 10 }
+  // with chunks of 10 s each read 1 s past its end, as before
+  const before = (behind, there) => { let n = 0; for (let t = 0.05; t < 60; t += 0.1) if (there(t) && t + behind >= 10 * Math.ceil(t / 10) + 1) n++; return n / 10 }
   const tails = reads => reads.map(r => r.tail).filter((x, i, l) => x !== l[i - 1])
-  it('sound stored far behind the picture: reads on once a run ends early, and for the rest of the film', async () => {
-    const { player, reads } = playing(stored(1.5))
-    await player.start(true); await until(() => has(player, 0, 10))
-    expect(tails(reads)).toEqual([0.25, 1, 4])
-    for (let i = 0; i < 10; i++) expect(left(player, i, 95999), `cell ${i}`).toBe(place(i, 95999))
+  it.each([
+    ['0.4 s behind', 0.4, [], 1], ['0.7 s behind, a hole', 0.7, [[21, 33]], 1], ['0.7 s behind, from 8 s on', 0.7, [[0, 8]], 1],
+    ['1.5 s behind, from 7 s on', 1.5, [[0, 7]], 4], ['1.5 s behind, two holes', 1.5, [[13, 17], [30, 41]], 4], ['a hole, then 3 s behind', 3, [[0, 12]], 4]
+  ])('loses no sound that is stored far behind the picture: %s', async (_, behind, holes, tail) => {
+    const { there, ...how } = film(behind, holes); const { player, reads } = playing(how)
+    await player.start(true); await until(() => has(player, 0, 30))
+    expect(lost(player, there)).toBe(0); expect(lost(player, there)).toBeLessThanOrEqual(before(behind, there))
+    expect(player.tail).toBe(tail); expect(reads.length).toBeLessThan(new Set(reads.map(r => r.a)).size + 8) // made again only where it is found out
     player.destroy()
   })
-  it('a hole in the sound: reading on brings nothing, so it stops doing that', async () => {
-    const make = args => { const x = sound(args); return +args[args.indexOf('-ss') + 1] < 3 ? x.slice(0, 48000 * 4) : x }
-    const { player, reads } = playing({ make })
+  it('sound 5 s behind is more than it reads on for: it loses less than before', async () => {
+    const { there, ...how } = film(5); const { player } = playing(how)
+    await player.start(true); await until(() => has(player, 0, 30))
+    expect(lost(player, there)).toBeLessThan(before(5, there)); player.destroy()
+  })
+  it('a hole in the sound: tried once there, then back to 1 s, and tried again at another place', async () => {
+    const { there, ...how } = film(0.1, [[1, 5]]); const { player, video, reads } = playing(how)
     await player.start(true); await until(() => has(player, 0, 10))
-    expect(tails(reads)).toEqual([0.25, 1, 4, 0.25])
+    expect(tails(reads).slice(0, 4)).toEqual([0.25, 1, 4, 1]); expect(player.tail).toBe(1)
+    expect(lost(player, t => there(t) && t < 20)).toBe(0)
+    const at = reads.length; player.chunks.clear(); video.currentTime = 0; await until(() => has(player, 0, 10))
+    expect(tails(reads.slice(at))).toEqual([1]) // the same places again
+    player.destroy()
+  })
+  it('a jump elsewhere while it reads on: that try is over, and the place is not taken for tried', async () => {
+    let stuck = null
+    const how = film(0.1, [[1, 5]]); const read = how.read
+    const { player, video, reads } = playing({ ...how, read: r => { read(r); if (r.tail === 4 && !stuck) { stuck = true; return aborted(r.signal) } } })
+    player.start(true); await until(() => stuck)
+    const at = reads.length; video.currentTime = 100; await until(() => has(player, 50, 60))
+    expect(tails(reads.slice(at))).toEqual([1]); expect(player.short).toBe(null)
+    player.destroy()
+  })
+  it('runs made again count for the converter too', async () => {
+    const { there, ...how } = film(0, [[0, 600]]); let most = 0; let now = 0; let no = 0
+    const { player, video } = playing({ ...how, gate: () => { if (F.made !== no) { no = F.made; now = 0 } most = Math.max(most, ++now) } })
+    player.start(false)
+    for (let t = 0; t < 560; t += 40) { video.currentTime = t; await until(() => has(player, t / 2, t / 2 + 10)) }
+    expect(there(1)).toBe(false); expect(most).toBe(50)
+    player.destroy()
+  })
+  it('a run that has nothing past its end: the next one comes up from silence', async () => {
+    const { player } = playing({ make: args => sound(args).slice(0, Math.floor(+args[args.indexOf('-t') + 1]) * 48000 * 4) })
+    await player.start(true); await until(() => has(player, 0, 4))
+    const starts = [1, 2, 3].filter(i => player.chunks.get(i - 1).after); expect(starts.length).toBeGreaterThan(0)
+    for (const i of starts) expect(left(player, i, 95)).toBeCloseTo(place(i, 95) * 96 / 193, -1)
+    player.destroy()
+  })
+  it('sound of another speed is not joined to', async () => {
+    const { player, video } = playing()
+    await player.start(false); await until(() => has(player, 0, 30)); await tick(30)
+    const i = 20; for (let k = i; k < 40; k++) player.chunks.delete(k)
+    player.chunks.get(i - 1).after ??= player.chunks.get(0).buf
+    video.rate = 1.5; player.wake() // the browser says so a moment later
+    await until(() => player.chunks.get(i))
+    expect(player.chunks.get(i - 1).rate).toBe(1); expect(player.chunks.get(i).rate).toBe(1.5)
+    for (const k of [0, 50]) expect(left(player, i, k)).toBe(place(i, k, 1.5))
     player.destroy()
   })
   it('makes nothing twice in 10 s chunks, where the slice holds no sound, and at the end of the film', async () => {

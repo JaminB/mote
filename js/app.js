@@ -4764,7 +4764,7 @@ function skipAudio (mine) {
   if (mine.fixBtn && !mine.fixing) { mine.fixBtn.hidden = false; mine.fixBtn.textContent = 'fix audio'; mine.fixBtn.disabled = false } // manual retry stays possible
   mine.abort?.abort()
   mine.player?.destroy(); mine.player = null
-  if (mine.fixing) import('./fixaudio.js').then(fx => fx.cancel())
+  if (mine.fixing) import('./fixaudio.js').then(fx => { if (!dockConverts()) fx.cancel() })
   tickTheater(mine)
 }
 
@@ -4827,7 +4827,7 @@ function disposeTheater () {
   tv.loader.swarm.end()
   tv.gone.abort(); tv.abort?.abort()
   tv.player?.destroy()
-  if (tv.fixing) import('./fixaudio.js').then(fx => fx.cancel())
+  if (tv.fixing) import('./fixaudio.js').then(fx => { if (!dockConverts()) fx.cancel() })
   if (tv.opfsName) removeOpfs(tv.opfsName)
   if (tv.video) { tv.video.pause(); tv.video.removeAttribute('src'); tv.video.load() }
   tv = null

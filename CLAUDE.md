@@ -1062,12 +1062,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   same moment can lie some samples off (DTS, TrueHD, 44.1 kHz): each run makes 0.1 s past its end (`OVER`), and the next
   one goes over from that in its first 4 ms (`joinRuns`), whichever of the two came first. A slice
   is read 0.25 s past its last cell; sound can be stored further behind its picture, so a run that ends early is made
-  again with 1 s, then 4 s (`readOn`), kept for the film if it brought more. With 10 s chunks and 1 s, a film with its
-  sound 1.5 s behind lost half a second in every chunk; now none.
-  `PcmPlayer.progress()` is the one progress shape, for the words (`fixStep`) and for a picture of it; its comment names
-  every field. The vendored core says `time=` every half second, or as `-stats_period` asks (0.1 s here); a run of 10 s
-  takes 25 to 100 ms on a PC, so `t` moves only on a slow device.
-  Timed in an earlier version, before the joins and `readOn`: headless Chrome against 10 s chunks, four films on a local server that hands out 1 MB pieces at a set rate, runs
+  again with 1 s, then 4 s (`readOn`), once a place. The film keeps the least that brought the most, never under 1 s
+  again, which is what 10 s chunks read. Measured with the real converter on nine made AC3 films, index every 0.5 s: with
+  the sound 0.7, 1.5 or 3 s behind, with holes in it or beginning late, no sound was missing; 10 s chunks lost 0.5 s a
+  chunk at 1.5 s behind and 2 s at 3 s. At 5 s behind it lost about 7 s in the first minute, 10 s chunks 20 s. A hole
+  can pass for sound that was found (ffmpeg fills it up to what comes after): then 4 s stay, and 1.4 to 1.6 times the
+  film's bytes were read instead of 1.2.
+  Timed in an earlier version, before the joins and `readOn`: headless Chrome against 10 s chunks, four films on a
+  local server that hands out 1 MB pieces at a set rate, runs
   that all held 20 s: for a minute at 1.1 times the film's bitrate 6 of 12 runs stopped with 10 s chunks (8 to 10 s each),
   none of 12 with short runs; at 1.2 times one did, in a disturbed run, and none in its repeat; the sound started 0.2 s
   sooner (median) in both. A made tone in eight films (AC3, E-AC3, DTS, FLAC 7.1, TrueHD, some at
