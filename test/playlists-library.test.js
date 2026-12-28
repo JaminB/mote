@@ -36,7 +36,7 @@ async function onDisk () {
 }
 // repeatable "random" data: hashes that do not pack, titles made of words
 let seed = 1
-const rnd = n => { seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 >>> 0; return (seed ^ (seed >>> 13)) % n >>> 0 }
+const rnd = n => { seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 >>> 0; return ((seed ^ (seed >>> 13)) >>> 0) % n }
 const hex = () => Array.from({ length: 40 }, () => rnd(16).toString(16)).join('')
 const syl = ['ka', 'lo', 'mi', 'ren', 'dor', 'sul', 'ta', 'vee', 'non', 'bri', 'gar', 'el', 'osh', 'pim', 'wen', 'zu', 'fal', 'chi', 'mor', 'est']
 const word = () => Array.from({ length: 1 + rnd(3) }, () => syl[rnd(syl.length)]).join('')
