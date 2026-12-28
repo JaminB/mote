@@ -150,6 +150,33 @@ class BridgeTest {
     assertNull(k.close("x"))
   }
 
+  @Test fun `one that failed and left a thread behind hangs too, until that thread ends`() {
+    val lib = FakeLib(listOf(failed("hung")))
+    val k = keeper(lib)
+    val hung = Started.Failed("hung", "words")
+    lib.state = "failed"
+    lib.stops = failed("hung")
+    assertEquals(hung, k.open("x"))
+    var pauses = 0
+    assertTrue(k.hangs(hung) { pauses++ })
+    assertEquals(20, pauses)
+    pauses = 0
+    assertFalse(k.hangs(hung) { if (++pauses == 2) lib.stops = """{"v":1,"ok":true}""" })
+    assertEquals(2, pauses)
+    assertTrue(k.open("x") is Started.Running)
+  }
+
+  @Test fun `without a place for its files nothing starts`() {
+    val lib = FakeLib()
+    var why: Started.Failed? = Started.Failed("storage", "")
+    val k = BridgeKeeper({ lib }, { val w = why; if (w != null) throw NoPlace(w); config })
+    assertEquals(why, k.open("x"))
+    assertFalse(k.hangs(why!!) { throw AssertionError("nothing to wait for") })
+    assertEquals(emptyList<String>(), lib.calls)
+    why = null
+    assertTrue(k.open("x") is Started.Running)
+  }
+
   @Test fun `a start that takes long is asked again with the very same configuration`() {
     val lib = FakeLib(listOf(failed("timeout"), failed("timeout")))
     var name = 0

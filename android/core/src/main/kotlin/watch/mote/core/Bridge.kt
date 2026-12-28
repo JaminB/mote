@@ -92,7 +92,7 @@ sealed interface Started {
  * The one bridge of this process and who needs it. It starts for the first and stops after the last, so a screen that
  * closes late does not take the bridge from the one that opened meanwhile. [open] and [close] block: never on the main thread.
  */
-class BridgeKeeper(private val library: () -> BridgeLib, private val config: () -> BridgeConfig) {
+class BridgeKeeper(private val library: () -> BridgeLib, private val config: () -> BridgeConfig /* may throw NoPlace */) {
   @Volatile private var lib: BridgeLib? = null // alive() reads it without waiting for a start or a stop
   private var held: Pairing? = null
   private var slow: String? = null // the configuration of a start that still goes on: only the very same one waits for it
@@ -115,6 +115,8 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
       }
     } catch (_: LinkageError) { // no library in the APK for this processor, or one that does not fit
       Started.Failed("library", "")
+    } catch (e: NoPlace) {
+      e.why
     }
     if (answer is Started.Running) held = answer.pairing
     return answer
@@ -131,15 +133,25 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
 
   /**
    * After a failure: the bridge does not come to its end, so every further start fails too, and only the end of the process
-   * frees its port. Gives it [LOOKS] looks with a [pause] between them: not on the main thread.
+   * helps. Gives it [LOOKS] looks with a [pause] between them: not on the main thread, and with the page gone.
    */
   fun hangs(why: Started.Failed, pause: () -> Unit = { Thread.sleep(500) }): Boolean {
     if (why.code !in setOf("storage", "hung")) return false
     repeat(LOOKS) {
-      if (lib?.status()?.let(Json::readObject)?.get("state") != "stopping") return false
+      if (!lingers()) return false
       pause()
     }
     return true
+  }
+
+  /** A part of the last run is still there: its own thread (stopping), or one it left behind when it failed, which only a stop tells. */
+  private fun lingers(): Boolean {
+    val l = lib ?: return false
+    return when (l.status()?.let(Json::readObject)?.get("state")) {
+      "stopping" -> true
+      "failed" -> Started.stopped(l.stop())?.code == "hung" // answers at once
+      else -> false
+    }
   }
 
   /**

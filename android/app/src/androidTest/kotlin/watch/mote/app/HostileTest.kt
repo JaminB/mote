@@ -202,6 +202,23 @@ class HostileTest : OnScreen() {
     until("the press did not reach the link") { now("window.__pressed") == "1" }
   }
 
+  /** A script of the page by itself, without a press: no browser, and a form sends nothing. */
+  @Test fun aScriptAloneOpensNothing() {
+    now("location.href = 'https://example.org/script'; 0")
+    Thread.sleep(1500)
+    now("""(() => {
+      const f = document.createElement('form')
+      Object.assign(f, { method: 'post', action: ${Json.quote(bridge("form"))} })
+      window.__stopped = ''
+      addEventListener('securitypolicyviolation', ev => { window.__stopped = ev.effectiveDirective }, { once: true })
+      document.body.append(f)
+      f.submit()
+    })()""")
+    until("the policy did not stop the form") { now("window.__stopped") == "\"form-action\"" }
+    nothingHappened("a script")
+    assertFalse("the form arrived", FakeBridge.seen.any { "from=form" in it })
+  }
+
   /** Otherwise all of the above would also pass in an app that opens nothing at all. */
   @Test fun aLinkOfThePageOpensInTheBrowser() {
     for (target in listOf("_blank", "_self", "_top")) {

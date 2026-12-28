@@ -8,7 +8,7 @@ import watch.mote.core.Links.Go.STAY
 
 class LinksTest {
   private val token = "0123456789abcdef0123456789abcdef"
-  private fun go(url: String, main: Boolean = true) = Links.decide(url, main, token)
+  private fun go(url: String, main: Boolean = true) = Links.decide(url, main, token, pressed = true)
 
   @Test fun `the page stays`() {
     for (u in listOf("https://appassets.androidplatform.net", Page.HOME, Page.HOME + "docs/?a#b", Page.HOME + "remote/index.html", Page.HOME + "#https://x")) assertEquals(u, STAY, go(u))
@@ -21,6 +21,11 @@ class LinksTest {
   @Test fun `other sites open in the browser`() {
     for (u in listOf("https://github.com/JaminB/mote", "https://example.org/a|b?c=^", "https://example.org:8443#x", "https://a127.example.org./",
       "https://localhost.example.org/", "https://[2001:db8::1]/")) assertEquals(u, BROWSER, go(u))
+  }
+
+  @Test fun `a script by itself opens no browser`() {
+    assertEquals(NOWHERE, Links.decide("https://example.org/", true, token, pressed = false))
+    assertEquals(STAY, Links.decide(Page.HOME, true, token, pressed = false))
   }
 
   @Test fun `what only looks like the page does not stay`() {
@@ -36,7 +41,7 @@ class LinksTest {
       "http://127.0.0.1:43117/x", "http://127.1.2.3/", "http://localhost:43117/", "http://LOCALHOST./", "http://a.localhost/", "http://0.0.0.0/", "http://[::1]:43117/",
       "http://[::]/", "http://[::ffff:7f00:1]/", "http://.:80/", "https://example.org/?t=$token", "https://example.org/${token.uppercase()}",
     )) for (v in listOf(u, u.replace("http://", "https://"))) assertEquals(v, NOWHERE, go(v))
-    assertEquals(BROWSER, Links.decide("https://example.org/$token", true, null))
+    assertEquals(BROWSER, Links.decide("https://example.org/$token", true, null, pressed = true))
   }
 
   @Test fun `no other scheme goes anywhere`() {

@@ -17,11 +17,11 @@ class PageClient(
 ) : WebViewClient() {
   // The page itself is never replaced by anything from elsewhere, also on the ways that do not ask below (a form that posts).
   override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-    if (request.isForMainFrame && Links.decide(request.url.toString(), true, token) != Links.Go.STAY) PageFiles.missing()
+    if (request.isForMainFrame && Links.decide(request.url.toString(), true, token, pressed = false) != Links.Go.STAY) PageFiles.missing()
     else files.loader.shouldInterceptRequest(request.url)
 
   override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-    when (Links.decide(request.url.toString(), request.isForMainFrame, token)) {
+    when (Links.decide(request.url.toString(), request.isForMainFrame, token, request.hasGesture())) {
       Links.Go.STAY -> false
       Links.Go.BROWSER -> { outside(request.url); true }
       Links.Go.NOWHERE -> true

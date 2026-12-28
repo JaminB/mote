@@ -728,7 +728,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The page is loaded only while its bridge runs (another app could take the port): page away, then `stop`; `start`, then page. When
   the bridge breaks down the page goes before a word is shown, and nothing starts again until the user presses.
 * Up to Android 10 other apps can change files on the shared storage, so the cache and kept files lie in `filesDir` there while it
-  has room (`Place`); the choice is made once and written in `filesDir/place`.
+  has room (`Place`); the choice is made once and written in `filesDir/place`. With the chosen one away nothing starts:
+  the bridge would forget its files.
 * The top window opens only the pages in the APK (`Links.decide`); other https sites open in the browser, http and
   everything else nowhere, frames open nothing.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
