@@ -23,8 +23,9 @@
 //        matchpick.js); like use, no identify: { pick } and { use, pick } set no type and settle no doubt
 //   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1: read by the old tag
 //        reader; 2: read by peek.js, complete, whatever it found)
-// `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`, the
-// playlists have keys of their own beside the index (playlist-store.js), written after it.
+// `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`, each
+// playlist is one of its own (playlists.js). Playlists are the store's extras (db.js save): where there is no
+// room for them they stay in memory, so they never keep the rest from being saved (playlistState()).
 //
 // In memory every entry has `files` (the full list once the detail is loaded, else a sparse array
 // holding only the media files, `partial: true`), `m` per file and `cls`, all derived on load and
@@ -34,7 +35,7 @@
 // Before format 3 the whole library was ONE deflate+base64 blob, `mote:library:v1` (v2 payload
 // { v: 2, items, cols, prefs? }; v1 a bare array). It is migrated on load and kept as a backup
 // until both tiers have been written and read back.
-import { Store, FORMAT, PREFIX } from './db.js'
+import { Store, FORMAT, PREFIX, encode } from './db.js'
 import { createDetail, memoryBackend, readOnlyView, thumbKey, withPic } from './detail.js'
 import { createIndex } from './search.js'
 import { parse } from './query.js'
@@ -45,7 +46,6 @@ import { parseFile, classifyTorrent } from './infer.js'
 import { applySupplied, suppliedOf } from './source-fields.js'
 import { markBooks } from './books.js'
 import { PICK_ANY } from './matchpick.js'
-import { PlaylistStore, LIST_PREFIX, listDoc } from './playlist-store.js'
 import { PLAYLIST_LIMITS, refuse, cleanPlaylist, playlistInfo, playlistId, songsOf, holds, makePlaylist, renamePlaylist, addSongs, removeSongs, moveSong } from './playlists.js'
 
 export const LEGACY_KEY = 'mote:library:v1' // the single blob of format 2 and before
@@ -83,8 +83,7 @@ let index = null
 let items = new Map() // infohash -> entry (in memory)
 let tombs = new Map() // infohash -> tombstone document
 let cols = []; let colsU = 0
-let lists = null // the playlists (playlist-store.js), their tombstones too
-let listTimer = null // lists that did not fit are tried again
+let lists = new Map() // playlist id -> its document (playlists.js); never changed in place but for u
 let prefs = {}
 let bad = new Map() // documents that could not be read: written back untouched
 let dirty = new Set() // ids changed in memory, not yet settled into the index store
@@ -94,7 +93,6 @@ let backup = null // { key, fp }: the old blob, kept because the detail tier cou
 let rev = 0
 let timer = null
 let flushing = Promise.resolve()
-const LISTS_AGAIN = 60000
 const listeners = new Set()
 const errorListeners = new Set()
 const stampListeners = new Set()
@@ -312,11 +310,12 @@ function dehydrate (e) {
   return d
 }
 
-const newStore = () => new Store(localStorage, { lock: cfg.lock, room: write => lists.withRoom(write) })
+const newStore = () => new Store(localStorage, { lock: cfg.lock, now: () => Date.now(), optional: (id, doc) => D.isPlaylistId(id) && !D.isTomb(doc) })
 
 // The index document this browser holds for an id, from memory.
 function docFor (id) {
   if (items.has(id)) return dehydrate(items.get(id))
+  if (lists.has(id)) return { ...lists.get(id) }
   if (tombs.has(id)) return { ...tombs.get(id) }
   if (id === D.COLS) return cols.length || colsU ? { h: D.COLS, u: colsU, cols } : null
   return null
@@ -324,6 +323,7 @@ function docFor (id) {
 
 function setU (id, u) {
   if (items.has(id)) items.get(id).u = u
+  else if (lists.has(id)) lists.get(id).u = u
   else if (tombs.has(id)) tombs.get(id).u = u
   else if (id === D.COLS) colsU = u
 }
@@ -346,11 +346,11 @@ function settleAll () { for (const id of dirty) settle(id); dirty.clear() }
 
 // A stored document (loaded, merged from another tab, or received from the bridge) -> memory.
 function adopt (id, doc) {
-  if (!doc) { items.delete(id); tombs.delete(id); index?.remove(id); return }
+  if (!doc) { items.delete(id); lists.delete(id); tombs.delete(id); index?.remove(id); return }
   if (id === D.COLS) { cols = Array.isArray(doc.cols) ? doc.cols : []; colsU = doc.u || 0; return }
-  if (D.isPlaylistId(id)) { // an older page pulled it into the index: saveLists() moves it out
-    const list = listDoc(id, doc)
-    if (list && D.wins(list, lists.get(id))) lists.put(id, list)
+  if (D.isPlaylistId(id)) {
+    const list = D.isTomb(doc) ? null : cleanPlaylist({ ...doc, h: id })
+    if (list) { lists.set(id, list); tombs.delete(id) } else { lists.delete(id); if (D.isTomb(doc)) tombs.set(id, D.tomb(id, doc.u)) }
     return
   }
   if (!HEX40.test(id)) return // a document kind from a newer page: kept in the store, untouched
@@ -365,11 +365,10 @@ function adopt (id, doc) {
 /* --------------------------------------------------------------- load/save */
 
 function reset () {
-  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock }); cols = []; colsU = 0; prefs = {}; bad = new Map(); dirty = new Set()
+  items = new Map(); tombs = new Map(); lists = new Map(); cols = []; colsU = 0; prefs = {}; bad = new Map(); dirty = new Set()
   readOnly = false; mode = 'index'; backup = null; rev++
   index = null
   clearTimeout(timer); timer = null
-  clearTimeout(listTimer); listTimer = null
 }
 
 // A cheap fingerprint of the old blob, so a later load can tell the untouched backup from a blob
@@ -392,7 +391,6 @@ async function readLegacy () {
 export async function load () {
   reset()
   store = newStore()
-  await lists.load()
   const backend = cfg.backend === undefined ? memoryBackend() : cfg.backend
   detail = createDetail(backend, { onError: kind => fail(kind), shed: shedArt })
   let meta
@@ -418,7 +416,6 @@ export async function load () {
     if (legacy?.lib) await absorb(legacy, meta.lg === fingerprint(legacy.raw))
   } else if (legacy?.lib) await migrateLegacy(legacy)
   purge()
-  if (indexedLists().length && mode === 'index') schedule(400)
 }
 
 // Nothing is saved, and the detail store (shared with the index's other readers) is not changed
@@ -496,7 +493,7 @@ async function migrateLegacy (legacy) {
 // Throw away what this tab built and load the index another tab committed.
 async function adoptIndex () {
   items = new Map(); tombs = new Map(); bad = new Map(); dirty = new Set(); index = null
-  cols = []; colsU = 0; backup = null; mode = 'index'
+  cols = []; colsU = 0; lists = new Map(); backup = null; mode = 'index'
   store = newStore()
   let meta
   try { meta = await store.load() } catch (err) { goReadOnly(cfg.backend === undefined ? memoryBackend() : cfg.backend); console.warn('library index unreadable', err) }
@@ -546,7 +543,6 @@ function metaOf () {
 
 function purge (now = Date.now()) {
   for (const [h, d] of tombs) if (D.expired(d, now)) { tombs.delete(h); if (store.get(h)) store.del(h) }
-  for (const [id, d] of lists.docs) if (D.expired(d, now)) lists.drop(id)
 }
 
 export function flush () {
@@ -561,16 +557,10 @@ async function doFlush () {
   settleAll()
   purge()
   if (mode === 'legacy') return writeLegacy()
-  // an edit made here while the other tab's documents were read stays: the next save stamps it over theirs
-  const take = merged => { for (const [id, doc] of merged) if (!dirty.has(id)) adopt(id, doc); if (merged.length) { rev++; emit() } }
+  const waiting = store.held.size
+  const take = merged => { for (const [id, doc] of merged) adopt(id, doc); if (merged.length || store.held.size !== waiting) { rev++; emit() } }
   try {
-    try { take(await store.commit(metaOf())) } catch (err) {
-      // full, with lists an older page left in the index: they are in memory, so they make way too
-      if (!err.quota || !indexedLists().length) throw err
-      take(err.merged)
-      for (const id of indexedLists()) store.del(id)
-      take(await store.commit(metaOf()))
-    }
+    take(await store.save(metaOf()))
     return true
   } catch (err) {
     take(err.merged || [])
@@ -578,25 +568,7 @@ async function doFlush () {
     console.warn('library index not saved', err)
     fail('index')
     return false
-  } finally { await saveLists() }
-}
-
-// Playlist documents in the index: only an older page puts them there (it takes them from the bridge).
-const indexedLists = () => [...store.ids()].filter(D.isPlaylistId)
-
-// After the library, and whether or not it could be saved. Lists that did not fit are tried again after every
-// save and, with nothing to save, once a minute.
-async function saveLists () {
-  clearTimeout(listTimer); listTimer = null
-  if (readOnly || mode === 'legacy') return
-  const was = lists.waiting.size
-  const theirs = await lists.save()
-  if (theirs.length || lists.waiting.size !== was) { rev++; emit() }
-  if (lists.waiting.size || lists.aside.size) listTimer = setTimeout(() => { flushing = flushing.then(saveLists, saveLists) }, LISTS_AGAIN)
-  // moved out of the index once they have a key of their own
-  const moved = indexedLists().filter(id => lists.stored(id))
-  for (const id of moved) store.del(id)
-  if (moved.length) schedule(400)
+  }
 }
 
 function schedule (ms) { clearTimeout(timer); timer = setTimeout(flush, ms) }
@@ -619,15 +591,6 @@ export async function refresh () {
   for (const [id, doc] of merged) if (!dirty.has(id)) adopt(id, doc)
   rev++; emit()
   return merged.length
-}
-
-/** Another tab changed a playlist's key (a storage event). */
-export async function refreshList (key) {
-  if (readOnly || !lists || !key?.startsWith(LIST_PREFIX)) return false
-  const changed = await lists.refresh(key.slice(LIST_PREFIX.length))
-  if (changed) { rev++; emit() }
-  if (lists.waiting.size && !listTimer && mode === 'index') listTimer = setTimeout(() => { flushing = flushing.then(saveLists, saveLists) }, LISTS_AGAIN)
-  return changed
 }
 
 /* ------------------------------------------------------- the old blob, still */
@@ -675,7 +638,7 @@ export async function snapshot ({ art = true, only = null, withPrefs = false, lo
     out.items.push(x)
   }
   for (const d of bad.values()) if (!want || want.has(d.h)) out.items.push(d)
-  const pl = lists.live().filter(d => !want || want.has(d.h))
+  const pl = [...lists.values()].filter(d => !want || want.has(d.h))
   if (pl.length) out.lists = structuredClone(pl)
   if (withPrefs && Object.keys(prefs).length) out.prefs = prefs
   return out
@@ -685,11 +648,10 @@ export async function snapshot ({ art = true, only = null, withPrefs = false, lo
 async function writeLegacy () {
   for (let attempt = 0; attempt < 12; attempt++) {
     const out = await snapshot({ withPrefs: true })
-    delete out.lists // no page reads them from this format
+    delete out.lists // no page reads them from this format; a bridge brings them again
     if (tombs.size) out.dead = [...tombs.values()]
     try {
-      const blob = b64uEncode(await deflate(te.encode(JSON.stringify(out))))
-      lists.withRoom(() => localStorage.setItem(backup?.key || LEGACY_KEY, blob))
+      localStorage.setItem(backup?.key || LEGACY_KEY, b64uEncode(await deflate(te.encode(JSON.stringify(out)))))
       return true
     } catch {
       if (!await shedArt()) break // quota: shed the oldest entries' pictures first
@@ -741,7 +703,7 @@ export const status = () => ({ readOnly, legacy: mode === 'legacy', backup: !!ba
 
 export function usage () {
   const blob = backup ? (localStorage.getItem(backup.key) || '').length : 0
-  const bytes = mode === 'legacy' ? blob : (store?.bytes() || 0) + (lists?.bytes() || 0) + blob
+  const bytes = mode === 'legacy' ? blob : (store?.bytes() || 0) + blob
   return { bytes, count: items.size, limit: LIMIT }
 }
 
@@ -1007,31 +969,32 @@ export function cleanOverride (ov) {
 /* ---------------------------------------------------------------- playlists */
 
 /** Every playlist, the one changed last first: { id, name, created, changed, songs (how many) }. */
-export const playlists = () => lists.live().map(playlistInfo).sort((a, b) => b.changed - a.changed || (a.id < b.id ? -1 : 1))
+export const playlists = () => [...lists.values()].map(playlistInfo).sort((a, b) => b.changed - a.changed || (a.id < b.id ? -1 : 1))
 /** One playlist with its songs in order ([{ h, i, title, artist }]), or null. */
-export function playlist (id) {
-  const doc = liveList(id)
-  return doc ? { ...playlistInfo(doc), songs: songsOf(doc) } : null
-}
-const liveList = id => { const d = lists.get(id); return d && !D.isTomb(d) ? d : null }
+export const playlist = id => lists.has(id) ? { ...playlistInfo(lists.get(id)), songs: songsOf(lists.get(id)) } : null
 /** Is file i of torrent h in the playlist already? */
-export const inPlaylist = (id, h, i) => { const doc = liveList(id); return !!doc && holds(doc, h, i) }
+export const inPlaylist = (id, h, i) => lists.has(id) && holds(lists.get(id), h, i)
 /**
  * kept: every playlist is in this browser's storage as it is here. Otherwise `waiting` of them are only in
- * memory (there was no room), and are gone from this browser after a reload unless a bridge has them.
+ * memory (there was no room: db.js save), and are gone from this browser after a reload unless a bridge has them.
  */
 export function playlistState () {
-  const waiting = lists.live().filter(d => readOnly || mode === 'legacy' ? !lists.stored(d.h) : lists.waiting.has(d.h)).length
+  const waiting = readOnly || mode === 'legacy' ? lists.size : [...(store?.held || [])].filter(id => lists.has(id)).length
   return { kept: waiting === 0, waiting }
 }
-/** Characters all playlists take in localStorage, packed (PLAYLIST_LIMITS.stored is the most they may). */
-export const playlistsStored = () => lists.size()
 
-// A list's new document: stamped here, since nothing else changes one, and told to sync.js.
-function putList (id, doc) {
-  lists.put(id, doc)
-  stampListeners.forEach(fn => fn(id, 'normal'))
+const storedSizes = new WeakMap() // document -> characters it takes in localStorage; a changed list is a new document
+async function storedSize (doc) {
+  if (!storedSizes.has(doc)) storedSizes.set(doc, (await encode({ [doc.h]: doc })).length)
+  return storedSizes.get(doc)
 }
+/** Characters all playlists take in localStorage (PLAYLIST_LIMITS.stored is the most they may), each packed on its own. */
+export async function playlistsStored (but = null) {
+  let n = 0
+  for (const doc of [...lists.values()]) if (doc.h !== but) n += await storedSize(doc)
+  return n
+}
+
 // One change after another; each is made from the list as it is when its turn comes. id null: a new list.
 // grows: more songs, so the room for all lists is looked at (a list may always get smaller or be renamed).
 // -> { ok: true, id } or { ok: false, why, text } (playlists.js refuse)
@@ -1041,18 +1004,18 @@ function editPlaylist (id, change, grows = false) {
     for (;;) {
       if (readOnly) return refuse('readonly')
       if (mode === 'legacy') return refuse('legacy')
-      const cur = id == null ? null : liveList(id)
+      const cur = id == null ? null : lists.get(id)
       if (id != null && !cur) return refuse('gone')
       const r = change(cur)
       if (!r.ok) return r
       if (r.doc === cur) return { ok: true, id }
       if (grows) {
-        const full = await lists.size(r.doc.h) + (await lists.pack(r.doc)).length > PLAYLIST_LIMITS.stored
-        if (id != null && liveList(id) !== cur) continue // another browser's copy arrived while it was measured
+        const full = await playlistsStored(r.doc.h) + await storedSize(r.doc) > PLAYLIST_LIMITS.stored
+        if (id != null && lists.get(id) !== cur) continue // another browser's copy arrived while it was measured
         if (full) return refuse('space')
       }
-      putList(r.doc.h, { ...r.doc, u: D.stamp(cur?.u) })
-      changed()
+      lists.set(r.doc.h, { ...r.doc, u: D.stamp(cur?.u) })
+      changed(r.doc.h)
       return { ok: true, id: r.doc.h }
     }
   }
@@ -1062,8 +1025,8 @@ function editPlaylist (id, change, grows = false) {
 export function createPlaylist (name, songs = []) {
   return editPlaylist(null, () => {
     let id = playlistId()
-    while (lists.get(id)) id = playlistId()
-    return makePlaylist({ id, name, songs, have: lists.live().length })
+    while (lists.has(id) || tombs.has(id)) id = playlistId()
+    return makePlaylist({ id, name, songs, have: lists.size })
   }, true)
 }
 export const setPlaylistName = (id, name) => editPlaylist(id, doc => renamePlaylist(doc, name))
@@ -1077,13 +1040,12 @@ export async function deletePlaylist (id) {
   if (readOnly) return refuse('readonly')
   if (mode === 'legacy') return refuse('legacy')
   if (!dropPlaylist(id)) return refuse('gone')
-  changed()
+  changed(id)
   return { ok: true, id }
 }
 function dropPlaylist (id) {
-  const doc = liveList(id)
-  if (!doc) return false
-  putList(id, D.tomb(id, D.stamp(doc.u)))
+  if (!lists.delete(id)) return false
+  tombs.set(id, D.tomb(id, 0))
   return true
 }
 
@@ -1150,8 +1112,7 @@ function keepArtFlags (cur, e) {
  * end, not one per torrent. put: v2 entries; each replaces what is here, stamped as a change made
  * here. An entry that carries no pictures keeps the ones stored for it, unless exactArt (an undo:
  * the torrent is to be exactly as it was). remove: hashes and playlist ids, removed with tombstones as
- * remove() does. lists: playlists, each put in place of the one with its id. cols: when given, replaces the
- * collections. -> { ok: saved, pictures included, put, removed, skipped, waiting: playlists only in memory,
+ * remove() does. lists: playlists, each put in place of the one with its id. cols: when given, replaces the collections. -> { ok: saved, pictures included, put, removed, skipped,
  * stamps: Map(h -> u) }
  */
 export async function applyImport ({ put = [], remove: gone = [], cols: nextCols, lists: putLists = [] } = {}, { onProgress, exactArt = false, chunk = 50, retryMs = 2500 } = {}) {
@@ -1192,11 +1153,12 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
   for (const d of putLists) {
     const list = cleanPlaylist(d)
     if (!list) { skipped++; continue }
-    putList(list.h, { ...list, u: D.stamp(stampOf(list.h)) })
+    lists.set(list.h, { ...list, u: D.stamp(stampOf(list.h)) })
+    tombs.delete(list.h); touchIndex(list.h)
     touched.push(list.h)
   }
   for (const h of gone) {
-    if (dropPlaylist(h)) { touched.push(h); removed++ }
+    if (dropPlaylist(h)) { touchIndex(h); touched.push(h); removed++ }
     if (items.has(h) || bad.has(h)) {
       items.delete(h); bad.delete(h)
       tombs.set(h, D.tomb(h, 0))
@@ -1215,7 +1177,7 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
   if (!ok) { await new Promise(resolve => setTimeout(resolve, retryMs)); ok = await flush() }
   const stamps = new Map(touched.map(h => [h, stampOf(h)]))
   // saved, but without pictures it says it has: not ok, so the caller puts the library back
-  return { ok: ok && !artLost, put: n, removed, skipped, waiting: putLists.filter(d => liveList(d?.h) && !lists.stored(d.h)).length, stamps }
+  return { ok: ok && !artLost, put: n, removed, skipped, stamps }
 }
 
 // Accepts v1 (bare array) and v2 exports. Entries already in the library are left alone.
@@ -1224,7 +1186,7 @@ export async function importJSON (text) {
   const lib = migrate(raw)
   for (const d of Array.isArray(raw.lists) ? raw.lists : []) {
     const list = cleanPlaylist(d)
-    if (list && !liveList(list.h)) putList(list.h, { ...list, u: D.stamp(stampOf(list.h)) })
+    if (list && !lists.has(list.h)) { lists.set(list.h, { ...list, u: D.stamp(stampOf(list.h)) }); tombs.delete(list.h); touchIndex(list.h) }
   }
   let n = 0
   for (const s of lib.items) {
@@ -1247,12 +1209,12 @@ export async function importJSON (text) {
 /** Every document to offer the bridge (tombstones and _cols included), as sent. */
 export function syncDocs () {
   settleAll()
-  return [...[...store.ids()].filter(id => D.isDocId(id) && !D.isPlaylistId(id)).map(id => store.get(id)), ...lists.docs.values()].map(D.wire)
+  return [...store.ids()].filter(D.isDocId).map(id => D.wire(store.get(id)))
 }
 /** One document as sent, or null. */
 export function wireDoc (id) {
   if (dirty.has(id)) { settle(id); dirty.delete(id) }
-  const d = (D.isPlaylistId(id) ? lists : store).get(id)
+  const d = store.get(id)
   return d ? D.wire(d) : null
 }
 
@@ -1269,18 +1231,16 @@ export function applyRemote (docs, sent = null) {
   for (const got of Array.isArray(docs) ? docs : []) {
     if (!isObj(got) || !D.isDocId(got.h) || D.isAttachmentId(got.h)) continue
     const id = got.h
-    const home = D.isPlaylistId(id) ? lists : store
-    const d = home === lists ? listDoc(id, got) : got
+    const d = D.isPlaylistId(id) && !D.isTomb(got) ? cleanPlaylist(got) : got
     if (dirty.has(id)) { settle(id); dirty.delete(id) }
-    const local = home.get(id)
+    const local = store.get(id)
     const answer = sent?.has(id) && (local?.u ?? null) === sent.get(id)
     if (!answer && !D.wins(d, local)) continue
     if (local && D.canon(D.wire(local)) === D.canon(D.wire(d))) continue
     if (D.isTomb(d) && !local && D.expired(d)) continue // purged here long ago: nothing to delete
     const next = { ...d }
     if (local && !D.isTomb(d)) for (const k of D.LOCAL) if (local[k] != null) next[k] = local[k]
-    home.put(id, next)
-    if (home === lists) { applied.push(id); continue }
+    store.put(id, next)
     if (D.isTomb(d) && items.has(id)) detail.remove(id)
     if (HEX40.test(id) && !D.isTomb(d) && !items.has(id)) arrivedIds.push(id)
     adopt(id, next)
