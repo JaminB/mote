@@ -1,17 +1,13 @@
 // Shelves, sorting, filtering and play order over a built catalog. Pure.
-import { refOf, fileOrder, natural, torrentItem } from './catalog.js'
+import { refOf, fileOrder, natural, torrentItem, inProgress, ON_DECK_MIN_SECONDS } from './catalog.js'
 import { tileShape, gridShape } from './format.js'
 import { slug } from './naming.js'
 import { nextInSeries } from './books.js'
 
 export const ON_DECK_MAX_AGE_DAYS = 112 // Plex's default is 16 weeks, as far as we know
-export const ON_DECK_MIN_SECONDS = 60 // a minute in; less than that was probably a misclick
 export const ON_DECK_MAX = 12
-const FINISHED = 0.9
-
-const live = p => !!p && p.t >= ON_DECK_MIN_SECONDS && !(p.d > 0 && p.t >= FINISHED * p.d)
-/** A resume point worth offering: a minute in, not at the end. */
-export const inProgress = live
+export { inProgress, ON_DECK_MIN_SECONDS }
+const live = inProgress
 // Numeric order (specials first) for "what comes next": after a regular episode, specials are skipped.
 const numeric = (a, b) => a.season - b.season || natural(a.date, b.date) || (a.episode ?? 0) - (b.episode ?? 0)
 

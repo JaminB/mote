@@ -406,11 +406,11 @@ export function applySupplied (ms, md) {
   const about = { summary: md.summary, genres: md.genres, directors: md.directors, runtime: md.runtime, released: md.released, language: md.language, license: md.license }
   for (const k of Object.keys(about)) if (about[k] == null) delete about[k]
   const vids = out.filter(m => m && feature(m))
+  // one film or episode, also in several formats
+  const one = vids.length === 1 || (vids.length > 1 && vids.every(m => m.enc != null && m.enc === vids[0].enc))
   const audio = out.filter(m => m && m.kind === 'audio' && !m.sample)
   if (md.kind === 'movie' && md.title) {
-    const main = vids.filter(m => m.type !== 'episode')
-    if (main.length === 1 && vids.length === 1) {
-      const m = main[0]
+    if (one && vids.every(m => m.type !== 'episode')) for (const m of vids) {
       m.type = 'movie'
       m.title = md.title
       if (md.year) m.year = md.year
@@ -430,8 +430,7 @@ export function applySupplied (ms, md) {
       if (!Object.keys(m.ids).length) delete m.ids
       mark(m)
     }
-  } else if (md.kind === 'episode' && (md.show || md.title) && md.season != null && md.episode != null && vids.length === 1) {
-    const m = vids[0]
+  } else if (md.kind === 'episode' && (md.show || md.title) && md.season != null && md.episode != null && one) for (const m of vids) {
     Object.assign(m, { type: 'episode', show: md.show || md.title, title: md.show || md.title, season: md.season, episode: md.episode })
     if (md.episodeTitle) m.epTitle = md.episodeTitle
     if (md.absoluteEpisode) m.abs = md.absoluteEpisode
