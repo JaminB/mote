@@ -147,8 +147,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    screen, never a plugin or a remote). Never on macOS or Android, in an app, without the data directory, in a development build, as root, elevated or as a
    service, or with a site other than mote.watch. The log says that the pairing was given, never to whom.
    The page (`js/door.js`) asks only at `https://mote.watch`, never in a frame, the app or `remote/`, and only on a press; by itself once more after the
-   browser's own question, and after a new pairing made in that page, where another API port than before takes a press again. A browser that was
-   never paired is never connected without one. `told` is sent by `app.js` alone, after `noteShows` held for 3 s. A bridge without `door` gets no new request.
+   browser's own question, and after a new pairing made in that page, where only a token that fits `proof` of the 202 is taken (`fitsProof`: a port proves nothing, another program can take it during the restart). An attempt that
+   failed, and undo, put the old pairing back only while the browser still holds what that attempt wrote (`mayRestore`). A browser that was
+   never paired is never connected without one. `told` is sent by `app.js` alone, after the notice was in sight for 3 s or was closed (`watchNotice`), to the bridge it stands for (`noticeStands`). A bridge without `door` gets no new request.
    Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
@@ -820,7 +821,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   browser as mote.watch. Never with a real bridge, in a window, in Firefox or Safari, nor through the browser's own question answered by a
   person. Whether asking three ports at once raises one question or three was not measured. The notice comes with a `GET /bridge` that
   the page makes anyway, so with an empty library it waits until the bridge's page is opened or something is added. A paired page
-  that lost its bridge asks only on a press (issue 173 says what that loses). After a new pairing other open tabs of the same browser need a reload.
+  that lost its bridge asks only on a press (issue 173 says what that loses). A tab whose pairing another tab removed or
+  replaced reloads once nothing plays or is typed in it (`strayTab`); a second bridge paired by link in a new tab therefore takes the old tabs along too.
 
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.

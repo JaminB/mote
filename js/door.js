@@ -56,18 +56,30 @@ export async function readPermission (query) {
 
 /**
  * All three ports at once, all three waited for. A person may think about the browser's question for minutes, and giving up
- * would take the question away: the time counts only once it is answered.
- * -> { state: 'none' } | { state: 'conflict' } (two programs say different things) | { state: 'found', answer }
+ * would take the question away: the time counts only once it is answered. A first answer shows that it is, so the others then
+ * have DOOR_MS too: one silent program holds nobody up. unsure: how long where the browser does not say. -> every valid answer
  */
-export async function askDoor ({ get, permission, timers = globalThis }) {
+async function askAll ({ get, permission, unsure = DOOR_UNSURE_MS, timers = globalThis }) {
   const ctl = new AbortController()
   let t = null
-  const arm = () => { if (t === null && permission.state !== 'prompt') t = timers.setTimeout(() => ctl.abort(), permission.state === null ? DOOR_UNSURE_MS : DOOR_MS) }
+  const arm = () => { if (t === null && permission.state !== 'prompt') t = timers.setTimeout(() => ctl.abort(), permission.state === null ? unsure : DOOR_MS) }
+  let grace = null
+  const first = a => { if (a) grace ??= timers.setTimeout(() => ctl.abort(), DOOR_MS); return a }
   arm()
   const stop = permission.onchange(arm)
-  const said = (await Promise.all(DOOR_PORTS.map(port => askPort(port, get, ctl.signal)))).filter(Boolean)
-  stop(); timers.clearTimeout(t)
+  const said = (await Promise.all(DOOR_PORTS.map(port => askPort(port, get, ctl.signal).then(first)))).filter(Boolean)
+  stop(); timers.clearTimeout(t); timers.clearTimeout(grace)
+  return said
+}
+/**
+ * io.proof: of a new pairing made in this page (fitsProof): the answer that fits it is the bridge's, whoever else answers.
+ * -> { state: 'none' } | { state: 'conflict' } (two programs say different things) | { state: 'found', answer }
+ */
+export async function askDoor (io) {
+  const said = await askAll(io)
   if (!said.length) return { state: 'none' }
+  const fits = await Promise.all(said.map(a => fitsProof(a.token, io.proof)))
+  if (fits.includes(true)) return { state: 'found', answer: said[fits.indexOf(true)] }
   return said.every(a => a.port === said[0].port && a.token === said[0].token) ? { state: 'found', answer: said[0] } : { state: 'conflict' }
 }
 
@@ -96,39 +108,67 @@ export async function pressDoor (io, later = () => {}) {
 }
 
 /**
- * What to do with an answer. saved: this browser's pairing ({ port, token }) or null; pressed: somebody pressed the button.
+ * What to do with an answer. saved: this browser's pairing ({ port, token }) or null; pressed: somebody pressed the button;
+ * proven: false when a new pairing made in this page has a proof and this answer does not fit it.
  * -> 'take' | 'ask' (it has another pairing: a press of its own) | 'nothing'
  */
-export function decide ({ answer, saved = null, pressed = false }) {
+export function decide ({ answer, saved = null, pressed = false, proven = null }) {
   if (saved) return saved.token === answer.token ? 'take' : 'ask'
+  if (proven === false) return 'ask'
   return pressed ? 'take' : 'nothing'
+}
+
+/** What a press leads to. r: askDoor's result or pressDoor's; saved(): the pairing now; proof: of a new pairing made in this page, or null. -> { take, state, answer } */
+export async function afterPress ({ r, saved, proof = null }) {
+  if (r.state !== 'found') return { take: false, state: r.state, answer: null }
+  const proven = proof === null ? null : await fitsProof(r.answer.token, proof)
+  const take = decide({ answer: r.answer, saved: saved(), pressed: true, proven }) === 'take'
+  return { take, state: take ? 'looking' : 'ask', answer: r.answer }
+}
+
+/**
+ * Is this the token the bridge made? proof: from the answer to "new pairing" (bridge/API.md): the SHA-256 of the token's 32
+ * letters, in hex. While the bridge restarts another program can take its ports, so a port proves nothing. No proof: false.
+ */
+export async function fitsProof (token, proof, subtle = globalThis.crypto?.subtle) {
+  if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof) || !subtle) return false
+  const sum = new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(token)))
+  return Array.from(sum, x => x.toString(16).padStart(2, '0')).join('') === proof
 }
 
 export const BACK_MS = 20000
 export const SLOW_MS = 5000
 /**
- * After a new pairing made in this page, while the door was open: asks once a second for 20 s until there is another token
- * than the old one. was: the pairing until now. slow(): 5 s went by. going(): false ends it (the page found its bridge).
- * -> { state: 'take', answer } (the same API port, which a new pairing does not change), { state: 'ask', answer } (another
- *    port: a program may have come in between, so it takes a press), 'conflict', 'denied', 'none' or 'over'.
+ * After a new pairing made in this page, while the door was open: asks once a second for 20 s until an answer fits the proof.
+ * Every other answer is passed over. slow(): 5 s went by, whatever the asking waits for. going(): false ends it (the page has a bridge or a pairing again).
+ * -> { state: 'take', answer }, 'denied', 'over', or 'none': then it takes a press, as at once without a proof.
  */
-export async function awaitNew ({ was, slow = () => {}, going = () => true, now = Date.now, ...io }) {
+export async function awaitNew ({ proof, slow = () => {}, going = () => true, now = Date.now, ...io }) {
+  if (typeof proof !== 'string') return { state: 'none' }
   const timers = io.timers || globalThis
   const from = now()
-  let told = false
+  const late = timers.setTimeout(() => { if (going()) slow() }, SLOW_MS)
+  const over = r => { timers.clearTimeout(late); return r }
   while (now() - from < BACK_MS) {
     const next = now() + 1000
-    if (io.permission.state === 'denied') return { state: 'denied' }
-    const r = await askDoor(io)
-    if (!going()) return { state: 'over' }
-    if (r.state === 'conflict') return r
-    if (r.state === 'found' && r.answer.token !== was.token) return { state: r.answer.port === Number(was.port) ? 'take' : 'ask', answer: r.answer }
-    if (!told && now() - from >= SLOW_MS) { told = true; slow() }
+    if (io.permission.state === 'denied') return over({ state: 'denied' })
+    const said = await askAll({ ...io, unsure: DOOR_MS }) // this page had its bridge a moment ago: no question is open
+    const fits = await Promise.all(said.map(a => fitsProof(a.token, proof)))
+    if (!going()) return over({ state: 'over' })
+    const answer = said.find((_, i) => fits[i])
+    if (answer) return over({ state: 'take', answer })
     await new Promise(resolve => timers.setTimeout(resolve, Math.max(0, next - now())))
-    if (!going()) return { state: 'over' }
+    if (!going()) return over({ state: 'over' })
   }
-  return { state: 'none' }
+  return over({ state: 'none' })
 }
+
+/** May an attempt that failed, or its undo, put back what was there before? Only while the browser still holds what it wrote. */
+export const mayRestore = ({ wrote, saved }) => !!saved && saved.token === wrote.token && String(saved.port) === String(wrote.port)
+/** Another tab removed or replaced the pairing this tab's bridge runs on. live: the token in use, or null; saved: the pairing now. */
+export const strayTab = ({ live, saved }) => !!live && saved?.token !== live
+/** Does the notice still belong to the bridge in use? Else it is neither told nor turned off. noted, live, saved: tokens. */
+export const noticeStands = ({ noted, live, saved }) => !!noted && noted === live && noted === saved
 
 const AGAIN = 'Start the bridge again on its computer: it opens the link.'
 export const DOOR_TEXT = {
@@ -139,14 +179,16 @@ export const DOOR_TEXT = {
   none: 'No bridge found on this computer. Start it, or open its pairing link: the link always works.',
   denied: 'This browser does not let mote.watch reach programs on this device, so Mote cannot find the bridge. Allow it in the site’s settings, left of the address, or open the bridge’s link.',
   conflict: 'Two programs on this computer answered as the bridge. Open the bridge’s link to choose.',
-  ask: 'The bridge on this computer has a new pairing.',
+  ask: 'A program on this computer answers as the bridge, with another pairing than this browser had. Connect only if you made a new pairing. If not, open the bridge’s link.',
   take: 'connect',
   connected: 'Connected to the bridge on this computer.',
   undo: 'undo',
+  notUndone: 'This browser has another pairing by now, so nothing was undone.',
   back: 'The bridge is making its new pairing. This page connects again by itself.',
   slow: AGAIN,
   notice: 'New: every browser of your user account on this computer can now connect to this bridge at mote.watch, without its link.',
   off: 'turn it off',
+  saving: 'saving',
   close: 'close',
   turnedOff: 'Turned off. It can be turned on again under settings, network.'
 }
@@ -170,14 +212,33 @@ export function doorPart (state, permission) {
 export const noticeDue = (info, { top, app, lan }) => top === true && !app && !lan && doorOf(info)?.on === true && info.door.told === false
 
 export const SEEN_MS = 3000
-/** Was it really on the screen? Asked again and again: look(there, now) is true once it was there for 3 s without a break. */
+/** Was it really on the screen? Asked again and again: look(there, now) is true once it was there for 3 s, with no look missing (the computer slept, the tab was frozen). */
 export function seenFor (ms = SEEN_MS) {
-  let since = null
+  let since = null; let last = null
   return (there, now) => {
-    if (!there) { since = null; return false }
+    if (!there || (last !== null && now - last > 1000)) since = null
+    last = now
+    if (!there) return false
     since ??= now
     return now - since >= ms
   }
+}
+/**
+ * Is all of it there to read? hidden: the tab is out of sight; stands: noticeStands; box: its rectangle; width, height: the
+ * window's; at(x, y): is it the notice that is seen at this point (not a dialog, the player or a card over it)?
+ */
+export function inSight ({ hidden, stands, box, width, height, at }) {
+  if (hidden || !stands || !box.width || box.top < 0 || box.left < 0 || box.bottom > height || box.right > width) return false
+  return [[0.02, 0.5], [0.5, 0.5], [0.98, 0.5], [0.5, 0.1], [0.5, 0.9]].every(([x, y]) => at(box.left + box.width * x, box.top + box.height * y))
+}
+/** The notice while it is shown: tell() runs once, after shows() held for 3 s or when the person closes it, and never after stop(). */
+export function watchNotice ({ shows, tell }) {
+  const seen = seenFor()
+  let t = null
+  const stop = () => { clearInterval(t); t = null }
+  const say = () => { if (t !== null) { stop(); tell() } }
+  t = setInterval(() => { if (seen(shows(), Date.now())) say() }, 500)
+  return { stop, close: say }
 }
 /** What turning the control on sends: whoever presses it has read what it does; from a frame or another computer that is not said. */
 export const turnOn = ({ top, app, lan }) => top === true && !app && !lan ? { on: true, told: true } : { on: true }

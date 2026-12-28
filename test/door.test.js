@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import {
   DOOR_OUT, DOOR_TRY, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
-  decide, awaitNew, doorPart, noticeDue, seenFor, turnOn
+  decide, afterPress, fitsProof, awaitNew, mayRestore, strayTab, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
 } from '../js/door.js'
 import { doorOf } from '../js/bridgeinfo.js'
 
@@ -16,6 +16,8 @@ function permission (state) {
   const fns = new Set()
   return { state, onchange: fn => { fns.add(fn); return () => fns.delete(fn) }, turn (s) { this.state = s; for (const fn of [...fns]) fn() }, get heard () { return fns.size } }
 }
+const PROOF2 = 'bdb339768bc5e4fecbe55a442056919b2b325907d49bcbf3bf8de13781996a83' // of T2, as the bridge makes it
+const hang = () => (_, { signal }) => new Promise((resolve, reject) => { if (signal.aborted) reject(signal.reason); else signal.addEventListener('abort', () => reject(signal.reason)) })
 const here = { origin: DOOR_ORIGIN, top: true, app: false }
 
 describe('who may ask', () => {
@@ -99,10 +101,9 @@ describe('asking', () => {
   it('2 s each, counted only once the person has answered; longer where the browser does not say', async () => {
     vi.useFakeTimers()
     try {
-      const hang = vi.fn((_, { signal }) => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))))
       const run = async (p, ms, before = () => {}) => {
         let done = false
-        askDoor({ get: hang, permission: p }).then(() => { done = true })
+        askDoor({ get: hang(), permission: p }).then(() => { done = true })
         await before()
         await vi.advanceTimersByTimeAsync(ms - 10); const early = done
         await vi.advanceTimersByTimeAsync(20)
@@ -176,32 +177,114 @@ describe('what an answer means', () => {
   })
 })
 
+describe('one silent program', () => {
+  it('holds a press up for 2 s after the first answer, and a second answer in that time is still seen', async () => {
+    vi.useFakeTimers()
+    try {
+      const run = async (more, state = null) => {
+        const p = permission(state); const silent = hang(); let r = null
+        const get = (url, o) => url.includes('16683') ? silent(url, o) : url.includes('21683') ? Promise.resolve(yes()) : more(url, o)
+        askDoor({ get, permission: p }).then(x => { r = x })
+        await vi.advanceTimersByTimeAsync(DOOR_MS - 10); const early = r
+        await vi.advanceTimersByTimeAsync(20)
+        return [early, r?.state]
+      }
+      expect(await run(refused)).toEqual([null, 'found'])
+      expect(await run(() => new Promise(resolve => setTimeout(() => resolve(yes(50124, T2)), 1500)))).toEqual([null, 'conflict'])
+    } finally { vi.useRealTimers() }
+  })
+})
+
+describe('what a press leads to', () => {
+  const found = { state: 'found', answer: { port: 50123, token: T1 } }
+  it('no answer: only said', async () => {
+    for (const state of ['none', 'conflict', 'denied']) expect(await afterPress({ r: { state }, saved: () => null })).toEqual({ take: false, state, answer: null })
+  })
+  it('another pairing than the saved one is never taken by this press', async () => {
+    expect(await afterPress({ r: found, saved: () => null })).toMatchObject({ take: true })
+    expect(await afterPress({ r: found, saved: () => ({ port: '1', token: T1 }) })).toMatchObject({ take: true })
+    expect(await afterPress({ r: found, saved: () => ({ port: '50123', token: T2 }) })).toEqual({ take: false, state: 'ask', answer: found.answer })
+  })
+  it('after a new pairing made here, one that does not fit its proof is not taken either', async () => {
+    expect(await afterPress({ r: found, saved: () => null, proof: PROOF2 })).toMatchObject({ take: false, state: 'ask' })
+    expect(await afterPress({ r: { state: 'found', answer: { port: 1, token: T2 } }, saved: () => null, proof: PROOF2 })).toMatchObject({ take: true })
+    expect(await askDoor({ get: answers(yes, () => yes(50999, T2)), permission: permission('granted'), proof: PROOF2 })).toEqual({ state: 'found', answer: { port: 50999, token: T2 } })
+  })
+})
+
 describe('after a new pairing', () => {
-  const was = { port: '50123', token: T1 }
-  // time that passes only while it waits
-  const clock = () => { let t = 0; return { now: () => t, timers: { setTimeout: (fn, ms) => { if (ms <= 1000) { t += ms; queueMicrotask(fn) } }, clearTimeout () {} } } }
-  const run = (get, more = {}) => awaitNew({ was, get, permission: permission('granted'), ...clock(), ...more })
-  it('waits for another token at the same port', async () => {
-    let n = 0
-    const slow = vi.fn()
-    const get = vi.fn(url => url.includes('16683') && ++n > 8 ? Promise.resolve(yes(50123, T2)) : n > 6 && url.includes('16683') ? Promise.resolve(yes()) : refused())
-    expect(await run(get, { slow })).toEqual({ state: 'take', answer: { port: 50123, token: T2 } })
-    expect([n, slow.mock.calls.length]).toEqual([9, 1])
+  it('the proof is the SHA-256 of the token’s letters', async () => {
+    expect(await fitsProof(T2, PROOF2)).toBe(true)
+    expect(await fitsProof('0123456789abcdef'.repeat(2), '3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9')).toBe(true)
+    for (const [t, p] of [[T1, PROOF2], [T2, PROOF2.toUpperCase()], [T2, PROOF2 + '0'], [T2, ''], [T2, null], [T2, undefined]]) expect(await fitsProof(t, p)).toBe(false)
+    expect(await fitsProof(T2, PROOF2, null)).toBe(false)
   })
-  it('another port takes a press, two programs none, and it ends after 20 s', async () => {
-    expect(await run(answers(() => yes(50999, T2)))).toEqual({ state: 'ask', answer: { port: 50999, token: T2 } })
-    expect(await run(answers(() => yes(50123, T2), () => yes(50999, T2)))).toEqual({ state: 'conflict' })
-    const get = answers(); const slow = vi.fn()
-    expect(await run(get, { slow })).toEqual({ state: 'none' })
-    expect([get.mock.calls.length, slow.mock.calls.length]).toEqual([60, 1])
+  // runs it on false time; -> { r, at: ms when it ended, slow: ms of each slow() }
+  async function run (get, { proof = PROOF2, state = 'granted', going } = {}) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const from = Date.now(); const slow = []; let end = null
+      awaitNew({ proof, get, permission: permission(state), slow: () => slow.push(Date.now() - from), ...(going && { going }) }).then(r => { end = { r, at: Date.now() - from } })
+      for (let i = 0; i < 300 && !end; i++) { await vi.advanceTimersByTimeAsync(100); await new Promise(resolve => setImmediate(resolve)) }
+      return { ...end, slow }
+    } finally { vi.useRealTimers() }
+  }
+  const at = (ms, x, before = refused) => { let t = null; return () => { t ??= Date.now(); return Date.now() - t >= ms ? Promise.resolve(x()) : before() } }
+  it('the same port with a wrong token is never taken', async () => {
+    const { r } = await run(answers(yes, () => yes(50123, 'c'.repeat(32))))
+    expect(r).toEqual({ state: 'none' })
   })
-  it('stops when the page has its bridge, or may not ask', async () => {
-    expect(await run(answers(() => yes(50123, T2)), { going: () => false })).toEqual({ state: 'over' })
+  it('the right token is taken beside a false answer, at any port', async () => {
+    expect((await run(answers(yes, () => yes(50999, T2)))).r).toEqual({ state: 'take', answer: { port: 50999, token: T2 } })
+  })
+  it('a false answer does not end the asking', async () => {
+    const { r, at: ms } = await run(at(8000, () => yes(50123, T2), () => Promise.resolve(yes())))
+    expect(r.state).toBe('take'); expect(ms).toBeGreaterThan(7900); expect(ms).toBeLessThan(10000)
+  })
+  it('no proof, no asking: it takes a press', async () => {
+    for (const proof of [null, undefined]) {
+      const get = answers(() => yes(50123, T2))
+      expect(await awaitNew({ proof, get, permission: permission('granted') })).toEqual({ state: 'none' })
+      expect(get).not.toHaveBeenCalled()
+    }
+  })
+  it('says after 5 s that it takes long, not before, once, and ends after 20 s', async () => {
+    const x = await run(answers())
+    expect(x.r).toEqual({ state: 'none' })
+    expect(x.slow).toEqual([5000]); expect(x.at).toBeGreaterThanOrEqual(20000); expect(x.at).toBeLessThan(21500)
+    expect((await run(answers(() => yes(50123, T2)))).slow).toEqual([])
+  })
+  it('a silent program where the browser does not name the permission: no longer than 2 s a round, and the words come at 5 s', async () => {
+    const silent = hang(); const late = at(8000, () => yes(50123, T2))
+    const { r, at: ms, slow } = await run((url, o) => url.includes('16683') ? silent(url, o) : late(), { state: null })
+    expect(r.state).toBe('take'); expect(ms).toBeLessThan(13000); expect(slow).toEqual([5000])
+  })
+  it('stops when the page has a bridge or a pairing again, or may not ask', async () => {
+    expect((await run(answers(() => yes(50123, T2)), { going: () => false })).r).toEqual({ state: 'over' })
     let n = 0
-    expect(await run(answers(), { going: () => ++n < 2 })).toEqual({ state: 'over' })
+    expect((await run(answers(), { going: () => ++n < 2 })).r).toEqual({ state: 'over' })
     const get = answers()
-    expect(await awaitNew({ was, get, permission: permission('denied') })).toEqual({ state: 'denied' })
+    expect((await run(get, { state: 'denied' })).r).toEqual({ state: 'denied' })
     expect(get).not.toHaveBeenCalled()
+  })
+})
+
+describe('what belongs to whom', () => {
+  it('an attempt puts back the old pairing only over what it wrote itself', () => {
+    const wrote = { port: '50123', token: T1 }
+    expect(mayRestore({ wrote, saved: { port: '50123', token: T1 } })).toBe(true)
+    for (const saved of [null, { port: '50123', token: T2 }, { port: '50124', token: T1 }]) expect(mayRestore({ wrote, saved })).toBe(false)
+  })
+  it('a tab whose pairing is gone or another one is a stray', () => {
+    expect(strayTab({ live: T1, saved: null })).toBe(true)
+    expect(strayTab({ live: T1, saved: { port: '1', token: T2 } })).toBe(true)
+    expect(strayTab({ live: T1, saved: { port: '2', token: T1 } })).toBe(false)
+    expect(strayTab({ live: null, saved: null })).toBe(false)
+  })
+  it('the notice stands only for the bridge it was shown for', () => {
+    expect(noticeStands({ noted: T1, live: T1, saved: T1 })).toBe(true)
+    for (const x of [{ live: T2 }, { saved: T2 }, { saved: undefined }, { live: null }]) expect(noticeStands({ noted: T1, live: T1, saved: T1, ...x })).toBe(false)
+    expect(noticeStands({ noted: null, live: null, saved: null })).toBe(false)
   })
 })
 
@@ -242,6 +325,35 @@ describe('the notice', () => {
   })
   it('seen: 3 s on the screen without a break', () => {
     const seen = seenFor()
-    expect([seen(true, 0), seen(true, SEEN_MS - 1), seen(false, SEEN_MS), seen(true, SEEN_MS + 1), seen(true, 2 * SEEN_MS), seen(true, 2 * SEEN_MS + 1)]).toEqual([false, false, false, false, false, true])
+    const at = (there, ...ms) => ms.map(t => seen(there, t))
+    expect(at(true, 0, 1000, 2000, 2900)).toEqual([false, false, false, false])
+    expect(at(false, 3000)).toEqual([false])
+    expect(at(true, 3500, 4500, 5500, 3500 + SEEN_MS - 1, 3500 + SEEN_MS)).toEqual([false, false, false, false, true])
+  })
+  it('a look missing for more than a second starts it anew', () => {
+    const seen = seenFor()
+    expect([seen(true, 0), seen(true, 1000), seen(true, 4000), seen(true, 5000), seen(true, 6000), seen(true, 7000)]).toEqual([false, false, false, false, false, true])
+  })
+  it('in sight: all of it in the window of a tab in sight, for its own bridge, with nothing over it', () => {
+    const box = { left: 10, top: 100, right: 510, bottom: 140, width: 500, height: 40 }
+    const all = { hidden: false, stands: true, box, width: 800, height: 600, at: () => true }
+    expect(inSight(all)).toBe(true)
+    for (const x of [{ hidden: true }, { stands: false }, { box: { ...box, width: 0 } }, { box: { ...box, top: -1 } }, { box: { ...box, left: -1 } }, { width: 500 }, { height: 130 }, { at: () => false }, { at: x => x < 400 }, { at: (_, y) => y < 130 }]) expect(inSight({ ...all, ...x }), JSON.stringify(x)).toBe(false)
+  })
+  it('told after 3 s in sight and not before, once; or on close; never after stop', () => {
+    vi.useFakeTimers()
+    try {
+      let there = true; const tell = vi.fn(); const n = () => tell.mock.calls.length
+      watchNotice({ shows: () => there, tell })
+      vi.advanceTimersByTime(2000); there = false; vi.advanceTimersByTime(500); there = true
+      vi.advanceTimersByTime(3000); expect(n()).toBe(0)
+      vi.advanceTimersByTime(500); expect(n()).toBe(1)
+      vi.advanceTimersByTime(20000); expect(n()).toBe(1)
+      const w = watchNotice({ shows: () => false, tell })
+      vi.advanceTimersByTime(20000); expect(n()).toBe(1)
+      w.close(); w.close(); expect(n()).toBe(2)
+      const z = watchNotice({ shows: () => true, tell })
+      z.stop(); z.close(); vi.advanceTimersByTime(20000); expect(n()).toBe(2)
+    } finally { vi.useRealTimers() }
   })
 })

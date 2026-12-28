@@ -100,6 +100,8 @@ export function pair (port, token) {
 const savedNow = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null') } catch { return null } }
 /** This browser's pairing ({ port, token }), or null. */
 export const savedPairing = () => HOST ? null : savedNow()
+/** The token of the bridge this page uses now, or null. */
+export const liveToken = () => HOST ? null : cfg?.base.split('/').pop() ?? null
 /** Puts back what savedPairing() gave: null forgets it. */
 export const restorePairing = was => { if (HOST) return; if (was) localStorage.setItem(KEY, JSON.stringify(was)); else localStorage.removeItem(KEY) }
 export const forgetPairing = () => { if (!HOST) localStorage.removeItem(KEY); cfg = null }

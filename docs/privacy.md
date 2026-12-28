@@ -61,7 +61,7 @@ The bridge answers only on `127.0.0.1`, and only to a page that holds its token,
   - a browser extension that may change what is sent to `127.0.0.1` can get it too;
   - a browser that was never paired cannot tell the bridge from a program that pretends to be it on those ports while the bridge is not running, its door is shut, or another program keeps it from answering. It would send that program what it sends a bridge: your library, what you play, and plugin data.
 
-  The page asks for it only when you press **connect to the bridge on this computer**, or right after a **new pairing** you made in it. It then asks three fixed ports of your own computer, `127.0.0.1`, and sends nothing about you. A browser that was never paired connects only after that press.
+  The page asks for it only when you press **connect to the bridge on this computer**, or right after a **new pairing** you made in it. It then asks three fixed ports of your own computer, `127.0.0.1`, and sends them no name, title or address. A program that listens there learns that mote.watch is open, and in which browser. A browser that was never paired connects only after that press.
 
   The bridge writes down when it gave the pairing (the last 8 times, and a line in its log), never to which program.
 

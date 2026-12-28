@@ -32,7 +32,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
-import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, decide, doorPart, noticeDue, seenFor, turnOn } from './door.js'
+import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, strayTab, noticeStands, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
 import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -1806,6 +1806,7 @@ async function drawRoute () {
 
 async function handlePairing (str) {
   if (HOST) { putPage(''); toast(HOST_TEXT.noPairing); return showSection(parseRoute('')) }
+  doorDone(true) // the link counts, whatever the button or a new pairing still waits for
   const [port, token] = str.split('.')
   putPage('') // the token never lingers in the URL
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
@@ -1821,7 +1822,7 @@ async function handlePairing (str) {
 }
 
 function renderMode () {
-  if (engine.mode === 'bridge') doorDone()
+  if (engine.mode === 'bridge') doorDone(); else hideNote()
   header({ bridge: engine.mode === 'bridge', looking: LOOK.on && !inPage(), info: BR.info })
 }
 $('#mode').onclick = () => { const m = bridgeMark(HEAD); if (m.guide) bridgeHelp(); else location.hash = m.href }
@@ -1943,7 +1944,18 @@ const setupLink = (text = 'get the bridge') => !HOST && h('button', { class: 'li
 const noBridge = (...said) => h('p', { class: 'quietline' }, ...(LOOK.on || HOST ? [h('span', { class: 'looking', role: 'status' }, lookText())] : said), ' ',
   setupLink(LOOK.on ? 'bridge setup' : undefined))
 // The bridge opens its pairing link in a new tab; that tab saves the pairing and this one hears it.
-addEventListener('storage', e => { if (e.key === PAIRING_KEY && e.newValue && engine.mode !== 'bridge') recheckBridge().then(() => LOOK.start()) })
+// A tab whose pairing another tab removed or replaced (undo, a new pairing) starts over, once nothing plays or is typed in it.
+let straying = false
+addEventListener('storage', async e => {
+  if (e.key !== PAIRING_KEY) return
+  if (engine.mode !== 'bridge') { if (e.newValue) recheckBridge().then(() => LOOK.start()); return }
+  const stray = () => strayTab({ live: engine.liveToken(), saved: engine.savedPairing() })
+  if (straying || !stray()) return
+  straying = true
+  const go = await whenFree(mayUse, stray)
+  straying = false
+  if (go) location.reload()
+})
 
 // "I've started it": looks for the bridge again, and says so beside the button when there is none.
 function startedButton () {
@@ -1964,10 +1976,11 @@ function startedButton () {
 /* the door (door.js): a page without its bridge asks the one on this computer for its pairing. On a press only; by itself
    once more after the browser's own question, and after a new pairing made here. data-pad="no": never a remote's press. */
 
-const D = { state: '', answer: null, perm: null, permission: null, run: 0, cancel: null }
+// proof: of the last new pairing made here (door.js fitsProof); undo: the message that offers it
+const D = { state: '', answer: null, perm: null, permission: null, run: 0, cancel: null, proof: null, undo: null }
 const thisPage = () => ({ origin: location.origin, top: window.top === window, app: !!HOST, lan: overLan(location) })
 const doorOffered = () => engine.mode !== 'bridge' && (offersDoor({ ...thisPage(), platform, mark: localStorage.getItem(DOOR_TRY) }) || (D.state !== '' && mayAsk(thisPage())))
-const doorPermission = () => (D.perm ||= readPermission(d => navigator.permissions.query(d)).then(p => { D.permission = p; p.onchange(drawDoor); return p }))
+const doorPermission = () => (D.perm ||= readPermission(d => navigator.permissions.query(d)).then(p => { D.permission = p; p.onchange(() => { if (D.state === 'denied' && p.state !== 'denied') D.state = ''; drawDoor() }); return p }))
 const doorGet = (url, o) => fetch(url, o)
 function doorBox () {
   if (!doorOffered()) return null
@@ -1988,7 +2001,12 @@ function fillDoor (el) {
 }
 function drawDoor () { for (const el of document.querySelectorAll('.doorpart')) fillDoor(el) }
 function sayDoor (state, answer = null) { D.state = state; D.answer = answer; drawDoor() }
-function doorDone () { if (!D.state && !D.cancel) return; D.run++; D.cancel?.(); D.cancel = null; sayDoor('') }
+// The page has its bridge, or (linked) a pairing by link: whatever still runs ends without writing anything
+function doorDone (linked = false) {
+  D.run++; D.cancel?.(); D.cancel = null; D.proof = null
+  if (linked) { D.undo?.remove(); D.undo = null }
+  if (D.state) sayDoor('')
+}
 // This run is the last one begun, and the page still has no bridge
 const doorRun = () => { D.cancel?.(); D.cancel = null; const run = ++D.run; return () => run === D.run && engine.mode !== 'bridge' }
 
@@ -1996,12 +2014,12 @@ async function askDoorHere () {
   if (['looking', 'back', 'slow'].includes(D.state) || !doorOffered()) return
   const mine = doorRun()
   sayDoor('looking')
-  const got = r => {
+  const got = async r => {
+    const { take, state, answer } = await afterPress({ r, saved: engine.savedPairing, proof: D.proof })
     if (!mine()) return
-    if (r.state !== 'found') return sayDoor(r.state)
-    if (decide({ answer: r.answer, saved: engine.savedPairing(), pressed: true }) === 'ask') sayDoor('ask', r.answer); else takeDoor(r.answer)
+    if (take) takeDoor(answer); else sayDoor(state, answer)
   }
-  const { result, cancel } = await pressDoor({ get: doorGet, permission: await doorPermission() }, got)
+  const { result, cancel } = await pressDoor({ get: doorGet, permission: await doorPermission(), proof: D.proof }, got)
   if (!mine()) return cancel()
   D.cancel = cancel
   got(result)
@@ -2010,56 +2028,68 @@ async function askDoorHere () {
 async function takeDoor (answer, mended = false) {
   const was = engine.savedPairing()
   const mine = doorRun()
+  const run = D.run
   sayDoor('looking')
   if (rechecking && !rechecking.quiet) await rechecking
   if (!mine()) return
-  engine.pair(String(answer.port), answer.token)
-  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => toast(DOOR_TEXT.connected, '', { label: DOOR_TEXT.undo, stay: true, run: () => { engine.restorePairing(was); location.reload() } }))
-  if (found) return
-  engine.restorePairing(was)
+  const wrote = { port: String(answer.port), token: answer.token }
+  const restore = () => { const may = mayRestore({ wrote, saved: engine.savedPairing() }); if (may) engine.restorePairing(was); return may }
+  engine.pair(wrote.port, wrote.token)
+  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => { D.undo = toast(DOOR_TEXT.connected, '', { label: DOOR_TEXT.undo, stay: true, run: () => { if (restore()) location.reload(); else toast(DOOR_TEXT.notUndone) } }) })
+  if (found || run !== D.run) return
+  restore()
   if (mine()) sayDoor('none')
 }
 // After a new pairing made here, with the door open: the bridge opens no link, this page finds it again.
-async function comeBackIn (was) {
-  const mine = doorRun()
-  const r = await awaitNew({ was, get: doorGet, permission: await doorPermission(), slow: () => { if (mine()) sayDoor('slow') }, going: mine })
+async function comeBackIn (proof) {
+  D.proof = proof
+  const run = doorRun()
+  const mine = () => run() && !engine.savedPairing() // a link opened meanwhile, here or in another tab, counts
+  const r = await awaitNew({ proof, get: doorGet, permission: await doorPermission(), slow: () => { if (mine()) sayDoor('slow') }, going: mine })
   if (!mine()) return
-  if (r.state === 'take') takeDoor(r.answer, true); else sayDoor(r.state === 'none' ? 'late' : r.state, r.answer)
+  if (r.state === 'take') takeDoor(r.answer, true); else sayDoor(r.state === 'none' ? 'late' : r.state)
 }
 
 // The notice: once per bridge, that browsers here connect by themselves. Only after it was really on the screen is the
 // bridge told, and only then does its door open. news: every GET /bridge this page makes anyway; it makes none for this.
-const NOTE = { token: null, timer: null }
+const NOTE = { token: null, watch: null }
 const noteBox = $('#door-note')
+const noteStands = () => noticeStands({ noted: NOTE.token, live: engine.liveToken(), saved: engine.savedPairing()?.token })
 function doorNews (info) {
-  const token = engine.savedPairing()?.token
+  const token = engine.liveToken()
   if (!noteBox.hidden && (info?.door?.on !== true || token !== NOTE.token)) hideNote()
   if (!token || token === NOTE.token || !noticeDue(info, thisPage())) return
   NOTE.token = token
   noteBox.replaceChildren(h('p', {}, DOOR_TEXT.notice, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves')),
     h('div', { class: 'acts' },
-      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-off' }, onclick: () => refuseDoor() }, DOOR_TEXT.off),
-      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-close' }, onclick: () => { if (NOTE.timer) tellSeen(); hideNote() } }, DOOR_TEXT.close)))
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-off' }, onclick: ev => refuseDoor(ev.currentTarget) }, DOOR_TEXT.off),
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-close' }, onclick: () => { NOTE.watch?.close(); hideNote() } }, DOOR_TEXT.close)))
   noteBox.hidden = false
-  const seen = seenFor()
-  NOTE.timer = setInterval(() => { if (seen(noteShows(), Date.now())) tellSeen() }, 500)
+  NOTE.watch = watchNotice({
+    shows: () => inSight({ hidden: document.hidden, stands: noteStands(), box: noteBox.getBoundingClientRect(), width: innerWidth, height: innerHeight, at: (x, y) => noteBox.contains(document.elementFromPoint(x, y)) }),
+    tell: tellSeen
+  })
 }
-function hideNote () { clearInterval(NOTE.timer); NOTE.timer = null; noteBox.hidden = true; noteBox.replaceChildren() }
-// All of it in the window of a tab in sight, and nothing (a dialog, the player, a card) over it
-function noteShows () {
-  if (document.hidden || noteBox.hidden || engine.savedPairing()?.token !== NOTE.token) return false
-  const r = noteBox.getBoundingClientRect()
-  if (!r.width || r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) return false
-  return [[0.02, 0.5], [0.5, 0.5], [0.98, 0.5], [0.5, 0.1], [0.5, 0.9]].every(([x, y]) => noteBox.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)))
+function hideNote () {
+  NOTE.watch?.stop(); NOTE.watch = null
+  const held = noteBox.contains(document.activeElement)
+  noteBox.hidden = true; noteBox.replaceChildren()
+  if (held) view.focus({ preventScroll: true })
 }
 // Once: not again after a failure, until the next load
 async function tellSeen () {
-  clearInterval(NOTE.timer); NOTE.timer = null
+  if (!noteStands()) return
   try { doorSet(await engine.setDoor({ told: true })) } catch { /* the door stays shut, and the next page shows the notice */ }
 }
-async function refuseDoor () {
-  clearInterval(NOTE.timer); NOTE.timer = null
-  try { doorSet(await engine.setDoor({ on: false })); hideNote(); toast(DOOR_TEXT.turnedOff) } catch (e) { toast(e.message || 'not saved', 'bad') }
+async function refuseDoor (b) {
+  if (b.getAttribute('aria-disabled')) return
+  NOTE.watch?.stop(); NOTE.watch = null
+  if (!noteStands()) return hideNote() // another bridge by now: that one was not asked about
+  b.setAttribute('aria-disabled', 'true'); setText(b, DOOR_TEXT.saving)
+  try { doorSet(await engine.setDoor({ on: false })); hideNote(); toast(DOOR_TEXT.turnedOff) } catch (e) {
+    b.removeAttribute('aria-disabled'); setText(b, DOOR_TEXT.off)
+    toast(e.message || 'not saved', 'bad')
+  }
 }
 function doorSet (info) { if (BR.info) BR.info = info; showBridge({ quiet: true }) }
 
@@ -2796,7 +2826,7 @@ const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.t
 
 function homeView (c, items) {
   const notice = noticeFor('home')
-  if (notice === 'looking' && !engine.supported() && !HOST) return [noBridge()]
+  if (notice === 'looking' && !engine.supported() && !HOST) return [noBridge(), doorBox()].filter(Boolean)
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
   // without the bridge a library stays what home shows, under one line
   const quiet = notice === 'looking'
@@ -8398,20 +8428,20 @@ function askNewPairing (only = false) {
 }
 
 async function newPairing (close, plan) {
-  const was = engine.savedPairing()
-  try { await engine.rotatePairing(close) } catch (e) {
+  let made
+  try { made = await engine.rotatePairing(close) } catch (e) {
     toast(pairingFailed(bridgeError(e.status, e.message), e.doorShut), 'bad')
     if (e.doorShut) loadBridgeInfo().then(() => showBridge({ quiet: true }), () => {})
     return
   }
   engine.forgetBridge()
   BR.info = null
-  const back = plan.back && !close && !!was
+  const back = plan.back && !close
   if (back) sayDoor('back')
   else toast(close ? 'The bridge has a new pairing. Its link opens in the default browser of its computer.' : plan.after)
   renderMode()
   showBridge({ quiet: true })
-  if (back) comeBackIn(was)
+  if (back) comeBackIn(made?.proof ?? null)
 }
 
 function pendingBar (info, plan) {
