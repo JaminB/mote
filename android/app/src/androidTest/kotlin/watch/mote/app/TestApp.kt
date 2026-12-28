@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.AndroidJUnitRunner
 import watch.mote.core.BridgeLib
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
@@ -48,7 +49,7 @@ object FakeBridge : BridgeLib {
     token = HEAD + "%08x".format(starts)
     server = s
     now++
-    thread(isDaemon = true) { while (true) { val c = try { s.accept() } catch (_: Exception) { break }; thread(isDaemon = true) { answer(c) } } }
+    thread(isDaemon = true) { while (true) { val c = try { s.accept() } catch (_: Exception) { break }; thread(isDaemon = true) { try { answer(c) } catch (_: IOException) {} /* the app hung up, as it may */ } } }
     return """{"v":1,"ok":true,"port":${s.localPort},"token":"$token","bridge":"0.0.0"}"""
   }
 

@@ -127,7 +127,7 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 
 ### From one song to the next
 
-Shortly before a song ends, Mote gets the next one ready, so it starts sooner. Album tracks that run into each other can still have a very short gap. On an Android phone this happens only while Mote is in sight, and on an iPhone or iPad not at all: there the next song is loaded when the last one has ended. It has not been checked in a browser yet.
+Shortly before a song ends, Mote gets the next one ready, so it starts sooner. Album tracks that run into each other can still have a very short gap. On an Android phone this happens only while Mote is in sight, and on an iPhone or iPad not at all: there the next song is loaded when the last one has ended.
 
 ### The playing view
 
