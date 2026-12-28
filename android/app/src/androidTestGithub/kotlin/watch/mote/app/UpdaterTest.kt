@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import watch.mote.core.Call
 import watch.mote.core.Json
 import watch.mote.updater.Source
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -84,6 +85,12 @@ class UpdaterTest : Screen() {
     press("update to ")
     val ways = listOf(
       { press(R.string.back_to_page) },
+      { // and pressed again at once: the first is over, the second counts and is stopped as well
+        press(R.string.back_to_page)
+        press("restart to finish")
+        until("the second press was lost") { words().any { it.startsWith("Saving, then Android closes Mote") } }
+        press(R.string.back_to_page)
+      },
       { val old = screen; device.runOnMainSync { old.finish() }; start() },
     )
     for ((i, way) in ways.withIndex()) {
@@ -124,6 +131,25 @@ class UpdaterTest : Screen() {
     val web = screen.web
     device.runOnMainSync { app.extras!!.front!!.back() } // is there already
     assertSame(web, screen.web)
+    // put away while the page is only on its way: it does not come by itself
+    val saving = { words().any { it.startsWith("Saving, then Android closes Mote") } }
+    device.runOnMainSync {
+      val f = app.extras!!.front!!
+      f.aside(R.string.updating, R.string.back_to_page)
+      f.back()
+      f.aside(R.string.updating, R.string.back_to_page)
+    }
+    Thread.sleep(5000)
+    assertNull("the page opened under it", screen.web)
+    assertTrue(words().toString(), saving())
+    // the bridge ends meanwhile: the button starts it again
+    val closed = CountDownLatch(1)
+    app.closeBridge(screen) { closed.countDown() }
+    assertTrue("the bridge does not close", closed.await(100, TimeUnit.SECONDS))
+    assertFalse(app.bridgeAlive())
+    press(R.string.back_to_page)
+    until("the button does not start the bridge") { screen.web != null && now("location.hash + !!document.querySelector('[data-k=br-restart]')") == "\"#/settings/bridgetrue\"" }
+    assertTrue(app.bridgeAlive())
   }
 
   private fun start() { screen = device.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity }

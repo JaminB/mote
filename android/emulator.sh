@@ -75,7 +75,13 @@ once () { # <what> <command> [arguments]
 tests () { # <class> [more arguments]
   local name=$1; shift
   adb shell am instrument -w "$@" -e class "watch.mote.app.$name" $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/$name.txt" || true
-  grep -Eq '^OK \([1-9][0-9]* tests?\)' "$out/$name.txt"
+  if grep -Eq '^OK \([1-9][0-9]* tests?\)' "$out/$name.txt"; then return 0; fi
+  windows "$name"
+  return 1
+}
+windows () { # after a failure: what lies over Mote, and who has the focus. Kept whole as <what>-windows.txt
+  { timeout 30 adb shell dumpsys window; timeout 30 adb shell dumpsys input; } 2>&1 | tr -d '\r' > "$out/$1-windows.txt" || true
+  grep -iE 'mCurrentFocus|mFocusedApp|FocusedApplication|FocusedWindow|FocusRequest|Not Responding' "$out/$1-windows.txt" | sort -u | head -20 || true
 }
 run () { once "$1" tests "$@"; }
 
@@ -117,13 +123,14 @@ offers () {
 updates () {
   local i
   adb shell am instrument -w -e bridge real -e key "$key" -e class "watch.mote.app.UpdaterTest#installs" $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/installs.txt" || true
-  if grep -q 'FAILURES!!!' "$out/installs.txt"; then return 1; fi
+  if grep -q 'FAILURES!!!' "$out/installs.txt"; then windows installs; return 1; fi
   for i in $(seq 30); do
     adb shell dumpsys package $app > "$out/updated.txt"
     if grep -q "versionCode=$code " "$out/updated.txt"; then return 0; fi
     sleep 2
   done
   echo '::error::Mote did not update itself'
+  windows installs
   return 1
 }
 

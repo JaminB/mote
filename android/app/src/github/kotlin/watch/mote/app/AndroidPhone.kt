@@ -17,6 +17,7 @@ import android.os.Looper
 import android.provider.Settings
 import watch.mote.updater.App
 import watch.mote.updater.Phone
+import watch.mote.updater.Try
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -57,10 +58,18 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
    * Android ends this process hard, and the WebView may hold what the page wrote for up to a minute before it goes to disk. Closing the page
    * makes it write at once (Chromium: LocalStorageImpl, OnNoBindings); it does not say when it has, so it gets [WRITES] more.
    */
-  private fun settle() {
-    onMain { front()?.aside(R.string.updating, R.string.back_to_page) }
-    Thread.sleep(WRITES)
+  private fun settle(t: Try) {
+    onMain {
+      trying = t
+      front()?.aside(R.string.updating, R.string.back_to_page, t::stop)
+    }
+    t.pass(WRITES)
   }
+
+  private var trying: Try? = null // main thread's
+
+  /** Mote was opened anew: who did that wants it to stay. */
+  fun reopened() { trying?.stop() }
 
   private fun <T> onMain(work: () -> T): T {
     val task = FutureTask(Callable { work() })
@@ -85,26 +94,26 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
       val id = installer.createSession(asked)
       installer.openSession(id).use { s ->
         val whole = s.openWrite("mote.apk", 0, size).use { to -> fill(to).also { s.fsync(to) } }
-        if (whole && !busy()) settle()
-        val why = if (!whole) "signature" else if (busy()) "busy" else null
-        if (why != null) {
+        val t = Try()
+        if (whole && !busy()) settle(t)
+        if (!whole) {
           s.abandon()
-          return over(why)
+          return over("signature")
         }
         val change = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0 // Android writes its answer into it
         val answer = PendingIntent.getBroadcast(app, id, Intent(app, InstallAnswer::class.java), PendingIntent.FLAG_UPDATE_CURRENT or change)
-        // Who has gone back to the page meanwhile, or opened Mote anew, wants it to stay. Here, where presses come in: none falls between.
-        val going = onMain {
-          (front()?.away != false).also {
-            if (it) {
+        // where presses come in: none falls between the last look and the install
+        val then = onMain {
+          t.then(busy()).also {
+            if (it == Try.Then.INSTALL) {
               InstallAnswer.waits = id to over
               s.commit(answer.intentSender)
             }
           }
         }
-        if (!going) {
+        if (then != Try.Then.INSTALL) {
           s.abandon()
-          over(null)
+          over(if (then == Try.Then.BUSY) "busy" else null)
         }
       }
     } catch (_: IOException) {

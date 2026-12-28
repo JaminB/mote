@@ -27,11 +27,16 @@ internal class Updates(app: MoteApp, source: Source, keys: String) : Extras {
     override fun set(key: String, value: String) = kept.edit().putString(key, value).apply()
   }
 
+  private val phone = AndroidPhone(app) { front }
   @Volatile override var front: Front? = null
+    set(to) {
+      field = to
+      if (to != null) phone.reopened()
+    }
   private val updater = Updater(
     source = source,
     check = { text, signature -> try { NativeBridge.verify(keys, text, signature) } catch (_: LinkageError) { false } }, // no library, no yes
-    phone = AndroidPhone(app) { front },
+    phone = phone,
     memory = memory,
     folder = app.noBackupFilesDir.resolve("update"),
     run = { worker.execute(it) },

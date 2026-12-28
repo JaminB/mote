@@ -25,11 +25,8 @@ interface Front {
   /** To the page. */
   fun say(message: String)
 
-  /** The page is closed, and has not been opened again since. */
-  val away: Boolean
-
-  /** Closes the page, which writes what it still holds, and shows a sentence and a button that brings the page back. */
-  fun aside(text: Int, button: Int)
+  /** Closes the page, which writes what it still holds, and shows a sentence and a button that brings the page back. back: it comes back. */
+  fun aside(text: Int, button: Int, back: () -> Unit = {})
 
   /** Opens the page again, where it speaks of the app, if it is still [aside]. */
   fun back()
