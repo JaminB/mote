@@ -4,9 +4,13 @@ coverage/
 bridge/target/
 *.log
 .DS_Store
+<<<<<<< HEAD
 android/.gradle/
 android/.kotlin/
 android/build/
 android/*/build/
 android/native/
 android/local.properties
+=======
+android/native/
+>>>>>>> origin/android-4-jni

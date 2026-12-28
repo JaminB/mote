@@ -131,7 +131,11 @@ describe('run as a program', { timeout: 60_000 }, () => {
   it('the app\'s library is in no budget and no manifest of the desktop bridge', () => {
     // a bridge refuses a manifest that names a file it does not know (update.rs, parse_manifest)
     expect([...real.budget.keys()].filter(n => n.includes('jni'))).toEqual([])
-    expect(read('.github/workflows/bridge-release.yml')).not.toMatch(/jni/)
+    // the workflow names it once: a change to its Cargo.toml, a part of the bridge's workspace, starts a build
+    const parts = read('.github/workflows/bridge-release.yml').split("'android/bridge-jni/Cargo.toml', ")
+    expect(parts).toHaveLength(2)
+    expect(parts[0]).toMatch(/pull_request:\s+paths: \['bridge\/\*\*', $/)
+    expect(parts.join('')).not.toMatch(/jni/)
     const app = parseBudget(read('android/size-budget.txt'))
     expect(app.problems).toEqual([])
     expect([...app.budget.keys()]).toEqual(['libmote_bridge_jni-arm64-v8a.so', 'libmote_bridge_jni-x86_64.so'])
