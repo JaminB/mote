@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BANDS, FFT, WAVE, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
 import { PLAIN, contrast, paletteOf, stronger, tint } from '../js/palette.js'
-import { COVER, VISUALS, artSize, createBudget, createStage, picture, pictureOf } from '../js/visuals.js'
+import { COVER, VISUALS, artSize, createBudget, createGivenUp, createStage, givenUpLine, picture, pictureOf, pictureWords } from '../js/visuals.js'
 import { FLASH_AREA, cover, flashing, gridCanvas } from './flash.js'
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -217,6 +217,26 @@ it('the cover is what one gets: without a choice, with one that is not there any
   expect(VISUALS.map(v => v.id)).not.toContain(COVER)
 })
 
+it('a picture given up is tried again with the next song; a plugin\'s that was too slow only when it is chosen again', () => {
+  const off = createGivenUp()
+  off.add('disc', 'one', { late: true })
+  expect([off.has('disc', 'one'), off.has('disc', 'two'), off.has('bars', 'one')]).toEqual([true, false, false])
+  off.add('p/x', 'one', { plugin: true }) // broken, not slow
+  expect([off.has('p/x', 'one'), off.has('p/x', 'two')]).toEqual([true, false])
+  off.add('p/x', 'one', { late: true, plugin: true }); off.add('disc', 'two')
+  expect([off.has('p/x', 'one'), off.has('p/x', 'two'), off.has('p/x', 'three')]).toEqual([true, true, true])
+  off.again('disc'); expect(off.has('p/x', 'two')).toBe(true)
+  off.again('p/x'); expect(off.has('p/x', 'two')).toBe(false)
+})
+
+it('a plugin\'s picture says whose it is: read aloud, and seen when two have the same name', () => {
+  const list = [{ id: 'cover', name: 'cover' }, { id: 'a/rings', name: 'Rings', from: 'Alpha' }, { id: 'a/sea', name: 'sea', from: 'Alpha' }, { id: 'b/rings', name: 'rings', from: 'Beta' }]
+  expect(pictureWords(list).map(w => [w.text, w.label])).toEqual([['cover', null], ['Rings (Alpha)', null], ['sea', 'sea, from the plugin Alpha'], ['rings (Beta)', null]])
+  expect(givenUpLine(list[1], true)).toBe('The picture “Rings” of the plugin Alpha is too slow on this device. It stays off until you choose it again.')
+  expect(givenUpLine(list[1], false)).toBe('The picture “Rings” of the plugin Alpha does not work here. This song shows its cover.')
+  expect(givenUpLine({ name: 'disc' }, true)).toBe('The picture “disc” is too slow on this device. This song shows its cover.')
+})
+
 it('the cover\'s bitmap has the size of the window at most, whatever the stage has: behind the queue that is nothing', () => {
   const phone = { wide: 390, high: 844, ratio: 3 }
   expect(artSize(3000, 1500, phone)).toEqual([1688, 844])
@@ -250,6 +270,12 @@ describe('the budget', () => {
     expect(slow(1, 60)).toEqual({ scale: 0.5, every: 2, off: false })
     expect(hopeless(1, 400).off).toBe(true)
   })
+  it('with less patience it gives up a picture that keeps every frame waiting, by the time as well', () => {
+    const steps = more => { const add = createBudget(more); let ms = 0; let now = add(1, 17); while (!now.off && ms < 60000) { ms += 110 * now.every; now = add(1, 110) } return ms }
+    expect(steps({})).toBeGreaterThanOrEqual(60000) // 110 ms a frame at half the rate: Mote's own go on
+    const quick = steps({ patience: 1.25, hold: 1500 }); expect(quick).toBeLessThan(8000)
+    expect(steps({ patience: 1.25 })).toBeGreaterThan(quick * 1.5)
+  })
   it('one slow frame changes nothing', () => {
     const add = createBudget()
     add(100)
@@ -268,7 +294,7 @@ describe('the stage', () => {
     const draw = (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title, a: song.pal.a }); clock += on.cost }
     const visuals = [{ id: 'one', name: 'one', draw }, { id: 'two', name: 'two', draw }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
     const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, strong: () => on.strong, failed: (id, slow) => { on.failed.push([id, slow]) }, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
-    const run = (n = 1) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += 1000 / 60) } return k }
+    const run = (n = 1, ms = 1000 / 60) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += ms) } return k }
     return { c, canvas, at, on, seen, stage, run, asleep: () => !asked }
   }
   it('draws frame after frame at the canvas\'s size, at most two pixels to one', () => {
@@ -374,6 +400,11 @@ describe('the stage', () => {
     expect(s.seen.length - was).toBe(10)
     s.stage.show('two'); s.run(1) // another one is not to pay for it
     expect(s.canvas.width).toBe(400)
+  })
+  it('a plugin\'s picture has less patience than Mote\'s own', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const draw = () => {}; const lazy = from => { const s = setup({ visuals: () => [{ id: 'one', name: 'one', draw, from }] }); s.on.cost = 0; s.stage.show('one'); s.run(600, 100); return s.on.failed }
+    expect(lazy(undefined)).toEqual([]); expect(lazy('Alpha')).toEqual([['one', true]])
   })
   it('one that stays far over the budget is stopped, and nothing but the ground is left', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

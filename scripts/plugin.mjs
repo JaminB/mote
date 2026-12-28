@@ -6,6 +6,7 @@
 //                                                 way the page reads a repository. Source definitions are
 //                                                 checked by the page's validator and every fixture in
 //                                                 <dir>/fixtures/*.json is run (each definition needs one).
+//                                                 Of a picture it says which layers follow the sound at once.
 //   node scripts/plugin.mjs pack <dir> [out.zip] check a plugin directory and write its package
 //   node scripts/plugin.mjs dry-run <dir> <fixture.json>
 //                                                 run one fixture and print the requests and the standard
@@ -26,6 +27,7 @@ import { dirname, join, resolve, basename, relative, sep } from 'node:path'
 import { readZip } from '../js/plugin-zip.js'
 import { fromZip } from '../js/plugin-package.js'
 import { newNameProblems, unmarkedKeys } from '../js/plugin-manifest.js'
+import { pacesOf } from '../js/visual-scene.js'
 import { listRepo, assemble, INDEX_FILE } from '../js/plugin-repo.js'
 import { checkFixture, runFixture } from '../js/source-fixture.js'
 import { createSource } from '../js/source-run.js'
@@ -124,6 +126,7 @@ async function validateDir (dir) {
   if (!r.ok) return { problems: [`${dir}: ${r.errors.join('; ')}`] }
   const n = Object.keys(r.pkg.sources || {}).length
   console.log(`ok  ${r.pkg.manifest.id} ${r.pkg.manifest.version}  ${relative(process.cwd(), dir) || '.'}  ${r.pkg.zip.length} bytes packed${n ? `, ${n} source definition${n === 1 ? '' : 's'}` : ''}${r.pkg.manifest.main ? '' : ', no code'}`)
+  for (const v of r.pkg.visuals) console.log(`    picture "${v.name}": ${pacesOf(v).map((p, k) => `layer ${k + 1} (${v.layers[k].shape}) ${p}`).join(', ')}`)
   for (const p of newNameProblems(r.pkg.manifest)) console.log(`    note: ${p}; Mote refuses it from a zip or a repository where it is not installed yet`)
   for (const k of unmarkedKeys(r.pkg.manifest)) console.log(`    note: the setting "${k}" reads like a key: mark it "secret": true (with "api": 4), so that Mote hides it and leaves it out of files`)
   return { problems: (await runFixtures(dir, r.pkg)).map(p => `${r.pkg.manifest.id}: ${p}`), pkg: r.pkg }

@@ -11,9 +11,9 @@ const FONT = '"Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system,
 const clamp = v => v > 0 ? Math.min(1, v) : 0
 const LETTERS = 120 // of a title: it goes round on the stage, and names from files have no end
 
-const RTL = /^[^\p{L}]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u // it begins from right to left
+export const RTL = /^[^\p{L}]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u // it begins from right to left
 
-function ground (c, w, h, pal) {
+export function ground (c, w, h, pal) {
   c.globalAlpha = 1; c.fillStyle = pal.bg
   c.fillRect(0, 0, w, h)
 }
@@ -99,7 +99,7 @@ const bars = picture({
 
 // What of a cover fills w × h: { size: px on the stage for one of its own, x, y: where the picture begins in it }.
 // null while there is none, or it has not loaded.
-function covering (art, w, h) {
+export function covering (art, w, h) {
   // an image's width is that of its box, there before the picture is
   const [aw, ah] = !art ? [] : 'naturalWidth' in art ? [art.naturalWidth, art.naturalHeight] : [art.width, art.height]
   if (!(aw > 0 && ah > 0)) return null
@@ -143,16 +143,17 @@ function record (w, h) {
 }
 const TURN = Math.PI * 2
 const RIM = 128
-function round (c, x, y, r) { c.beginPath(); c.arc(x, y, r, 0, TURN) }
-// As much of a line as fits, smaller first down to `least` of its size, then cut off.
-function fitted (c, s, { text, weight, size, wide, least = 0.45 }) {
+export function round (c, x, y, r) { c.beginPath(); c.arc(x, y, r, 0, TURN) }
+// As much of a line as fits, smaller first down to `least` of its size, then cut off. s: its own memory. -> { say, font, long: px }
+export function fitted (c, s, { text, weight, size, wide, least = 0.45 }) {
   let say = [...String(text || '')].slice(0, LETTERS).join('').toLowerCase().trim()
   const key = [say, weight, size, wide].join('|')
   if (s[weight]?.key === key) return s[weight]
   const long = () => { c.font = `${weight} ${Math.round(size)}px ${FONT}`; return c.measureText(say).width }
   size *= Math.max(least, Math.min(1, wide / (long() || 1)))
-  for (let n = long(); n > wide && say.length > 2; n = long()) say = [...say].slice(0, Math.max(1, Math.min([...say].length - 2, Math.floor([...say].length * wide / n) - 1))).join('').trimEnd() + '…'
-  return (s[weight] = { key, say, font: c.font })
+  let n
+  for (n = long(); n > wide && say.length > 2; n = long()) say = [...say].slice(0, Math.max(1, Math.min([...say].length - 2, Math.floor([...say].length * wide / n) - 1))).join('').trimEnd() + '…'
+  return (s[weight] = { key, say, font: c.font, long: n, size })
 }
 const disc = picture({
   low (c, w, h, f, t, s, { a }) {
@@ -221,23 +222,44 @@ export const VISUALS = Object.entries({ words, tiles, bars, disc, ridge }).map((
 export const COVER = 'cover'
 /** chosen: the preference; off: a picture given up for this song; list: the pictures there are. -> the id to show */
 export const pictureOf = (chosen, { off = null, list = VISUALS } = {}) => chosen !== off && list.some(v => v.id === chosen) ? chosen : COVER
+/**
+ * The pictures given up. One is tried again with the next song, but a plugin's that was too slow stays off until it is chosen
+ * again: a scene can keep the graphics chip busy on every song.
+ */
+export function createGivenUp () {
+  const slow = new Set(); let last = null
+  return {
+    add (id, song, { late = false, plugin = false } = {}) { last = { id, song }; if (late && plugin) slow.add(id) },
+    again (id) { last = null; slow.delete(id) },
+    has: (id, song) => slow.has(id) || (last?.id === id && last.song === song)
+  }
+}
+/** The words on a picture's button. list: { id, name, from: its plugin's name, none for Mote's own }. label: what is read aloud, when that is more than the text. */
+export const pictureWords = list => list.map(({ id, name, from }) => {
+  const twice = list.filter(v => v.name.toLowerCase() === name.toLowerCase()).length > 1
+  return { id, from, text: from && twice ? `${name} (${from})` : name, label: from && !twice ? `${name}, from the plugin ${from}` : null }
+})
+/** What the user is told, once for each picture. */
+export const givenUpLine = ({ name, from }, late) => `The picture “${name}”${from ? ` of the plugin ${from}` : ''} ${late ? 'is too slow on this device' : 'does not work here'}. ${late && from ? 'It stays off until you choose it again.' : 'This song shows its cover.'}`
 
 /**
  * What a picture may cost: over 12 ms a frame to draw, or under 25 frames a second whoever is slow (what is drawn is painted
  * later, out of sight of any clock here), on average for 30 frames, it is drawn at half the resolution, then on every second
- * frame. off: even so it stays far over that, and is not worth the battery. -> add(ms, gap: since the frame before)
+ * frame. off: even so it stays far over that (`patience` times), and is not worth the battery. hold: each step comes also
+ * after so many ms, however few frames those were. -> add(ms, gap: since the frame before)
  * -> { scale, every, off }
  */
-export function createBudget ({ limit = 12, late = 40, frames = 30 } = {}) {
-  let avg = 0; let wait = 0; let over = 0
+export function createBudget ({ limit = 12, late = 40, frames = 30, patience = 3, hold = Infinity } = {}) {
+  let avg = 0; let wait = 0; let over = 0; let long = 0
   const now = { scale: 1, every: 1, off: false }
   return (ms, gap = 0) => {
     avg += (ms - avg) * 0.1; wait += (Math.min(gap, 250) - wait) * 0.1
-    const much = now.every > 1 ? 3 : 1
+    const much = now.every > 1 ? patience : 1
     over = avg > limit * much || wait > late * much ? over + 1 : 0
-    if (over >= frames) {
+    long = over ? long + gap * now.every : 0
+    if (over >= frames || long >= hold) {
       if (now.scale === 1) now.scale = 0.5; else if (now.every === 1) now.every = 2; else now.off = true
-      over = 0; avg = 0; wait = 0
+      over = 0; long = 0; avg = 0; wait = 0
     }
     return now
   }
@@ -253,6 +275,8 @@ export function artSize (w, h, { wide, high, ratio = 1 }) {
   return [w, h].map(v => Math.max(1, Math.round(v * k)))
 }
 
+// A plugin's picture may only be a little slower: what Mote did not write cannot be trusted to be worth it.
+const STRANGER = { patience: 1.25, hold: 1500 }
 const SETTLE = 2 // seconds it goes on after a pause: the bars come down
 
 /**
@@ -265,13 +289,13 @@ const SETTLE = 2 // seconds it goes on after a pause: the bars come down
  */
 export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, strong = () => false, failed = () => {}, frame, cancel, now, ratio = () => 1 }) {
   const c = canvas.getContext('2d')
-  let spend = createBudget()
+  let spend = null
   let budget = { scale: 1, every: 1 }
   let id = null; let raf = 0; let last = null; let t = 0; let rest = 0; let count = 0
   let calmed = newCalm(); let own = {}; let drawn = ''; let art = null; let broken = null; let hears = false
   const stop = () => { if (raf) cancel(raf); raf = 0; last = null }
   const next = () => { raf = frame(step) }
-  const afresh = () => { broken = null; spend = createBudget(); budget = { scale: 1, every: 1 } }
+  const afresh = () => { broken = null; spend = null; budget = { scale: 1, every: 1 } }
 
   function paint (v, w, h, f, on) {
     const d = Math.min(2, ratio() || 1) * budget.scale
@@ -318,6 +342,7 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
     const values = calm(calmed, raw, dt)
     const from = now()
     paint(v, w, h, bold ? steady(values) : values, on)
+    spend ||= createBudget(v.from ? STRANGER : {})
     budget = spend(now() - from, gap / budget.every)
     if (budget.off && broken !== v) {
       console.warn('picture off, too slow:', v.id)

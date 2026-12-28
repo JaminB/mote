@@ -3,12 +3,13 @@
 // returns plain-language errors and never throws.
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 7
+export const API_LEVEL = 8
 // characters a text setting holds; a key may be a long token
 export const TEXT_MAX = 200
 export const SECRET_MAX = 1000
 const SECRET_API = 4 // the level that added "secret" settings
 const ITEM_API = 6 // the level that added actions on a film's or a show's page
+const VISUALS_API = 8 // the level that added pictures for the music player
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -27,7 +28,8 @@ export const PERMISSIONS = {
   ui: 'Add its own tab, settings, buttons and short messages, drawn with Mote’s own controls.',
   search: 'Add results from its sources when you search.',
   trackers: 'Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download.',
-  media: 'Sort library items into a new kind, which then moves out of its usual section.'
+  media: 'Sort library items into a new kind, which then moves out of its usual section.',
+  visuals: 'Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play.'
 }
 // Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
 export const RESERVED = {
@@ -40,10 +42,10 @@ export const ACTION_SLOTS = ['torrent', 'player', 'item'] // a torrent's page; u
 export const SETTING_TYPES = ['text', 'number', 'toggle', 'select']
 
 const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license', 'homepage', 'main', 'files', 'permissions', 'hosts', 'contributes', 'api']
-const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions', 'sources']
-// A plugin made only of source definitions (SOURCES.md) has no code: Mote reads its definitions itself.
-// It can ask only for what reading a site and showing the results needs.
-export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui', 'trackers', 'health']
+const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions', 'sources', 'visuals']
+// A plugin made only of source definitions (SOURCES.md) and pictures (docs/pictures.md) has no code: Mote reads them itself.
+// It can ask only for what reading a site, showing the results and drawing need.
+export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui', 'trackers', 'health', 'visuals']
 export const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const LOCAL_ID = /^[a-z][a-z0-9-]{0,31}$/
 const SETTING_KEY = /^[a-zA-Z][\w-]{0,31}$/
@@ -61,7 +63,7 @@ export const LATER_NAMES = ['network', 'backup']
 export const RETIRED = { 'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed' }
 export const retired = id => Object.hasOwn(RETIRED, id) ? RETIRED[id] : null
 const among = (names, v) => names.includes(v.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ''))
-const imitates = v => among(RESERVED_NAMES, v)
+export const imitates = (v, names = RESERVED_NAMES) => among(names, v)
 /**
  * Whether an install from there brings back what was already had: a library file and the bridge's copy hold
  * only what was once installed. Neither proves it, so the consent dialog stands as for any install.
@@ -137,7 +139,8 @@ export function hostAllowed (host, patterns) {
   return (patterns || []).some(p => p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p)
 }
 
-const text = (errors, v, field, max, { optional = false } = {}) => {
+/** Adds to errors why v is no text that can be shown under this name. */
+export const checkText = (errors, v, field, max, { optional = false } = {}) => {
   if (v == null && optional) return undefined
   if (typeof v !== 'string' || !v.trim()) { errors.push(`"${field}" must be some text`); return undefined }
   if (v.length > max) errors.push(`"${field}" is longer than ${max} characters`)
@@ -160,12 +163,12 @@ export function validateManifest (json) {
   // the bridge stores a package as <id>.zip: a Windows device name there would not be a file
   else if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(json.id.split('.')[0])) errors.push('"id" must not start with a Windows device name (con, prn, aux, nul, com0-9, lpt0-9)')
   else if (retired(json.id)) errors.push(retired(json.id))
-  text(errors, json.name, 'name', 40)
+  checkText(errors, json.name, 'name', 40)
   if (typeof json.name === 'string' && imitates(json.name)) errors.push(`"name" must not be "${json.name.trim().slice(0, 40)}": that is one of Mote's own names`)
   if (!parseVersion(json.version)) errors.push('"version" must be a semantic version such as "1.2.0"')
-  text(errors, json.description, 'description', 300)
-  text(errors, json.author, 'author', 80)
-  text(errors, json.license, 'license', 40)
+  checkText(errors, json.description, 'description', 300)
+  checkText(errors, json.author, 'author', 80)
+  checkText(errors, json.license, 'license', 40)
   if (json.homepage != null) {
     let u = null
     try { u = new URL(json.homepage) } catch { /* reported below */ }
@@ -189,7 +192,9 @@ export function validateManifest (json) {
     }
   }
   const hasSources = Array.isArray(json.contributes?.sources) && json.contributes.sources.length > 0
-  if (json.main == null && !hasSources) errors.push('"main" must name the entry script (only a plugin made of source definitions has none)')
+  const hasVisuals = Array.isArray(json.contributes?.visuals) && json.contributes.visuals.length > 0
+  const noCode = json.main == null && (hasSources || hasVisuals)
+  if (json.main == null && !noCode) errors.push('"main" must name the entry script (only a plugin made of source definitions or pictures has none)')
   else if (json.main != null && (typeof json.main !== 'string' || !/\.js$/.test(json.main))) errors.push('"main" must name the entry script, a .js file')
   else if (json.main != null && files && !files.includes(json.main)) errors.push(`"main" (${json.main}) is not in "files"`)
 
@@ -219,12 +224,15 @@ export function validateManifest (json) {
   }
 
   const contributes = contrib(json.contributes, P, errors, files || [], json.api)
-  if (json.main == null && hasSources) {
+  // what the install dialog says of it, that it contacts no site and learns nothing, has to be so
+  if (noCode && !hasSources) {
+    if ([...P].some(p => p !== 'visuals') || hosts?.length) errors.push('a plugin made only of pictures can ask only for "visuals", and names no "hosts"')
+  } else if (noCode) {
     for (const p of P) if (!DATA_ONLY_PERMISSIONS.includes(p)) errors.push(`permission "${p}" needs code: a plugin without "main" can ask only for ${DATA_ONLY_PERMISSIONS.join(', ')}`)
-    if (!P.has('net')) errors.push('a plugin made of source definitions needs the "net" permission and its sites in "hosts"')
+    if (hasSources && !P.has('net')) errors.push('a plugin made of source definitions needs the "net" permission and its sites in "hosts"')
     if (contributes.tabs.some(t => !t.shelves)) errors.push('a plugin without "main" can only have tabs made of "shelves" of its sources\' lists')
-    for (const k of ['media', 'actions', 'settings']) if (contributes[k].length) errors.push(`"contributes.${k}" needs code: a plugin without "main" cannot have it`)
   }
+  if (noCode) for (const k of ['media', 'actions', 'settings']) if (contributes[k].length) errors.push(`"contributes.${k}" needs code: a plugin without "main" cannot have it`)
   if (P.has('media') && !P.has('library.read')) errors.push('the "media" permission needs "library.read" (a media type lists the items it claims)')
 
   if (errors.length) return { manifest: null, errors }
@@ -256,7 +264,7 @@ function list (errors, v, name, max) {
 
 const SOURCE_FILE = /^[\w.-]+(\/[\w.-]+)*\.json$/
 function contrib (c, P, errors, files, api) {
-  const out = { search: [], tabs: [], media: [], settings: [], actions: [], sources: [] }
+  const out = { search: [], tabs: [], media: [], settings: [], actions: [], sources: [], visuals: [] }
   if (c == null) return out
   if (!isObj(c)) { errors.push('"contributes" must be an object'); return out }
   for (const k of Object.keys(c)) if (!CONTRIB.includes(k)) errors.push(`unknown field "contributes.${k}"`)
@@ -268,19 +276,26 @@ function contrib (c, P, errors, files, api) {
     if (typeof e.id !== 'string' || !LOCAL_ID.test(e.id)) { errors.push(`"contributes.${name}" ids must be short lowercase names such as "books"`); return false }
     if (localIds.has(name + ':' + e.id)) errors.push(`"contributes.${name}" has the id "${e.id}" twice`)
     localIds.add(name + ':' + e.id)
-    text(errors, e.label, `contributes.${name}.label`, 32)
+    checkText(errors, e.label, `contributes.${name}.label`, 32)
     if (typeof e.label === 'string' && imitates(e.label)) errors.push(`"contributes.${name}.label" must not be one of Mote's own names`)
     return true
   }
   // sources: the definition files, read by Mote's interpreter (checked against "files" here and as
   // definitions by plugin-package.js)
-  for (const f of list(errors, c.sources, 'sources', 8)) {
-    if (typeof f !== 'string' || !SOURCE_FILE.test(f)) { errors.push(`"contributes.sources" entries must be .json files of the package (${JSON.stringify(f).slice(0, 60)} is not)`); continue }
-    if (!files.includes(f)) errors.push(`"contributes.sources" names "${f}", which is not in "files"`)
-    else if (out.sources.includes(f)) errors.push(`"contributes.sources" lists "${f}" twice`)
-    else out.sources.push(f)
+  const jsonFiles = (name, max) => {
+    for (const f of list(errors, c[name], name, max)) {
+      if (typeof f !== 'string' || !SOURCE_FILE.test(f)) { errors.push(`"contributes.${name}" entries must be .json files of the package (${JSON.stringify(f).slice(0, 60)} is not)`); continue }
+      if (!files.includes(f)) errors.push(`"contributes.${name}" names "${f}", which is not in "files"`)
+      else if (out[name].includes(f)) errors.push(`"contributes.${name}" lists "${f}" twice`)
+      else out[name].push(f)
+    }
   }
+  jsonFiles('sources', 8)
   if (out.sources.length) need('sources', 'net')
+  // visuals: the scene files, read and drawn by Mote (visual-def.js, checked by plugin-package.js)
+  jsonFiles('visuals', 4)
+  if (out.visuals.length) need('visuals', 'visuals')
+  if ((out.visuals.length || P.has('visuals')) && !(api >= VISUALS_API)) errors.push(`pictures for the music player need "api": ${VISUALS_API}`)
   const sourceRef = (e, name) => {
     if (e.source == null) return null
     if (typeof e.source !== 'string' || !LOCAL_ID.test(e.source)) { errors.push(`"contributes.${name}.source" must be the id of one of the plugin's source definitions`); return null }
@@ -325,15 +340,15 @@ function contrib (c, P, errors, files, api) {
     for (const k of Object.keys(s)) if (!['key', 'label', 'type', 'default', 'options', 'hint', 'secret'].includes(k)) errors.push(`unknown field "${k}" in "contributes.settings"`)
     if (typeof s.key !== 'string' || !SETTING_KEY.test(s.key)) errors.push('"contributes.settings" keys must be short names such as "language"')
     else if (out.settings.some(x => x.key === s.key)) errors.push(`"contributes.settings" has the key "${s.key}" twice`)
-    text(errors, s.label, 'contributes.settings.label', 60)
-    if (s.hint != null) text(errors, s.hint, 'contributes.settings.hint', 160)
+    checkText(errors, s.label, 'contributes.settings.label', 60)
+    if (s.hint != null) checkText(errors, s.hint, 'contributes.settings.hint', 160)
     if (!SETTING_TYPES.includes(s.type)) { errors.push(`"contributes.settings.type" must be one of: ${SETTING_TYPES.join(', ')}`); continue }
     const opts = []
     if (s.type === 'select') {
       if (!Array.isArray(s.options) || !s.options.length || s.options.length > 20) errors.push('a "select" setting needs 1 to 20 options')
       for (const o of Array.isArray(s.options) ? s.options.slice(0, 20) : []) {
         if (!isObj(o) || typeof o.value !== 'string' || o.value.length > 64) { errors.push('each setting option needs a "value" (text)'); continue }
-        text(errors, o.label, 'contributes.settings.options.label', 60)
+        checkText(errors, o.label, 'contributes.settings.options.label', 60)
         opts.push({ value: o.value, label: o.label })
       }
     } else if (s.options != null) errors.push('only a "select" setting has options')
