@@ -14,6 +14,7 @@ use std::net::{SocketAddr, SocketAddrV4};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
     /// This system does not say.
+    #[cfg(not(any(target_os = "linux", windows)))]
     System,
     /// Not a connection from 127.0.0.1 to 127.0.0.1.
     Place,
@@ -42,6 +43,7 @@ pub enum No {
 impl No {
     pub fn text(self) -> &'static str {
         match self {
+            #[cfg(not(any(target_os = "linux", windows)))]
             No::System => "this system does not tell whose a connection is",
             No::Place => "not a connection within this computer",
             No::Unread => "the table of connections could not be read",
@@ -199,6 +201,7 @@ mod proc {
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     /// What a user from outside this container is shown as.
+    #[cfg(target_os = "linux")]
     pub const NOBODY: u32 = 65_534;
     const ESTABLISHED: u8 = 1;
 
@@ -523,18 +526,20 @@ mod os {
         token(unsafe { GetCurrentProcess() })
     }
 
+    /// `TokenElevation`, the session, and the user of this process.
+    pub fn rights() -> Option<(u32, u32, Vec<u8>)> {
+        let t = own()?;
+        // both are one number of 4 bytes, at the start
+        let number = |class| Some(info(&t, class)?[0] as u32);
+        Some((
+            number(TOKEN_ELEVATION)?,
+            number(TOKEN_SESSION_ID)?,
+            user(&t)?,
+        ))
+    }
+
     pub fn ordinary() -> bool {
-        let is = || {
-            let t = own()?;
-            // both are one number of 4 bytes, at the start
-            let number = |class| Some(info(&t, class)?[0] as u32);
-            Some(table::ordinary(
-                number(TOKEN_ELEVATION)?,
-                number(TOKEN_SESSION_ID)?,
-                &user(&t)?,
-            ))
-        };
-        is().unwrap_or(false)
+        rights().is_some_and(|(elevated, session, sid)| table::ordinary(elevated, session, &sid))
     }
 
     pub struct This;
@@ -1058,8 +1063,16 @@ mod tests {
                 "rights: more than a user's: {more}; ordinary: {}",
                 ordinary_user()
             );
-            if more {
-                assert!(!ordinary_user());
+            #[cfg(windows)]
+            {
+                // a CI runner may be in session 0, and then nobody there is ordinary
+                let (elevated, session, sid) = os::rights().unwrap();
+                println!(
+                    "rights: elevated {elevated}, session {session}, a SID of {} bytes",
+                    sid.len()
+                );
+                assert_eq!(elevated != 0, more);
+                assert_eq!(ordinary_user(), !more && session != 0);
             }
             #[cfg(target_os = "linux")]
             assert_eq!(ordinary_user(), !more);

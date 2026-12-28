@@ -621,7 +621,7 @@ mod tests {
             || Err(No::Unread),
             || Err(No::Missing),
             || Err(No::Closed),
-            || Err(No::System),
+            || Err(No::Twin),
         ];
         for no in all {
             let r = run(no, |_| {});
