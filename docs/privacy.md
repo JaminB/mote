@@ -32,6 +32,8 @@ Without the bridge, the page announces each torrent you open to four WebSocket t
 
 The page also announces to the torrent's own trackers (the ones in its magnet link or `.torrent` file) that browsers can reach, and fetches from its web seeds: web servers named in the magnet (`ws=`, `as=`) or the `.torrent` (`url-list`). The Sintel sample's web seed is `webtorrent.io`. Those servers see your address and which file you fetch.
 
+No bridge released so far can hold torrents to a VPN or proxy. The page is ready for one that does: when the bridge this browser is paired with says that it holds torrents back, the browser remembers it (one mark in its storage, never exported or synced). While that bridge is not answering, the page then starts no torrent in the browser and sends no plugin request, plugin picture or repository request itself, until the bridge says that nothing is held or you press **use Mote without it**. Only a browser that heard it knows: another browser, a private window, or one whose site data was cleared starts torrents itself when the bridge is away. The page's own lookups of film, show, album and book details, its check for a new version, and phones used as remotes are not held back.
+
 ### The bridge
 
 - **Torrents**: the bridge announces a torrent to the trackers in its magnet or `.torrent` and to the DHT, and connects to peers, while the torrent runs. It does not use web seeds. Trackers, DHT nodes and peers see your address and which torrent it is. A torrent runs only while something needs it, and is paused otherwise, so the bridge does not go on seeding finished files.

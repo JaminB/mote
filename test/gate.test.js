@@ -200,13 +200,14 @@ describe('whose answer counts, and what is remembered of it', () => {
   })
   it('the stream, /state and /bridge all say it, and all lift it', async () => {
     says({ _gate: HELD }); expect([bridge.held(), store.get(GATE_KEY)]).toEqual([true, '1']); says({ _gate: OPEN }); expect(bridge.held()).toBe(false)
-    expect(bridge.live('_gate')).toBeNull() // no torrent
+    says({ gate: HELD }); expect(bridge.held()).toBe(true); says({ gate: OPEN }); expect(bridge.held()).toBe(false)
+    expect([bridge.live('_gate'), bridge.live('gate')]).toEqual([null, null]) // no torrent
     for (const ask of [bridge.info, bridge.state]) {
       answer = { gate: raw({ way: 'closed', why: 'starting' }) }; expect(await ask()).toEqual(answer); expect(bridge.held()).toBe(true)
       for (const x of [{}, { gate: null }, { gate: { way: 'direct' } }]) { answer = x; await ask(); expect(bridge.held()).toBe(true) }
       answer = { gate: raw() }; await ask(); expect(bridge.held()).toBe(false)
     }
-    expect(moved).toBe(6)
+    expect(moved).toBe(8)
   })
   it('no link, new pairing or older bridge takes it away', () => {
     says({ _gate: HELD }); bridge.pair(other.port, other.token); bridge.restorePairing(null); bridge.forgetPairing(); says({ _gate: OPEN }); expect(bridge.held()).toBe(true)

@@ -90,7 +90,7 @@ async function longRun (run, outer) {
   try { return await run(ctl.signal) } catch (e) { if (away) return never(); throw e } finally { long.delete(end); outer?.removeEventListener('abort', stop) }
 }
 
-// What the bridge holds back (gate.js), as /bridge, /state (`gate`) and each message of the stream (`_gate`) tell it. This browser
+// What the bridge holds back (gate.js), as /bridge, /state (`gate`) and each message of the stream (`_gate` or `gate`) tell it. This browser
 // remembers it for when the bridge is away. Only the bridge it is paired with counts: two tabs may be on two bridges.
 const gate = gateMemory(localStorage)
 const gateListeners = new Set()
@@ -213,7 +213,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
           if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
-          if (hash === '_gate') { hearGate(s); continue }
+          if (hash === '_gate' || hash === 'gate') { hearGate(s); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
           t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files

@@ -2222,7 +2222,7 @@ function drawGateNote () {
           h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
             const b = ev.currentTarget
             b.disabled = true; msg.textContent = 'Looking for the bridge…'
-            if (!await recheckBridge() && gateBox.contains(b)) { b.disabled = false; msg.textContent = ''; setTimeout(() => { msg.textContent = recheckMessage(false) }); if (document.activeElement === document.body) b.focus() }
+            if (!await recheckBridge() && gateBox.contains(b)) { b.disabled = false; msg.textContent = ''; setTimeout(() => { msg.textContent = 'The bridge has not answered yet. Check that it is running; Mote keeps looking.' }); if (document.activeElement === document.body) b.focus() }
           } }, GATE_TEXT.tryAgain),
           // where this browser cannot play by itself there is nothing to choose
           !HOST && engine.supported() && h('button', { class: 'btn sec', type: 'button', data: { k: 'gate-without' }, onclick: goWithout }, GATE_TEXT.without)))]
@@ -2408,7 +2408,7 @@ async function openTorrentFile (file) {
     lib.upsert(t.infoHash, { n: t.name || file.name.replace(/\.torrent$/i, ''), tr: libraryTrackers(lib.get(t.infoHash)?.tr, t.announce) })
     location.hash = '#/t/' + t.infoHash
   } catch (err) {
-    toast(/duplicate/i.test(err.message) ? 'That torrent is already open.' : 'Could not read torrent: ' + err.message, 'bad')
+    toast(/duplicate/i.test(err.message) ? 'That torrent is already open.' : err.held ? err.message : 'Could not read torrent: ' + err.message, 'bad')
   }
 }
 
@@ -4281,7 +4281,7 @@ function showTorrent (hash, idx) {
   lib.touch(hash)
   if (!same) renderTorrent()
   if (lib.get(hash)?.partial) lib.loadDetail(hash).then(e => { if (S.cur === hash && !e?.partial) renderTorrent() })
-  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) { maybeAutoplay(t); peekTorrent(t) } } }).catch(err => toast('Could not start torrent: ' + (err.message || err), 'bad'))
+  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) { maybeAutoplay(t); peekTorrent(t) } } }).catch(err => { if (!err.held) toast('Could not start torrent: ' + (err.message || err), 'bad') }) // held: the head says it (drawGateNote)
   if (idx != null) openFile(hash, idx)
   else { S.from = S.fromKey = null; if (S.video) closeTheater(false) }
 }
@@ -4587,7 +4587,7 @@ async function openFile (hash, idx, order) {
     t = await connect(hash)
     if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
     await whenReady(t)
-  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast(err.held ? err.message : 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   if (gone()) return abandon()
   if (replaced()) return
   const f = t.files[idx]
