@@ -1,8 +1,8 @@
-# Music Visuals
+# Music Visualizer
 
-Twelve pictures for Mote's music player that move with the sound:
+Twelve music visualizations for Mote's full-screen player. They move with the sound:
 
-| picture | what it shows |
+| visualization | what it shows |
 |---|---|
 | rings | rings around a beating centre, over a row of ticks |
 | reeds | reeds at night, their height the sound, with fireflies and a moon |
@@ -19,8 +19,8 @@ Twelve pictures for Mote's music player that move with the sound:
 
 They take their colours from the song's cover. A song without one works too.
 
-Each file in `scenes/` is one picture, a list of shapes in JSON; there is no code, and the plugin learns nothing about what you
-play. The files are also examples to copy: how to write one is in [docs/pictures.md](https://github.com/JaminB/mote/blob/main/docs/pictures.md).
+Each file in `scenes/` is one visualization (Mote's documentation calls it a picture), a list of shapes in JSON; there is no code, and the plugin learns nothing about what you
+play. To write your own, start from one of these files; the format is in [docs/pictures.md](https://github.com/JaminB/mote/blob/main/docs/pictures.md).
 
-It needs a Mote with plugin API level 9; an older one refuses to install it and says so. It was called Rings and Lanterns
-before 1.1.0.
+It needs a Mote with plugin API level 9; an older one refuses to install it and says so. It replaces Rings and
+Lanterns and Music Visuals (`io.github.jaminb.visuals-example`), which can be removed.

@@ -61,7 +61,10 @@ export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 's
 // (newNameProblems), so one that has such a name goes on working and updating, and can be restored.
 export const LATER_NAMES = ['network', 'backup', 'playback']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
-export const RETIRED = { 'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed' }
+export const RETIRED = {
+  'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed',
+  'io.github.jaminb.visuals-example': 'the plugin Music Visualizer takes its place; add that one and remove this'
+}
 export const retired = id => Object.hasOwn(RETIRED, id) ? RETIRED[id] : null
 const among = (names, v) => names.includes(v.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ''))
 export const imitates = (v, names = RESERVED_NAMES) => among(names, v)
