@@ -1,0 +1,5 @@
+# The most bytes Mote's Android app may have, per way to get it, as released for phones (arm64) but unsigned. Read as
+# bridge/size-budget.txt is; checked in .github/workflows/android.yml, whose summary also shows the largest parts.
+# Raise a number only in the pull request that needs it, with the reason in that pull request's text.
+mote-github.apk 1
+mote-play.apk 1
