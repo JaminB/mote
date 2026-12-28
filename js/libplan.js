@@ -149,6 +149,19 @@ export function plan (local, file, { mode = 'add', parts = {}, hasArt = () => fa
     if (!what.length) { same++; continue }
     updates.push({ h: inc.h, name: nameOf(merged), what, entry: takesArt ? takePictures(merged, inc) : withoutArt(merged), takesArt })
   }
+  // playlists: by id, the newer copy; replacing takes the file's and removes the rest. A file without any
+  // (one from before playlists too) says nothing about them, so it leaves those here alone.
+  const mine = new Map((local.lists || []).map(d => [d.h, d]))
+  const named = d => ({ h: d.h, name: plainName(d.n), entry: d })
+  const lists = { put: [], remove: [] }
+  if (incoming.lists?.length) {
+    for (const d of incoming.lists) {
+      const loc = mine.get(d.h)
+      if (!loc || (canon(noU(loc)) !== canon(noU(d)) && (mode === 'replace' || wins(d, loc)))) lists.put.push(named(d))
+      mine.delete(d.h)
+    }
+    if (mode === 'replace') lists.remove = [...mine.values()].map(named)
+  }
   const outside = [...here.values()].filter(e => !inFile.has(e.h)).map(e => ({ h: e.h, name: nameOf(e) }))
   let cols
   if (take.edits && incoming.cols?.length) {
@@ -162,37 +175,46 @@ export function plan (local, file, { mode = 'add', parts = {}, hasArt = () => fa
     removes: mode === 'replace' ? outside : [],
     outside: outside.length,
     cols,
+    lists,
     kinds: kindCounts(file.items.map(kindOf)),
     total: file.items.length
   }
 }
 
 /** What library.js applyImport takes. */
-export const batchOf = p => ({ put: [...p.adds.map(a => a.entry), ...p.updates.map(u => u.entry)], remove: p.removes.map(r => r.h), cols: p.cols })
-/** The torrents undo must copy (with pictures) before the import. */
-export const touchedHashes = p => [...p.updates.map(u => u.h), ...p.removes.map(r => r.h)]
+export const batchOf = p => ({ put: [...p.adds.map(a => a.entry), ...p.updates.map(u => u.entry)], remove: [...p.removes, ...p.lists.remove].map(r => r.h), cols: p.cols, ...(p.lists.put.length ? { lists: p.lists.put.map(l => l.entry) } : {}) })
+/** The torrents and playlists undo must copy (with pictures) before the import. */
+export const touchedHashes = p => [...p.updates, ...p.removes, ...p.lists.put, ...p.lists.remove].map(x => x.h)
 /** before: snapshot({ only: touchedHashes(plan) }); stamps: applyImport's. */
-export const undoOf = (p, before, stamps) => ({ put: before.items, remove: p.adds.map(a => a.h), cols: p.cols !== undefined ? before.cols : undefined, stamps })
+export const undoOf = (p, before, stamps) => ({
+  put: before.items,
+  lists: before.lists,
+  remove: [...p.adds.map(a => a.h), ...p.lists.put.map(l => l.h).filter(h => !before.lists?.some(d => d.h === h))],
+  cols: p.cols !== undefined ? before.cols : undefined,
+  stamps
+})
 /**
  * The batch that puts back what an import changed, leaving out every torrent changed since (its stamp
  * moved: something was played or edited). currentU(h): the stamp now, of an entry or its tombstone.
  */
 export function undoBatch (undo, currentU) {
   let skipped = 0
-  const put = []; const remove = []
+  const put = []; const remove = []; const lists = []
   for (const e of undo.put) { if (currentU(e.h) === undo.stamps.get(e.h)) put.push(e); else skipped++ }
+  for (const d of undo.lists || []) { if (currentU(d.h) === undo.stamps.get(d.h)) lists.push(d); else skipped++ }
   for (const h of undo.remove) {
     const u = currentU(h)
     if (u === undo.stamps.get(h)) remove.push(h)
     else if (u !== undefined) skipped++ // removed since: nothing to undo, quietly
   }
-  return { put, remove, cols: undo.cols, skipped }
+  return { put, remove, cols: undo.cols, ...(lists.length ? { lists } : {}), skipped }
 }
 
 /** Will this import fit in the index's storage? usage: library.js usage(). -> 'ok' | 'tight' */
 export function fits (usage, p) {
   const per = usage.count ? Math.max(600, usage.bytes / usage.count) : 600
-  return usage.bytes + p.adds.length * per > 0.9 * usage.limit ? 'tight' : 'ok'
+  const lists = p.lists?.put.length ? JSON.stringify(p.lists.put.map(l => l.entry)).length * 0.6 : 0 // packed, about
+  return usage.bytes + p.adds.length * per + lists > 0.9 * usage.limit ? 'tight' : 'ok'
 }
 
 /* -------------------------------------------------------------------- words */
@@ -277,6 +299,7 @@ function madeWords (meta) {
  */
 export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCounts = { progress: 0, edits: 0, art: 0 }, localParts = {}, tight = false, detail = 'idb' } = {}) {
   const rows = []
+  const pls = p.lists || { put: [], remove: [] }
   const updWords = Object.keys(WHAT_WORDS).map(w => [w, p.updates.filter(u => u.what.includes(w)).length]).filter(([, n]) => n).map(([w, n]) => WHAT_WORDS[w] + ' ' + num(n)).join(' · ')
   if (p.adds.length) rows.push({ verb: 'add', n: num(p.adds.length), words: 'new here', ...list(p.adds.map(a => ({ text: a.name }))) })
   if (p.mode === 'replace') {
@@ -286,10 +309,15 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
     if (p.updates.length) rows.push({ verb: 'update', n: num(p.updates.length), words: updWords, ...list(p.updates.map(u => ({ text: u.name + ' — ' + u.what.join(', ') }))) })
     if (p.same) rows.push({ verb: 'leave', n: num(p.same), words: 'already the same', names: null, more: null })
   }
+  // a key of their own: another row can have the same verb
+  const few = items => plural(items.length, 'playlist').replace(/^\d+ /, '')
+  if (pls.put.length) rows.push({ key: 'lists', verb: 'put in', n: num(pls.put.length), words: few(pls.put), ...list(pls.put.map(l => ({ text: l.name }))) })
+  if (pls.remove.length) rows.push({ key: 'nolists', verb: 'remove', n: num(pls.remove.length), words: few(pls.remove) + ' not in the file', bad: true, ...list(pls.remove.map(l => ({ text: l.name }))) })
   const n = p.adds.length + p.updates.length
-  const nothing = p.mode === 'add' && n === 0
+  const pl = pls.put.length
+  const nothing = p.mode === 'add' && n === 0 && !pl
   const dropped = meta.dropped || {}
-  const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin')].filter(Boolean)
+  const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin'), dropped.lists && plural(dropped.lists, 'playlist')].filter(Boolean)
   const notices = []
   if (p.mode === 'replace' && localParts.progress && !meta.parts.includes('progress')) notices.push('This file has no progress or watched marks. Replacing removes yours.')
   if (p.mode === 'replace' && localParts.edits && !meta.parts.includes('edits')) notices.push('This file has no edits. Replacing removes yours.')
@@ -297,7 +325,7 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
   if (tight) notices.push(IO_TEXT.tight)
   const take = [
     fileCounts.progress > 0 && { id: 'progress', label: 'progress and watched', count: plural(fileCounts.progress, 'file').replace(/^\d+/, num(fileCounts.progress)) },
-    fileCounts.edits > 0 && { id: 'edits', label: 'edits', count: plural(fileCounts.edits, 'file').replace(/^\d+/, num(fileCounts.edits)) },
+    (fileCounts.edits > 0 || fileCounts.lists > 0) && { id: 'edits', label: 'edits', count: [fileCounts.edits > 0 && plural(fileCounts.edits, 'file').replace(/^\d+/, num(fileCounts.edits)), fileCounts.lists > 0 && plural(fileCounts.lists, 'playlist')].filter(Boolean).join(' · ') },
     fileCounts.art > 0 && { id: 'art', label: 'thumbnails', count: num(fileCounts.art) }
   ].filter(Boolean)
   const removeWords = p.outside === 0 ? 'This library becomes the file.' : `This library becomes the file. ${plural(p.outside, 'torrent').replace(/^\d+/, num(p.outside))} here that ${p.outside === 1 ? 'is' : 'are'} not in the file ${p.outside === 1 ? 'is' : 'are'} removed.`
@@ -320,16 +348,17 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
     notices,
     button: p.mode === 'replace'
       ? { label: 'replace library', disabled: false, danger: true }
-      : nothing ? { label: 'nothing to import', disabled: true, danger: false } : { label: 'import ' + plural(n, 'torrent').replace(/^\d+/, num(n)), disabled: false, danger: false }
+      : nothing ? { label: 'nothing to import', disabled: true, danger: false } : { label: 'import ' + [(n || !pl) && plural(n, 'torrent').replace(/^\d+/, num(n)), pl && plural(pl, 'playlist')].filter(Boolean).join(' and '), disabled: false, danger: false }
   }
 }
 
 /** The line after an import. undoable: the undo record is kept. */
 export function resultModel (p, undoable = true) {
   const part = (n, w) => n ? num(n) + ' ' + w : null
+  const pl = p.lists?.put.length || p.lists?.remove.length ? 'playlists changed' : null
   const line = p.mode === 'replace'
-    ? 'Library replaced. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'replaced'), part(p.removes.length, 'removed')].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
-    : 'Imported. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'updated')].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
+    ? 'Library replaced. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'replaced'), part(p.removes.length, 'removed'), pl].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
+    : 'Imported. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'updated'), pl].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
   return { line, note: undoable ? IO_TEXT.undoNote : null, undo: undoable }
 }
 /** The line after an undo. skipped: undoBatch's. */

@@ -8390,7 +8390,7 @@ const plainFileName = n => String(n || 'library file').replace(/[\p{Cc}\p{Cf}]/g
 function replan () {
   IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, hasArt: lib.hasArt, kindOf: IO.file.kindOf })
 }
-const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h)])
+const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h)])
 
 function cancelImport () {
   Object.assign(IO, { stage: 'idle', file: null, plan: null, local: null, error: null, status: '' })
@@ -8476,7 +8476,7 @@ function previewBlock () {
   const row = r => {
     const head = [h('b', { class: r.bad ? 'bad' : null }, r.verb + ' ' + r.n), h('span', {}, r.words)]
     if (!r.names) return h('div', { class: 'plain' }, head)
-    return h('details', {}, h('summary', { data: { k: 'io-row:' + r.verb } }, head),
+    return h('details', {}, h('summary', { data: { k: 'io-row:' + (r.key || r.verb) } }, head),
       h('ul', {}, r.names.map(n => h('li', {}, n)), r.more && h('li', {}, r.more)))
   }
   return [
