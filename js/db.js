@@ -27,6 +27,8 @@ export const FORMAT = 3
 export const TARGET = 48 * 1024 // JSON characters per segment aimed at (about 8-12 KB once compressed)
 export const MAX_BITS = 10
 const ORPHAN_AGE = 10 * 60 * 1000 // another tab may be between steps 1 and 2: leave young keys alone
+/** Did a write fail because storage is full? By name or code: the classes differ between browsers and versions. */
+export const isQuota = err => err?.name === 'QuotaExceededError' || err?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || err?.code === 22 || err?.code === 1014
 const te = new TextEncoder(); const td = new TextDecoder()
 
 export const encode = async obj => 'z' + b64uEncode(await deflate(te.encode(JSON.stringify(obj))))
@@ -55,10 +57,11 @@ const genTime = key => parseInt(key.slice(key.lastIndexOf('.') + 1).split('-')[0
 export class Store {
   /**
    * storage: localStorage or a stand-in. lock(fn): runs fn holding a cross-tab lock (default: none).
-   * now, rand: injectable for tests.
+   * now, rand: injectable for tests. room(write): runs a commit's writes, and may run them again after
+   * making room (playlist-store.js withRoom).
    */
-  constructor (storage, { lock = fn => fn(), now = Date.now, rand = Math.random } = {}) {
-    Object.assign(this, { storage, lock, now, rand })
+  constructor (storage, { lock = fn => fn(), now = Date.now, rand = Math.random, room = write => write() } = {}) {
+    Object.assign(this, { storage, lock, now, rand, room })
     this.docs = new Map()
     this.sizes = new Map()
     this.dirty = new Set() // ids changed since the last commit
@@ -198,11 +201,12 @@ export class Store {
 
   /**
    * Write every change. meta: the manifest's meta (prefs). -> [[id, doc | null]] merged in from
-   * another tab on the way. Throws (with nothing changed in storage) when storage is full.
+   * another tab on the way, also as `merged` on what it throws. Throws (with nothing changed in storage)
+   * when it cannot be written; { quota: true } when storage is full.
    */
   async commit (meta = {}, { all = false } = {}) {
+    let merged = []
     return this.lock(async () => {
-      let merged = []
       for (let attempt = 0; ; attempt++) {
         const cur = this.readManifest()
         if (cur && cur.id !== this.token) merged = merged.concat(await this.merge(cur))
@@ -233,19 +237,25 @@ export class Store {
         for (const [b] of writes) segs[b] = gen
         const id = gen
         const manifest = JSON.stringify({ v: FORMAT, id, b: bits, s: segs, meta })
-        const written = []
-        try {
-          for (const [, k, v] of writes) { this.storage.setItem(k, v); written.push(k) }
-          this.storage.setItem(MANIFEST, manifest) // the commit point
-        } catch (err) {
-          for (const k of written) { try { this.storage.removeItem(k) } catch { /* best effort */ } }
-          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { quota: true })
+        const write = () => {
+          const written = []
+          try {
+            for (const [, k, v] of writes) { this.storage.setItem(k, v); written.push(k) }
+            this.storage.setItem(MANIFEST, manifest) // the commit point
+          } catch (err) {
+            for (const k of written) { try { this.storage.removeItem(k) } catch { /* best effort */ } }
+            throw err
+          }
+          for (const k of old) { try { this.storage.removeItem(k) } catch { /* swept later */ } }
+        }
+        try { this.room(write) } catch (err) {
+          // an error of our own: the browser's may be of a class whose `quota` cannot be set (Chrome 138)
+          throw isQuota(err) ? Object.assign(new Error('library index: storage is full', { cause: err }), { quota: true }) : err
         }
         this.bits = bits; this.segs = segs; this.token = id
         for (const [k, v] of snap) if (this.ver.get(k) === v) { this.dirty.delete(k); this.gone.delete(k) }
-        for (const k of old) { try { this.storage.removeItem(k) } catch { /* swept later */ } }
         return merged
       }
-    })
+    }).catch(err => { throw Object.assign(err, { merged }) })
   }
 }

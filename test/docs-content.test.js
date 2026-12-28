@@ -185,7 +185,9 @@ describe('docs: what a user can see or set is described', () => {
     ...SHORTCUT_KEYS.everywhere.map(keyWord),
     ...SHORTCUT_KEYS.theater.map(keyWord),
     ...SHORTCUT_KEYS.book.map(keyWord),
-    ...SHORTCUT_KEYS.bookShift.map(k => 'Shift+' + keyWord(k))
+    ...SHORTCUT_KEYS.bookShift.map(k => 'Shift+' + keyWord(k)),
+    ...SHORTCUT_KEYS.music.map(keyWord),
+    ...SHORTCUT_KEYS.musicShift.map(k => 'Shift+' + keyWord(k))
   ]
   it.each([...new Set(keys())])('the key `%s`', word => {
     expect(inCode(word), `docs/ does not describe the key ${word} (js/keys.js). Add it to the table under "Keyboard shortcuts" in docs/playing.md as \`${word}\`.`).toBe(true)
