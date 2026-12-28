@@ -25,6 +25,7 @@ export const fadeDock = ({ S, around, book, converting, progress, ...rest }) => 
  *   next()       the song that follows it by itself;  neighbour(): the next one on its album
  *   opening()    a song asked for that is still on its way
  *   film(), book(), away()  a film is open; the dock has a book or a converted file; a phone's page is out of sight
+ *   hidden()     the page is out of sight, on a computer too
  *   setting()    seconds
  *   step(song)   goes on to the next song, as at an end;  pause(): the listener's pause
  *   heard(play, at, duration)  how far the song that went quiet was heard
@@ -56,7 +57,7 @@ export function createFader (decks, dock, { clock = () => performance.now(), tim
   }
   const step = () => {
     if (dock.film()) return end()
-    const at = decks.step(clock())
+    const at = decks.step(clock(), dock.hidden())
     if (at === 'half') { if (!dock.opening()) over() } // else the end came first
     else if (at === 'late' || at === 'silent') {
       if (at === 'late' && decks.held && same(dock.opening(), decks.held)) return // it is about to be taken as it sounds

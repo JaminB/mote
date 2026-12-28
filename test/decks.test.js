@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createDecks, deviceOf, loadedTo, mayLoad, volumeWords } from '../js/decks.js'
+import { gains } from '../js/fades.js'
 import { Deck, ranges, standInClock } from './fakedeck.js'
 
 describe('when the next song may be loaded', () => {
@@ -203,16 +204,33 @@ describe('two songs at once', () => {
     await new Promise(resolve => setTimeout(resolve))
     expect([decks.held?.i, decks.can]).toEqual([1, true])
   })
-  it('steps that come too seldom: the volumes stay as they were until it is cut', () => {
+  it('a hidden page whose steps come too seldom: the volumes stay as they were until it is cut', () => {
     decks.join(4); expect(to(196.5)).toBe(null)
     const was = loud()
-    t += 351; expect(to(198.4)).toBe('late') // 401 ms
+    a.currentTime = 198.4; expect(decks.step(t += 401, true)).toBe('late')
     expect(loud()).toEqual(was)
     decks.cut(); expect([a.volume, a.paused, b.paused, b.currentTime]).toEqual([1, false, true, 0])
-    decks.join(1.5); to(198.5); t += 350; expect(to(198.6)).toBe(null) // 400 ms, and a new fade counts anew
+    decks.join(1.5); to(198.5); a.currentTime = 198.6; expect(decks.step(t += 400, true)).toBe(null) // a new fade counts anew
+  })
+  it('a page in sight that hangs for a while: as loud as the place the first has come to', () => {
+    decks.join(4); to(196.5); t += 900
+    expect(to(197.4)).toBe(null)
+    const power = loud().reduce((s, v) => s + v * v, 0)
+    expect(power).toBeCloseTo(1, 1); expect(a.volume).toBeCloseTo(gains(0.35).out)
+  })
+  it('one that hung past half way: the second gets one more step to have begun', () => {
+    decks.join(4); to(196.1, 0); t += 2500
+    expect(to(198.6, 0)).toBe(null)
+    expect(to(198.7, 0.1)).toBe('half')
+  })
+  it('one that hung: the first counts as stopped only once it is seen to stand still', () => {
+    decks.join(4); to(196.5); to(198); decks.take(one, 'u1')
+    t += 900; expect(to(198)).toBe(null)
+    t += 400; expect(to(198)).toBe(null)
+    expect(to(198)).toBe('over')
   })
   it('one that does not move by half way', () => {
-    decks.join(4)
+    decks.join(4); to(197, 0)
     expect(to(198, 0)).toBe('silent')
   })
   it('not without a song, not ready, not loaded for it, not twice', () => {

@@ -5998,6 +5998,7 @@ const fader = createFader(decks, fadeDock({
   book: () => dk?.book,
   converting: () => dc,
   away: awayPhone,
+  hidden: () => document.hidden,
   setting: () => fadeOf(lib.pref('fade')),
   step: song => stepSong('end', song),
   pause: () => pauseAudio(),
