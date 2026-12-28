@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -21,7 +21,8 @@ class Hub {
   put (r, file) {
     r.assets = r.assets.filter(a => a.name !== basename(file)) // --clobber: gone first
     this.step()
-    r.assets.push({ name: basename(file), state: 'uploaded', bytes: readFileSync(file) })
+    const bytes = readFileSync(file)
+    r.assets.push({ name: basename(file), state: 'uploaded', digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'), bytes })
   }
 
   gh = (...a) => {
@@ -132,6 +133,23 @@ describe('scripts/app-publish.mjs', () => {
     writeFileSync(join(dir, 'mote-0.3.0.apk'), 'one')
     writeFileSync(join(dir, 'mote-app.manifest'), note(Buffer.from('two'), '0.3.0', PEM))
     expect(() => publish(hub.gh, REPO, '0.3.0', dir, KEYS)).toThrow('not about this file')
+    rmSync(dir, { recursive: true })
+  })
+  it('stops when this version came out with another file in between, or with one GitHub says nothing about', () => {
+    const hub = new Hub()
+    job(hub, '0.1.0')
+    const s = hub.seen()
+    const dir = mkdtempSync(join(tmpdir(), 'mote-app-'))
+    const [apk, about] = [join(dir, 'mote-0.1.0.apk'), join(dir, 'mote-app.manifest')]
+    writeFileSync(apk, 'another build')
+    writeFileSync(about, note(readFileSync(apk), '0.1.0', PEM))
+    expect(() => publish(hub.gh, REPO, '0.1.0', dir, KEYS)).toThrow('another file')
+    writeFileSync(apk, s['app-v0.1.0']['mote-0.1.0.apk'])
+    writeFileSync(about, note(readFileSync(apk), '0.1.0', PEM))
+    publish(hub.gh, REPO, '0.1.0', dir, KEYS)
+    for (const a of hub.releases.find(r => r.tag_name === 'app-v0.1.0').assets) delete a.digest
+    expect(() => publish(hub.gh, REPO, '0.1.0', dir, KEYS)).toThrow('another file')
+    expect(hub.seen()).toEqual(s)
     rmSync(dir, { recursive: true })
   })
   it('the desktop bridge and other releases are nothing to it', () => {

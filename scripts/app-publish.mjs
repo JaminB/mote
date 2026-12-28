@@ -8,11 +8,8 @@
 //
 // By hand, for Mote's owner:
 // - It broke off: on the run's page press "Re-run failed jobs"; when its files have expired there, "Re-run all jobs".
-// - Its run cannot be repeated any more (after 30 days): the APK is out or it is not. If not, delete the draft and release a higher
-//   version. If it is, only the note is missing: download the APK, then with the note's key on your own computer
-//     MOTE_APP_NOTE_KEY="$(cat MOTE_APP_NOTE_KEY.txt)" node scripts/app-release.mjs note mote-X.Y.Z.apk X.Y.Z > mote-app.manifest
-//     node scripts/app-release.mjs check mote-app.manifest mote-X.Y.Z.apk
-//     gh release upload app-latest mote-app.manifest --clobber -R JaminB/mote
+// - Its run cannot be repeated any more (after 30 days): delete its draft, if there is one, and release a higher version. Also when only
+//   the note is missing: nobody signs one by hand, it would vouch for whatever file lies there.
 // - A bad version is out: never exchange its file, phones may have it. Release a higher version.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -67,7 +64,10 @@ export function publish (gh, repo, version, dir, keys) {
   if (!n || n.version !== version || n.size !== bytes.length || n.sha256 !== sha256) throw new Error('the note is not about this file, or not signed with a key in android/release-keys.txt')
   // Never "latest", and marked as a prerelease, which GitHub never takes for the latest by itself: the desktop bridges look there for their own updates.
   const aside = ['--prerelease', '--latest=false']
-  if (!settle(gh, repo, tag)) {
+  const out = settle(gh, repo, tag)
+  // The one that look() fetched, or one that came in between: then the note would be about another file than people get.
+  if (out && out.assets.find(a => a.name === `mote-${version}.apk`)?.digest !== `sha256:${sha256}`) throw new Error(`${tag} is out with another file than this one`)
+  if (!out) {
     const sums = join(dir, 'SHA256SUMS')
     writeFileSync(sums, `${sha256}  mote-${version}.apk\n`)
     gh('release', 'create', tag, '-R', repo, '--verify-tag', '--draft', ...aside, '--title', `Mote for Android ${version}`,
