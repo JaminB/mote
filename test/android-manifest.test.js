@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { IDS, TEST_KEY, elements, problems, signature, versions } from '../scripts/android-manifest.mjs'
+import { IDS, PERMISSIONS, TEST_KEY, elements, problems, signature, versions } from '../scripts/android-manifest.mjs'
 
 // as aapt2 prints a manifest (made up here, in its form)
 const ns = 'http://schemas.android.com/apk/res/android'
@@ -39,6 +39,8 @@ describe('scripts/android-manifest.mjs', () => {
   })
   it('accepts what the manifest promises', () => {
     for (const c of ['github', 'play']) for (const b of ['debug', 'release']) expect(problems(tree({ id: IDS[b] }), c, b)).toEqual([])
+    expect(PERMISSIONS.play).toEqual([]) // an updater's among them would take the app off the store
+    expect(PERMISSIONS.github).toEqual(['android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION'])
     expect(problems(release({ app: part('receiver', 'false') }), 'play', 'release')).toEqual([])
     expect(problems(release({ more: permission('android.permission.FOREGROUND_SERVICE_DATA_SYNC') }), 'play', 'release')).toEqual([])
   })

@@ -473,7 +473,15 @@ body.dock-full { overflow: hidden; }
 .dock.pv .info { display: contents; }
 .dock.pv .ctl > :not(.go, .tp), .dock.pv .ctl > .queueb, .dock.pv .modemark { display: none; }
 .pvhead { grid-area: 1 / 1 / 2 / -1; display: flex; align-items: center; gap: var(--s2); padding: 0 var(--gutter); min-width: 0; }
-.pvsrc { flex: 1; min-width: 0; margin: 0; font: var(--w-light) 28px/1.3 var(--font-display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvsrc { margin: 0; min-width: 0; font-size: var(--t-small); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock.pv.busy .pvsrc { display: none; }
+/* which picture: the cover or one that moves */
+.pvvis { flex: 1; min-width: 0; display: flex; gap: var(--s5); overflow-x: auto; scrollbar-width: none; }
+.pvvis::-webkit-scrollbar { display: none; }
+.pvvis button { position: relative; flex: none; min-height: 44px; padding: 0; background: none; border: 0; cursor: pointer; font: var(--w-light) 28px/1.3 var(--font-display); text-transform: lowercase; color: var(--dim); }
+.pvvis button:hover, .pvvis button[aria-pressed=true] { color: var(--text); }
+.pvvis button[aria-pressed=true]::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); }
+.pvvis button:focus-visible { outline-offset: -2px; }
 .pvhead .ib, .pvmore .ib { width: 44px; height: 44px; }
 .pvhead .ib .i, .pvmore .ib .i { width: 24px; height: 24px; }
 .pvstage { grid-area: 2 / 1 / 3 / -1; align-self: stretch; position: relative; overflow: hidden; min-width: 0; min-height: 0; background: #000; }
@@ -481,10 +489,13 @@ body.dock-full { overflow: hidden; }
 .pvcover canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
 .pvw { position: absolute; right: 0; overflow: hidden; font-family: var(--font-display); font-weight: var(--w-light); line-height: 1.2; padding-bottom: .12em; text-transform: lowercase; white-space: pre; } /* the padding: room for a g and a y */
 /* a moving picture (a canvas, first in the stage) in their place */
+.pvdraw { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pvstage:not(.drawn) > .pvdraw { display: none; }
 .pvstage.drawn > :is(.pvcover, .pvw) { display: none; }
 .pvw.artist { font-weight: var(--w-bold); color: var(--faint); }
 .pvw.album { color: var(--ctl); }
 .pvline { display: none; position: absolute; left: var(--gutter); right: var(--gutter); bottom: var(--s5); margin: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvstage.drawn > .pvline { right: auto; max-width: calc(100% - 2 * var(--gutter)); padding: var(--s1) var(--s3); background: #000; }
 .pvqueue { grid-area: 2 / 1 / 3 / -1; justify-self: end; align-self: stretch; width: 360px; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--s5) var(--s5); background: var(--bg); border-left: 1px solid var(--line); outline: none; }
 .pvqueue .qhead { align-items: center; }
 .dock.pv .tt { margin: 0; text-align: left; line-height: 1.15; font-size: 30px; align-self: end; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
@@ -506,29 +517,33 @@ body.dock-full { overflow: hidden; }
 .dock.pv[data-lay=wide] :is(.tt, .ar, .dstate) { grid-column: 1; margin: 0 var(--s5) 0 calc(var(--gutter) + 96px + var(--s4)); }
 .dock.pv[data-lay=wide] .tt { grid-row: 3; }
 .dock.pv[data-lay=wide] :is(.ar, .dstate) { grid-row: 4; margin-top: var(--s1); }
+.dock.pv[data-lay=wide] .pvsrc { grid-area: 4 / 1; align-self: end; margin: 0 var(--s5) var(--s2) calc(var(--gutter) + 96px + var(--s4)); }
 .dock.pv[data-lay=wide] .ctl { grid-area: 3 / 2; align-self: end; }
 .dock.pv[data-lay=wide] :is(.seek, .lline) { grid-area: 4 / 2; align-self: start; margin-top: var(--s3); }
 .dock.pv[data-lay=wide] .pvmore { grid-area: 3 / 3 / 5 / 4; margin-right: var(--gutter); }
 
-.dock.pv[data-lay=tall] { grid-template: 52px minmax(0, 1fr) auto auto auto auto / minmax(0, 1fr) auto; }
+.dock.pv[data-lay=tall] { grid-template: 52px minmax(0, 1fr) auto auto auto auto auto / minmax(0, 1fr) auto; }
 .dock.pv:not([data-lay=wide]) .ficon { display: none; }
-.dock.pv:not([data-lay=wide]) .pvsrc { font-size: 22px; }
+.dock.pv:not([data-lay=wide]) .pvvis { gap: var(--s4); }
+.dock.pv:not([data-lay=wide]) .pvvis button { font-size: 22px; }
 .dock.pv:not([data-lay=wide]) .ctl { justify-content: space-between; gap: 0; }
 .dock.pv:not([data-lay=wide]) .ctl .ib { width: 44px; height: 44px; }
 .dock.pv:not([data-lay=wide]) .ctl .ib.go { width: 64px; height: 64px; }
 .dock.pv[data-lay=tall] .tt { grid-area: 3 / 1; margin: var(--s4) 0 0 var(--gutter); }
 .dock.pv[data-lay=tall] :is(.ar, .dstate) { grid-area: 4 / 1; margin: var(--s1) 0 0 var(--gutter); }
-.dock.pv[data-lay=tall] .pvmore { grid-area: 3 / 2 / 5 / 3; margin: var(--s4) var(--gutter) 0 var(--s3); }
-.dock.pv[data-lay=tall] :is(.seek, .lline) { grid-area: 5 / 1 / 6 / 3; margin: var(--s4) var(--gutter) 0; }
-.dock.pv[data-lay=tall] .ctl { grid-area: 6 / 1 / 7 / 3; justify-self: center; width: min(100% - 2 * var(--gutter), 520px); margin: var(--s4) 0; }
+.dock.pv[data-lay=tall] .pvsrc { grid-area: 5 / 1; margin-left: var(--gutter); }
+.dock.pv[data-lay=tall] .pvmore { grid-area: 3 / 2 / 6 / 3; margin: var(--s4) var(--gutter) 0 var(--s3); }
+.dock.pv[data-lay=tall] :is(.seek, .lline) { grid-area: 6 / 1 / 7 / 3; margin: var(--s4) var(--gutter) 0; }
+.dock.pv[data-lay=tall] .ctl { grid-area: 7 / 1 / 8 / 3; justify-self: center; width: min(100% - 2 * var(--gutter), 520px); margin: var(--s4) 0; }
 
-.dock.pv[data-lay=low] { grid-template: 48px minmax(0, 1fr) auto auto auto / minmax(0, 1fr) minmax(0, 300px) auto; }
-.dock.pv[data-lay=low] .pvstage { grid-area: 2 / 1 / 6 / 2; margin-right: var(--s5); }
+.dock.pv[data-lay=low] { grid-template: 48px minmax(0, 1fr) auto auto auto auto / minmax(0, 1fr) minmax(0, 300px) auto; }
+.dock.pv[data-lay=low] .pvstage { grid-area: 2 / 1 / 7 / 2; margin-right: var(--s5); }
 .dock.pv[data-lay=low] .tt { grid-area: 2 / 2; }
 .dock.pv[data-lay=low] :is(.ar, .dstate) { grid-area: 3 / 2; }
-.dock.pv[data-lay=low] .pvmore { grid-area: 2 / 3 / 4 / 4; align-self: end; margin-right: var(--gutter); }
-.dock.pv[data-lay=low] :is(.seek, .lline) { grid-area: 4 / 2 / 5 / 4; margin: var(--s4) var(--gutter) 0 0; }
-.dock.pv[data-lay=low] .ctl { grid-area: 5 / 2 / 6 / 4; margin: var(--s3) var(--gutter) var(--s4) 0; }
+.dock.pv[data-lay=low] .pvsrc { grid-area: 4 / 2; }
+.dock.pv[data-lay=low] .pvmore { grid-area: 2 / 3 / 5 / 4; align-self: end; margin-right: var(--gutter); }
+.dock.pv[data-lay=low] :is(.seek, .lline) { grid-area: 5 / 2 / 6 / 4; margin: var(--s4) var(--gutter) 0 0; }
+.dock.pv[data-lay=low] .ctl { grid-area: 6 / 2 / 7 / 4; margin: var(--s3) var(--gutter) var(--s4) 0; }
 
 /* the queue as a sheet: all but the head */
 .dock.pv.q:not([data-lay=wide]) > :not(.pvhead, .pvqueue) { display: none; }
@@ -917,7 +932,7 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 /* Windows high contrast: marks drawn only as backgrounds would vanish */
 @media (forced-colors: active) {
   .tile .unw, .dot { forced-color-adjust: none; background: CanvasText; }
-  .dock .mode.on::after { forced-color-adjust: none; background: Highlight; }
+  .dock .mode.on::after, .pvvis button[aria-pressed=true]::after { forced-color-adjust: none; background: Highlight; }
   .dot.live, .tile .unw { background: Highlight; }
   .mring::after { forced-color-adjust: none; background: CanvasText; }
   .mring.live { border-color: Highlight; } .mring.live::after { background: Highlight; }
@@ -1303,9 +1318,23 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .upnext .actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s1) 0 0; }
 .upnext .un-auto { justify-self: start; font-size: var(--t-small); }
 .row.trk.now .num { position: relative; color: transparent; }
-.row.trk.now .num::after { content: ''; position: absolute; right: 0; top: 50%; width: 10px; height: 10px; margin-top: -5px;
-  background: linear-gradient(var(--accent), var(--accent)) 0 100% / 2px 60% no-repeat, linear-gradient(var(--accent), var(--accent)) 4px 100% / 2px 100% no-repeat,
-  linear-gradient(var(--accent), var(--accent)) 8px 100% / 2px 40% no-repeat; }
+/* three small bars: this song plays. They move while it sounds (body.sounding, app.js drawSounds), by transform alone */
+.eq { display: inline-flex; align-items: stretch; gap: 2px; width: 10px; height: 10px; margin-right: var(--s2); }
+.row.trk.now .num .eq { position: absolute; right: 0; top: 50%; margin: -5px 0 0; }
+.eq i { flex: 1; background: var(--accent); transform: scaleY(0.6); transform-origin: bottom; }
+.eq i:nth-child(2) { transform: none; }
+.eq i:nth-child(3) { transform: scaleY(0.4); }
+.sounding .eq i { animation: eq 2s steps(3) infinite; }
+.sounding .eq i:nth-child(2) { animation-delay: -0.7s; }
+.sounding .eq i:nth-child(3) { animation-delay: -1.3s; }
+@keyframes eq {
+  0%, 100% { transform: scaleY(0.6); }
+  25% { transform: none; }
+  50% { transform: scaleY(0.4); }
+  75% { transform: scaleY(0.8); }
+}
+@media (prefers-reduced-motion: reduce) { .sounding .eq i { animation: none; } }
+@media (forced-colors: active) { .eq i { background: CanvasText; } }
 @media (max-width: 560px) { .theater .upnext { right: var(--s4); left: var(--s4); bottom: var(--s6); width: auto; } }
 
 /* playlists: the picture is up to four album covers, or the name's first letter */
