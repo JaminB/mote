@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playingModel, playingLayout, stagePlan, restAt, onlyWakes, padOnlyWakes, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
+import { playingModel, playingLayout, stagePlan, dockCover, restAt, onlyWakes, padOnlyWakes, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
 import { keyAction } from '../js/keys.js'
 
 const file = { p: 'Ada Wren/01 - Open.wav', m: { title: 'Open', artist: 'Ada Wren', album: 'Salt Roads' } }
@@ -25,6 +25,22 @@ describe('the layout', () => {
 describe('the stage', () => {
   const STAGES = [[1280, 488], [920, 488], [1920, 848], [390, 480], [360, 180], [500, 290], [1024, 560], [820, 900]]
   const wordsOf = p => Object.values(p.lines).filter(Boolean)
+  it('the cover is never smaller than in the dock as it was, where the stage has the room', () => {
+    for (const [win, stage] of [[[390, 844], [390, 580]], [[844, 390], [450, 342]], [[1280, 720], [1280, 488]], [[1280, 720], [920, 488]], [[1920, 1080], [1920, 848]], [[920, 700], [920, 440]]]) {
+      const least = dockCover(...win)
+      for (const dpr of [1, 2, 3]) {
+        const p = stagePlan({ w: stage[0], h: stage[1], side: 320, dpr, least }); const c = p.cover
+        expect(c.size, win + ' @' + dpr).toBeGreaterThanOrEqual(Math.floor(least))
+        expect([c.x >= 0, c.y >= 0, c.x + c.size <= stage[0], c.y + c.size <= stage[1]]).toEqual([true, true, true, true])
+        for (const l of wordsOf(p)) {
+          expect(l.x >= c.x + c.size || l.y >= c.y + c.size).toBe(true)
+          expect([l.x < stage[0] * 0.7, l.y + l.size * 1.2 <= stage[1] + 1]).toEqual([true, true])
+        }
+      }
+    }
+    expect(dockCover(390, 844)).toBeCloseTo(327.6)
+    expect(stagePlan({ w: 390, h: 580, least: 327 }).cover).toBeNull() // no picture, nothing to draw
+  })
   it('the cover lies whole inside, off-centre, never larger than 400 px or 1.5 times its pixels', () => {
     for (const [w, h] of [...STAGES, [40, 20]]) {
       for (const side of [80, 320, 1200]) {

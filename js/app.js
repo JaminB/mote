@@ -14,7 +14,7 @@ import { rowMenu } from './rowmenu.js'
 import { createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
-import { playingModel, playingLayout, stagePlan, restAt, onlyWakes, padOnlyWakes } from './playing.js'
+import { playingModel, playingLayout, stagePlan, dockCover, restAt, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -5303,7 +5303,7 @@ function fitView () { if (PV.on) { dock.dataset.lay = playingLayout(innerWidth, 
 function fitStage () {
   const { clientWidth: w, clientHeight: hi } = PV.stage
   if (!PV.on || !w || !hi) return
-  const { cover, lines } = stagePlan({ w, h: hi, side: PV.img ? Math.min(PV.img.naturalWidth, PV.img.naturalHeight) : 0, dpr: devicePixelRatio || 1 })
+  const { cover, lines } = stagePlan({ w, h: hi, side: PV.img ? Math.min(PV.img.naturalWidth, PV.img.naturalHeight) : 0, dpr: devicePixelRatio || 1, least: dockCover(innerWidth, innerHeight) })
   PV.pic.hidden = !cover
   if (cover) Object.assign(PV.pic.style, { left: cover.x + 'px', top: cover.y + 'px', width: cover.size + 'px', height: cover.size + 'px' })
   for (const [k, el] of Object.entries(PV.words)) {
