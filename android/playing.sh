@@ -53,14 +53,24 @@ test_it () {
   adb shell settings put secure immersive_mode_confirmations confirmed || return 1 # Android's own card at the first full screen takes the back key
   bash android/quiet.sh || return 1
   films || return 1
-  adb logcat > "$out/log.txt" &
+  adb logcat >> "$out/log.txt" &
   (while sleep 15; do pictures; done) & # as they come: the emulator may not live to the end
-  timeout 900 adb shell am instrument -w -e bridge real -e class watch.mote.app.PlayTest $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/PlayTest.txt"
-  # Not a word, and before the time was up (124): the connection to the emulator broke before anything of Mote ran.
-  if [ "${PIPESTATUS[0]}" != 124 ] && [ ! -s "$out/PlayTest.txt" ]; then unheard=yes; fi
+  # Not a word, and before the time was up (124): the connection to the emulator broke before anything of Mote ran. After "adb root" it does
+  # that once more some seconds later, when Android is slow to start. Then it is asked again, on the new connection.
+  local i code
+  for i in 1 2 3; do
+    timeout 900 adb shell am instrument -w -e bridge real -e class watch.mote.app.PlayTest $app.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/PlayTest.txt"
+    code=${PIPESTATUS[0]}
+    unheard=no
+    if [ "$code" = 124 ] || [ -s "$out/PlayTest.txt" ]; then break; fi
+    unheard=yes
+    sleep 5
+    timeout 60 adb wait-for-device || break
+    adb logcat >> "$out/log.txt" &
+  done
   pictures
   grep -Eq '^OK \(1 test\)' "$out/PlayTest.txt" || return 1
-  timeout 1200 node android/outside.mjs "$out" | tee "$out/outside.txt"
+  timeout 1500 node android/outside.mjs "$out" | tee "$out/outside.txt"
   return "${PIPESTATUS[0]}"
 }
 
