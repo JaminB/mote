@@ -8441,7 +8441,7 @@ async function runImport () {
       showBackup({ quiet: true }); return
     }
     IO.undo = undoOf(p, before, res.stamps)
-    Object.assign(IO, { stage: 'result', result: resultModel(p, true), progress: null })
+    Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting), progress: null })
   } catch (err) {
     Object.assign(IO, { stage: 'preview', error: err.code === 'readonly' ? IO_TEXT.readOnly : String(err.message || err), progress: null })
   }
@@ -8658,7 +8658,7 @@ try { await startPlugins(idb) } catch (err) { console.warn('plugins unavailable'
 await startBookInfo(idb)
 await startMediaInfo(idb)
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
-addEventListener('storage', e => { if (e.key === MANIFEST) lib.refresh() })
+addEventListener('storage', e => { if (e.key === MANIFEST) lib.refresh(); else lib.refreshList(e.key) })
 
 // Sync with the bridge's copy of the library (bridge/API.md, "library"). The bridge only stores
 // documents; js/sync.js decides what to send and adopt.

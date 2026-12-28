@@ -22,12 +22,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    browser holds and which of them are a file's own cover, never synced or exported; a file's override may hold `use`,
    the source the user chose for the item's details, and `pick`, the work the user picked by hand at a lookup site as that
    site's own short id, checked by `matchpick.js` (`movie:tt…`, `show:tm…`/`show:tt…`, `album:<digits>`, `book:OL…W`); both
-   sync and export as an edit; each playlist is one document in it, `_pl` + 12 letters (`playlists.js`:
-   `{ h, u, n, c, r, e }`, at most 200 lists of 1,000 songs, 240 KiB of UTF-8 each, 1.25 million stored characters together;
-   checked again when read, synced like a torrent's document (two browsers changing one list at once: the last writer wins), exported with the
-   edits. Its keys must never be one of `LOCAL` in `docs.js`, nor `x`: pages already out there strip `LOCAL` from every document. A list is
-   never why the library cannot be saved: without room, lists stay in memory and the rest is written without them,
-   `save` in `db.js`, `playlistState()`)), the bridge pairing
+   sync and export as an edit; the playlists beside it, one key each,
+   `mote:pl:<id>` with the id `_pl` + 12 letters, never in the library's segments: `playlist-store.js`, `playlists.js`: `{ h, u, n, c, r, e }`, at most
+   200 lists of 1,000 songs, 240 KiB of UTF-8 each, 1.25 million stored characters together; checked again when read, synced like a torrent's
+   document (two browsers changing one list at once: the last writer wins), exported with the edits. Its keys must never be one of `LOCAL` in
+   `docs.js`, nor `x`: pages already out there strip `LOCAL` from every document. A list is never why the library cannot be saved: when it needs
+   the room, list keys are taken away and put back as far as they fit in one synchronous step, and the rest wait in memory, `playlistState()`), the bridge pairing
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
@@ -426,10 +426,11 @@ js/dockaudio.js the dock's undecodable audio: which files convert at once, where
 js/pcm.js       the converter's decisions: ffmpeg arguments (speed with the pitch kept), where chunks play (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
-js/playlists.js the user's playlists: one document each, every change to it, limits, cleaning a stranger's (tested)
+js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
-js/db.js        segmented localStorage store, crash-safe commit, two-tab merge, playlists only while they fit (tested)
+js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
+js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
 js/idb.js       thin IndexedDB adapter behind detail.js       (tested with a fake)
 js/docs.js      sync documents: ids, stamps, tombstones, last-writer-wins (tested)

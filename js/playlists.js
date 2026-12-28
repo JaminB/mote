@@ -13,8 +13,10 @@
 // docs.js LOCAL (`t` is one) from every document they send or receive: no key here may ever be one of
 // those, nor `x`, which marks a tombstone (tested).
 //
-// A list from another browser or a file is a stranger's data: cleanPlaylist() caps every field.
-import { isPlaylistId } from './docs.js'
+// A list from another browser or a file is a stranger's data: cleanPlaylist() caps every field. Fields this
+// page does not know are kept, small ones: a later version may have added them, and a change made here must
+// not take them from every browser. A row of `e` has these four places and no more.
+import { isPlaylistId, LOCAL } from './docs.js'
 
 export const PLAYLIST_LIMITS = {
   lists: 200,
@@ -22,6 +24,7 @@ export const PLAYLIST_LIMITS = {
   name: 80, // characters
   title: 80,
   artist: 60,
+  more: 4096, // characters of JSON all fields together that this page does not know
   bytes: 240 * 1024, // UTF-8 bytes of one list's JSON: the bridge refuses a document over 256 KiB
   // characters all lists together may take in localStorage, packed; the library needs the rest of about 5
   // million. 150 lists of 100 songs take 0.57 million; one of 1,000 songs from 1,000 torrents 40,000 to 87,000
@@ -85,18 +88,32 @@ function fitted (doc) {
   return out
 }
 
-function docOf ({ h, u, n, c }, songs) {
+const NEVER = new Set([...LOCAL, 'h', 'u', 'n', 'c', 'r', 'e', 'x', '__proto__'])
+function moreOf (d) {
+  const out = {}
+  let room = PLAYLIST_LIMITS.more
+  for (const [k, v] of Object.entries(d)) {
+    if (NEVER.has(k)) continue
+    let size = Infinity
+    try { size = k.length + (JSON.stringify(v)?.length ?? Infinity) } catch { /* nested too deep: not kept */ }
+    if (size <= room) { room -= size; out[k] = v }
+  }
+  return out
+}
+
+function docOf (d, songs) {
+  const { h, u, n, c } = d
   const at = new Map()
   const e = songs.map(s => {
     if (!at.has(s.h)) at.set(s.h, at.size)
     return [at.get(s.h), s.i, s.title, s.artist]
   })
-  return fitted({ h, u, n, c, r: [...at.keys()], e })
+  return fitted({ ...moreOf(d), h, u, n, c, r: [...at.keys()], e })
 }
 
 /**
- * A list from another browser or a file -> a document this page can use, or null when it is none. Only the
- * known fields, each checked and capped; a song that names no torrent or file is left out. Cleaning a clean
+ * A list from another browser or a file -> a document this page can use, or null when it is none. Each
+ * known field is checked and capped; a song that names no torrent or file is left out. Cleaning a clean
  * document changes nothing.
  */
 export function cleanPlaylist (d) {
@@ -109,7 +126,7 @@ export function cleanPlaylist (d) {
     if (s) songs.push(s)
   }
   const u = time(d.u) ? d.u : 0
-  return docOf({ h: d.h, u, n: plainText(d.n, PLAYLIST_LIMITS.name) || 'playlist', c: time(d.c) ? d.c : u }, songs)
+  return docOf({ ...d, h: d.h, u, n: plainText(d.n, PLAYLIST_LIMITS.name) || 'playlist', c: time(d.c) ? d.c : u }, songs)
 }
 
 /** What a page of lists needs to know of one. */
@@ -146,7 +163,7 @@ export function addSongs (doc, songs) {
 
 // A row is named by its place and the song expected there ({ at, h, i }), so a press on a list that another
 // browser changed meanwhile never hits another song.
-const there = (doc, ref) => { const s = doc.e[ref?.at]; return !!s && doc.r[s[0]] === ref.h && s[1] === ref.i }
+const there = (doc, ref) => { const s = Number.isInteger(ref?.at) ? doc.e[ref.at] : null; return !!s && doc.r[s[0]] === ref.h && s[1] === ref.i }
 
 export function removeSongs (doc, refs) {
   if (!refs.every(r => there(doc, r))) return refuse('moved')

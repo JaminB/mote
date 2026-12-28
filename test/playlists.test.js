@@ -52,7 +52,7 @@ describe('playlists: changes', () => {
 
   it('refuses a row that is no longer the song that was pressed', () => {
     const doc = make([song(1), song(2)])
-    for (const bad of [{ at: 0, h: H(2), i: 0 }, { at: 1, h: H(2), i: 7 }, { at: 9, h: H(1), i: 0 }, null]) {
+    for (const bad of [{ at: 0, h: H(2), i: 0 }, { at: 1, h: H(2), i: 7 }, { at: 9, h: H(1), i: 0 }, { at: '0', h: H(1), i: 0 }, { at: 'length', h: H(1), i: 0 }, null]) {
       expect(removeSongs(doc, [bad])).toEqual(refuse('moved'))
       expect(moveSong(doc, bad, 0)).toEqual(refuse('moved'))
     }
@@ -107,12 +107,25 @@ describe('playlists: a list from a stranger', () => {
     for (const no of [null, [], 'x', {}, { h: '_cols' }, { h: H(1) }, { h: ID, u: 1, x: 1 }]) expect(cleanPlaylist(no)).toBeNull()
   })
   it('wrong types become an empty list', () => {
-    expect(cleanPlaylist({ h: ID, u: 'x', n: {}, c: -1, r: 'no', e: {}, evil: 1 })).toEqual({ h: ID, u: 0, n: 'playlist', c: 0, r: [], e: [] })
+    expect(cleanPlaylist({ h: ID, u: 'x', n: {}, c: -1, r: 'no', e: {} })).toEqual({ h: ID, u: 0, n: 'playlist', c: 0, r: [], e: [] })
     expect(cleanPlaylist({ h: ID, u: 7, c: 1e99 })).toMatchObject({ u: 7, c: 7 })
   })
   it('keeps the songs that make sense, joins hashes named twice and drops those not used', () => {
     const d = { h: ID, u: 5, n: 'a\u0000b\u202ec', c: 4, r: [H(1), 'nope', H(1), H(3), H(2)], e: [[0, 1, 'One', 'A'], [1, 0, 'bad', ''], [2, 2, 5, null], [9, 0], [-1, 0], ['constructor', 0], [4, -1], 'x', null, [4, 0, 'Two\ud800', 'B\n']] }
     expect(cleanPlaylist(d)).toEqual({ h: ID, u: 5, n: 'a bc', c: 4, r: [H(1), H(2)], e: [[0, 1, 'One', 'A'], [0, 2, '', ''], [1, 0, 'Two', 'B']] })
+  })
+  it('keeps small fields it does not know, through every change; never one that pages strip', () => {
+    const d = { ...make([song(1), song(2)]), mood: { a: [1] }, t: [1], fb: 1, big: 'x'.repeat(5000), __proto__: null }
+    const c = cleanPlaylist(d)
+    expect(c).toEqual({ ...make([song(1), song(2)]), mood: { a: [1] } })
+    expect(renamePlaylist(c, 'b').doc.mood).toEqual({ a: [1] })
+    expect(addSongs(c, [song(3)]).doc.mood).toEqual({ a: [1] })
+    expect(removeSongs(c, [ref(c, 0)]).doc.mood).toEqual({ a: [1] })
+    let deep = []
+    for (let i = 0; i < 2e5; i++) deep = [deep]
+    expect(cleanPlaylist({ ...d, deep })).not.toHaveProperty('deep')
+    const many = cleanPlaylist({ ...d, ...Object.fromEntries(Array.from({ length: 300 }, (_, i) => ['k' + i, 'y'.repeat(50)])) })
+    expect(JSON.stringify(many).length).toBeLessThan(L.more + 1500)
   })
   it('caps a huge one', () => {
     const d = { h: ID, u: 5, n: 'x'.repeat(1e6), c: 4, r: [H(1)], e: Array.from({ length: 5000 }, (_, i) => [0, i, 't'.repeat(500), 'a'.repeat(500)]) }

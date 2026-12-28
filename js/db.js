@@ -19,11 +19,6 @@
 // swept later). Killed after 2: the new library is complete (the old keys are orphans).
 // Another tab may commit between our load and our commit: commit re-reads the manifest under a
 // cross-tab lock (navigator.locks when the page passes it) and merges that tab's documents first.
-//
-// Extras (`optional`: the playlists) must never be why the rest cannot be saved. save() keeps ROOM free
-// while any are on disk; without that room, new and changed extras wait in memory, and then those on disk
-// make way, a few segments at a time, until the rest fits. Then as many as still fit go back, one segment at a
-// time (a save that writes every segment needs twice their room at once). `held` says which are not on disk.
 import { deflate, inflate, b64uEncode, b64uDecode } from './codec.js'
 
 export const PREFIX = 'mote:db:'
@@ -31,11 +26,9 @@ export const MANIFEST = PREFIX + 'm'
 export const FORMAT = 3
 export const TARGET = 48 * 1024 // JSON characters per segment aimed at (about 8-12 KB once compressed)
 export const MAX_BITS = 10
-export const ROOM = 64 * 1024 // characters kept free while extras are stored: room to write the segments that let them go
-const ROOM_KEY = PREFIX + 'room' // holds that room during a commit, never longer
-const HOLD_FOR = 60 * 1000 // how long extras that did not fit wait before they are tried again
-const FREED = 4096 // or until the documents shrank by this many characters
 const ORPHAN_AGE = 10 * 60 * 1000 // another tab may be between steps 1 and 2: leave young keys alone
+/** Did a write fail because storage is full? By name or code: the classes differ between browsers and versions. */
+export const isQuota = err => err?.name === 'QuotaExceededError' || err?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || err?.code === 22 || err?.code === 1014
 const te = new TextEncoder(); const td = new TextDecoder()
 
 export const encode = async obj => 'z' + b64uEncode(await deflate(te.encode(JSON.stringify(obj))))
@@ -64,14 +57,11 @@ const genTime = key => parseInt(key.slice(key.lastIndexOf('.') + 1).split('-')[0
 export class Store {
   /**
    * storage: localStorage or a stand-in. lock(fn): runs fn holding a cross-tab lock (default: none).
-   * now, rand: injectable for tests. optional(id, doc): is this document an extra (see save)?
+   * now, rand: injectable for tests. room(write): runs a commit's writes, and may run them again after
+   * making room (playlist-store.js withRoom).
    */
-  constructor (storage, { lock = fn => fn(), now = Date.now, rand = Math.random, optional = () => false } = {}) {
-    Object.assign(this, { storage, lock, now, rand })
-    this.optional = (id, doc) => !!doc && optional(id, doc)
-    this.saved = new Map() // id -> the extra as it is on disk
-    this.held = new Set() // extras that are in memory only, or on disk in an older version
-    this.retryAt = 0; this.heldTotal = 0
+  constructor (storage, { lock = fn => fn(), now = Date.now, rand = Math.random, room = write => write() } = {}) {
+    Object.assign(this, { storage, lock, now, rand, room })
     this.docs = new Map()
     this.sizes = new Map()
     this.dirty = new Set() // ids changed since the last commit
@@ -128,7 +118,6 @@ export class Store {
 
   /** -> the manifest's meta, or null when there is no library. Throws { newer } or { damaged }. */
   async load () {
-    if (this.storage.getItem(ROOM_KEY) != null) this.storage.removeItem(ROOM_KEY) // left by a tab killed during a commit
     for (let attempt = 0; ; attempt++) {
       const m = this.readManifest()
       this.docs = new Map(); this.sizes = new Map(); this.dirty = new Set(); this.gone = new Map(); this.ver = new Map(); this.total = 0
@@ -150,17 +139,14 @@ export class Store {
   }
 
   loaded (m) {
-    this.dirty.clear(); this.gone.clear(); this.held.clear()
-    this.saved = new Map([...this.docs].filter(([id, doc]) => this.optional(id, doc)))
+    this.dirty.clear(); this.gone.clear()
     this.bits = m.b || 0; this.segs = { ...m.s }; this.token = m.id
     return m.meta || {}
   }
 
   /**
    * Another tab committed: merge its documents into ours. Our uncommitted documents win unless
-   * theirs is newer by `u`; everything else becomes theirs, except an extra: that tab may have had no room
-   * for it, and a deleted one leaves a tombstone, so one missing or older there stays as it is here.
-   * -> [[id, doc | null]] that changed here.
+   * theirs is newer by `u`; everything else becomes theirs. -> [[id, doc | null]] that changed here.
    */
   async merge (m) {
     const changed = []
@@ -178,17 +164,14 @@ export class Store {
       const ours = this.docs.get(id); const th = theirs.get(id)
       const mine = this.dirty.has(id)
       const base = ours ? ours.u || 0 : this.gone.get(id) ?? 0 // a deletion here beats only what it deleted
-      const stays = mine ? !(th && (th.u || 0) > base) : this.optional(id, ours) && (th?.u || 0) < (ours.u || 0)
-      const keep = stays ? ours : th
+      const keep = mine && !(th && (th.u || 0) > base) ? ours : th
       const same = (x, y) => x === y || (!!x && !!y && JSON.stringify(x) === JSON.stringify(y))
       if (!same(keep, ours)) {
         if (keep) this.put(id, keep); else this.del(id)
         changed.push([id, keep || null])
       }
-      if (stays && !mine) this.held.add(id)
       if (same(keep, th)) this.dirty.delete(id)
       else this.dirty.add(id)
-      if (this.optional(id, th)) this.saved.set(id, th); else this.saved.delete(id)
     }
     this.bits = m.b || 0; this.segs = { ...m.s }; this.token = m.id
     return changed
@@ -217,93 +200,28 @@ export class Store {
   }
 
   /**
-   * Write every change, extras only as far as they fit: the rest is saved whether or not they do. -> what
-   * commit() gives. Throws as it does when the rest itself does not fit, or for a reason other than room.
-   */
-  async save (meta = {}) {
-    const merged = []
-    const go = async opts => {
-      try { merged.push(...await this.commit(meta, opts)) } catch (err) { merged.push(...err.merged); err.merged = merged; throw err }
-    }
-    const fits = async opts => { try { await go(opts); return true } catch (err) { if (err.quota) return false; throw err } }
-    // the rest does not fit without them either: they made way for nothing
-    const last = async () => { try { await go({ hold: true }) } catch (err) { if (err.quota) await this.putBack(fits); throw err } }
-    if (!this.saved.size && ![...this.docs].some(([id, doc]) => this.optional(id, doc))) { await go({}); return merged }
-    const due = !this.held.size || this.now() >= this.retryAt || this.total < this.heldTotal - FREED
-    // more segments mean writing every one anew beside the old ones: without room for that, as many as now
-    if (due && (await fits({ room: true }) || (bitsFor(this.total, this.bits) !== this.bits && await fits({ room: true, same: true })))) return merged
-    for (let n = 1; this.saved.size; n *= 2) {
-      if (await fits({ hold: true, room: true })) break
-      if (!await this.evict(n, fits)) { await last(); break }
-    }
-    if (!this.saved.size) await last()
-    if (due) await this.putBack(fits)
-    if (due) { this.retryAt = this.now() + HOLD_FOR; this.heldTotal = this.total }
-    return merged
-  }
-
-  // Write waiting extras, one segment at a time and the smallest first, until one does not fit.
-  async putBack (fits) {
-    const by = new Map() // bucket -> { ids, n: characters }
-    for (const id of this.held) {
-      const b = bucketOf(id, this.bits)
-      if (!by.has(b)) by.set(b, { ids: new Set(), n: 0 })
-      by.get(b).ids.add(id); by.get(b).n += this.sizes.get(id) || 0
-    }
-    for (const { ids } of [...by.values()].sort((a, b) => a.n - b.n)) if (!await fits({ hold: true, release: ids, room: true })) return
-  }
-
-  // Take the extras out of `n` segments, those with the least else in them first (they need the least room
-  // to be written again). -> false when there was no room even for one.
-  async evict (n, fits) {
-    const rest = new Map() // bucket -> characters of what stays in it
-    for (const id of this.saved.keys()) rest.set(bucketOf(id, this.bits), 0)
-    for (const [id, doc] of this.docs) {
-      const b = bucketOf(id, this.bits)
-      if (rest.has(b) && !this.optional(id, doc)) rest.set(b, rest.get(b) + this.sizes.get(id))
-    }
-    const order = [...rest].sort((a, b) => a[1] - b[1]).map(([b]) => b)
-    for (const k of new Set([Math.min(n, order.length), 1])) {
-      const go = new Set(order.slice(0, k))
-      if (await fits({ hold: true, drop: new Set([...this.saved.keys()].filter(id => go.has(bucketOf(id, this.bits)))) })) return true
-    }
-    return false
-  }
-
-  /**
    * Write every change. meta: the manifest's meta (prefs). -> [[id, doc | null]] merged in from
-   * another tab on the way (also on what it throws, as `merged`). Throws (with nothing changed in storage)
-   * when storage is full. For save(): same keeps the number of segments; hold leaves changed extras as they
-   * are on disk; drop (ids of extras) takes those off the disk and writes their segments only; release (ids)
-   * writes those and their segments only; room asks for ROOM to be left.
+   * another tab on the way, also as `merged` on what it throws. Throws (with nothing changed in storage)
+   * when it cannot be written; { quota: true } when storage is full.
    */
-  async commit (meta = {}, { all = false, hold = false, drop = null, release = null, room = false, same = hold } = {}) {
+  async commit (meta = {}, { all = false } = {}) {
     let merged = []
     return this.lock(async () => {
       for (let attempt = 0; ; attempt++) {
         const cur = this.readManifest()
         if (cur && cur.id !== this.token) merged = merged.concat(await this.merge(cur))
         else if (!cur && this.token) { this.token = null; this.segs = {}; all = true } // manifest gone: write everything
-        const bits = same && !all ? this.bits : bitsFor(this.total, this.bits)
+        const bits = bitsFor(this.total, this.bits)
         const rebucket = all || bits !== this.bits
-        // extras not written as they are here: left as on disk, or (drop) taken off it
-        const held = new Set([...this.docs].filter(([id, doc]) => this.optional(id, doc) && (drop?.has(id) || (hold && this.dirty.has(id) && !release?.has(id)))).map(([id]) => id))
-        const wanted = drop || release ? [...(drop || release)] : [...this.dirty].filter(id => !held.has(id))
-        const buckets = new Set(rebucket ? [] : wanted.map(id => bucketOf(id, bits)))
+        const buckets = new Set(rebucket ? [] : [...this.dirty].map(id => bucketOf(id, bits)))
         const members = new Map()
         for (const id of this.docs.keys()) {
           const b = bucketOf(id, bits)
-          if (!rebucket && !buckets.has(b)) continue
-          const doc = !held.has(id) ? this.docs.get(id) : drop?.has(id) ? null : this.saved.get(id)
-          if (!doc) continue
-          if (!members.has(b)) members.set(b, {})
-          members.get(b)[id] = doc
-          buckets.add(b)
+          if (rebucket || buckets.has(b)) { if (!members.has(b)) members.set(b, {}); members.get(b)[id] = this.docs.get(id); buckets.add(b) }
         }
         // what this commit writes: a change made while it compresses stays pending for the next
-        const snap = new Map([...this.dirty].filter(id => !held.has(id) && (rebucket || buckets.has(bucketOf(id, bits)))).map(id => [id, this.ver.get(id)]))
-        let gen = this.now().toString(36) + '-' + Math.floor(this.rand() * 36 ** 4).toString(36)
-        if (gen === this.token) gen += 'x' // several commits of one save in the same millisecond
+        const snap = new Map([...this.dirty].map(id => [id, this.ver.get(id)]))
+        const gen = this.now().toString(36) + '-' + Math.floor(this.rand() * 36 ** 4).toString(36)
         const writes = []
         for (const b of buckets) if (members.has(b)) writes.push([b, segKey(b, gen), await encode(members.get(b))])
         // without a real lock another tab may have committed while we compressed: start again
@@ -319,22 +237,23 @@ export class Store {
         for (const [b] of writes) segs[b] = gen
         const id = gen
         const manifest = JSON.stringify({ v: FORMAT, id, b: bits, s: segs, meta })
-        const written = []
-        try {
-          if (room) this.storage.setItem(ROOM_KEY, ' '.repeat(ROOM))
-          for (const [, k, v] of writes) { this.storage.setItem(k, v); written.push(k) }
-          this.storage.setItem(MANIFEST, manifest) // the commit point
-        } catch (err) {
-          for (const k of written) { try { this.storage.removeItem(k) } catch { /* best effort */ } }
-          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { quota: true })
-        } finally { if (room) this.storage.removeItem(ROOM_KEY) }
+        const write = () => {
+          const written = []
+          try {
+            for (const [, k, v] of writes) { this.storage.setItem(k, v); written.push(k) }
+            this.storage.setItem(MANIFEST, manifest) // the commit point
+          } catch (err) {
+            for (const k of written) { try { this.storage.removeItem(k) } catch { /* best effort */ } }
+            throw err
+          }
+          for (const k of old) { try { this.storage.removeItem(k) } catch { /* swept later */ } }
+        }
+        try { this.room(write) } catch (err) {
+          // an error of our own: the browser's may be of a class whose `quota` cannot be set (Chrome 138)
+          throw isQuota(err) ? Object.assign(new Error('library index: storage is full', { cause: err }), { quota: true }) : err
+        }
         this.bits = bits; this.segs = segs; this.token = id
         for (const [k, v] of snap) if (this.ver.get(k) === v) { this.dirty.delete(k); this.gone.delete(k) }
-        for (const id of held) this.dirty.add(id)
-        this.held = held
-        for (const id of [...this.saved.keys()]) if (rebucket || buckets.has(bucketOf(id, bits))) this.saved.delete(id)
-        for (const docs of members.values()) for (const [id, doc] of Object.entries(docs)) if (this.optional(id, doc)) this.saved.set(id, doc)
-        for (const k of old) { try { this.storage.removeItem(k) } catch { /* swept later */ } }
         return merged
       }
     }).catch(err => { throw Object.assign(err, { merged }) })

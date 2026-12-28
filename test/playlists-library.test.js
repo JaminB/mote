@@ -2,8 +2,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import './intl.js'
 import { memoryBackend } from '../js/detail.js'
-import { decode, encode, MANIFEST, ROOM } from '../js/db.js'
+import { Store, decode, encode, MANIFEST } from '../js/db.js'
 import { PLAYLIST_LIMITS as L, PLAYLIST_TEXT, refuse, cleanPlaylist, docBytes, makePlaylist } from '../js/playlists.js'
+import { LIST_PREFIX } from '../js/playlist-store.js'
 import { TOMB_MS } from '../js/docs.js'
 import { pack, unpack, select, countParts, measure, LIMITS } from '../js/libfile.js'
 import { plan, batchOf, touchedHashes, undoOf, undoBatch, previewModel, resultModel, fits } from '../js/libplan.js'
@@ -25,13 +26,19 @@ beforeEach(async () => { vi.stubGlobal('localStorage', new MemStorage()); lib = 
 const realSetTimeout = globalThis.setTimeout
 const pending = new Set()
 globalThis.setTimeout = (fn, ms, ...rest) => { const id = realSetTimeout(() => { pending.delete(id); fn(...rest) }, ms); pending.add(id); return id }
-afterEach(() => { for (const id of pending) clearTimeout(id); pending.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(() => { for (const id of pending) clearTimeout(id); pending.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 const used = () => [...localStorage.m.values()].reduce((n, v) => n + v.length, 0)
 async function onDisk () {
   const m = JSON.parse(localStorage.getItem(MANIFEST))
   const out = {}
   for (const [b, g] of Object.entries(m.s)) Object.assign(out, await decode(localStorage.getItem('mote:db:s' + (+b).toString(16) + '.' + g)))
+  return out
+}
+const listKeys = () => [...localStorage.m.keys()].filter(k => k.startsWith(LIST_PREFIX))
+async function listsOnDisk () {
+  const out = {}
+  for (const k of listKeys()) out[k.slice(LIST_PREFIX.length)] = await decode(localStorage.getItem(k))
   return out
 }
 // repeatable "random" data: hashes that do not pack, titles made of words
@@ -54,7 +61,9 @@ describe('playlists in the library', () => {
     expect((await lib.setPlaylistName(id, 'Garden')).ok).toBe(true)
     expect(changes).toHaveBeenCalledTimes(5)
     await lib.flush()
-    expect(stamped).toEqual([[id, 'normal']])
+    expect(stamped).toEqual(Array(5).fill([id, 'normal']))
+    expect(await onDisk()).toEqual({}) // never in the library's segments
+    expect(Object.keys(await listsOnDisk())).toEqual([id])
     lib = await fresh()
     expect(lib.playlist(id)).toMatchObject({ id, name: 'Garden', songs: [song(3), song(2)] })
     expect(lib.playlists()).toMatchObject([{ id, name: 'Garden', songs: 2 }])
@@ -110,10 +119,10 @@ describe('playlists in the library', () => {
   })
 
   it('from the bridge: cleaned, the newer stamp wins, a deleted one stays deleted', async () => {
-    lib.applyRemote([{ ...remote(P('a'), 10), n: 'x'.repeat(500), junk: 1 }, { h: P('b'), u: 5, e: 'no' }])
+    lib.applyRemote([{ ...remote(P('a'), 10), n: 'x'.repeat(500), t: 1 }, { h: P('b'), u: 5, e: 'no' }])
     expect(lib.syncDocs().find(d => d.h === P('a'))).toEqual({ ...remote(P('a'), 10), n: 'x'.repeat(80) })
     expect(lib.playlist(P('b'))).toMatchObject({ name: 'playlist', songs: [] })
-    expect(lib.applyRemote([{ ...remote(P('a'), 10), n: 'x'.repeat(500), junk: 1 }], new Map([[P('a'), 10]])).applied).toEqual([]) // the same again: nothing to do
+    expect(lib.applyRemote([{ ...remote(P('a'), 10), n: 'x'.repeat(500), t: 1 }], new Map([[P('a'), 10]])).applied).toEqual([]) // the same again: nothing to do
     expect(lib.applyRemote([remote(P('a'), 9, [], 'older')]).applied).toEqual([])
     lib.applyRemote([remote(P('a'), 11, [song(4)], 'newer')])
     expect(lib.playlist(P('a'))).toMatchObject({ name: 'newer', changed: 11, songs: [song(4)] })
@@ -160,7 +169,7 @@ describe('playlists in the library', () => {
     }
     // the same file again: nothing to do
     const same = plan(await lib.snapshot({ art: false }), file.payload)
-    expect(same.lists).toEqual({ put: [], remove: [] })
+    expect(same.lists).toEqual({ put: [], remove: [], stay: 0 })
     expect(previewModel(same, file.meta).button.label).toBe('nothing to import')
     // changed here since: the file's older copy stays out; replacing takes it, and undo puts ours back
     await lib.setPlaylistName(id, 'Garden')
@@ -170,14 +179,15 @@ describe('playlists in the library', () => {
     const rep = await go(file.payload, 'replace')
     expect(lib.playlists().map(l => l.name)).toEqual(['Kitchen'])
     const words = previewModel(rep.p, file.meta, { fileCounts: countParts(file.payload) })
-    expect(words.rows.filter(r => r.key).map(r => [r.verb, r.n, r.words, r.names])).toEqual([['put in', '1', 'playlist', ['Kitchen']], ['remove', '1', 'playlist not in the file', ['Only here']]])
+    expect(words.rows.filter(r => r.key).map(r => [r.verb, r.n, r.words, r.names])).toEqual([['replace', '1', 'playlist with the file\u2019s copy', ['Kitchen']], ['remove', '1', 'playlist not in the file', ['Only here']]])
     expect(words.take).toContainEqual({ id: 'edits', label: 'edits', count: '1 playlist' })
     expect(resultModel(rep.p).line).toBe('Library replaced. 1 replaced · playlists changed.')
     await rep.back()
     expect(lib.playlists().map(l => l.name).sort()).toEqual(['Garden', 'Only here'])
     // a file without lists, as older pages write it, leaves them alone
     const bare = { ...file.payload }; delete bare.lists
-    await go(bare, 'replace')
+    const kept = await go(bare, 'replace')
+    expect(previewModel(kept.p, file.meta).modes[1].words).toBe('This library becomes the file. Your 2 playlists stay.')
     expect(lib.playlists()).toHaveLength(2)
     // deleted here, then imported: it comes back, and undo takes it away again
     await lib.deletePlaylist(id); await lib.deletePlaylist(other); await lib.flush()
@@ -191,15 +201,29 @@ describe('playlists in the library', () => {
     const again = await go(file.payload, 'add')
     await lib.setPlaylistName(id, 'Mine now'); await lib.flush()
     expect((await again.back()).skipped).toBe(1)
+    const newer = previewModel(plan(await lib.snapshot({ art: false }), { ...file.payload, lists: [{ ...file.payload.lists[0], u: Date.now() + 1e6 }] }), file.meta)
+    expect(newer.rows.filter(r => r.key).map(r => [r.verb, r.words])).toEqual([['replace', 'playlist with the file\u2019s newer copy']])
     const third = await go({ ...file.payload, lists: [{ ...file.payload.lists[0], u: Date.now() + 1e6, n: 'Newer' }] }, 'add')
     await lib.setPlaylistName(id, 'Mine again'); await lib.flush()
     expect((await third.back()).skipped).toBe(1)
     expect(lib.playlist(id).name).toBe('Mine again')
   })
 
+  it('a file whose only edits are playlists still says that replacing removes the edits here', async () => {
+    const local = { items: [{ h: H(1), n: 'One', u: 1, files: [{ p: 'a.mkv', l: 1 }], ov: { 0: { type: 'movie', title: 'Uno' } } }] }
+    const file = { items: [{ h: H(1), n: 'One', u: 1, files: [{ p: 'a.mkv', l: 1 }] }], lists: [remote(P('a'), 5)] }
+    const says = (f, mode, parts) => previewModel(plan(local, f, { mode, parts }), { parts: ['edits'] }, { fileCounts: countParts(f), localParts: { edits: true } }).notices
+    const words = 'This file has no edits. Replacing removes yours.'
+    expect(says(file, 'replace')).toEqual([words])
+    expect(says(file, 'replace', { edits: false })).toEqual([]) // not taken: nothing is removed
+    expect(says(file, 'add')).toEqual([])
+    expect(says({ ...file, cols: [{ id: 'c' }] }, 'replace')).toEqual([])
+    expect(says({ ...file, items: local.items }, 'replace')).toEqual([])
+  })
+
   it('from a stranger\'s file: cleaned, one of each id, 200 at most and the rest said', async () => {
     const lists = Array.from({ length: LIMITS.lists + 3 }, (_, i) => remote('_pl' + 'aaaaaaaaaa' + String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26), 5))
-    const raw = { v: 2, items: [], cols: [], lists: [{ h: 'nope' }, ...lists, { ...lists[0], u: 9, n: 'newer', evil: 1 }, { ...lists[0], u: 2, n: 'older' }] }
+    const raw = { v: 2, items: [], cols: [], lists: [{ h: 'nope' }, ...lists, { ...lists[0], u: 9, n: 'newer', t: 1 }, { ...lists[0], u: 2, n: 'older' }] }
     const file = await unpack(new TextEncoder().encode(JSON.stringify(raw)), { migrate: lib.migrate, cleanOverride: lib.cleanOverride })
     expect(file.payload.lists).toHaveLength(LIMITS.lists)
     expect(file.payload.lists[0]).toEqual({ ...lists[0], u: 9, n: 'newer' })
@@ -229,12 +253,12 @@ describe('playlists: room in localStorage', () => {
     const full = list(idAt(900), 1000, 1000)
     const one = (await encode({ [full.h]: full })).length
     const text = cleanPlaylist({ ...full, e: full.e.map(([r, i]) => [r, i, words(40), words(40)]) })
-    // measured: 570,759 characters, 489,112 in the store's segments; a full list 40,456 with ordinary titles, 87,016 with the longest
+    // measured: 570,759 characters; a full list 40,456 with ordinary titles, 87,016 with the longest
     expect(stored).toBeLessThan(L.stored / 2)
     expect(one).toBeGreaterThan(30000)
     expect((await encode({ [text.h]: text })).length).toBeGreaterThan(one)
     expect(docBytes(text)).toBeLessThan(L.bytes)
-    expect(real).toBeLessThan(stored * 1.1)
+    expect(real).toBeLessThan(stored * 1.01)
     expect(one * L.lists).toBeGreaterThan(lib.usage().limit)
     expect((await lib.createPlaylist('one more', [song(1)])).ok).toBe(true)
   }, 60000)
@@ -255,12 +279,14 @@ describe('playlists: room in localStorage', () => {
 
   const torrent = i => ({ n: words(6), files: [{ p: words(12) + '.mkv', l: i }] })
 
-  it('when the store is full the library is saved without them, they stay in memory, and are saved once there is room', async () => {
+  const waitingOf = l => l.playlistState().waiting
+
+  it('when the store is full they stay in memory, the library is saved, small ones too, and a timer tries again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     lib.upsert(H(1), { n: 'One' })
     await lib.flush()
-    localStorage.quota = used() + ROOM + 2000
-    const docs = Array.from({ length: 4 }, (_, i) => list(idAt(i), 300, 300))
-    lib.applyRemote(docs)
+    localStorage.quota = used() + 3000
+    lib.applyRemote(Array.from({ length: 4 }, (_, i) => list(idAt(i), 300, 300)))
     const said = vi.fn(); lib.onError(said)
     lib.upsert(H(2), { n: 'Two' })
     expect(await lib.flush()).toBe(true)
@@ -269,126 +295,327 @@ describe('playlists: room in localStorage', () => {
     expect(lib.playlistState()).toEqual({ kept: false, waiting: 4 })
     expect(lib.playlists()).toHaveLength(4)
     expect(lib.syncDocs().filter(d => d.h.startsWith('_pl'))).toHaveLength(4) // the bridge still gets them
-    expect([...localStorage.m.keys()]).not.toContain('mote:db:room')
-    // while they wait, the library is saved as ever
-    lib.upsert(H(3), { n: 'Three' })
-    expect(await lib.flush()).toBe(true)
-    expect(Object.keys(await onDisk())).toHaveLength(3)
-    // room again: tried after a minute
+    // the big ones that wait do not hold back a small one, nor a change to it
+    const { id } = await lib.createPlaylist('small', [song(1)])
+    await lib.flush()
+    expect((await listsOnDisk())[id].n).toBe('small')
+    await lib.setPlaylistName(id, 'small still'); await lib.flush()
+    expect((await listsOnDisk())[id].n).toBe('small still')
+    expect(waitingOf(lib)).toBe(4)
+    // room again and nothing else to save: within a minute they are written
     localStorage.quota = Infinity
-    const now = Date.now()
-    vi.spyOn(Date, 'now').mockReturnValue(now + 61000)
     const told = vi.fn(); lib.onChange(told)
-    expect(await lib.flush()).toBe(true)
+    await vi.advanceTimersByTimeAsync(60000)
+    await vi.waitFor(() => expect(lib.playlistState()).toEqual({ kept: true, waiting: 0 }))
     expect(told).toHaveBeenCalled()
-    expect(lib.playlistState()).toEqual({ kept: true, waiting: 0 })
+    expect(listKeys()).toHaveLength(5)
     lib = await fresh()
-    expect(lib.playlists()).toHaveLength(4)
+    expect(lib.playlists()).toHaveLength(5)
   })
 
-  it('a library that grows takes the room back from lists already stored, a part at a time', async () => {
-    const docs = Array.from({ length: 24 }, (_, i) => list(idAt(i), 200, 200))
-    lib.applyRemote(docs)
+  it('a library that grows takes the room of stored lists, the largest first, and no more than it needs', async () => {
+    lib.applyRemote(Array.from({ length: 24 }, (_, i) => list(idAt(i), 200, 200)))
     for (let i = 0; i < 60; i++) lib.upsert(hex(), torrent(i))
     expect(await lib.flush()).toBe(true)
-    localStorage.quota = used() + ROOM + 20000
+    localStorage.quota = used() + 20000
     const said = vi.fn(); lib.onError(said)
     const seen = []
-    for (let round = 0; round < 30; round++) {
+    for (let round = 0; round < 12; round++) {
       for (let i = 0; i < 40; i++) lib.upsert(hex(), torrent(i))
       expect(await lib.flush()).toBe(true)
-      const disk = await onDisk()
-      expect(Object.keys(disk).filter(id => !id.startsWith('_pl'))).toHaveLength(60 + 40 * (round + 1))
-      const kept = Object.keys(disk).filter(id => id.startsWith('_pl')).length
-      expect(lib.playlistState().waiting).toBe(24 - kept)
+      expect(Object.keys(await onDisk())).toHaveLength(60 + 40 * (round + 1))
+      expect(waitingOf(lib)).toBe(24 - listKeys().length)
       expect(lib.playlists()).toHaveLength(24)
-      seen.push(kept)
+      seen.push(listKeys().length)
     }
     expect(said).not.toHaveBeenCalled()
-    expect(seen[0]).toBeGreaterThan(0)
-    expect(seen.at(-1)).toBeLessThan(24)
-    expect(seen.some(n => n > 0 && n < 24)).toBe(true) // not all at once
+    expect(seen[0]).toBeGreaterThan(20)
+    expect(seen.at(-1)).toBeLessThan(20)
+    expect(seen.at(-1)).toBeGreaterThan(0)
   }, 60000)
 
-  it('a tab killed at any write of a save that makes lists give way leaves a whole library', async () => {
-    lib.applyRemote(Array.from({ length: 12 }, (_, i) => list(idAt(i), 200, 200)))
-    const ids = Array.from({ length: 30 }, hex)
-    ids.forEach((h, i) => lib.upsert(h, torrent(i)))
-    await lib.flush()
-    const start = new Map(localStorage.m)
-    const quota = used() + ROOM + 5000
-    let evicted = false
-    for (let k = 1; k < 60; k++) {
-      const st = new MemStorage(); st.m = new Map(start); vi.stubGlobal('localStorage', st)
-      lib = await fresh()
-      vi.spyOn(console, 'warn').mockImplementation(() => {})
-      for (const h of ids) lib.upsert(h, { n: 'renamed' })
-      st.quota = quota; st.writes = 0; st.failAt = k
-      const saved = await lib.flush()
-      if (st.writes < k) { expect(saved).toBe(true); break }
-      st.failAt = null; st.quota = Infinity
-      lib = await fresh()
-      expect(lib.status().readOnly).toBe(false)
-      expect(lib.all().map(e => e.h).sort()).toEqual([...ids].sort())
-      if (lib.playlists().length < 12) evicted = true
-    }
-    expect(evicted).toBe(true)
+  it('200 full lists arriving by sync into a small store: the library is saved, what fits is stored, some room is left', async () => {
+    lib.upsert(H(1), { n: 'One' }); await lib.flush()
+    localStorage.quota = used() + 1e6
+    lib.applyRemote(Array.from({ length: 200 }, (_, i) => list(idAt(i), 300, 300)))
+    lib.upsert(H(2), { n: 'Two' })
+    expect(await lib.flush()).toBe(true)
+    expect(Object.keys(await onDisk())).toHaveLength(2)
+    expect(listKeys().length).toBeGreaterThan(20)
+    expect(waitingOf(lib)).toBe(200 - listKeys().length)
+    expect(localStorage.quota - used()).toBeGreaterThan(16000) // a pairing can still be saved
+    for (let i = 0; i < 400; i++) lib.upsert(hex(), torrent(i))
+    expect(await lib.flush()).toBe(true)
+    expect(Object.keys(await onDisk())).toHaveLength(402)
+    expect(lib.playlists()).toHaveLength(200)
   }, 60000)
 
-  it('a change that does not fit leaves the list on disk as it was', async () => {
+  it('a change that does not fit leaves the list on disk as it was; a deletion needs no room', async () => {
     const id = idAt(1)
     lib.applyRemote([list(id, 10, 10)])
     lib.upsert(H(1), { n: 'One' })
     await lib.flush()
-    const was = (await onDisk())[id]
-    localStorage.quota = used() + ROOM + 3000
+    const was = (await listsOnDisk())[id]
+    localStorage.quota = used() + 3000
     lib.applyRemote([{ ...list(id, 900, 900), u: 50 }])
     lib.upsert(H(1), { n: 'Uno' })
     expect(await lib.flush()).toBe(true)
-    const disk = await onDisk()
-    expect(disk[id]).toEqual(was)
-    expect(disk[H(1)].n).toBe('Uno')
+    expect((await listsOnDisk())[id]).toEqual(was)
+    expect((await onDisk())[H(1)].n).toBe('Uno')
     expect(lib.playlist(id).songs).toHaveLength(900)
     expect(lib.playlistState()).toEqual({ kept: false, waiting: 1 })
-    // deleting it needs no room
     await lib.deletePlaylist(id)
-    expect(await lib.flush()).toBe(true)
-    expect((await onDisk())[id]).toMatchObject({ x: 1 })
+    await lib.flush()
+    expect((await listsOnDisk())[id]).toMatchObject({ x: 1 })
     expect(lib.playlistState().kept).toBe(true)
   })
 
-  it('another tab that had no room for a list does not take it from this one', async () => {
-    lib.applyRemote([list(idAt(1), 50, 50)])
-    lib.upsert(H(1), { n: 'One' })
-    await lib.flush()
-    const other = await fresh()
-    // this tab makes way, as save() does when the library needs the room
-    localStorage.quota = used() + 1000
-    lib.upsert(H(2), { n: 'Two' })
-    expect(await lib.flush()).toBe(true)
-    expect(Object.keys(await onDisk()).some(k => k.startsWith('_pl'))).toBe(false)
-    await other.refresh()
-    expect(other.get(H(2)).n).toBe('Two')
-    expect(other.playlists()).toHaveLength(1)
-    expect(other.playlistState().kept).toBe(false)
-    localStorage.quota = Infinity
-    other.upsert(H(3), { n: 'Three' })
-    expect(await other.flush()).toBe(true)
-    expect(Object.keys(await onDisk())).toContain(idAt(1))
+  it('an import whose lists find no room says so in its result', async () => {
+    localStorage.quota = 3000
+    const big = list(idAt(1), 300, 300)
+    const p = plan(await lib.snapshot(), { items: [], lists: [big, remote(P('a'), 5)] })
+    const res = await lib.applyImport(batchOf(p))
+    expect(res).toMatchObject({ ok: true, waiting: 1 })
+    expect(resultModel(p, true, res.waiting).line).toBe('Imported. playlists changed. This browser has no room to store 1 playlist: it is here only until you close or reload Mote.')
+    expect(resultModel(p, true, 2).line).toMatch(/2 playlists: they are here only/)
   })
 
-  it('a library that does not fit even without them says so, and a killed tab leaves nothing behind', async () => {
+  it('a library that does not fit even without them says so, and the lists are back where they were', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    lib.applyRemote([list(idAt(1), 5, 5)])
+    lib.applyRemote(Array.from({ length: 5 }, (_, i) => list(idAt(i), 5, 5)))
     await lib.flush()
-    localStorage.quota = used() + 10
+    const was = await listsOnDisk()
+    localStorage.quota = used() + 17000
     const said = vi.fn(); lib.onError(said)
-    for (let i = 0; i < 40; i++) lib.upsert(hex(), torrent(i))
+    for (let i = 0; i < 200; i++) lib.upsert(hex(), torrent(i))
     expect(await lib.flush()).toBe(false)
     expect(said).toHaveBeenCalledWith('index')
+    expect(await listsOnDisk()).toEqual(was)
+    expect(lib.playlistState().kept).toBe(true)
+  })
+
+  // Keeps what storage held after each synchronous step: all that a tab closed at that moment can leave.
+  class Steps extends MemStorage {
+    constructor (m) { super(); this.m = new Map(m); this.steps = []; this.noted = false }
+    note () { if (!this.noted) { this.noted = true; queueMicrotask(() => { this.noted = false; this.steps.push(new Map(this.m)) }) } }
+    setItem (k, v) { super.setItem(k, v); this.note() }
+    removeItem (k) { super.removeItem(k); this.note() }
+  }
+  const load = async m => { const st = new MemStorage(); st.m = new Map(m); vi.stubGlobal('localStorage', st); return fresh() }
+
+  describe('a save that needs the lists\' room, cut short', () => {
+    // 300 torrents renamed and one added, 12 lists renamed and one added, in a store with too little room for two libraries
+    async function start () {
+      lib.applyRemote(Array.from({ length: 12 }, (_, i) => list(idAt(i), 200, 200)))
+      const ids = Array.from({ length: 300 }, hex)
+      ids.forEach((h, i) => lib.upsert(h, torrent(i)))
+      await lib.flush()
+      return { ids, m: new Map(localStorage.m), quota: used() + 20000, names: new Map(lib.playlists().map(l => [l.id, l.name])) }
+    }
+    async function change ({ ids }) {
+      for (const h of ids) lib.upsert(h, { n: 'renamed' })
+      lib.upsert(H(7), { n: 'added' })
+      for (const l of lib.playlists()) await lib.setPlaylistName(l.id, 'renamed')
+      await lib.createPlaylist('added', [song(1)])
+    }
+    // the library is all old or all new; a list is old or new
+    function check (was, gone = 0) {
+      expect(lib.status().readOnly).toBe(false)
+      const now = lib.all()
+      const after = lib.has(H(7))
+      expect(now).toHaveLength(was.ids.length + (after ? 1 : 0))
+      expect(was.ids.every(h => (lib.get(h).n === 'renamed') === after)).toBe(true)
+      let missing = 0
+      for (const [id, name] of was.names) {
+        const l = lib.playlist(id)
+        if (!l) { missing++; continue }
+        expect([name, 'renamed']).toContain(l.name)
+        expect(l.songs).toHaveLength(200)
+      }
+      expect(missing).toBeLessThanOrEqual(gone)
+      return missing
+    }
+
+    it('closed after any step: nothing is missing', async () => {
+      const was = await start()
+      const st = new Steps(was.m)
+      vi.stubGlobal('localStorage', st)
+      lib = await fresh()
+      await change(was)
+      st.quota = was.quota
+      const took = vi.spyOn(st, 'removeItem')
+      expect(await lib.flush()).toBe(true)
+      expect(took.mock.calls.some(([k]) => k.startsWith(LIST_PREFIX))).toBe(true) // it did need their room
+      expect(st.steps.length).toBeGreaterThan(5)
+      for (const m of st.steps) { lib = await load(m); check(was) }
+      expect(lib.playlists()).toHaveLength(13)
+      expect(lib.playlists().every(l => ['renamed', 'added'].includes(l.name))).toBe(true)
+    }, 60000)
+
+    it('the process gone at any single write: the library is whole, at worst lists taken away are missing, none is damaged', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const was = await start()
+      let most = 0; let k = 1
+      for (; k < 200; k++) {
+        lib = await load(was.m)
+        await change(was)
+        localStorage.quota = was.quota; localStorage.writes = 0; localStorage.failAt = k
+        await lib.flush()
+        const done = localStorage.writes < k
+        if (done) break
+        warn.mockClear()
+        lib = await load(localStorage.m)
+        most = Math.max(most, check(was, was.names.size))
+        expect(warn).not.toHaveBeenCalled()
+      }
+      expect(k).toBeGreaterThan(10)
+      expect(most).toBeLessThan(was.names.size)
+    }, 120000)
+  })
+})
+
+describe('playlists: two tabs, and older pages', () => {
+  const key = id => LIST_PREFIX + id
+
+  it('each takes the other\'s changes; the newer one stays when both changed a list', async () => {
+    const a = lib
+    a.applyRemote([remote(P('a'), 10), remote(P('b'), 10)]); await a.flush()
+    const b = await fresh()
+    await a.setPlaylistName(P('a'), 'from a'); await a.flush()
+    const told = vi.fn(); b.onChange(told)
+    expect(await b.refreshList(key(P('a')))).toBe(true)
+    expect(told).toHaveBeenCalledTimes(1)
+    expect(b.playlist(P('a')).name).toBe('from a')
+    expect(await b.refreshList(key(P('a')))).toBe(false)
+    expect(await b.refreshList('mote:bridge')).toBe(false)
+    expect(await b.refreshList(null)).toBe(false)
+    // both change b before either hears of the other
+    await b.setPlaylistName(P('b'), 'older')
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await a.setPlaylistName(P('b'), 'newer')
+    await b.flush()
+    expect(await a.refreshList(key(P('b')))).toBe(false) // a has a newer change of its own
+    await a.flush()
+    expect((await listsOnDisk())[P('b')].n).toBe('newer')
+    await b.refreshList(key(P('b')))
+    expect(b.playlist(P('b')).name).toBe('newer')
+    // the same without the event: the save itself looks
+    await a.setPlaylistName(P('b'), 'older again')
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await b.setPlaylistName(P('b'), 'newest'); await b.flush()
+    await a.flush()
+    expect(a.playlist(P('b')).name).toBe('newest')
+    // deleted there
+    await b.deletePlaylist(P('b')); await b.flush()
+    await a.refreshList(key(P('b')))
+    expect(a.playlist(P('b'))).toBeNull()
+  })
+
+  it('a missing key is no deletion, and a list another tab could store waits no longer', async () => {
+    const a = lib
+    a.applyRemote([remote(P('a'), 10)]); await a.flush()
+    const b = await fresh()
+    const text = localStorage.getItem(key(P('a')))
+    localStorage.removeItem(key(P('a')))
+    expect(await b.refreshList(key(P('a')))).toBe(false)
+    expect(b.playlist(P('a'))).not.toBeNull()
+    expect(waitingIn(b)).toBe(1)
+    localStorage.setItem(key(P('a')), text)
+    expect(await b.refreshList(key(P('a')))).toBe(false)
+    expect(waitingIn(b)).toBe(0)
+    localStorage.removeItem(key(P('a')))
+    await b.refreshList(key(P('a')))
+    await b.flush()
+    expect(Object.keys(await listsOnDisk())).toEqual([P('a')])
+    expect(waitingIn(b)).toBe(0)
+  })
+  const waitingIn = l => l.playlistState().waiting
+
+  it('a list another tab wrote, taken away for room before this tab knew it, is not lost', async () => {
+    const a = lib
+    a.upsert(H(1), { n: 'One' }); await a.flush()
+    const b = await fresh()
+    b.applyRemote([remote(P('a'), 10, Array.from({ length: 300 }, (_, i) => ({ ...song(i), title: words(4) })))]); await b.flush()
+    localStorage.quota = used() + 100
+    for (let i = 0; i < 20; i++) a.upsert(hex(), { n: words(6) })
+    expect(await a.flush()).toBe(true)
     localStorage.quota = Infinity
-    localStorage.setItem('mote:db:room', 'x')
+    await a.flush()
+    expect(Object.keys(await listsOnDisk())).toEqual([P('a')])
+    expect(a.playlist(P('a')).songs).toHaveLength(300)
+  })
+
+  it('an unreadable key is left as it is, and a leftover of a killed tab goes', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    localStorage.setItem(key(P('a')), 'zzz'); localStorage.setItem('mote:pl-spare', 'x')
     lib = await fresh()
-    expect(localStorage.getItem('mote:db:room')).toBeNull()
+    expect(lib.playlists()).toEqual([])
+    await lib.flush()
+    expect(localStorage.getItem(key(P('a')))).toBe('zzz')
+    expect(localStorage.getItem('mote:pl-spare')).toBeNull()
+    expect(await lib.refreshList(key(P('a')))).toBe(false)
+    lib.applyRemote([remote(P('a'), 10)]); await lib.flush() // a copy from elsewhere takes its place
+    expect((await listsOnDisk())[P('a')].u).toBe(10)
+  })
+
+  it('an edit made while a save takes in another tab\'s changes stays', async () => {
+    const a = lib
+    a.upsert(H(1), { n: 'One' }); await a.flush()
+    const b = await fresh()
+    a.upsert(H(1), { n: 'from a' }); a.upsert(H(2), { n: 'Two' }); await a.flush()
+    b.upsert(H(3), { n: 'Three' })
+    const saving = b.flush()
+    await Promise.resolve()
+    b.upsert(H(1), { n: 'edited meanwhile' })
+    expect(await saving).toBe(true)
+    expect(b.get(H(2)).n).toBe('Two')
+    expect(b.get(H(1)).n).toBe('edited meanwhile')
+    await b.flush()
+    expect((await onDisk())[H(1)].n).toBe('edited meanwhile')
+  })
+
+  // An older page knows no list keys and takes lists from the bridge into the library's segments.
+  const olderPage = async docs => {
+    const s = new Store(localStorage); await s.load()
+    for (const d of docs) s.put(d.h, d)
+    await s.commit(); return s
+  }
+
+  it('lists an older page put into the library move out at the next load, the newer copy winning', async () => {
+    lib.upsert(H(1), { n: 'One' })
+    lib.applyRemote([remote(P('a'), 10, [song(1)], 'mine'), remote(P('b'), 10, [song(1)], 'mine'), remote(P('d'), 10)])
+    await lib.flush()
+    const old = await olderPage([])
+    expect([...old.ids()]).toEqual([H(1)]) // it neither sees nor offers them
+    await olderPage([remote(P('a'), 20, [song(2)], 'newer'), remote(P('b'), 5, [], 'older'), remote(P('c'), 7), { h: P('d'), u: 30, x: 1 }])
+    lib = await fresh()
+    const names = () => Object.fromEntries(lib.playlists().map(l => [l.id, l.name]))
+    const want = { [P('a')]: 'newer', [P('b')]: 'mine', [P('c')]: 'theirs' }
+    expect(names()).toEqual(want)
+    expect(lib.syncDocs().filter(d => d.h.startsWith('_pl'))).toHaveLength(4)
+    await lib.flush(); await lib.flush()
+    expect(Object.keys(await onDisk())).toEqual([H(1)])
+    expect(Object.keys(await listsOnDisk()).sort()).toEqual([P('a'), P('b'), P('c'), P('d')])
+    // the older page, still open in another tab, does it again while this one runs
+    await olderPage([remote(P('e'), 3)])
+    await lib.refresh()
+    expect(names()).toEqual({ ...want, [P('e')]: 'theirs' })
+    await lib.flush(); await lib.flush()
+    expect(Object.keys(await onDisk())).toEqual([H(1)])
+    lib = await fresh()
+    expect(names()).toEqual({ ...want, [P('e')]: 'theirs' })
+  })
+
+  it('left in a full library by an older page, they make way for it too', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    lib.upsert(H(1), { n: 'One' }); await lib.flush()
+    await olderPage([remote(P('a'), 10, Array.from({ length: 500 }, (_, i) => ({ h: hex(), i, title: words(4), artist: words(2) })))])
+    localStorage.quota = used() + 2000
+    lib = await fresh()
+    lib.upsert(H(1), { n: 'Uno' })
+    expect(await lib.flush()).toBe(true)
+    expect(await onDisk()).toMatchObject({ [H(1)]: { n: 'Uno' } })
+    expect(Object.keys(await onDisk())).toEqual([H(1)])
+    expect(lib.playlist(P('a')).songs).toHaveLength(500)
   })
 })

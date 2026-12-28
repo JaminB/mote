@@ -152,8 +152,8 @@ export function plan (local, file, { mode = 'add', parts = {}, hasArt = () => fa
   // playlists: by id, the newer copy; replacing takes the file's and removes the rest. A file without any
   // (one from before playlists too) says nothing about them, so it leaves those here alone.
   const mine = new Map((local.lists || []).map(d => [d.h, d]))
-  const named = d => ({ h: d.h, name: plainName(d.n), entry: d })
-  const lists = { put: [], remove: [] }
+  const named = d => ({ h: d.h, name: plainName(d.n), entry: d, ...(mine.has(d.h) ? { here: true } : {}) })
+  const lists = { put: [], remove: [], stay: incoming.lists?.length ? 0 : mine.size }
   if (incoming.lists?.length) {
     for (const d of incoming.lists) {
       const loc = mine.get(d.h)
@@ -299,7 +299,7 @@ function madeWords (meta) {
  */
 export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCounts = { progress: 0, edits: 0, art: 0 }, localParts = {}, tight = false, detail = 'idb' } = {}) {
   const rows = []
-  const pls = p.lists || { put: [], remove: [] }
+  const pls = p.lists || { put: [], remove: [], stay: 0 }
   const updWords = Object.keys(WHAT_WORDS).map(w => [w, p.updates.filter(u => u.what.includes(w)).length]).filter(([, n]) => n).map(([w, n]) => WHAT_WORDS[w] + ' ' + num(n)).join(' · ')
   if (p.adds.length) rows.push({ verb: 'add', n: num(p.adds.length), words: 'new here', ...list(p.adds.map(a => ({ text: a.name }))) })
   if (p.mode === 'replace') {
@@ -311,7 +311,9 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
   }
   // a key of their own: another row can have the same verb
   const few = items => plural(items.length, 'playlist').replace(/^\d+ /, '')
-  if (pls.put.length) rows.push({ key: 'lists', verb: 'put in', n: num(pls.put.length), words: few(pls.put), ...list(pls.put.map(l => ({ text: l.name }))) })
+  const fresh = pls.put.filter(l => !l.here); const over = pls.put.filter(l => l.here)
+  if (fresh.length) rows.push({ key: 'lists', verb: 'add', n: num(fresh.length), words: few(fresh) + ' new here', ...list(fresh.map(l => ({ text: l.name }))) })
+  if (over.length) rows.push({ key: 'overlists', verb: 'replace', n: num(over.length), words: few(over) + (p.mode === 'replace' ? ' with the file’s copy' : ' with the file’s newer copy'), ...list(over.map(l => ({ text: l.name }))) })
   if (pls.remove.length) rows.push({ key: 'nolists', verb: 'remove', n: num(pls.remove.length), words: few(pls.remove) + ' not in the file', bad: true, ...list(pls.remove.map(l => ({ text: l.name }))) })
   const n = p.adds.length + p.updates.length
   const pl = pls.put.length
@@ -320,7 +322,9 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
   const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin'), dropped.lists && plural(dropped.lists, 'playlist')].filter(Boolean)
   const notices = []
   if (p.mode === 'replace' && localParts.progress && !meta.parts.includes('progress')) notices.push('This file has no progress or watched marks. Replacing removes yours.')
-  if (p.mode === 'replace' && localParts.edits && !meta.parts.includes('edits')) notices.push('This file has no edits. Replacing removes yours.')
+  // a file's edits can be playlists alone: then what replaces the edits here is still nothing
+  const onlyLists = fileCounts.lists > 0 && !fileCounts.edits && !!p.cols && !p.cols.length
+  if (p.mode === 'replace' && localParts.edits && (onlyLists || !meta.parts.includes('edits'))) notices.push('This file has no edits. Replacing removes yours.')
   if (detail !== 'idb') notices.push(IO_TEXT.noDetail)
   if (tight) notices.push(IO_TEXT.tight)
   const take = [
@@ -328,7 +332,8 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
     (fileCounts.edits > 0 || fileCounts.lists > 0) && { id: 'edits', label: 'edits', count: [fileCounts.edits > 0 && plural(fileCounts.edits, 'file').replace(/^\d+/, num(fileCounts.edits)), fileCounts.lists > 0 && plural(fileCounts.lists, 'playlist')].filter(Boolean).join(' · ') },
     fileCounts.art > 0 && { id: 'art', label: 'thumbnails', count: num(fileCounts.art) }
   ].filter(Boolean)
-  const removeWords = p.outside === 0 ? 'This library becomes the file.' : `This library becomes the file. ${plural(p.outside, 'torrent').replace(/^\d+/, num(p.outside))} here that ${p.outside === 1 ? 'is' : 'are'} not in the file ${p.outside === 1 ? 'is' : 'are'} removed.`
+  const stay = pls.stay ? ` Your ${plural(pls.stay, 'playlist')} ${pls.stay === 1 ? 'stays' : 'stay'}.` : ''
+  const removeWords = (p.outside === 0 ? 'This library becomes the file.' : `This library becomes the file. ${plural(p.outside, 'torrent').replace(/^\d+/, num(p.outside))} here that ${p.outside === 1 ? 'is' : 'are'} not in the file ${p.outside === 1 ? 'is' : 'are'} removed.`) + stay
   return {
     name: plainName(fileName).slice(0, 80),
     made: madeWords(meta),
@@ -352,14 +357,15 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
   }
 }
 
-/** The line after an import. undoable: the undo record is kept. */
-export function resultModel (p, undoable = true) {
+/** The line after an import. undoable: the undo record is kept. waiting: applyImport's, playlists there was no room to store. */
+export function resultModel (p, undoable = true, waiting = 0) {
   const part = (n, w) => n ? num(n) + ' ' + w : null
   const pl = p.lists?.put.length || p.lists?.remove.length ? 'playlists changed' : null
   const line = p.mode === 'replace'
     ? 'Library replaced. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'replaced'), part(p.removes.length, 'removed'), pl].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
     : 'Imported. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'updated'), pl].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
-  return { line, note: undoable ? IO_TEXT.undoNote : null, undo: undoable }
+  const lost = waiting ? ` This browser has no room to store ${plural(waiting, 'playlist')}: ${waiting === 1 ? 'it is' : 'they are'} here only until you close or reload Mote.` : ''
+  return { line: line + lost, note: undoable ? IO_TEXT.undoNote : null, undo: undoable }
 }
 /** The line after an undo. skipped: undoBatch's. */
 export const undoneText = skipped => skipped ? `Undone, except ${plural(skipped, 'torrent')} that changed since the import.` : 'Undone. The library is as it was.'
