@@ -122,7 +122,7 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 - **Shuffle** in the dock (or `S`) mixes what you are listening to: the album, the artist, the playlist or all your music. Every song plays once before the end, also when songs are added or their tags are read meanwhile. Mote tries to play no more than two songs of one artist in a row; when most of the songs are by one artist, more can follow each other. In an artist's own songs, the same holds for albums. The song that plays goes on, and a new order starts from it.
 - **Repeat** (or `R`) goes from **Repeat off** to **Repeat all** to **Repeat one**. **Repeat all** starts again at the end, with shuffle in a new order that does not begin with the song you just heard. **Repeat one** plays the same song again when it ends; next still goes on to another.
 - **Previous track** starts the song again after its first 3 seconds, and goes back to the song before when pressed earlier than that. With shuffle it goes back through the last 50 songs as you heard them, and next then plays them again in the same order. A song that never started is not among them.
-- **F** opens the [playing view](#the-playing-view). On a window up to 900 pixels wide, Shuffle, Repeat and the queue's button are only there; while one of them is on, its sign stands before the song's title in the bar.
+- **F** opens the [playing view](#the-playing-view). On a window up to 900 pixels wide, Shuffle, Repeat and the queue's button are only there; while Shuffle or Repeat is on, its sign stands before the song's title in the bar.
 - **Previous track** and **Next track** also work while a song is still loading, so you can go past one that nobody shares. Mote does not skip it by itself.
 
 ### The playing view
@@ -131,8 +131,7 @@ A song you press plays in the dock, and its album goes on after it. An album's a
 
 - **Cover** is a still picture. **Words**, **tiles**, **bars**, **disc** and **ridge** move with the music. This browser remembers your choice. See [Pictures that move](#pictures-that-move).
 - **Queue** (or `Q`) opens the queue beside the picture, or over it on a phone and in a narrow window.
-- **Add to playlist** puts the song into a [playlist](library.md#playlists).
-- **More** has **share**, **download**, **speed** and **stop**.
+- **More** has **add to playlist…**, **share**, **download**, **speed** and **stop**.
 - After 30 seconds without a key, a press or a move, the buttons leave and the picture fills the view. Any of them brings the buttons back. A key does only that, except the ones for play or pause, next and previous. The buttons stay while the music is paused or loading, and while the queue, a menu or a dialog is open.
 - `Esc` and your browser's or phone's Back close one thing at a time: a menu, then the queue, then the view. Beside the picture, only `Esc` closes the queue alone.
 
@@ -148,7 +147,7 @@ A [plugin](plugins.md) can add more pictures; a small square stands before their
 
 A picture stops when you cannot see it, and shortly after the music pauses. On a device that is too slow for it, the song shows its cover instead. While **cover** is chosen nothing is drawn, and nothing of the sound is captured until you choose a picture that moves.
 
-An audiobook has its own full-screen player, without these. The playing view has not been checked in a browser yet.
+An audiobook has its own full-screen player, without these. The playing view has been checked in headless Chrome only, not on a phone or with a remote.
 
 ### The queue
 
@@ -159,9 +158,9 @@ The queue holds songs you want to hear before the music goes on. The button with
 
 With nothing in the dock, or when the music has ended, both play the song at once. With **Repeat one** on, press next to get to the queue. The queue takes up to 200 songs.
 
-Queued songs play in the queue's own order, also with shuffle on, and each from its beginning. Then the album, artist or shuffled music goes on where it was. **Repeat all** does not repeat them. **Previous track** goes back to them too, and one you go back from returns to the front of the queue.
+Queued songs play in the queue's own order, also with shuffle on, and each from its beginning. Then the album, artist or shuffled music goes on where it was. **Repeat all** does not repeat them. **Previous track** goes back to them too, and one you go back from returns to the front of the queue. When the queue is full, it plays after the queue instead.
 
-**Queue** in the dock (or `Q`) shows what is playing, what is queued and the next songs after that. There you can move a queued song up or down, remove it, or **clear** the queue; **undo** brings the cleared songs back.
+**Queue** in the dock (or `Q`) shows what is playing, what is queued and the next songs after that. There you can move a queued song up or down, remove it, or **clear** the queue; **undo** brings the cleared songs back, as many as fit beside those you added since.
 
 The queue stays when you press another song or stop the music. It does not play into an audiobook: queued songs wait until you play music again. It comes back when you reload the page. A queued song that only a linked library has is added to yours when its turn comes. While that library is not connected, its songs are passed over and stay in the queue. Songs that are in no library any more leave the queue, and so do those of a torrent you remove, also when a linked library still has it. Mote says how many. A song you queue from the linked library after that stays.
 
@@ -175,7 +174,7 @@ With shuffle or repeat on, each song that follows starts at its beginning. With 
 
 Only music in your library is played this way. Songs that only a linked library has are left out until you add them, except in a playlist, where one is added to your library when its turn comes; **play** or **shuffle** on an album of a linked library adds the torrent it starts with. Audiobooks, other sound files and files a plugin has claimed are never shuffled or repeated.
 
-The previous and next buttons of a [remote](remotes.md), a headset or a keyboard, and of a plugin that controls the player, follow the same order. The order is covered by tests; the buttons, keys and layout have not been checked in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+The previous and next buttons of a [remote](remotes.md), a headset or a keyboard, and of a plugin that controls the player, follow the same order. The order is covered by tests, and the buttons, keys and layout have been checked in headless Chrome; headset and lock-screen buttons, a phone and a remote have not been tried.
 
 ## Audiobooks
 

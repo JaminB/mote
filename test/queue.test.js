@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter } from '../js/queue.js'
+import { reach, enqueue, unclear, goneWords, lostWords, backWords, once, focusAfter } from '../js/queue.js'
 import { QUEUE_MAX, queueAdd, queueDrop, queueMove } from '../js/playorder.js'
 
 const H = 'a'.repeat(40)
@@ -11,6 +11,11 @@ describe('reach: can a song be played', () => {
     expect(reach({ here: true })).toBe(true)
     expect(reach({ here: false, queued: true, far: true })).toBe(true)
     expect(reach({ here: false, far: true })).toBe(false) // music goes on with the library's own songs only
+  })
+  it('is away when only a Mote that is away lists it, whatever the others say', () => {
+    for (const removed of [false, true]) expect(reach({ here: false, queued: true, away: true, removed })).toBe('away')
+    expect(reach({ here: false, queued: true, far: true, away: true, linked: false })).toBe(true)
+    expect(reach({ here: false, away: true })).toBe(false)
   })
   it('is away while its Mote is, or its file list is still to come', () => {
     expect(reach({ here: false, queued: true, linked: false })).toBe('away')
@@ -29,6 +34,9 @@ describe('reach: a torrent the user removed here and a linked Mote has', () => {
     expect(ask({ removed: true })).toBe(true)
     expect(ask({ removed: true, revive: false })).toBe(false)
     expect(ask({ revive: false })).toBe(true)
+    // the Mote that has it does not answer now: still gone for a playlist, not "not here right now"
+    expect(ask({ far: false, away: true, removed: true, revive: false })).toBe(false)
+    expect(ask({ far: false, away: true, revive: false })).toBe('away')
   })
 })
 
@@ -62,10 +70,16 @@ describe('enqueue: play next and add to queue', () => {
 })
 
 describe('the dialog', () => {
-  it('undoing clear brings the songs back before those added since, and never more than fit', () => {
+  it('undoing clear brings the songs back before those added since, as many as fit beside them', () => {
     expect(names(unclear(queue('n'), queue('a', 'b')))).toEqual(['a', 'b', 'n'])
     const full = queue(...Array.from({ length: QUEUE_MAX }, (_, i) => 'x' + i))
-    expect(unclear(queue('n'), full)).toEqual(full)
+    expect(names(unclear(queue('n'), full))).toEqual([...names(full).slice(0, -1), 'n'])
+    expect(unclear([], full)).toEqual(full)
+  })
+  it('it says how many came back, and how many had no room', () => {
+    expect(backWords(1, 1)).toBe('1 song in the queue again')
+    expect(backWords(3, 3)).toBe('3 songs in the queue again')
+    expect(backWords(199, 200)).toBe('199 songs in the queue again; 1 had no room')
   })
   it('the focus stays on its button, goes to the other at the end of the way, and to the next row when its own is gone', () => {
     const q = queue('a', 'b', 'c')

@@ -85,12 +85,112 @@ export function createChannel (port, { wait = 30000 } = {}) {
   }
 }
 
+const channels = new WeakMap() // one for each port: a second one would take the first one's answers
 /** The channel of the app around this page, or null: in a browser, and for a call the app does not offer. */
 export function channelFor (win, need, host = HOST) {
   if (!host?.can.includes(need)) return null
   const port = Object.getOwnPropertyDescriptor(win, PORT)?.value
-  return typeof port?.postMessage === 'function' ? createChannel(port) : null
+  if (typeof port?.postMessage !== 'function') return null
+  if (!channels.has(port)) channels.set(port, createChannel(port))
+  return channels.get(port)
 }
+
+const PIECE = 32768 // bytes in one message, which is a third longer as text and may have 64 KiB
+/**
+ * "Save a copy" through Android's own dialog: a WebView has no downloads. channel: channelFor(win, 'save').
+ * file: { hash, index, name }; said: { started(), progress(bytes) }, both optional.
+ * Both -> true when it is written, false when the user went back or stopped it; reject with one of saveFailed's words.
+ */
+export function createSaver (channel) {
+  const open = new Map()
+  channel.on('save', v => open.get(v?.id)?.(v))
+  const follow = (id, { started, progress, signal } = {}) => new Promise((resolve, reject) => {
+    const stop = () => { channel.ask('save.cancel', { id }).catch(() => {}) }
+    const end = fn => { open.delete(id); signal?.removeEventListener('abort', stop); fn() }
+    let begun = false
+    open.set(id, v => {
+      if (v.phase === 'saving') { if (!begun) { begun = true; started?.() } if (typeof v.done === 'number') progress?.(v.done) }
+      if (v.phase === 'saved') end(() => resolve(true))
+      if (v.phase === 'cancelled') end(() => resolve(false))
+      if (v.phase === 'failed') end(() => reject(new Error(typeof v.error === 'string' ? v.error : 'refused')))
+    })
+    signal?.addEventListener('abort', stop)
+    if (signal?.aborted) stop()
+  })
+  return {
+    file: async ({ hash, index, name }, said) => follow(await channel.ask('save.file', { hash, index, name }), said),
+    bytes: async (bytes, name) => {
+      const id = await channel.ask('save.begin', { name, size: bytes.length })
+      const done = follow(id)
+      done.catch(() => {}) // it is awaited below, after the pieces
+      for (let at = 0; at < bytes.length; at += PIECE) {
+        const piece = bytes.subarray(at, at + PIECE); let s = ''
+        for (let i = 0; i < piece.length; i += 8192) s += String.fromCharCode(...piece.subarray(i, i + 8192))
+        await channel.ask('save.put', { id, data: btoa(s) })
+      }
+      return done
+    }
+  }
+}
+/**
+ * What another app handed to Mote: a magnet link, shared text, a file. The app keeps it until the page asks, and gives each thing once.
+ * Text and bytes are a stranger's. on: { text(string), file(File), failed() }
+ */
+export function createTaker (channel, on) {
+  let busy = false; let again = false
+  const bytesOf = async ({ id, size }) => {
+    const out = new Uint8Array(size); let at = 0
+    while (at < size) {
+      const piece = Uint8Array.from(atob(await channel.ask('take.part', { id, at })), c => c.charCodeAt(0))
+      if (!piece.length) throw new Error('refused')
+      out.set(piece, at); at += piece.length
+    }
+    return out
+  }
+  const look = async () => {
+    if (busy) { again = true; return }
+    busy = true
+    do {
+      again = false
+      try {
+        const it = await channel.ask('take.next')
+        if (typeof it?.text === 'string') await on.text(it.text)
+        else if (it) await on.file(new File([await bytesOf(it)], it.kind === 'library' ? 'shared.mote' : 'shared.torrent'))
+      } catch { on.failed() }
+    } while (again)
+    busy = false
+  }
+  channel.on('take', look)
+  return look()
+}
+
+const PLACE_MS = 60000 // the app ends a film that has not moved for five minutes
+/**
+ * Tells the app whether something plays, or is wished to, so that it may go on out of sight. on: { pause: the user stopped it in the
+ * notification, leave: the page may go at any time now (document.hidden does not say it while something plays), seen: it is back }.
+ * -> tell(playing, seconds), which says only what is new, and now and then the place
+ */
+export function createNow (channel, on, now = Date.now) {
+  let last = null; let place = 0; let told = 0 // null: also that nothing plays is said once, since the page before this one may have played
+  channel.on('now', v => { if (['pause', 'leave', 'seen'].includes(v?.do)) on[v.do]?.() })
+  return (playing, at = 0) => {
+    at = Math.floor(at) || 0
+    if (playing === last && (!playing || at === place || now() - told < PLACE_MS)) return
+    last = playing; place = at; told = now()
+    channel.ask('now.state', { playing, at }).catch(() => { last = null }) // said again at the next look
+  }
+}
+
+const SAVE_FAILED = { busy: 'Some copies are still being made. Wait for them, then try again.', read: 'The file did not arrive whole.', write: 'Android could not write the file. Is there room for it?', lost: 'The file at that place is not whole now, and what was in it before is gone. Save it again.', timeout: 'The app did not answer.' }
+/** Why a copy was not made, in words. */
+export const saveFailed = err => 'Not saved. ' + ((Object.hasOwn(SAVE_FAILED, err?.message || '') && SAVE_FAILED[err.message]) || 'The app refused it.')
+
+/**
+ * What Android's back button does in the page. escape: what the Escape key would do now (keys.js keyAction), depth: how many
+ * of Mote's pages lie behind (pad-tv.js navDepth). A player goes with the page it was opened from, as in a browser.
+ * -> a KEY_ACTIONS name | 'back' | null: nothing is left here, the app leaves the screen
+ */
+export const backStep = ({ escape = null, depth = 0 } = {}) => escape && escape !== 'close-theater' ? escape : depth > 0 ? 'back' : escape
 
 /** Hears of the app's update: what it says from now on, and once what it found before this page was there. */
 export function watchUpdate (channel, heard) {
@@ -113,6 +213,8 @@ export function updateState (v) {
 export const HOST_TEXT = {
   silent: 'The bridge inside the app has not answered yet. If this stays, close Mote and open it again.',
   noPairing: 'The app has its own bridge: a pairing link is for a browser.',
+  saving: name => `Saving ${name}… Keep Mote open. Press download again to cancel.`,
+  saved: name => `Saved ${name}.`,
   page: 'all versions'
 }
 const FAILED = { network: 'Could not reach the server.', timeout: 'The app did not answer.', signature: 'Not signed by Mote. Nothing was changed.', refused: 'Android did not install it. Nothing was changed.' }

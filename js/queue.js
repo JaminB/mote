@@ -2,15 +2,18 @@
 import { queueAdd, QUEUE_MAX } from './playorder.js'
 
 /**
- * Can a song be played? here: this library files it as a song. queued: the user put it into the queue. far: a linked Mote has
- * it now. held: its torrent is in this library, listed: with its file list. removed: it was, and was taken out. linked: every
- * linked Mote's list is here to look at. revive: may this bring back a torrent the user removed here? Not where nobody asks
- * for the very song: a playlist goes past it. -> true | 'away': not now, it may come back | false: gone
+/**
+ * Can a song be played? here: this library files it as a song. queued: the user put it into the queue. far: a linked Mote that
+ * answers has it. away: one that does not answer had it. held: its torrent is in this library, listed: with its file list.
+ * removed: it was, and was taken out. linked: every linked Mote's list is here to look at. revive: may this bring back a
+ * torrent the user removed here? Not where nobody asks for the very song: a playlist goes past it, whether the Mote that has
+ * it answers or not. -> true | 'away': not now, it may come back | false: gone
  */
-export function reach ({ here, queued = false, far = false, held = false, listed = false, removed = false, linked = true, revive = true }) {
+export function reach ({ here, queued = false, far = false, away = false, held = false, listed = false, removed = false, linked = true, revive = true }) {
   if (here) return true
-  if (!queued) return false
-  if (far) return !removed || revive
+  if (!queued || (removed && !revive)) return false
+  if (far) return true
+  if (away) return 'away'
   return (held ? !listed : !removed && !linked) ? 'away' : false
 }
 
@@ -31,8 +34,10 @@ export function enqueue ({ queue, song, id, front = false, dock, repeat = 'off',
   return { act: 'wait', queue: q, say: far ? say + '. It joins your library when it plays' : say }
 }
 
-/** The queue after undoing clear: what was cleared, then what was added since. */
-export const unclear = (queue, was) => [...was, ...queue].slice(0, QUEUE_MAX)
+/** The queue after undoing clear: what was cleared, as far as there is room, then all that was added since. */
+export const unclear = (queue, was) => [...was.slice(0, QUEUE_MAX - queue.length), ...queue]
+/** What undo says. n: how many are in the queue now, all: how many were cleared or added. */
+export const backWords = (n, all) => (n === 1 ? '1 song' : n + ' songs') + ' in the queue again' + (all > n ? `; ${all - n} had no room` : '')
 
 export const goneWords = n => (n === 1 ? '1 song' : n + ' songs') + ' left the queue: no longer in a library'
 

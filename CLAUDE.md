@@ -44,7 +44,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and the hint `h` where its bridge answers (private IPv4 addresses and a port only, `decodeHint` in `pad-meet.js`);
    the playing item's pictures a page sends it are held in memory only, at most 4, never stored),
    the music to come back to after a reload (`comeback.js`, checked again when read, never synced or exported, at most 64 KB): `mote:now`,
-   the song, its order and history, and the queue; the first thing dropped when the library does not fit,
+   the song, its order and history, and the queue; the first thing dropped when the library or a playlist does not fit,
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
@@ -140,7 +140,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
-   `settings.json`, `pairing.json`, `share.json`,
+   `settings.json`, `door.json`, `pairing.json`, `share.json`,
    `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place),
    its own copy of a torrent's piece bitfield in librqbit's session directory (`<cache>/.session/<hash>.bitv`, through
    `<hash>.bitv.new`, or in place over the file there for a paused torrent), a part file beside a kept file while it is copied across volumes (`.<name>.mote-part`), each JSON
@@ -148,7 +148,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `dht.json` through `dht.json.tmp.<pid>` and `session.json` through `session.json.tmp`), a file it cannot read set aside
    under its own name with `.unusable-<time>` (`index.json`, `library.json`, `settings.json`, `share.json`, `remotes.json`,
    `nearby.json`, `trackers.json`, `dht.json`, and librqbit's `session.json` and `session.json.tmp` when librqbit cannot
-   start from them; a `<cache>/.session` that is not a directory is renamed `.session.unusable-<time>`), and its own log
+   start from them; `door.json` is copied there and replaced by one that says off; a `<cache>/.session` that is not a directory is renamed `.session.unusable-<time>`), and its own log
    (`bridge.log` and one older `bridge.log.1`, owner-only, 1 MiB each, every line through `log::redact`: never the token, the
    pairing link, a link key, a ticket, a pair's secret or a tracker's passkey; librqbit's lines also through `log::addresses`
    and `log::no_paths` and without its address and path fields, so a peer's address written as librqbit writes one, a quoted
@@ -286,7 +286,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` in `door.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -461,7 +461,7 @@ js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's
 js/playorder.js the order songs play in: shuffle by a seed, repeat, next, previous and its history, the queue; which songs,
                 `songsOf` in shelves.js (tested)
 js/queue.js     what the queue's buttons and dialog do and say: can a song be played, add, undo, the focus (tested)
-js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library (tested)
+js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library and the playlists (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/playing.js   the playing view (the dock's full screen for music): its words, layout, the stage's cover and lines, when its rows leave (tested)
 js/imagesize.js what kind of picture bytes are and its size, from the header, before anything is decoded (tested)
@@ -470,7 +470,8 @@ js/layers.js    what Back closes: a history entry for each sheet and for the pla
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
-js/host.js      the Android app around the page: its bridge's address, what it can do, its updates; null in a browser (tested)
+js/handed.js    what another app handed to the Android app, read for the question before it is opened (tested)
+js/host.js      the Android app around the page: its bridge's address, saving a copy, what other apps hand over, the back button, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
 js/front.js     the front page (home with no bridge and an empty library, and `#/about`): its parts, their order and every word (tested)
@@ -478,7 +479,7 @@ js/stages.js    the loader steps (start, seek), torrent status words, what the a
 js/swarm.js     the picture of the peers in the loader: the bridge's `swarm` read as a stranger's data, where each peer stands,
                 what a sample changes, one frame on a 2d context, whether it is there (tested)
 js/motemark.js  the Mote mark in the player: its words, held still against flicker, when it lies over the film (tested)
-js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
+js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, which may go, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
 js/disk.js      keep and warm without playing: which files an item's press covers, how a set stands, whether it fits,
                 what was asked and not answered yet, the words of the disk line, a row, the header, a tile's corner
@@ -570,6 +571,10 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
+                owner.rs whether the program at the other end of a loopback connection is this user's (Linux, Windows): the
+                system's table of connections, looked at twice; on Windows the process must be older than the
+                connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
+                its own CI job). Nothing calls it yet
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
                 never waited for, the last known value or null (tested)
@@ -579,6 +584,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 viewers.rs viewing leases: parse, expiry, union, file_active, `next` (its grace, its 10 minutes,
                 `pick_prerolls`: 2 torrents, 4 files) (tested)
                 downloads.rs stream first and "fetching now": holds, levels, rows, rates, the list (tested)
+                door.rs <data>/door.json: may browsers here find the bridge without its link (tested in a temp dir;
+                unusable means off; no listener yet, and it will open only when `on` and `told` are both true)
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
                 every function that changes the system does nothing in a debug build)
@@ -635,8 +642,23 @@ test/           vitest unit tests, one file per module; test/docs-content.test.j
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
+android/bridge-jni/  the bridge as the library in Mote's Android app: four functions over `host.rs`, a member of bridge/'s
+                workspace (one Cargo.lock); built with panic=unwind; its budget is android/size-budget.txt, and it is
+                never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
+scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
+android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
+                core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
+                branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
+                nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
+                `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
+                `Background` (what goes on out of sight), `Incoming` and `Inbox` (what other apps hand over)
+                app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
+                `Files` (Android's
+                dialogs), `Arrivals` (intents of other apps), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                emulator's WebView against a stand-in server that is only in the test APK
 scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
@@ -644,7 +666,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `spectrum`, `palette`, `soundtap`, `visuals`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `playing`, `imagesize`, `fullcover`, `layers`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `spectrum`, `palette`, `soundtap`, `visuals`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -738,8 +760,66 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 Never commit to `main` after the initial import. Branch, push, `gh pr create`. CI must be green
 before merge; merging to `main` deploys the site to GitHub Pages.
 
+## The Android app (`android/`)
+
+* The page's origin there is `https://appassets.androidplatform.net`, for good: the library is stored under it. Its files come
+  from the APK, what is not in the APK is a 404, and no service worker registers.
+* The bridge's token is new at each start, in memory only. It reaches the page through a document-start script for that one
+  origin's top window; never `addJavascriptInterface`, never an address, a log, a saved state or an intent. `Pairing` prints
+  nothing, the page's console reaches the device's log only in debug builds and without addresses (`Redact`).
+* The page is loaded only while its bridge runs (another app could take the port): page away, then `stop`; `start`, then page. When
+  the bridge breaks down the page goes before a word is shown, and nothing starts again until the user presses.
+* Up to Android 10 other apps can change files on the shared storage, so the cache and kept files lie in `filesDir` there while it
+  has room (`Place`); the choice is made once and written in `filesDir/place`. With the chosen one away nothing starts:
+  the bridge would forget its files.
+* The top window opens only the pages in the APK (`Links.decide`); other http and https sites open in the browser when the user
+  presses, everything else nowhere (this device's own addresses above all), frames open nothing.
+* What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 16 MB, known by
+  their first bytes (`Incoming`). It waits in the app until the page takes it (`take.next`, once); no address is ever made of it. The page
+  reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way, and asks first (`askHanded`): any app in front can send
+  something without a press. Before the answer nothing is added, asked or joined, and a link's `play` never counts.
+* The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
+  or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
+  on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
+* Out of sight Mote works on only for what the user started: a film that plays or still loads, files to keep or warm, copies being written
+  (`Background` decides, `Work` looks, `WorkService` is Android's notification with **Stop**). It begins in `onPause`, while the app is still in
+  sight: later Android may refuse. It never starts out of sight (but for what was pressed in the last ten seconds), at boot, or again by itself.
+  A film ends there when it has not moved for five minutes, a download when nothing arrived for 30, or just before Android's six hours; the last
+  two are said, and the bridge is told to stop too: everything, or while a film plays on all but what is watched (`{"except":"watched"}`), and everything when the film ends. The notification names no title: it is read on a locked phone.
+* The end has one order: "stop fetching" answered (asked twice, else the page and its bridge go), the bridge closed and saved, then the
+  service and the wake lock. Without them Android may end the process in the middle of it.
+* The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on:
+  `document.hidden` is then false, and the page with its plugins goes on as in sight. What must happen at leaving hangs on the app's word
+  `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
+* Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
+* `android/debug.keystore` is public on purpose: it signs debug builds alone (`watch.mote.app.debug`, never the real app), protects nothing and says
+  only "a test build", so that one installs over another and keeps the library. Beside every APK goes: "Anyone can build an app that installs over this one and then reads everything in it, including saved keys. Install only the file we give you, and check its SHA-256." with that sum. A release (`watch.mote.app`) is not built without its own key
+  and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
+  the first and looks for the library.
+* A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
+  Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
+* `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
+  for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
+* The job `playing` plays films (`android/films.sh` makes them, `films.py` is tracker and only peer, nothing asks anybody outside): `PlayTest`
+  in the app, then `outside.mjs` through `adb` alone, since Android allows an app under test more than a real one. It runs once more only when
+  the emulator itself died and no check had failed; a film that stands still is a failure.
+* A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
+
 ## Known gaps (do not paper over them)
 
+* The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
+  frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
+  A hostile plugin, a title's links and Android 10's old WebView were tried there too.
+  Played there in each CI run (job `playing`): short mp4, webm and AC-3 (converted) clips through the bridge from one peer, turned, in full
+  screen, with subtitles from a stand-in source, a minute behind another app and a minute locked (the clock went on; nobody listened), a
+  copy saved through Android's real dialog, byte for byte, and a film nobody has, which let go after five minutes; a large film that came from its peer at little more than its own speed
+  while the phone was locked; and a film that went on when a download beside it was given up. On the image without
+  Google's apps (WebView `com.android.webview`, same version) the AC-3 converter hung each time: it stayed at "preparing audio, 0 s of 20 s",
+  and the console said nothing. Not looked into. Never tried in it: a long film, a real swarm, a night in deep
+  sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
+  under it. Not in it yet: the camera (no page asks for one), the lock screen's
+  and a headset's buttons, updates. What other apps hand over came from `adb` and from the test itself, never from
+  a real browser or file manager; a `.mote` file is offered to Mote only where the other app knows its type, else use import. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses
@@ -766,7 +846,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a reload (`comeback.js`, `S.kept`): the song stands in the dock paused, and until play there is no lease, no torrent and no
   request for it. What the pass had played is stored as the exceptions from "all up to here", at most 500; beyond that a
   title can come twice. A playlist's pass is stored over all its entries (`everyEntry`), not over those that play now: linked libraries answer only after
-  the reload. The list itself is not stored: one changed meanwhile is read as it is, so where it holds a file twice, the place may be at the other copy. Not seen in a browser yet. Its full screen is the playing view (`playing.js`, `PV` in app.js; a book
+  the reload. The list itself is not stored: one changed meanwhile is read as it is, so where it holds a file twice, the place may be at the other copy. Its full screen is the playing view (`playing.js`, `PV` in app.js; a book
   keeps the dock's own): the parts in `PV_PARTS` stay in the dock for the whole visit and are hidden without `.pv`, the rest
   of the dock is its foot. Its stage shows the cover from the stored picture (at most 320 px, so soft on a dense display)
   and the words, both still. Over it comes the song's embedded cover in full (`fullcover.js`, `FC` in app.js), read a second
@@ -774,12 +854,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until the song changes; not when the file has none, when it is another picture than the stored one, with the setting for reading
   files off, or where the browser says that data costs. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
   screen is the browser's: the page only learns that it ended, and closes the topmost layer, so with nothing over the view one
-  Escape closes both. Not seen in a browser yet: real full screen, Back and the remotes' focus least of all. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
-  is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys and
-  layout have not been seen in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+  is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys,
+  queue and comeback were seen in headless Chrome with a stand-in bridge. Headset and lock-screen buttons, a phone and a remote have not been tried.
 * Pictures that follow the music (`spectrum.js`, `palette.js`, `soundtap.js`, `visuals.js`): **no picture flashes** (WCAG 2.3.1), whoever wrote it. It reads the
   sound only through `pace(f, color)` and `quick(f, area)`: fast values for what is painted in `a` straight on the bare `bg`, whose luminances are under 0.1 apart, with nothing see-through over it, and for thin marks while all
   that can change in a frame stays under 10,000 px²; slow ones for everything else, sizes and places included. `picture()` in visuals.js keeps this by its two layers (`low` jumps, `rest` is slow and opaque);
@@ -790,11 +870,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and holds all others together to `SWEPT` px² of moved edges and `FADE` of strength a second (the sum that proves it is in its header; the slow values alone let stripes flicker).
   A new shape is worked out in `formOf`, which both the drawing and the count take, and needs its line in `sweeps`, `around` and `paints`, no upper bound guessed: the test that compares the count with the pixels runs over every shape by itself. Give it a hostile scene in `test/visual-scene.test.js` too. The plugin gets nothing back, and no error text but Mote's.
   In the playing view (`VZ` in app.js) the cover is the default (preference `picture`); nothing is captured until another is chosen, and back on it the canvas is 1 × 1, the context and the bitmap are closed (the captured stream stays: once for each element). The preference `hear` 0 turns the listening off.
-  The three small bars (`body.sounding`) are CSS and say that a song plays, not what is heard. No browser or phone has run any of this yet: whether `captureStream` leaves the sound alone on a phone least of all.
+  The three small bars (`body.sounding`) are CSS and say that a song plays, not what is heard. Seen in headless Chrome at four sizes; no phone has run any of this yet: whether `captureStream` leaves the sound alone on a phone least of all.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
   step that plays it, not once it has loaded, so what the user changes meanwhile stands; one that never loads is gone from both.
-  One whose Mote is not connected is passed over and stays, one that is in no library leaves (`queue.js` reach). Books and other sound files never read it. Its dialog and the row menu (`rowmenu.js`, drawn like
-  the disk choice) have not been seen in a browser yet.
+  One whose Mote is not connected is passed over and stays, one that is in no library leaves (`queue.js` reach). Books and other sound files never read it. Its row menu is `rowmenu.js`, drawn like
+  the disk choice.
 * Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
   tests, never against the sites. Films are asked at Cinemeta (`v3-cinemeta.strem.io`), shows at TVmaze (`api.tvmaze.com`)
   and, when TVmaze has no picture for one or does not know it, at Cinemeta; albums at Apple (itunes.apple.com). Each request
@@ -1371,13 +1451,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-5`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-6`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
-  `crates/librqbit/src` (the last one: on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
-  since the platform verifier panics there without Java). Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
-  lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
-  dependencies in that workspace: their code there is the published code, and `librqbit-utp` and
-  `librqbit-dualstack-sockets` still come from crates.io. `Cargo.lock` records the commit for those 11 instead of a
+  `crates/librqbit/src` (on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
+  since the platform verifier panics there without Java). In the fork the file regex, uTP, UPnP port forwarding and the
+  block and allow lists are features (`file-regex`, `utp`, `upnp`, `blocklist`), on by default there and all left out
+  here: together 1.2 MB of the Windows program. For them the patch also touches three `Cargo.toml` files, librqbit's own
+  and those of the fork's two programs, which name the four. librqbit refuses an option whose feature is not built with an error
+  that names both, never in silence. `utp_opts` can then only be `None`.
+  Cargo then takes librqbit's 9 sibling crates (bencode, buffers, clone-to-owned, core, dht,
+  lsd, peer-protocol, sha1-wrapper, tracker-comms; all 9.1.0) from that commit too, since they are path
+  dependencies in that workspace: their code there is the published code, and
+  `librqbit-dualstack-sockets` still comes from crates.io. `Cargo.lock` records the commit for those 10 instead of a
   checksum, so the branch must never be rewritten or deleted: a new patch is new commits and a new `rev`. Every build
   that has not got that commit in cargo's own cache fetches it from the fork (CI and the release builds too), and there
   is no fallback: with the fork gone, private or unreachable, the bridge does not build. The fork and the crates from it
@@ -2013,7 +2098,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   VPN forwarded port was never tried, and the Windows firewall prompt was not seen (a refused prompt leaves `listening`
   true and the port dead; the bridge cannot tell). The probe is a pre-check so a busy port is reported plainly;
   librqbit's own bind failing after it still falls back. TCP only: librqbit's uTP socket stops for good on Windows after one ICMP port unreachable
-  (librqbit-utp 0.7.0 `socket.rs:369`), so it is not opened. A host that knows a running torrent's hash can hold its
+  (librqbit-utp 0.7.0 `socket.rs:369`), so it is not opened, and since 0.10.2 not in the program. A host that knows a running torrent's hash can hold its
   free peer slots (librqbit has no per-address limit). A VPN that forwards to a different local port is not supported.
   A machine with IPv6 turned off may fail the `[::]` bind; that run is then outbound only. Our extended handshake
   carries no listen port, so peers cannot pass this address on through PEX; it is found through trackers, the DHT and
@@ -2253,7 +2338,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
-  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`). An unpaired page never looks. Checked headless against a
+  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`).
+  A player whose torrent has no file list yet does not count as playing (`underWay`): it is opened again through the bridge.
+  A torrent asked for before the first look is over waits for it, and one asked for while the page's own client starts goes
+  to a bridge found meanwhile (`js/engine.js` `inPage`, `test/engine.test.js`). An unpaired page never looks. Checked headless against a
   stand-in bridge, not a real one; the wait while something plays in the page only through its unit test. The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
   in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any

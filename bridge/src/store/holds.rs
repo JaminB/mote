@@ -279,6 +279,47 @@ pub async fn stop_all(app: &Arc<App>) -> Value {
     .await
 }
 
+/// POST /downloads/stop with `{"except": "watched"}`: parks every background fetch, in one step. A file somebody
+/// watches goes on until nobody does, and any can be played, so it does not matter who starts to watch
+/// meanwhile. Not a stop all: no resolve ends, nothing is made to wait, and a resume all under way wins.
+pub async fn stop_unwatched(app: &Arc<App>) -> Value {
+    with_ops_saved(
+        app,
+        |_| false,
+        move |a| async move {
+            let app = &*a;
+            let ids: Vec<Id20> = app
+                .session
+                .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+            let (mut changed, mut paused, mut later) = (Vec::new(), 0u64, 0u64);
+            for id in ids {
+                let hx = hex(id);
+                let Some(e) = app.store.entry(&hx) else {
+                    continue;
+                };
+                let all = facts(app, id, &loaded_progress(app, id), &e, page_alive(app));
+                let park = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| downloads::to_park(f));
+                let before = paused + later;
+                for (i, f) in park {
+                    app.store.set_hold(&hx, i, Hold::Parked);
+                    *(if f.active { &mut later } else { &mut paused }) += 1;
+                }
+                if paused + later > before {
+                    changed.push(id);
+                }
+            }
+            let mut v = settle(app, &changed).await;
+            v["paused"] = paused.into();
+            v["pausedLater"] = later.into();
+            v
+        },
+    )
+    .await
+}
+
 /// May a resume all go on once it holds `ops`? Not when a stop all started after it did (it
 /// waited outside `ops` for the tracker check): that stop is the newer press and stays.
 fn resume_still_wanted(stops_at_start: u64, stops_now: u64) -> bool {
@@ -475,6 +516,7 @@ mod tests {
             data: d.clone(),
             cache: d.join("cache"),
             keep: d.join("keep"),
+            engine: d.join("cache"),
         };
         let store = Store::new(dirs, true, 1000);
         let e = entry(vec![
@@ -491,6 +533,95 @@ mod tests {
         end_holds(&store, H, &[0], Ok(())).unwrap();
         assert_eq!((hold(0), hold(1)), (Hold::None, Hold::Stopped));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A film streams, an episode is kept while it is watched, the next one is kept and named `next`, two more
+    /// files are fetched for later.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn everything_but_what_is_watched_is_parked_in_one_step() {
+        let d = std::env::temp_dir().join(format!("mote-stop-except-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let made = d.join("made");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let names = ["film", "now", "next", "keep", "warm", "off"];
+        let data: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (*n, vec![7; 50_000])).collect();
+        let info = test_torrent(&made, &data);
+        let app = test_app(&d, u64::MAX).await;
+        let h = test_register(&app, &info).await;
+        let hx = hex(h.info_hash());
+        // nothing is fetched for later: nothing to pause
+        let none = stop_unwatched(&app).await;
+        assert_eq!(
+            (&none["paused"], &none["pausedLater"]),
+            (&0.into(), &0.into())
+        );
+        let modes = [
+            Mode::Stream,
+            Mode::Keep,
+            Mode::Keep,
+            Mode::Keep,
+            Mode::Warm,
+            Mode::Stream,
+        ];
+        {
+            let mut i = app.store.index.lock().unwrap();
+            let e = i.torrents.get_mut(&hx).unwrap();
+            for (f, m) in e.files.iter_mut().zip(modes) {
+                f.mode = m;
+            }
+        }
+        let lease = |watch: &str| {
+            let body = format!(
+                r#"{{"client":"0123456789abcdef","watch":[{watch}],"idle":[],"next":[["{hx}",2]]}}"#
+            );
+            let (c, l) = crate::viewers::parse(body.as_bytes()).unwrap();
+            app.viewers.lock().unwrap().set(now(), c, l).unwrap();
+        };
+        lease(&format!(r#"["{hx}",0],["{hx}",1]"#));
+        let looks = || {
+            let e = app.store.entry(&hx).unwrap();
+            let f = facts(&app, h.info_hash(), &[], &e, true);
+            let fetched: Vec<bool> = f
+                .iter()
+                .map(|f| downloads::wanted(f.mode, f.active, f.hold, false))
+                .collect();
+            let held: Vec<bool> = e.files.iter().map(|f| f.held).collect();
+            (fetched, held)
+        };
+        assert_eq!(looks().0, [true, true, true, true, true, false]);
+
+        let v = stop_unwatched(&app).await;
+        assert_eq!((&v["paused"], &v["pausedLater"]), (&3.into(), &1.into()));
+        let (fetched, held) = looks();
+        assert_eq!(fetched, [true, true, false, false, false, false]);
+        assert_eq!(held, [false, true, true, true, true, false]);
+        assert!(!app.quiet.load(Ordering::SeqCst), "nothing else waits");
+        assert_eq!(app.stops.load(Ordering::SeqCst), 0, "no resolve is ended");
+        let (saved, _) = load_index(&d.join("index").join("index.json"), now());
+        assert!(saved.torrents[&hx].files[1].held, "on disk");
+        let again = stop_unwatched(&app).await;
+        assert_eq!(
+            (&again["paused"], &again["pausedLater"]),
+            (&0.into(), &0.into())
+        );
+
+        // the next episode starts: it plays, and the one before is not fetched any more
+        lease(&format!(r#"["{hx}",2]"#));
+        settle(&app, &[h.info_hash()]).await;
+        assert_eq!(looks().0, [false, false, true, false, false, false]);
+        // nobody watches
+        lease("");
+        settle(&app, &[h.info_hash()]).await;
+        assert_eq!(looks(), (vec![false; 6], held.clone()));
+
+        // the old request holds what is watched too
+        lease(&format!(r#"["{hx}",0]"#));
+        stop_all(&app).await;
+        assert!(!looks().0[0] && app.quiet.load(Ordering::SeqCst));
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

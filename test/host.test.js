@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow } from '../js/host.js'
+import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow, createSaver, createNow, createTaker, saveFailed, backStep } from '../js/host.js'
 import { readFileSync } from 'node:fs'
 import { linkBase } from '../js/remotes.js'
 import { bridgeNotice } from '../js/onboard.js'
@@ -137,6 +137,142 @@ describe('calls to the app', () => {
     expect(channelFor(win, 'update')).toBeNull(); expect(channelFor(win, 'update', { can: ['open'] })).toBeNull()
     expect(channelFor({}, 'update', { can: ['update'] })).toBeNull(); expect(channelFor(win, 'update', { can: ['update'] })).toHaveProperty('ask')
   })
+  it('one channel for each port, whatever it is asked for', () => {
+    const win = { moteHostPort: { postMessage () {} } }; const host = { can: ['update', 'save'] }
+    expect(channelFor(win, 'save', host)).toBe(channelFor(win, 'update', host))
+  })
+})
+
+describe('save a copy', () => {
+  // the app's side: answers each call at once, says what the test says
+  const app = (answer = () => 5) => {
+    const calls = []; let ch
+    const port = { postMessage: s => { const m = JSON.parse(s); calls.push(m); const v = answer(m); queueMicrotask(() => port.onmessage({ data: JSON.stringify(v instanceof Error ? { id: m.id, ok: false, error: v.message } : { id: m.id, ok: true, value: v }) })) } }
+    const saver = createSaver(ch = createChannel(port))
+    return { saver, ch, calls, say: v => port.onmessage({ data: JSON.stringify({ event: 'save', value: v }) }), asked: n => vi.waitFor(() => expect(calls).toHaveLength(n)) }
+  }
+  const settled = () => new Promise(resolve => setTimeout(resolve, 0))
+  const part = { hash: 'a'.repeat(40), index: 2, name: 'film.mp4' }
+  it('a file: started once, how far it is, saved', async () => {
+    const { saver, calls, say } = app(); const started = vi.fn(); const progress = vi.fn()
+    const done = saver.file({ ...part, url: 'x' }, { started, progress }); await settled()
+    expect(calls).toEqual([{ id: 1, do: 'save.file', args: part }])
+    say({ id: 4, phase: 'saved' }); say(null); say({ id: 5, phase: 'saving', done: null }); say({ id: 5, phase: 'saving', done: 70 }); say({ id: 5, phase: 'odd' }); say({ id: 5, phase: 'saved' })
+    await expect(done).resolves.toBe(true)
+    expect(started).toHaveBeenCalledTimes(1); expect(progress.mock.calls).toEqual([[70]])
+  })
+  it('the user went back, it failed, the app refuses', async () => {
+    const { saver, say } = app()
+    let done = saver.file(part); await settled(); say({ id: 5, phase: 'cancelled' }); await expect(done).resolves.toBe(false)
+    done = saver.file(part); await settled(); say({ id: 5, phase: 'saving', done: 1 }); say({ id: 5, phase: 'failed', error: 'write' }); await expect(done).rejects.toThrow('write')
+    done = saver.file(part); await settled(); say({ id: 5, phase: 'failed' }); await expect(done).rejects.toThrow('refused')
+    await expect(app(() => new Error('busy')).saver.file(part)).rejects.toThrow('busy')
+  })
+  it('pressing download again stops it, also when that was before the app answered', async () => {
+    const { saver, calls, say, asked } = app(); const stop = new AbortController()
+    const done = saver.file(part, { signal: stop.signal }); await settled(); stop.abort(); await asked(2)
+    expect(calls[1]).toMatchObject({ do: 'save.cancel', args: { id: 5 } }); say({ id: 5, phase: 'cancelled' }); await expect(done).resolves.toBe(false)
+    const early = app(); early.saver.file(part, { signal: AbortSignal.abort() }); await early.asked(2); expect(early.calls[1].do).toBe('save.cancel')
+  })
+  it('bytes go over in pieces that fit a message, and come out the same', async () => {
+    const bytes = Uint8Array.from({ length: 70000 }, (_, i) => i * 7); const { saver, calls, say, asked } = app()
+    const done = saver.bytes(bytes, 'library.mote'); await asked(4); say({ id: 5, phase: 'saving' }); say({ id: 5, phase: 'saved' }); await expect(done).resolves.toBe(true)
+    expect(calls[0]).toMatchObject({ do: 'save.begin', args: { name: 'library.mote', size: 70000 } })
+    const back = calls.slice(1).map(c => { expect(JSON.stringify(c).length).toBeLessThan(65536); expect(c.args.id).toBe(5); return atob(c.args.data) }).join('')
+    expect(Uint8Array.from(back, c => c.charCodeAt(0))).toEqual(bytes)
+    await expect(app(m => m.do === 'save.put' ? new Error('refused') : 5).saver.bytes(bytes, 'x')).rejects.toThrow('refused')
+  })
+  it('each failure has words', () => {
+    for (const w of ['busy', 'read', 'write', 'lost', 'timeout']) expect(saveFailed(new Error(w)), w).toMatch(/^Not saved\. .{10,}[.?]$/)
+    for (const w of [new Error('toString'), undefined]) expect(saveFailed(w)).toBe('Not saved. The app refused it.')
+  })
+  it('a backup is there before anything is replaced', () => {
+    expect(readFileSync('js/app.js', 'utf8')).toMatch(/if \(!await downloadBytes\(bytes, libFileName\(new Date\(\), 'before-import'\)\)\) throw/)
+  })
+})
+
+describe('what another app handed over', () => {
+  // items: what waits in the app; a file's bytes come in pieces of `piece`
+  const app = (items, piece = 32768) => {
+    const c = { asked: [], on: (_, fn) => { c.say = fn }, ask: async (what, args) => {
+      c.asked.push(what)
+      if (what === 'take.next') return items.shift() ?? null
+      if (!c.bytes || args.at >= c.bytes.length) throw new Error('refused')
+      return btoa(String.fromCharCode(...c.bytes.subarray(args.at, args.at + piece)))
+    } }
+    return c
+  }
+  const ears = () => ({ text: vi.fn(), file: vi.fn(), failed: vi.fn() })
+  it('nothing waits: nothing happens', async () => {
+    const on = ears(); await createTaker(app([]), on)
+    for (const f of Object.values(on)) expect(f).not.toHaveBeenCalled()
+  })
+  it('text at the start, and more when the app says so', async () => {
+    const items = [{ text: 'magnet:?a' }]; const c = app(items); const on = ears()
+    await createTaker(c, on); items.push({ text: 'b' }); await c.say()
+    expect(on.text.mock.calls).toEqual([['magnet:?a'], ['b']])
+  })
+  it('one that comes while another is read is not forgotten', async () => {
+    const items = [{ text: 'a' }]; const c = app(items); const on = ears()
+    on.text.mockImplementationOnce(async () => { items.push({ text: 'b' }); await c.say() })
+    await createTaker(c, on); expect(on.text.mock.calls).toEqual([['a'], ['b']])
+  })
+  it('a file comes in pieces and is the same', async () => {
+    const c = app([{ id: 3, kind: 'torrent', size: 70000 }, { id: 4, kind: 'library', size: 70000 }]); c.bytes = Uint8Array.from({ length: 70000 }, (_, i) => i * 7)
+    const on = ears(); await createTaker(c, on); await c.say()
+    expect(on.file.mock.calls.map(([f]) => f.name)).toEqual(['shared.torrent', 'shared.mote'])
+    expect(new Uint8Array(await on.file.mock.calls[0][0].arrayBuffer())).toEqual(c.bytes)
+    expect(c.asked.filter(w => w === 'take.part')).toHaveLength(6)
+  })
+  it('one that breaks off is said, and the next one still opens', async () => {
+    const items = [{ id: 3, kind: 'torrent', size: 9 }]; const c = app(items); const on = ears()
+    await createTaker(c, on); expect(on.failed).toHaveBeenCalledTimes(1); expect(on.file).not.toHaveBeenCalled()
+    c.bytes = new Uint8Array(0); items.push({ id: 4, kind: 'torrent', size: 9 }); await c.say(); expect(on.failed).toHaveBeenCalledTimes(2)
+    items.push({ text: 'a' }); await c.say(); expect(on.text).toHaveBeenCalledWith('a')
+  })
+  it('the page looks at shared text as at a web page\'s: no link with a key', () => {
+    const app = readFileSync('js/app.js', 'utf8'); const taker = app.slice(app.indexOf('function askHanded'), app.indexOf('remotes (pad-*.js) */'))
+    expect(taker).toContain('handedText(text)'); expect(taker).not.toMatch(/openInput|openLink|linkIn|autoplay/)
+    // all three kinds behind the question
+    expect(taker.match(/openLibraryFiles|openTorrentFile|location\.hash = /g)).toHaveLength(3)
+    expect(taker).toMatch(/press\.disabled = true\n\s*setTimeout\(/)
+    expect(taker.match(/askHanded\([^\n]+=> (openLibraryFiles|openTorrentFile|\{ if)/g)).toHaveLength(3)
+  })
+})
+
+describe('what plays, for the app', () => {
+  const line = (answer = () => Promise.resolve()) => {
+    const heard = []; const c = { heard, ask: (what, args) => { heard.push([what, args.playing, args.at]); return answer() }, on: (_, fn) => { c.say = fn } }
+    return c
+  }
+  it('is said when it changes, and once at first: the page before this one may have played', () => {
+    const c = line(); const tell = createNow(c, {})
+    tell(false); tell(false); tell(true); tell(true); tell(false)
+    expect(c.heard).toEqual([['now.state', false, 0], ['now.state', true, 0], ['now.state', false, 0]])
+  })
+  it('is said again when the app did not hear it', async () => {
+    const c = line(() => Promise.reject(new Error('timeout'))); const tell = createNow(c, {})
+    tell(true); await new Promise(resolve => setTimeout(resolve, 0)); tell(true); expect(c.heard).toHaveLength(2)
+  })
+  it('says once a minute that it moves, and nothing while it stands still', () => {
+    let at = 1000; const c = line(); const tell = createNow(c, {}, () => at)
+    tell(true, 5.7); at += 59999; tell(true, 65); at += 1; tell(true, 66.2); at += 60000; tell(true, 66.9); tell(false, 80); at += 60000; tell(false, 90); tell(true, NaN)
+    expect(c.heard.map(h => h.slice(1))).toEqual([[true, 5], [true, 66], [false, 80], [true, 0]])
+  })
+  it('hears the user\'s stop, and that the page is out of sight and back; nothing else', () => {
+    const on = { pause: vi.fn(), leave: vi.fn(), seen: vi.fn() }; const c = line(); createNow(c, on)
+    for (const v of [null, {}, { do: 'dance' }, { do: 'constructor' }]) c.say(v)
+    expect([on.pause, on.leave, on.seen].flatMap(f => f.mock.calls)).toEqual([])
+    c.say({ do: 'pause' }); c.say({ do: 'leave' }); c.say({ do: 'seen' })
+    for (const f of Object.values(on)) expect(f).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Android’s back button', () => {
+  it.each([
+    [{ escape: 'close-modal', depth: 3 }, 'close-modal'], [{ escape: 'dock-full' }, 'dock-full'], [{ escape: 'close-menu', depth: 1 }, 'close-menu'],
+    [{ escape: 'close-theater', depth: 1 }, 'back'], [{ escape: 'close-theater' }, 'close-theater'], [{ depth: 2 }, 'back'], [{}, null], [undefined, null]
+  ])('%o: %s', (at, does) => expect(backStep(at)).toBe(does))
 })
 
 describe('updates', () => {

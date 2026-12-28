@@ -1470,7 +1470,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     drop_from_session(app, id).await;
     // librqbit removes these only for a torrent it has loaded; after a session list was set aside
     // one the index has not added again still has them.
-    remove_resume_files(&app.store.dirs.cache, &hex(id));
+    remove_resume_files(&app.store.dirs.engine, &hex(id));
     app.store.forget_runtime(id, Gone::Data);
     if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
         let _ = std::fs::remove_dir_all(d);
@@ -1867,6 +1867,7 @@ pub async fn tick(app: &App) {
     load_unloaded(app).await;
     settle_copies(app).await;
     if app.store.persistent {
+        crate::api::limit_from_disk(app);
         let alive = page_alive(app);
         let mut rows: Vec<(String, u64, u64, bool, bool)> = Vec::new();
         for &id in &ids {
@@ -2180,7 +2181,7 @@ pub async fn reconcile(app: &App) -> Recheck {
             }
         }
     }
-    finish_unloaded(taken, &app.store.dirs.cache, &app.store.unloaded).await;
+    finish_unloaded(taken, &app.store.dirs.engine, &app.store.unloaded).await;
     app.store.save_soon();
     checked
 }
@@ -2203,7 +2204,7 @@ pub fn held_in(
     Some(crate::relay_host::Held {
         info: store.info_path(&hx),
         cache: store.torrent_dir(&hx),
-        bitv: resume_path(&store.dirs.cache, &hx),
+        bitv: resume_path(&store.dirs.engine, &hx),
         cached: e.cached,
         kept: e
             .files
@@ -2986,6 +2987,7 @@ mod tests {
                         "pubasyncfnpause_files(",
                         "pubasyncfnresume_files(",
                         "pubasyncfnstop_all(",
+                        "pubasyncfnstop_unwatched(",
                         "pubasyncfnresume_all(",
                     ][..],
                 ),
@@ -3107,10 +3109,10 @@ mod tests {
                     "if!saves.wanted(session,h){returnOk(Flush::Skip);}",
                     "Snapshot::take(session,h)",
                     "one.lock()",
-                    "snap.sync(&c,noting,||all.wanted(&s,&of))?",
+                    "snap.sync(&d.engine,&d.cache,noting,||all.wanted(&s,&of))?",
                     "letguard=ops.clone().lock_owned().await;\
                      if!saves.wanted(session,h){returnOk(Flush::Skip);}",
-                    "snap.write(&c,&synced)?;drop(guard);",
+                    "snap.write(&engine,&synced)?;drop(guard);",
                     "f.sync_all()",
                 ],
             );
@@ -3158,8 +3160,8 @@ mod tests {
                     "Snapshot::take(&session,&h)",
                     "spawn_blocking(",
                     "one.lock()",
-                    "snap.sync(&cache,sync,||true)?",
-                    "snap.write(&cache,&synced)?",
+                    "snap.sync(&dirs.engine,&dirs.cache,sync,||true)?",
+                    "snap.write(&dirs.engine,&synced)?",
                     "f.sync_all()",
                 ],
             );
@@ -3171,7 +3173,7 @@ mod tests {
                 &[
                     "read_resume(",
                     "if!need.iter().all(|i|synced.contains(i)){returnOk((Flush::Skip,None));}",
-                    "write_resume(cache,&self.hx,how,&self.mem)?",
+                    "write_resume(engine,&self.hx,how,&self.mem)?",
                 ],
             );
             // both writes of a resume file are tried again as `put_resume` is
@@ -4442,6 +4444,7 @@ mod tests {
             data: d.clone(),
             cache: d.join("cache"),
             keep: d.join("keep"),
+            engine: d.join("cache"),
         };
         let store = Store::new(dirs, false, 1000);
         let id = Id20::from_str(H).unwrap();

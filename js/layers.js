@@ -38,6 +38,8 @@ export function createLayers (history, later = (fn, ms) => setTimeout(fn, ms)) {
       if (left && at(history) >= open.length) left-- // the entry of the one just closed serves
       else history.pushState({ ...history.state, moteLayer: open.length }, '')
     },
+    /** Is it open, with an entry of its own? */
+    has: close => open.includes(close),
     /** It closed by other means than Back. What was opened over it closes too, but for those whose close is in stay. */
     shut (close, stay = []) {
       const n = open.indexOf(close)

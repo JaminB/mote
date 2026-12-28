@@ -10,6 +10,7 @@
 mod log;
 mod api;
 mod cache;
+mod door;
 mod downloads;
 mod fetch;
 mod health;
@@ -22,6 +23,8 @@ mod licenses;
 mod meet;
 mod nearby;
 mod netguard;
+#[allow(dead_code)] // until the listener that asks it (issue 173)
+mod owner;
 mod pairing;
 mod paths;
 mod peers;
@@ -89,7 +92,7 @@ fn sites(arg: Option<String>, site: &str, also: Option<&str>) -> (String, Vec<St
     (site, origins)
 }
 
-/// librqbit's own state, inside the cache directory.
+/// librqbit's own state, inside `Dirs::engine`.
 pub(crate) const SESSION_DIR: &str = ".session";
 
 pub(crate) struct App {
@@ -98,6 +101,13 @@ pub(crate) struct App {
     pub port: u16,
     /// The origins a request may come from (`sites`), compared whole.
     pub origins: Vec<String>,
+    /// What the app this runs in calls the device; `None`: the computer's own name (`name`).
+    pub device: Option<String>,
+    /// The cache limit while the owner has set none; where it goes by the disk (`Space::counts`), that at the
+    /// start.
+    pub cache_default: u64,
+    /// The limit is to be worked out anew, by the disk as it is from then on (`api::limit_from_disk`).
+    pub limit_due: Mutex<Option<std::time::Instant>>,
     /// `--lan`: listening on all interfaces so a phone on the same network can use it.
     pub lan: bool,
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
@@ -131,6 +141,8 @@ pub(crate) struct App {
     pub started: u64,
     /// What the page saved (`<data>/settings.json`); `None` without a persistent data directory.
     pub settings: Option<Mutex<settings::Settings>>,
+    /// Whether browsers here may find this bridge by themselves; `None` where they never can.
+    pub door: Option<Mutex<door::Door>>,
     /// The process id of another bridge that holds the data directory (this one then runs in a temp dir).
     pub held_by: Option<u32>,
     /// What is in effect now: start-time fields as this run started, live fields as last applied.
@@ -216,6 +228,13 @@ pub(crate) struct App {
     pub peer_ids: std::hash::RandomState,
     /// Stream health (`POST /health`): the scrape client, holding the setting `health` (`on`).
     pub health: Arc<healthnet::Health>,
+}
+
+impl App {
+    /// This computer's name, as other bridges see it. Empty when nothing usable is known.
+    pub fn name(&self) -> String {
+        self.device.clone().unwrap_or_else(share::host_name)
+    }
 }
 
 /// The flags whose value says which page is trusted or where data goes. Left out by a slip (`--site=x`, or
@@ -696,7 +715,17 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     } else {
         None
     };
+    let has_door = door::HERE && persistent && PROGRAM && app_only(host).is_none();
+    let door = has_door.then(|| door::Door::load(&dirs.data, saved.is_some(), api::now()));
     let s = saved.clone().unwrap_or_default();
+    // the phone's storage may be small, and nearly full
+    let cache_default =
+        app_only(host).map_or(cache::DEFAULT_CACHE_LIMIT, |h| h.cache_default(&dirs.cache));
+    let limit = if app_only(host).is_some() {
+        cache_default
+    } else {
+        limit
+    };
     let limit = match s.cache_limit {
         Some(l) if persistent && !locks.cache_limit => l,
         _ => limit,
@@ -792,8 +821,15 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         log::line(level, &l);
     }
     let dht_file = dht_state(&dirs.data, persistent, api::now());
-    let (session, fallback) =
-        start_session(&dirs.cache, persistent, dht_file, &s, peers, listen).await?;
+    let (session, fallback) = start_session(
+        (&dirs.engine, &dirs.cache),
+        persistent,
+        dht_file,
+        &s,
+        peers,
+        listen,
+    )
+    .await?;
     if let Some(l) = fallback {
         log::line(log::Level::Warn, &l);
     }
@@ -828,12 +864,16 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         port,
         site_port: origins[0].rsplit(':').next().and_then(|p| p.parse().ok()),
         origins,
+        device: app_only(host).and_then(|h| h.device.clone()),
+        cache_default,
+        limit_due: Mutex::default(),
         lan,
         seen: AtomicU64::new(api::now()),
         tv_waits: Default::default(),
         store,
         space: persistent.then(|| {
-            let s = space::Space::new(&dirs.cache, &dirs.keep);
+            let count = app_only(host).is_some_and(|h| h.limit_follows());
+            let s = space::Space::new(&dirs.cache, &dirs.keep, count);
             s.refresh(std::time::Instant::now());
             s
         }),
@@ -853,6 +893,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         fetch_on: AtomicBool::new(s.fetch),
         discover_on: AtomicBool::new(s.discover),
         settings: saved.map(Mutex::new),
+        door: door.map(Mutex::new),
         held_by,
         running: Mutex::new(running),
         locks,
@@ -1194,6 +1235,7 @@ async fn choose_dirs(
             data: d.join(".meta"),
             cache: d.clone(),
             keep: d.join(".nokeep"),
+            engine: d,
         }
     };
     let make = |d: &paths::Dirs| -> Result<(), String> {
@@ -1207,7 +1249,10 @@ async fn choose_dirs(
         make(&d)?;
         return Ok((d, false, u64::MAX, None, None));
     }
-    let dirs = paths::resolve_dirs(&paths::Env::current(), &flags.dirs)?;
+    let mut dirs = paths::resolve_dirs(&paths::Env::current(), &flags.dirs)?;
+    if hosted && !PROGRAM {
+        dirs.engine = dirs.data.clone();
+    }
     make(&dirs)?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -1468,8 +1513,8 @@ fn set_aside_plan(dir: &Path, names: &[String], now: u64) -> Vec<(PathBuf, PathB
 
 /// Set aside what `set_aside_plan` names. A `.session` that is not a directory is moved whole
 /// (`.session.unusable-<time>`); nothing to move is an error (starting again would fail the same way).
-fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
-    let dir = cache_dir.join(SESSION_DIR);
+fn set_aside_session(engine_dir: &Path, now: u64) -> Result<(), String> {
+    let dir = engine_dir.join(SESSION_DIR);
     let meta = std::fs::metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let moves = if meta.is_dir() {
         let names: Vec<String> = std::fs::read_dir(&dir)
@@ -1481,7 +1526,7 @@ fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
     } else {
         vec![(
             dir.clone(),
-            cache_dir.join(format!("{SESSION_DIR}.unusable-{now}")),
+            engine_dir.join(format!("{SESSION_DIR}.unusable-{now}")),
         )]
     };
     if moves.is_empty() {
@@ -1700,7 +1745,7 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64, reserve: u64) 
 /// (`peer_limit`). `listen`: `listen_opts`, or `None` (outbound only).
 fn session_options(
     s: &settings::Settings,
-    cache_dir: &Path,
+    engine_dir: &Path,
     persist: bool,
     dht_file: Option<PathBuf>,
     peers: usize,
@@ -1732,7 +1777,7 @@ fn session_options(
         // outbound only unless the owner turned incoming on: then `listen_opts`, TCP on one port
         listen,
         persistence: persist.then(|| SessionPersistenceConfig::Json {
-            folder: Some(cache_dir.join(SESSION_DIR)),
+            folder: Some(engine_dir.join(SESSION_DIR)),
         }),
         fastresume: persist,
         runtime_worker_threads: Some(BLOCKING_PERMITS),
@@ -1742,11 +1787,11 @@ fn session_options(
 }
 
 /// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
-/// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A session list it
+/// lives in `<cache>/.session` (`Dirs::engine`), so a restart does not re-hash the whole cache. A session list it
 /// cannot read is set aside rather than deleted; the index then re-adds what it knows. A listener
 /// that cannot be bound leaves the run outbound only (`start_with`; the line to log at WARN).
 async fn start_session(
-    cache_dir: &Path,
+    (engine_dir, cache_dir): (&Path, &Path),
     persistent: bool,
     dht_file: Option<PathBuf>,
     s: &settings::Settings,
@@ -1762,7 +1807,7 @@ async fn start_session(
         |t: Try| {
             let o = session_options(
                 s,
-                cache_dir,
+                engine_dir,
                 persistent,
                 dht_file.clone().filter(|_| t.dht),
                 peers,
@@ -1774,7 +1819,7 @@ async fn start_session(
                     .map_err(|e| format!("{e:#}"))
             }
         },
-        || set_aside_session(cache_dir, api::now()),
+        || set_aside_session(engine_dir, api::now()),
     )
     .await
 }
@@ -2439,7 +2484,7 @@ mod tests {
             ..Default::default()
         };
         let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
-        let (session, said) = start_session(&d, false, None, &s, 50, listen)
+        let (session, said) = start_session((&d, &d), false, None, &s, 50, listen)
             .await
             .unwrap();
         assert_eq!(said, None);
@@ -2490,7 +2535,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("session.json"), br#"{"torrents":{}}"#).unwrap();
         let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
-        let (session, said) = start_session(&d, true, None, &s, 50, listen).await.unwrap();
+        let (session, said) = start_session((&d, &d), true, None, &s, 50, listen)
+            .await
+            .unwrap();
         assert_eq!(session.listen_addr(), None, "outbound only");
         assert!(said
             .unwrap()

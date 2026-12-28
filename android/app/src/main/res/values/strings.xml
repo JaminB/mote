@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mote</string>
+    <string name="try_again">Try again</string>
+    <string name="start_again">Start again</string>
+    <string name="no_library">This build of Mote has no bridge for this device.</string>
+    <string name="bridge_busy">The bridge has not finished its last work yet. Wait a few seconds, then try again.</string>
+    <string name="storage_silent">This device’s storage or memory card does not answer. Wait a moment, then try again. If this stays, take out the card or restart the device.</string>
+    <string name="bridge_slow">Mote is still starting: this takes longer than usual. Wait a moment, then try again.</string>
+    <string name="bridge_hangs">Mote has not quite closed yet and cannot start again like this. End it, then open it again. If this stays, restart the device.</string>
+    <string name="end">End Mote</string>
+    <string name="starting">Mote is starting…</string>
+    <string name="bridge_failed">The bridge did not start: %1$s</string>
+    <string name="bridge_gone">The bridge stopped.</string>
+    <string name="no_webview">Mote needs Android System WebView. Install it or turn it on, then try again.</string>
+    <string name="old_webview">Android System WebView is too old for Mote. Update it, then try again.</string>
+    <string name="page_gone">The page stopped, perhaps because the device ran out of memory.</string>
+    <string name="not_for_mote">Mote opens magnet links, .torrent files and links to a title. This is none of them, or it could not be read.</string>
+    <string name="leave_remote">Another app sent something to open. This device is a remote now, and that would end.</string>
+    <string name="leave_remote_yes">End it and look</string>
+    <string name="no_browser">No app here opens this link.</string>
+    <string name="channel">Working in the background</string>
+    <string name="note_playing">Playing</string>
+    <plurals name="note_fetching">
+        <item quantity="one">Fetching %1$d file, %2$s</item>
+        <item quantity="other">Fetching %1$d files, %2$s</item>
+    </plurals>
+    <string name="note_saving">Saving a copy</string>
+    <string name="note_ending">Closing</string>
+    <string name="stop">Stop</string>
+    <string name="note_ask">Mote plays and fetches on when you leave it. Android then shows a notification with a Stop button, if you allow it.</string>
+    <string name="note_ask_yes">Go on</string>
+    <string name="note_ask_no">Not now</string>
+    <string name="ended_six_hours">Fetching ended: Android allows six hours in the background. Open Mote to start it again.</string>
+    <string name="ended_nothing_comes">Fetching ended: nothing arrived for half an hour. Open Mote to start it again.</string>
+    <string name="ended_refused">Mote stopped when you left it: Android did not let it go on.</string>
+</resources>
