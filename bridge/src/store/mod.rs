@@ -3023,7 +3023,7 @@ mod tests {
                 ));
                 assert!(code.contains("rt.shutdown_timeout(Duration::from_secs(10));"));
                 assert!(code.contains("held.free();ifletErr(e)=relaunch("));
-                assert!(code.contains("{i.stop();}self.lock=None;"));
+                assert!(code.contains("fnfree(&mutself){self.stop_index();self.lock=None;}"));
             }
         }
     }

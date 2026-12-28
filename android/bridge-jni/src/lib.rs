@@ -1,6 +1,6 @@
 //! What Mote's Android app calls (`object NativeBridge` in `watch.mote.bridge`): `mote_bridge::host` and nothing
-//! else. The texts and the rules are `bridge/src/host.rs`'s. A panic never reaches Java: `with_env` catches
-//! it, and the answer is then `null`, as when Java has no memory left for the text.
+//! else. The texts and the rules are `bridge/src/host.rs`'s. A panic never reaches Java: it is caught here and
+//! told as any failure. `null` comes back only when Java cannot make the text, with no memory left for it.
 
 use jni::{
     errors::{LogErrorAndDefault, Result},
@@ -8,7 +8,8 @@ use jni::{
     sys::jlong,
     Env, EnvUnowned,
 };
-use mote_bridge::host::Host;
+use mote_bridge::host::{self, Host};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 // The bridge's release profile is "abort", which would end the app with the bridge.
 #[cfg(all(target_os = "android", panic = "abort"))]
@@ -22,7 +23,12 @@ fn answer<'l>(
     of: impl FnOnce(&mut Env<'l>) -> Result<String>,
 ) -> JString<'l> {
     env.with_env(|env| {
-        let text = of(env)?;
+        let text = match catch_unwind(AssertUnwindSafe(|| of(env))) {
+            Ok(Ok(text)) => text,
+            // only `start` reads something: its configuration was null, or no text
+            Ok(Err(_)) => host::no_config(),
+            Err(_) => host::broken(),
+        };
         JString::from_str(env, text)
     })
     .resolve::<LogErrorAndDefault>()

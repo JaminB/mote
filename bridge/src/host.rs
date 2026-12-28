@@ -14,8 +14,8 @@ use crate::{cache, log, paths, run, settings, share, space, Flags, Held, Restart
 use serde_json::{json, Value};
 use std::{
     path::{Component, Path, PathBuf},
-    sync::{mpsc, Condvar, LazyLock, Mutex, MutexGuard, Once},
-    time::Duration,
+    sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard, Once},
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -24,6 +24,26 @@ const THREAD: &str = "mote-host";
 
 /// What `run` says when another process holds the data directory.
 pub(crate) const IN_USE: &str = "another process uses the data directory";
+
+/// How long the parts of an end may take, one after the other. After any of them the storage counts as hung
+/// (`Failure::storage`): a write that never returns must not hold up the app for ever.
+struct Waits {
+    /// Pausing and saving, from the word to end on.
+    save: Duration,
+    /// The runtime's shutdown.
+    shutdown: Duration,
+    /// Threads the shutdown left behind.
+    threads: Duration,
+    /// Above those three, for `stop`: the bridge's own thread may hang too.
+    more: Duration,
+}
+
+const WAITS: Waits = Waits {
+    save: Duration::from_secs(60),
+    shutdown: Duration::from_secs(10),
+    threads: Duration::from_secs(20),
+    more: Duration::from_secs(10),
+};
 
 /// Counts the panics on this module's threads (`hook`).
 static PANICS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
@@ -42,10 +62,13 @@ struct Config {
 const LEAST_CACHE: u64 = 1_000_000_000;
 
 /// The cache limit while the owner has set none: a quarter of what the cache could have, which is the free
-/// space and what it holds already, so that it does not shrink as it fills.
+/// space and what it holds already, so that it does not shrink as it fills. Never less than it holds, up to the
+/// usual limit: a phone filled by something else must not cost the user what is there at the next start.
 fn default_limit(free: Option<u64>, taken: u64) -> u64 {
     let could = free.map_or(0, |f| f.saturating_add(taken));
-    (could / 4).clamp(LEAST_CACHE, cache::DEFAULT_CACHE_LIMIT)
+    (could / 4)
+        .max(taken)
+        .clamp(LEAST_CACHE, cache::DEFAULT_CACHE_LIMIT)
 }
 
 /// `https://` and a host name, nothing else: what a browser writes as an origin, compared whole.
@@ -147,6 +170,14 @@ impl Failure {
     fn panic() -> Failure {
         Failure::new("panic", "the bridge broke down; bridge.log has the line")
     }
+    /// The data directory stays locked while a thread of that run is there: its write could land in the next
+    /// run's files.
+    fn storage() -> Failure {
+        Failure::new(
+            "storage",
+            "the storage does not answer; what was fetched last may be missing",
+        )
+    }
     fn stopped() -> Failure {
         Failure::new("stopped", "stopped while it started")
     }
@@ -156,6 +187,16 @@ impl Failure {
     fn answer(&self) -> String {
         json!({ "v": 1, "ok": false, "error": self.json() }).to_string()
     }
+}
+
+/// `Host::start` without a text to read, for the library around this one.
+pub fn no_config() -> String {
+    Failure::new("config", "the configuration is missing").answer()
+}
+
+/// A panic on the way in or out of here, for the library around this one.
+pub fn broken() -> String {
+    Failure::panic().answer()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +234,42 @@ struct Inner {
     port: Option<u16>,
     error: Option<Failure>,
     stop: Option<watch::Sender<bool>>,
+    /// Of a run that failed, until the next `stop` or `start`.
+    left: Option<Left>,
+    /// A `stop` gave up waiting for the bridge's own thread.
+    stuck: bool,
+}
+
+/// What a failed run leaves behind.
+struct Left {
+    /// Its port, so that no other app can answer the page, which may still be open; and the lock while
+    /// `threads` are there.
+    held: Held,
+    threads: Arc<Threads>,
+}
+
+/// The threads of one run's runtime that are there: `shutdown_timeout` does not say whether any is left.
+#[derive(Default)]
+struct Threads {
+    n: Mutex<usize>,
+    none: Condvar,
+}
+
+impl Threads {
+    fn change(&self, by: impl FnOnce(usize) -> usize) {
+        let mut n = self.n.lock().unwrap_or_else(|e| e.into_inner());
+        *n = by(*n);
+        if *n == 0 {
+            self.none.notify_all();
+        }
+    }
+
+    /// Whether all are gone, now or within `wait`.
+    fn gone(&self, wait: Duration) -> bool {
+        let n = self.n.lock().unwrap_or_else(|e| e.into_inner());
+        let r = self.none.wait_timeout_while(n, wait, |n| *n > 0);
+        *r.unwrap_or_else(|e| e.into_inner()).0 == 0
+    }
 }
 
 /// What `start` waits for: the port and the token, or why there is none.
@@ -201,6 +278,22 @@ type First = Result<(u16, String), Failure>;
 pub struct Host {
     inner: Mutex<Inner>,
     changed: Condvar,
+    waits: Waits,
+    /// What goes wrong in the next run.
+    #[cfg(test)]
+    trouble: Mutex<Option<Trouble>>,
+}
+
+#[cfg(test)]
+enum Trouble {
+    /// The system gives no thread for the runtime.
+    NoThread,
+    /// A write hangs until something is sent.
+    Write(mpsc::Receiver<()>),
+    /// Saving at the end never comes back.
+    Save,
+    /// The bridge's own thread hangs in a write until something is sent.
+    Own(mpsc::Receiver<()>),
 }
 
 /// What `run` has from the app instead of a command line.
@@ -212,6 +305,8 @@ pub(crate) struct Link {
     cache_limit: Option<u64>,
     stop: watch::Receiver<bool>,
     first: mpsc::Sender<First>,
+    /// This run has begun to end (`once` takes it back for the next).
+    ending: watch::Sender<bool>,
 }
 
 impl Link {
@@ -234,6 +329,29 @@ impl Link {
         let _ = self.stop.clone().wait_for(|s| *s).await;
     }
 
+    /// The run has begun to end, for a restart or not.
+    pub fn ending(&self, restart: bool) {
+        self.ending.send_replace(true);
+        let mut i = self.host.lock();
+        if restart && i.state == State::Running {
+            self.host.set(&mut i, State::Restarting);
+        }
+    }
+
+    /// Returns when a run that is to end has not: at once before it listens, for nothing is to be saved yet.
+    async fn cut_off(&self) -> Failure {
+        tokio::select! {
+            _ = self.stopped() => {
+                if self.host.lock().port.is_none() {
+                    return Failure::stopped();
+                }
+            }
+            _ = async { let _ = self.ending.subscribe().wait_for(|e| *e).await; } => {}
+        }
+        tokio::time::sleep(self.host.waits.save).await;
+        Failure::storage()
+    }
+
     fn stop_asked(&self) -> bool {
         *self.stop.borrow()
     }
@@ -247,6 +365,10 @@ impl Default for Host {
 
 impl Host {
     pub const fn new() -> Host {
+        Host::with(WAITS)
+    }
+
+    const fn with(waits: Waits) -> Host {
         Host {
             inner: Mutex::new(Inner {
                 state: State::Stopped,
@@ -255,8 +377,13 @@ impl Host {
                 port: None,
                 error: None,
                 stop: None,
+                left: None,
+                stuck: false,
             }),
             changed: Condvar::new(),
+            waits,
+            #[cfg(test)]
+            trouble: Mutex::new(None),
         }
     }
 
@@ -283,9 +410,19 @@ impl Host {
         let (stop_tx, stop) = watch::channel(false);
         {
             let mut i = self.lock();
+            if i.stuck {
+                return Failure::storage().answer();
+            }
             if !i.state.over() {
                 return Failure::new("running", "a bridge is there already").answer();
             }
+            if i.left
+                .as_ref()
+                .is_some_and(|l| !l.threads.gone(Duration::ZERO))
+            {
+                return Failure::storage().answer();
+            }
+            i.left = None;
             i.start += 1;
             i.port = None;
             i.error = None;
@@ -301,11 +438,12 @@ impl Host {
             cache_limit: config.cache_limit,
             stop,
             first,
+            ending: watch::Sender::new(false),
         };
         let thread = std::thread::Builder::new().name(THREAD.into());
         if let Err(e) = thread.spawn(move || self.supervise(link, config.dirs)) {
             let f = Failure::new("start", &format!("no thread: {e}"));
-            self.end(Some(f.clone()));
+            self.end(Some(f.clone()), None);
             return f.answer();
         }
         match answer.recv().unwrap_or_else(|_| Err(Failure::panic())) {
@@ -317,10 +455,14 @@ impl Host {
         }
     }
 
-    /// Returns once the bridge has saved everything and is gone.
+    /// Returns once the bridge has saved everything and is gone, or with `storage`. The port is free then, but
+    /// for a bridge whose own thread hangs (`stuck`).
     pub fn stop(&self) -> String {
         let mut i = self.lock();
         let mine = i.start;
+        let w = &self.waits;
+        let until = Instant::now() + w.save + w.shutdown + w.threads + w.more;
+        let waited = !i.state.over();
         while i.start == mine && !i.state.over() {
             if i.state != State::Stopping {
                 if let Some(s) = &i.stop {
@@ -328,7 +470,28 @@ impl Host {
                 }
                 self.set(&mut i, State::Stopping);
             }
-            i = self.wait(i);
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                i.stuck = true;
+                return Failure::storage().answer();
+            }
+            let r = self.changed.wait_timeout(i, left);
+            i = r.unwrap_or_else(|e| e.into_inner()).0;
+        }
+        // another start since then is not this one's
+        if i.start == mine {
+            if let Some(l) = &mut i.left {
+                l.held.free_port();
+                if !l.threads.gone(Duration::ZERO) {
+                    return Failure::storage().answer();
+                }
+                i.left = None;
+            }
+            match &i.error {
+                // it ended because of this call, and not whole
+                Some(f) if waited && f.code == "storage" => return f.answer(),
+                _ => {}
+            }
         }
         json!({ "v": 1, "ok": true }).to_string()
     }
@@ -363,26 +526,44 @@ impl Host {
         go
     }
 
-    fn end(&self, error: Option<Failure>) {
+    /// `left`: kept only after an error.
+    fn end(&self, error: Option<Failure>, left: Option<Left>) {
         let mut i = self.lock();
+        i.left = left.filter(|_| error.is_some());
         i.port = None;
         i.stop = None;
+        i.stuck = false;
         let state = error.as_ref().map_or(State::Stopped, |_| State::Failed);
         i.error = error;
         self.set(&mut i, state);
     }
 
-    /// The bridge's thread, from its start to its end, through every restart.
+    /// The bridge's thread, from its start to its end. Whatever breaks in it, the end is told.
     fn supervise(&self, link: Link, dirs: paths::DirFlags) {
+        let mut left = Left {
+            held: Held::default(),
+            threads: Arc::default(),
+        };
+        let rounds = std::panic::AssertUnwindSafe(|| self.rounds(&link, dirs, &mut left));
+        let error = std::panic::catch_unwind(rounds).unwrap_or_else(|_| Some(Failure::panic()));
+        if left.threads.gone(Duration::ZERO) {
+            left.held.free();
+        }
+        self.end(error.clone(), Some(left));
+        // heard only when it never listened
+        let _ = link.first.send(Err(error.unwrap_or_else(Failure::stopped)));
+    }
+
+    /// One run after the other, until one ends without a restart.
+    fn rounds(&self, link: &Link, dirs: paths::DirFlags, left: &mut Left) -> Option<Failure> {
         hooks();
         let mut flags = Flags {
             dirs,
             no_open: true,
             ..Default::default()
         };
-        let mut held = Held::default();
         let error = loop {
-            let ended = once(&link, flags.clone(), &mut held);
+            let ended = once(link, flags.clone(), left);
             match ended {
                 Err(f) if f.code == "stopped" => break None,
                 Err(f) => break Some(f),
@@ -390,10 +571,6 @@ impl Host {
                 Ok(None) => break Some(Failure::new("start", "the bridge ended by itself")),
                 Ok(Some(r)) => {
                     flags.resume = Some((r.port, r.token));
-                    let mut i = self.lock();
-                    if i.state == State::Running {
-                        self.set(&mut i, State::Restarting);
-                    }
                 }
             }
         };
@@ -404,34 +581,58 @@ impl Host {
             );
         }
         log::flush(Duration::from_secs(1));
-        drop(held); // the port too, before anyone is told
-        self.end(error.clone());
-        // heard only when it never listened
-        let _ = link.first.send(Err(error.unwrap_or_else(Failure::stopped)));
+        error
     }
 }
 
-/// One run with its own runtime. All it had is let go of when this returns, but the port.
-fn once(link: &Link, flags: Flags, held: &mut Held) -> Result<Option<Restart>, Failure> {
+/// One run with its own runtime. All it had is let go of when this returns, but the port; and the lock when
+/// its storage hangs.
+fn once(link: &Link, flags: Flags, left: &mut Left) -> Result<Option<Restart>, Failure> {
+    #[cfg(test)]
+    let trouble = link.host.trouble.lock().unwrap().take();
+    #[cfg(test)]
+    if matches!(trouble, Some(Trouble::NoThread)) {
+        panic!("a test's own panic, as `build` does without a thread");
+    }
+    link.ending.send_replace(false);
+    let threads: Arc<Threads> = Arc::default();
+    left.threads = threads.clone();
+    let held = &mut left.held;
+    let (one_more, one_less) = (threads.clone(), threads.clone());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name(THREAD)
+        .on_thread_start(move || one_more.change(|n| n + 1))
+        .on_thread_stop(move || one_less.change(|n| n.saturating_sub(1)))
         .build()
         .map_err(|e| Failure::new("start", &e.to_string()))?;
+    #[cfg(test)]
+    let (mut save_hangs, mut own) = (false, None);
+    #[cfg(test)]
+    match trouble {
+        Some(Trouble::Write(rx)) => drop(rt.spawn_blocking(move || rx.recv())),
+        Some(Trouble::Save) => save_hangs = true,
+        Some(Trouble::Own(rx)) => own = Some(rx),
+        _ => {}
+    }
     let mut panics = PANICS.subscribe();
     let whole = async {
         let run = async {
-            let run = run(Start::embedded(link, flags), held);
-            tokio::pin!(run);
-            let r = tokio::select! {
-                r = &mut run => r,
-                _ = link.stopped() => {
-                    if link.host.lock().port.is_none() {
-                        // nothing to save yet
-                        return Err(Failure::stopped());
-                    }
-                    run.await
+            let run = async {
+                let r = run(Start::embedded(link, flags), &mut *held).await;
+                #[cfg(test)]
+                if save_hangs {
+                    std::future::pending::<()>().await;
                 }
+                #[cfg(test)]
+                if let Some(rx) = own {
+                    let _ = rx.recv();
+                }
+                r
+            };
+            let r = tokio::select! {
+                r = run => r,
+                f = link.cut_off() => return Err(f),
             };
             r.map_err(|e| Failure::new(if e == IN_USE { "busy" } else { "start" }, &e))
         };
@@ -443,9 +644,18 @@ fn once(link: &Link, flags: Flags, held: &mut Held) -> Result<Option<Restart>, F
         }
     };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(whole)));
-    rt.shutdown_timeout(Duration::from_secs(10));
-    held.free();
-    r.unwrap_or_else(|_| Err(Failure::panic()))
+    let r = r.unwrap_or_else(|_| Err(Failure::panic()));
+    rt.shutdown_timeout(link.host.waits.shutdown);
+    held.stop_index();
+    if threads.gone(link.host.waits.threads) {
+        held.free();
+        return r;
+    }
+    match r {
+        // what went wrong first says more; the next start says that the storage hangs
+        Err(f) if f.code != "stopped" => Err(f),
+        _ => Err(Failure::storage()),
+    }
 }
 
 /// Once per process: a panic goes to the log, and ends the bridge it happened in.
@@ -454,8 +664,7 @@ fn hooks() {
     ONCE.call_once(|| {
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let ours = std::thread::current().name() == Some(THREAD);
-            if ours && !info.location().is_some_and(|l| one_request_only(l.file())) {
+            if std::thread::current().name() == Some(THREAD) {
                 PANICS.send_modify(|n| *n += 1);
             }
             before(info)
@@ -463,13 +672,6 @@ fn hooks() {
         log::panic_hook();
         log::tap();
     });
-}
-
-/// The one panic that is no breakdown: a tracker with an https address, whose certificate cannot be checked
-/// without the verifier's Java part. It ends that request alone, as in Termux.
-fn one_request_only(file: &str) -> bool {
-    file.split(['/', '\\'])
-        .any(|c| c.starts_with("rustls-platform-verifier-"))
 }
 
 #[cfg(test)]
@@ -599,7 +801,13 @@ mod tests {
         );
         assert_eq!(default_limit(Some(500 * GB), 0), 20 * GB);
         assert_eq!(default_limit(Some(GB), 0), GB);
-        assert_eq!(default_limit(None, 100 * GB), GB, "unknown");
+        assert_eq!(default_limit(None, 0), GB, "unknown");
+        assert_eq!(
+            default_limit(Some(GB), 12 * GB),
+            12 * GB,
+            "a phone filled by something else keeps its cache"
+        );
+        assert_eq!(default_limit(None, 100 * GB), 20 * GB);
         assert_eq!(default_limit(Some(u64::MAX), u64::MAX), 20 * GB);
     }
 
@@ -614,17 +822,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_certificate_check_may_panic_and_go_on() {
-        let it = "r/index.crates.io-1949cf8c6b5b557f/rustls-platform-verifier-0.7.1/src/android.rs";
-        assert!(one_request_only(it));
-        assert!(one_request_only(&it.replace('/', "\\")));
-        for other in [
-            "src/api.rs",
-            "g/rqbit-1/d58e529/crates/librqbit/src/session.rs",
-            "r/index/rustls-0.23.0/src/lib.rs",
-            "src/rustls-platform-verifier.rs",
-        ] {
-            assert!(!one_request_only(other), "{other}");
+    fn what_the_library_says_by_itself_is_an_answer_like_the_others() {
+        for (text, code) in [(no_config(), "config"), (broken(), "panic")] {
+            let v = of(&text);
+            assert_eq!((&v["v"], &v["ok"]), (&json!(1), &json!(false)));
+            assert_eq!(v["error"]["code"], code);
         }
     }
 
@@ -643,7 +845,7 @@ mod tests {
             "nobody is told a port of a bridge that stops"
         );
         assert_eq!(state(h), "stopping");
-        h.end(None);
+        h.end(None, None);
         assert_eq!(state(h), "stopped");
         assert_eq!(of(&h.wait_for_change(-1))["state"], "stopped");
     }
@@ -681,6 +883,21 @@ mod tests {
                 "name": "A phone", "cacheLimit": 3_000_000_000u64,
             });
             (d, c.to_string())
+        }
+
+        fn seq(h: &Host) -> i64 {
+            of(&h.status())["seq"].as_i64().unwrap()
+        }
+
+        /// One that gives up sooner.
+        fn with(save: Duration, shutdown: Duration, threads: Duration) -> &'static Host {
+            let more = Duration::from_secs(1);
+            Box::leak(Box::new(Host::with(Waits {
+                save,
+                shutdown,
+                threads,
+                more,
+            })))
         }
 
         fn code(s: &str) -> String {
@@ -842,6 +1059,115 @@ mod tests {
             let _ = std::fs::remove_dir_all(&d);
         }
 
+        /// A write that hangs past the end keeps the directory from everybody, and the app is told why.
+        #[test]
+        fn a_hung_storage_keeps_the_lock_and_is_named() {
+            let _one = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let (d, config) = bed("hang");
+            let short = Duration::from_millis(200);
+            let h = with(Duration::from_secs(60), short, short);
+            let hang = || {
+                let (tx, rx) = mpsc::channel();
+                *h.trouble.lock().unwrap() = Some(Trouble::Write(rx));
+                tx
+            };
+            // a stop
+            let go = hang();
+            let (port, _) = up(&h.start(&config));
+            assert_eq!(code(&h.stop()), "storage");
+            let s = of(&h.status());
+            assert_eq!(
+                (&s["state"], &s["error"]["code"]),
+                (&json!("failed"), &json!("storage"))
+            );
+            assert!(
+                std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+                "closed all the same"
+            );
+            assert_eq!(code(&h.start(&config)), "storage");
+            assert_eq!(
+                code(&host().start(&config)),
+                "busy",
+                "the lock is still held"
+            );
+            // the storage answers again
+            go.send(()).unwrap();
+            let t = h.lock().left.as_ref().unwrap().threads.clone();
+            assert!(t.gone(Duration::from_secs(60)));
+            let go = hang();
+            let (port, token) = up(&h.start(&config));
+            // a restart does not open the same files beside it either
+            let before = seq(h);
+            assert!(ask(port, &token, "POST", "/restart", ORIGIN).0 < 300);
+            assert_eq!(until(h, "failed", before)["error"]["code"], "storage");
+            assert_eq!(code(&host().start(&config)), "busy");
+            go.send(()).unwrap();
+            let t = h.lock().left.as_ref().unwrap().threads.clone();
+            assert!(t.gone(Duration::from_secs(60)));
+            assert_eq!(of(&h.stop())["ok"], true);
+            let other = host();
+            up(&other.start(&config));
+            other.stop();
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// An end that never comes: `stop` answers all the same, and a start says why it cannot.
+        #[test]
+        fn an_end_that_hangs_is_cut_off() {
+            let _one = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let (d, config) = bed("end");
+            let two = Duration::from_secs(2);
+            // saving waits for ever: given up, and nothing is left behind
+            let h = with(two, Duration::from_secs(10), Duration::from_secs(60));
+            *h.trouble.lock().unwrap() = Some(Trouble::Save);
+            up(&h.start(&config));
+            assert_eq!(code(&h.stop()), "storage");
+            assert_eq!(of(&h.stop())["ok"], true, "gone by now");
+            // the same for a restart; and the run after it is not cut off by that one's end
+            *h.trouble.lock().unwrap() = Some(Trouble::Save);
+            let (port, token) = up(&h.start(&config));
+            let before = seq(h);
+            assert!(ask(port, &token, "POST", "/restart", ORIGIN).0 < 300);
+            let v = until(h, "restarting", before);
+            assert_eq!(v["port"], port, "said as it begins, not once it is over");
+            until(h, "failed", before);
+            let (port, token) = up(&h.start(&config));
+            let before = seq(h);
+            assert!(ask(port, &token, "POST", "/restart", ORIGIN).0 < 300);
+            until(h, "running", before);
+            std::thread::sleep(two * 2);
+            assert_eq!(state(h), "running");
+            h.stop();
+            // the bridge's own thread hangs
+            let h = with(two, two, two);
+            let (go, rx) = mpsc::channel();
+            *h.trouble.lock().unwrap() = Some(Trouble::Own(rx));
+            up(&h.start(&config));
+            assert_eq!(code(&h.stop()), "storage");
+            assert_eq!(state(h), "stopping");
+            assert_eq!(code(&h.start(&config)), "storage");
+            let before = seq(h);
+            go.send(()).unwrap();
+            until(h, "stopped", before);
+            up(&h.start(&config));
+            h.stop();
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// The runtime's `build` panics when the system gives no thread.
+        #[test]
+        fn a_start_without_a_thread_fails_and_can_be_tried_again() {
+            let _one = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let (d, config) = bed("thread");
+            let h = host();
+            *h.trouble.lock().unwrap() = Some(Trouble::NoThread);
+            assert_eq!(code(&h.start(&config)), "panic");
+            assert_eq!(state(h), "failed");
+            up(&h.start(&config));
+            h.stop();
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
         #[test]
         fn a_panic_ends_the_bridge_and_not_the_program() {
             let _one = ALONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -859,7 +1185,16 @@ mod tests {
             let v = until(h, "failed", 0);
             assert_eq!(v["error"]["code"], "panic");
             assert_eq!(v["port"], Value::Null);
-            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+            // the page may still be open: the port is not for another app until the app says so
+            let took = || std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
+            assert!(!took());
+            assert_eq!(of(&h.stop())["ok"], true);
+            assert!(took(), "free after a stop");
+            let (port, _) = up(&h.start(&config));
+            let before = seq(h);
+            boom(THREAD);
+            until(h, "failed", before);
+            assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
             up(&h.start(&config));
             h.stop();
             assert_eq!(state(h), "stopped");

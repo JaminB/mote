@@ -368,29 +368,53 @@ struct Restart {
 struct Held {
     lock: Option<std::fs::File>,
     index: Option<Arc<store::IndexFile>>,
-    /// In an app: the API's port, kept through a restart until the next run listens on it (`listen_on`).
+    /// In an app: the API's port, kept through a restart until the next run listens on it (`listen_on`), and
+    /// after a failure until the app has put the page away.
     #[cfg(unix)]
     port: Option<std::os::fd::OwnedFd>,
 }
 
 impl Held {
-    /// All but the port.
+    /// The index and the lock; not the port.
     fn free(&mut self) {
-        // a save the shutdown did not wait for must not land on the next run's index
+        self.stop_index();
+        self.lock = None;
+    }
+
+    /// A save the shutdown did not wait for must not land on the next run's index.
+    fn stop_index(&mut self) {
         if let Some(i) = self.index.take() {
             i.stop();
         }
-        self.lock = None;
     }
 
     #[cfg(unix)]
     fn keep_port(&mut self, l: &tokio::net::TcpListener) {
         use std::os::fd::AsFd;
-        self.port = l.as_fd().try_clone_to_owned().ok();
+        match l.as_fd().try_clone_to_owned() {
+            Ok(p) => self.port = Some(p),
+            Err(e) => elogln!("The port cannot be kept through a restart or a failure: {e}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn free_port(&mut self) {
+        self.port = None;
     }
 
     #[cfg(not(unix))]
+    fn free_port(&mut self) {}
+
+    #[cfg(not(unix))]
     fn keep_port(&mut self, _: &tokio::net::TcpListener) {}
+
+    /// The program's run is over: only a restart keeps the lock until the runtime has ended. A bridge started
+    /// right after a quit gets the directory at once.
+    fn after_run<E>(&mut self, r: &Result<Option<Restart>, E>) {
+        if !matches!(r, Ok(Some(_))) {
+            self.lock = None;
+        }
+    }
 }
 
 /// Compiled as the released program, which has no app around it: what only an app needs (`Start::host`) is
@@ -588,6 +612,7 @@ pub fn program() -> Result<(), String> {
         host: None,
     };
     let restart = rt.block_on(run(start, &mut held));
+    held.after_run(&restart);
     // every task (housekeeping, librqbit's own, open file handles) ends with the runtime, before the
     // data directory lock is released: the new process must never share the cache with this one
     rt.shutdown_timeout(Duration::from_secs(10));
@@ -1006,6 +1031,9 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         _ = asked_to_end(host) => {}
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
+    }
+    if let Some(h) = app_only(host) {
+        h.ending(restart);
     }
     // keep copies run without `ops`: told to stop, each ends within a block (1 MiB) and takes its
     // part away; the runtime's shutdown waits up to 10 s for their blocking tasks
@@ -2871,6 +2899,43 @@ mod tests {
             line(OpenFiles::Assumed("denied".into()), None, 0).unwrap(),
             "Files: could not raise or read the open-file limit (denied); assuming 256; peers per torrent limited to 32"
         );
+    }
+
+    #[test]
+    fn a_quit_lets_the_next_bridge_in_at_once_and_a_restart_does_not() {
+        let d = std::env::temp_dir().join(format!("mote-after-run-{}", std::process::id()));
+        let open = || std::fs::File::create(&d).unwrap();
+        let held = || {
+            let lock = open();
+            lock.try_lock().unwrap();
+            Held {
+                lock: Some(lock),
+                ..Default::default()
+            }
+        };
+        let free = || open().try_lock().is_ok();
+        let again = Restart {
+            exe: PathBuf::new(),
+            port: 1,
+            token: String::new(),
+            open: false,
+        };
+        let mut h = held();
+        h.after_run(&Ok::<_, String>(Some(again)));
+        assert!(!free(), "until the runtime has ended");
+        drop(h);
+        for r in [Ok(None), Err("broken".to_string())] {
+            let mut h = held();
+            h.after_run(&r);
+            assert!(free());
+        }
+        let start = include_str!("lib.rs")
+            .split("pub fn program()")
+            .nth(1)
+            .unwrap();
+        let at = |s: &str| start.find(s).unwrap();
+        assert!(at("held.after_run(&restart)") < at("rt.shutdown_timeout("));
+        let _ = std::fs::remove_file(&d);
     }
 
     #[test]
