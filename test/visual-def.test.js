@@ -111,6 +111,6 @@ it('the examples in docs/pictures.md are the ones of the repository\'s plugin, a
   const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const blocks = [...read('docs/pictures.md').matchAll(/```json\n([\s\S]*?)```/g)].map(m => m[1])
   expect(blocks).toHaveLength(3)
-  expect(blocks.slice(1)).toEqual(['rings', 'lanterns'].map(n => read(`plugins/visuals-example/scenes/${n}.json`)))
+  expect(blocks.slice(1)).toEqual(['rings', 'lanterns'].map(n => read(`plugins/music-visualizer/scenes/${n}.json`)))
   for (const b of blocks.slice(1)) expect(parseScene(JSON.parse(b)).errors).toEqual([])
 })
