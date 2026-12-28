@@ -3,13 +3,14 @@
 import { isolate } from './format.js'
 
 /**
- * ctx: { kind: what the row is ('song'), queueFull, plays: can it be played, album, artist: has it a page to go to,
- * list: { name, first, last } the playlist whose row it is }. -> [{ id, label, why }]; why: the reason it cannot be
- * pressed now, '' when it can. Nothing to offer: [].
+/**
+ * ctx: { kind: what the row is ('song'), queueFull, dockEmpty: a song would play at once, plays: can it be played, album,
+ * artist: has it a page to go to, list: { name, first, last } the playlist whose row it is }. -> [{ id, label, why }];
+ * why: the reason it cannot be pressed now, '' when it can. Nothing to offer: [].
  */
-export function rowMenu ({ kind, queueFull = false, plays = true, album = false, artist = false, list = null } = {}) {
+export function rowMenu ({ kind, queueFull = false, dockEmpty = false, plays = true, album = false, artist = false, list = null } = {}) {
   if (kind !== 'song') return []
-  const why = queueFull ? 'The queue is full' : ''
+  const why = queueFull && !dockEmpty ? 'The queue is full' : ''
   return [
     plays && { id: 'play-next', label: 'play next', why },
     plays && { id: 'queue-add', label: 'add to queue', why },

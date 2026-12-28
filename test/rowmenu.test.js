@@ -33,6 +33,9 @@ describe('rowMenu', () => {
     back()
     expect(log).toEqual(['close', 'run'])
   })
+  it('with nothing in the dock a song plays at once: a full queue does not matter', () => {
+    expect(rowMenu({ kind: 'song', queueFull: true, dockEmpty: true }).map(a => a.why)).toEqual(['', '', ''])
+  })
   it('nothing for a chapter, a book or anything else', () => {
     for (const kind of ['chapter', 'book', 'episode', undefined]) expect(rowMenu({ kind })).toEqual([])
     expect(rowMenu()).toEqual([])
