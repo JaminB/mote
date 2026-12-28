@@ -2466,8 +2466,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                --keep-dir has no value, or has it after a "=", says so here too: "not started:"
                                and the reason, which names the flag and never what was given with it. It goes to the
                                log in --data-dir, or in the usual data directory when that flag is not given or is
-                               itself the wrong one; not with --no-cache, not into a directory that is not there
-                               yet, and not while another bridge holds it. From 0.8.0 the start line gives the peer limit in effect, and on
+                               itself the wrong one; not with --no-cache, not into a directory without a `lock` or
+                               `bridge.log` (no bridge has been there), and not while another bridge holds it. From 0.8.0 the start line gives the peer limit in effect, and on
                                macOS, Linux and Android a line "Files: this program may hold N open at once" (the
                                open-file limit after raising it to the system's maximum; "Files: no limit on open
                                files" when there is none). When the raise fails the line is a WARN: "Files: could not

@@ -274,7 +274,7 @@ fn check_args(args: &[String]) -> Result<(), String> {
 
 /// Where the log of a start with these arguments is, one that is refused too: the folder `--data-dir` names, or
 /// the usual one (also when that flag is the wrong one: before 0.10.1 such a flag was not read at all). `None`:
-/// no log is wanted, or there is no such folder yet, and a refused start makes none.
+/// no log is wanted, or no bridge has been there: a refused start puts its files into no other folder.
 fn refusal_data(env: &paths::Env, args: &[String]) -> Option<PathBuf> {
     let flags = Flags::read(args, |_| None);
     if flags.no_cache {
@@ -289,7 +289,8 @@ fn refusal_data(env: &paths::Env, args: &[String]) -> Option<PathBuf> {
         ..Default::default()
     };
     let data = paths::resolve_dirs(env, &asked).ok()?.data;
-    data.is_dir().then_some(data)
+    let used = ["lock", log::FILE].iter().any(|f| data.join(f).is_file());
+    used.then_some(data)
 }
 
 /// Writes why this start was refused into `bridge.log`: a bridge that an update started has no console, so
@@ -1996,10 +1997,15 @@ mod tests {
             refusal_data(&env, &a)
         };
         let usual = paths::resolve_dirs(&env, &Default::default()).unwrap().data;
-        // a refused start makes no folder
+        // a refused start makes no folder, and leaves one alone that is not a bridge's
         assert_eq!(of(&["--site=x"]), None);
         assert!(!usual.exists());
         std::fs::create_dir_all(&usual).unwrap();
+        std::fs::write(own.join("notes.txt"), "").unwrap();
+        assert_eq!(of(&["--site=x"]), None);
+        assert_eq!(of(&["--site=x", "--data-dir", own.to_str().unwrap()]), None);
+        std::fs::write(usual.join("lock"), "").unwrap();
+        std::fs::write(own.join("bridge.log"), "").unwrap();
         let path = |p: &Path| p.to_str().unwrap().to_string();
         assert_eq!(of(&["--site=x"]), Some(usual.clone()));
         assert_eq!(
