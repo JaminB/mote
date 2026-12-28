@@ -6,7 +6,7 @@ import { gains } from './fades.js'
 
 const LEAD = 20 // seconds before the end, or before the fade
 const FAILS = 3 // songs in a row that the second element could not load: then it is left alone
-const LATE = 400 // ms between two steps of a fade: a tab that is held back makes no curve
+const LATE = 400 // ms between two steps of a fade: a hidden tab that is held back makes no curve; a page in sight has hung
 const STILL = 500 // ms without a move: the song that goes quiet has stopped, though it never ended
 const RISE = 0.1 // of full: a tab that is held back must not come back loud all at once
 const TICK = 25 // ms between two steps of what is set in motion here
@@ -188,22 +188,25 @@ export function createDecks (make) {
       return true
     },
     /**
-     * Makes them as loud as they are to be now, at the place the first has come to. t: ms, any clock. -> 'late': the steps come too
-     * seldom, so the fade is to be cut; 'half': the second is to be taken (said once); 'silent': it does not move, so
-     * the fade is to be cut; 'over': the first has ended, or once the second is taken it stopped in any other way; else null
+     * Makes them as loud as they are to be now, at the place the first has come to. t: ms, any clock. A page in sight that hung
+     * goes on from there. -> 'late': the page is hidden and the steps come too seldom, so the fade is to be cut; 'half': the
+     * second is to be taken (said once); 'silent': the second does not move, so the fade is to be cut; 'over': the first has
+     * ended, or once the second is taken it stopped in any other way; else null
      */
-    step (t) {
+    step (t, hidden = false) {
       if (!fade) return null
-      const late = fade.last != null && t - fade.last > LATE
+      const first = fade.last == null
+      const late = !first && t - fade.last > LATE
       fade.last = t
       const { out } = fade
       if (fade.seen?.at !== out.currentTime) fade.seen = { at: out.currentTime, t }
-      if (late) return 'late'
+      else if (late && !fade.seen.hung) Object.assign(fade.seen, { t, hung: true }) // while the page hung nobody looked whether it moves
+      if (late && hidden) return 'late'
       sound()
       if (!held && (out.error || (out.paused && !out.ended) || t - fade.seen.t >= STILL)) return 'over'
       const p = part()
       if (held && !fade.half && p >= 0.5) {
-        if (fade.into.currentTime <= held.at) return 'silent'
+        if (fade.into.currentTime <= held.at) return late || first ? null : 'silent' // it had no time to begin
         fade.half = true
         return 'half'
       }

@@ -27,7 +27,7 @@ describe('the dock while songs fade', () => {
   beforeEach(() => {
     made = []; heard = []; time = standInClock()
     decks = createDecks(() => { const x = new Deck(); made.push(x); return x })
-    d = { play: { hash: 'a', idx: 1 }, next: two, neighbour: null, opening: null, film: false, book: false, away: false, setting: 4, stepped: 0 }
+    d = { play: { hash: 'a', idx: 1 }, next: two, neighbour: null, opening: null, film: false, book: false, away: false, hidden: false, setting: 4, stepped: 0 }
     fader = createFader(decks, {
       play: () => d.play,
       song: () => d.play && { h: d.play.hash, i: d.play.idx },
@@ -37,6 +37,7 @@ describe('the dock while songs fade', () => {
       film: () => d.film,
       book: () => d.book,
       away: () => d.away,
+      hidden: () => d.hidden,
       setting: () => d.setting,
       // as the page does it: asked for, then taken
       step: () => { d.stepped++; if (d.stuck) { d.opening = two; return } decks.take(two, 'u2'); decks.sounds(); d.play = { hash: 'b', idx: 2 }; d.next = null },
@@ -85,13 +86,19 @@ describe('the dock while songs fade', () => {
     start(3); stop(); go(soon, x => { b.currentTime += x })
     alone(b)
   })
+  it.each([['first', 1, 0], ['second', 2.5, 1]])('a page in sight that hangs in the %s half fades on', (_, at, n) => {
+    start(at); time.run(900, 900, x => { for (const el of made) if (!el.paused) el.currentTime += x })
+    expect([decks.fading, sounding().length]).toEqual([true, 2])
+    go(4 - at - 1); a.ended = true; go(0.1)
+    alone(b); expect(d.stepped).toBe(1)
+  })
   it('a held-back tab: cut, and not begun again in this song', () => {
-    start(1); time.run(401, 401)
+    d.hidden = true; start(1); time.run(401, 401)
     alone(a); a.say('timeupdate'); expect(decks.fading).toBe(false)
     d.play = { ...d.play }; a.say('timeupdate'); expect(decks.fading).toBe(true)
   })
   it('a late step while the second is on its way into the dock does not cut it', () => {
-    d.stuck = true; start(2.2); expect(d.opening).toEqual(two)
+    d.hidden = d.stuck = true; start(2.2); expect(d.opening).toEqual(two)
     time.run(500, 500); expect([decks.fading, b.paused]).toEqual([true, false])
   })
   it('the queue changed: the first plays to its end', () => { start(1); d.next = one; go(1.2); alone(a); expect(d.stepped).toBe(0) })

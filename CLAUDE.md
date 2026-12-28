@@ -818,12 +818,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
   converted file, an iPhone or an Android page out of sight. Songs fade into each
   other (`fader.js`, what it asks of the dock in app.js; `fades.js`; the preference `fade`, 4 s when not set), on a phone in sight only: both elements sound, `decks.step` makes
-  them as loud as they are to be from the place of the one that ends, and half way the dock goes over to the next. Whatever happens in between calls
+  them as loud as they are to be from the place of the one that ends, and half way the dock goes over to the next. A page in sight that hangs goes on from there; a hidden one with 400 ms between two steps cuts the fade. Whatever happens in between calls
   `fader.end`, and a pause pauses first, or the end is heard at full volume. A song left by hand goes quiet with `decks.leave`. The listener's volume
   is `decks.volume`, the page's own part of it (sleep timer) `decks.level`: never set `audio.volume`. A volume below full stays, so the dock says it (`DS.vol`).
   A film does not stop the dock (it never did); it ends a fade. The song after it is named in the lease's `next` in the last
-  90 s of the one that plays. Not
-  tried on a phone or in a browser yet. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  90 s of the one that plays. Seen in
+  headless Chrome only, not tried on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
