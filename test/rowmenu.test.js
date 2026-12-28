@@ -37,6 +37,7 @@ describe('rowMenu', () => {
     const ids = ctx => rowMenu({ kind: 'playing', ...ctx }).map(a => a.id)
     expect(ids()).toEqual(['list-add', 'share', 'download', 'speed', 'stop'])
     expect(ids({ kept: true })).toEqual(['list-add', 'share', 'download', 'stop']) // nothing is loaded that a speed could be set for
+    expect(ids({ gone: true })).toEqual(['stop']) // the only way to stop from there
     expect(ids({ loading: true })).toEqual(['list-add', 'stop'])
     expect(rowMenu({ kind: 'playing', rate: 1.25, queueFull: true }).map(a => [a.why, a.note])).toEqual([['', undefined], ['', undefined], ['', undefined], ['', '1.25×'], ['', undefined]])
   })

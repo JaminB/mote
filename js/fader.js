@@ -45,7 +45,7 @@ export function createFader (decks, dock, { clock = () => performance.now(), tim
   // Half way the dock goes over to the next song, by the same way as at an end; the last one's sound goes on beside it.
   const over = () => {
     const song = dock.song()
-    if (!song || !same(dock.next(), decks.held)) { // the queue or the order changed
+    if (!song || decks.unheard || !same(dock.next(), decks.held)) { // the queue or the order changed, or the next one begins anew
       end()
       if (song && decks.now.ended) dock.step(song)
       return
