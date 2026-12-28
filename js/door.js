@@ -57,18 +57,19 @@ export async function readPermission (query) {
 /**
  * All three ports at once, all three waited for. A person may think about the browser's question for minutes, and giving up
  * would take the question away: the time counts only once it is answered. A first answer shows that it is, so the others then
- * have DOOR_MS too: one silent program holds nobody up. unsure: how long where the browser does not say. -> every valid answer
+ * have DOOR_MS too: one silent program holds nobody up. unsure: how long where the browser does not say. most: the end, whatever it says. -> every valid answer
  */
-async function askAll ({ get, permission, unsure = DOOR_UNSURE_MS, timers = globalThis }) {
+async function askAll ({ get, permission, unsure = DOOR_UNSURE_MS, most = null, timers = globalThis }) {
   const ctl = new AbortController()
   let t = null
   const arm = () => { if (t === null && permission.state !== 'prompt') t = timers.setTimeout(() => ctl.abort(), permission.state === null ? unsure : DOOR_MS) }
   let grace = null
+  const end = most === null ? null : timers.setTimeout(() => ctl.abort(), most)
   const first = a => { if (a) grace ??= timers.setTimeout(() => ctl.abort(), DOOR_MS); return a }
   arm()
   const stop = permission.onchange(arm)
   const said = (await Promise.all(DOOR_PORTS.map(port => askPort(port, get, ctl.signal).then(first)))).filter(Boolean)
-  stop(); timers.clearTimeout(t); timers.clearTimeout(grace)
+  stop(); timers.clearTimeout(t); timers.clearTimeout(grace); timers.clearTimeout(end)
   return said
 }
 /**
@@ -110,11 +111,12 @@ export async function pressDoor (io, later = () => {}) {
 /**
  * What to do with an answer. saved: this browser's pairing ({ port, token }) or null; pressed: somebody pressed the button;
  * proven: false when a new pairing made in this page has a proof and this answer does not fit it.
- * -> 'take' | 'ask' (it has another pairing: a press of its own) | 'nothing'
+ * -> 'take' | 'ask' (it has another pairing: a press of its own) | 'other' (certainly not that bridge: no way to it) | 'nothing'
  */
 export function decide ({ answer, saved = null, pressed = false, proven = null }) {
-  if (saved) return saved.token === answer.token ? 'take' : 'ask'
-  if (proven === false) return 'ask'
+  if (saved?.token === answer.token) return 'take'
+  if (proven === false) return 'other'
+  if (saved) return 'ask'
   return pressed ? 'take' : 'nothing'
 }
 
@@ -122,8 +124,8 @@ export function decide ({ answer, saved = null, pressed = false, proven = null }
 export async function afterPress ({ r, saved, proof = null }) {
   if (r.state !== 'found') return { take: false, state: r.state, answer: null }
   const proven = proof === null ? null : await fitsProof(r.answer.token, proof)
-  const take = decide({ answer: r.answer, saved: saved(), pressed: true, proven }) === 'take'
-  return { take, state: take ? 'looking' : 'ask', answer: r.answer }
+  const what = decide({ answer: r.answer, saved: saved(), pressed: true, proven })
+  return { take: what === 'take', state: what === 'take' ? 'looking' : what, answer: what === 'other' ? null : r.answer }
 }
 
 /**
@@ -132,8 +134,11 @@ export async function afterPress ({ r, saved, proof = null }) {
  */
 export async function fitsProof (token, proof, subtle = globalThis.crypto?.subtle) {
   if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof) || !subtle) return false
-  const sum = new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(token)))
-  return Array.from(sum, x => x.toString(16).padStart(2, '0')).join('') === proof
+  return await tokenSum(token, subtle) === proof
+}
+/** The SHA-256 of a token's letters, in hex. */
+export async function tokenSum (token, subtle = globalThis.crypto.subtle) {
+  return Array.from(new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(token))), x => x.toString(16).padStart(2, '0')).join('')
 }
 
 export const BACK_MS = 20000
@@ -143,7 +148,7 @@ export const SLOW_MS = 5000
  * Every other answer is passed over. slow(): 5 s went by, whatever the asking waits for. going(): false ends it (the page has a bridge or a pairing again).
  * -> { state: 'take', answer }, 'denied', 'over', or 'none': then it takes a press, as at once without a proof.
  */
-export async function awaitNew ({ proof, slow = () => {}, going = () => true, now = Date.now, ...io }) {
+export async function awaitNew ({ proof, subtle, slow = () => {}, going = () => true, now = Date.now, ...io }) {
   if (typeof proof !== 'string') return { state: 'none' }
   const timers = io.timers || globalThis
   const from = now()
@@ -152,8 +157,8 @@ export async function awaitNew ({ proof, slow = () => {}, going = () => true, no
   while (now() - from < BACK_MS) {
     const next = now() + 1000
     if (io.permission.state === 'denied') return over({ state: 'denied' })
-    const said = await askAll({ ...io, unsure: DOOR_MS }) // this page had its bridge a moment ago: no question is open
-    const fits = await Promise.all(said.map(a => fitsProof(a.token, proof)))
+    const said = await askAll({ ...io, unsure: DOOR_MS, most: from + BACK_MS - now() }) // this page had its bridge a moment ago: no question should be open
+    const fits = await Promise.all(said.map(a => fitsProof(a.token, proof, subtle)))
     if (!going()) return over({ state: 'over' })
     const answer = said.find((_, i) => fits[i])
     if (answer) return over({ state: 'take', answer })
@@ -163,10 +168,16 @@ export async function awaitNew ({ proof, slow = () => {}, going = () => true, no
   return over({ state: 'none' })
 }
 
+/** Is it still the same pairing, or still none? */
+export const samePairing = (a, b) => a?.token === b?.token && String(a?.port) === String(b?.port)
 /** May an attempt that failed, or its undo, put back what was there before? Only while the browser still holds what it wrote. */
-export const mayRestore = ({ wrote, saved }) => !!saved && saved.token === wrote.token && String(saved.port) === String(wrote.port)
-/** Another tab removed or replaced the pairing this tab's bridge runs on. live: the token in use, or null; saved: the pairing now. */
-export const strayTab = ({ live, saved }) => !!live && saved?.token !== live
+export const mayRestore = ({ wrote, saved }) => !!saved && samePairing(wrote, saved)
+/**
+ * Another tab says that a pairing is over (undone, failed, or a new one was made): is it the one this tab runs on? A link
+ * opened in another tab says nothing: two tabs with two bridges go on side by side. live: the token in use, or null; over:
+ * what was said, the tokenSum of the token that is over.
+ */
+export const strayTab = async ({ live, over }) => !!live && await fitsProof(live, over)
 /** Does the notice still belong to the bridge in use? Else it is neither told nor turned off. noted, live, saved: tokens. */
 export const noticeStands = ({ noted, live, saved }) => !!noted && noted === live && noted === saved
 
@@ -180,9 +191,13 @@ export const DOOR_TEXT = {
   denied: 'This browser does not let mote.watch reach programs on this device, so Mote cannot find the bridge. Allow it in the site’s settings, left of the address, or open the bridge’s link.',
   conflict: 'Two programs on this computer answered as the bridge. Open the bridge’s link to choose.',
   ask: 'A program on this computer answers as the bridge, with another pairing than this browser had. Connect only if you made a new pairing. If not, open the bridge’s link.',
+  other: 'The program that answers is not the bridge with your new pairing. Start the bridge again on its computer: it opens the link.',
   take: 'connect',
   connected: 'Connected to the bridge on this computer.',
   undo: 'undo',
+  renewed: 'This computer’s bridge has a new pairing. Reload this tab to connect again.',
+  undone: 'The connection made from another tab was taken back. Reload this tab.',
+  reload: 'reload',
   notUndone: 'This browser has another pairing by now, so nothing was undone.',
   back: 'The bridge is making its new pairing. This page connects again by itself.',
   slow: AGAIN,
@@ -199,6 +214,7 @@ export const DOOR_TEXT = {
  */
 export function doorPart (state, permission) {
   if (state === 'ask') return { text: DOOR_TEXT.ask, button: 'take', busy: false }
+  if (state === 'other') return { text: DOOR_TEXT.other, button: null, busy: false }
   if (state === 'looking') return { text: permission === 'prompt' ? DOOR_TEXT.prompt : DOOR_TEXT.looking, button: 'connect', busy: true }
   if (state === 'back' || state === 'slow') return { text: DOOR_TEXT[state], button: null, busy: true }
   if (permission === 'denied' || state === 'denied') return { text: DOOR_TEXT.denied, button: null, busy: false }

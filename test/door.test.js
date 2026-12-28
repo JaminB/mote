@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import {
   DOOR_OUT, DOOR_TRY, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
-  decide, afterPress, fitsProof, awaitNew, mayRestore, strayTab, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
+  decide, afterPress, fitsProof, awaitNew, mayRestore, samePairing, tokenSum, strayTab, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
 } from '../js/door.js'
 import { doorOf } from '../js/bridgeinfo.js'
 
@@ -206,7 +207,9 @@ describe('what a press leads to', () => {
     expect(await afterPress({ r: found, saved: () => ({ port: '50123', token: T2 }) })).toEqual({ take: false, state: 'ask', answer: found.answer })
   })
   it('after a new pairing made here, one that does not fit its proof is not taken either', async () => {
-    expect(await afterPress({ r: found, saved: () => null, proof: PROOF2 })).toMatchObject({ take: false, state: 'ask' })
+    expect(await afterPress({ r: found, saved: () => null, proof: PROOF2 })).toEqual({ take: false, state: 'other', answer: null })
+    expect(await afterPress({ r: found, saved: () => ({ port: '1', token: T2 }), proof: PROOF2 })).toMatchObject({ take: false, state: 'other' })
+    expect(await afterPress({ r: found, saved: () => ({ port: '1', token: T1 }), proof: PROOF2 })).toMatchObject({ take: true })
     expect(await afterPress({ r: { state: 'found', answer: { port: 1, token: T2 } }, saved: () => null, proof: PROOF2 })).toMatchObject({ take: true })
     expect(await askDoor({ get: answers(yes, () => yes(50999, T2)), permission: permission('granted'), proof: PROOF2 })).toEqual({ state: 'found', answer: { port: 50999, token: T2 } })
   })
@@ -220,11 +223,13 @@ describe('after a new pairing', () => {
     expect(await fitsProof(T2, PROOF2, null)).toBe(false)
   })
   // runs it on false time; -> { r, at: ms when it ended, slow: ms of each slow() }
+  // (the sum at once: the real one takes a moment of real time, in which the false time would run on)
   async function run (get, { proof = PROOF2, state = 'granted', going } = {}) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const subtle = { digest: async (_, x) => createHash('sha256').update(x).digest() }
     try {
       const from = Date.now(); const slow = []; let end = null
-      awaitNew({ proof, get, permission: permission(state), slow: () => slow.push(Date.now() - from), ...(going && { going }) }).then(r => { end = { r, at: Date.now() - from } })
+      awaitNew({ proof, subtle, get, permission: permission(state), slow: () => slow.push(Date.now() - from), ...(going && { going }) }).then(r => { end = { r, at: Date.now() - from } })
       for (let i = 0; i < 300 && !end; i++) { await vi.advanceTimersByTimeAsync(100); await new Promise(resolve => setImmediate(resolve)) }
       return { ...end, slow }
     } finally { vi.useRealTimers() }
@@ -259,6 +264,10 @@ describe('after a new pairing', () => {
     const { r, at: ms, slow } = await run((url, o) => url.includes('16683') ? silent(url, o) : late(), { state: null })
     expect(r.state).toBe('take'); expect(ms).toBeLessThan(13000); expect(slow).toEqual([5000])
   })
+  it('a silent program while the permission says prompt: over after 20 s all the same', async () => {
+    const { r, at: ms, slow } = await run(hang(), { state: 'prompt' })
+    expect(r).toEqual({ state: 'none' }); expect(ms).toBeLessThan(21500); expect(slow).toEqual([5000])
+  })
   it('stops when the page has a bridge or a pairing again, or may not ask', async () => {
     expect((await run(answers(() => yes(50123, T2)), { going: () => false })).r).toEqual({ state: 'over' })
     let n = 0
@@ -275,11 +284,15 @@ describe('what belongs to whom', () => {
     expect(mayRestore({ wrote, saved: { port: '50123', token: T1 } })).toBe(true)
     for (const saved of [null, { port: '50123', token: T2 }, { port: '50124', token: T1 }]) expect(mayRestore({ wrote, saved })).toBe(false)
   })
-  it('a tab whose pairing is gone or another one is a stray', () => {
-    expect(strayTab({ live: T1, saved: null })).toBe(true)
-    expect(strayTab({ live: T1, saved: { port: '1', token: T2 } })).toBe(true)
-    expect(strayTab({ live: T1, saved: { port: '2', token: T1 } })).toBe(false)
-    expect(strayTab({ live: null, saved: null })).toBe(false)
+  it('the same pairing, or still none', () => {
+    expect([samePairing(null, null), samePairing({ port: 5, token: T1 }, { port: '5', token: T1 })]).toEqual([true, true])
+    for (const x of [null, { port: 5, token: T2 }, { port: 6, token: T1 }]) expect(samePairing({ port: 5, token: T1 }, x)).toBe(false)
+    expect(samePairing(null, { port: 5, token: T1 })).toBe(false)
+  })
+  it('only a tab that runs on the pairing that is over is a stray; the token itself is not said', async () => {
+    expect(await tokenSum(T2)).toBe(PROOF2)
+    expect(await strayTab({ live: T2, over: PROOF2 })).toBe(true)
+    for (const x of [{ live: T1 }, { live: null }, { over: T2 }, { over: undefined }, { over: { sum: PROOF2 } }]) expect(await strayTab({ live: T2, over: PROOF2, ...x })).toBe(false)
   })
   it('the notice stands only for the bridge it was shown for', () => {
     expect(noticeStands({ noted: T1, live: T1, saved: T1 })).toBe(true)
@@ -301,6 +314,7 @@ describe('the words', () => {
     expect(doorPart('none', 'granted')).toEqual({ text: DOOR_TEXT.none, button: 'connect', busy: false })
     expect(doorPart('conflict', 'granted').text).toBe(DOOR_TEXT.conflict)
     expect(doorPart('ask', 'granted')).toEqual({ text: DOOR_TEXT.ask, button: 'take', busy: false })
+    for (const p of ['granted', 'prompt', null]) expect(doorPart('other', p)).toEqual({ text: DOOR_TEXT.other, button: null, busy: false })
     expect(doorPart('back', 'granted')).toEqual({ text: DOOR_TEXT.back, button: null, busy: true })
     expect(doorPart('slow', 'granted').text).toBe(doorPart('late', 'granted').text)
     expect(doorPart('late', 'granted').button).toBe('connect')

@@ -73,12 +73,12 @@ const quietTabs = () => { tabs?.close(); tabs = null; heard = 0 }
 const long = new Set() // what ends each long request under way
 // keep: the browser still saves a file from the bridge, which stops sending when no page is in touch: the stream stays.
 export function putAway (keep = false) {
-  away = true; if (!keep) settle(); quietTabs()
+  away = true; if (!keep) settle(); quietTabs(); overs?.close(); overs = null
   const n = long.size
   for (const end of [...long]) end()
   return n
 }
-export function comeBack () { away = false; settle() }
+export function comeBack () { away = false; settle(); if (onOver) hearOver(onOver) }
 const never = () => new Promise(() => {})
 // run(signal) -> a long request; outer: the caller's signal
 async function longRun (run, outer) {
@@ -100,6 +100,15 @@ export function pair (port, token) {
 const savedNow = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null') } catch { return null } }
 /** This browser's pairing ({ port, token }), or null. */
 export const savedPairing = () => HOST ? null : savedNow()
+// Another tab says that a pairing is over: { sum, undone }, the sum of its token (door.js tokenSum) and whether by undo. A channel, never the storage event: that
+// one also comes when a link was opened, and two tabs with two bridges go on side by side. Closed while the page is put aside.
+let overs = null; let onOver = null
+export function hearOver (fn) {
+  onOver = fn
+  if (HOST || away || overs || !globalThis.BroadcastChannel) return
+  overs = new BroadcastChannel('mote:over'); overs.onmessage = ev => onOver(ev.data)
+}
+export const sayOver = (sum, undone) => { overs?.postMessage({ sum, undone }) }
 /** The token of the bridge this page uses now, or null. */
 export const liveToken = () => HOST ? null : cfg?.base.split('/').pop() ?? null
 /** Puts back what savedPairing() gave: null forgets it. */

@@ -818,11 +818,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 ## Known gaps (do not paper over them)
 
 * **The page's part of the door** was run in headless Chrome and Edge only, with a stand-in bridge and door, the built files handed to the
-  browser as mote.watch. Never with a real bridge, in a window, in Firefox or Safari, nor through the browser's own question answered by a
+  browser as mote.watch. That look is run by hand; the wiring in `app.js` (what the notice asks, what a press leads to) is covered by nothing in CI. Never with a real bridge, in a window, in Firefox or Safari, nor through the browser's own question answered by a
   person. Whether asking three ports at once raises one question or three was not measured. The notice comes with a `GET /bridge` that
   the page makes anyway, so with an empty library it waits until the bridge's page is opened or something is added. A paired page
-  that lost its bridge asks only on a press (issue 173 says what that loses). A tab whose pairing another tab removed or
-  replaced reloads once nothing plays or is typed in it (`strayTab`); a second bridge paired by link in a new tab therefore takes the old tabs along too.
+  that lost its bridge asks only on a press (issue 173 says what that loses). A tab whose pairing another tab undid or
+  made anew says so and offers **reload** (`strayTab`, told over the BroadcastChannel `mote:over` by the token's sum, never by the storage event). It never
+  reloads by itself; a link opened in another tab changes nothing for it.
 
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.

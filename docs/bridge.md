@@ -58,7 +58,7 @@ Any program you run yourself can get the pairing this way. Most could read it fr
 
 What the page does:
 
-- **A browser that was never paired** connects only when you press **connect to the bridge on this computer** (on the home page, and where the page says that it has no bridge). The first time, the browser may ask whether mote.watch may reach programs on this device. Allow it, and Mote goes on by itself. Afterwards **undo** takes the pairing away again; what the page had sent to the bridge by then stays there. Other open tabs of that browser connect with the first one, and let go when you press **undo**: at once, or, where something plays or is being typed, when that is over.
+- **A browser that was never paired** connects only when you press **connect to the bridge on this computer** (on the home page, and where the page says that it has no bridge). The first time, the browser may ask whether mote.watch may reach programs on this device. Allow it, and Mote goes on by itself. Afterwards **undo** takes the pairing away again; what the page had sent to the bridge by then stays there. Other open tabs of that browser connect with the first one, and when you press **undo** they say so and have to be reloaded.
 - **A paired browser** that has lost its bridge has the same button. If the bridge only changed its port, that press mends it. If a program answers with another pairing than the browser had, the page says so and asks for one more press: connect only if you made a new pairing.
 - If two programs answer as the bridge, the page connects to neither. Open the bridge's link to choose.
 - The page never does this inside another page, in the Android app, or at Mote's first address, `jaminb.github.io/mote`.
@@ -75,7 +75,7 @@ Starting the program again (without flags) while a bridge runs prints the runnin
 
 If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer. Sharing links, paired Motes and remotes stay: remove those under **devices**.
 
-While browsers there connect by themselves, it opens no link: the page you pressed it in connects again by itself, and other browsers on that computer ask once. **new pairing, and close this computer’s browsers out too** turns that off as well: no browser gets in by itself any more, and the new link opens in your default browser. If a browser does not get back in (it may not reach programs on this device, or it is at Mote's first address), start the bridge program again on its computer: that opens the link.
+While browsers there connect by themselves, it opens no link: the page you pressed it in connects again by itself, other open tabs of that browser ask to be reloaded, and other browsers on that computer ask once. **new pairing, and close this computer’s browsers out too** turns that off as well: no browser gets in by itself any more, and the new link opens in your default browser. If a browser does not get back in (it may not reach programs on this device, or it is at Mote's first address), start the bridge program again on its computer: that opens the link.
 
 ## Start at login
 
