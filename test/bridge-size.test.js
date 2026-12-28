@@ -140,6 +140,14 @@ describe('run as a program', { timeout: 60_000 }, () => {
     expect(app.problems).toEqual([])
     expect([...app.budget.keys()]).toEqual(['libmote_bridge_jni-arm64-v8a.so', 'libmote_bridge_jni-x86_64.so'])
   })
+  it('the app has a budget of its own, for the two files that its workflow builds', () => {
+    const app = parseBudget(read('android/app-size-budget.txt'))
+    expect(app.problems).toEqual([])
+    expect([...app.budget.keys()]).toEqual(['mote-github.apk', 'mote-play.apk'])
+    const workflow = read('.github/workflows/android.yml')
+    expect(workflow).toContain('for c in github play; do cp "android/app/build/outputs/apk/$c/release/app-$c-release-unsigned.apk" "sizes/mote-$c.apk"; done')
+    expect(workflow).toContain('node scripts/bridge-size.mjs sizes --budget android/app-size-budget.txt')
+  })
   it('refuses a flag it does not know', () => {
     expect(spawnSync(process.execPath, [tool, scratch, '--warn']).status).toBe(2)
   })

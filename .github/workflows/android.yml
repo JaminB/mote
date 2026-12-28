@@ -10,6 +10,8 @@ on:
       - 'index.html'
       - 'style.css'
       - 'manifest.webmanifest'
+      - 'sw.js'
+      - 'sw.min.js'
       - 'js/**'
       - 'vendor/**'
       - 'icons/**'
@@ -130,6 +132,15 @@ jobs:
           cp android/app/build/outputs/apk/github/debug/app-github-debug.apk mote-debug.apk
           ls -l mote-debug.apk
           sha256sum mote-debug.apk
+      # as it is released, for phones (arm64), but for the signature, which adds a few kB
+      - name: Size budget
+        if: needs.native.outputs.have == 'yes'
+        run: |
+          (cd android && ./gradlew --no-daemon -Pmote.unsigned=true assembleGithubRelease assemblePlayRelease)
+          mkdir sizes
+          for c in github play; do cp "android/app/build/outputs/apk/$c/release/app-$c-release-unsigned.apk" "sizes/mote-$c.apk"; done
+          bash android/parts.sh sizes/mote-github.apk | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/bridge-size.mjs sizes --budget android/app-size-budget.txt
       # Without the library the app can only say that it has no bridge, so its name says it too; also when it is a pull request's.
       # none of a stranger's code: it would be signed with the test key and install over a real test build
       - uses: actions/upload-artifact@v7

@@ -1,10 +1,11 @@
-// Holds each released bridge file to its number in bridge/size-budget.txt. No dependencies.
+// Holds each released file to its number in a budget file: the bridge's in bridge/size-budget.txt. No dependencies.
 //
 //   node scripts/bridge-size.mjs <dir with the built files> [--over-warns] [--budget <file>]
 //
 // Prints one row per file, to the job's summary too when run by GitHub Actions, and exits 1 when a file is
 // over its budget, missing, empty or not in the budget file, or when a budget line cannot be read.
-// --budget: another budget file, named from the repository's root (the Android app's library: android/size-budget.txt).
+// --budget: another budget file, named from the repository's root (the Android app's library: android/size-budget.txt,
+// the app itself: android/app-size-budget.txt).
 // --over-warns (tag builds): a file over its budget is only a warning, everything else still fails.
 import { readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -94,7 +95,7 @@ function main (args) {
   for (const e of [...problems, ...errors]) console.log('::error::' + e)
   if (process.env.GITHUB_STEP_SUMMARY) {
     const notes = [...problems, ...errors, ...warnings].map(t => `* ${t}\n`).join('')
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Bridge size\n\n${text}\n\n${notes}`)
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Size (${file})\n\n${text}\n\n${notes}`)
   }
   return problems.length || errors.length ? 1 : 0
 }
