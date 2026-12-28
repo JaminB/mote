@@ -1395,7 +1395,7 @@ version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 
 ### Incoming connections
 
-Added in 0.8.0 (`listen_opts` in `main.rs`). librqbit is outbound only (`listen: None`) unless the owner
+Added in 0.8.0 (`listen_opts` in `lib.rs`). librqbit is outbound only (`listen: None`) unless the owner
 turns incoming connections on (setting `incoming`, off by default, applied at start): then librqbit
 listens for BitTorrent peers on every interface (`[::]`, IPv4 too) on one TCP port (`peerPort`, 1024
 to 65535, default 6684, never the API's or the share listener's port), announces that port to
