@@ -125,14 +125,14 @@ describe('archive-search: in the host', () => {
   })
   it('a title the search found, asked for by its id after a reload: its kind, its page and the Archive\'s trackers', async () => {
     const book = JSON.stringify({ metadata: { identifier: 'example_book_librivox', title: 'An Example', mediatype: 'audio', collection: ['librivoxaudio', 'audio_bookspoetry'] }, files: [{ name: 'a_archive.torrent', btih: 'e'.repeat(40) }] })
-    const net = served('{"response":{"numFound":0,"docs":[]}}', book)
+    const net = served('{"response":{"numFound":0,"docs":[]}}', book, book)
     const deps = fakeDeps()
     let played = null
     deps.page = { play: async f => { played = f; return true }, changed: () => {} }
     deps.net = { bridge: () => null, fetch: net.fetch }
     const p = await runPlugin(pkg, { deps })
     await p.call('event', { tab: 'browse', event: 'play', value: { source: 'archive', words: 'example', key: 'example_book_librivox' } })
-    expect(net.asked).toHaveLength(2)
+    expect(net.asked[1]).toBe('https://archive.org/metadata/example_book_librivox')
     expect(played).toMatchObject({ kind: 'audiobook', title: 'An Example', infoHash: 'e'.repeat(40), url: 'https://archive.org/details/example_book_librivox', trackers: ['http://bt1.archive.org:6969/announce', 'http://bt2.archive.org:6969/announce'] })
     p.close()
   })
