@@ -2025,6 +2025,7 @@ fn share_json(app: &App, own: bool) -> Value {
         waiting,
         addr: a.lan.map(|i| i.to_string()),
         tailscale: a.tailscale.map(|i| i.to_string()),
+        addr_vpn: a.lan.is_some_and(|i| crate::nearby::on_vpn(&ifs, i)),
         vpn: crate::nearby::vpn_on(&ifs, route),
         vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
@@ -2882,10 +2883,11 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
         );
     };
     let here = here_net();
+    let on: Vec<String> = home_nets().iter().map(|n| n.cidr()).collect();
     let done = change_nearby(&app, |d| {
         match (&c, here) {
-            (Change::Visible(false), _) => d.visible = false,
-            (Change::Asks(on), _) => d.asks = *on,
+            (Change::Visible(false), _) => d.hide(&on),
+            (Change::Asks(take), _) => d.asks = *take,
             // visible means visible somewhere: here
             (Change::Visible(true) | Change::Here, Some(net)) => d.show_on(&net),
             (Change::Visible(true) | Change::Here, None) => {

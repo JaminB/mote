@@ -1623,7 +1623,7 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 
 ```json
 { "available": true, "on": true, "wanted": true, "waiting": null, "port": 6683, "addr": "192.168.1.20",
-  "tailscale": "100.101.102.103", "vpn": false, "vpnAddr": null, "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
+  "tailscale": "100.101.102.103", "vpn": false, "vpnAddr": null, "addrVpn": false, "site": "https://jaminb.github.io/mote", "name": "DESK-PC", "torrents": 12,
   "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
                "used": 1797616425, "from": "192.168.1.33" } ],
   "plays": [ { "id": "k0a1b2c3", "key": "p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100, "state": "open", "left": 540 } ] }
@@ -1655,6 +1655,8 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
   only as an exit node). Devices at home may then be kept out: whether they are, the bridge cannot tell. Never which VPN.
 - `vpnAddr` (0.10.1): this computer's address on that VPN, when others there could reach it and `addr` is another one; else
   `null`. The VPN may be the owner's own. Only this route and the links and hints the page makes from it name it.
+- `addrVpn` (0.10.1): `addr` itself is one on a VPN, since this computer is on no home network. A link must then hold it only when
+  the owner asks, as `vpnAddr`; a play code may.
 - `site` (0.7): the page's address, for links made by a page served locally. `name` (0.7): the name other bridges see.
 - The page builds the **join link** `<page>/#j=<addr>.<port>.<key>` from these, followed by
   `-<tailscale>` (without Tailscale `-<vpnAddr>`, 0.10.1: in a play code always, in a link only when its owner ticks it, since a link's key goes out in clear with the first request) when both addresses exist (Tailscale's alone when there is no other). A page or
@@ -2156,7 +2158,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 #### `PUT /{token}/nearby`
 
 Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`. `here` and `visible: true` make this bridge visible
-on the network it is on now (`409` when on none). `asks: false` drops what waits; a bridge allowed a moment ago is still told.
+on the network it is on now (`409` when on none). `visible: false` also forgets the networks it is on now
+(0.10.1), so that a later `here` brings back only the one it is on then. `asks: false` drops what waits; a bridge allowed a moment ago is still told.
 Answers like `GET`.
 
 After an update from 0.6 a bridge is not visible until its owner says so.

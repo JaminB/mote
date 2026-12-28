@@ -119,10 +119,10 @@ export function nearbyLine (n) {
   if (!n.visible) return { text: 'Hidden. Bridges here cannot find this computer.', act: { label: 'let them find it', change: { here: true } } }
   const here = { label: 'make visible here', change: { here: true } }
   const hide = { label: 'hide', change: { visible: false } }
-  if (!n.allowed && n.elsewhere) return { text: 'Not visible on this network, but visible on another one this computer is on, which may be a VPN’s.', act: hide, more: here }
+  if (!n.allowed && n.elsewhere) return { text: 'Not visible on this network, but visible on another one this computer is on, which may be a VPN’s. “hide” ends that.', act: hide, more: here }
   if (!n.allowed) return { text: 'Not visible on this network.', act: here }
   const as = n.name ? `Visible as ${n.name}` : 'Visible by its address'
-  return { text: n.elsewhere ? `${as}, on this network and on another one this computer is on, which may be a VPN’s. Bridges there can ask; you allow or deny.` : `${as}. Bridges here can ask; you allow or deny.`, act: hide }
+  return { text: n.elsewhere ? `${as}, on this network and on another one this computer is on, which may be a VPN’s. Bridges there can ask; you allow or deny. “hide” ends both.` : `${as}. Bridges here can ask; you allow or deny.`, act: hide }
 }
 
 /** An allowed bridge's line. now: Unix seconds. */

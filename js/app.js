@@ -7182,7 +7182,7 @@ async function checkBridgeUpdate () {
 // lives in memory only (rule 5: the page stores nothing about other bridges), also where the lists are
 // merged into the library's views (js/sources.js, SRC): only what the user opens or adds is stored. A name, address or file
 // name from another bridge is always text (h() children), never markup.
-const R = { vpnToo: false, // the owner's tick, for this visit only: links hold the VPN's address too
+const R = { vpnAt: null, // the VPN address the owner ticked for links, for this visit only
   list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAt: 0, readAt: 0, used: usedCodes(), // shareAt: the last try; readAt: when the answer in `share` was asked for
   shareDrawn: '', shares: newest(() => engine.share.get()) }
 const remotesKnown = () => engine.mode === 'bridge' && !!C.state && 'remotes' in C.state
@@ -7380,13 +7380,13 @@ function sharingPane () {
       : st === 'on' && h('p', { class: 'mono addr' }, BTEXT.noAddress)),
     s?.on && vpnNote(s) && h('p', { class: 'small' }, vpnNote(s)),
     s?.on && vpnTick(s) && h('label', { class: 'opt', data: { pad: 'no' } },
-      h('input', { type: 'checkbox', checked: R.vpnToo || null, data: { k: 'sh-vpn' }, onchange: ev => { R.vpnToo = ev.target.checked; showBridges({ quiet: true }) } }),
+      h('input', { type: 'checkbox', checked: R.vpnAt === vpnTick(s).at || null, data: { k: 'sh-vpn' }, onchange: ev => { R.vpnAt = ev.target.checked ? vpnTick(s).at : null; showBridges({ quiet: true }) } }),
       h('span', {}, vpnTick(s).label, h('small', { class: 'small' }, vpnTick(s).hint))),
     s?.on && nearbyOn() && N.data && allowParts(N.data),
     s?.on && [
       h('h3', {}, NTEXT.links),
       s.links?.length > 0 && h('div', { class: 'list' }, s.links.map((l, i) => linkRow(s, l, i))),
-      st === 'on' && h('p', { class: 'small' }, linkNote(s, R.vpnToo)),
+      st === 'on' && h('p', { class: 'small' }, linkNote(s, R.vpnAt)),
       playsNow().length > 0 && [h('h3', {}, LTEXT.codes), h('div', { class: 'list' }, playsNow().map((p, i) => codeRow(p, i)))],
       h('div', { class: 'actions' },
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: askNewLink }, 'new link'),
@@ -7395,7 +7395,7 @@ function sharingPane () {
 }
 
 function linkRow (s, l, i) {
-  const link = shareLink(linkBase(location, s.site), s, l.key, R.vpnToo)
+  const link = shareLink(linkBase(location, s.site), s, l.key, R.vpnAt)
   return h('div', { class: 'row' },
     h('div', { class: 'ficon' }, icon('link')),
     h('div', { class: 'rmain' }, h('span', { class: 'rt' }, 'link ' + (i + 1)), h('div', { class: 'rs' }, h('span', {}, linkLine(l, Date.now() / 1000)))),
@@ -7448,8 +7448,8 @@ async function qrOfLink (l, link, title) {
   if (keepsWish(R.share)) {
     await loadShare({ changed: true })
     if (!R.share.links?.some(x => x.id === l.id)) return // revoked meanwhile: the list says so
-    link = shareLink(linkBase(location, R.share.site), R.share, l.key, R.vpnToo)
-    if (!link) { toast(BTEXT.noAddress, 'bad'); return }
+    link = shareLink(linkBase(location, R.share.site), R.share, l.key, R.vpnAt)
+    if (!link) { toast(R.share.addrVpn ? BTEXT.vpnOnly : BTEXT.noAddress, 'bad'); return }
   }
   showQr(link, title)
 }

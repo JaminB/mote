@@ -375,6 +375,14 @@ pub fn vpn_addr(ifaces: &[Iface], default_route: Option<IpAddr>) -> Option<Ipv4A
         .filter(|a| share_addrs_from(Some(ifaces), default_route).lan != Some(*a))
 }
 
+/// Is this address of this machine's one on a VPN (`addrVpn` in `GET /share`)? The home address given to others
+/// is, when there is no home network.
+pub fn on_vpn(ifaces: &[Iface], ip: Ipv4Addr) -> bool {
+    ifaces
+        .iter()
+        .any(|i| i.ip == ip && is_tunnel(ifaces, i) && !named_line(&i.name))
+}
+
 /// The home network the default route uses (`lan`), else the first one.
 pub fn here(nets: &[Net], lan: Option<IpAddr>) -> Option<Net> {
     nets.iter()
@@ -1075,6 +1083,13 @@ impl Data {
         if self.nets.len() > MAX_NETS {
             self.nets.remove(0);
         }
+    }
+
+    /// Not findable any more, and not on `now`, the networks this machine is on, when it is made findable
+    /// again elsewhere: a VPN's, saved by 0.10.0, would otherwise come back with the home network.
+    pub fn hide(&mut self, now: &[String]) {
+        self.visible = false;
+        self.nets.retain(|n| !now.contains(n));
     }
 
     /// Store a bridge that allowed this one. The same bridge again keeps its id and place.
@@ -2868,6 +2883,17 @@ mod tests {
         assert_eq!(of(&alone, "10.13.7.9"), None, "nobody else is on it");
         let ts = iface("Tailscale", "100.101.102.103", "255.192.0.0");
         assert_eq!(of(&ts, "100.101.102.103"), None, "given as Tailscale's");
+        // which address is a VPN's, whoever has the default route
+        let l = [own.clone(), wifi.clone()];
+        assert!(on_vpn(&l, own.ip) && !on_vpn(&l, wifi.ip) && !on_vpn(&l, ip("10.9.9.9")));
+        // mobile data and a VPN, no home network (Termux, where no hardware address is said)
+        let l = [
+            iface("rmnet_data0", "100.70.1.2", "255.255.255.252"),
+            iface("tun0", "10.8.0.2", "255.255.255.0"),
+        ];
+        let lan = share_addrs_from(Some(&l), "100.70.1.2".parse().ok()).lan;
+        assert_eq!(lan, Some(ip("10.8.0.2")));
+        assert!(on_vpn(&l, ip("10.8.0.2")) && !on_vpn(&l, ip("100.70.1.2")));
         // the only network there is: the home address already
         let dr = "10.13.7.9".parse().ok();
         assert_eq!(vpn_addr(std::slice::from_ref(&own), dr), None);
@@ -2976,10 +3002,18 @@ mod tests {
             "a saved network is never dropped for it"
         );
         assert!(n.shown_on(&nets, ip("10.99.4.4")) && n.shown_on(&nets, ip("192.168.1.9")));
-        n.data.visible = false;
-        assert!(n
-            .discovery(0, &query(NONCE), ip("10.99.4.4"), &nets, "x", 6683)
-            .is_none());
+        // hide, then "let them find it": at home only, and a network it is not on now is kept
+        n.data.nets.push("10.1.0.0/16".into());
+        n.data.hide(&all);
+        let asked = |n: &mut Nearby, src: &str| {
+            n.discovery(0, &query(NONCE), ip(src), &nets, "x", 6683)
+                .is_some()
+        };
+        assert!(!asked(&mut n, "192.168.1.9") && !asked(&mut n, "10.99.4.4"));
+        n.data.show_on("192.168.1.0/24");
+        assert_eq!(n.data.nets, ["10.1.0.0/16", "192.168.1.0/24"]);
+        assert!(!asked(&mut n, "10.99.4.4"), "the VPN's is forgotten");
+        assert!(asked(&mut n, "192.168.1.9"));
     }
 
     #[test]
