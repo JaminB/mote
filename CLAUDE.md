@@ -742,7 +742,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
-  Never tried in it: playing or downloading anything, other Android versions, a device with 16 KB pages. Not in it yet: choosing a file, **save**, full screen, the camera, the back button inside the page, playing or
+  Played there once, by a test that is not kept: short mp4, webm and AC-3 (converted) clips through the bridge, turned, with
+  subtitles from a stand-in source, and with the screen off for 8 s (the film stands nearly still, then goes on). Nobody listened.
+  Never tried in it: a long film, a real swarm, saving, other Android versions, a device with 16 KB pages. Not in it yet: choosing a file, **save**, full screen, the camera, the back button inside the page, playing or
   downloading while the app is not on screen, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
