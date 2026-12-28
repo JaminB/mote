@@ -475,9 +475,11 @@ struct Lent {
     refused: u32,
     /// Pieces it said it held and then answered 404 for, since one came.
     missing: u32,
+    /// A `have` of it named a piece once.
+    held: bool,
     /// Its last `have` was refused (404).
     barred: bool,
-    /// The generation it first was at, after it had said it holds pieces (a list asked for at it or later
+    /// The generation it first was at, if it `held` (a list asked for at it or later
     /// was asked for after the refusal); `None` once it says again what it holds.
     refused_at: Option<u64>,
 }
@@ -855,6 +857,7 @@ impl Motes {
                             answered: false,
                             refused: 0,
                             missing: 0,
+                            held: false,
                             barred: false,
                             refused_at: None,
                         },
@@ -954,10 +957,14 @@ impl Motes {
                         .get_mut(&hash)
                         .and_then(|t| t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, &peer)))
                     {
-                        let had = l.missing > 0 || l.bits.iter().any(|&b| b != 0);
+                        // not from `bits` and `missing`: a 404 empties the one, and a piece asked for
+                        // before it, in after it, the other
+                        l.held |= b.iter().any(|&x| x != 0);
                         l.refused_at = match l.refused_at {
                             _ if !barred => None,
-                            None if had => Some(me.generation.fetch_add(1, Ordering::SeqCst) + 1),
+                            None if l.held => {
+                                Some(me.generation.fetch_add(1, Ordering::SeqCst) + 1)
+                            }
                             at => at,
                         };
                         l.bits = b;
