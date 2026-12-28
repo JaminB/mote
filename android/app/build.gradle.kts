@@ -61,7 +61,10 @@ android {
   buildFeatures { buildConfig = true }
 
   // plugins to try, in the tests' own APK only
-  sourceSets.getByName("androidTest") { assets.directories.add(rootDir.resolve("../test/fixtures/android").path) }
+  sourceSets.getByName("androidTest") {
+    assets.directories.add(rootDir.resolve("../test/fixtures/android").path)
+    assets.directories.add(rootDir.resolve("../plugins").path)
+  }
   sourceSets.getByName("main") { jniLibs.directories.add(rootDir.resolve("native").path) }
 
   lint {
