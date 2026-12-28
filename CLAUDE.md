@@ -600,6 +600,7 @@ scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's ow
                     fixture (npm run plugins, part of check)
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
@@ -622,6 +623,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   hostile plugin in `test/fixtures/hostile-plugin` installed from a zip on a port of your own; its tab
   lists every escape it tried, and every line must say blocked. `test/fixtures/throws-plugin` shows the
   page starting normally with a plugin that throws at load.
+  `node scripts/plugin-check.mjs [chrome|edge|<path>]` does this check: the hostile plugin's tab and views, files that leave the
+  function around them, then that Free to Share, Subtitles and Cast and facts start and answer (every site is stubbed, no bridge).
+  By hand, never in CI. Without a bridge the three `mote.health.check` lines are blocked for want of one: they need a stand-in.
 * **Source definitions**: every definition needs fixtures (saved answers + expected rows) in its plugin's
   `fixtures/`; `npm run plugins` runs them. Build hostile definitions and answers in the test
   (`test/source-run.test.js`). `node scripts/plugin.mjs live …` asks a real site; never in CI or tests.

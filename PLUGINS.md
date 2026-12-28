@@ -18,7 +18,9 @@ metadata fields and the tooling are in [SOURCES.md](SOURCES.md).
 A plugin is untrusted code. It runs in a **Worker inside a sandboxed iframe**
 (`sandbox="allow-scripts"`, an opaque origin) whose Content-Security-Policy forbids every network
 request, `eval` and loading scripts (`js/plugin-sandbox.js`). Before the plugin's code runs, the worker's
-network, storage and worker constructors are removed (`js/plugin-runtime.js`). So a plugin:
+network, storage and worker constructors are removed, and so are the parts of `navigator` that lead to storage,
+locks, devices, permissions and the connection (`js/plugin-runtime.js`). What `navigator` says about the browser and the
+computer stays readable, as for any web page: `userAgent`, `userAgentData`, `language`, `hardwareConcurrency`, `gpu` and the like. So a plugin:
 
 * cannot read or change the page, its DOM, its address (the share link in the fragment), its storage,
   its service worker or its caches, or another plugin;

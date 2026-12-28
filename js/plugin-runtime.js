@@ -20,7 +20,19 @@ export function lockdown (g) {
     if (k in g) { try { Object.defineProperty(g, k, { value: undefined, writable: false, configurable: false }) } catch { /* nothing more to do */ } }
   }
   if (g.URL) { try { delete g.URL.createObjectURL; delete g.URL.revokeObjectURL } catch { /* not there */ } }
-  if (g.navigator) { try { Object.defineProperty(g.navigator, 'storage', { value: undefined }) } catch { /* not there */ } }
+  // The navigator is found by its getter on the global's prototypes, not by its name: a plugin's file can take that name.
+  // What it offers sits on prototypes of its own, where a plugin would find it again if only the object hid it.
+  const nav = ['storage', 'storageBuckets', 'locks', 'serviceWorker', 'usb', 'hid', 'serial', 'permissions', 'connection']
+  for (let o = g; o; o = Object.getPrototypeOf(o)) {
+    const d = Object.getOwnPropertyDescriptor(o, 'navigator')
+    let n
+    try { n = d && (d.get ? d.get.call(g) : d.value) } catch { /* not this one's */ }
+    if (n === null || (typeof n !== 'object' && typeof n !== 'function')) continue
+    for (let p = n; p; p = Object.getPrototypeOf(p)) {
+      for (const k of nav) if (Object.prototype.hasOwnProperty.call(p, k)) { try { delete p[k] } catch { /* non-configurable: shadowed below */ } }
+    }
+    for (const k of nav) if (k in n) { try { Object.defineProperty(n, k, { value: undefined, writable: false, configurable: false }) } catch { /* nothing more to do */ } }
+  }
 }
 
 /**

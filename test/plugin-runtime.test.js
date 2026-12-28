@@ -23,6 +23,11 @@ describe('plugin-runtime: lockdown', () => {
     expect(g.URL).toEqual({ other: 1 })
     expect(g.navigator.storage).toBeUndefined()
     lockdown({}) // nothing there: nothing to do
+    // a getter that throws, and a name that cannot be deleted
+    const locks = Object.defineProperty({}, 'locks', { value: {}, configurable: false })
+    const odd = Object.create(Object.defineProperty({}, 'navigator', { get () { throw new Error('no') } }), { navigator: { value: Object.create(locks) } })
+    lockdown(odd)
+    expect(odd.navigator.locks).toBeUndefined()
     const frozen = Object.freeze({ URL: Object.freeze({ createObjectURL () {} }), navigator: Object.freeze({}) })
     expect(() => lockdown(frozen)).not.toThrow()
   })
