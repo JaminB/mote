@@ -2,8 +2,10 @@
 //! every user of a computer, and `Origin` is only what a program says of itself, so what is handed out without
 //! the token has to ask the system whose the other end is.
 //!
-//! Linux and Windows keep a table of connections with their owner. Whatever cannot be read, is there twice or
-//! does not stand still is a refusal. Not told apart: programs of the same user, a sandboxed one among them; and
+//! Linux and Windows keep a table of connections with their owner. On Windows that is the process that made the
+//! socket, whoever has it now, and a process number is given again once its process is gone: so the owner has to
+//! be running, and to be older than its connection. Whatever cannot be read, is there twice or does not stand
+//! still is a refusal. Not told apart: programs of the same user, a sandboxed one among them; and
 //! what comes through a relay (a proxy, a tunnel, a forward) is the relay's.
 //!
 //! Nothing calls this yet: the listener that needs it comes later (issue 173).
@@ -27,6 +29,10 @@ pub enum No {
     Twin,
     /// The owner could not be asked: it is gone, or closed to this user.
     Closed,
+    /// The owner started after the connection was made: another process had that number.
+    Younger,
+    /// The bridge's own: it asks nothing of itself, so something was sent through it.
+    Bridge,
     /// Another user's.
     Other,
     /// Another row at the second look.
@@ -43,6 +49,8 @@ impl No {
             No::Several => "the connection is in the table more than once",
             No::Twin => "the IPv6 table has these ports too",
             No::Closed => "the program could not be asked whose it is",
+            No::Younger => "the program is younger than its connection",
+            No::Bridge => "the connection is the bridge's own",
             No::Other => "the program is another user's",
             No::Changed => "the connection changed owners meanwhile",
         }
@@ -58,21 +66,33 @@ struct Row {
     stands: bool,
     /// Linux: the user. Windows: the process.
     owner: u32,
-    /// Linux: the socket's number, 0 for one that nobody has any more. Windows has none: 1.
+    /// Linux: the socket's number, 0 for one that nobody has any more. Windows: when it was made, 0 when that is
+    /// not known.
     socket: u64,
 }
 
 /// Local and remote port of a row in the IPv6 table.
 type Ports = (u16, u16);
 
+/// Whose a row is.
+struct Owner<H> {
+    /// Keeps the owner from being replaced by another with the same number.
+    held: H,
+    /// This user's.
+    mine: bool,
+    /// Windows: when the process started, in the time of `Row::socket`, 0 when that is not known.
+    started: Option<u64>,
+}
+
 /// What is asked of the system.
 trait System {
-    /// Keeps the owner from being replaced by another with the same number.
     type Held;
     fn v4(&self) -> Option<Vec<Row>>;
     fn v6(&self) -> Option<Vec<Ports>>;
-    /// The owner of a row, held, and whether it is this user's; `None`: it cannot be asked.
-    fn hold(&self, owner: u32) -> Option<(Self::Held, bool)>;
+    /// Whether this very process has that socket; `None`: not known.
+    fn own(&self, row: &Row) -> Option<bool>;
+    /// `None`: it cannot be asked, or is gone.
+    fn hold(&self, owner: u32) -> Option<Owner<Self::Held>>;
 }
 
 /// The one row of the end that asked.
@@ -104,13 +124,20 @@ fn check(system: &impl System, asker: SocketAddr, door: SocketAddr) -> Result<()
         return Err(No::Place);
     }
     let first = row(system, asker, door)?;
-    let (held, mine) = system.hold(first.owner).ok_or(No::Closed)?;
-    if !mine {
+    if system.own(&first).ok_or(No::Unread)? {
+        return Err(No::Bridge);
+    }
+    let owner = system.hold(first.owner).ok_or(No::Closed)?;
+    if !owner.mine {
         return Err(No::Other);
+    }
+    // at the same tick is not told apart, and no browser asks in the tick it starts in
+    if owner.started.is_some_and(|t| t == 0 || t >= first.socket) {
+        return Err(No::Younger);
     }
     // while it is held, its number is nobody else's
     let again = row(system, asker, door)?;
-    drop(held);
+    drop(owner.held);
     if again == first {
         Ok(())
     } else {
@@ -183,11 +210,37 @@ mod proc {
             .map(|f| Some((end(f.get(1)?, 32)?.1, end(f.get(2)?, 32)?.1)))
             .collect()
     }
+
+    /// A kernel without IPv6 has no such file (`row` has read the other one by then); every other failure is one.
+    pub fn v6_file(read: std::io::Result<String>) -> Option<Vec<Ports>> {
+        match read {
+            Ok(text) => v6(&text),
+            Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
+        }
+    }
+
+    /// Whether `links`, what the files a process has open are, name the socket. One that was closed meanwhile is
+    /// `NotFound`.
+    pub fn has(
+        links: impl Iterator<Item = std::io::Result<std::path::PathBuf>>,
+        socket: u64,
+    ) -> Option<bool> {
+        let name = format!("socket:[{socket}]");
+        for l in links {
+            match l {
+                Ok(p) if p.as_os_str() == name.as_str() => return Some(true),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        Some(false)
+    }
 }
 
 #[cfg(target_os = "linux")]
 mod os {
-    use super::{proc, Ports, Row, System};
+    use super::{proc, Owner, Ports, Row, System};
 
     pub struct This;
 
@@ -197,12 +250,23 @@ mod os {
             proc::v4(&std::fs::read_to_string("/proc/net/tcp").ok()?)
         }
         fn v6(&self) -> Option<Vec<Ports>> {
-            proc::v6(&std::fs::read_to_string("/proc/net/tcp6").ok()?)
+            proc::v6_file(std::fs::read_to_string("/proc/net/tcp6"))
         }
-        fn hold(&self, owner: u32) -> Option<((), bool)> {
+        fn own(&self, row: &Row) -> Option<bool> {
+            let open = std::fs::read_dir("/proc/self/fd").ok()?;
+            proc::has(
+                open.map(|f| f.and_then(|f| std::fs::read_link(f.path()))),
+                row.socket,
+            )
+        }
+        fn hold(&self, owner: u32) -> Option<Owner<()>> {
             // SAFETY: it takes nothing and cannot fail.
             let me = unsafe { libc::geteuid() };
-            (owner != proc::NOBODY).then_some(((), owner == me))
+            (owner != proc::NOBODY).then_some(Owner {
+                held: (),
+                mine: owner == me,
+                started: None,
+            })
         }
     }
 }
@@ -214,9 +278,10 @@ mod table {
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     const ESTABLISHED: u32 = 5;
-    /// Bytes of a `MIB_TCPROW_OWNER_PID` and of a `MIB_TCP6ROW_OWNER_PID`.
-    const V4: usize = 24;
-    const V6: usize = 56;
+    /// Where the first row lies, and the bytes of each: `MIB_TCPROW_OWNER_MODULE` begins with a
+    /// `MIB_TCPROW_OWNER_PID` and has the time behind it; of IPv6 a `MIB_TCP6ROW_OWNER_PID` is enough.
+    const V4: (usize, usize) = (8, 160);
+    const V6: (usize, usize) = (4, 56);
 
     fn number(b: &[u8], at: usize) -> Option<u32> {
         Some(u32::from_ne_bytes(b.get(at..at + 4)?.try_into().ok()?))
@@ -228,10 +293,10 @@ mod table {
     }
 
     /// The rows: their count comes first. A table shorter than it says is none.
-    fn rows(b: &[u8], size: usize) -> Option<std::slice::ChunksExact<'_, u8>> {
+    fn rows(b: &[u8], (first, size): (usize, usize)) -> Option<std::slice::ChunksExact<'_, u8>> {
         let n = usize::try_from(number(b, 0)?).ok()?;
-        let end = n.checked_mul(size)?.checked_add(4)?;
-        Some(b.get(4..end)?.chunks_exact(size))
+        let end = n.checked_mul(size)?.checked_add(first)?;
+        Some(b.get(first..end)?.chunks_exact(size))
     }
 
     pub fn v4(b: &[u8]) -> Option<Vec<Row>> {
@@ -246,7 +311,7 @@ mod table {
                     to: at(r, 12)?,
                     stands: number(r, 0)? == ESTABLISHED,
                     owner: number(r, 20)?,
-                    socket: 1,
+                    socket: u64::from_ne_bytes(r.get(24..32)?.try_into().ok()?),
                 })
             })
             .collect()
@@ -261,15 +326,17 @@ mod table {
 
 #[cfg(windows)]
 mod os {
-    use super::{table, Ports, Row, System};
+    use super::{table, Owner, Ports, Row, System};
     use std::ffi::c_void;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::ptr::null_mut;
 
     const AF_INET: u32 = 2;
     const AF_INET6: u32 = 23;
-    /// `TCP_TABLE_OWNER_PID_CONNECTIONS`: without the listening ones.
-    const CONNECTIONS: u32 = 4;
+    /// `TCP_TABLE_OWNER_PID_CONNECTIONS` and `TCP_TABLE_OWNER_MODULE_CONNECTIONS`: without the listening ones.
+    const PIDS: u32 = 4;
+    const PIDS_AND_TIMES: u32 = 7;
+    const STILL_ACTIVE: u32 = 259;
     const TOO_SMALL: u32 = 122;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const TOKEN_QUERY: u32 = 8;
@@ -291,6 +358,14 @@ mod os {
     extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> RawHandle;
         fn GetCurrentProcess() -> RawHandle;
+        fn GetExitCodeProcess(process: RawHandle, code: *mut u32) -> i32;
+        fn GetProcessTimes(
+            process: RawHandle,
+            created: *mut [u32; 2],
+            exited: *mut [u32; 2],
+            kernel: *mut [u32; 2],
+            user: *mut [u32; 2],
+        ) -> i32;
     }
 
     #[link(name = "advapi32")]
@@ -308,23 +383,37 @@ mod os {
     }
 
     /// The table grows between being measured and being read, so a few tries.
-    fn read(family: u32) -> Option<Vec<u8>> {
-        let mut len = 16 * 1024u32;
+    fn read(family: u32, class: u32) -> Option<Vec<u8>> {
+        let mut len = 32 * 1024u32;
         for _ in 0..5 {
             // as numbers, so that it lies as the table wants it
-            let mut buf = vec![0u32; (len as usize).div_ceil(4)];
-            len = u32::try_from(buf.len() * 4).ok()?;
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            len = u32::try_from(buf.len() * 8).ok()?;
             // SAFETY: `buf` has `len` bytes, and both live through the call.
             let r = unsafe {
-                GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut len, 0, family, CONNECTIONS, 0)
+                GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut len, 0, family, class, 0)
             };
             match r {
                 0 => return Some(buf.iter().flat_map(|n| n.to_ne_bytes()).collect()),
-                TOO_SMALL => len = len.checked_add(4 * 1024)?,
+                TOO_SMALL => len = len.checked_add(16 * 1024)?,
                 _ => return None,
             }
         }
         None
+    }
+
+    /// When a process started, in the 100 ns of a `FILETIME`; `None`: it is over. One whose handle somebody still
+    /// has can be opened after that.
+    fn started(process: RawHandle) -> Option<u64> {
+        let mut code = 0;
+        let [mut created, mut exited, mut kernel, mut user] = [[0u32; 2]; 4];
+        // SAFETY: `process` is open for as long as the caller has it, and the rest live through the calls.
+        let ok = unsafe {
+            GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0
+                && GetExitCodeProcess(process, &mut code) != 0
+        };
+        let [low, high] = created.map(u64::from);
+        (ok && code == STILL_ACTIVE).then_some(high << 32 | low)
     }
 
     /// The user a process runs as: its SID's bytes.
@@ -369,12 +458,15 @@ mod os {
     impl System for This {
         type Held = OwnedHandle;
         fn v4(&self) -> Option<Vec<Row>> {
-            table::v4(&read(AF_INET)?)
+            table::v4(&read(AF_INET, PIDS_AND_TIMES)?)
         }
         fn v6(&self) -> Option<Vec<Ports>> {
-            table::v6(&read(AF_INET6)?)
+            table::v6(&read(AF_INET6, PIDS)?)
         }
-        fn hold(&self, pid: u32) -> Option<(OwnedHandle, bool)> {
+        fn own(&self, row: &Row) -> Option<bool> {
+            Some(row.owner == std::process::id())
+        }
+        fn hold(&self, pid: u32) -> Option<Owner<OwnedHandle>> {
             // SAFETY: plain numbers go in.
             let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
             if h.is_null() {
@@ -385,7 +477,12 @@ mod os {
             // SAFETY: it takes nothing; what it returns needs no closing.
             let me = user(unsafe { GetCurrentProcess() })?;
             let mine = user(h.as_raw_handle())? == me;
-            Some((h, mine))
+            let started = Some(started(h.as_raw_handle())?);
+            Some(Owner {
+                held: h,
+                mine,
+                started,
+            })
         }
     }
 }
@@ -430,6 +527,9 @@ mod tests {
         v6: Option<Vec<Ports>>,
         /// `None`: a process that cannot be opened.
         mine: fn(u32) -> Option<bool>,
+        /// `honest`'s connections are from 7.
+        started: Option<u64>,
+        own: Option<bool>,
         seen: Cell<usize>,
     }
 
@@ -439,6 +539,8 @@ mod tests {
                 looks: vec![Some(honest())],
                 v6: Some(vec![(50_000, 443), (631, 0)]),
                 mine: |o| Some(o == ME),
+                started: None,
+                own: Some(false),
                 seen: Cell::new(0),
             }
         }
@@ -453,8 +555,15 @@ mod tests {
         fn v6(&self) -> Option<Vec<Ports>> {
             self.v6.clone()
         }
-        fn hold(&self, owner: u32) -> Option<((), bool)> {
-            (self.mine)(owner).map(|m| ((), m))
+        fn own(&self, _: &Row) -> Option<bool> {
+            self.own
+        }
+        fn hold(&self, owner: u32) -> Option<Owner<()>> {
+            (self.mine)(owner).map(|mine| Owner {
+                held: (),
+                mine,
+                started: self.started,
+            })
         }
     }
 
@@ -502,6 +611,58 @@ mod tests {
         assert_eq!(asked(&f), Err(No::Closed));
         f.mine = |_| Some(true);
         assert_eq!(asked(&f), Ok(()));
+    }
+
+    /// Its number was another process's when the connection was made.
+    #[test]
+    fn a_process_younger_than_its_connection_is_refused() {
+        let from = |started| {
+            asked(&Fake {
+                started: Some(started),
+                ..Default::default()
+            })
+        };
+        assert_eq!(from(6), Ok(()));
+        for t in [7, 8, u64::MAX, 0] {
+            assert_eq!(from(t), Err(No::Younger), "{t}");
+        }
+        // no time of the connection
+        let mut f = looks(vec![Some(with(|r| r.socket = 0))]);
+        f.started = Some(6);
+        assert_eq!(asked(&f), Err(No::Missing));
+    }
+
+    #[test]
+    fn the_bridge_itself_is_refused() {
+        for (own, why) in [(Some(true), No::Bridge), (None, No::Unread)] {
+            let f = Fake {
+                own,
+                ..Default::default()
+            };
+            assert_eq!(asked(&f), Err(why));
+        }
+    }
+
+    #[test]
+    fn linux_without_ipv6_and_what_a_process_has_open() {
+        use std::io::{Error, ErrorKind};
+        let no = |k: ErrorKind| Err(Error::from(k));
+        assert_eq!(proc::v6_file(Ok(HEAD.into())), Some(vec![]));
+        assert_eq!(proc::v6_file(no(ErrorKind::NotFound)), Some(vec![]));
+        assert_eq!(proc::v6_file(no(ErrorKind::PermissionDenied)), None);
+        assert_eq!(proc::v6_file(Ok(String::new())), None);
+
+        let has = |l: Vec<std::io::Result<&str>>| {
+            proc::has(l.into_iter().map(|p| p.map(Into::into)), 777)
+        };
+        assert_eq!(has(vec![Ok("/x"), Ok("socket:[777]")]), Some(true));
+        let others = vec![
+            Ok("socket:[7777]"),
+            Err(ErrorKind::NotFound.into()),
+            Ok("pipe:[777]"),
+        ];
+        assert_eq!(has(others), Some(false));
+        assert_eq!(has(vec![Err(ErrorKind::PermissionDenied.into())]), None);
     }
 
     #[test]
@@ -634,16 +795,23 @@ mod tests {
             ]
             .concat()
         };
+        // the time, and what Windows keeps for itself
+        let row4 = |state, from, to, pid| {
+            [
+                &row4(state, from, to, pid)[..],
+                &7u64.to_ne_bytes(),
+                &[9; 128],
+            ]
+            .concat()
+        };
         let rows = [row4(5, 50_000, 16_683, ME), row4(8, 50_001, 16_683, 4)].concat();
-        let table = |count: u32, rows: &[u8]| [&n(count)[..], rows].concat();
+        let table = |count: u32, rows: &[u8]| [&n(count)[..], &[0xEE; 4], rows].concat();
         let t = table::v4(&table(2, &rows)).unwrap();
-        let mut mine = of(ASKER, DOOR, ME);
-        mine.socket = 1;
-        assert_eq!(t[0], mine);
+        assert_eq!(t[0], of(ASKER, DOOR, ME));
         assert_eq!((t.len(), t[1].stands, t[1].owner), (2, false, 4));
         // the buffer is longer than the table
         assert_eq!(table::v4(&table(1, &rows)).unwrap().len(), 1);
-        assert_eq!(table::v4(&n(0)), Some(vec![]));
+        assert_eq!(table::v4(&table(0, &[])), Some(vec![]));
         for bad in [vec![], vec![0; 3], table(3, &rows), table(u32::MAX, &rows)] {
             assert_eq!(table::v4(&bad), None);
         }
@@ -659,29 +827,165 @@ mod tests {
             &n(ME),
         ]
         .concat();
-        assert_eq!(table::v6(&table(1, &row6)), Some(vec![(50_000, 16_683)]));
-        assert_eq!(table::v6(&table(2, &row6)), None);
+        let table = |count: u32| [&n(count)[..], &row6].concat();
+        assert_eq!(table::v6(&table(1)), Some(vec![(50_000, 16_683)]));
+        assert_eq!(table::v6(&table(2)), None);
     }
 
     /// The real tables.
     #[cfg(any(target_os = "linux", windows))]
     mod live {
         use super::*;
+        use std::io::Read;
         use std::net::{TcpListener, TcpStream};
+        use std::process::{Child, Command, Stdio};
 
+        const CHILD: &str = "MOTE_OWNER_CHILD";
+
+        /// This test program again, as `child` below.
+        fn again(what: &str) -> Child {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "owner::tests::live::child"])
+                .env(CHILD, what)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        }
+
+        /// Not a test: what `again` starts.
         #[test]
-        fn this_program_is_its_own_users() {
+        fn child() {
+            let Ok(what) = std::env::var(CHILD) else {
+                return;
+            };
+            let (what, n) = what.split_once(' ').unwrap();
+            let until_closed = |mut s: TcpStream| drop(s.read(&mut [0]));
+            match what {
+                "ask" => until_closed(TcpStream::connect(format!("127.0.0.1:{n}")).unwrap()),
+                #[cfg(windows)]
+                "hand" => {
+                    use std::os::windows::io::AsRawSocket;
+                    #[link(name = "kernel32")]
+                    extern "system" {
+                        fn SetHandleInformation(h: usize, mask: u32, flags: u32) -> i32;
+                    }
+                    let s = TcpStream::connect(format!("127.0.0.1:{n}")).unwrap();
+                    let h = s.as_raw_socket();
+                    // SAFETY: `s` is open; 1 is `HANDLE_FLAG_INHERIT`.
+                    assert_ne!(unsafe { SetHandleInformation(h as usize, 1, 1) }, 0);
+                    again(&format!("have {h}"));
+                }
+                #[cfg(windows)]
+                "have" => {
+                    use std::os::windows::io::FromRawSocket;
+                    // the first use of a socket sets the library up
+                    drop(TcpListener::bind("127.0.0.1:0"));
+                    // SAFETY: inherited, and nobody else's in this process.
+                    until_closed(unsafe { TcpStream::from_raw_socket(n.parse().unwrap()) });
+                }
+                _ => panic!("{what}"),
+            }
+        }
+
+        /// A listener, and who came to it from a program that does `what`.
+        fn visit(what: &str) -> (Child, TcpStream, SocketAddr, SocketAddr) {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             let door = l.local_addr().unwrap();
-            let asks = TcpStream::connect(door).unwrap();
-            let (_kept, asker) = l.accept().unwrap();
+            let c = again(&format!("{what} {}", door.port()));
+            let (kept, asker) = accept(&l);
+            (c, kept, asker, door)
+        }
+
+        fn accept(l: &TcpListener) -> (TcpStream, SocketAddr) {
+            l.set_nonblocking(true).unwrap();
+            let t = std::time::Instant::now();
+            loop {
+                match l.accept() {
+                    Ok(c) => return c,
+                    Err(_) if t.elapsed().as_secs() < 60 => {
+                        std::thread::sleep(std::time::Duration::from_millis(50))
+                    }
+                    Err(e) => panic!("nobody came: {e}"),
+                }
+            }
+        }
+
+        #[test]
+        fn another_program_of_this_user_is_let_in() {
+            let (mut c, _kept, asker, door) = visit("ask");
             assert_eq!(ours(asker, door), Ok(()));
             // one that is not there
             let mut wrong = asker;
             wrong.set_port(door.port());
             assert_eq!(ours(wrong, door), Err(No::Missing));
-            drop(asks);
-            assert_eq!(ours(asker, door), Err(No::Missing), "closed meanwhile");
+            c.kill().unwrap();
+            c.wait().unwrap();
+            let r = ours(asker, door);
+            assert!(matches!(r, Err(No::Missing | No::Closed)), "gone: {r:?}");
+        }
+
+        #[test]
+        fn this_program_itself_is_not() {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let door = l.local_addr().unwrap();
+            let _asks = TcpStream::connect(door).unwrap();
+            let (_kept, asker) = l.accept().unwrap();
+            assert_eq!(ours(asker, door), Err(No::Bridge));
+        }
+
+        /// The table goes on naming the process that made the socket.
+        #[cfg(windows)]
+        #[test]
+        fn a_socket_handed_on_by_a_program_that_is_gone_is_refused() {
+            let (mut c, kept, asker, door) = visit("hand");
+            assert!(c.wait().unwrap().success());
+            let SocketAddr::V4(from) = asker else {
+                panic!()
+            };
+            let row = |pid| {
+                let t = os::This.v4().unwrap();
+                t.into_iter()
+                    .find(|r| r.from == from && r.stands && r.owner == pid)
+            };
+            assert!(row(c.id()).is_some(), "it stands, and names the first one");
+            assert_eq!(ours(asker, door), Err(No::Closed), "over, but still known");
+            drop(c);
+            assert_eq!(ours(asker, door), Err(No::Closed), "forgotten");
+            drop(kept);
+        }
+
+        /// The real times, with a later process in the place of the one that made the connection.
+        #[cfg(windows)]
+        #[test]
+        fn a_number_given_again_is_refused() {
+            struct Again(SocketAddr, u32);
+            impl System for Again {
+                type Held = <os::This as System>::Held;
+                fn v4(&self) -> Option<Vec<Row>> {
+                    let mut t = os::This.v4()?;
+                    for r in t.iter_mut().filter(|r| SocketAddr::V4(r.from) == self.0) {
+                        r.owner = self.1;
+                    }
+                    Some(t)
+                }
+                fn v6(&self) -> Option<Vec<Ports>> {
+                    os::This.v6()
+                }
+                fn own(&self, row: &Row) -> Option<bool> {
+                    os::This.own(row)
+                }
+                fn hold(&self, owner: u32) -> Option<Owner<Self::Held>> {
+                    os::This.hold(owner)
+                }
+            }
+            let (first, _one, asker, door) = visit("ask");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let (later, _two, ..) = visit("ask");
+            let named = |c: &Child| check(&Again(asker, c.id()), asker, door);
+            assert_eq!(named(&first), Ok(()));
+            assert_eq!(named(&later), Err(No::Younger));
         }
 
         /// CI has another account and says how to connect as it, with `PORT` for the port.
@@ -695,17 +999,7 @@ mod tests {
                 .args(["-c", &how.replace("PORT", &door.port().to_string())])
                 .spawn()
                 .unwrap();
-            l.set_nonblocking(true).unwrap();
-            let t = std::time::Instant::now();
-            let (kept, asker) = loop {
-                match l.accept() {
-                    Ok(c) => break c,
-                    Err(_) if t.elapsed().as_secs() < 60 => {
-                        std::thread::sleep(std::time::Duration::from_millis(50))
-                    }
-                    Err(e) => panic!("nobody came: {e}"),
-                }
-            };
+            let (kept, asker) = accept(&l);
             let r = ours(asker, door);
             println!("another account: {r:?}");
             drop(kept);

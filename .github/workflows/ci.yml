@@ -99,13 +99,22 @@ jobs:
           $env:MOTE_OTHER_PASS = $pass
           $env:MOTE_OTHER_USER = 'pwsh -NoProfile -File "$RUNNER_TEMP/other.ps1" PORT'
           cargo test --locked owner:: -- --ignored --nocapture
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # and the other tests as that account, which is no administrator: the tables must say as much to it
+          $exe = cargo test --locked --no-run --message-format=json | ConvertFrom-Json |
+            Where-Object { $_.executable -and $_.profile.test } | Select-Object -First 1 -ExpandProperty executable
+          Copy-Item $exe C:\Users\Public\owner-test.exe
+          $who = [pscredential]::new("$env:COMPUTERNAME\moteother", $secret)
+          $out = "$env:RUNNER_TEMP\plain.txt"
+          Start-Process C:\Users\Public\owner-test.exe -Credential $who -WorkingDirectory C:\Users\Public -ArgumentList 'owner::' -RedirectStandardOutput $out -Wait
+          Get-Content $out
+          if (-not (Select-String -Quiet 'test result: ok\. [1-9]' $out)) { exit 1 }
 
   # Publishes the static page to GitHub Pages once every check has passed, on main only.
   deploy:
     name: Deploy to GitHub Pages
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [web, bridge]
+    needs: [web, bridge, owner-windows]
     runs-on: ubuntu-latest
     permissions:
       pages: write
