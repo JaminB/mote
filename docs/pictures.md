@@ -5,7 +5,7 @@ You can add pictures to the [playing view](playing.md#pictures-that-move) with a
 This page is for people who write such a file. How to install a plugin is in [Plugins and sources](plugins.md).
 
 > [!NOTE]
-> The drawing has been tested without a browser only. How a picture looks and how smoothly it runs, in a browser or on a phone, has not been checked yet.
+> The two examples below have been tried in Chrome on a PC. How smoothly a picture runs on a phone, and how it looks in Firefox and Safari, has not been checked yet.
 
 ## Make your first one
 
