@@ -265,20 +265,6 @@
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
-          "id": "DuckandC1951",
-          "title": "Duck and Cover",
-          "year": 1951,
-          "studio": "Archer Productions",
-          "runtime": 555,
-          "language": "en",
-          "summary": "Bert the Turtle shows children what to do in an atomic attack. In the National Film Registry since 2004.",
-          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
-          "poster": "https://archive.org/cors/DuckandC1951/__ia_thumb.jpg",
-          "url": "https://archive.org/details/DuckandC1951",
-          "infoHash": "14680b9d2dc2332852c45d4cbc5ea34c2f1c8797",
-          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
-        },
-        {
           "id": "SpotNews1937",
           "title": "Spot News",
           "year": 1937,
