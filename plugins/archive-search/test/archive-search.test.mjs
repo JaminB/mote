@@ -33,11 +33,17 @@ describe('archive-search: the definition against saved answers', () => {
     expect(Object.keys(pkg.sources)).toEqual(['openmovies', 'classics', 'etree', 'archive'])
   })
   it('says of every film written down why it may be shared, and names its torrent', () => {
-    for (const f of [...pkg.sources.openmovies.lists.open.items, ...pkg.sources.classics.lists.classics.items]) {
-      expect(f.license, f.title).toMatch(/^Public domain in the United States|^https:\/\/creativecommons\.org\/licenses\//)
+    const { classics, prelinger, audiobooks } = pkg.sources.classics.lists
+    for (const f of [...pkg.sources.openmovies.lists.open.items, ...classics.items, ...prelinger.items, ...audiobooks.items]) {
+      expect(f.license, f.title).toMatch(/^Public domain in the United States|^Given to the public domain by the Prelinger|^https:\/\/creativecommons\.org\/licenses\//)
       expect(f.infoHash, f.title).toMatch(/^[0-9a-f]{40}$/)
-      expect(f.imdb, f.title).toMatch(/^tt\d+$/)
+      expect(f.imdb || f.poster, f.title).toMatch(/^tt\d+$|^https:\/\/archive\.org\/cors\//)
     }
+    for (const l of [classics, prelinger, audiobooks]) expect(l.about).toMatch(/sharing.*looked.*\b20\d\d\b/) // when it was looked at is said
+  })
+  it('has no title twice', () => {
+    const items = Object.values(pkg.sources.classics.lists).flatMap(l => l.items)
+    for (const k of ['id', 'title', 'infoHash']) expect(new Set(items.map(f => f[k])).size).toBe(items.length)
   })
   it('reads etree\'s feed on a press only and at most every half hour', () => {
     expect(pkg.sources.etree.lists.concerts).toMatchObject({ onPress: true, reuse: 1800, bridge: true })
@@ -91,7 +97,7 @@ describe('archive-search: in the host', () => {
     expect(new URL(net.asked[0]).searchParams.get('q')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:audio AND NOT collection:librivoxaudio AND licenseurl:(*publicdomain* OR *creativecommons.org\\/licenses*) AND NOT access-restricted-item:true AND btih:*')
     p.close()
   })
-  it('opens its tab without asking any site; a film is played with the torrent the Archive has today', async () => {
+  it('opens its tab without a request for its titles; a film is played with the torrent the Archive has today', async () => {
     const net = served(answer('classics-detail-1.json'))
     const deps = fakeDeps()
     const played = []
@@ -105,7 +111,12 @@ describe('archive-search: in the host', () => {
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     check(v, { hosts: pkg.manifest.hosts, own: true })
-    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.count, c.portrait])).toEqual([['open movies', 3, true], ['classic films', 7, true]])
+    expect(v.children.filter(c => c.type === 'shelf').map(c => [c.title, c.portrait])).toEqual([['open movies', true], ['classic films', true], ['Prelinger Archives', undefined], ['audiobooks', undefined]])
+    const { classics, prelinger, audiobooks } = pkg.sources.classics.lists
+    expect(v.children.filter(c => c.type === 'shelf').slice(1).map(c => c.count)).toEqual([classics, prelinger, audiobooks].map(l => l.items.length))
+    // what the README says of the pictures from archive.org
+    expect((JSON.stringify(v).match(/https:\/\/archive\.org\/cors\//g) || []).length).toBeLessThanOrEqual(16)
+    expect(v.children.find(c => c.title === 'audiobooks').square).toBe(true)
     expect(v.children.at(-1)).toMatchObject({ type: 'row', children: [{ label: 'show live concerts' }] })
     expect(net.asked).toEqual([])
     const item = await p.call('view', { tab: 'browse', path: 'item/classics/classics/suddenly' })
@@ -115,6 +126,19 @@ describe('archive-search: in the host', () => {
     await p.call('event', { tab: 'browse', event: 'play', value: { source: 'classics', list: 'classics', key: 'suddenly' } })
     expect(net.asked).toEqual(['https://archive.org/metadata/suddenly'])
     expect(played).toEqual([['Suddenly', '70ce9c26def52f376d22d9f38a8e899422a92737', 'io.github.jaminb.archive-search']])
+    p.close()
+  })
+  it('a title the search found, asked for by its id after a reload: its kind, its page and the Archive\'s trackers', async () => {
+    const book = JSON.stringify({ metadata: { identifier: 'example_book_librivox', title: 'An Example', mediatype: 'audio', collection: ['librivoxaudio', 'audio_bookspoetry'] }, files: [{ name: 'a_archive.torrent', btih: 'e'.repeat(40) }] })
+    const net = served('{"response":{"numFound":0,"docs":[]}}', book, book)
+    const deps = fakeDeps()
+    let played = null
+    deps.page = { play: async f => { played = f; return true }, changed: () => {} }
+    deps.net = { bridge: () => null, fetch: net.fetch }
+    const p = await runPlugin(pkg, { deps })
+    await p.call('event', { tab: 'browse', event: 'play', value: { source: 'archive', words: 'example', key: 'example_book_librivox' } })
+    expect(net.asked[1]).toBe('https://archive.org/metadata/example_book_librivox')
+    expect(played).toMatchObject({ kind: 'audiobook', title: 'An Example', infoHash: 'e'.repeat(40), url: 'https://archive.org/details/example_book_librivox', trackers: ['http://bt1.archive.org:6969/announce', 'http://bt2.archive.org:6969/announce'] })
     p.close()
   })
   it('a show keeps etree\'s own tracker', async () => {

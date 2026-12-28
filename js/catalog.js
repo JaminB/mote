@@ -747,7 +747,7 @@ function collections (cat, groups) {
 }
 
 export function collectionName (e) {
-  const tops = new Set((e.files || []).map(f => f.p.includes('/') ? f.p.slice(0, f.p.indexOf('/')) : ''))
+  const tops = new Set((e.files || []).filter(Boolean).map(f => f.p.includes('/') ? f.p.slice(0, f.p.indexOf('/')) : ''))
   const raw = tops.size === 1 && !tops.has('') ? [...tops][0] : (e.n || '')
   let s = clean(raw).replace(/\[[^\]]*\]/g, ' ').replace(/\(?\b(?:19|20)\d{2}\s*[-–]\s*(?:19|20)\d{2}\b\)?/g, ' ')
   let cut = s.length

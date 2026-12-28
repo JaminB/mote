@@ -305,6 +305,37 @@ describe('plugin host: a plugin end to end', () => {
   })
 })
 
+describe('plugin host: pictures for the music player', () => {
+  const scene = { mote: 'visual', id: 'one', name: 'One', layers: [{ shape: 'disc', color: 'a', x: 0.5, y: 0.5, r: 0.1 }] }
+  const pics = (over = {}) => ({ 'plugin.json': JSON.stringify({ mote: 1, id: 'org.example.v', name: 'V', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', api: 8, files: ['one.json'], permissions: ['visuals'], contributes: { visuals: ['one.json'] }, ...over }), 'one.json': JSON.stringify(scene) })
+  const granted = { permissions: ['visuals'], hosts: [] }
+  const open = async (more = {}) => { const h = createPluginHost({ store: createPluginStore(null), sandbox: () => { throw new Error('nothing may start') }, workerSource, makeApi: () => ({}), ...more }); await h.load(); return h }
+
+  it('gives them without starting anything, and none once it is off or gone', async () => {
+    const host = await open(); const pkg = await packageOf(pics())
+    expect(pkg.manifest.main).toBeNull()
+    await host.install(pkg, { source: { kind: 'zip' }, granted })
+    expect((await host.visuals('org.example.v')).map(v => v.id)).toEqual(['one'])
+    expect(host.list()[0].state).toBe('idle')
+    await host.setEnabled('org.example.v', false)
+    expect(await host.visuals('org.example.v')).toEqual([])
+    await host.setEnabled('org.example.v', true)
+    expect(await host.visuals('org.example.v')).toHaveLength(1)
+    await host.restart('org.example.v') // a press on restart: it runs nothing, and does not fail
+    await host.remove('org.example.v')
+    expect(await host.visuals('org.example.v')).toEqual([])
+  })
+  it('waits while plugins are held, and says nothing of one that was never allowed to', async () => {
+    const host = await open({ held: true }); const pkg = await packageOf(pics())
+    await host.install(pkg, { source: { kind: 'zip' }, granted })
+    expect(await host.visuals('org.example.v')).toEqual([])
+    host.release()
+    expect(await host.visuals('org.example.v')).toHaveLength(1)
+    host.get('org.example.v').rec.granted.permissions = []
+    expect(await host.visuals('org.example.v')).toEqual([])
+  })
+})
+
 describe('plugin host: lifecycle', () => {
   it('crashes a plugin that throws while loading, and does not start it again until restarted', async () => {
     run = await runPlugin(files({}, 'throw new Error("bad load")'))
@@ -825,7 +856,7 @@ describe('plugin host: the api table', () => {
     expect(() => api['events.subscribe'].fn('nothing')).toThrow('no such event')
     expect(() => api['events.subscribe'].fn('player')).toThrow('needs the "player.read" permission')
     expect(() => api['parse.links'].fn('<a>', 5)).toThrow('resolve against')
-    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 7 })
+    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 8 })
   })
 
   it('checks player arguments', async () => {

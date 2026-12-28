@@ -278,8 +278,8 @@ describe('Android’s back button', () => {
 describe('updates', () => {
   const gh = { channel: 'github', app: '0.1.0', can: ['update'] }; const play = { ...gh, channel: 'play' }
   it('what the app says is checked', () => {
-    expect(updateState({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })).toEqual({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })
-    for (const v of [null, 1, 'x', { phase: 'constructor', version: '<b>', done: 2, error: {} }]) expect(updateState(v)).toEqual({ phase: 'idle', version: null, done: null, error: null })
+    expect(updateState({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })).toEqual({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x', auto: null, at: null, named: null, dated: null, size: null })
+    for (const v of [null, 1, 'x', { phase: 'constructor', version: '<b>', done: 2, error: {} }]) expect(updateState(v)).toEqual({ phase: 'idle', version: null, done: null, error: null, auto: null, at: null, named: null, dated: null, size: null })
   })
   it('the Play version never names or links anything else', () => {
     for (const phase of ['idle', 'checking', 'latest', 'found', 'downloading', 'ready', 'failed']) {
@@ -297,12 +297,29 @@ describe('updates', () => {
     expect(at({ phase: 'checking' })).toEqual(['checking…', 'check for updates', 'update.check', true])
     expect(at({ phase: 'latest' })).toEqual(['0.1.0 is the latest', 'check for updates', 'update.check', false])
     expect(at({ phase: 'found', version: '0.2.0' })).toEqual(['0.2.0 is out', 'update to 0.2.0', 'update.install', false])
+    expect(at({ phase: 'found', version: '0.2.0', size: 23e6 })[0]).toMatch(/^0\.2\.0 is out · 2\d(\.\d+)? Mi?B$/)
+    for (const size of [0, -1, 'x', 1e99]) expect(at({ phase: 'found', version: '0.2.0', size })[0]).toBe('0.2.0 is out')
     expect(at({ phase: 'found' })).toEqual(['a new version is out', 'update', 'update.install', false])
-    expect(at({ phase: 'downloading', version: '0.2.0', done: 0.456 })[0]).toBe('downloading 0.2.0 · 45%'); expect(at({ phase: 'downloading' })[0]).toBe('downloading a new version')
-    expect(at({ phase: 'ready', version: '0.2.0' })).toEqual(['0.2.0 is ready', 'restart to finish', 'update.install', false])
+    expect(at({ phase: 'downloading', version: '0.2.0', done: 0.456 })[0]).toBe('downloading 0.2.0 · 45%. Keep Mote open.'); expect(at({ phase: 'downloading' })[0]).toBe('downloading a new version. Keep Mote open.')
+    expect(at({ phase: 'ready', version: '0.2.0' })).toEqual(['0.2.0 is ready. Android closes Mote to install it: open it again afterwards.', 'restart to finish', 'update.install', false])
+    expect(at({ phase: 'ready', version: '0.2.0', error: 'busy' })).toEqual([expect.stringMatching(/^Something still plays/), 'restart to finish', 'update.install', false])
+    expect(at({ phase: 'ready', version: '0.2.0', error: 'toString' })[0]).toMatch(/^0\.2\.0 is ready/)
     expect(at({ phase: 'failed', error: 'signature' })).toEqual(['Not signed by Mote. Nothing was changed.', 'try again', 'update.check', false])
     for (const error of [null, 'toString']) expect(at({ phase: 'failed', error })[0]).toBe('The update failed. Nothing was changed.')
     expect(updateRow(gh).text).toBe('')
+  })
+  it('the daily look and the last answer: only from an app that says them, and never in the Play version', () => {
+    const s = updateState({ phase: 'latest', auto: false, at: 5, named: '0.1.0' })
+    const r = updateRow(gh, s, ms => 'at ' + ms)
+    expect(r.auto.on).toBe(false); expect(r.auto.note).toMatch(/asks GitHub, at most once a day/); expect(r.last).toBe('Last answer: at 5, the newest was 0.1.0.')
+    expect(updateRow(gh, s).last).toMatch(/^Last answer: .+, the newest was 0\.1\.0\.$/)
+    const dated = d => updateRow(gh, updateState({ ...s, dated: d }), ms => 'at ' + ms, ms => 'day ' + ms).last
+    expect(dated('2026-12-03')).toBe('Last answer: at 5, the newest was 0.1.0 of day ' + Date.UTC(2026, 11, 3) + '.')
+    for (const d of ['2026-13-03', '3 December', '<b>', 7]) expect(dated(d)).toBe('Last answer: at 5, the newest was 0.1.0.')
+    expect(updateRow(gh, updateState({ ...s, dated: '2026-12-03' })).last).toMatch(/ 0\.1\.0 of .*2026.*\.$/)
+    for (const [h, v] of [[gh, null], [gh, { auto: 'yes', at: '5', named: '0.1.0' }], [gh, { at: 5, named: '<b>' }], [gh, { at: 1e99, named: '0.1.0' }], [play, s], [{ ...gh, can: [] }, s]]) {
+      expect(updateRow(h, updateState(v))).toEqual(expect.objectContaining({ auto: null, last: null }))
+    }
   })
 })
 
@@ -328,8 +345,8 @@ describe('the page inside the app', () => {
   })
   it('the front page of the version from Google Play leaves Subtitles out; the other one and a browser do not', () => {
     const names = m => m.plugins.list.map(p => p.name); const facts = { empty: true, installed: [] }
-    expect(names(appFrontModel(facts, 'play'))).toEqual(['Free to Share', 'Cast and facts'])
-    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts'])
+    expect(names(appFrontModel(facts, 'play'))).toEqual(['Free to Share', 'Cast and facts', 'Rings and Lanterns'])
+    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts', 'Rings and Lanterns'])
   })
   it('the bridge’s page: no start at login, its place, its updates, its own cache default', () => {
     const settings = { autostart: true, cacheLimit: null }

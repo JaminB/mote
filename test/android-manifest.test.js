@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { IDS, TEST_KEY, elements, problems, signature } from '../scripts/android-manifest.mjs'
+import { IDS, PERMISSIONS, TEST_KEY, elements, problems, signature, versions } from '../scripts/android-manifest.mjs'
 
 // as aapt2 prints a manifest (made up here, in its form)
 const ns = 'http://schemas.android.com/apk/res/android'
@@ -25,6 +25,13 @@ const permission = p => `      E: uses-permission (line=12)\n        A: ${ns}:na
 const part = (kind, exported) => `          E: ${kind} (line=20)\n            A: ${ns}:name(0x01010003)="x.Y" (Raw: "x.Y")${exported ? `\n            A: ${ns}:exported(0x01010010)=${exported}` : ''}`
 
 describe('scripts/android-manifest.mjs', () => {
+  it('knows the version by its name and its number', () => {
+    const t = (name, number) => release().replace('=1\n', `=${number}\n    A: ${ns}:versionName(0x0101021c)="${name}" (Raw: "${name}")\n`)
+    expect(versions(t('0.2.0', 2000), '0.2.0')).toEqual([])
+    for (const [name, number] of [['0.2.0', 1], ['0.2.1', 2000], ['0.1.0', 1000]]) expect(versions(t(name, number), '0.2.0')).toHaveLength(1)
+    expect(versions(release(), '0.2.0')).toHaveLength(1)
+    expect(versions(release(), 'x')).toHaveLength(1)
+  })
   it('reads elements with their attributes', () => {
     const els = elements(tree())
     expect(els.map(e => e.name)).toEqual(['manifest', 'uses-permission', 'application', 'activity'])
@@ -32,6 +39,8 @@ describe('scripts/android-manifest.mjs', () => {
   })
   it('accepts what the manifest promises', () => {
     for (const c of ['github', 'play']) for (const b of ['debug', 'release']) expect(problems(tree({ id: IDS[b] }), c, b)).toEqual([])
+    expect(PERMISSIONS.play).toEqual([]) // an updater's among them would take the app off the store
+    expect(PERMISSIONS.github).toEqual(['android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION'])
     expect(problems(release({ app: part('receiver', 'false') }), 'play', 'release')).toEqual([])
     expect(problems(release({ more: permission('android.permission.FOREGROUND_SERVICE_DATA_SYNC') }), 'play', 'release')).toEqual([])
   })
@@ -69,6 +78,9 @@ describe('scripts/android-manifest.mjs', () => {
     const own = 'ab'.repeat(32)
     expect(signature(signed(TEST_KEY), 'debug')).toEqual([])
     expect(signature(signed(own), 'release')).toEqual([])
+    expect(signature(signed(own), 'release', own)).toEqual([])
+    for (const keys of [[own], [own, 'b'.repeat(64)]]) expect(signature(signed(...keys), 'release', 'b'.repeat(64))).toEqual(['is not signed with the key named for it alone'])
+    expect(signature(signed(TEST_KEY), 'release', TEST_KEY)).toEqual(['is a release signed with the public test key'])
     for (const keys of [[TEST_KEY], [own, TEST_KEY]]) expect(signature(signed(...keys), 'release')).toEqual(['is a release signed with the public test key'])
     for (const keys of [[own], [own, TEST_KEY]]) expect(signature(signed(...keys), 'debug')).toEqual(['is not signed with the test key alone'])
     for (const b of ['debug', 'release']) expect(signature('', b)).toEqual(['is not signed'])

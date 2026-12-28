@@ -11,9 +11,14 @@ const SPARQL = 'https://query.wikidata.org/sparql'
 const WIKIDATA = 'https://www.wikidata.org/w/api.php'
 const WIKIPEDIA = 'https://en.wikipedia.org/w/api.php'
 const COMMONS = 'https://commons.wikimedia.org/w/api.php'
+// Who is asking, as Wikimedia's policy wants it (https://w.wiki/EuL5): Wikidata's query service refuses the bridge's own
+// name with a 403. Only the bridge sends it; a browser names itself. The version is plugin.json's.
+const AGENT = 'Mote-CastAndFacts/1.0.2 (https://mote.watch)'
 const URL_MAX = 3900 // Mote takes an address of 4096 characters
 const PAUSE = 60000
 const PAUSE_MAX = 30 * 60000
+const GAVE_UP = 30000
+const SECOND = new Set(['failed', 'bridge', 'error']) // not after a wait of 30 s, nor for an answer that would be the same
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const obj = v => isObj(v) ? v : {}
@@ -24,7 +29,12 @@ const id = v => Number.isInteger(v) && v > 0 && v < 1e9 ? v : null
 const enc = v => encodeURIComponent(String(v).toWellFormed()) // half a character (a name cut in an emoji) makes it throw
 const q = o => Object.entries(o).map(([k, v]) => k + '=' + enc(v)).join('&')
 
-/** A site that did not answer. why: 'failed' (no or a broken answer), 'busy' (it asked for a pause) or 'limit' (Mote's own). */
+/**
+ * A site that did not answer. why: 'failed' (it could not be reached), 'bridge' (Mote's bridge did not pass the request
+ * on), 'slow' (no answer in time), 'error' (it answered with one), 'refused' (it does not
+ * want the request: 401 or 403), 'broken' (an answer of no use), 'busy' (it asked for a pause) or
+ * 'limit' (Mote's own).
+ */
 class SourceError extends Error {
   constructor (source, why, message = why) { super(message); this.source = source; this.why = why }
 }
@@ -32,17 +42,27 @@ class SourceError extends Error {
 /**
  * fetch(req) -> Mote's net.fetch answer; queue: queue.js. A site that says "too many requests" is left alone for as
  * long as it asks: Mote does not hand over Retry-After, so the wait is read from the answer's words when it names
- * one, and otherwise starts at a minute and doubles.
+ * one, and otherwise starts at a minute and doubles. A request that failed otherwise (a bridge that is starting
+ * again, a moment without a network) is sent once more after `again` ms, before anything is said.
  */
-function makeNet ({ fetch, queue, now = Date.now }) {
+function makeNet ({ fetch, queue, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), again = 4000 }) {
   const rest = new Map() // source -> { until, ms }
-  return async function ask (source, url, { first = () => true, maxBytes = 2 * 1024 * 1024 } = {}) {
-    if (url.length > URL_MAX) throw new SourceError(source, 'failed', 'the address is too long')
+  let gaveUp = -Infinity // when a second try last failed: for a while nothing waits for one, or a screen without a network would for each site
+  return async function ask (source, url, o) {
+    try { return await once(source, url, o) } catch (err) {
+      if (!SECOND.has(err.why) || now() - gaveUp < GAVE_UP) throw err
+      await sleep(again)
+      try { return await once(source, url, o) } catch (err) { if (SECOND.has(err.why)) gaveUp = now(); throw err }
+    }
+  }
+  async function once (source, url, { first = () => true, maxBytes = 2 * 1024 * 1024 } = {}) {
+    if (url.length > URL_MAX) throw new SourceError(source, 'broken', 'the address is too long')
     const res = await queue.run(async () => {
       if (rest.get(source)?.until > now()) throw new SourceError(source, 'busy')
-      try { return await fetch({ url, as: 'text', maxBytes, timeoutMs: 30000 }) } catch (err) {
+      try { return await fetch({ url, headers: { 'user-agent': AGENT }, as: 'text', maxBytes, timeoutMs: 30000 }) } catch (err) {
         if (err && err.code === 'limit') { queue.pause(PAUSE); throw new SourceError(source, 'limit') }
-        throw new SourceError(source, 'failed', String((err && err.message) || err).slice(0, 200))
+        const said = String((err && err.message) || err).slice(0, 200) // one of Mote's fixed sentences
+        throw new SourceError(source, /^the bridge /.test(said) ? 'bridge' : /in time$/.test(said) ? 'slow' : 'failed', said)
       }
     }, first)
     const status = res && res.status
@@ -54,10 +74,11 @@ function makeNet ({ fetch, queue, now = Date.now }) {
       rest.set(source, { until: now() + ms, ms })
       throw new SourceError(source, 'busy', 'answered ' + status)
     }
-    if (status !== 200) throw new SourceError(source, 'failed', 'answered ' + String(status).slice(0, 20))
+    if (status === 401 || status === 403) throw new SourceError(source, 'refused', 'answered ' + status)
+    if (status !== 200) throw new SourceError(source, status >= 500 ? 'error' : 'broken', 'answered ' + String(status).slice(0, 20))
     rest.delete(source)
-    if (res.truncated) throw new SourceError(source, 'failed', 'the answer is too large')
-    try { return JSON.parse(res.body) } catch { throw new SourceError(source, 'failed', 'the answer is not JSON') }
+    if (res.truncated) throw new SourceError(source, 'broken', 'the answer is too large')
+    try { return JSON.parse(res.body) } catch { throw new SourceError(source, 'broken', 'the answer is not JSON') }
   }
 }
 
@@ -196,7 +217,7 @@ const CREW = { P57: 'director', P58: 'writer', P170: 'creator', P86: 'music', P3
 
 const rowsOf = (r, source) => {
   const b = obj(obj(r).results).bindings
-  if (!Array.isArray(b)) throw new SourceError(source, 'failed', 'not the answer expected')
+  if (!Array.isArray(b)) throw new SourceError(source, 'broken', 'not the answer expected')
   return arr(b, 1200)
 }
 

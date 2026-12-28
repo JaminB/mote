@@ -379,6 +379,8 @@ it). `js/source-fields.js` is the reference.
   request), then asks this plugin's own sources, each with **more**. The words are in the address, so back and reload
   bring the search again, and a title's address runs it again too, then asks for the title by its id if it is not in the
   answer. The plugin needs the `search` permission for the field. `kind:` and `year:` work as in Mote's search. The line under the field says what is searched,
+  that Mote has not checked what is found, and, for a source with a `license` among its search's `fields`, to look at a title's
+  page for it (a found title without one says **No license named in the search.**),
   and names a source of the tab's shelves that has no `search`: only what was loaded of it is looked through.
 * **The library.** Adding (or opening a new item) stores the result's fields as the plugin's note on the
   item (`{ "md": { … } }`, at most 4 KiB). Only fields marked *kept* above are stored. If the record is

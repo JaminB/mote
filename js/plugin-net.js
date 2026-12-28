@@ -121,6 +121,7 @@ function shape (r, as) {
 export const RETRY_429 = [300, 1000, 3000] // ms between tries after a 429
 // What a plugin is told when the bridge refuses: fixed sentences only. The bridge's own text is never
 // passed on (it can name a resolved address or a redirect target the plugin must not learn).
+export const BRIDGE_SILENT = 'the bridge did not answer' // it was closed, is starting again or cannot be reached
 export const REDIRECT_REFUSED = 'the site redirected outside the plugin\'s declared hosts'
 const BRIDGE_ERRORS = {
   400: 'the bridge refused the request',
@@ -153,12 +154,14 @@ export async function send (req, hosts, senders) {
     const body = { url: req.url, method: req.method, headers: req.headers, body: req.body ?? undefined, maxBytes: req.maxBytes, timeoutMs: req.timeoutMs, hosts: [...hosts].slice(0, 32) }
     // 429: every fetch slot or name lookup of the bridge is busy (shared by all plugins): wait and retry
     const sleep = senders.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)))
-    let res = await senders.bridge(body)
+    // never asked directly instead: the user may have chosen that the bridge does the asking (its address, its VPN)
+    const silent = () => { throw new PluginError('failed', BRIDGE_SILENT) }
+    let res = await senders.bridge(body).catch(silent)
     for (const wait of RETRY_429) {
       if (res.status !== 429) break
       await res.text().catch(() => '')
       await sleep(wait)
-      res = await senders.bridge(body)
+      res = await senders.bridge(body).catch(silent)
     }
     if (res.status !== 200) {
       await res.text().catch(() => '')
@@ -169,11 +172,14 @@ export async function send (req, hosts, senders) {
     try { final = new URL(url) } catch { throw new PluginError('failed', 'the bridge reported a bad final address') }
     // the bridge follows redirects to public addresses; the plugin still only gets what its hosts serve
     if (final.protocol !== 'https:' || !hostAllowed(final.hostname, hosts)) throw new PluginError('host', REDIRECT_REFUSED)
-    const { bytes, truncated } = await readCapped(res.body, req.maxBytes)
+    const { bytes, truncated } = await readCapped(res.body, req.maxBytes).catch(silent)
     const status = parseInt(res.headers.get('x-mote-status') || '0', 10)
     const dropped = [...req.dropped, ...String(res.headers.get('x-mote-dropped') || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)]
     return shape({ status, url: final.href, type: res.headers.get('x-mote-content-type') || '', bytes, truncated: truncated || res.headers.get('x-mote-truncated') === '1', dropped }, req.as)
   }
+  // a browser names itself: some ignore this header, others first ask the site whether it may be sent, and most sites say no
+  const { 'user-agent': agent, ...headers } = req.headers
+  const dropped = agent === undefined ? req.dropped : [...req.dropped, 'user-agent']
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), req.timeoutMs)
   try {
@@ -181,7 +187,7 @@ export async function send (req, hosts, senders) {
     try {
       res = await senders.fetch(req.url, {
         method: req.method,
-        headers: req.headers,
+        headers,
         body: req.body ?? undefined,
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
@@ -198,6 +204,6 @@ export async function send (req, hosts, senders) {
     try { final = new URL(res.url || req.url) } catch { final = new URL(req.url) }
     if (!hostAllowed(final.hostname, hosts)) throw new PluginError('host', REDIRECT_REFUSED)
     const { bytes, truncated } = await readCapped(res.body, req.maxBytes)
-    return shape({ status: res.status, url: final.href, type: res.headers.get('content-type') || '', bytes, truncated, dropped: req.dropped }, req.as)
+    return shape({ status: res.status, url: final.href, type: res.headers.get('content-type') || '', bytes, truncated, dropped }, req.as)
   } finally { clearTimeout(timer) }
 }

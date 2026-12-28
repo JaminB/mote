@@ -184,6 +184,43 @@ test('no network and nothing kept: says so, and try again works', () => {
     expect(await p.done()).toContain('Halina Reijn')
   })
 })
+test('a bridge that is starting again: tried once more unasked, and only a second failure is said, in its own words', async () => {
+  const real = sites().answer
+  let gone = 1
+  const bridge = async req => {
+    if (gone-- > 0) throw new TypeError('Failed to fetch')
+    const a = await real(req.url)
+    return new Response(a.body, { headers: { 'x-mote-status': String(a.status), 'x-mote-url': req.url } })
+  }
+  await using({ bridge }, async w => {
+    const v = await w.panel(sintel).done()
+    expect(v).toContain('Halina Reijn')
+    expect(v).not.toMatch(/did not answer|did not pass|Could not reach/)
+  })
+  gone = Infinity
+  await using({ bridge }, async w => {
+    const v = await w.panel(sintel).done()
+    expect(v).toContain("Mote's bridge did not pass the request on to Wikidata. It may be starting again.")
+    expect(v).not.toContain('Check the connection')
+    expect(w.log).toEqual([]) // and no site was asked without it
+  })
+})
+test('a site that wants to know who asks (Wikidata) is told, through the bridge; a refusal is said as one', async () => {
+  const real = sites().answer
+  let named = /^Mote-CastAndFacts\/\d+\.\d+\.\d+ \(https:\/\/mote\.watch\)$/
+  const bridge = async req => {
+    const no = req.url.includes('/sparql') && !named.test(req.headers['user-agent'])
+    const a = no ? { status: 403, body: '<html>Your user-agent does not conform' } : await real(req.url)
+    return new Response(a.body, { headers: { 'x-mote-status': String(a.status), 'x-mote-url': req.url } })
+  }
+  await using({ bridge }, async w => {
+    const v = await w.panel(sintel).done()
+    expect(v).toContain('Halina Reijn')
+    expect(v).not.toContain('refused')
+  })
+  named = /^nobody$/
+  await using({ bridge }, async w => expect(await w.panel(sintel).done()).toContain('Wikidata refused the request.'))
+})
 test('one site down: what arrived is shown, with what is missing', async () => {
   await using({ over: [down(/^https:\/\/en\.wikipedia/)] }, async w => {
     const v = await w.panel(sintel).done()
@@ -210,7 +247,7 @@ test('credits with no connection, a title with no cast, and one nobody knows any
     const p = w.panel(sintel)
     await p.done()
     await p.press('credits')
-    expect(await p.done()).toContain('Picture credits need a connection.')
+    expect(await p.done()).toContain('Could not reach Wikimedia Commons. Check the connection.')
   })
   await using({ over: [[/sparql/, sparql([{ i: 'http://www.wikidata.org/entity/Q1', iLabel: 'Sintel', p: 'http://www.wikidata.org/prop/P577', v: '2010-01-01T00:00:00Z', vLabel: 'x' }])]] }, async w => {
     const p = w.panel(sintel)
@@ -221,7 +258,7 @@ test('credits with no connection, a title with no cast, and one nobody knows any
 })
 test('a site that asks for a pause is left alone', () => using({ over: [[/sparql/, { status: 429, body: 'Too many requests. Please retry in 120 seconds.' }]] }, async w => {
   const p = w.panel(sintel)
-  expect(await p.done()).toContain('Could not reach Wikidata.')
+  expect(await p.done()).toContain('Wikidata asked for a pause. Try again in a few minutes.')
   await p.press('retry')
   await p.done()
   expect(w.log.length).toBe(1)

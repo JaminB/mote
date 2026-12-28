@@ -1,7 +1,7 @@
 // What enabled plugins add to the page, and the rules between them. Pure.
 //
 // Contribution points (manifest "contributes"): search providers, tabs, media types, settings, item
-// actions. Reserved for a later version: cast target providers (PLUGINS.md, "reserved").
+// actions, pictures for the music player. Reserved for a later version: cast target providers (PLUGINS.md, "reserved").
 //
 // Media types: a plugin claims a library item by annotating it with { kind: <its media id> }. The
 // claim is kept in the item itself (library.js `pa`), so the catalog places the item correctly while
@@ -11,7 +11,7 @@
 
 import { retired } from './plugin-manifest.js'
 
-export const CONTRIBUTION_POINTS = ['search', 'tabs', 'media', 'settings', 'actions']
+export const CONTRIBUTION_POINTS = ['search', 'tabs', 'media', 'settings', 'actions', 'visuals']
 export const RESERVED_POINTS = ['cast'] // documented seam; no plugin can contribute one yet
 
 // a retired one adds nothing in any state, also while its removal is pending
@@ -22,10 +22,11 @@ export const subtitlePlugins = plugins => new Set(plugins.filter(p => contributi
 
 /**
  * plugins: [{ rec, state }] in install order (plugin-host list()). Only enabled plugins whose package
- * checked out contribute anything. -> { tabs, search, media, actions }, each entry carrying pid + name.
+ * checked out contribute anything. -> { tabs, search, media, actions, visuals }, each entry carrying pid + name; visuals: the
+ * plugins that have pictures, with the package they are in.
  */
 export function contributions (plugins) {
-  const out = { tabs: [], search: [], media: [], actions: [] }
+  const out = { tabs: [], search: [], media: [], actions: [], visuals: [] }
   for (const p of plugins) {
     if (!contributing(p)) continue
     const { id, name, manifest } = p.rec
@@ -34,6 +35,7 @@ export function contributions (plugins) {
     for (const s of c.search) out.search.push({ pid: id, name, id: s.id, label: s.label })
     for (const m of c.media) out.media.push({ pid: id, name, id: m.id, label: m.label, tab: m.tab, from: m.from })
     for (const a of c.actions) out.actions.push({ pid: id, name, id: a.id, label: a.label, on: a.on })
+    if (c.visuals?.length) out.visuals.push({ pid: id, name, sha: p.rec.sha256 }) // records from before level 8 have none
   }
   return out
 }

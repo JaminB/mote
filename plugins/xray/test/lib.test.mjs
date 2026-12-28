@@ -199,3 +199,53 @@ test('no label or action changes while a title is still arriving', () => {
   const rec = { ...record('Q1'), c: [['Q2', 'Bo', 'X', 0, '']] }
   expect(labels(V.titleScreen({ ...m, rec, settling: true }))).toEqual(labels(V.titleScreen({ ...m, rec, settling: false })))
 })
+
+test('a failed request is sent once more after 4 s, and what failed is told apart', async () => {
+  const { makeNet } = require('../lib/sources.js')
+  let t = 0
+  let answers = []
+  const waits = []
+  const make = () => makeNet({ fetch: async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a }, queue: { run: job => job(), pause () {} }, now: () => t, sleep: async ms => { waits.push(ms); t += ms } })
+  const ok = { status: 200, body: '{"a":1}' }
+  const no = message => Object.assign(new Error(message), { code: 'failed' })
+  const ask = async (list, net = make()) => { answers = [...list, ok]; waits.length = 0; const r = await net('Wikidata', 'https://x').catch(e => e.why); return [r, waits.length] }
+  const gone = no('the bridge did not answer')
+  expect(await ask([gone])).toEqual([{ a: 1 }, 1])
+  expect(waits).toEqual([4000])
+  expect(await ask([gone, gone])).toEqual(['bridge', 1])
+  expect(await ask([no('the site could not be reached'), no('the site could not be reached')])).toEqual(['failed', 1])
+  expect(await ask([{ status: 502 }])).toEqual([{ a: 1 }, 1])
+  expect(await ask([{ status: 500 }, { status: 500 }])).toEqual(['error', 1])
+  // a second try would only take as long, say the same, or be what the site asked not to get
+  expect(await ask([no('the site did not answer in time')])).toEqual(['slow', 0])
+  expect(await ask([{ status: 400 }])).toEqual(['broken', 0])
+  expect(await ask([{ status: 401 }])).toEqual(['refused', 0])
+  expect(await ask([{ status: 403, body: '<html>' }])).toEqual(['refused', 0])
+  expect(await ask([{ status: 200, body: 'no' }])).toEqual(['broken', 0])
+  expect(await ask([{ status: 200, body: '{}', truncated: true }])).toEqual(['broken', 0])
+  expect(await ask([{ status: 429 }])).toEqual(['busy', 0])
+  expect(await ask([Object.assign(new Error('x'), { code: 'limit' })])).toEqual(['limit', 0])
+  // after a second failure the next ones are told at once, for half a minute
+  const net = make()
+  expect(await ask([gone, gone], net)).toEqual(['bridge', 1])
+  expect(await ask([gone], net)).toEqual(['bridge', 0])
+  t += 30000
+  expect(await ask([gone], net)).toEqual([{ a: 1 }, 1])
+})
+
+test('every request names the plugin, its version and where to ask', async () => {
+  const { makeNet } = require('../lib/sources.js')
+  const { version } = require('../plugin.json')
+  let seen
+  await makeNet({ fetch: async req => { seen = req; return { status: 200, body: '{}' } }, queue: { run: job => job(), pause () {} } })('Wikidata', 'https://x')
+  expect(seen.headers).toEqual({ 'user-agent': `Mote-CastAndFacts/${version} (https://mote.watch)` })
+})
+
+test('every reason has words of its own, and only an unknown one blames the connection', () => {
+  const V = require('../lib/views.js')
+  const said = why => JSON.stringify(V.creditsScreen({ people: [], loading: false, error: { source: 'Wikidata', why }, value: [] }))
+  const all = ['bridge', 'slow', 'error', 'refused', 'broken', 'busy', 'limit'].map(said)
+  expect(new Set(all).size).toBe(7)
+  for (const s of all) expect(s).not.toContain('Check the connection')
+  for (const why of ['failed', undefined, 'toString']) expect(said(why)).toContain('Could not reach Wikidata. Check the connection.')
+})

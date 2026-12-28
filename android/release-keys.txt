@@ -1,0 +1,2 @@
+# The public halves of the keys that sign the note about the newest version of Mote's Android app (scripts/app-release.mjs):
+# 64 hex digits a line. None yet: until the owner of Mote has made one, no release can be published.

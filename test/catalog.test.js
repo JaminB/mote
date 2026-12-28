@@ -216,6 +216,9 @@ describe('catalog: collections, artwork, edge cases', () => {
     expect(collectionName({ n: 'The.Matrix.Trilogy.1999-2003.1080p.BluRay', files: [{ p: 'a.mkv' }] })).toBe('The Matrix Trilogy')
     expect(collectionName({ n: '', files: [{ p: '1080p/a.mkv' }] })).toBe('Collection')
     expect(collectionName({ files: [{ p: 'Pack/a.mkv' }, { p: 'Other/b.mkv' }], n: 'Name [x]' })).toBe('Name')
+    // a list still being read has gaps: the name, and with it the collection's address, is the same before and after
+    const files = new Array(3); files[0] = { p: 'Pack/a.mkv' }; files[2] = { p: 'Pack/b.mkv' }
+    expect(collectionName({ files, n: 'Name', partial: true })).toBe('Pack')
   })
   it('items borrow the torrent picture only when the torrent is about them alone', () => {
     const solo = entry(['Heat (1995).mkv'], { th: 'data:heat' })

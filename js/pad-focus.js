@@ -36,7 +36,7 @@ export const PAD_TARGETS = [
   '#dock.full .ctl > .go', // the full-screen dock: play, the skips, chapters
   '#dock.full .ctl > .tp',
   '#dock.full .chap',
-  '#dock.pv > .pvhead > .ib', '#dock.pv > .pvmore > .ib', // the playing view: queue, leave, the song's menu
+  '#dock.pv .pvvis > button', '#dock.pv > .pvhead > .ib', '#dock.pv > .pvmore > .ib', // the playing view: its pictures, queue, leave, the song's menu
   '[data-pv] .btn', '[data-pv] .ptab', '[data-pv] .back', // a plugin's own view: its buttons, tabs, back,
   '.btn[data-pv]', // and a view that is one button
   '.chaps > summary', '.files details > summary' // a book's chapters and a torrent's folders, closed: a press opens them

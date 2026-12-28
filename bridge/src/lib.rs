@@ -28,6 +28,7 @@ mod install;
 mod library;
 mod licenses;
 mod meet;
+mod names;
 mod nearby;
 mod netguard;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there
@@ -45,6 +46,8 @@ mod relay_pull;
 mod remotes;
 mod settings;
 mod share;
+#[allow(dead_code)] // android/bridge-jni asks it too
+pub mod signature;
 mod space;
 mod ssdp;
 mod steady;

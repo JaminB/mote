@@ -46,7 +46,8 @@ None needs an account, a key or a login, and none needs Mote's bridge.
 | Wikipedia (English) | the texts | `en.wikipedia.org` | the name of an article |
 | Wikimedia Commons | pictures of people | `commons.wikimedia.org`, `thumb.wikimedia.org`, `upload.wikimedia.org` | the names of picture files |
 
-Each of them also sees your address (the bridge's, when it carries the request). Never sent: whole file names,
+Each of them also sees your address (the bridge's, when it carries the request). Through the bridge, a request names the
+plugin, its version and `https://mote.watch`, as Wikimedia asks of every program; without it, your browser names itself. Never sent: whole file names,
 torrents, what you watched or where you stopped.
 
 **Know what a title is.** Mote usually reads it from the file's or the folder's name, so what is sent is that part of
@@ -57,8 +58,8 @@ off before you first press **cast & facts**, and press it only on titles you wan
 
 **pictures of people** turns the pictures off.
 
-A site that does not answer is named on the screen, and what the others said is shown. One that asks for a pause is
-left alone for that long.
+A request that failed is sent once more after 4 seconds. If that fails too, the screen says what failed: the site, Mote's
+bridge, or the connection. What the other sites said is shown. A site that asks for a pause is left alone for that long.
 
 Text from Wikipedia and data from TVmaze are CC BY-SA 4.0, and are named beside the text. Wikidata is CC0. Pictures
 from Wikimedia Commons have licences of their own: **picture credits** names the file, the author and the licence of

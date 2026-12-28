@@ -1,0 +1,14 @@
+{
+  "mote": 1,
+  "id": "io.github.jaminb.visuals-example",
+  "name": "Rings and Lanterns",
+  "version": "1.0.0",
+  "description": "Two pictures for the music player, rings and lanterns, and an example of how to write your own. No code: descriptions that Mote draws itself.",
+  "author": "Mote",
+  "license": "MIT",
+  "homepage": "https://github.com/JaminB/mote/tree/main/plugins/visuals-example",
+  "api": 8,
+  "files": ["scenes/rings.json", "scenes/lanterns.json", "README.md"],
+  "permissions": ["visuals"],
+  "contributes": { "visuals": ["scenes/rings.json", "scenes/lanterns.json"] }
+}

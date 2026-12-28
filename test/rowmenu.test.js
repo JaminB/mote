@@ -44,6 +44,13 @@ describe('rowMenu', () => {
   it('with nothing in the dock a song plays at once: a full queue does not matter', () => {
     expect(rowMenu({ kind: 'song', queueFull: true, dockEmpty: true }).map(a => a.why)).toEqual(['', '', ''])
   })
+  it('while a picture moves: does it follow the sound, and why it cannot', () => {
+    const at = hear => rowMenu({ kind: 'playing', hear }).find(a => a.id === 'hear')
+    expect(at('')).toBeUndefined()
+    expect(['on', 'off'].map(v => [at(v).why, at(v).note])).toEqual([['', 'on'], ['', 'off']])
+    expect(at('none').why).toBe('This browser does not let Mote hear it')
+    expect(rowMenu({ kind: 'playing', hear: 'on', loading: true }).map(a => a.id)).toEqual(['list-add', 'stop'])
+  })
   it('nothing for a chapter, a book or anything else', () => {
     for (const kind of ['chapter', 'book', 'episode', undefined]) expect(rowMenu({ kind })).toEqual([])
     expect(rowMenu()).toEqual([])

@@ -27,7 +27,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    200 lists of 1,000 songs, 240 KiB of UTF-8 each, 1.25 million stored characters together; checked again when read, synced like a torrent's
    document (two browsers changing one list at once: the last writer wins), exported with the edits. Its keys must never be one of `LOCAL` in
    `docs.js`, nor `x`: pages already out there strip `LOCAL` from every document. A list is never why the library cannot be saved: when it needs
-   the room, list keys are taken away and put back as far as they fit in one synchronous step, and the rest wait in memory, `playlistState()`), the bridge pairing
+   the room, list keys are taken away and put back as far as they fit in one synchronous step, and the rest wait in memory, `playlistState()`; and for the moment between a page that goes and the next start one key per page,
+   `mote:late:<random>`, with the settings, entries and playlists that page had not saved yet, the first thing to make room for a save: `late.js`), the bridge pairing
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
@@ -466,7 +467,14 @@ js/libplan.js   importing one: merge per file, add/replace plan, undo batch, eve
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
 js/listview.js  a playlist's page and tile: what a row says (here, on a linked library, gone), picture, counts, the grip's
                 keys, the songs it plays (tested)
+js/spectrum.js  what a picture knows of the sound: bands, wave, beat, the clock form; calm(), the limit on flashing (tested)
+js/palette.js   a picture's four colours from a cover's pixels (tested)
+js/soundtap.js  listening beside the sound for the pictures: which source, when to open and close (tested)
+js/visuals.js   the stage that draws a picture frame by frame, its budget, and the pictures: words, tiles, bars, disc, ridge (tested)
+js/visual-def.js   a plugin's picture, a scene in JSON: the check, the caps, the sentences for its author (tested)
+js/visual-scene.js draws a scene, and decides for each layer how fast it may follow the sound (tested)
 js/adding.js    "add to playlist": an album's or artist's songs, the chooser, a song already there, undo (tested)
+js/late.js      what a page that is going had not saved yet: written at once, taken over by the next start (tested)
 js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
 js/idb.js       thin IndexedDB adapter behind detail.js       (tested with a fake)
@@ -486,6 +494,9 @@ js/queue.js     what the queue's buttons and dialog do and say: can a song be pl
 js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library and the playlists (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/playing.js   the playing view (the dock's full screen for music): its words, layout, the stage's cover and lines, when its rows leave (tested)
+js/fades.js     songs that run into each other: when, how long, how loud each is, the words in settings (tested)
+js/decks.js     the dock's two audio elements: when the next song may be loaded into the second, the hand-over, back to one (tested)
+js/fader.js     when the dock's songs fade, and everything that ends it: the wiring between decks.js, fades.js and the dock (tested)
 js/imagesize.js what kind of picture bytes are and its size, from the header, before anything is decoded (tested)
 js/fullcover.js the embedded cover in full, in the playing view: when it is read, caps, is it the one shown (tested)
 js/layers.js    what Back closes: a history entry for each sheet and for the playing view (tested)
@@ -508,7 +519,7 @@ js/disk.js      keep and warm without playing: which files an item's press cover
                 and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
-js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
+js/viewing.js   the viewing lease: what this page's players watch, the open title's next and the next song, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
@@ -560,7 +571,7 @@ js/plugin-rpc.js       the message channel: limits, timeouts, errors (tested)
 js/plugin-api.js       the host API table, one permission per call (tested)
 js/plugin-net.js       net.fetch: declared hosts, limits, direct or via the bridge's /fetch (tested)
 js/plugin-extract.js   parse.extract / links / text on an inert parser (tested)
-js/plugin-view.js      view trees: check + render with Mote's components (tested)
+js/plugin-view.js      view trees: check + render with Mote's components; drawn again, what the user typed, pressed and looks at stays (tested)
 js/plugin-store.js     plugins / pdata / pmeta in IndexedDB, storage quota (tested)
 js/plugin-host.js      install, update, remove, enable, start, crash, restart (tested end to end in Node)
 js/plugin-registry.js  contributions, media-type claims, what to classify (tested)
@@ -594,6 +605,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
+                names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
+                waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
+                The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
@@ -622,6 +636,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 no_update.rs in its place in the Android app (built without the feature `self-update`): /bridge says it cannot, and why
                 update.rs signed self-update: verify, manifest, unpack, phases (tested with in-test keys and an
                 openssl fixture in testdata/); release-keys.txt holds the public keys it trusts
+                signature.rs is a text signed by one of the release keys? (tested in update.rs)
                 licenses.rs the texts `--licenses` prints, built in (../licenses/ holds the Apache License) (tested)
                 share.rs sharing the list with other bridges: links, share.json, the guest checks (tested)
                 remotes.rs other bridges: remotes.json, addresses, asking for their lists (tested in
@@ -673,13 +688,16 @@ test/           vitest unit tests, one file per module; test/docs-content.test.j
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
-android/bridge-jni/  the bridge as the library in Mote's Android app: four functions over `host.rs`, a member of bridge/'s
+android/bridge-jni/  the bridge as the library in Mote's Android app: five functions over `host.rs` and `signature.rs`, a member of bridge/'s
                 workspace (one Cargo.lock); built with panic=unwind; its budget is android/size-budget.txt, and it is
                 never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
+scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
 scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
+scripts/play-clean.mjs   the app's own updater is not in the built Google Play version, and is in the one from GitHub (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
@@ -688,6 +706,7 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
                 `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
                 `Background` (what goes on out of sight), `Incoming` and `Inbox` (what other apps hand over)
+                updater/  the app's own updater, plain Kotlin under the same gate, linked into the GitHub version alone: `Note`, `Web`, `Updater`
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
                 `Files` (Android's
                 dialogs), `Arrivals` (intents of other apps), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
@@ -699,7 +718,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -728,7 +747,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
   `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `servable` / `spans` / `have_bits` / `layout` / `query` / `relay_request_ok` / `Lender::admit` in `relay_host.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in), all of `meet.rs` and `steady.rs`,
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
-  `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
+  `desktop_entry` / `swap_with` in `install.rs`, `verify` in `signature.rs`, `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
   `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `lib.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `to_say` / `say_due` / `waiting` / `piece_at` / `oldest` / `selected` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
@@ -829,8 +848,22 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   only "a test build", so that one installs over another and keeps the library. Beside every APK goes: "Anyone can build an app that installs over this one and then reads everything in it, including saved keys. Install only the file we give you, and check its SHA-256." with that sum. A release (`watch.mote.app`) is not built without its own key
   and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
   the first and looks for the library.
+* Releases (`android-release.yml`, tag `app-vX.Y.Z`): built without a key and unsigned, tried with throwaway keys, signed in a job that runs
+  nothing that was built. Never marked "latest": the desktop bridges look there. The keys are Mote's owner's, in the environment `app-release`;
+  their public halves are `android/release-keys.txt` and `android/release-cert.txt`. A release that lost its key can never be updated.
+  A tag runs the workflow of its own commit: what keeps a foreign one from the keys is the environment (`app-v*` tags, the owner's approval),
+  not a check in the file. The APK for phones (arm64) is checked but never started by CI; the emulator starts the x86_64 build.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
-  Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
+  Updater code may exist only in `updater/` and `app/src/github`, never in `core/`, `src/main` or `src/play`; `scripts/play-clean.mjs` looks into the built files.
+* The app from GitHub updates itself (`Updater`): it looks when Mote is opened, at most once a day (a switch turns that off), fetches only after a press and
+  installs only after another, never while something plays, is fetched or saved. In this order: the note's signature against
+  `android/release-keys.txt`; a version not older than one it has seen signed (kept with its signature, so an old note takes nothing back) nor than itself, offered only when higher than its own;
+  the file's size and SHA-256; its package name, certificate and version as Android reads them. Android then checks the certificate itself. Without both public
+  lines, and in debug builds, there is no updater. It cannot notice that somebody holds back news: the same signed note, handed out again, looks like no news. **updates** shows the last answer and the day of the version it named.
+  Android kills the process for it, and the WebView may hold for a minute what the page wrote: the page is closed first, which makes it write, and
+  comes back when Android does not install (`Front`).
+  An installed app takes no line in the note that it does not know, except `x-<name> <text>` at the end, which it ignores: any new form of the note must respect that.
+  `UpdaterTest` in `updater/` has every refusal; the one in `src/androidTestGithub` updates the app in the emulator, with throwaway keys and a server of its own.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
 * The job `playing` plays films (`android/films.sh` makes them, `films.py` is tracker and only peer, nothing asks anybody outside): `PlayTest`
@@ -861,7 +894,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and the console said nothing. Not looked into. Never tried in it: a long film, a real swarm, a night in deep
   sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
   under it. Not in it yet: the camera (no page asks for one), the lock screen's
-  and a headset's buttons, updates. What other apps hand over came from `adb` and from the test itself, never from
+  and a headset's buttons. It updated itself there with throwaway keys and a server on the test computer, once `adb` had given it leave to install; never from
+  GitHub, never on a phone, and Android's own questions (may Mote install apps, install this?) were never seen. What other apps hand over came from `adb` and from the test itself, never from
   a real browser or file manager; a `.mote` file is offered to Mote only where the other app knows its type, else use import. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
@@ -897,12 +931,34 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until the song changes; not when the file has none, when it is another picture than the stored one, with the setting for reading
   files off, or where the browser says that data costs. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
   screen is the browser's: the page only learns that it ended, and closes the topmost layer, so with nothing over the view one
-  Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The next song is loaded into a second element 20 s before the end
+  (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
+  plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
+  converted file, an iPhone or an Android page out of sight. Songs fade into each
+  other (`fader.js`, what it asks of the dock in app.js; `fades.js`; the preference `fade`, 4 s when not set), on a phone in sight only: both elements sound, `decks.step` makes
+  them as loud as they are to be from the place of the one that ends, and half way the dock goes over to the next. A page in sight that hangs goes on from there; a hidden one with 400 ms between two steps cuts the fade. Whatever happens in between calls
+  `fader.end`, and a pause pauses first, or the end is heard at full volume. A song left by hand goes quiet with `decks.leave`. The listener's volume
+  is `decks.volume`, the page's own part of it (sleep timer) `decks.level`: never set `audio.volume`. A volume below full stays, so the dock says it (`DS.vol`).
+  A film does not stop the dock (it never did); it ends a fade. The song after it is named in the lease's `next` in the last
+  90 s of the one that plays.
+  The pictures learn of the new element from `decks.turned`; in the app they also stop when its screen is gone (`outOfSight`). Seen in
+  headless Chrome, and tried together with the fades in the test app on one Android phone; Bluetooth, the lock screen and calls were not gone into. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
   is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys,
   queue and comeback were seen in headless Chrome with a stand-in bridge. Headset and lock-screen buttons, a phone and a remote have not been tried.
+* Pictures that follow the music (`spectrum.js`, `palette.js`, `soundtap.js`, `visuals.js`): **no picture flashes** (WCAG 2.3.1), whoever wrote it. It reads the
+  sound only through `pace(f, color)` and `quick(f, area)`: fast values for what is painted in `a` straight on the bare `bg`, whose luminances are under 0.1 apart, with nothing see-through over it, and for thin marks while all
+  that can change in a frame stays under 10,000 px²; slow ones for everything else, sizes and places included. `picture()` in visuals.js keeps this by its two layers (`low` jumps, `rest` is slow and opaque);
+  a picture gets its values from there, never from `f.bands`. `test/flash.js` counts flashes per pixel on a stand-in canvas:
+  every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output, once for each element and never stopped: of several captures of one element Chromium lets only one hear; a converted file gives a branch beside its way out).
+  The record's cover does not turn and the hills are slow: a turning fine pattern flickers, and hills stand in front of other colours.
+  A plugin's scene (`contributes.visuals`, API level 8) never says how fast: `visual-scene.js` gives fast values to the first layers in `a` or `bg` and to thin ones by `quick()`,
+  and holds all others together to `SWEPT` px² of moved edges and `FADE` of strength a second (the sum that proves it is in its header; the slow values alone let stripes flicker).
+  A new shape is worked out in `formOf`, which both the drawing and the count take, and needs its line in `sweeps`, `around` and `paints`, no upper bound guessed: the test that compares the count with the pixels runs over every shape by itself. Give it a hostile scene in `test/visual-scene.test.js` too. The plugin gets nothing back, and no error text but Mote's.
+  In the playing view (`VZ` in app.js) the cover is the default (preference `picture`); nothing is captured until another is chosen, and back on it the canvas is 1 × 1, the context and the bitmap are closed (the captured stream stays: once for each element). The preference `hear` 0 turns the listening off.
+  The three small bars (`body.sounding`) are CSS and say that a song plays, not what is heard. Seen in headless Chrome at four sizes; no phone has run any of this yet: whether `captureStream` leaves the sound alone on a phone least of all.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
   step that plays it, not once it has loaded, so what the user changes meanwhile stands; one that never loads is gone from both.
   One whose Mote is not connected is passed over and stays, one that is in no library leaves (`queue.js` reach). Books and other sound files never read it. Its row menu is `rowmenu.js`, drawn like
@@ -1612,7 +1668,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   says so (`openLines`). A sheet has a history entry of its own (`moteSheet`, same address and depth), so a phone's
   Back closes it; the entry goes with it, and one left behind by a page change is stepped over, which leaves one dead
   step for Forward. "part cached" is said from a tenth on, and never on a show or album. A remote does not reach the
-  corner; it can move in a choice somebody opened. Run in headless Chrome against a stand-in bridge in Node with
+  corner; it can move in a choice somebody opened. A torrent's corner goes by its whole file list (`torrentRefs`): the
+  library's once it is read, until then (`partial`, an array with gaps) the bridge's, and with neither it is one torrent
+  without a list (`wholeRef`), so a half-read list never says "kept" while files are missing, and a press means all of it.
+  A corner that cannot be drawn is left out and logged once (`drawnOr`); the view opens all the same. Run in headless Chrome against a stand-in bridge in Node with
   invented items at 1280 and 390 px: keyboard, mouse, a tap, a double press, a stop while the request was under way, a
   refusal, pause and resume, an error and try again, file details arriving late, never and stopped, leaving the page
   meanwhile, another Mote's item, a season of which one episode is only another Mote's, a season partly kept, a season
@@ -1625,7 +1684,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   keyboard, right-click, a held finger, a scroll that is no hold, a double press, a redraw with the choice open and
   with the focus on a corner, the tile removed, kept while open, Back and a remote's back with the sheet open, a reload
   with it open, the screen turned, a refusal, a whole show, one episode, another version, `--no-cache`, a bridge
-  without `_dl`, no bridge. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
+  without `_dl`, no bridge; with every list half read: all, some and none of a torrent kept, one asked for before the
+  bridge has its details, a corner made to fail. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
   Firefox or Safari, a screen reader, two pages asking at once.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
@@ -2229,9 +2289,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   browser (two stores over one storage are tested; two writes in the same few milliseconds can still lose one), a bridge
   carrying the requests, a playing video, a phone, a screen reader. Beyond the 100th item of exactly the same size added on one day, items are not
   found by the pass. A `back` that is an event is drawn as the browser's grey button, so the plugin uses a small button.
-* Plugins and a slow database: `openIdb` (`idb.js`) gives up after 3 s, and the page then runs without any plugin until
-  it is reloaded, though they are installed. Seen in 2 of 25 starts of headless Chrome right after another one was closed;
-  in the one that was timed, opening took 4.6 s. Nothing tries again or says so.
+* Plugins and a slow database: the start waits 12 s for it (`openAtStart`, `idb.js`; a line says so after 2.5 s). One that takes
+  longer leaves the page without any plugin, file list or picture until it is loaded again; a message with a button says
+  that, and nothing tries again by itself. With the 3 s of before, 2 of 25 starts of headless Chrome right after another
+  one was closed had no plugins; in the one that was timed, opening took 4.6 s.
 * Library files (`#/settings/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
   `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
   plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard

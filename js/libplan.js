@@ -402,7 +402,8 @@ export const ASK_WORDS = {
   'player.subtitles': 'shows subtitles',
   search: 'adds search results',
   storage: 'keeps its own data',
-  ui: 'adds its own screens'
+  ui: 'adds its own screens',
+  visuals: 'adds pictures to the music player'
 }
 const ASK_MAX = 3
 /** "2 sites · sees your library · 1 more". The consent dialog says all of it. */
