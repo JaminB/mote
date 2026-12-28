@@ -3021,7 +3021,9 @@ mod tests {
                 assert!(code.contains(
                     "store::flush_at_exit(&app).await;store::save_at_exit(&app.store).await;"
                 ));
-                assert!(code.contains("r.index.stop();drop(r.lock);"));
+                assert!(code.contains("rt.shutdown_timeout(Duration::from_secs(10));"));
+                assert!(code.contains("held.free();ifletErr(e)=relaunch("));
+                assert!(code.contains("fnfree(&mutself){self.stop_index();self.lock=None;}"));
             }
         }
     }
