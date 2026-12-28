@@ -1,0 +1,176 @@
+package watch.mote.app
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.Insets
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import watch.mote.core.HostObject
+import watch.mote.core.Page
+import watch.mote.core.Pairing
+import watch.mote.core.Redact
+import watch.mote.core.Started
+
+/** The one screen: the page in a WebView, or a few words about why it is not there. */
+class MainActivity : Activity() {
+  private lateinit var root: FrameLayout
+  internal var web: WebView? = null
+    private set
+  private var script: ScriptHandler? = null // tells the page port and token of the bridge that runs now
+  private val app get() = application as MoteApp
+
+  override fun onCreate(state: Bundle?) {
+    super.onCreate(state)
+    WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+    root = FrameLayout(this)
+    root.setBackgroundColor(getColor(R.color.bg))
+    root.setOnApplyWindowInsetsListener { v, insets -> keepClear(v, insets) }
+    setContentView(root)
+    app.onBridgeGone = ::checkBridge
+    open()
+  }
+
+  override fun onStart() {
+    super.onStart()
+    checkBridge()
+  }
+
+  // The page is never open without its bridge: another app could take the port.
+  private fun checkBridge() {
+    if (web != null && !app.bridgeAlive()) say(getString(R.string.bridge_gone))
+  }
+
+  override fun onDestroy() {
+    if (app.onBridgeGone == ::checkBridge) app.onBridgeGone = null
+    drop() // the page first, then its bridge
+    app.closeBridge(this)
+    super.onDestroy()
+  }
+
+  private fun open() {
+    drop()
+    root.removeAllViews()
+    app.openBridge(this) { r ->
+      if (isDestroyed) return@openBridge
+      when (r) {
+        is Started.Running -> show(r.pairing)
+        is Started.Failed -> say(when (r.code) {
+          "library" -> getString(R.string.no_library)
+          "busy" -> getString(R.string.bridge_busy)
+          else -> getString(R.string.bridge_failed, r.message.ifEmpty { r.code })
+        })
+      }
+    }
+  }
+
+  @SuppressLint("SetJavaScriptEnabled") // the page in the APK is the only one that loads here (PageClient)
+  private fun show(pairing: Pairing) {
+    drop()
+    if (WebViewCompat.getCurrentWebViewPackage(this) == null) return say(getString(R.string.no_webview))
+    // No other way to tell the page: addJavascriptInterface, an address or a script run later would reach more than the page.
+    if (NEEDED.any { !WebViewFeature.isFeatureSupported(it) }) return say(getString(R.string.old_webview))
+    PageFiles.refuseServiceWorkers()
+    val view = WebView(this)
+    view.setBackgroundColor(getColor(R.color.bg))
+    view.isSaveEnabled = false // nothing of the page goes into the saved state, which Android writes to disk
+    with(view.settings) {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      allowFileAccess = false
+      allowContentAccess = false
+      setGeolocationEnabled(false)
+      setSupportMultipleWindows(false) // a link with target=_blank comes to PageClient like any other
+      javaScriptCanOpenWindowsAutomatically = false
+      mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW // 127.0.0.1 does not count as mixed
+      mediaPlaybackRequiresUserGesture = false // the page starts a file some seconds after the press, once it is found
+    }
+    view.webViewClient = PageClient(PageFiles(assets), pairing.token, ::outside) { say(getString(R.string.page_gone)) }
+    view.webChromeClient = object : WebChromeClient() {
+      // Handled here, or the WebView writes it to the device's log, addresses with the token included.
+      override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+        if (BuildConfig.DEBUG) Log.d("mote-page", Redact.line(message.message()))
+        return true
+      }
+    }
+    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "")
+    script = WebViewCompat.addDocumentStartJavaScript(view, text, setOf(Page.ORIGIN))
+    root.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+    web = view
+    view.loadUrl(Page.HOME)
+  }
+
+  private fun drop() {
+    val view = web ?: return
+    web = null
+    script?.remove()
+    script = null
+    root.removeView(view)
+    view.destroy()
+  }
+
+  private fun say(text: String) {
+    drop()
+    root.removeAllViews()
+    val pad = (24 * resources.displayMetrics.density).toInt()
+    val column = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      setPadding(pad, pad, pad, pad)
+    }
+    column.addView(TextView(this).apply {
+      this.text = text
+      textSize = 16f
+      gravity = Gravity.CENTER
+      setTextColor(getColor(R.color.text))
+    })
+    column.addView(Button(this).apply {
+      setText(R.string.try_again)
+      setOnClickListener { open() }
+    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = pad })
+    root.addView(column, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+  }
+
+  private fun outside(address: Uri) {
+    try {
+      startActivity(Intent(Intent.ACTION_VIEW, address).addCategory(Intent.CATEGORY_BROWSABLE))
+    } catch (_: ActivityNotFoundException) {
+      Toast.makeText(this, R.string.no_browser, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  // From Android 15 on the app draws under the bars, the camera hole and the keyboard; the page has no room for them.
+  private fun keepClear(v: View, all: WindowInsets): WindowInsets {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val i: Insets = all.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+      v.setPadding(i.left, i.top, i.right, i.bottom)
+      return WindowInsets.CONSUMED
+    }
+    return v.onApplyWindowInsets(all) // older: the system has already kept the bars clear
+  }
+
+  private companion object {
+    // the second is for the calls of the next steps; asked for now, so that no app update needs a newer WebView than this one
+    val NEEDED = listOf(WebViewFeature.DOCUMENT_START_SCRIPT, WebViewFeature.WEB_MESSAGE_LISTENER)
+  }
+}

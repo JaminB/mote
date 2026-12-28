@@ -1,0 +1,54 @@
+package watch.mote.app
+
+import android.app.Application
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import watch.mote.bridge.NativeBridge
+import watch.mote.core.BridgeConfig
+import watch.mote.core.BridgeKeeper
+import watch.mote.core.BridgeLib
+import watch.mote.core.Started
+import java.util.concurrent.Executors
+import kotlin.concurrent.thread
+
+/** One per process: holds the bridge, whichever screens come and go. */
+open class MoteApp : Application() {
+  private val main = Handler(Looper.getMainLooper())
+  private val worker = Executors.newSingleThreadExecutor { Thread(it, "mote-bridge") } // starts and stops in the order asked
+
+  private val keeper by lazy { BridgeKeeper(::library, ::config) }
+
+  /** Only the emulator tests replace this, in their own APK. */
+  protected open fun library(): BridgeLib = object : BridgeLib {
+    override fun start(config: String) = NativeBridge.start(config)
+    override fun stop() = NativeBridge.stop()
+    override fun status() = NativeBridge.status()
+    override fun waitForChange(seq: Long) = NativeBridge.waitForChange(seq)
+  }
+
+  private fun config(): BridgeConfig {
+    val inside = filesDir
+    val roomy = getExternalFilesDir(null) ?: inside // the app's own folder too, never a shared one
+    val name = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+    return BridgeConfig(inside.resolve("bridge").path, roomy.resolve("cache").path, roomy.resolve("keep").path, name)
+  }
+
+  /** Called on the main thread when a bridge that ran no longer does. */
+  var onBridgeGone: (() -> Unit)? = null
+  private var watched = false // worker's
+
+  fun openBridge(user: Any, then: (Started) -> Unit) = worker.execute {
+    val r = keeper.open(user)
+    if (r is Started.Running && !watched) {
+      watched = true
+      thread(name = "mote-bridge-watch", isDaemon = true) { keeper.watch { main.post { onBridgeGone?.invoke() } } }
+    }
+    main.post { then(r) }
+  }
+
+  fun closeBridge(user: Any) = worker.execute { keeper.close(user) }
+
+  fun bridgeAlive() = keeper.alive()
+}
