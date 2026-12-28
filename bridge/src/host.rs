@@ -1082,6 +1082,14 @@ mod tests {
             assert_eq!(b["install"]["autostart"]["supported"], false);
             assert_eq!(b["update"]["can"], false);
             assert_eq!(b["update"]["why"], "host");
+            // the same fields with and without the updater (`update.rs`, `no_update.rs`)
+            let mut has: Vec<_> = b["update"].as_object().unwrap().keys().collect();
+            has.sort();
+            let all = [
+                "can", "error", "found", "phase", "received", "result", "total", "why",
+            ];
+            assert_eq!(has, all);
+            assert_eq!(b["update"]["phase"], "idle");
             assert_eq!(b["site"], "https://mote.example");
             assert_eq!(b["origins"], json!([ORIGIN]));
             assert_eq!(b["persistent"], true);

@@ -10,6 +10,11 @@ license = "MIT"
 test = false
 doctest = false
 
+[features]
+default = ["self-update"]
+# The bridge puts a newer one in its own place (`update.rs`). Mote's Android app leaves it out (`no_update.rs`).
+self-update = []
+
 [dependencies]
 # None of the fork's features `file-regex`, `utp`, `upnp` and `blocklist`: the bridge uses none of them, and they are
 # 1.2 MB of the Windows program. librqbit refuses an option that needs one, so name the feature here first.
@@ -22,7 +27,6 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 rand = "0.9"
-open = "5"
 # POST /fetch. reqwest, rustls, aws-lc-rs, url, miniz_oxide and crc32fast are already in the tree
 # through librqbit; webpki-roots (Mozilla's roots as data) is the one new crate: the platform
 # verifier needs a Java runtime on Android.
@@ -46,6 +50,10 @@ tracing = { version = "0.1", default-features = false, features = ["std", "relea
 # Start at login on Windows: the HKCU Run value, without running reg.exe.
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+
+# The browser. On Windows this crate would start a hidden PowerShell for it; `browser.rs` asks Windows itself there.
+[target.'cfg(not(windows))'.dependencies]
+open = "5"
 
 # The computer's name (gethostname), where no environment variable gives it.
 [target.'cfg(unix)'.dependencies]

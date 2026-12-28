@@ -9,10 +9,13 @@
 #[macro_use]
 mod log;
 mod api;
+mod browser;
 mod cache;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
 mod door;
 mod downloads;
+// Here and below: parts that only the bridge's own updater uses.
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod fetch;
 mod health;
 mod healthnet;
@@ -20,6 +23,7 @@ mod healthnet;
 mod hello;
 #[allow(dead_code)] // the program has no host
 pub mod host;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod install;
 mod library;
 mod licenses;
@@ -44,13 +48,19 @@ mod share;
 mod space;
 mod ssdp;
 mod steady;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod store;
 mod streams;
 mod stuck;
 mod tickets;
 mod trackers;
 mod tracklist;
+#[cfg(feature = "self-update")]
 mod update;
+#[cfg(not(feature = "self-update"))]
+#[path = "no_update.rs"]
+mod update;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
 
 use librqbit::{
@@ -272,6 +282,49 @@ fn check_args(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the log of a start with these arguments is, one that is refused too: the folder `--data-dir` names, or
+/// the usual one (also when that flag is the wrong one: before 0.10.1 such a flag was not read at all). `None`:
+/// no log is wanted, or no bridge has been there: a refused start puts its files into no other folder.
+fn refusal_data(env: &paths::Env, args: &[String]) -> Option<PathBuf> {
+    let flags = Flags::read(args, |_| None);
+    if flags.no_cache {
+        return None;
+    }
+    let named = |d: &PathBuf| {
+        let d = d.to_string_lossy();
+        !d.trim().is_empty() && !d.starts_with("--")
+    };
+    let asked = paths::DirFlags {
+        data: flags.dirs.data.filter(named),
+        ..Default::default()
+    };
+    let data = paths::resolve_dirs(env, &asked).ok()?.data;
+    let used = ["lock", log::FILE].iter().any(|f| data.join(f).is_file());
+    used.then_some(data)
+}
+
+/// Writes why this start was refused into `bridge.log`: a bridge that an update started has no console, so
+/// nobody would see it. Never in the folder of a bridge that holds it (`tries`, 200 ms apart: the one that
+/// started this one may still be ending). `why` names a flag, never its value.
+fn log_refusal(data: &Path, why: &str, mut tries: u32) {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join("lock"));
+    let Ok(lock) = lock else { return };
+    while lock.try_lock().is_err() {
+        tries = tries.saturating_sub(1);
+        if tries == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    log::start(data);
+    log::line(log::Level::Error, &format!("not started: {why}"));
+    log::flush(Duration::from_secs(1));
+}
+
 /// What `--version` says. A bridge about to install reads the first two words (`ask_version`).
 fn version_line() -> String {
     let also = SITE_ALSO.filter(|a| !a.is_empty());
@@ -336,16 +389,7 @@ impl Flags {
 /// The address other devices on the LAN would use to reach us (UDP "connect" sends nothing).
 /// Opens the pairing link in the default browser. Failure is fine: the link is printed too.
 fn open_page(link: &str) {
-    // Termux (Android) has its own opener; the generic ones are usually absent there.
-    #[cfg(target_os = "android")]
-    if std::process::Command::new("termux-open-url")
-        .arg(link)
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        return;
-    }
-    let _ = open::that(link);
+    let _ = browser::open(link);
 }
 
 pub(crate) fn lan_ip() -> Option<std::net::IpAddr> {
@@ -518,7 +562,14 @@ pub fn program() -> Result<(), String> {
         licenses::print();
         return Ok(());
     }
-    check_args(&args)?;
+    if let Err(why) = check_args(&args) {
+        // main's own error goes to stderr only
+        if let Some(data) = refusal_data(&paths::Env::current(), &args) {
+            let restarted = std::env::var_os(RESUME).is_some();
+            log_refusal(&data, &why, if restarted { 50 } else { 1 });
+        }
+        return Err(why);
+    }
     let flags = Flags::read(&args, |k| {
         std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
     });
@@ -539,7 +590,10 @@ pub fn program() -> Result<(), String> {
     )
     .ok()
     .map(|d| d.data);
-    if let Some(t) = &target {
+    // `--no-install`: a program that is not there stays so
+    let no_install_env = std::env::var_os("MOTE_NO_INSTALL").is_some();
+    let alone = no_install_env || args.iter().any(|a| a == "--no-install");
+    if let (Some(t), false) = (&target, alone) {
         install::repair(t);
     }
     let facts = install::Facts {
@@ -547,7 +601,7 @@ pub fn program() -> Result<(), String> {
         os: env.os,
         args: args.clone(),
         resume: flags.resume.is_some(),
-        no_install_env: std::env::var_os("MOTE_NO_INSTALL").is_some(),
+        no_install_env,
         exe: exe.clone(),
         target: target.clone(),
         running_pid: data.as_deref().and_then(running_bridge),
@@ -1923,10 +1977,98 @@ mod tests {
         let code = include_str!("lib.rs");
         let start = code.split("pub fn program()").nth(1).unwrap();
         let at = |s: &str| start.find(s).unwrap();
-        assert!(at("check_args(&args)?") < at("paths::Env::current()"));
+        assert!(at("check_args(&args)") < at("return Err(why);"));
+        assert!(at("return Err(why);") < at("Flags::read(&args"));
+        assert!(at("return Err(why);") < at("install::target(&env)"));
         // and before there is a second thread
         assert!(at("Flags::read(&args") < at("forget_handed_over();"));
+        // `--no-install` puts nothing back
+        let before = start[..at("install::repair(t);")].trim_end();
+        assert!(before.ends_with("if let (Some(t), false) = (&target, alone) {"));
         assert!(at("forget_handed_over();") < at("log::panic_hook();"));
+    }
+
+    #[test]
+    fn a_refused_start_finds_the_log_it_would_have_had() {
+        let tmp = std::env::temp_dir().join(format!("mote-refused-{}", std::process::id()));
+        let (own, gone) = (tmp.join("own"), tmp.join("gone"));
+        std::fs::create_dir_all(&own).unwrap();
+        let env = paths::Env {
+            os: paths::Os::Macos,
+            home: Some(tmp.join("home")),
+            vars: Default::default(),
+            termux_storage: false,
+        };
+        let of = |a: &[&str]| {
+            let a: Vec<_> = a.iter().map(|s| s.to_string()).collect();
+            refusal_data(&env, &a)
+        };
+        let usual = paths::resolve_dirs(&env, &Default::default()).unwrap().data;
+        // a refused start makes no folder, and leaves one alone that is not a bridge's
+        assert_eq!(of(&["--site=x"]), None);
+        assert!(!usual.exists());
+        std::fs::create_dir_all(&usual).unwrap();
+        std::fs::write(own.join("notes.txt"), "").unwrap();
+        assert_eq!(of(&["--site=x"]), None);
+        assert_eq!(of(&["--site=x", "--data-dir", own.to_str().unwrap()]), None);
+        std::fs::write(usual.join("lock"), "").unwrap();
+        std::fs::write(own.join("bridge.log"), "").unwrap();
+        let path = |p: &Path| p.to_str().unwrap().to_string();
+        assert_eq!(of(&["--site=x"]), Some(usual.clone()));
+        assert_eq!(
+            of(&["--site=x", "--data-dir", &path(&own)]),
+            Some(own.clone())
+        );
+        // the folder's own flag is the wrong one
+        for bad in [
+            &["--data-dir"][..],
+            &["--data-dir", ""],
+            &["--data-dir", "--lan"],
+            &["--data-dir=x"],
+        ] {
+            assert_eq!(of(bad), Some(usual.clone()), "{bad:?}");
+        }
+        // no log is wanted, no such folder, not a whole path
+        assert_eq!(of(&["--site=x", "--no-cache"]), None);
+        assert_eq!(of(&["--site=x", "--data-dir", &path(&gone)]), None);
+        assert_eq!(of(&["--site=x", "--data-dir", "own"]), None);
+        assert!(!gone.exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// This test program again as the start that is refused: a log belongs to a whole process.
+    #[test]
+    fn a_refused_start_is_said_in_the_log_unless_a_bridge_holds_the_folder() {
+        const DIR: &str = "MOTE_TEST_REFUSED";
+        let args = ["--site=https://secret.example/x".to_string()];
+        if let Some(dir) = std::env::var_os(DIR) {
+            log_refusal(Path::new(&dir), &check_args(&args).unwrap_err(), 2);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mote-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = || {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--test-threads=1"])
+                .arg("tests::a_refused_start_is_said_in_the_log_unless_a_bridge_holds_the_folder")
+                .env(DIR, &dir)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            std::fs::read_to_string(dir.join("bridge.log")).ok()
+        };
+        let held = std::fs::File::create(dir.join("lock")).unwrap();
+        held.try_lock().unwrap();
+        assert_eq!(run(), None);
+        drop(held);
+        let log = run().unwrap();
+        assert!(
+            log.contains("not started: write --site and its value with a space between"),
+            "{log}"
+        );
+        assert!(!log.contains("secret"), "{log}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// This test program again as the restarted bridge, and from there as the browser it opens.

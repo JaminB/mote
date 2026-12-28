@@ -1444,6 +1444,7 @@ mod tests {
     }
 
     /// The one fixed address: https, on the one host, a path of its own; nothing else is named.
+    #[cfg(feature = "self-update")] // for the release hosts
     #[test]
     fn the_address_is_fixed_on_the_one_host() {
         let u = reqwest::Url::parse(URL).unwrap();

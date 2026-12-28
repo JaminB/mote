@@ -8,7 +8,7 @@ Go to [mote.watch](https://mote.watch/) in a current browser. There is no accoun
 
 On a first visit, the home page says what Mote is and has a box for a link. Beside it and below:
 
-- **the bridge**: the button downloads it (Windows) or opens the commands for your system, and the steps come with it. **other systems** lists the rest, **I’ve started it** looks for the bridge again, and **continue without it** folds this part away. See [The bridge](bridge.md).
+- **the bridge**: the button downloads it (Windows) or opens the commands for your system, and the steps come with it. **other systems** lists the rest, **I’ve started it** looks for the bridge again (from bridge 0.10.2 on, **connect to the bridge on this computer** stands there on Windows and Linux), and **continue without it** folds this part away. See [The bridge](bridge.md).
 - **plugins**: a tile for each plugin of Mote's own repository. A press adds that repository to your list and opens the usual question, which lists the plugin's access. Nothing is installed until you agree there. See [Plugins and sources](plugins.md).
 
 You can get the bridge later from the `webrtc` dot in the header.

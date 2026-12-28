@@ -112,15 +112,21 @@ export function item (n, name, files, { added = Date.UTC(2026, 0, 5), imdb = nul
 }
 
 /** The plugin in Mote's real host, over these sites and this library. */
-export async function world ({ over, library = [], settings = { ahead: false, pictures: true }, timers, now } = {}) {
+export async function world ({ over, library = [], settings = { ahead: false, pictures: true }, timers, now, bridge = null } = {}) {
   const net = sites(over)
   const deps = fakeDeps({ parse: plain })
-  deps.net = { bridge: () => null, fetch: async url => { const a = await net.answer(url); return new Response(a.body, { status: a.status }) } }
+  deps.net = { bridge: () => bridge, fetch: async url => { const a = await net.answer(url); return new Response(a.body, { status: a.status }) } }
   const index = createIndex()
   const add = e => { deps.lib.items.set(e.h, e); index.put(e) }
   library.forEach(add)
   deps.lib.search = text => index.run(parse(text, Date.now()), {}).map(x => x.h)
-  const p = await runPlugin(readPluginDir(DIR), { deps, timers, now })
+  const files = readPluginDir(DIR)
+  // the second try of a failed request comes at once here; lib.test.mjs has the real wait
+  const main = new TextDecoder().decode(files.get('main.js'))
+  const quick = main.replace('const AGAIN_MS = 4000', 'const AGAIN_MS = 1')
+  if (quick === main) throw new Error('main.js names its wait otherwise')
+  files.set('main.js', new TextEncoder().encode(quick))
+  const p = await runPlugin(files, { deps, timers, now })
   if (settings) await p.host.setSettings(p.id, settings)
   const checked = async a => check(await p.call('view', a), { hosts: MANIFEST.hosts, assets: new Set(), thumbs: true, perms: new Set(MANIFEST.permissions) })
   const refreshes = () => deps.calls.filter(c => c[0] === 'refresh').length
