@@ -31,7 +31,7 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { HOST, HOST_TEXT, channelFor, updateState, updateRow as appUpdateRow } from './host.js'
+import { HOST, HOST_TEXT, channelFor, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
@@ -7118,7 +7118,7 @@ function drawThrough () {
 // Inside the Android app: page and bridge come with it, so the app is asked, never GitHub from here (host.js words it).
 const APP = { channel: channelFor(window, 'update'), state: updateState(null) }
 const appHeard = v => { APP.state = updateState(v); showBridge({ quiet: true }) }
-APP.channel?.on('update', appHeard)
+if (APP.channel) watchUpdate(APP.channel, appHeard)
 const askApp = call => APP.channel.ask(call).then(appHeard, e => appHeard({ ...APP.state, phase: 'failed', error: e.message }))
 function hostUpdateRow () {
   const r = appUpdateRow(HOST, APP.state)

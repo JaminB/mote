@@ -322,7 +322,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `<track>` only as a file `toVtt` wrote from `parseSubtitles`' cues, never as the text that was supplied. A plugin that ended badly is not
    auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. The Android app's
    object (`moteHost`, read once by `js/host.js`) carries the bridge's token: only the app's own origin, the top window and an
-   own, fixed property count, and no part of it goes into an API call, a link, a log or storage. Never add an
+   own, fixed property count, and no part of it goes into an API call, a link, a log or storage. At that origin without a valid
+   one the page shows an error and does not start (`startHost`), and no service worker is ever registered there. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
    `mote.health.check` (permission `health`, API level 3) asks only about torrents the plugin listed itself this session

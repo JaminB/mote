@@ -1,6 +1,6 @@
 // The Android app around this page, when there is one. The app shows the page's own files from one fixed origin and sets
 // `moteHost` before any script runs: where its bridge listens, and what the app can do for the page. In a browser there
-// is none, and nothing here changes anything.
+// is none, and nothing here changes anything. At the app's origin without a valid one the page does not start (startHost).
 //
 // Who could pretend to be it? A plugin runs in a frame of an opaque origin (rule 10): it can neither set a property of
 // this window nor read one. A frame's name or an element's id does put a property of that name within reach of
@@ -37,8 +37,27 @@ export function readHost (win) {
   } catch { return null }
 }
 
+const NO_HOST = 'Mote could not start: the app did not tell the page where its bridge is. Close Mote and open it again. If this stays, update the app.'
+/**
+ * The host for this page, or null in a browser. At the app's origin there is no third case: without a valid host the page
+ * says so and this throws, so no module that imports this one runs (no install steps, no pairing link, no service worker).
+ * A service worker found at that origin is unregistered: it would answer for the app's own files.
+ */
+export function startHost (win) {
+  if (win.location?.origin !== APP_ORIGIN) return null
+  const host = readHost(win)
+  try { win.navigator?.serviceWorker?.getRegistrations().then(all => Promise.all(all.map(r => r.unregister()))).catch(() => {}) } catch { /* this WebView has none to offer */ }
+  if (host) return host
+  const doc = win.document; const main = doc?.querySelector('main')
+  if (main) {
+    const p = doc.createElement('p'); p.className = 'quietline pad-note'; p.style.margin = '16px 24px'; p.setAttribute('role', 'alert'); p.textContent = NO_HOST
+    main.replaceChildren(p); doc.body.replaceChildren(main) // the header's buttons do nothing now
+  }
+  throw new Error(NO_HOST)
+}
+
 /** Read once, before a plugin or anything the user opens is in the page. */
-export const HOST = readHost(globalThis)
+export const HOST = startHost(globalThis)
 
 /**
  * Calls to the app over the port it gave this origin. port: { postMessage(string), onmessage }.
@@ -71,6 +90,12 @@ export function channelFor (win, need, host = HOST) {
   if (!host?.can.includes(need)) return null
   const port = Object.getOwnPropertyDescriptor(win, PORT)?.value
   return typeof port?.postMessage === 'function' ? createChannel(port) : null
+}
+
+/** Hears of the app's update: what it says from now on, and once what it found before this page was there. */
+export function watchUpdate (channel, heard) {
+  channel.on('update', heard)
+  channel.ask('update.state').then(heard, () => {}) // nobody pressed anything: no answer is no news
 }
 
 const PHASES = new Set(['idle', 'checking', 'latest', 'found', 'downloading', 'ready', 'failed'])

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { readHost, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow } from '../js/host.js'
+import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow } from '../js/host.js'
+import { readFileSync } from 'node:fs'
 import { linkBase } from '../js/remotes.js'
 import { bridgeNotice } from '../js/onboard.js'
 import { bridgeMark } from '../js/topbar.js'
@@ -61,6 +62,40 @@ describe('nobody else can be the host', () => {
   })
 })
 
+describe('at the app’s origin there is a host or an error', () => {
+  const page = (value, origin = APP_ORIGIN) => {
+    const win = windowWith(value, { origin }); const main = { replaceChildren: vi.fn() }; const gone = vi.fn(async () => true)
+    win.document = { querySelector: () => main, createElement: () => ({ style: {}, setAttribute () {} }), body: { replaceChildren: vi.fn() } }
+    win.navigator = { serviceWorker: { getRegistrations: vi.fn(async () => [{ unregister: gone }, { unregister: gone }]), register: vi.fn() } }
+    return { win, main, gone, sw: win.navigator.serviceWorker, body: win.document.body }
+  }
+  it.each([[{ app: '0.1.0-debug' }], [{ more: 1 }], [undefined]])('%o: the page says so, and nothing that needs the host runs', async over => {
+    const { win, main, gone, body } = page(over && Object.freeze({ ...good, ...over }))
+    expect(() => startHost(win)).toThrow(/could not start/)
+    expect(main.replaceChildren.mock.calls[0][0].textContent).toMatch(/Close Mote and open it again/); expect(body.replaceChildren).toHaveBeenCalledWith(main)
+    await vi.waitFor(() => expect(gone).toHaveBeenCalledTimes(2))
+  })
+  it('a valid host: nothing is drawn, a service worker found there still goes', async () => {
+    const { win, main, gone } = page(Object.freeze({ ...good }))
+    expect(startHost(win).port).toBe(43117); expect(main.replaceChildren).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(gone).toHaveBeenCalledTimes(2))
+    win.navigator = {}; expect(startHost(win).port).toBe(43117)
+    win.navigator = { serviceWorker: { getRegistrations () { throw new Error('off') } } }; expect(startHost(win).port).toBe(43117)
+  })
+  it('any other origin: null, and its service worker is left alone', () => {
+    const { win, main, sw } = page(Object.freeze({ ...good }), 'https://mote.watch')
+    expect(startHost(win)).toBeNull(); expect(sw.getRegistrations).not.toHaveBeenCalled(); expect(main.replaceChildren).not.toHaveBeenCalled()
+  })
+  it('every place that registers a service worker asks for the host first', () => {
+    const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
+    for (const p of ['js/app.js', 'remote/remote.js']) {
+      const t = read(p); expect(t.match(/if \(.*workerSupported\(/g), p).toEqual(['if (!HOST && workerSupported('])
+      expect(t, p).toMatch(/import \{ HOST\b.*host\.js'/)
+    }
+    expect(read('js/engine.js')).toMatch(/if \(HOST\) return false/)
+  })
+})
+
 describe('calls to the app', () => {
   afterEach(() => vi.useRealTimers())
   const line = opts => { const port = { postMessage: vi.fn() }; return { port, ch: createChannel(port, opts), hear: m => port.onmessage({ data: typeof m === 'string' ? m : JSON.stringify(m) }) } }
@@ -88,6 +123,14 @@ describe('calls to the app', () => {
     hear({ event: 'update', value: 0 }); ch.on('update', v => got.push(['a', v])); ch.on('update', v => got.push(['b', v]))
     hear({ event: 'update', value: 1 }); hear({ event: 'other', value: 2 })
     expect(got).toEqual([['a', 1], ['b', 1]])
+  })
+  it('the update: asked for once at load, then listened to; no answer is no news', async () => {
+    const { port, ch, hear } = line(); const heard = vi.fn(); watchUpdate(ch, heard)
+    expect(port.postMessage.mock.calls.map(c => JSON.parse(c[0]))).toEqual([{ id: 1, do: 'update.state' }])
+    hear({ id: 1, ok: true, value: { phase: 'found' } }); await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(1))
+    hear({ event: 'update', value: { phase: 'ready' } }); expect(heard.mock.calls.map(c => c[0].phase)).toEqual(['found', 'ready'])
+    const b = line(); const none = vi.fn(); watchUpdate(b.ch, none); b.hear({ id: 1, ok: false, error: 'unknown' })
+    await new Promise(resolve => setTimeout(resolve, 0)); expect(none).not.toHaveBeenCalled()
   })
   it('only inside the app, and only what it offers', () => {
     const win = { moteHostPort: { postMessage () {} } }
