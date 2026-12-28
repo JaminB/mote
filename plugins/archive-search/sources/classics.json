@@ -182,6 +182,20 @@
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
+          "id": "Doctorin1946",
+          "title": "Doctor in Industry (Part I)",
+          "year": 1946,
+          "studio": "Jam Handy Organization",
+          "runtime": 1127,
+          "language": "en",
+          "summary": "How factories came to have doctors of their own: the first part of a drama paid for by General Motors.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/Doctorin1946/__ia_thumb.jpg",
+          "url": "https://archive.org/details/Doctorin1946",
+          "infoHash": "c88d1de085ae5e75126c9736e037f0de567cf1f6",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
           "id": "HealthYo1953",
           "title": "Health: Your Posture",
           "year": 1953,
@@ -196,6 +210,75 @@
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
+          "id": "FromtheG1954",
+          "title": "From the Ground Up",
+          "year": 1954,
+          "runtime": 1111,
+          "language": "en",
+          "summary": "A 1950s advertising film for a food supplement, selling it from the soil up.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/FromtheG1954/__ia_thumb.jpg",
+          "url": "https://archive.org/details/FromtheG1954",
+          "infoHash": "7cb95b3ad056d93fc94c68ab05dab39bee6d794a",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "JoanAvoi1947",
+          "title": "Joan Avoids a Cold",
+          "year": 1947,
+          "studio": "Coronet Instructional Films",
+          "runtime": 624,
+          "language": "en",
+          "summary": "A school film for small children on how not to pass a cold around.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/JoanAvoi1947/__ia_thumb.jpg",
+          "url": "https://archive.org/details/JoanAvoi1947",
+          "infoHash": "a02780f2a67200119d0e3c5b4affff593416454b",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "Automoti1940",
+          "title": "Automotive Service",
+          "year": 1940,
+          "studio": "Burton Holmes Films",
+          "runtime": 602,
+          "language": "en",
+          "summary": "What work there was in looking after America’s cars, for those choosing a job.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/Automoti1940/__ia_thumb.jpg",
+          "url": "https://archive.org/details/Automoti1940",
+          "infoHash": "8f425a1b75d43b879fbb657fbde05e42afc09bab",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "HaveITol1958",
+          "title": "Have I Told You Lately That I Love You?",
+          "year": 1958,
+          "studio": "University of Southern California",
+          "runtime": 861,
+          "language": "en",
+          "summary": "A student film: gadgets do everything at home and at work, and people have less and less to say to each other.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/HaveITol1958/__ia_thumb.jpg",
+          "url": "https://archive.org/details/HaveITol1958",
+          "infoHash": "9f11486b8194f9c747542f9289aec9dfa810f522",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "DuckandC1951",
+          "title": "Duck and Cover",
+          "year": 1951,
+          "studio": "Archer Productions",
+          "runtime": 555,
+          "language": "en",
+          "summary": "Bert the Turtle shows children what to do in an atomic attack. In the National Film Registry since 2004.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/DuckandC1951/__ia_thumb.jpg",
+          "url": "https://archive.org/details/DuckandC1951",
+          "infoHash": "14680b9d2dc2332852c45d4cbc5ea34c2f1c8797",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
           "id": "SpotNews1937",
           "title": "Spot News",
           "year": 1937,
@@ -207,6 +290,45 @@
           "poster": "https://archive.org/cors/SpotNews1937/__ia_thumb.jpg",
           "url": "https://archive.org/details/SpotNews1937",
           "infoHash": "5dcb2a6971f1a38849493c4bc8d6500ae2ecbdd1",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "GoodEati1951",
+          "title": "Good Eating Habits",
+          "year": 1951,
+          "studio": "Coronet Instructional Films",
+          "runtime": 585,
+          "language": "en",
+          "summary": "A school drama about eating too much, and about eating enough of the wrong things.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/GoodEati1951/__ia_thumb.jpg",
+          "url": "https://archive.org/details/GoodEati1951",
+          "infoHash": "5f36778fdd63c444c042c517b80dfccbe07e7e8f",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "GeneralH1928",
+          "title": "General Health Habits",
+          "year": 1928,
+          "runtime": 837,
+          "summary": "Keeping clean and healthy, as taught in the 1920s. Silent.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/GeneralH1928/__ia_thumb.jpg",
+          "url": "https://archive.org/details/GeneralH1928",
+          "infoHash": "192c888217979cb8033f16c0fa7ef13e00cfb3ab",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "TimeSave1936",
+          "title": "Time Savers for House Makers",
+          "year": 1936,
+          "runtime": 57,
+          "language": "en",
+          "summary": "One minute of cinema advertising for instant laundry starch.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/TimeSave1936/__ia_thumb.jpg",
+          "url": "https://archive.org/details/TimeSave1936",
+          "infoHash": "dcafbd095623c55e4c6401f9cbe6c38106cb1a0e",
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
@@ -235,6 +357,34 @@
           "poster": "https://archive.org/cors/Designfo1956/__ia_thumb.jpg",
           "url": "https://archive.org/details/Designfo1956",
           "infoHash": "2945470224d479efe92fe4aceb663d88b9141250",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "DatingDo1949",
+          "title": "Dating: Do’s and Don’ts",
+          "year": 1949,
+          "studio": "Coronet Instructional Films",
+          "runtime": 715,
+          "language": "en",
+          "summary": "A classic school film on how to ask for a date and how to behave on one. This color copy is not complete.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/DatingDo1949/__ia_thumb.jpg",
+          "url": "https://archive.org/details/DatingDo1949",
+          "infoHash": "5e72092448135eb5caed80ed005a8894ef1faa18",
+          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
+        },
+        {
+          "id": "WhyPlayL1949",
+          "title": "Why Play Leap Frog?",
+          "year": 1949,
+          "studio": "John Sutherland Productions",
+          "runtime": 579,
+          "language": "en",
+          "summary": "A Cold War cartoon made to convince workers that producing more lets them buy more.",
+          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
+          "poster": "https://archive.org/cors/WhyPlayL1949/__ia_thumb.jpg",
+          "url": "https://archive.org/details/WhyPlayL1949",
+          "infoHash": "ffe6b909132096ac274f242b20e27c5ad248db1d",
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         }
       ]

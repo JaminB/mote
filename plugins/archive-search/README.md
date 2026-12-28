@@ -34,7 +34,10 @@ public domain, but we found no source for its renewal records that could be cite
 **Prelinger Archives.** Only films that the archives put on the Internet Archive themselves (no other uploader is named) and
 whose own page carries the Creative Commons Public Domain Dedication, checked one by one, never the collection as a whole: the archives themselves say "DO NOT ASSUME that all
 Prelinger Archives films are in the public domain" and that the dedications they made stand (panix.com/~footage/prelarch.html).
-Left out: A Right to Health (another account uploaded it), and Experiments in the Revival of Organisms, a Soviet film whose rights in the United States we could not settle.
+Left out, though somebody shared them: A Right to Health and Babies and Breadwinners (another account uploaded them),
+Experiments in the Revival of Organisms (a Soviet film whose rights in the United States we could not settle), two collections of
+television commercials (many makers, the years up to 1969), two films of sex education and an army film on washing (by their
+descriptions, not for a front page). The search still finds them.
 
 **Audiobooks.** LibriVox reads only texts that are in the public domain in the United States, and gives its recordings to the
 public domain (librivox.org/pages/public-domain). In other countries a book's text or its translation may still be protected.
@@ -46,7 +49,8 @@ titles are found through the search.
 | titles | asked on |
 |---|---|
 | classic films | December 27 and 28, 2026 |
-| Prelinger Archives, audiobooks | December 27 and 28, 2026 |
+| audiobooks; About Bananas, Design for Dreaming, Don't Be a Sucker, Health: Your Posture, Spot News | December 27 and 28, 2026 |
+| the other Prelinger films | December 28, 2026 |
 
 New titles are data only: an entry in the list, with its reason and its date here. A list holds at most 50.
 
@@ -61,6 +65,7 @@ field says so, and a title's page shows the license.
 
 * A shelf with more titles than it shows picks today's by the date, without a request. **show all** and the tab's search have the
   rest. A list that is no longer than that is shown whole. The classic films are always all shown.
+  When a list has twice as many titles as are shown (the Prelinger films now), today's and tomorrow's have none in common.
 * Opening the tab loads the pictures of the Prelinger films and the audiobooks from archive.org, up to 16 (more with **show
   all**), also when Mote's lookups are off. That site sees your address. Posters of the other films come from where Mote's own do,
   only while its lookups are on. The titles themselves are in the plugin and are not asked for.
