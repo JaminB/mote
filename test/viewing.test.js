@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
+import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, songNear, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -20,6 +20,9 @@ describe('dockFile', () => {
 })
 
 describe('leaseFor', () => {
+  it('the song that follows is named only near the end', () => {
+    expect([{ at: 100, duration: 200 }, { at: 110, duration: 200, rate: 1 }, { at: 50, duration: 200, rate: 2 }, { at: 0, duration: NaN }].map(songNear)).toEqual([false, true, true, false])
+  })
   it('the song that follows is named after what an open title would play, and only where there is room', () => {
     const song = { hash: H, idx: 0, playing: true }
     expect(leaseFor([song], [{ h: H, i: 1 }]).next).toEqual([[H, 1]])

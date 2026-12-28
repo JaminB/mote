@@ -22,6 +22,9 @@ export function mayLoad ({ device, hidden, book, converting, paused, at, duratio
   return (duration - at) / (rate || 1) <= LEAD && loadedToEnd(buffered, at, duration)
 }
 
+/** platform.js detectPlatform, but that an Android device which asks for desktop sites calls itself Linux. */
+export const deviceOf = (platform, touchPoints = 0) => /^linux/.test(platform || '') && touchPoints > 0 ? 'android' : platform
+
 const same = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
 
 export function createDecks (make) {
@@ -34,9 +37,10 @@ export function createDecks (make) {
   let bad = null // the song that could not be loaded there
   const heard = []
   const told = []
+  let changed = () => {}
   const clear = el => { el.onloadedmetadata = null; el.removeAttribute('src'); el.load() }
   const wire = (el, type, fn) => el.addEventListener(type, ev => { if (el === now) fn(ev) })
-  const drop = () => { if (held) { held = null; clear(other) } }
+  const drop = () => { if (held) { held = null; clear(other); changed() } }
   const count = () => { if (++fails >= FAILS) off = true }
   const failed = ev => { if (held && ev.target === other) { bad = held; count(); drop() } }
   const second = () => {
@@ -60,12 +64,15 @@ export function createDecks (make) {
     hear (type, fn) { heard.push([type, fn]); wire(now, type, fn); if (other) wire(other, type, fn) },
     /** fn(now): another element plays from here on, before it sounds. Its loadedmetadata has been: it is not heard any more. */
     turned (fn) { told.push(fn) },
+    /** fn(): another song is in the second element, or none; not on take. */
+    changed (fn) { changed = fn },
     load ({ h, i }, url) {
       const song = { h, i, url }
       if (off || same(bad, song) || (same(held, song) && held.url === url)) return
       if (!other) second()
       left = false; held = song
       other.src = url
+      changed()
     },
     drop,
     /** This song is to be played. -> true: it was ready, `now` is the element that holds it, as loud and as fast, and the other is silent. */
