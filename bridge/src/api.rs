@@ -2850,7 +2850,7 @@ fn change_nearby<R>(
 
 /// The network this machine is on now, as nearby.json names it.
 fn here_net() -> Option<String> {
-    crate::nearby::here(&home_nets(), crate::lan_ip()).map(|n| n.cidr())
+    crate::nearby::home(&crate::nearby::ifaces()?, crate::lan_ip()).map(|n| n.cidr())
 }
 
 fn nearby_json(app: &App) -> Response {

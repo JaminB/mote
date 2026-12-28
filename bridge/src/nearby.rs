@@ -140,6 +140,8 @@ pub struct Iface {
     pub ip: Ipv4Addr,
     pub mask: Ipv4Addr,
     pub internal: bool,
+    /// Its hardware address in lowercase hex digits. `None`: it has none, or the system does not say.
+    pub mac: Option<String>,
 }
 
 /// This machine's address on one network.
@@ -257,12 +259,20 @@ pub fn tailscale_ip(ifaces: &[Iface]) -> Option<Ipv4Addr> {
         .map(|i| i.ip)
 }
 
+/// An interface's hardware address as `Iface` keeps it; an empty one or all zeros is none (Linux says a
+/// tunnel's as an empty text).
+fn mac_digits(mac: &str) -> Option<String> {
+    let d: String = mac.chars().filter(char::is_ascii_hexdigit).collect();
+    d.chars().any(|c| c != '0').then(|| d.to_ascii_lowercase())
+}
+
 /// This machine's IPv4 addresses; `None` when the system does not list them.
 pub fn ifaces() -> Option<Vec<Iface>> {
     use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
     let all = NetworkInterface::show().ok()?;
     let mut out = Vec::new();
     for i in all {
+        let mac = i.mac_addr.as_deref().and_then(mac_digits);
         for a in &i.addr {
             if let Addr::V4(v) = a {
                 let Some(mask) = v.netmask else { continue };
@@ -271,11 +281,18 @@ pub fn ifaces() -> Option<Vec<Iface>> {
                     ip: v.ip,
                     mask,
                     internal: i.internal || v.ip.is_loopback(),
+                    mac: mac.clone(),
                 });
             }
         }
     }
     Some(out)
+}
+
+/// The home network this machine is on, as the page and nearby.json name it. `default_route`: the
+/// address the OS uses toward the internet.
+pub fn home(ifaces: &[Iface], default_route: Option<IpAddr>) -> Option<Net> {
+    here(&home_nets(ifaces), default_route)
 }
 
 /// The home network the default route uses (`lan`), else the first one.
@@ -2279,6 +2296,7 @@ mod tests {
             ip: ip(i),
             mask: ip(mask),
             internal: i.starts_with("127."),
+            mac: None,
         }
     }
 
@@ -2614,6 +2632,82 @@ mod tests {
         assert_eq!(at("203.0.113.7"), ShareAddrs::default());
         assert_eq!(at("::1"), ShareAddrs::default());
         assert_eq!(share_addrs_from(None, None), ShareAddrs::default());
+    }
+
+    /// A VPN that takes the default route, as Windows lists each kind: the address given to others stays
+    /// the home network's, and so does "this network".
+    #[test]
+    fn a_vpn_holding_the_default_route_is_not_the_home_network() {
+        let nic = |name: &str, i: &str, mask: &str| Iface {
+            mac: Some("10ff00aabbcc".into()),
+            ..iface(name, i, mask)
+        };
+        let wifi = nic("Wi-Fi 2", "192.168.50.23", "255.255.255.0");
+        let lan = |l: &[Iface], dr: &str| {
+            let dr = Some(dr.parse().unwrap());
+            let shared = share_addrs_from(Some(l), dr).lan;
+            (shared, super::home(l, dr).map(|n| n.ip))
+        };
+        let same = |i: &str| (Some(ip(i)), Some(ip(i)));
+        let tap = |name: &str| Iface {
+            mac: Some("00ff12345678".into()),
+            ..iface(name, "10.8.4.6", "255.255.255.0")
+        };
+        let vpns = [
+            // OpenVPN over WinTUN with the server's whole /16: a private subnet like a home's
+            iface("PIA OpenVPN WinTUN Adapter", "10.99.112.7", "255.255.0.0"),
+            iface("wgpia0", "10.99.112.7", "255.255.255.255"),
+            iface("Local Area Connection", "10.99.112.7", "255.255.0.0"),
+            iface("NordLynx", "10.5.0.2", "255.255.0.0"),
+            iface("ProtonVPN", "10.2.0.2", "255.255.255.255"),
+            iface("ProtonVPN TUN", "10.96.0.9", "255.255.0.0"),
+            iface("Mullvad", "10.64.1.2", "255.255.255.255"),
+            iface("Some new tunnel", "172.16.3.4", "255.255.255.0"),
+            // a TAP adapter passes for Ethernet and has a hardware address, always 00-FF-...
+            tap("OpenVPN TAP-Windows6"),
+            tap("Local Area Connection"),
+            tap("Ethernet 7"),
+        ];
+        let wsl = nic("vEthernet (WSL)", "172.20.0.5", "255.255.240.0");
+        let ts = iface("Tailscale", "169.254.83.107", "255.255.0.0"); // not connected
+        for v in &vpns {
+            let dr = v.ip.to_string();
+            let l = [wsl.clone(), v.clone(), ts.clone(), wifi.clone()];
+            assert_eq!(lan(&l, &dr), same("192.168.50.23"), "{}", v.name);
+            // an office on a /16, and one on a /8, which is no home network but still where this machine is
+            let office = nic("Ethernet", "10.20.30.40", "255.255.0.0");
+            let l = [wsl.clone(), v.clone(), office];
+            assert_eq!(lan(&l, &dr), same("10.20.30.40"), "{}", v.name);
+            let office = nic("Ethernet", "10.20.30.40", "255.0.0.0");
+            let l = [wsl.clone(), v.clone(), office];
+            assert_eq!(lan(&l, &dr).0, Some(ip("10.20.30.40")), "{}", v.name);
+        }
+        // no VPN: the office's address, with a virtual switch beside it
+        for mask in ["255.255.0.0", "255.0.0.0"] {
+            let l = [wsl.clone(), nic("Ethernet", "10.20.30.40", mask)];
+            assert_eq!(lan(&l, "10.20.30.40").0, Some(ip("10.20.30.40")), "{mask}");
+        }
+        // Android says no hardware address of any interface: only a name can tell there
+        let wlan = iface("wlan0", "192.168.50.23", "255.255.255.0");
+        for dr in ["10.8.0.2", "192.168.50.23"] {
+            let l = [iface("tun0", "10.8.0.2", "255.255.255.0"), wlan.clone()];
+            assert_eq!(lan(&l, dr), same("192.168.50.23"), "{dr}");
+        }
+        assert_eq!(lan(&[wlan], "192.168.50.23"), same("192.168.50.23"));
+        // a VPN of the owner's own and nothing else: still the one network others can be on
+        let own = iface("wg0", "10.13.7.9", "255.255.255.0");
+        assert_eq!(lan(&[own], "10.13.7.9"), same("10.13.7.9"));
+        // every network stays one of this machine's (`knock`, the meeting point, a search)
+        assert_eq!(home_nets(&[vpns[0].clone(), wifi]).len(), 2);
+    }
+
+    #[test]
+    fn a_hardware_address_of_nothing_is_none() {
+        for no in ["", "00:00:00:00:00:00", "::"] {
+            assert_eq!(mac_digits(no), None, "{no}");
+        }
+        assert_eq!(mac_digits("00:FF:1A:00:00:01"), Some("00ff1a000001".into()));
+        assert_eq!(mac_digits("00-ff-1a-00-00-01"), Some("00ff1a000001".into()));
     }
 
     // ---- discovery ----
