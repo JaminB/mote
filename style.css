@@ -1292,7 +1292,6 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .mosaic.none span { font: var(--w-light) 40cqw/1 var(--font-display); }
 .newlist .art { display: grid; place-items: center; background: none; outline: 1px dashed var(--ctl); color: var(--dim); font-size: 28px; }
 .newlist:hover .art { color: var(--text); }
-/* the button that adds the song playing to a playlist */
 .cand .cph.mosaic { box-shadow: none; }
 .cand .cph.mosaic.none { padding: var(--s1) var(--s2); }
 .cand[aria-disabled=true] { cursor: default; } .cand[aria-disabled=true] .cn { color: var(--faint); }
