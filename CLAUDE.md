@@ -2210,7 +2210,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the browser discarded holds nothing: such a save waits until a Mote page runs again. Six windows in sight still use all six: the next one says that the bridge did not
   answer. A paired page whose first probe (1.5 s) failed keeps looking (`createLooker`: soon, then every 15 s, each look
   waits 30 s, at once when shown or online), says so instead of offering a bridge, and switches by itself, never while
-  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`). An unpaired page never looks. Checked headless against a
+  something plays, downloads, is typed or a dialog is open, except the one of a scanned link: that waits for the bridge and goes on by itself (`mayLook`).
+  A player whose torrent has no file list yet does not count as playing (`underWay`): it is opened again through the bridge.
+  A torrent asked for before the first look is over waits for it, and one asked for while the page's own client starts goes
+  to a bridge found meanwhile (`js/engine.js` `inPage`, `test/engine.test.js`). An unpaired page never looks. Checked headless against a
   stand-in bridge, not a real one; the wait while something plays in the page only through its unit test. The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
   in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any

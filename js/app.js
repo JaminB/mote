@@ -28,7 +28,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { refusedWords } from './oldbridge.js'
-import { soon, whenFree, mayLook, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
+import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
@@ -295,7 +295,7 @@ const inHand = hash => peeking.has(hash) || S.saving.has(hash) || [S.play, S.vid
 function gc () {
   for (const [hash, t] of S.live) {
     // the background queue lets go of what it connected itself, also while it waits for metadata
-    if (peekBusy(hash) || peekWaiting.has(hash)) continue
+    if (inUse(hash) || peekWaiting.has(hash)) continue
     // a peek in flight lets the torrent go itself when it is done (peekTorrent)
     if (peeking.has(hash)) { peekRelease.add(hash); continue }
     if (DISK.asks.running(hash)) continue // keep or warm waits for its file details, on whatever page the user is
@@ -1853,13 +1853,17 @@ function recheckBridge (ms, may) {
     if (rechecking === mine) rechecking = null
     if (!found) return false
     // Torrents opened before the bridge answered are WebRTC-only objects: drop them so the views
-    // re-open them through the bridge. One that is playing right now is left alone.
+    // re-open them through the bridge. One that is playing right now is left alone; a player that still waits for
+    // its torrent's file list is opened again.
+    const again = [tv, S.opening].filter(x => x && S.live.has(x.hash) && !underWay([x], S.live))
     for (const [hash, t] of [...S.live]) {
-      if (tv?.hash === hash || S.play?.hash === hash || S.saving.has(hash)) continue
+      if ((tv?.hash === hash && t.ready) || S.play?.hash === hash || S.saving.has(hash)) continue
       S.live.delete(hash)
       if (handedHere.has(hash)) continue // the browser's download manager may still read it from this page
+      t.__moved = true // to the bridge: whoever waits on this one has nothing to report
       try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
     }
+    for (const x of again) openFile(x.hash, x.idx, x.order)
     renderMode()
     healthReset() // another bridge, or this one again: ask what it checks
     toast(recheckMessage(true))
@@ -1867,7 +1871,7 @@ function recheckBridge (ms, may) {
     if (j) askJoin(j)
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
     const at = location.hash
-    soon(refreshCache()).then(() => soon(loadRemotes())).then(() => whenFree(may ?? (() => !tv), () => location.hash === at)).then(ok => { if (ok) route() })
+    soon(refreshCache()).then(() => soon(loadRemotes())).then(() => whenFree(again.length ? () => !typing() && $('#modal').hidden : may ?? (() => !tv), () => location.hash === at)).then(ok => { if (ok && !(again.length && pageRoute().idx != null)) route() })
     return true
   }, () => { if (rechecking === mine) rechecking = null; return false })
   mine.quiet = !!may
@@ -1876,7 +1880,7 @@ function recheckBridge (ms, may) {
 }
 // A paired bridge that was busy or starting when this page opened: looked for until it is there (bridge-wait.js), and
 // used from then on. Never while something plays, downloads or is being typed here: a switch lets go of the in-page torrents.
-const inPage = () => !!(tv || S.play || S.video || S.opening || S.saving.size || S.dl.size)
+const inPage = () => !!(S.play || S.saving.size || S.dl.size) || underWay([tv, S.video, S.opening], S.live)
 const typing = () => { const a = document.activeElement; return !!a?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea') && a.value !== '' }
 let joinWaits = null // { j, el }: a scanned link whose dialog waits for the bridge. The search goes on under it.
 const joinHere = () => joinWaits?.el.isConnected ? joinWaits.j : null
@@ -3897,7 +3901,7 @@ async function openFile (hash, idx, order) {
     t = await connect(hash)
     if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
     await whenReady(t)
-  } catch (err) { if (gone()) return abandon(); if (replaced()) return; endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   if (gone()) return abandon()
   if (replaced()) return
   const f = t.files[idx]
