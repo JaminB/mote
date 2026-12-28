@@ -217,7 +217,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `bridge/release-keys.txt` before reading it (an empty key list means updates are unavailable), requires a
    strictly newer version, checks the download's SHA-256, unpacks exactly one regular file under a cap, and
    writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` in its own install directory,
-   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off.
+   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off
+   (the new program still staged: else somebody took the program away, and it stays away), but not with `--no-install`.
    **The one request the bridge makes unasked** (`tracklist.rs`, 0.8.0): once a day (never in a temporary run, and not
    while the setting `trackerList` is off) it fetches the fixed URL
    `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt` from that one host only (https, every

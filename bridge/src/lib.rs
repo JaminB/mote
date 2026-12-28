@@ -539,7 +539,10 @@ pub fn program() -> Result<(), String> {
     )
     .ok()
     .map(|d| d.data);
-    if let Some(t) = &target {
+    // `--no-install`: what is installed is left as it is
+    let no_install_env = std::env::var_os("MOTE_NO_INSTALL").is_some();
+    let alone = no_install_env || args.iter().any(|a| a == "--no-install");
+    if let (Some(t), false) = (&target, alone) {
         install::repair(t);
     }
     let facts = install::Facts {
@@ -547,7 +550,7 @@ pub fn program() -> Result<(), String> {
         os: env.os,
         args: args.clone(),
         resume: flags.resume.is_some(),
-        no_install_env: std::env::var_os("MOTE_NO_INSTALL").is_some(),
+        no_install_env,
         exe: exe.clone(),
         target: target.clone(),
         running_pid: data.as_deref().and_then(running_bridge),
@@ -614,7 +617,7 @@ pub fn program() -> Result<(), String> {
         }
     }
     if state == install::State::Installed {
-        if let Some(t) = &target {
+        if let (Some(t), false) = (&target, alone) {
             install::tidy(t);
             // the program set aside by a swap may still be running for a moment (an update this run
             // has staged by then is left alone)
@@ -1926,6 +1929,12 @@ mod tests {
         assert!(at("check_args(&args)?") < at("paths::Env::current()"));
         // and before there is a second thread
         assert!(at("Flags::read(&args") < at("forget_handed_over();"));
+        // `--no-install` leaves the installed program alone
+        for call in ["install::repair(t);", "install::tidy(t);"] {
+            let before = &start[..at(call)];
+            let guard = "if let (Some(t), false) = (&target, alone) {";
+            assert!(before.trim_end().ends_with(guard), "{call}");
+        }
         assert!(at("forget_handed_over();") < at("log::panic_hook();"));
     }
 
