@@ -4943,7 +4943,7 @@ addEventListener('keydown', e => {
 if (HOST) {
   addEventListener('moteback', ev => {
     const act = backStep({
-      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu, theater: !theater.hidden, modal: !$('#modal').hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
+      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
       depth: NAV.depth
     })
     if (!act) return
