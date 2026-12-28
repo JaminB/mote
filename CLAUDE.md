@@ -638,6 +638,7 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: four funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
+scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
                 core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of

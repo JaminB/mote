@@ -34,6 +34,7 @@ test_it () {
   adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" || return 1
   adb shell pm grant $app android.permission.POST_NOTIFICATIONS || return 1
   adb shell settings put secure immersive_mode_confirmations confirmed || return 1 # Android's own card at the first full screen takes the back key
+  adb shell settings put global hide_error_dialogs 1 || return 1 # the launcher's lay over Mote once; for Mote itself the log is asked
   films || return 1
   adb logcat > "$out/log.txt" &
   (while sleep 15; do pictures; done) & # as they come: the emulator may not live to the end
@@ -46,7 +47,9 @@ test_it () {
 
 test_it
 passed=$?
+sleep 2
 kill $(jobs -p) 2> /dev/null
+node scripts/android-log.mjs "$out/log.txt" || exit 1
 [ $passed = 0 ] && exit 0
 if ! grep -hq '^FAILED' "$out/PlayTest.txt" "$out/outside.txt" 2> /dev/null && { grep -q 'System has crashed' "$out/PlayTest.txt" 2> /dev/null || ! alive; }; then
   echo "::warning::the emulator itself died under a film (try $1)"

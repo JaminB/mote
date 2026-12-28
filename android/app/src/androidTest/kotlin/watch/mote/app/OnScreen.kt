@@ -85,11 +85,20 @@ abstract class Screen {
       .trim('"').split(' ').map(String::toFloat)
     val corner = IntArray(2)
     device.runOnMainSync { screen.web!!.getLocationOnScreen(corner) }
-    val start = SystemClock.uptimeMillis()
-    for ((action, at) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_UP to start + 60)) {
+    fun send(action: Int, start: Long, at: Long) {
       val e = MotionEvent.obtain(start, at, action, corner[0] + x, corner[1] + y, 0)
-      device.sendPointerSync(e)
-      e.recycle()
+      try { device.sendPointerSync(e) } finally { e.recycle() }
+    }
+    // Refused when a window of another app lies there (the launcher's bar, for a moment): then nobody got it, and it is tried again.
+    val end = SystemClock.uptimeMillis() + 10_000
+    while (true) {
+      val start = SystemClock.uptimeMillis()
+      try { send(MotionEvent.ACTION_DOWN, start, start) } catch (e: RuntimeException) {
+        if ("not directed at a window" !in e.message.orEmpty() || start > end) throw e
+        Thread.sleep(500)
+        continue
+      }
+      return send(MotionEvent.ACTION_UP, start, start + 60)
     }
   }
 

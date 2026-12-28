@@ -146,6 +146,9 @@ jobs:
     needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # the build that users have
     strategy:
       fail-fast: false
       matrix:
@@ -167,6 +170,17 @@ jobs:
         with:
           name: mote-bridge-jni
           path: android/native
+      # What a user has must take every later build. GitHub keeps this one until 28 March 2027; after that, or without the right to read it,
+      # the update is tried from a build of the same code. Once there is a release, take its file.
+      - name: The build that users have
+        if: matrix.api == 35 && needs.native.outputs.have == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh run download 52279058209 -R JaminB/mote -n mote-android-debug -D first; then
+            echo 'cd914cc91c24b30493a45a3d5b94f8ae7ebc3c4bb49fd9ff5d4ba4a733e880ac  first/mote-debug.apk' | sha256sum -c
+            mv first/mote-debug.apk android/first.apk
+          else echo '::warning::the build that users have is no longer there: the update begins at one of the same code'; fi
       - name: Let the emulator use the processor's virtualisation
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
