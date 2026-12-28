@@ -108,6 +108,24 @@ describe('source-run: building requests', () => {
   })
 })
 
+describe('source-run: what a definition says of every row', () => {
+  it('constants and what is made from the id; nothing that could depend on the answer', () => {
+    const { src } = source(def({ search: { request: 'search', rows: 'results', fields: {
+      title: 'name',
+      id: 'key',
+      infoHash: 'hash',
+      studio: { const: 'Example' },
+      url: { field: 'id', pipe: [{ prefix: 'https://example.org/details/' }] },
+      language: { first: [{ const: 'fr', if: [{ present: true, value: 'french' }] }, { const: 'en' }] },
+      year: { const: 1950, if: [{ present: true, value: 'old' }] },
+      artist: { first: ['by', { const: 'nobody' }] },
+      author: { field: 'artist' }
+    } } }), {})
+    expect(src.fixed(src.def.search, 'x9')).toEqual({ id: 'x9', studio: 'Example', url: 'https://example.org/details/x9' })
+    expect(src.fixed(null, 'x9')).toEqual({ id: 'x9' })
+  })
+})
+
 describe('source-run: searching', () => {
   it('reads rows and fields, pages, and knows when there is more', async () => {
     const rows = Array.from({ length: 50 }, (_, i) => ({ name: 'Film ' + i, hash: H }))

@@ -8,7 +8,8 @@ import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } fr
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
-import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
+import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf } from './shelves.js'
+import * as PO from './playorder.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -20,7 +21,7 @@ import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
@@ -41,7 +42,7 @@ import {
   ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
+import { targetsOf, holdOf, stopPlan, askedMode, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -135,7 +136,7 @@ const PAD_ACTIONS = {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     return true
   },
-  'dock-toggle': () => { toggleDock(); return true },
+  'dock-toggle': () => { if (SB && onItsWay()) return false; toggleDock(); return true },
   'dock-back': () => { skipBook(-SEEK_STEP); return true },
   'dock-ahead': () => { skipBook(SEEK_STEP); return true },
   'dock-prev': () => { stepAudio(-1); return true },
@@ -201,8 +202,9 @@ const S = {
   connecting: new Map(),
   cur: null, // infohash currently shown
   play: null, // { hash, idx } audio in the dock
+  order: null, // the order of the song in the element (playorder.js), null for anything else
   next: [], // [{ h, i }] what pressing play on the open title's page would read (the viewing lease's next)
-  opening: null, // { hash, idx, at }: audio asked for and not yet in the element; the dock says what it waits for
+  opening: null, // { hash, idx, at, order }: audio asked for and not yet in the element; the dock says what it waits for
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
@@ -519,7 +521,9 @@ async function setModes (hash, idxs, mode) {
 // at a time; stops: what is said once the bridge has done it; presses: what failed of each, said once when it is over
 const DISK = { pending: new Map(), asks: createAskQueue({ run: hash => fileDetails(hash) }), stops: [], presses: new Set(), n: 0, growth: createGrowth(), line: null, rows: [], sending: false, pressed: 0 }
 const lengthAt = (hh, i) => (lib.get(hh) || merged().byHash?.get(hh))?.files?.[i]?.l || 0
-const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, length: lengthAt })
+const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, length: lengthAt, held: (hh, i) => holdOf(fileCache(hh, i)) })
+// the versions of the film or episode a file belongs to
+const versionsOf = r => wholeCat().byRef.get(key(r.h, r.i))?.item?.versions
 const diskSet = refs => {
   const now = Date.now()
   return setState(refs, { fileOf: fileCache, liveOf, dl: dlSnap(), pending: DISK.pending, since: hh => DISK.growth.since(hh, now), now })
@@ -539,18 +543,21 @@ const diskRoom = st => roomOf(C.state, { hashes: st.hashes, reading: hash => Obj
 
 /**
  * The line for one item, or null where there is nothing to say (no bridge, --no-cache). Before the bridge's state was
- * read it is drawn empty, so the page does not move when it arrives.
+ * read it is drawn empty, so the page does not move when it arrives. again(): the item's files now.
  */
-function diskLine (refs, { name, noun = '', version = '' }) {
+function diskLine (refs, { name, noun = '', version = '', again = null }) {
   DISK.line = null
   if (!refs?.length || !['controls', 'unknown'].includes(controls())) return null
   const el = h('div', { class: 'diskline' })
-  DISK.line = { el, refs, name, noun, version, id: refs.map(r => key(r.h, r.i)).join(), key: '' }
+  DISK.line = { el, refs, name, noun, version, again, id: refs.map(r => key(r.h, r.i)).join(), key: '' }
   drawDiskLine()
   return el
 }
 function drawDiskLine () {
   const L = DISK.line
+  // which version stands for the film changes with what is kept (targetsOf)
+  const refs = L.again?.()
+  if (refs?.length) { L.refs = refs; L.id = refs.map(r => key(r.h, r.i)).join() }
   const on = controls() === 'controls'
   L.el.hidden = !on && controls() !== 'unknown'
   if (!on) return
@@ -634,10 +641,16 @@ function pressDisk (a, refs, name) {
   if (again) return
   if (a.id === 'resume' || a.id === 'retry') return resumeFiles(diskSet(refs).resume)
   const by = new Map()
-  if (typeof refs === 'string') by.set(refs, null)
-  else for (const r of refs) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
   const stop = a.mode === 'stream'
-  const words = pressWords(a.mode, name, stop || typeof refs === 'string' ? 0 : diskSet(refs).need)
+  let words
+  let tell = say
+  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0) } else {
+    // a file another version still needs is not stopped with this one
+    const plan = stop ? stopPlan(refs, { versionsOf, modeOf: p => askedMode(DISK.pending, fileCache(p.h, p.i), p.h, p.i), wholeOf: p => !!fileCache(p.h, p.i)?.ready }) : { stop: refs, stay: [] }
+    for (const r of plan.stop) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
+    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length })
+    if (plan.stay.length) tell = toast // seen as well as heard: less was stopped than pressed for
+  }
   DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
   const press = { n: ++DISK.n, total: by.size, failed: new Map() }
   DISK.presses.add(press)
@@ -648,7 +661,7 @@ function pressDisk (a, refs, name) {
     if (e) { e.mine ||= lib.has(hash); e.press = press } else endAsk(hash) // taken back before the bridge had its file details
   }
   // a stop is said when it is true: at once where nothing had been started, else when the bridge has done it
-  if (stop) DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words }); else say(words)
+  if (stop) DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words, tell }); else say(words)
   sendModes()
   drawDisk()
 }
@@ -656,7 +669,7 @@ function pressDisk (a, refs, name) {
 // What the last press came to, once it is over: a stop that is done, and what failed, one message for each reason.
 function sayEnds () {
   const done = s => !s.hashes.some(hh => DISK.pending.has(hh))
-  for (const s of DISK.stops.filter(done)) say(s.words)
+  for (const s of DISK.stops.filter(done)) s.tell(s.words)
   DISK.stops = DISK.stops.filter(s => !done(s))
   for (const p of DISK.presses) {
     if ([...DISK.pending.values()].some(e => e.press === p)) continue
@@ -1186,9 +1199,11 @@ function dropCached (hash) {
 function deleteKept (hash, idx) {
   const f = cacheTorrent(hash)?.files?.[idx]
   const name = (f?.path || '').split('/').pop() || 'this file'
+  const sharers = versionsOf({ h: hash, i: idx })?.filter(v => v.parts.some(p => p.h === hash && p.i === idx)).length || 0
   confirmBox('delete kept file?', [
     h('p', {}, h('strong', {}, name), ' is deleted from disk:'),
     f?.localPath && h('p', { class: 'mono path' }, f.localPath),
+    sharers > 1 && h('p', {}, `${sharers} versions of this film use this file.`),
     h('p', {}, 'The torrent stays in the library and can stream the file again.')
   ], [{
     label: 'delete file',
@@ -1660,6 +1675,7 @@ async function drawRoute () {
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
   }
+  if (r.view !== 'torrent') S.shelf = null // only the torrent opened from a shelf leads back to it
   try {
     switch (r.view) {
       case 'share': return await handleShare(r.value, r.v)
@@ -2404,7 +2420,7 @@ const rerender = () => route()
 // thumbnail, a finished episode), keeping keyboard focus on the same control. Never while the
 // theater or a dialog is open: that would pull the page out from under them.
 let refreshTimer = null
-lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshSection, 300) })
+lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { refreshSection(); drawModes() }, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
   if (force) clearTimeout(refreshTimer)
   const r = pageRoute()
@@ -2445,11 +2461,11 @@ function markNowPlaying () {
 }
 
 // Videos open in the theater through the torrent route; S.from brings the user back here.
-function playRef (ref, { fromStart = false } = {}) {
+function playRef (ref, { fromStart = false, order } = {}) {
   adoptRemote(ref.h) // from another bridge's list: playing adds it to the library first
   const f = lib.get(ref.h)?.files?.[ref.i]
   if (fromStart) S.start.set(key(ref.h, ref.i), 0)
-  if (f?.m.kind === 'audio') return openFile(ref.h, ref.i)
+  if (f?.m.kind === 'audio') return openFile(ref.h, ref.i, order)
   rememberOrigin()
   location.hash = href.torrent(ref.h, ref.i)
 }
@@ -3004,7 +3020,7 @@ function movieView (c, id) {
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')],
           pluginItemActions(mv.refs, [first, ...allParts(mv)])),
-        diskLine(diskRefs(mv, 'movie'), { name: mv.title, version: mv.versions.length > 1 ? v.resolution || v.label || '' : '' }))),
+        diskLine(diskRefs(mv, 'movie'), { again: () => diskRefs(mv, 'movie'), name: mv.title, version: mv.versions.length > 1 ? v.resolution || v.label || '' : '' }))),
     collectionNext(col, mv),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
     mv.extras.length > 0 && section('extras', mv.extras.map(extraRow)),
@@ -3188,11 +3204,27 @@ function musicView (c, query) {
   if (st.tab === 'nf') return noDetailsList('music', nf)
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
-    return [heading('albums', list.length), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
+    return [heading('albums', list.length, shuffleAll()), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
   }
   const list = sortItems(c.artists, st.sort === 'year' ? 'title' : st.sort)
-  return [heading('artists', list.length), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
+  return [heading('artists', list.length, shuffleAll()), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
 }
+
+// Play an album, an artist or all the music. play goes from the first song in order, so it turns shuffle off.
+// own: the songs of an album only another bridge has; playing one adds its torrent to the library.
+function playSongs (ctx, shuffle, own = null) {
+  const song = PO.firstOf(own?.map(r => ({ ...r, id: key(r.h, r.i) })) || songsOf(localCat(), ctx), newSeed(), shuffle)
+  if (!song) return
+  lib.setPref('shuffle', shuffle ? 1 : null)
+  playRef(song, { fromStart: true, order: orderFrom(ctx, song) })
+}
+const playButtons = (ctx, own) => [
+  h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playSongs(ctx, false, own) }, [icon('play'), 'play']),
+  h('button', { class: 'btn sec', type: 'button', data: { k: 'shuffle' }, onclick: () => playSongs(ctx, true, own) }, [icon('shuffle'), 'shuffle'])
+]
+// The library's own music: nothing to offer while the view shows only another bridge's
+const shuffleAll = () => !remoteFilter() && localCat().albums.length > 0 && h('span', { class: 'acts' },
+  h('button', { class: 'btn sec sm', type: 'button', data: { k: 'shuffle-all' }, onclick: () => playSongs('music', true) }, [icon('shuffle'), 'shuffle all']))
 
 function artistView (c, id) {
   const a = find(c, 'artist', id)
@@ -3201,6 +3233,7 @@ function artistView (c, id) {
     h('a', { class: 'back', href: href.list('music') }, icon('back'), ' music'),
     h('h1', { class: 'display' }, a.name),
     h('p', { class: 'small' }, plural(a.albums.length, 'album')),
+    find(localCat(), 'artist', id) && h('div', { class: 'actions' }, playButtons('artist:' + id)),
     h('div', { class: 'grid sq gap-top' }, a.albums.map(al => albumTile(al))),
     ...appearsOn(a)
   ]
@@ -3224,7 +3257,7 @@ function albumView (c, id) {
         first && whyNotLine(first.h),
         mediaAbout('album', al),
         h('div', { class: 'actions' },
-          first && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
+          first && playButtons('album:' + al.id, al.tracks.map(t => t.ref)),
           first && remoteOnly(al.refs) && addButton(al.refs),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')),
@@ -3573,7 +3606,7 @@ function renderTorrent () {
     h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', setupLink())
   V.banner = !!banner
   view.replaceChildren(...[
-    banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, about, filesBox].filter(Boolean),
+    banner, S.shelf?.hash === hash ? h('a', { class: 'back', href: S.shelf.from }, icon('back'), ' ' + S.shelf.label) : h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, about, filesBox].filter(Boolean),
     h('footer', { class: 'fine' }, storageNote({ bridge: engine.mode === 'bridge', cache: C.state?.cache })))
   renderDiskBar()
   focusLink(V.disk, diskAt)
@@ -3756,17 +3789,18 @@ function updateRowDisk (hash, idx, r, fs, live) {
 
 /* ----------------------------------------------------------------- playback */
 
-async function openFile (hash, idx) {
+// order: the order a song was reached in (playorder.js); without one, the song was pressed and brings its album.
+async function openFile (hash, idx, order) {
   adoptRemote(hash)
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
   const forgetStart = () => { S.going = null; S.hold.delete(key(hash, idx)); S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
-  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx) : null
+  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx, order) : null
   // a later play, or stop, while this one connects: this one gives way
   const gone = () => !!opening && S.opening !== opening
-  const endOpening = () => { if (opening && S.opening === opening) { S.opening = null; renderDock() } }
+  const endOpening = () => { if (opening && S.opening === opening) { S.opening = null; passOver(opening); renderDock() } }
   // what this attempt asked for goes with it, unless the attempt that replaced it is for the same file
   const abandon = () => {
     const k = key(hash, idx)
@@ -4422,6 +4456,7 @@ async function fillTheater (t, idx, kind) {
   // paused under bridge: no data is coming on purpose, so the stall guard must not reload the player
   mine.alive = setInterval(() => { if (!heldFor(dlSnap(), mine.hash, mine.idx) && mine.guard.sample({ t: v.currentTime, playing: mine.phase === 'playing' && !mine.seek && !v.paused && !v.ended && !v.error, now: Date.now() })) reload() }, 1000)
   v.addEventListener('error', () => {
+    if (!mediaFailed(v)) return
     const wait = mine.phase === 'playing' ? mine.guard.error() : null
     if (wait != null) return void reload(wait)
     // the element says nothing about why: through the bridge its own word comes first (stages.js playError)
@@ -4655,7 +4690,7 @@ function captureThumb (hash, idx, v) {
 }
 
 async function loadSubtitles (t, idx, v) {
-  const files = t.files.map(f => ({ p: f.path, l: f.length }))
+  const files = t.files.map((f, i) => ({ p: f.path, l: f.length, m: lib.get(t.infoHash)?.files?.[i]?.m }))
   const pick = subtitlesFor(files, idx).filter(s => s.loadable && files[s.i].l < 2e6).slice(0, 4)
   const first = pick.find(s => !s.forced) || pick[0]
   for (const s of pick) {
@@ -4763,6 +4798,12 @@ const KEY_ACTIONS = {
   'book-ahead': () => skipBook(30),
   'book-prev': () => stepChapter(-1),
   'book-next': () => stepChapter(1),
+  'music-toggle': () => toggleDock(),
+  'music-prev': () => stepAudio(-1),
+  'music-next': () => stepAudio(1),
+  'music-shuffle': () => { setShuffle(!modes().shuffle); toast('Shuffle ' + (modes().shuffle ? 'on' : 'off')) },
+  'music-repeat': () => { setRepeat(); toast('Repeat ' + modes().repeat) },
+  held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
   'leave-field': () => document.activeElement?.blur(),
@@ -4777,6 +4818,7 @@ addEventListener('keydown', e => {
     remote: remoteKeys(t),
     typing: isTypingTarget(t),
     book: !!S.play && !!dk?.book,
+    music: !!SB && !DK.menu,
     full: dock.classList.contains('full'),
     onControl: !!t?.closest?.('button, a[href], video, summary, details')
   })
@@ -4861,6 +4903,7 @@ function stepChapter (d) {
 }
 // Play after a pause. Another device may have gone on meanwhile: then its place counts, not this page's.
 function resumeDock () {
+  if (SB && onItsWay()) return // a headset's play, say: what stopped for a song on its way does not start under it
   if (!dk?.book || dockOn()) return void playElement()
   const book = bookAt(S.play.hash, S.play.idx) || dk.book
   const here = { at: dk.book.at, t: playhead() }
@@ -5001,8 +5044,8 @@ function sameRecording (o) {
 }
 // Audio asked for: the dock shows it at once and says what it waits for, instead of nothing until the
 // torrent has connected. Something else in the dock stops where it is (its place is kept).
-function startOpening (hash, idx) {
-  const o = { hash, idx, at: Date.now() }
+function startOpening (hash, idx, order = orderOf(hash, idx)) {
+  const o = { hash, idx, at: Date.now(), order }
   if (S.play && !sameRecording(o)) {
     savePlace(); lib.flush(); pauseAudio(); sleeper.set(0); wayBack.clear(); audio.volume = 1
     dk = null // the paused dock's handlers must not act on the book coming in
@@ -5013,18 +5056,20 @@ function startOpening (hash, idx) {
   renderDock()
   return o
 }
-function cancelOpening () { S.opening = null; renderDock() }
+function cancelOpening () { passOver(S.opening); S.opening = null; renderDock() }
 function drawOpening () {
   const { hash, idx } = S.opening
   const e = lib.get(hash); const f = e?.files?.[idx]
   const book = bookAt(hash, idx)
   const cover = dockPicture({ book: book?.b, file: f, hit: localCat().byRef.get(key(hash, idx)), entry: e })
   const title = book ? book.b.title : f?.m.title || f?.p.split('/').pop() || e?.n || ''
+  if (S.opening.order) songButtons().cover = cover; else SB = null
+  if (SB) { mediaKey('previoustrack', () => stepAudio(-1)); mediaKey('nexttrack', () => stepAudio(1)) } // a song that never comes is left with them, too
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
-    h('div', { class: 'info' }, h('div', { class: 'tt' }, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
-    h('div', { class: 'ctl' }, ib('play', 'Loading', null, { cls: 'go', disabled: true }), DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
+    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
@@ -5128,6 +5173,7 @@ async function playAudio (t, idx, opening = null) {
   S.going = null
   pausedAt = 0
   S.play = { hash, idx, kept: nowSec() }
+  S.order = opening?.order || null
   if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
   S.wayBack = null
   updateViewing()
@@ -5271,12 +5317,14 @@ async function startConverter (c) {
 }
 
 function renderDock () {
-  if (S.opening && !sameRecording(S.opening)) return drawOpening()
+  if (onItsWay()) return drawOpening()
+  SB = null
   if (!S.play) { markNowPlaying(); clearMediaKeys(); if (S.over) return drawOver(); setFull(false); dock.hidden = true; document.body.classList.remove('has-dock'); return }
   const { hash, idx } = S.play
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
   const book = bookAt(hash, idx)
-  const { prev, next } = book ? {} : aroundPlaying(hash, idx)
+  if (!book && isSong(hash, idx)) songButtons()
+  const { prev, next } = book || SB ? {} : aroundPlaying(hash, idx)
   const cover = dockPicture({ book: book?.b, file: f, hit: localCat().byRef.get(key(hash, idx)), entry: e })
   const title = book ? book.b.title : m.title || f.p.split('/').pop()
   const author = book && book.b.author !== UNKNOWN_AUTHOR ? book.b.author : ''
@@ -5307,7 +5355,7 @@ function renderDock () {
   }
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
-    h('div', { class: 'info' }, h('div', { class: 'tt' }, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box,
       book
         ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
@@ -5315,9 +5363,11 @@ function renderDock () {
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
       // .tp: the transport a remote reaches in the full-screen dock (pad-focus.js)
+      SB?.shuffle,
       chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide tp' }),
-      book ? by30('back30', 'Back 30 seconds', -30) : ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
-      book ? by30('ahead30', 'Ahead 30 seconds', 30) : ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
+      book ? by30('back30', 'Back 30 seconds', -30) : SB?.prev || ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
+      book ? by30('ahead30', 'Ahead 30 seconds', 30) : SB?.fwd || ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
+      SB?.repeat, SB && h('i', { class: 'brk' }), // on a phone's full screen the rest goes on a line below
       chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
@@ -5413,9 +5463,103 @@ function aroundPlaying (hash, idx) {
 }
 const cmpRef = (a, b) => fileOrder({ m: a.f.m, f: a.f }, { m: b.f.m, f: b.f })
 function stepAudio (d) {
+  const song = songNow()
+  if (song) return stepSong(d < 0 ? 'previous' : 'next', song)
   if (!S.play) return
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
+}
+
+/* ---- the order songs play in (playorder.js) ---- */
+// Only a file the catalog files in an album: a book, a chapter, a file a plugin's media type claimed and anything
+// else goes on as stepAudio always did, whatever shuffle and repeat say.
+const isSong = (hash, idx) => localCat().byRef.get(key(hash, idx))?.kind === 'album'
+const modes = () => ({ shuffle: lib.pref('shuffle') === 1, repeat: PO.repeatOf(lib.pref('repeat')) })
+const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]
+const orderFrom = (ctx, song) => PO.newOrder(ctx, newSeed(), song, picksOf(localCat(), ctx, song))
+const orderOf = (hash, idx) => isSong(hash, idx) ? orderFrom('album:' + localCat().byRef.get(key(hash, idx)).item.id, { h: hash, i: idx }) : null
+// Asked for and not there yet: the dock shows it, not what the element holds.
+const onItsWay = () => !!S.opening && !sameRecording(S.opening)
+// The song the dock is about, on its way or in the element, with its order; null for anything else.
+function songNow () {
+  const o = S.opening
+  if (o?.order) return { h: o.hash, i: o.idx, order: o.order, loading: onItsWay() }
+  if (!S.play || !isSong(S.play.hash, S.play.idx)) return null
+  S.order ||= orderOf(S.play.hash, S.play.idx)
+  return { h: S.play.hash, i: S.play.idx, order: S.order, loading: false }
+}
+function setOrder (order) { if (S.opening?.order) S.opening.order = order; else S.order = order }
+// A song that did not come (it failed, or was stopped): next and previous go on from it, not to it again.
+function passOver (o) { if (PO.continues(S.order, o?.order)) S.order = PO.missed(o.order) }
+// The songs of an order: worked out again only when the library changed, or when the song it stands at is not among them.
+let listed = {}
+function songsFor (order) {
+  const { ctx, picks, at } = order
+  const rev = SRC.loud + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) {
+    const around = songsAround(localCat(), order)
+    if (around.order !== order) setOrder(order = around.order)
+    listed = { rev, ctx, picks, songs: around.songs }
+  }
+  return { songs: listed.songs, order }
+}
+const songStep = (why, now) => PO.step(why, {
+  ...songsFor(now.order),
+  modes: modes(),
+  loading: now.loading,
+  seconds: audio.readyState ? audio.currentTime : 0,
+  ended: audio.ended,
+  has: s => isSong(s.h, s.i)
+})
+function stepSong (why, now) {
+  const to = songStep(why, now)
+  if (!to) return
+  if (to.again) { setOrder(to.order); audio.currentTime = 0; if (to.play) playElement(); return }
+  if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
+  openFile(to.song.h, to.song.i, to.order)
+}
+function setShuffle (on) {
+  lib.setPref('shuffle', on ? 1 : null)
+  const now = songNow()
+  if (now) setOrder(PO.reshuffle(now.order, newSeed(), now))
+  drawModes()
+}
+function setRepeat () {
+  const r = PO.cycleRepeat(modes().repeat)
+  lib.setPref('repeat', r === 'off' ? null : r)
+  drawModes()
+}
+// The buttons of a song in the dock, the same while it is still on its way; null when the dock holds anything else.
+let SB = null
+function songButtons () {
+  SB = {
+    next: false,
+    shuffle: ib('shuffle', 'Shuffle', () => setShuffle(!modes().shuffle), { cls: 'mode tp', tip: 'Shuffle (s)' }),
+    prev: ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp' }), // always does something: before the first song, it starts that one again
+    fwd: ib('next', 'Next track', () => stepAudio(1), { cls: 'tp' }),
+    repeat: ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
+    mark: h('span', { class: 'modemark', role: 'img' }, icon('shuffle'), h('span', { class: 'rep' }, icon('repeat'))) // where the bar has no room for the two
+  }
+  SB.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))
+  drawModes()
+  return SB
+}
+// In place, not with the whole dock: the focus stays on the button pressed.
+function drawModes () {
+  const now = SB && songNow()
+  if (!now) return
+  const { shuffle, repeat } = modes()
+  const turn = (b, on) => { b.setAttribute('aria-pressed', on); b.classList.toggle('on', on) }
+  turn(SB.shuffle, shuffle); turn(SB.repeat, repeat !== 'off')
+  SB.repeat.setAttribute('aria-label', 'Repeat ' + repeat); SB.repeat.title = `Repeat ${repeat} (r)`
+  for (const el of [SB.repeat, SB.mark]) el.classList.toggle('one', repeat === 'one')
+  SB.mark.hidden = !shuffle && repeat === 'off'
+  SB.mark.firstChild.style.display = shuffle ? '' : 'none'
+  SB.mark.lastChild.hidden = repeat === 'off'
+  SB.mark.setAttribute('aria-label', [shuffle && 'shuffle on', repeat !== 'off' && 'repeat ' + repeat].filter(Boolean).join(', '))
+  SB.next = !!songStep('next', now)
+  SB.fwd.disabled = !SB.next
+  padSoon()
 }
 function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
@@ -5489,7 +5633,7 @@ addEventListener('pagehide', () => {
   if (engine.mode !== 'bridge' || !VW.sender.holds()) return
   engine.releaseViewing(VW.client); VW.sender.released()
 })
-audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) stepAudio(1) } })
+audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song) stepSong('end', song); else stepAudio(1) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false
@@ -5739,8 +5883,8 @@ function pluginDeps () {
       resume: () => { if (S.play) resumeDock(); return !!S.play },
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
-      next: () => { stepAudio(1); return !!S.play },
-      prev: () => { stepAudio(-1); return !!S.play },
+      next: () => { stepAudio(1); return !!(S.play || SB) },
+      prev: () => { stepAudio(-1); return !!(S.play || SB) },
       subtitles: {
         current: () => tv?.kind === 'video' ? { h: tv.hash, i: tv.idx } : null,
         set: (pid, track) => tv.tracks.set(pid, track), // checked against current() in the same turn (plugin-api.js)
@@ -5790,6 +5934,9 @@ async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
   if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
+  // opened from a shelf: the torrent's page, which says when nobody is there, leads back to it
+  const at = pageRoute()
+  S.shelf = at.view === 'plugin' ? { hash: r.hash, from: pageHash(), label: PL.contrib.tabs.find(t => t.pid === at.pid && t.id === at.tab)?.label || 'back' } : null
   lib.touch(r.hash)
   const target = '#/t/' + r.hash
   if (location.hash === target) route(); else location.hash = target
@@ -5820,6 +5967,8 @@ const sharingOf = createSharing({
 const pageActions = {
   // a tab of shelves got another one: drawn again only while it is still the one on screen
   changed: (pid, tab) => { const r = pageRoute(); if (r.view === 'plugin' && r.pid === pid && r.tab === tab) showPluginTab(r) },
+  // a search in the tab: its words are the address, so back and a reload find it again
+  words: (pid, tab, q) => { const to = href.plugin(pid, tab, '', q); if (location.hash !== to) location.hash = to; else pageActions.changed(pid, tab) },
   posters: () => mediaOn(),
   bridge: () => engine.mode === 'bridge' && C.state?.fetch === true,
   // asked of the bridge once per torrent, only for a plugin the user gave "health" to. The bridge asks the public
@@ -6356,7 +6505,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
     icon,
     label: p.rec.name,
     idPrefix: 'pv-' + r.pid.replace(/\W/g, '-'),
-    href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route) : null,
+    href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route, a.q) : null,
     go: link => { location.hash = link },
     poster: id => mediaOn() ? posterUrl(`https://images.metahub.space/poster/medium/${id}/img`) : null,
     image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6), cold) : src,
@@ -8411,7 +8560,7 @@ const plainFileName = n => String(n || 'library file').replace(/[\p{Cc}\p{Cf}]/g
 function replan () {
   IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, hasArt: lib.hasArt, kindOf: IO.file.kindOf })
 }
-const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h)])
+const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h)])
 
 function cancelImport () {
   Object.assign(IO, { stage: 'idle', file: null, plan: null, local: null, error: null, status: '' })
@@ -8462,7 +8611,7 @@ async function runImport () {
       showBackup({ quiet: true }); return
     }
     IO.undo = undoOf(p, before, res.stamps)
-    Object.assign(IO, { stage: 'result', result: resultModel(p, true), progress: null })
+    Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting), progress: null })
   } catch (err) {
     Object.assign(IO, { stage: 'preview', error: err.code === 'readonly' ? IO_TEXT.readOnly : String(err.message || err), progress: null })
   }
@@ -8497,7 +8646,7 @@ function previewBlock () {
   const row = r => {
     const head = [h('b', { class: r.bad ? 'bad' : null }, r.verb + ' ' + r.n), h('span', {}, r.words)]
     if (!r.names) return h('div', { class: 'plain' }, head)
-    return h('details', {}, h('summary', { data: { k: 'io-row:' + r.verb } }, head),
+    return h('details', {}, h('summary', { data: { k: 'io-row:' + (r.key || r.verb) } }, head),
       h('ul', {}, r.names.map(n => h('li', {}, n)), r.more && h('li', {}, r.more)))
   }
   return [
@@ -8663,6 +8812,12 @@ const sync = createSync({
 })
 let SW = { hadController: false, changed: false } // of the service worker (pwa.js controllerChanged)
 
+// Another tab saved: heard from before the first read, so nothing written while this page starts is missed, and
+// taken over once plugins and lookups have started (a view may be drawn then).
+let hear
+const hearing = new Promise(resolve => { hear = resolve })
+addEventListener('storage', e => { hearing.then(() => e.key === MANIFEST ? lib.refresh() : lib.refreshList(e.key)) })
+
 // Detail (file lists, thumbnails) lives in IndexedDB; navigator.locks keeps two tabs from writing
 // the index at the same moment. Without either the library still works (see library.js).
 const idb = await openIdb()
@@ -8679,7 +8834,7 @@ try { await startPlugins(idb) } catch (err) { console.warn('plugins unavailable'
 await startBookInfo(idb)
 await startMediaInfo(idb)
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
-addEventListener('storage', e => { if (e.key === MANIFEST) lib.refresh() })
+hear()
 
 // Sync with the bridge's copy of the library (bridge/API.md, "library"). The bridge only stores
 // documents; js/sync.js decides what to send and adopt.
@@ -8970,7 +9125,7 @@ function padCtx () {
     menu: scopeOpen() || !!DK.menu,
     typing: !!fieldKind(padField(a)),
     book: !!S.play && !!dk?.book,
-    dock: !!S.play,
+    dock: !!S.play || !!SB,
     full: dock.classList.contains('full'),
     focused: padLayer().contains(a) && padTarget(a),
     offer: !theater.hidden && !!tv?.upCard
@@ -9300,6 +9455,13 @@ function padPlay () {
       art: padPic(f?.th || e?.th), shape: 'poster', prev: !!prev, next: !!next, fill: theater.classList.contains('fill'), subs: subsOf(v.textTracks)
     }, now)
   }
+  if (SB && onItsWay()) { // a song that is not there yet, or never will be: the phone can go past it
+    const e = lib.get(S.opening.hash); const f = e?.files?.[S.opening.idx]
+    return playState({
+      kind: 'audio', title: f?.m.title || f?.p.split('/').pop() || '', sub: f?.m.artist || e?.n || '', pos: 0, dur: 0, paused: true, loading: true, vol: audio.volume, muted: audio.muted,
+      art: padPic(SB.cover), prev: true, next: SB.next
+    }, now)
+  }
   if (!S.play) return null
   const e = lib.get(S.play.hash); const f = e?.files?.[S.play.idx]
   const book = dk?.book; const bt = bookNow()
@@ -9309,7 +9471,7 @@ function padPlay () {
   const n = marks.length > 1 ? (dk.mark >= 0 ? dk.mark : markAt(marks, book.at, playhead())) : -1
   return playState({
     kind: book ? 'book' : 'audio', title, sub, pos: bt ?? audio.currentTime, dur: bt != null ? +dk.seek.max : audio.duration, paused: audio.paused, rate: audio.playbackRate, vol: audio.volume, muted: audio.muted,
-    art: padPic(dk?.cover), shape: 'square', prev: book ? marks.length > 1 : !!dk?.prev, next: book ? marks.length > 1 : !!dk?.next,
+    art: padPic(dk?.cover), shape: 'square', prev: book ? marks.length > 1 : !!SB || !!dk?.prev, next: book ? marks.length > 1 : SB ? SB.next : !!dk?.next,
     chap: n >= 0 ? { i: n, n: marks.length, title: marks[n].title || '' } : null,
     rates: book ? phoneRates(audio.playbackRate) : []
   }, now)

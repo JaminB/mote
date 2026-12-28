@@ -1,17 +1,13 @@
 // Shelves, sorting, filtering and play order over a built catalog. Pure.
-import { refOf, fileOrder, natural, torrentItem } from './catalog.js'
+import { refOf, fileOrder, natural, torrentItem, inProgress, ON_DECK_MIN_SECONDS } from './catalog.js'
 import { tileShape, gridShape } from './format.js'
 import { slug } from './naming.js'
 import { nextInSeries } from './books.js'
 
 export const ON_DECK_MAX_AGE_DAYS = 112 // Plex's default is 16 weeks, as far as we know
-export const ON_DECK_MIN_SECONDS = 60 // a minute in; less than that was probably a misclick
 export const ON_DECK_MAX = 12
-const FINISHED = 0.9
-
-const live = p => !!p && p.t >= ON_DECK_MIN_SECONDS && !(p.d > 0 && p.t >= FINISHED * p.d)
-/** A resume point worth offering: a minute in, not at the end. */
-export const inProgress = live
+export { inProgress, ON_DECK_MIN_SECONDS }
+const live = inProgress
 // Numeric order (specials first) for "what comes next": after a regular episode, specials are skipped.
 const numeric = (a, b) => a.season - b.season || natural(a.date, b.date) || (a.episode ?? 0) - (b.episode ?? 0)
 
@@ -125,6 +121,78 @@ export function neighbors (cat, ref) {
   const list = playlist(cat, ref)
   const at = list.findIndex(r => r.h === ref.h && r.i === ref.i)
   return { prev: at > 0 ? list[at - 1] : null, next: at >= 0 && at < list.length - 1 ? list[at + 1] : null }
+}
+
+/**
+ * The songs an order goes through (playorder.js), in album order: { id, h, i, by }. ctx: 'album:<id>', 'artist:<id>' or
+ * 'music'. by: whose song it is, for shuffle to spread them; in an artist's own songs that is the album. Of an album
+ * held in several recordings it is the one picks names, whichever song plays: a pass that changed over would play some
+ * titles twice and leave others out; only when ref is in another one, its album goes on in that. When ctx is gone or does
+ * not have ref (an edit or a tag moved it), the list is ref's own album. No songs (a book, a film): [].
+ */
+export function songsOf (cat, ctx, { ref = null, picks = [] } = {}) {
+  if (!ref) return songsUnder(cat, ctx, new Set(picks))
+  const list = songsWith(cat, ctx, ref, picks)
+  if (list) return list
+  const hit = refOf(cat, ref.h, ref.i)
+  return hit?.kind === 'album' ? songsIn(hit.item, new Set([fileId(recordingOf(hit.item, ref).parts[0])])) : []
+}
+// The songs of ctx when ref is one of them, else null.
+function songsWith (cat, ctx, ref, picks) {
+  const has = list => list.some(s => sameRef(s, ref))
+  const list = songsUnder(cat, ctx, new Set(picks))
+  if (has(list)) return list
+  const hit = refOf(cat, ref.h, ref.i)
+  if (hit?.kind !== 'album') return null
+  const its = new Set(hit.item.versions.flatMap(v => v.parts.map(fileId)))
+  const again = songsUnder(cat, ctx, new Set([...picks.filter(id => !its.has(id)), fileId(recordingOf(hit.item, ref).parts[0])]))
+  return has(again) ? again : null
+}
+/**
+ * The songs of an order (playorder.js), and the order standing at one of them: when the song it stood at has left, at the
+ * one that plays, else at the last one played that is still there. -> { songs, order }
+ */
+export function songsAround (cat, order) {
+  const { ctx, picks, at, now, back } = order
+  const standing = s => s === at ? order : { ...order, at: s }
+  for (const s of [at, now]) {
+    const songs = songsWith(cat, ctx, s, picks)
+    if (songs) return { songs, order: standing(s) }
+  }
+  const songs = songsOf(cat, ctx, { picks })
+  const there = new Set(songs.map(s => s.id))
+  const last = back.findLast(s => there.has(s.id))
+  if (last) return { songs, order: standing(last) }
+  for (const s of [at, now]) {
+    const own = songsOf(cat, ctx, { ref: s, picks })
+    if (own.length) return { songs: own, order: standing(s) }
+  }
+  return { songs: [], order }
+}
+/**
+ * For every album of ctx one file of the recording to play: the one ref is in, else its first. Also for an album held only
+ * once: a second recording can come while the order is in use.
+ */
+export function picksOf (cat, ctx, ref) {
+  const item = cat.byId.get(ctx)
+  const albums = ctx === 'music' ? cat.albums : item?.kind === 'artist' ? [...item.albums, ...item.appearsOn] : item?.kind === 'album' ? [item] : []
+  return albums.map(al => fileId(recordingOf(al, ref).parts[0]))
+}
+const fileId = r => r.h + ':' + r.i
+const sameRef = (a, b) => a.h === b.h && a.i === b.i
+const recordingOf = (al, ref) => al.versions.find(v => v.parts.some(p => p.h === ref.h && p.i === ref.i)) || al.versions[0]
+const songsIn = (al, picked) => (al.versions.find(v => v.parts.some(p => picked.has(fileId(p)))) || al.versions[0]).tracks
+  .map(t => ({ id: fileId(t.ref), h: t.ref.h, i: t.ref.i, by: (al.compilation && slug(t.artist)) || al.artistId }))
+function songsUnder (cat, ctx, picked) {
+  if (ctx === 'music') return sortItems(cat.artists).flatMap(a => a.albums.flatMap(al => songsIn(al, picked)))
+  const item = cat.byId.get(ctx) // its ids are named the same way
+  if (item?.kind === 'album') return songsIn(item, picked)
+  if (item?.kind !== 'artist') return []
+  // their albums, then their tracks on the compilations their page shows
+  return [
+    ...item.albums.flatMap(al => songsIn(al, picked).map(s => ({ ...s, by: al.id }))),
+    ...item.appearsOn.flatMap(al => songsIn(al, picked).filter(s => s.by === item.id).map(s => ({ ...s, by: al.id })))
+  ]
 }
 
 /**

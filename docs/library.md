@@ -15,11 +15,13 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **home**: continue (what you are part way through, and the next episode), recently added and recently played.
 - **movies**: all, unwatched, collections (a torrent of several films), other videos, and the **needs a look** and **no details** tabs when they have something.
 - **shows**: all, unwatched, then each show by season and episode.
-- **music**: artists and albums.
+- **music**: artists and albums. **shuffle all** plays all of it in a random order (see [Playing](playing.md#music)).
 - **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
 - **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
+
+A film that comes in several formats side by side (`film.mpeg`, `film.mp4`) is one film: **play** opens one your browser can play, and the others are under **versions**. If you stopped one halfway, **play** goes on with that one, and a film you keep in one format counts as kept. A film in parts always plays all its parts: one that is missing in a format comes from another.
 
 An item's page shows its versions, files, details and actions: play or resume, mark watched, share, download, and edit. With the bridge, tiles and the item's page also show [stream health](playing.md#stream-health): how well each torrent would stream.
 
