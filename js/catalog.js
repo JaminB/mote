@@ -209,7 +209,9 @@ function partVersions (xs) {
   const best = [...xs].sort((a, b) => encodingOrder(a.f, b.f))
   const nums = [...new Set(xs.map(x => x.m.part))]
   const out = new Map() // the files a version plays -> it: two formats that would play the same are one
-  for (const own of [...byFormat.values()].sort((a, b) => b.length - a.length)) {
+  // of two formats that play the same, the one that has more of it, or its first part, names the version
+  const first = own => Math.min(...own.map(x => x.m.part))
+  for (const own of [...byFormat.values()].sort((a, b) => b.length - a.length || first(a) - first(b))) {
     const all = nums.map(n => own.find(x => x.m.part === n) || best.find(x => x.m.part === n))
     const k = all.map(x => x.i).join()
     if (!out.has(k)) out.set(k, { xs: all, own })

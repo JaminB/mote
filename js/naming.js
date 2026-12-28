@@ -7,7 +7,7 @@
 //
 // Rules marked "Plex" follow support.plex.tv naming; the rest are for real-world scene and torrent
 // names. Each rule is a named constant or a single regex so a correction is a one-line change.
-import { parseFile, kindOf, RX, clean, title as titleCase, encodings, bareEncoding, formatOf } from './infer.js'
+import { parseFile, kindOf, RX, clean, title as titleCase, encodings, bareEncoding, formatOf, SAMPLE_MAX_BYTES } from './infer.js'
 import { TAG_KEYS } from './tags.js'
 // used inside functions only: books.js imports this module too
 import { DISC_DIR, NUM_WORDS } from './books.js'
@@ -30,7 +30,7 @@ export function hintsUndecodableAudio (path) {
   if (DECODABLE_AUDIO.test(name)) return false
   return parts.some(p => UNDECODABLE_AUDIO.test(p))
 }
-export const SAMPLE_MAX_BYTES = 50 * 1024 * 1024
+export { SAMPLE_MAX_BYTES }
 export const ART_MAX_BYTES = 3 * 1024 * 1024
 
 // Plex: inline "-trailer" suffixes and extras folders. Extras/Bonus/Special Features are not Plex

@@ -123,10 +123,19 @@ describe('encodings: play and the library', () => {
     const two = entry([...songs, ['Album/clip.avi', 80 * MB], ['Album/clip.mp4', 60 * MB], ['Album/other.avi', 80 * MB]])
     expect(build([two]).movies).toEqual([])
   })
-  it('a big clip in two formats counts once beside the songs', () => {
-    const e = entry([['Album/01 - Open.mp3', 8 * MB], ['Album/02 - Close.mp3', 8 * MB], ['Album/Live.avi', 700 * MB], ['Album/Live.mp4', 400 * MB]])
-    expect(e.files[2].m.enc).toBeDefined()
-    expect(classifyTorrent(e.files).kind).toBe('album')
+  it('beside songs a film is still a film; only a tiny format beside a bigger one does not count', () => {
+    const songs = n => Array.from({ length: n }, (_, i) => [`Album/0${i + 1} - Song.mp3`, 8 * MB])
+    const kind = (n, ...vids) => { const e = entry([...songs(n), ...vids]); expect(e.files[n].m.enc).toBeDefined(); return classifyTorrent(e.files).kind }
+    expect(kind(2, ['Album/Live.avi', 700 * MB], ['Album/Live.mp4', 400 * MB])).toBe('movie')
+    expect(kind(2, ['Film (1940).avi', 2 * GB], ['Film (1940).mp4', 900 * MB])).toBe('movie')
+    expect(kind(3, ['Film cd1.avi', 700 * MB], ['Film cd1.mp4', 300 * MB], ['Film cd2.avi', 700 * MB], ['Film cd2.mp4', 300 * MB])).toBe('movie')
+    expect(kind(2, ['Film (1940).avi', 700 * MB], ['Film (1940).mp4', 40 * MB])).toBe('album') // a sample, as main read it
+    expect(kind(1, ['Film (1940).avi', 700 * MB], ['Film (1940).mp4', 40 * MB])).toBe('movie')
+    expect(kind(3, ['Film cd1.avi', 700 * MB], ['Film cd1.mp4', 40 * MB], ['Film cd2.avi', 700 * MB])).toBe('movie') // a part is never a sample
+  })
+  it('a version of mixed formats is named after the format of its first part', () => {
+    const e = entry([['Glass Hours cd2.mkv', 700 * MB], ['Glass Hours cd1.mp4', 300 * MB], ['Glass Hours cd1.avi', 700 * MB]])
+    expect(build([e]).movies[0].versions.map(v => v.label)).toEqual(['MP4', 'AVI'])
   })
   it('a small format is a film when its big original is one by size, also beside another film', () => {
     const e = entry([['Box/One.avi', 3 * GB], ['Box/One.mp4', 400 * MB], ['Box/Two.avi', 2 * GB], ['Box/Two.mp4', 300 * MB]])

@@ -195,6 +195,7 @@ function labelOf (m) {
   return m.title
 }
 
+export const SAMPLE_MAX_BYTES = 50 * 1024 * 1024
 // Videos that are not samples or extras, a film's parts and its encodings counted once
 function features (files) {
   const vids = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.type !== 'extra')
@@ -211,11 +212,11 @@ export function classifyTorrent (files, extra = null) {
   for (const f of files) { const k = f.m.sample ? 'sample' : f.m.kind; c[k] = (c[k] || 0) + 1; size += f.l }
   for (const [k, n] of Object.entries(extra || {})) if (Number.isInteger(n) && n > 0) c[k] = (c[k] || 0) + n
   const media = c.video + c.audio
-  // one clip in several formats is one video beside songs, not a film that outnumbers them
-  const clip = c.audio > 1 && files.some(f => f.m.enc != null) && features(files) === 1 && !files.some(f => f.m.kind === 'video' && f.m.season != null)
+  // a tiny format beside a bigger one of the same film is no second video that outnumbers the songs
+  const small = files.filter(f => f.m.enc != null && f.m.type === 'movie' && !f.m.part && f.l < SAMPLE_MAX_BYTES && files.some(g => g.m.enc === f.m.enc && g.l > f.l)).length
   let kind = 'other'
   let detail = ''
-  if (c.video && c.video >= c.audio && !clip) {
+  if (c.video && c.video - small >= c.audio) {
     const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null && f.m.type !== 'extra')
     // one episode in two qualities is still one episode, not a series and not a film; S01E01 of two shows is two
     const showOf = m => String(m.show || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')

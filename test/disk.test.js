@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { fileState, bridgeError } from '../js/cache.js'
+import { build } from '../js/catalog.js'
+import { entry } from './fixtures.js'
 import {
   ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, roomOf, focusAfter, choices, lineWords, rowWord,
-  pressWords, finishWords, fetchingWord, cornerWords, headWords,
+  pressWords, finishWords, fetchingWord, cornerWords, headWords, stopPlan, askedMode,
   HOLD, longPress, SHEET_MAX, isSheet, menuPlace, openLines, covers
 } from '../js/disk.js'
 
@@ -26,6 +28,65 @@ const refsOf = (h, n, l = GB) => Array.from({ length: n }, (_, i) => ({ h, i, l,
 const one = (f, more) => setOf({ [A]: [f] }, [{ h: A, i: 0, l: f?.length || 0, u: 0 }], more)
 const dlOf = (files, o = {}) => ({ items: [{ infoHash: A, state: 'live', files }], starved: false, ...o })
 const row = (index, status = 'fetching', o = {}) => ({ index, status, why: 'keep', down: 0, eta: null, ...o })
+
+describe('stopPlan: a stop never takes a file another version needs', () => {
+  // cd1 in two formats, cd2 in one: both versions play cd2.mkv
+  const e = entry([['Glass Hours cd1.avi', GB], ['Glass Hours cd1.mp4', GB], ['Glass Hours cd2.mkv', GB], ['Glass Hours.srt', 9]])
+  const cat = build([e])
+  const vs = cat.movies[0].versions
+  const versionsOf = r => cat.byRef.get(r.h + ':' + r.i)?.item?.versions
+  const [mp4, avi] = [[1, 2], [0, 2]]
+  const refs = is => is.map(i => ({ h: e.h, i, l: GB, u: 0 }))
+  const going = (l = GB) => file('keep', 5, l)
+  const modeOf = (files, pending) => r => askedMode(pending, files[r.i] ? fileState(files[r.i]) : null, r.h, r.i)
+  // what the page sends for a stop, done to a bridge's files as its mode route does it (idx null: every file)
+  function stop (files, is, pending = new Map()) {
+    const plan = stopPlan(refs(is), { versionsOf, modeOf: modeOf(files, pending) })
+    const puts = []
+    if (plan.stop.length) want(pending, e.h, 'stream', plan.stop.map(r => r.i))
+    for (let put; (put = nextPut(pending, e.h, files.map(f => fileState(f))));) {
+      puts.push(put.idx)
+      files.forEach((f, i) => { if (put.idx == null || put.idx === i) f.mode = put.mode })
+      settle(pending, e.h, put)
+    }
+    return { stay: plan.stay.map(r => r.i), puts, modes: files.map(f => f.mode) }
+  }
+  it('the two versions share the second part', () => {
+    expect(vs.map(v => v.parts.map(p => p.i))).toEqual([mp4, avi])
+  })
+  it('both being kept: stopping one leaves the shared part to the other, whichever is stopped', () => {
+    expect(stop([going(), going(), going(), none(9)], avi)).toEqual({ stay: [2], puts: [0], modes: ['stream', 'keep', 'keep', 'stream'] })
+    expect(stop([going(), going(), going(), none(9)], mp4)).toEqual({ stay: [2], puts: [1], modes: ['keep', 'stream', 'keep', 'stream'] })
+  })
+  it('then the other: now nobody needs it, and it is stopped too', () => {
+    const files = [going(), going(), going(), none(9)]
+    stop(files, avi)
+    expect(stop(files, mp4)).toEqual({ stay: [], puts: [1, 2], modes: ['stream', 'stream', 'stream', 'stream'] })
+  })
+  it('one version alone is stopped whole', () => {
+    expect(stop([going(), none(), going(), none(9)], avi)).toEqual({ stay: [], puts: [0, 2], modes: ['stream', 'stream', 'stream', 'stream'] })
+  })
+  it('a part already whole on disk and kept is never touched by a stop', () => {
+    expect(stop([going(), kept(), kept(), none(9)], avi)).toEqual({ stay: [2], puts: [0], modes: ['stream', 'keep', 'keep', 'stream'] })
+    expect(stop([going(), none(), kept(), none(9)], avi).modes).toEqual(['stream', 'stream', 'keep', 'stream'])
+  })
+  it('an ask the bridge has not answered yet counts, and one taken back does not', () => {
+    const asked = new Map(); want(asked, e.h, 'keep', [1])
+    const plan = (files, pending) => stopPlan(refs(avi), { versionsOf, modeOf: modeOf(files, pending) }).stay.map(r => r.i)
+    expect(plan([going(), none(), going()], asked)).toEqual([2])
+    const back = new Map(); want(back, e.h, 'stream', [1])
+    expect(plan([going(), going(), going()], back)).toEqual([])
+    expect(plan([], new Map())).toEqual([])
+  })
+  it('both versions stopped at once, or a file the catalog does not know: nothing is held back', () => {
+    expect(stop([going(), going(), going(), none(9)], [0, 1, 2]).stay).toEqual([])
+    expect(stopPlan([{ h: D, i: 0 }], { versionsOf, modeOf: () => 'keep' })).toEqual({ stop: [{ h: D, i: 0 }], stay: [] })
+  })
+  it('says what goes on', () => {
+    expect(pressWords('stream', 'AVI', 0, { stop: 1, stay: 1 })).toBe('Stopped fetching AVI, but not 1 file that another version needs.')
+    expect(pressWords('stream', 'AVI', 0, { stop: 0, stay: 2 })).toBe('Not stopped: AVI shares 2 files that another version needs.')
+  })
+})
 
 describe('targetsOf', () => {
   const length = (h, i) => (i + 1) * MB
