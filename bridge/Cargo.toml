@@ -10,6 +10,11 @@ license = "MIT"
 test = false
 doctest = false
 
+[features]
+default = ["self-update"]
+# The bridge puts a newer one in its own place (`update.rs`). Mote's Android app leaves it out (`no_update.rs`).
+self-update = []
+
 [dependencies]
 # None of the fork's features `file-regex`, `utp`, `upnp` and `blocklist`: the bridge uses none of them, and they are
 # 1.2 MB of the Windows program. librqbit refuses an option that needs one, so name the feature here first.

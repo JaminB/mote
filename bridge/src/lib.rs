@@ -14,6 +14,8 @@ mod cache;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
 mod door;
 mod downloads;
+// Here and below: parts that only the bridge's own updater uses.
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod fetch;
 mod health;
 mod healthnet;
@@ -21,6 +23,7 @@ mod healthnet;
 mod hello;
 #[allow(dead_code)] // the program has no host
 pub mod host;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod install;
 mod library;
 mod licenses;
@@ -45,13 +48,19 @@ mod share;
 mod space;
 mod ssdp;
 mod steady;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod store;
 mod streams;
 mod stuck;
 mod tickets;
 mod trackers;
 mod tracklist;
+#[cfg(feature = "self-update")]
 mod update;
+#[cfg(not(feature = "self-update"))]
+#[path = "no_update.rs"]
+mod update;
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
 
 use librqbit::{
