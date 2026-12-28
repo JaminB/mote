@@ -420,7 +420,7 @@ describe('plugin-sources: a search in the tab', () => {
     const d = definition(); d.lists = { chosen: list }; d.detail = { request: 'item', fields: { title: 'name', infoHash: 'hash' } }
     const m = manifest({ permissions: ['net', 'ui'], files: ['sources/demo.json', 'quiet.json'], contributes: { sources: ['sources/demo.json', 'quiet.json'], tabs: [{ id: 'browse', label: 'demo', shelves: [{ source: 'demo', list: 'chosen' }, { source: 'quiet', list: 'shows' }] }] } })
     const site = net({
-      '/api': u => ({ total: u.searchParams.get('q') === 'nothing' ? 0 : 60, results: u.searchParams.get('q') === 'nothing' ? [] : [{ name: 'Found ' + u.searchParams.get('p'), id: 'x' + u.searchParams.get('p'), hash: H, year: 1950 }] }),
+      '/api': u => ({ total: u.searchParams.get('q').trim() === 'nothing' ? 0 : 60, results: u.searchParams.get('q').trim() === 'nothing' ? [] : [{ name: 'Found ' + u.searchParams.get('p'), id: 'x' + u.searchParams.get('p'), hash: H, year: 1950 }] }),
       '/item/x9': { name: 'Nine', hash: 'd'.repeat(40) },
       '/feed': { results: [{ name: 'Harbor Hall, low tide', id: '7', by: 'The Glass Hours', hash: 'e'.repeat(40) }] }
     })
