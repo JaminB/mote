@@ -9,7 +9,7 @@
   "responses": [
     {
       "file": "answers/search-audiobook-1.json",
-      "url": "https://archive.org/advancedsearch.php?q=%28title%3A%28sherlock+AND+holmes%29+OR+creator%3A%28sherlock+AND+holmes%29+OR+subject%3A%28sherlock+AND+holmes%29%29+AND+collection%3Alibrivoxaudio+AND+btih%3A*&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&fl%5B%5D=date&fl%5B%5D=description&fl%5B%5D=runtime&fl%5B%5D=language&fl%5B%5D=subject&fl%5B%5D=collection&fl%5B%5D=item_size&fl%5B%5D=btih&fl%5B%5D=mediatype&fl%5B%5D=licenseurl&fl%5B%5D=publicdate&sort%5B%5D=downloads+desc&rows=50&page=1&output=json"
+      "url": "https://archive.org/advancedsearch.php?q=%28title%3A%28sherlock+AND+holmes%29+OR+creator%3A%28sherlock+AND+holmes%29+OR+subject%3A%28sherlock+AND+holmes%29%29+AND+collection%3Alibrivoxaudio+AND+licenseurl%3A%28*publicdomain*+OR+*creativecommons.org%5C%2Flicenses*%29+AND+NOT+access-restricted-item%3Atrue+AND+btih%3A*&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&fl%5B%5D=date&fl%5B%5D=description&fl%5B%5D=runtime&fl%5B%5D=language&fl%5B%5D=subject&fl%5B%5D=collection&fl%5B%5D=item_size&fl%5B%5D=btih&fl%5B%5D=mediatype&fl%5B%5D=licenseurl&fl%5B%5D=publicdate&sort%5B%5D=downloads+desc&rows=20&page=1&output=json"
     }
   ],
   "expect": {
@@ -47,7 +47,7 @@
         ],
         "uploaded": "2007-03-10T13:17:53Z",
         "url": "https://archive.org/details/adventures_holmes",
-        "poster": "https://archive.org/services/img/adventures_holmes"
+        "poster": "https://archive.org/cors/adventures_holmes/__ia_thumb.jpg"
       },
       {
         "id": "adventures_sherlockholmes_1007_librivox",
@@ -81,7 +81,7 @@
         ],
         "uploaded": "2010-07-31T13:30:29Z",
         "url": "https://archive.org/details/adventures_sherlockholmes_1007_librivox",
-        "poster": "https://archive.org/services/img/adventures_sherlockholmes_1007_librivox"
+        "poster": "https://archive.org/cors/adventures_sherlockholmes_1007_librivox/__ia_thumb.jpg"
       },
       {
         "id": "adventures_sherlock_holmes_rg_librivox",
@@ -115,7 +115,7 @@
         ],
         "uploaded": "2010-07-15T10:29:48Z",
         "url": "https://archive.org/details/adventures_sherlock_holmes_rg_librivox",
-        "poster": "https://archive.org/services/img/adventures_sherlock_holmes_rg_librivox"
+        "poster": "https://archive.org/cors/adventures_sherlock_holmes_rg_librivox/__ia_thumb.jpg"
       }
     ]
   }

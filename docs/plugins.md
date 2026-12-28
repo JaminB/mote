@@ -18,10 +18,11 @@ Every way leads to the same dialog, below. A plugin that fails Mote's checks is 
 
 With the bridge, what you install is also copied to the bridge's disk. Another browser paired with the same bridge then lists it under **on the bridge’s disk**, with **install**, so you do not have to find it again. A [library file](files.md#back-up-your-library) can carry plugins too, and their settings when you tick them; they are never installed without the same dialog. A plugin with a name Mote took for itself later (`network`, `backup`) can still be installed from a library file or the bridge's disk, but not from a zip or a repository.
 
-Mote's own repository has two plugins:
+Mote's own repository has three plugins:
 
-- **Internet Archive** searches the Internet Archive's films, audio and LibriVox audiobooks from the search box, and adds an **archive** tab with popular films and new LibriVox recordings. Its torrents need the bridge in practice: the Archive shares them with ordinary BitTorrent programs, not with browsers.
+- **Free to Share** adds a tab of films and concerts you may share: open movies, classic films whose copyright has ended in the United States (it may still run in other countries), and the newest live concerts from etree.org. It also searches the Internet Archive's freely licensed films, audio and LibriVox audiobooks from the search box. A title's page says why it may be shared. The concerts are read when you press **show live concerts**, at most every half hour. Most of it needs the bridge, and a title plays only while somebody is sharing it.
 - **Subtitles** finds subtitles for the video that is playing, from OpenSubtitles (through Stremio's public add-on) and Gestdown, and shows them on it. It adds a **subtitles** button under the player. No account is needed.
+- **Cast and facts** shows who is in a film or show, whom they play, where else in your library they are, and what is known about it, from Wikidata, Wikipedia and TVmaze. It adds a **cast & facts** button under the player and on the pages of films and shows, and a **people** tab. What tells the story is shown only after you press **show it**. Unless you turn off **look up the whole library** in its settings, it sends the title of everything in your library that counts as a film or show, home videos included, to those sites (and Cinemeta): once, and again every 30 days while nothing is found. A title usually comes from the file name. No account is needed. Run in headless Chrome without the bridge, with five openly licensed titles.
 
 ## Plugins on your other Motes
 
@@ -89,6 +90,8 @@ Most search plugins need the bridge's **plugin requests** setting (see [The brid
 ## The apps section
 
 A plugin that adds a tab puts it under **apps** in the row of sections. With one such tab, **apps** opens it; with more, it lists them by plugin. Each tab says which plugin it is from.
+
+A tab made of shelves can have a search field at the top. Type and press Enter: it looks through the shelves of that tab first, then asks the sites that plugin searches, and nobody else. The line under the field says which they are, and which shelves can only be searched as far as they are loaded. The search box at the top of Mote still searches everything.
 
 ## Sources
 
