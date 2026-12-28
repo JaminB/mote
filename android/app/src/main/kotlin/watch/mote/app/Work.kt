@@ -11,7 +11,6 @@ import watch.mote.core.Doing
 import watch.mote.core.Fetching
 import watch.mote.core.Page
 import watch.mote.core.Pairing
-import watch.mote.core.Save
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -65,6 +64,10 @@ class Work(private val app: MoteApp) {
   private var closing = false
   private var front: Any? = null // the screen that was in sight last
 
+  /** The downloads that ended while a film plays on. */
+  private enum class Others { GO_ON, TO_STOP, STOPPING, STOPPED }
+  private var others = Others.GO_ON
+
   /** A test moves it. */
   internal var clock: () -> Long = SystemClock::elapsedRealtime
 
@@ -97,12 +100,15 @@ class Work(private val app: MoteApp) {
    *  screen is gone. A screen that goes late does not speak for the one that came after it. */
   fun visible(who: Any, yes: Boolean) {
     if (yes) front = who else if (front !== who) return
-    if (yes) said = false else if (seen) leftAt = now()
+    if (yes) { said = false; others = Others.GO_ON } else if (seen) leftAt = now()
     if (yes != seen) screen?.say(Call.event("now", mapOf("do" to if (yes) "seen" else "leave"))) // it answers with what plays now, and keeps a book's place
     seen = yes
     act(background.visible(yes, now()))
     ask()
   }
+
+  /** That screen is gone for good. */
+  fun gone(who: Any) { if (front === who) front = null }
 
   /** Android allows no more: the service goes at once, whatever else is still to end. */
   fun timeout() = act(background.timeout())
@@ -154,18 +160,17 @@ class Work(private val app: MoteApp) {
     }
   }
 
-  /** The files to keep or to warm, one by one: "stop everything" would also hold the film that plays on. */
-  private fun pauseDownloads() {
+  /** Everything but what is watched: a plain stop would hold the film that plays on as well. Not done: tried again at the next look. */
+  private fun stopOthers() {
     val p = pairing ?: return
     asker.execute {
-      val parts = request(p, "GET", "downloads")?.let(Fetching::parts)
-      if (parts == null || !parts.all { pause(p, it) || pause(p, it) }) main.post { if (pairing === p) stopFetching() }
+      val done = request(p, "POST", "downloads/stop", """{"except":"watched"}""") != null
+      main.post { if (pairing === p && others == Others.STOPPING) others = if (done) Others.STOPPED else Others.TO_STOP }
     }
   }
 
-  private fun pause(p: Pairing, f: Save.Part) = request(p, "POST", "t/${f.hash}/${f.index}/pause") != null
-
   private fun stopFetching() {
+    others = Others.GO_ON
     val p = pairing ?: return
     asker.execute {
       val done = request(p, "POST", "downloads/stop") != null || request(p, "POST", "downloads/stop") != null
@@ -173,7 +178,8 @@ class Work(private val app: MoteApp) {
     }
   }
 
-  private fun request(p: Pairing, method: String, what: String): String? {
+  private fun request(p: Pairing, method: String, what: String, body: String = ""): String? {
+    main.post { if (closing) awake.acquire(ASKS + CLOSES) } // however many still wait
     val c = URL(p.address(what)).openConnection(Proxy.NO_PROXY) as HttpURLConnection
     return try {
       c.requestMethod = method
@@ -181,7 +187,13 @@ class Work(private val app: MoteApp) {
       c.setRequestProperty("Origin", Page.ORIGIN)
       c.connectTimeout = 5_000
       c.readTimeout = 10_000
-      if (method == "POST") { c.doOutput = true; c.setFixedLengthStreamingMode(0) }
+      if (method == "POST") {
+        val bytes = body.toByteArray()
+        c.doOutput = true
+        c.setFixedLengthStreamingMode(bytes.size)
+        if (bytes.isNotEmpty()) c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(bytes) }
+      }
       if (c.responseCode == 200) c.inputStream.use(::text) else null
     } catch (_: IOException) {
       null
@@ -208,8 +220,13 @@ class Work(private val app: MoteApp) {
     if (why != null && !said) {
       said = true
       // or the word would not be true while the screen still has the bridge
-      if (Background.Kind.PLAYBACK in s.kinds) pauseDownloads() else if (why != Background.Told.REFUSED) stopFetching()
+      if (Background.Kind.PLAYBACK in s.kinds) others = Others.TO_STOP else if (why != Background.Told.REFUSED) stopFetching()
       WorkService.tell(app, why)
+    }
+    if (others != Others.GO_ON) {
+      // the film is over as well: what was spared for it, a file to keep that was watched, does not go on without a service
+      if (Background.Kind.PLAYBACK !in s.kinds) stopFetching()
+      else if (others == Others.TO_STOP) { others = Others.STOPPING; stopOthers() }
     }
     if (s.kinds.isNotEmpty()) {
       awake.acquire(60_000) // renewed with each look, so none is left behind

@@ -53,11 +53,13 @@ object FakeBridge : BridgeLib {
   }
 
   private fun answer(c: java.net.Socket) = c.use {
-    val lines = generateSequence(it.getInputStream().bufferedReader()::readLine).takeWhile(String::isNotEmpty).toList()
+    val from = it.getInputStream().bufferedReader()
+    val lines = generateSequence(from::readLine).takeWhile(String::isNotEmpty).toList()
     if (lines.isEmpty()) return@use
     fun header(name: String) = lines.firstOrNull { l -> l.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim()
     val path = lines[0].split(' ')[1]
-    seen += "${header("Host")} ${header("Origin")} $path"
+    val told = if (path.endsWith("/downloads/stop")) String(CharArray(header("Content-Length")?.toInt() ?: 0) { from.read().toChar() }) else ""
+    seen += "${header("Host")} ${header("Origin")} $path$told"
     if (path == "/$token/downloads/stop") Thread.sleep(answerTakes)
     val (code, body) = when (path) {
       "/$token/ping" -> "200 OK" to "pong"
@@ -66,7 +68,6 @@ object FakeBridge : BridgeLib {
       "/$token/t/${"a".repeat(40)}/2" -> "200 OK" to FILM
       "/$token/t/${"b".repeat(40)}/2" -> "200 OK" to "" // says it is as long as the other, and ends
       "/$token/t/${"d".repeat(40)}/2" -> "200 OK" to "" // larger than any disk
-      "/$token/t/${"e".repeat(40)}/3/pause" -> { downloads = NOTHING; "200 OK" to downloads }
       else -> "404 Not Found" to ""
     }
     it.getOutputStream().write(

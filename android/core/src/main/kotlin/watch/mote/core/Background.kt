@@ -9,22 +9,17 @@ data class Fetching(val files: Int, val down: Long) {
 
     /** The bridge's answer to `GET /downloads`; null when it is none. */
     fun read(text: String): Fetching? {
-      val all = waiting(text) ?: return null
-      return Fetching(all.size, all.sumOf { (_, f) -> (f["down"] as? Number)?.toLong()?.coerceAtLeast(0) ?: 0 })
-    }
-
-    /** Which files those are, by the same answer; what is watched is none of them, also when it is to be kept. Null: that cannot be told. */
-    fun parts(text: String): List<Save.Part>? = waiting(text)?.map { (hash, f) ->
-      Save.Part((hash as? String)?.takeIf(HASH::matches) ?: return null, (f["index"] as? Long)?.takeIf { it in 0..1_000_000 }?.toInt() ?: return null)
-    }
-
-    private fun waiting(text: String): List<Pair<Any?, Map<*, *>>>? {
       val items = Json.readLong(text, MAX_LIST)?.get("items") as? List<*> ?: return null
-      return items.filterIsInstance<Map<*, *>>().flatMap { t -> (t["files"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>().map { t["infoHash"] to it } }
-        .filter { (_, f) -> f["why"] in ASKED && f["status"] != "paused" } // paused by the user: nothing to wait for
+      var files = 0
+      var down = 0L
+      val all = items.flatMap { (it as? Map<*, *>)?.get("files") as? List<*> ?: emptyList<Any?>() }.filterIsInstance<Map<*, *>>()
+      for (f in all) {
+        if (f["why"] !in ASKED || f["status"] == "paused") continue // paused by the user: nothing to wait for
+        files++
+        down += (f["down"] as? Number)?.toLong()?.coerceAtLeast(0) ?: 0
+      }
+      return Fetching(files, down)
     }
-
-    private val HASH = Regex("[0-9a-f]{40}")
   }
 }
 
