@@ -394,6 +394,47 @@ describe('playlists: room in localStorage', () => {
     expect(lib.playlistState().kept).toBe(true)
   })
 
+  it('spare keys go first and for good, before any list, and only when the library needs the room', async () => {
+    const now = 'n'.repeat(20000)
+    const withSpare = async () => {
+      vi.resetModules()
+      const mod = await import('../js/library.js')
+      mod.configure({ backend: { ...memoryBackend(), durable: true }, spare: ['mote:now', 'mote:none'] })
+      await mod.load(); return mod
+    }
+    lib = await withSpare()
+    lib.applyRemote(Array.from({ length: 3 }, (_, i) => list(idAt(i), 200, 200)))
+    lib.upsert(H(1), { n: 'One' }); await lib.flush()
+    localStorage.setItem('mote:now', now); localStorage.setItem('mote:bridge', 'kept')
+    localStorage.quota = used() + 1000
+    const said = vi.fn(); lib.onError(said)
+    // a list that does not fit is no reason to drop them
+    lib.applyRemote([list(idAt(9), 300, 300)])
+    lib.setPref('a', 1)
+    expect(await lib.flush()).toBe(true)
+    expect(localStorage.getItem('mote:now')).toBe(now)
+    // the library is: they go, no list does, and nothing is said
+    const took = vi.spyOn(localStorage, 'removeItem')
+    for (let i = 0; i < 40; i++) lib.upsert(hex(), torrent(i))
+    expect(await lib.flush()).toBe(true)
+    expect(said).not.toHaveBeenCalled()
+    expect(localStorage.getItem('mote:now')).toBeNull()
+    expect(localStorage.getItem('mote:bridge')).toBe('kept')
+    expect(took.mock.calls.filter(([k]) => k.startsWith(LIST_PREFIX) && k !== LIST_PREFIX + idAt(9))).toEqual([])
+    // the old single blob goes the same way
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const KEY = 'mote:library:v1'
+    localStorage.m.clear(); localStorage.quota = Infinity
+    localStorage.setItem(KEY, (await encode({ v: 2, items: Array.from({ length: 40 }, (_, i) => ({ h: H(i + 1), n: words(8), added: i, opened: i })), cols: [] })).slice(1))
+    localStorage.quota = used() + 200
+    lib = await withSpare()
+    expect(lib.status().legacy).toBe(true)
+    localStorage.quota = Infinity; localStorage.setItem('mote:now', now); localStorage.quota = used() + 10
+    lib.upsert(H(1), { n: words(60) })
+    expect(await lib.flush()).toBe(true)
+    expect(localStorage.getItem('mote:now')).toBeNull()
+  })
+
   // Keeps what storage held after each synchronous step: all that a tab closed at that moment can leave.
   class Steps extends MemStorage {
     constructor (m) { super(); this.m = new Map(m); this.steps = []; this.noted = false }

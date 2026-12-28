@@ -75,7 +75,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v)
 const sec = () => Math.floor(Date.now() / 1000)
 const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
 
-let cfg = { backend: undefined, lock: undefined }
+let cfg = { backend: undefined, lock: undefined, spare: [] }
 let store = null
 let detail = createDetail(null)
 // Built on first use (a search, or warmSearch() when the page is idle), then kept current.
@@ -105,7 +105,10 @@ export const onStamp = fn => { stampListeners.add(fn); return () => stampListene
 const emit = () => listeners.forEach(fn => fn())
 const fail = kind => errorListeners.forEach(fn => fn(kind))
 
-/** Before load(): backend for the detail tier (idb.js, or null for none), cross-tab lock for the index. */
+/**
+ * Before load(): backend for the detail tier (idb.js, or null for none), cross-tab lock for the index, spare: the
+ * page's own localStorage keys that are dropped for good when a save of the library finds storage full.
+ */
 export function configure (o = {}) { cfg = { ...cfg, ...o } }
 
 /* --------------------------------------------------------------- migration */
@@ -365,7 +368,7 @@ function adopt (id, doc) {
 /* --------------------------------------------------------------- load/save */
 
 function reset () {
-  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock }); cols = []; colsU = 0; prefs = {}; bad = new Map(); dirty = new Set()
+  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; bad = new Map(); dirty = new Set()
   readOnly = false; mode = 'index'; backup = null; rev++
   index = null
   clearTimeout(timer); timer = null

@@ -25,9 +25,12 @@ export function listDoc (id, d) {
 }
 
 export class PlaylistStore {
-  /** storage: localStorage or a stand-in. lock: the library's cross-tab lock (db.js). */
-  constructor (storage, { lock = fn => fn() } = {}) {
-    Object.assign(this, { storage, lock })
+  /**
+   * storage: localStorage or a stand-in. lock: the library's cross-tab lock (db.js). spare: keys of the page's
+   * own that are not worth a failed save of the library: withRoom drops them before it touches a list.
+   */
+  constructor (storage, { lock = fn => fn(), spare = [] } = {}) {
+    Object.assign(this, { storage, lock, spare })
     this.docs = new Map() // id -> document, tombstones too; a document is never changed in place
     this.dirty = new Set() // ids whose document is not on disk as it is here
     this.waiting = new Set() // of those, the ones there was no room for
@@ -143,15 +146,27 @@ export class PlaylistStore {
 
   /**
    * Run write() (synchronous; it leaves nothing behind when it throws) with the room of the lists if it needs
-   * that: full, it takes list keys away, the largest first and each time twice as many, and runs it again.
+   * that: full, it drops the spare keys for good and runs it again; still full, it takes list keys away, the largest first and each time twice as many, and runs it again.
    * What fits goes back before this returns or throws.
    */
   withRoom (write) {
     try {
-      for (let n = 1; ; n *= 2) {
-        try { return write() } catch (err) { if (!isQuota(err) || !this.takeAway(n)) throw err }
+      for (let n = 1; ;) {
+        try { return write() } catch (err) {
+          if (!isQuota(err)) throw err
+          if (this.dropSpare()) continue
+          if (!this.takeAway(n)) throw err
+          n *= 2
+        }
       }
     } finally { this.giveBack() }
+  }
+
+  // -> true when there was one to drop
+  dropSpare () {
+    const there = this.spare.filter(k => this.storage.getItem(k) != null)
+    for (const k of there) this.storage.removeItem(k)
+    return there.length > 0
   }
 
   takeAway (n) {
