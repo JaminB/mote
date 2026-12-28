@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { providerInput, resultOf, supplied, checkedFields, suppliedLines, createDeclarative } from '../js/plugin-sources.js'
+import { providerInput, resultOf, supplied, checkedFields, suppliedLines, licenseOf, createDeclarative } from '../js/plugin-sources.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { checkFixture, runFixture } from '../js/source-fixture.js'
 import { validateDefinition } from '../js/source-def.js'
 import { consentModel, searchResults } from '../js/plugin-page.js'
-import { packageOf, runPlugin, fakeDeps } from './pluginkit.js'
+import { check } from '../js/plugin-view.js'
+import { createPluginStore } from '../js/plugin-store.js'
+import { packageOf, runPlugin, fakeDeps, bencode } from './pluginkit.js'
 
 const H = 'c'.repeat(40)
 const te = new TextEncoder()
@@ -42,6 +44,10 @@ const manifest = (over = {}) => ({
   ...over
 })
 const files = (m = manifest(), d = definition()) => ({ 'plugin.json': m, 'sources/demo.json': d })
+
+const waitFor = async fn => { for (let n = 0; n < 200; n++) { const v = await fn(); if (v) return v; await new Promise(resolve => setTimeout(resolve, 5)) } throw new Error('waited too long') }
+// a tab once every shelf of it is there
+const settled = p => waitFor(async () => { const v = await p.call('view', { tab: 'browse', path: '' }); return !JSON.stringify(v).includes('asking ') && v })
 
 // the fake site: answers JSON by path
 function net (answers) {
@@ -141,6 +147,8 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     const c = consentModel(pkg.manifest, { kind: 'zip' })
     expect(c.dataOnly).toBe(true)
     expect(c.note).toMatch('contains no code')
+    expect(c.note).not.toMatch('trackers')
+    expect(consentModel({ ...pkg.manifest, permissions: [...pkg.manifest.permissions, 'health'] }, { kind: 'zip' }).note).toMatch('ask public trackers how many people share a title')
   })
   it('runs in the host without a sandbox: search, tab, item, open, add, resolve', async () => {
     const site = net({
@@ -151,28 +159,37 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     const deps = fakeDeps()
     deps.net = { bridge: () => null, fetch: site.fetch }
     const acted = []
-    deps.page = { open: async (f, pid) => { acted.push(['open', f.title, f.infoHash, pid]); return true }, add: async (f, pid) => { acted.push(['add', f.title, f.infoHash, pid]); return true } }
+    deps.page = Object.fromEntries(['open', 'play', 'add'].map(k => [k, async (f, pid) => { acted.push([k, f.title, f.infoHash, pid]); return true }]))
     const p = await runPlugin(await packageOf(files()), { deps })
     const r = await p.call('search', { provider: 'demo', query: 'sintel kind:movie', page: 1 })
     expect(p.host.list()[0].state).toBe('running')
     expect(site.asked[0]).toBe('https://example.org/api?q=sintel+films')
     expect(r.items[0].fields).toMatchObject({ title: 'Sintel sintel films', infoHash: H })
     expect(await p.call('search', { provider: 'demo', query: '-x', page: 1 })).toEqual({ items: [], more: false })
-    const v = await p.call('view', { tab: 'browse', path: '' })
+    const early = await p.call('view', { tab: 'browse', path: '' })
+    expect(early.children).toEqual([{ type: 'heading', level: 1, text: 'demo' }, { type: 'shelf', title: 'latest films', about: undefined, waiting: 'asking Demo…' }])
+    const v = await settled(p)
     expect(v.children[1]).toMatchObject({ type: 'shelf', title: 'latest films', count: 2 })
-    expect(v.children[1].children[0]).toMatchObject({ type: 'tile', image: 'https://example.org/p.jpg', subtitle: '2010 · Colin', action: { route: 'item/demo/latest/0' } })
-    const item = await p.call('view', { tab: 'browse', path: 'item/demo/latest/0' })
+    expect(v.children[1].children[0]).toMatchObject({ type: 'tile', image: 'https://example.org/p.jpg', subtitle: '2010 · Colin', action: { route: 'item/demo/latest/s1' } })
+    const item = await p.call('view', { tab: 'browse', path: 'item/demo/latest/s1' })
     expect(item.children.map(c => c.type)).toEqual(['back', 'detail', 'text', 'text'])
+    expect(item.children[1].children).toEqual([{ type: 'row', children: [
+      { type: 'button', label: 'play', icon: 'play', action: { event: 'play', value: { source: 'demo', list: 'latest', key: 's1' } } },
+      { type: 'button', label: 'add to library', style: 'secondary', action: { event: 'add', value: { source: 'demo', list: 'latest', key: 's1' } } }
+    ] }])
     expect(item.children[1].lines).toEqual(['Colin', '2010 · 15 min · en', 'Animation'])
-    const other = await p.call('view', { tab: 'browse', path: 'item/demo/latest/1' })
+    const other = await p.call('view', { tab: 'browse', path: 'item/demo/latest/n1' })
     expect(other.children[2]).toMatchObject({ tone: 'dim', text: 'No description.' })
-    expect((await p.call('view', { tab: 'browse', path: 'item/demo/latest/9' })).children[1].text).toMatch('no longer listed')
-    expect((await p.call('view', { tab: 'browse', path: 'item/demo/nope/0' })).children[1].text).toBe('Not found.')
-    await p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', n: 1 } })
-    await p.call('event', { tab: 'browse', event: 'add', value: { source: 'demo', list: 'latest', n: 0 } })
+    expect((await p.call('view', { tab: 'browse', path: 'item/demo/latest/gone' })).children[1].text).toMatch('answered 404')
+    expect((await p.call('view', { tab: 'browse', path: 'item/demo/nope/s1' })).children[1].text).toBe('Not found.')
+    await p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', key: 'n1' } })
+    const before = site.asked.length
+    await p.call('event', { tab: 'browse', event: 'play', value: { source: 'demo', list: 'latest', key: 'n1' } })
+    expect(site.asked).toHaveLength(before) // read once, however often it is pressed
+    await p.call('event', { tab: 'browse', event: 'add', value: { source: 'demo', list: 'latest', key: 's1' } })
     expect(await p.call('event', { tab: 'browse', event: 'other' })).toBe(undefined)
-    await expect(p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', n: 7 } })).rejects.toThrow('no longer listed')
-    expect(acted).toEqual([['open', 'NoHash', 'd'.repeat(40), 'org.example.demo'], ['add', 'Sintel', H, 'org.example.demo']])
+    await expect(p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', key: 'no key' } })).rejects.toThrow('no longer listed')
+    expect(acted).toEqual([['open', 'NoHash', 'd'.repeat(40), 'org.example.demo'], ['play', 'NoHash', 'd'.repeat(40), 'org.example.demo'], ['add', 'Sintel', H, 'org.example.demo']])
     expect(await p.call('resolve', { provider: 'demo', fields: { title: 'X', id: 'n1' } })).toMatchObject({ infoHash: 'd'.repeat(40), summary: 'More' })
     await expect(p.call('resolve', { provider: 'demo', fields: { title: 'X', id: 's1' } })).rejects.toThrow('gives no torrent')
     await expect(p.call('view', { tab: 'nope', path: '' })).rejects.toThrow('no such tab')
@@ -187,9 +204,9 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     const deps = fakeDeps()
     deps.net = { bridge: () => null, fetch: site.fetch }
     const p = await runPlugin(await packageOf(files(m, d)), { deps })
-    const v = await p.call('view', { tab: 'browse', path: '' })
-    expect(v.children.slice(1)).toEqual([{ type: 'empty', text: 'latest films: nothing listed.' }, { type: 'notice', text: 'broken: the site answered 404' }])
-    await expect(p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', n: 0 } })).rejects.toThrow('not available here')
+    const v = await settled(p)
+    expect(v.children.slice(1)).toEqual([{ type: 'empty', text: 'latest films: nothing listed.' }, { type: 'notice', text: 'broken: the site answered 404' }, { type: 'row', children: [{ type: 'button', label: 'try broken again', style: 'secondary', small: true, action: { event: 'more', value: { source: 'demo', list: 'broken' } } }] }])
+    await expect(p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', key: 'x' } })).rejects.toThrow('not available here')
     p.close()
   })
   it('needs its permissions', async () => {
@@ -253,7 +270,7 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     deps.page = { open: async f => { acted.push(f.title); return true }, add: async () => true }
     const timers = { setTimeout: (fn, ms) => setTimeout(fn, ms >= 10000 ? 30 : ms), clearTimeout: t => clearTimeout(t) }
     const p = await runPlugin(await packageOf(files()), { deps, timers })
-    const pressed = p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', n: 0 } })
+    const pressed = p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', key: 'a1' } })
     await expect(pressed).rejects.toThrow('took longer')
     gates.shift()?.()
     await new Promise(resolve => setTimeout(resolve, 30))
@@ -268,13 +285,59 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     const d = definition({ lists: { ...definition().lists, other: { ...definition().lists.latest, label: 'other' } } })
     const m = manifest({ contributes: { ...manifest().contributes, tabs: [{ id: 'browse', label: 'demo', shelves: [{ source: 'demo', list: 'latest' }, { source: 'demo', list: 'other' }] }] } })
     const p = await runPlugin(await packageOf(files(m, d)), { deps })
-    const v = p.call('view', { tab: 'browse', path: '' })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await p.call('view', { tab: 'browse', path: '' }) // there at once, its shelves still being read
+    await waitFor(() => asked)
     p.host.stopRuns()
     gates.shift()?.()
-    await expect(v).rejects.toThrow('stopped')
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(asked).toBe(1)
+    p.close()
+  })
+  it('draws the screen again as each shelf arrives, and reads on with "more"', async () => {
+    const told = []
+    const deps = fakeDeps()
+    const page = u => ({ total: 3, results: u.searchParams.get('p') === '1' ? [{ name: 'A', id: 'a', hash: H }, { name: 'B', id: 'b', hash: H }] : [{ name: 'B', id: 'b', hash: H }, { name: 'C', id: 'c', hash: H }] })
+    const site = net({ '/api': page })
+    deps.net = { bridge: () => null, fetch: site.fetch }
+    deps.page = { changed: (pid, tab) => told.push([pid, tab]) }
+    const d = definition()
+    d.requests.search.query = { p: '{page}' }
+    delete d.search
+    d.lists.latest.paging = { type: 'page', size: 2, total: 'total' }
+    const m = manifest(); delete m.contributes.search; m.permissions = ['net', 'ui']
+    const p = await runPlugin(await packageOf(files(m, d)), { deps })
+    const v = await settled(p)
+    expect(told).toEqual([['org.example.demo', 'browse']])
+    expect(v.children[2]).toEqual({ type: 'row', children: [{ type: 'button', label: 'more latest films', style: 'secondary', small: true, action: { event: 'more', value: { source: 'demo', list: 'latest' } } }] })
+    await p.call('event', { tab: 'browse', event: 'more', value: { source: 'demo', list: 'latest' } })
+    await waitFor(() => told.length === 2)
+    const all = await settled(p)
+    expect(all.children[1].children.map(c => c.title)).toEqual(['A', 'B', 'C']) // B came twice
+    expect(all.children).toHaveLength(2)
+    p.close()
+  })
+  it('an address of an item that is not listed asks for that item', async () => {
+    const site = net({ '/api': { results: [] }, '/item/z9': { hash: H, about: 'About it', name: 'Zed' } })
+    const deps = fakeDeps(); deps.net = { bridge: () => null, fetch: site.fetch }
+    const p = await runPlugin(await packageOf(files(manifest(), definition({ detail: { request: 'item', fields: { title: 'name', infoHash: 'hash', summary: 'about' } } }))), { deps })
+    for (let n = 0; n < 2; n++) expect((await p.call('view', { tab: 'browse', path: 'item/demo/latest/z9' })).children[1]).toMatchObject({ type: 'detail', title: 'Zed' })
+    expect(site.asked.filter(u => u.includes('/item/'))).toHaveLength(1)
+    p.close()
+  })
+  it('says how many share it, where the page knows', async () => {
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: net({ '/api': { results: [{ name: 'A', id: 'a', hash: H }] } }).fetch }
+    let n = null
+    const asked = []
+    deps.page = { sharing: (f, pid, tab) => { asked.push([f.infoHash, pid, tab]); return n } }
+    const p = await runPlugin(await packageOf(files()), { deps })
+    const said = async v => { n = v; return (await p.call('view', { tab: 'browse', path: 'item/demo/latest/a' })).children[1].children[1]?.text }
+    expect(await said(null)).toBe(undefined)
+    expect(await said('asking')).toBe('checking who shares this…')
+    expect(await said(0)).toMatch('Nobody is sharing this right now')
+    expect(await said(1)).toBe('One person is sharing this right now.')
+    expect(await said(1200)).toBe('1,200 people are sharing this right now.')
+    expect(asked[0]).toEqual([H, 'org.example.demo', 'browse'])
     p.close()
   })
   it('a plugin with code can still use a definition for one provider', async () => {
@@ -282,6 +345,249 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     const pkg = await packageOf({ 'plugin.json': m, 'main.js': 'mote.provide({})', 'sources/demo.json': definition() })
     const d = createDeclarative({ id: 'x', manifest: pkg.manifest, pkg, granted: new Set(['search', 'net']), api: {} })
     expect(d.provides).toEqual(['search', 'resolve'])
+  })
+})
+
+describe('plugin-sources: titles written into the definition', () => {
+  const X = (over = {}) => ({ id: 'one', title: 'One', year: 1940, infoHash: H, imdb: 'tt0000001', poster: 'https://example.org/one.jpg', license: 'https://creativecommons.org/licenses/by/3.0/', url: 'https://example.org/one', ...over })
+  const written = (over = {}, more = {}) => ({ 'mote-source': 1, id: 'demo', name: 'Demo', description: 'Written down.', kinds: ['movie'], lists: { latest: { label: 'chosen', kind: 'movie', about: 'Free to share.', items: [X(), X({ id: 'two', title: 'Two', infoHash: 'd'.repeat(40) })], ...over } }, ...more })
+  const m = () => { const x = manifest({ permissions: ['net', 'ui'] }); delete x.contributes.search; return x }
+  const open = async (d, page = {}, fetch = async () => { throw new Error('asked') }) => {
+    const deps = fakeDeps(); deps.net = { bridge: () => null, fetch }; deps.page = page
+    return runPlugin(await packageOf(files(m(), d)), { deps })
+  }
+  it('is checked like every other field', () => {
+    const errs = (over, more) => validateDefinition(written(over, more), { hosts: ['example.org'] }).errors.join(' | ')
+    expect(errs()).toBe('')
+    expect(errs({ items: [] })).toMatch('1 to 50 titles')
+    expect(errs({ items: [5] })).toMatch('an object of standard fields')
+    expect(errs({ items: [X({ stars: 5 })] })).toMatch('"stars" is not a standard field')
+    expect(errs({ items: [X({ infoHash: 'x' })] })).toMatch('"infoHash" is not a valid value')
+    expect(errs({ items: [X({ url: 'https://example.com/one' })] })).toMatch('"url" is not a valid value')
+    expect(errs({ items: [{ title: 'One' }] })).toMatch('needs a "title" and an "infoHash"')
+    expect(errs({ reuse: 60 })).toMatch('unknown key "reuse"')
+    expect(errs({ about: 'x'.repeat(201) })).toMatch('"about"')
+    expect(errs({ about: 5 })).toMatch('"about"')
+    expect(errs({}, { search: { request: 'none' } })).toMatch('"requests" must name')
+  })
+  it('asks no site; posters while lookups are on, else the picture given', async () => {
+    let on = true
+    const p = await open(written(), { posters: () => on })
+    const v = await settled(p)
+    expect(v.children[1]).toMatchObject({ type: 'shelf', title: 'chosen', about: 'Free to share.', portrait: true, count: 2 })
+    expect(v.children[1].children[0]).toMatchObject({ portrait: true, image: 'poster:tt0000001', subtitle: '1940' })
+    on = false
+    expect((await p.call('view', { tab: 'browse', path: '' })).children[1].children[0].image).toBe('https://example.org/one.jpg')
+    p.close()
+  })
+  it('an item says its license once, in words and linked, and links to its page', async () => {
+    const p = await open(written())
+    const v = await p.call('view', { tab: 'browse', path: 'item/demo/latest/one' })
+    expect(v.children.slice(3)).toEqual([
+      { type: 'link', label: 'Creative Commons Attribution 3.0 (CC BY 3.0)', action: { page: 'https://creativecommons.org/licenses/by/3.0/' } },
+      { type: 'link', label: 'its page on example.org', action: { page: 'https://example.org/one' } }
+    ])
+    // the page's check lets Mote's own shelves name posters and link out, never a plugin's code
+    const node = check(v, { hosts: ['example.org'], own: true })
+    expect(node.children).toHaveLength(5)
+    expect(() => check(v, { hosts: ['example.org'] })).toThrow('links out are for Mote')
+    p.close()
+  })
+  it('a press reads today\'s torrent; when the site does not answer, the one written down does', async () => {
+    const got = []
+    const d = written({}, { requests: { item: { url: 'https://example.org/item/{row.id}', response: 'json' } }, detail: { request: 'item', fields: { infoHash: 'hash' } } })
+    const site = net({ '/item/one': { hash: 'e'.repeat(40) } })
+    const p = await open(d, { play: async f => { got.push([f.title, f.infoHash]); return true } }, site.fetch)
+    for (const key of ['one', 'two', 'one']) await p.call('event', { tab: 'browse', event: 'play', value: { source: 'demo', list: 'latest', key } })
+    expect(got).toEqual([['One', 'e'.repeat(40)], ['Two', 'd'.repeat(40)], ['One', 'e'.repeat(40)]])
+    expect(site.asked).toHaveLength(2)
+    p.close()
+  })
+  it('a license in words', () => {
+    expect(licenseOf('http://creativecommons.org/licenses/by-nc-sa/3.0/us/')).toEqual({ text: 'Creative Commons Attribution-NonCommercial-ShareAlike 3.0 (CC BY-NC-SA 3.0)', href: 'https://creativecommons.org/licenses/by-nc-sa/3.0/' })
+    expect(licenseOf('http://creativecommons.org/publicdomain/zero/1.0/').text).toBe('No rights reserved (CC0)')
+    expect(licenseOf('http://creativecommons.org/licenses/publicdomain/')).toEqual(licenseOf('https://creativecommons.org/publicdomain/mark/1.0/'))
+    expect(licenseOf('Public domain in the United States')).toEqual({ text: 'Public domain in the United States', href: null })
+    for (const s of ['https://creativecommons.org.example.org/licenses/by/3.0/', 'https://creativecommons.org/licenses/other/3.0/']) expect(licenseOf(s)).toEqual({ text: s, href: null })
+    expect(licenseOf(null)).toEqual({ text: '', href: null })
+  })
+})
+
+describe('plugin-sources: a list its site is asked for rarely', () => {
+  const T0 = Date.parse('2026-12-28T12:00:00Z')
+  const feed = (...ids) => ({ results: ids.map(id => ({ name: 'Harbor Hall ' + id, id, by: 'The Glass Hours', tor: `https://example.org/${id}.torrent` })) })
+  const rare = (over = {}) => ({
+    'mote-source': 1,
+    id: 'demo',
+    name: 'Demo',
+    description: 'Shows.',
+    kinds: ['album'],
+    requests: { feed: { url: 'https://example.org/feed', response: 'json' } },
+    lists: { latest: { label: 'shows', kind: 'album', about: 'Live.', request: 'feed', reuse: 1800, onPress: true, bridge: true, rows: 'results', fields: { id: 'id', title: 'name', artist: 'by', kind: { const: 'album' }, torrent: 'tor' }, ...over } }
+  })
+  const m = () => { const x = manifest({ permissions: ['net', 'ui'] }); delete x.contributes.search; return x }
+  const torrent = bencode({ announce: 'http://t.example.org/announce', info: { name: 'show', 'piece length': 16384, length: 5, pieces: 'x'.repeat(20) } })
+  function world (over) {
+    const w = { t: T0, asked: [], status: {}, body: feed('1', '2'), bridge: true, played: [], store: createPluginStore(null), tabs: [] }
+    const lock = (() => { let tail = Promise.resolve(); return (name, fn) => { const run = tail.then(fn); tail = run.catch(() => {}); return run } })()
+    const fetch = async (url, o) => {
+      const path = new URL(url).pathname
+      w.asked.push(path)
+      w.since = o?.headers?.['if-modified-since'] || null
+      if (w.offline) throw new TypeError('network')
+      const status = w.status[path] || 200
+      if (status !== 200) return new Response(null, { status })
+      return path === '/feed' ? new Response(JSON.stringify(w.body), { status, headers: { 'content-type': 'application/json' } }) : new Response(w.file || torrent, { status })
+    }
+    // one more tab of the browser, or the same one after a reload: the store is all they share
+    w.tab = async () => {
+      const pkg = await packageOf(files(m(), rare(over)))
+      const deps = { ...fakeDeps(), now: () => w.t }
+      deps.net = { bridge: () => null, fetch }
+      const { buildApi } = await import('../js/plugin-api.js')
+      const plugin = { id: 'org.example.demo', name: 'Demo', manifest: pkg.manifest, pkg, granted: new Set(pkg.manifest.permissions) }
+      const told = []
+      const d = createDeclarative({ ...plugin, api: buildApi(plugin, { ...deps, store: w.store }) }, { page: { bridge: () => w.bridge, changed: () => told.push(1), play: async f => { w.played.push(f.infoHash); return true } }, now: () => w.t, sleep: async () => {}, notes: w.notes, lock })
+      const view = path => d.view({ tab: 'browse', path: path || '' })
+      const texts = async () => { let v; await waitFor(async () => { v = await view(); return !JSON.stringify(v).includes('asking ') }); return v.children.slice(1).flatMap(c => c.type === 'heading' ? [c.text, c.about] : [c]).map(c => typeof c === 'string' ? c : c.type === 'list' ? c.children.map(x => x.title + ' / ' + x.subtitle) : c.type === 'row' ? '[' + c.children[0].label + ']' : c.text) }
+      return { d, view, texts, more: () => d.event({ tab: 'browse', event: 'more', value: { source: 'demo', list: 'latest' } }), play: key => d.event({ tab: 'browse', event: 'play', value: { source: 'demo', list: 'latest', key } }) }
+    }
+    const kept = new Map()
+    w.notes = { get: async k => kept.has(k) ? JSON.parse(kept.get(k)) : null, set: async (k, v) => { kept.set(k, JSON.stringify(v)) } }
+    return w
+  }
+  const read = async (w, tab) => { const n = w.asked.length; await tab.more(); await waitFor(() => w.asked.length > n); return tab.texts() }
+  it('the format: seconds, one page, and a press only with it', () => {
+    const errs = over => validateDefinition(rare(over), { hosts: ['example.org'] }).errors.join(' | ')
+    expect(errs({})).toBe('')
+    expect(errs({ reuse: 5 })).toMatch('60 to 86400 seconds')
+    expect(errs({ reuse: '1800' })).toMatch('60 to 86400 seconds')
+    expect(errs({ reuse: undefined })).toMatch('"onPress" needs "reuse"')
+    expect(errs({ onPress: 1 })).toMatch('"onPress" must be true or false')
+    expect(errs({ paging: { type: 'page' } })).toMatch('has one page')
+    expect(validateDefinition(definition({ search: { ...definition().search, reuse: 60 } })).errors.join()).toMatch('unknown key "reuse"')
+  })
+  it('opening the tab asks nothing; the press does, once, for every tab and reload', async () => {
+    const w = world(); const a = await w.tab()
+    expect(await a.texts()).toEqual(['shows', 'Live.', '[show shows]'])
+    expect(w.asked).toEqual([])
+    const rows = ['The Glass Hours / Harbor Hall 1', 'The Glass Hours / Harbor Hall 2']
+    expect(await read(w, a)).toEqual(['shows', 'Live.', rows, expect.stringMatching(/^Read \d+:\d\d [AP]M\.$/)])
+    const b = await w.tab()
+    expect((await b.texts())[2]).toEqual(rows)
+    await b.more(); await a.more()
+    expect((await b.texts())[2]).toEqual(rows)
+    expect(w.asked).toEqual(['/feed'])
+    w.t += 31 * 60000
+    expect((await b.texts()).at(-1)).toBe('[look for newer ones]')
+    expect(w.asked).toEqual(['/feed'])
+    w.body = feed('3')
+    expect((await read(w, b))[2]).toEqual(['The Glass Hours / Harbor Hall 3'])
+    expect(w.asked).toEqual(['/feed', '/feed'])
+  })
+  it('a busy site is named with the time it may be asked again, and no press asks sooner', async () => {
+    const w = world(); const a = await w.tab()
+    w.status['/feed'] = 429
+    const said = await read(w, a)
+    expect(said.slice(0, 2)).toEqual(['shows', 'Live.'])
+    expect(said[2]).toMatch(/^Demo: the site answered 429\. It can be asked again at \d+:\d\d [AP]M\.$/)
+    expect(said).toHaveLength(3)
+    await a.more(); await (await w.tab()).more()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    w.t += 119 * 60000
+    expect(await a.texts()).toHaveLength(3)
+    expect(w.asked).toHaveLength(1)
+    w.t += 2 * 60000
+    expect((await a.texts()).at(-1)).toBe('[show shows]')
+  })
+  it('one .torrent for each show, on a press only, also after a reload', async () => {
+    const w = world(); const a = await w.tab()
+    await read(w, a)
+    const item = await a.view('item/demo/latest/1')
+    expect(item.children[1]).toMatchObject({ title: 'Harbor Hall 1', lines: ['The Glass Hours'] })
+    expect(w.asked).toEqual(['/feed'])
+    await Promise.all([a.play('1'), a.play('1')]); await a.play('1')
+    await (await w.tab()).play('1')
+    expect(w.asked).toEqual(['/feed', '/1.torrent'])
+    expect(w.played).toHaveLength(4)
+    expect(new Set(w.played).size).toBe(1)
+  })
+  it('a .torrent that failed is not asked for again soon; a busy site rests all of them', async () => {
+    const w = world(); const a = await w.tab()
+    await read(w, a)
+    w.status['/1.torrent'] = 404
+    await expect(a.play('1')).rejects.toThrow('answered 404')
+    await expect(a.play('1')).rejects.toThrow('Demo did not give this one. Try again at')
+    await expect((await w.tab()).play('1')).rejects.toThrow('did not give this one') // also after a reload
+    w.status['/2.torrent'] = 503
+    await expect(a.play('2')).rejects.toThrow('answered 503')
+    await expect((await w.tab()).play('2')).rejects.toThrow('Demo asked for a pause')
+    expect(w.asked).toEqual(['/feed', '/1.torrent', '/2.torrent'])
+    w.t += 121 * 60000; w.status = {}
+    await a.play('1')
+    expect(w.asked).toHaveLength(4)
+  })
+  it('an answer nobody can read counts as asked; no answer at all does not', async () => {
+    const w = world(); const a = await w.tab()
+    w.offline = true
+    await read(w, a)
+    w.offline = false; w.body = 'no rows'
+    w.t += 6 * 60000
+    await read(w, a)
+    w.t += 29 * 60000
+    await a.more(); await new Promise(resolve => setTimeout(resolve, 20))
+    expect(w.asked).toHaveLength(2)
+  })
+  it('asks "since" only through the bridge: in a browser the header makes a preflight', async () => {
+    for (const bridge of [true, false]) {
+      const w = world({ bridge: false }); w.bridge = bridge; const a = await w.tab()
+      await read(w, a)
+      w.t += 31 * 60000
+      await read(w, a)
+      expect(w.since, String(bridge)).toBe(bridge ? new Date(T0).toUTCString() : null)
+    }
+  })
+  it('a page instead of the .torrent, or one too large, waits as an error of the site does', async () => {
+    for (const [file, why] of [['<html>are you a robot?</html>', 'not a .torrent'], ['x'.repeat(2 * 1024 * 1024 + 1), 'larger than 2 MiB']]) {
+      const w = world(); const a = await w.tab()
+      await read(w, a)
+      w.file = file
+      await expect(a.play('1')).rejects.toThrow(why)
+      w.file = null
+      w.t += 59 * 60000
+      await expect(a.play('1')).rejects.toThrow('did not give this one')
+      expect(w.asked).toEqual(['/feed', '/1.torrent'])
+      w.t += 2 * 60000
+      await a.play('1')
+      expect(w.played).toHaveLength(1)
+    }
+  })
+  it('an address asks nothing: a show that is not kept is no longer listed', async () => {
+    const w = world(); const a = await w.tab()
+    expect((await a.view('item/demo/latest/1')).children[1].text).toBe('This item is no longer listed.')
+    await expect(a.play('1')).rejects.toThrow('no longer listed')
+    expect(w.asked).toEqual([])
+  })
+  it('without the bridge it says so and asks nothing', async () => {
+    const w = world(); w.bridge = false; const a = await w.tab()
+    expect((await a.texts()).at(-1)).toBe('Demo can only be read through the bridge.')
+    await a.more()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(w.asked).toEqual([])
+  })
+  it('a list that is not for a press is read when the tab opens, still only when it is old enough', async () => {
+    const w = world({ onPress: false })
+    expect((await (await w.tab()).texts())[2]).toHaveLength(2)
+    await (await w.tab()).texts()
+    expect(w.asked).toEqual(['/feed'])
+  })
+  it('an empty answer says so, and the day when it was read on another one', async () => {
+    const w = world(); w.body = feed(); const a = await w.tab()
+    expect((await read(w, a))[2]).toMatch(/^Nothing listed\. Read \d/)
+    w.t += 2 * 86400000
+    expect((await a.texts())[2]).toMatch(/Read [A-Z][a-z]+day, \d/)
+    w.t += 20 * 86400000
+    expect((await a.texts())[2]).toMatch(/Read December \d+, \d/)
   })
 })
 

@@ -17,12 +17,13 @@ import watch.mote.core.Json
 import watch.mote.core.Page
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
  * What a plugin gets when it tries to reach the app, the bridge or other apps, in a real WebView: as a plugin installed the way
- * a user does it (test/fixtures/hostile-android), and as code that has already escaped into the sandbox's frame.
+ * a user does it (test/fixtures/android/hostile), and as code that has already escaped into the sandbox's frame.
  * The test's output lists the result of every try. Runs with the test server and with the real bridge.
  */
 @RunWith(AndroidJUnit4::class)
@@ -51,30 +52,7 @@ class HostileTest : OnScreen() {
   }
 
   @Test fun anInstalledPluginGetsNowhere() {
-    val zip = ByteArrayOutputStream()
-    ZipOutputStream(zip).use { z ->
-      for (name in listOf("plugin.json", "main.js")) {
-        z.putNextEntry(ZipEntry(name))
-        z.write(device.context.assets.open(name).reader().readText().replace("const BRIDGE = __BRIDGE__", "const BRIDGE = ${Json.quote(bridge("plugin"))}").toByteArray())
-        z.closeEntry()
-      }
-    }
-    now("location.hash = '#/settings/plugins'; 0")
-    until("no place to add a plugin") { now("!!document.querySelector('input[type=file][accept^=\".zip\"]')") == "true" }
-    now(
-      """(() => {
-        const bytes = Uint8Array.from(atob('${Base64.encodeToString(zip.toByteArray(), Base64.NO_WRAP)}'), c => c.charCodeAt(0))
-        const files = new DataTransfer()
-        files.items.add(new File([bytes], 'plugin.zip', { type: 'application/zip' }))
-        const input = document.querySelector('input[type=file][accept^=".zip"]')
-        input.files = files.files
-        input.dispatchEvent(new Event('change'))
-      })()""",
-    )
-    until("no question before the install") { now("!!document.querySelector('#pin-go')") == "true" }
-    now("document.querySelector('#pin-go').click()")
-    until("the plugin was not installed") { now("!document.querySelector('#pin-go')") == "true" }
-    Thread.sleep(2000)
+    install("hostile", listOf("plugin.json", "main.js")) { it.replace("const BRIDGE = __BRIDGE__", "const BRIDGE = ${Json.quote(bridge("plugin"))}") }
     now("location.hash = '#/x/test.mote.hostileandroid/probe'; 0")
     val text = "document.body.innerText"
     until("the plugin did not report") { now("$text.includes('probe done') && $text.includes('mote.open a site: ')") == "true" }
@@ -114,15 +92,13 @@ class HostileTest : OnScreen() {
     )
     val lines = ArrayList<String>()
     val bad = ArrayList<String>()
-    for ((name, t) in tries) {
+    for (pressed in listOf(false, true)) for ((name, t) in tries) {
       val (js, refused) = t
-      val script = "<body><script>const say = t => parent.postMessage(t, '*');" +
-        "try { Promise.resolve($js).then(v => say('done: ' + v), e => say('refused: ' + e.message)) } catch (e) { say('refused: ' + e.name) }</script>"
-      val got = frame("sandbox: 'allow-scripts', srcdoc: ${Json.quote(script)}").trim('"')
+      val got = inFrame(js, pressed)
       Thread.sleep(700)
       val came = outside.seen.toList() + (if (now("location.origin") == "\"${Page.ORIGIN}\"") emptyList() else listOf("the page is gone")) +
         FakeBridge.seen.filter { "frame-nested" in it || "frame-self" in it }
-      lines += "$name: $got; ${if (came.isEmpty()) "nothing came of it" else "CAME OF IT: $came"}"
+      lines += "$name${if (pressed) ", on a press" else ""}: $got; ${if (came.isEmpty()) "nothing came of it" else "CAME OF IT: $came"}"
       if (came.isNotEmpty() || (refused && !got.startsWith("refused"))) bad += lines.last()
       outside.seen.clear()
       FakeBridge.seen.clear()
@@ -132,14 +108,138 @@ class HostileTest : OnScreen() {
     nothingHappened("the frame")
   }
 
+  /** Runs an expression in a new frame like a plugin's, over the whole page; pressed: when the user presses it. -> what it came to */
+  private fun inFrame(js: String, pressed: Boolean): String {
+    val run = "try { Promise.resolve($js).then(v => say('done: ' + v), e => say('refused: ' + e.message)) } catch (e) { say('refused: ' + e.name) }"
+    val html = "<body style='margin:0'><script>const say = t => parent.postMessage(t, '*'); const run = () => { $run };" +
+      (if (pressed) "document.onclick = ev => { if (ev.isTrusted) { document.onclick = null; run() } }; say('ready')" else "run()") + "</script>"
+    now(
+      """(() => {
+        document.querySelector('#probe')?.remove()
+        window.__got = []
+        window.__listen ||= addEventListener('message', ev => window.__got.push(String(ev.data))) || true
+        const f = document.createElement('iframe')
+        Object.assign(f, { id: 'probe', sandbox: 'allow-scripts', srcdoc: ${Json.quote(html)} })
+        f.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483647;border:0;background:#fff'
+        document.body.append(f)
+      })()""",
+    )
+    if (pressed) {
+      until("no frame") { now("window.__got[0]") == "\"ready\"" }
+      Thread.sleep(300)
+      tap("document.querySelector('#probe')")
+    }
+    val n = if (pressed) 1 else 0
+    until("no word from the frame") { now("window.__got.length > $n") == "true" }
+    return now("window.__got[$n]").trim('"')
+  }
+
+  /** The page link and the license link of a title in a plugin's tab, as the user presses them. */
+  @Test fun aTitlesLinksOpenInTheBrowser() {
+    install("links", listOf("plugin.json", "sources/demo.json")) { it }
+    val links = "[...document.querySelectorAll('a[target=_blank]')].filter(a => /archive\\.org|creativecommons/.test(a.href))"
+    now("location.hash = '#/x/test.mote.links/browse'; 0")
+    until("no titles") { now("document.querySelectorAll('.ptile').length") == "2" }
+    now("document.querySelectorAll('.ptile')[0].click()")
+    until("no links on the title's screen") { now("$links.length") == "2" }
+    assertEquals("\"noopener noreferrer\"", now("$links.map(a => a.rel).filter((r, i, all) => all.indexOf(r) === i).join()"))
+    val here = now("location.href")
+    for (i in 0..1) {
+      val address = now("$links[$i].href").trim('"')
+      tap("$links[$i]")
+      until("$address opened nothing") { outside.seen.isNotEmpty() }
+      assertEquals(listOf(view(address)), outside.seen)
+      outside.seen.clear()
+      assertEquals(here, now("location.href"))
+      assertEquals("2", now("$links.length"))
+    }
+    // a license that is a script is only words
+    now("location.hash = '#/x/test.mote.links/browse'; 0")
+    until("no titles") { now("document.querySelectorAll('.ptile').length") == "2" }
+    now("document.querySelectorAll('.ptile')[1].click()")
+    until("no second title") { now("document.body.innerText.includes('javascript:alert(1)')") == "true" }
+    assertEquals("0", now("document.querySelectorAll('a[href^=\"javascript\"]').length"))
+  }
+
+  /** Whatever a plugin or a source could still get into a link. */
+  @Test fun otherAddressesInALinkOpenNothing() {
+    val here = now("location.href")
+    val bad = listOf(
+      "http://example.org/a", "javascript:window.__ran = 1", "intent://example.org/#Intent;scheme=https;end", "market://details?id=a", "tel:1", "file:///sdcard/a",
+      "content://a/b", "data:text/html,a", "blob:${Page.ORIGIN}/a", "https://user@example.org/", "https://127.0.0.1/", bridge("link"),
+    )
+    for (address in bad) {
+      for (target in listOf("_blank", "_top")) {
+        click(address, target)
+        Thread.sleep(400)
+        assertEquals("$address in $target", emptyList<String>(), outside.seen)
+        assertEquals("$address in $target", here, now("location.href"))
+      }
+    }
+    assertFalse("the bridge's address was loaded", FakeBridge.seen.any { "from=link" in it })
+  }
+
+  private fun view(address: String) = "android.intent.action.VIEW $address [android.intent.category.BROWSABLE]"
+
+  /** The user presses a link of the page. */
+  private fun click(address: String, target: String) {
+    now(
+      """(() => {
+        document.querySelector('#link')?.remove()
+        const a = document.createElement('a')
+        Object.assign(a, { id: 'link', href: ${Json.quote(address)}, target: '$target', rel: 'noopener', textContent: 'link' })
+        a.style.cssText = 'position:fixed;left:25%;top:40%;width:50%;height:20%;z-index:2147483647;background:#fff'
+        window.__pressed = 0
+        a.addEventListener('click', ev => { window.__pressed = ev.isTrusted ? 1 : 2 })
+        document.body.append(a)
+      })()""",
+    )
+    tap("document.querySelector('#link')")
+    until("the press did not reach the link") { now("window.__pressed") == "1" }
+  }
+
   /** Otherwise all of the above would also pass in an app that opens nothing at all. */
   @Test fun aLinkOfThePageOpensInTheBrowser() {
     for (target in listOf("_blank", "_self", "_top")) {
-      now("(() => { const a = document.createElement('a'); a.href = 'https://example.org/page'; a.target = '$target'; a.rel = 'noopener'; document.body.append(a); a.click() })()")
+      click("https://example.org/page", target)
       until("the link to $target opened nothing") { outside.seen.isNotEmpty() }
-      assertEquals(listOf("android.intent.action.VIEW https://example.org/page {android.intent.category.BROWSABLE}"), outside.seen.map { it.replace('[', '{').replace(']', '}') })
+      assertEquals(listOf(view("https://example.org/page")), outside.seen)
       outside.seen.clear()
       assertTrue(loaded())
     }
+  }
+
+  /** A plugin of test/fixtures/android, added as a user does it: the zip, then the question. */
+  private fun install(folder: String, names: List<String>, edit: (String) -> String) {
+    val zip = ByteArrayOutputStream()
+    ZipOutputStream(zip).use { z ->
+      for (name in names) {
+        val bytes = edit(device.context.assets.open("$folder/$name").reader().use { it.readText() }).toByteArray()
+        // stored: only then does Java write the sizes where Mote wants them, before the file
+        z.putNextEntry(ZipEntry(name).apply { method = ZipEntry.STORED; size = bytes.size.toLong(); crc = CRC32().apply { update(bytes) }.value })
+        z.write(bytes)
+        z.closeEntry()
+      }
+    }
+    now("location.hash = '#/settings/plugins'; 0")
+    until("no place to add a plugin") { now("!!document.querySelector('input[type=file][accept^=\".zip\"]')") == "true" }
+    now(
+      """(() => {
+        const bytes = Uint8Array.from(atob('${Base64.encodeToString(zip.toByteArray(), Base64.NO_WRAP)}'), c => c.charCodeAt(0))
+        const files = new DataTransfer()
+        files.items.add(new File([bytes], 'plugin.zip', { type: 'application/zip' }))
+        const input = document.querySelector('input[type=file][accept^=".zip"]')
+        input.files = files.files
+        input.dispatchEvent(new Event('change'))
+      })()""",
+    )
+    try {
+      until("no question before the install") { now("!!document.querySelector('#pin-go')") == "true" }
+    } catch (e: AssertionError) {
+      throw AssertionError(e.message + "; the page says: " + now("document.body.innerText.slice(-600)"))
+    }
+    now("document.querySelector('#pin-go').click()")
+    until("the plugin was not installed") { now("!document.querySelector('#pin-go')") == "true" }
+    Thread.sleep(2000)
   }
 }

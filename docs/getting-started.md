@@ -13,7 +13,7 @@ On a first visit, the home page says what Mote is and has a box for a link. Besi
 
 You can get the bridge later from the `webrtc` dot in the header. **about Mote** in the settings brings this page back when your library has taken its place.
 
-Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, open [`#/about`](https://mote.watch/#/about).
+Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, press **settings**, then **plugins**, then **about Mote**; in a browser, [`#/about`](https://mote.watch/#/about) opens it too.
 
 On iPhone and iPad there is no bridge (iOS does not let a page reach a program on the device), so the page says so and works with WebRTC peers only.
 

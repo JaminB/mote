@@ -2,6 +2,8 @@ package watch.mote.app
 
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -66,6 +68,22 @@ abstract class Screen {
   /** As the shell user of adb. */
   protected fun shell(command: String): String =
     ParcelFileDescriptor.AutoCloseInputStream(device.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
+
+  /** A finger on the middle of an element (an expression): only then does the WebView count the press as the user's. */
+  protected fun tap(element: String) {
+    now("$element.scrollIntoView({ block: 'center', behavior: 'instant' }); 0")
+    Thread.sleep(300)
+    val (x, y) = now("(r => (r.left + r.width / 2) * devicePixelRatio + ' ' + (r.top + r.height / 2) * devicePixelRatio)($element.getBoundingClientRect())")
+      .trim('"').split(' ').map(String::toFloat)
+    val corner = IntArray(2)
+    device.runOnMainSync { screen.web!!.getLocationOnScreen(corner) }
+    val start = SystemClock.uptimeMillis()
+    for ((action, at) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_UP to start + 60)) {
+      val e = MotionEvent.obtain(start, at, action, corner[0] + x, corner[1] + y, 0)
+      device.sendPointerSync(e)
+      e.recycle()
+    }
+  }
 
   /** What a script in a new frame posts to the page. */
   protected fun frame(attributes: String) = later(

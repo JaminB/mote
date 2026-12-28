@@ -16,7 +16,7 @@ on:
       - 'remote/**'
       - 'docs/**'
       - 'scripts/**'
-      - 'test/fixtures/hostile-android/**'
+      - 'test/fixtures/android/**'
       - '.github/workflows/android.yml'
   pull_request:
     paths: *parts

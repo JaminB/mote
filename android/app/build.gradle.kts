@@ -51,8 +51,8 @@ android {
 
   buildFeatures { buildConfig = true }
 
-  // the hostile plugin, in the tests' own APK only
-  sourceSets.getByName("androidTest") { assets.directories.add(rootDir.resolve("../test/fixtures/hostile-android").path) }
+  // plugins to try, in the tests' own APK only
+  sourceSets.getByName("androidTest") { assets.directories.add(rootDir.resolve("../test/fixtures/android").path) }
   sourceSets.getByName("main") { jniLibs.directories.add(rootDir.resolve("native").path) }
 
   lint {

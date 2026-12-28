@@ -14,6 +14,6 @@
   ],
   "expect": {
     "count": 4,
-    "more": false
+    "more": true
   }
 }

@@ -19,14 +19,15 @@ class LinksTest {
   }
 
   @Test fun `other sites open in the browser`() {
-    for (u in listOf("https://github.com/JaminB/mote", "http://example.org/a|b?c=^", "https://example.org:8443#x", "https://a127.example.org./",
+    for (u in listOf("https://github.com/JaminB/mote", "https://example.org/a|b?c=^", "https://example.org:8443#x", "https://a127.example.org./",
       "https://localhost.example.org/", "https://[2001:db8::1]/")) assertEquals(u, BROWSER, go(u))
   }
 
   @Test fun `what only looks like the page does not stay`() {
-    for (u in listOf("http://appassets.androidplatform.net/", "https://appassets.androidplatform.net.example.org/", "https://appassets.androidplatform.net:444/")) {
+    for (u in listOf("https://appassets.androidplatform.net.example.org/", "https://appassets.androidplatform.net:444/")) {
       assertEquals(u, BROWSER, go(u))
     }
+    assertEquals(NOWHERE, go("http://appassets.androidplatform.net/"))
     assertEquals(NOWHERE, go("https://appassets.androidplatform.net@example.org/"))
   }
 
@@ -34,14 +35,14 @@ class LinksTest {
     for (u in listOf(
       "http://127.0.0.1:43117/x", "http://127.1.2.3/", "http://localhost:43117/", "http://LOCALHOST./", "http://a.localhost/", "http://0.0.0.0/", "http://[::1]:43117/",
       "http://[::]/", "http://[::ffff:7f00:1]/", "http://.:80/", "https://example.org/?t=$token", "https://example.org/${token.uppercase()}",
-    )) assertEquals(u, NOWHERE, go(u))
+    )) for (v in listOf(u, u.replace("http://", "https://"))) assertEquals(v, NOWHERE, go(v))
     assertEquals(BROWSER, Links.decide("https://example.org/$token", true, null))
   }
 
   @Test fun `no other scheme goes anywhere`() {
     for (u in listOf(
       "", "javascript:alert(1)", "file:///data/data/x", "content://a/b", "intent://a#Intent;scheme=http;end", "market://details?id=a", "data:text/html,a", "blob:https://a/b", "blob:https://appassets.androidplatform.net/1",
-      "about:blank", "HTTPS://example.org/", "https:example.org", "https://", "https://a b/", "tel:1", "ftp://example.org/", "https://a\\b/",
+      "http://example.org/", "about:blank", "HTTPS://example.org/", "https:example.org", "https://", "https://a b/", "tel:1", "ftp://example.org/", "https://a\\b/",
     )) assertEquals(u, NOWHERE, go(u))
   }
 
