@@ -201,7 +201,9 @@ class WorkTest : OnScreen() {
   // "stop everything" would hold the film as well (PlayTest has both with the real bridge)
   @Test fun aDownloadThatGetsNothingEndsWithoutTheFilm() {
     val work = (device.targetContext.applicationContext as MoteApp).work
-    FakeBridge.downloads = """{"items":[{"infoHash":"${"e".repeat(40)}","files":[{"index":3,"why":"keep","status":"fetching","down":0},{"index":4,"why":"watching","status":"fetching","down":9}]}]}"""
+    FakeBridge.downloads = """{"items":[{"files":[{"why":"keep","status":"fetching","down":0},{"why":"watching","status":"fetching","down":9}]}]}"""
+    fun stops(how: String) = FakeBridge.seen.count { it.endsWith("/downloads/stop$how") }
+    val spares = """{"except":"watched"}"""
     FakeBridge.seen.clear()
     until("nobody asked for the downloads") { FakeBridge.seen.count { it.endsWith("/downloads") } > 1 }
     playing(true)
@@ -209,13 +211,22 @@ class WorkTest : OnScreen() {
     until("no service") { runs() && notes.isNotEmpty() }
     assertEquals(3, types())
     val clock = work.clock
+    FakeBridge.refusesStop = true
     try {
       device.runOnMainSync { work.clock = { clock() + 31 * 60_000 }; work.playing(true, 1) }
-      until("the download was not paused") { FakeBridge.seen.any { it.endsWith("/t/${"e".repeat(40)}/3/pause") } }
-      Thread.sleep(3000)
-      assertFalse("the film was held with it", FakeBridge.seen.any { it.endsWith("/downloads/stop") || it.endsWith("/4/pause") })
+      until("the download was not stopped") { stops(spares) == 1 }
+      until("it was not tried again after a refusal") { stops(spares) == 2 }
+      FakeBridge.refusesStop = false
+      until("it was not tried a third time") { stops(spares) == 3 }
+      Thread.sleep(17_000) // one look more
+      assertEquals("again although it was done", 3, stops(spares))
+      assertEquals("the film was held with it", 0, stops(""))
       assertTrue("the film's service went", runs())
       assertEquals("Playing", title())
+      // the film ends as well: a file to keep that was watched does not go on without a service
+      device.runOnMainSync { work.playing(false, 1); work.clock = { clock() + 33 * 60_000 } }
+      until("the service stayed") { !runs() }
+      assertEquals(1, stops(""))
       back()
     } finally { work.clock = clock }
   }
