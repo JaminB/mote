@@ -5269,7 +5269,7 @@ function dressFull () {
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
       PV.guard = false
-      LAYERS.shut(leaveView, close => close === shutModal) // a dialog may be about something else
+      LAYERS.shut(leaveView, [shutModal]) // a dialog may be about something else
     }
   }
   if (on) drawView()

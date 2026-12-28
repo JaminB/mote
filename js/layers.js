@@ -38,13 +38,13 @@ export function createLayers (history, later = (fn, ms) => setTimeout(fn, ms)) {
       if (left && at(history) >= open.length) left-- // the entry of the one just closed serves
       else history.pushState({ ...history.state, moteLayer: open.length }, '')
     },
-    /** It closed by other means than Back. What was opened over it closes too, unless stays(its close). */
-    shut (close, stays = () => false) {
+    /** It closed by other means than Back. What was opened over it closes too, but for those whose close is in stay. */
+    shut (close, stay = []) {
       const n = open.indexOf(close)
       if (n < 0) return
       const over = open.splice(n).slice(1)
-      open.push(...over.filter(stays))
-      const shut = over.filter(c => !stays(c))
+      open.push(...over.filter(c => stay.includes(c)))
+      const shut = over.filter(c => !stay.includes(c))
       left += 1 + shut.length
       look()
       for (const c of shut.reverse()) c()
