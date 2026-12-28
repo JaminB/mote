@@ -36,7 +36,7 @@ describe('fromPad', () => {
     expect(fromPad({ t: 'submit', s: 7 })).toEqual({ t: 'submit', s: 7 })
     expect(fromPad({ t: 'search', s: 8 })).toEqual({ t: 'search', s: 8 })
     expect(fromPad({ t: 'ping', x: 1 })).toEqual({ t: 'ping' })
-    for (const k of KEYS) expect(fromPad({ t: 'key', k, s: 0 })?.k).toBe(k)
+    for (const k of KEYS) expect(fromPad({ t: 'key', k, s: 0, to: { shuffle: true, repeat: 'all' }[k] })?.k).toBe(k)
   })
   it.each([
     { t: 'hello', v: 2, id: PAD.id, n: N },
