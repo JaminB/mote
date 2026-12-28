@@ -432,6 +432,10 @@ js/libplan.js   importing one: merge per file, add/replace plan, undo batch, eve
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
 js/listview.js  a playlist's page and tile: what a row says (here, on a linked library, gone), picture, counts, the grip's
                 keys, the songs it plays (tested)
+js/spectrum.js  what a picture knows of the sound: bands, wave, beat, the clock form; calm(), the limit on flashing (tested)
+js/palette.js   a picture's four colours from a cover's pixels (tested)
+js/soundtap.js  listening beside the sound for the pictures: which source, when to open and close (tested)
+js/visuals.js   the stage that draws a picture frame by frame, its budget, and the pictures `words` and `bars` (tested)
 js/adding.js    "add to playlist": an album's or artist's songs, the chooser, a song already there, undo (tested)
 js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
@@ -620,7 +624,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `spectrum`, `palette`, `soundtap`, `visuals`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -739,6 +743,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
   is on its way (`S.opening.order`) steps go from it. A song without peers is not skipped by itself. Unit-tested; the buttons, keys and
   layout have not been seen in a browser yet, and headset and lock-screen buttons, a phone and a remote have not been tried.
+* Pictures that follow the music (`spectrum.js`, `palette.js`, `soundtap.js`, `visuals.js`): **no picture flashes** (WCAG 2.3.1), whoever wrote it. It reads the
+  sound only through `pace(f, color)` and `quick(f, area)`: fast values for what is painted in `a` on the bare `bg`, whose luminances are under 0.1 apart, and for thin marks while all
+  that can change in a frame stays under 10,000 px²; slow ones for everything else, sizes and places included. `test/flash.js` counts flashes per pixel on a stand-in canvas:
+  every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output; a converted file gives a branch beside its way out).
+  Nothing in the page uses these modules yet, and no browser or phone has run them.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
   step that plays it, not once it has loaded, so what the user changes meanwhile stands; one that never loads is gone from both.
   One whose Mote is not connected is passed over and stays, one that is in no library leaves (`queue.js` reach). It is in memory only. Books and other sound files never read it. Its dialog and the row menu (`rowmenu.js`, drawn like

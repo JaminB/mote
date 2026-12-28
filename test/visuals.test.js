@@ -1,0 +1,145 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { BANDS, FFT, clockForm, pace } from '../js/spectrum.js'
+import { PLAIN } from '../js/palette.js'
+import { VISUALS, createBudget, createStage } from '../js/visuals.js'
+import { FLASH_AREA, flashing, gridCanvas } from './flash.js'
+
+afterEach(() => { vi.restoreAllMocks() })
+const song = { key: 'x', title: 'Low Tide Radio', artist: 'Halden Row', album: 'Paper Lanterns', art: null, pal: PLAIN }
+const all = v => Array(BANDS).fill(v)
+const square = hz => t => ({ bands: all(Math.floor(t * hz * 2) % 2 ? 0 : 1) })
+
+describe('no picture flashes', () => {
+  for (const { id, draw } of VISUALS) {
+    it(id + ', whatever the sound does', () => {
+      for (const hz of [3.1, 4, 6, 10, 20]) expect(flashing(draw, square(hz), { song })).toBeLessThan(FLASH_AREA / 2)
+      let x = 7
+      const noise = () => ({ bands: all(0).map(() => (x = Math.imul(x, 48271) >>> 1) % 1000 / 1000) })
+      expect(flashing(draw, noise, { song })).toBeLessThan(FLASH_AREA / 2)
+    }, 60000)
+  }
+  it('the counter does count: a wall that lights up, and one bar that is not in a, are found', () => {
+    const wall = (c, w, h, f) => { c.fillStyle = f.level > 0.5 ? '#ffffff' : '#000000'; c.fillRect(0, 0, w, h) }
+    expect(flashing(wall, square(4), { song })).toBeGreaterThan(FLASH_AREA)
+    const bar = color => (c, w, h, f) => { c.fillStyle = PLAIN.bg; c.fillRect(0, 0, w, h); c.fillStyle = PLAIN[color]; c.fillRect(0, 0, 200, f.level * h) }
+    expect(flashing(bar('b'), square(4), { song })).toBeGreaterThan(FLASH_AREA)
+    expect(flashing(bar('a'), square(4), { song })).toBe(0)
+    const slow = (c, w, h, f) => bar('b')(c, w, h, pace(f, 'b'))
+    expect(flashing(slow, square(4), { song })).toBeLessThan(FLASH_AREA)
+  }, 60000)
+})
+
+describe('each picture', () => {
+  const sizes = [[1280, 488], [920, 488], [390, 340]]
+  for (const { id, draw } of VISUALS) {
+    it(id + ' draws only real numbers, heard or by the clock, with names missing', () => {
+      for (const [w, h] of sizes) {
+        for (const on of [song, { pal: PLAIN }, { ...song, title: 'x'.repeat(5000), artist: ' ', album: null }]) {
+          const c = gridCanvas(w, h); const own = {}
+          const f = { bands: all(1), wave: [], level: 1, bass: 1, mid: 1, treble: 1, beat: 1, room: 10000, slow: { bands: all(1), level: 1, bass: 1, mid: 1, treble: 1, beat: 1 } }
+          for (const t of [0, 0.02, 500]) draw(c, w, h, { ...f }, t, own, on)
+          expect(c.calls.length).toBeGreaterThan(0)
+          expect(c.calls.length).toBeLessThan(600)
+          expect(c.calls.flat().every(Number.isFinite)).toBe(true)
+        }
+      }
+    })
+  }
+})
+
+describe('the budget', () => {
+  it('halves the resolution, then the rate, and only after 30 slow frames', () => {
+    const add = createBudget()
+    for (let n = 0; n < 200; n++) expect(add(8)).toEqual({ scale: 1, every: 1 })
+    let n = 0
+    while (add(40).scale === 1) n++
+    expect(n).toBeGreaterThanOrEqual(29)
+    while (add(40).every === 1) n++
+    expect(add(40)).toEqual({ scale: 0.5, every: 2 })
+  })
+  it('one slow frame changes nothing', () => {
+    const add = createBudget()
+    add(100)
+    for (let n = 0; n < 100; n++) add(2)
+    expect(add(2)).toEqual({ scale: 1, every: 1 })
+  })
+})
+
+describe('the stage', () => {
+  function setup (more = {}) {
+    const c = { ...gridCanvas(10, 10), save () {}, restore () {}, setTransform () {} }
+    const canvas = { clientWidth: 400, clientHeight: 300, width: 0, height: 0, getContext: () => c }
+    const at = { shown: true, playing: true, at: 0, dur: 100 }
+    const on = { now: song, still: false, sound: null, cost: 0 }
+    let asked = null; let time = 0; let clock = 0; const seen = []
+    const visuals = [{ id: 'one', name: 'one', draw: (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title }); clock += on.cost } }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
+    const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
+    const run = (n = 1) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += 1000 / 60) } return k }
+    return { c, canvas, at, on, seen, stage, run, asleep: () => !asked }
+  }
+  it('draws frame after frame at the canvas\'s size, at most two pixels to one', () => {
+    const s = setup({ ratio: () => 3 })
+    s.stage.show('one')
+    expect(s.run(10)).toBe(10)
+    expect([s.canvas.width, s.canvas.height, s.seen[0].w, s.seen.length]).toEqual([800, 600, 400, 10])
+    expect(s.seen[9].t).toBeCloseTo(9 / 60, 5)
+  })
+  it('sleeps when it is not shown or has no size, and wakes', () => {
+    const s = setup()
+    s.stage.show('one'); s.run(3); s.at.shown = false; s.run(5)
+    expect([s.asleep(), s.seen.length]).toEqual([true, 3])
+    s.at.shown = true; s.canvas.clientWidth = 0; s.stage.wake(); s.run(5)
+    expect(s.seen.length).toBe(3)
+    s.canvas.clientWidth = 400; s.stage.wake(); s.run(2)
+    expect(s.seen.length).toBe(5)
+    s.stage.stop()
+    expect(s.asleep()).toBe(true)
+  })
+  it('settles for two seconds after a pause, then sleeps', () => {
+    const s = setup()
+    s.stage.show('one'); s.run(5); s.at.playing = false
+    const more = s.run(1000)
+    expect(more).toBeGreaterThan(115); expect(more).toBeLessThan(125)
+  })
+  it('with reduced motion one picture per song, size and choice', () => {
+    const s = setup(); s.on.still = true
+    s.stage.show('one'); s.run(9); s.stage.wake(); s.run(9)
+    expect(s.seen).toHaveLength(1)
+    s.on.now = { ...song, key: 'y' }; s.stage.wake(); s.run(9)
+    s.canvas.clientHeight = 200; s.stage.wake(); s.run(9)
+    expect(s.seen).toHaveLength(3)
+    expect(s.seen[0].f).toEqual(s.seen[1].f)
+  })
+  it('hears when there is sound, and goes by the song\'s place when there is none', () => {
+    const s = setup()
+    s.at.at = 30; s.stage.show('one'); s.run(200)
+    expect(s.seen.at(-1).f.heard).toBe(false)
+    expect(s.seen.at(-1).f.bands[3]).toBeCloseTo(clockForm(30, 100).bands[3], 2)
+    s.on.sound = { db: new Float32Array(FFT / 2).fill(-20), time: new Float32Array(FFT), rate: 48000 }; s.run(60)
+    expect(s.seen.at(-1).f.heard).toBe(true)
+    expect(s.seen.at(-1).f.level).toBeGreaterThan(0.9)
+  })
+  it('a picture\'s memory is new with each song; a song without colours gets Mote\'s', () => {
+    const s = setup()
+    s.stage.show('one'); s.run(4); s.on.now = { key: 'z', title: 'Other' }; s.run(1)
+    expect(s.seen.map(x => x.n)).toEqual([1, 2, 3, 4, 1])
+  })
+  it('one that breaks leaves the bare ground and stops, another can be chosen', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = setup()
+    s.stage.show('bad'); s.run(5)
+    expect(s.asleep()).toBe(true)
+    expect(s.c.fillStyle).toBe(PLAIN.bg)
+    s.stage.show('one'); s.run(5)
+    expect(s.seen).toHaveLength(5)
+    s.stage.show('nothing'); s.run(5)
+    expect(s.asleep()).toBe(true)
+  })
+  it('a slow one is drawn smaller, then every second frame', () => {
+    const s = setup(); s.on.cost = 40
+    s.stage.show('one'); s.run(45)
+    expect(s.canvas.width).toBe(200)
+    s.run(45); const was = s.seen.length; s.run(20)
+    expect(s.seen.length - was).toBe(10)
+  })
+})
