@@ -91,7 +91,7 @@ Most search plugins need the bridge's **plugin requests** setting (see [The brid
 
 A plugin that adds a tab puts it under **apps** in the row of sections. With one such tab, **apps** opens it; with more, it lists them by plugin. Each tab says which plugin it is from.
 
-A tab made of shelves can have a search field at the top. Type and press Enter: it looks through the shelves of that tab first, then asks the sites that plugin searches, and nobody else. The line under the field says which they are, and which shelves can only be searched as far as they are loaded. What such a site finds was not chosen or checked by the plugin's author, as the shelves may be. When the site names licenses, a title's page shows its license, or **No license given.** The search box at the top of Mote still searches everything.
+A tab made of shelves can have a search field at the top. Type and press Enter: it looks through the shelves of that tab first, then asks the sites that plugin searches, and nobody else. The line under the field says which they are, and which shelves can only be searched as far as they are loaded. Mote does not check what such a site finds. When a search reads licenses, a found title's page shows its license, or **No license named in the search.** The search box at the top of Mote still searches everything.
 
 ## Sources
 

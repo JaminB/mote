@@ -432,32 +432,48 @@ describe('plugin-sources: a search in the tab', () => {
     const t = { asked: site.asked, words: [], changed: 0, played: [] }
     deps.page = { words: (pid, id, q) => t.words.push([id, q]), changed: () => t.changed++, play: async f => { t.played.push(f.title); t.last = f; return true } }
     if (second) for (const a of [m.files, m.contributes.sources]) a.push('again.json')
-    const pkg = await packageOf({ ...files(m, d), 'quiet.json': JSON.stringify(other), ...(second ? { 'again.json': JSON.stringify({ ...d, id: 'again', name: 'Again', lists: {} }) } : {}) })
+    const pkg = await packageOf({ ...files(m, d), 'quiet.json': JSON.stringify(other), ...(second ? { 'again.json': JSON.stringify({ ...d, id: 'again', name: 'Again', lists: {}, search: { ...d.search, fields: definition().search.fields } }) } : {}) })
     t.p = await runPlugin(pkg, { deps })
     t.view = (q, path = '') => t.p.call('view', { tab: 'browse', path, query: { q } })
     t.event = (event, value, values) => t.p.call('event', { tab: 'browse', event, value, values })
     t.done = q => waitFor(async () => { const v = await t.view(q); return !JSON.stringify(v).includes('asking ') && v })
     return t
   }
-  it('titles with a license somebody named: the field says nobody checked them, and a found one without says so', async () => {
+  const about = v => v.children.find(c => c.type === 'form').about
+  it('the field says that Mote checked nothing found; where the search reads a license, a found page shows it or says there was none', async () => {
     const row = (id, lic) => ({ name: 'Found ' + id, id, hash: H, lic })
-    const site = net({ '/api': { total: 2, results: [row('x1', 'https://creativecommons.org/publicdomain/mark/1.0/'), row('x2')] }, '/item/x9': { name: 'Nine', hash: H } })
+    const site = net({ '/api': { total: 4, results: [row('x1', 'https://creativecommons.org/publicdomain/mark/1.0/'), row('x2'), row('x3', '<a href="https://example.net/">free</a>'), row('x4', 'https://example.net/license')] }, '/item/x9': { name: 'Nine', hash: H } })
     const t = await tab({ licensed: true, fetch: site.fetch })
-    const v = await t.done('low')
-    expect(v.children.find(c => c.type === 'form').about).toContain("What is found on Demo was put there by others and is not checked: look at a title's page for its license. Quiet has no search")
-    const page = async id => JSON.stringify(await t.view('low', 'found/demo/' + id))
-    expect(await page('x1')).toContain('Marked as public domain')
-    expect(await page('x2')).toContain('No license given.')
+    expect(about(await t.done('low'))).toContain("Mote has not checked what is found on Demo: look at a title's page for its license. Quiet has no search")
+    const page = async id => (await t.view('low', 'found/demo/' + id)).children
+    expect(await page('x1')).toContainEqual({ type: 'link', label: 'Marked as public domain', action: { page: 'https://creativecommons.org/publicdomain/mark/1.0/' } })
+    expect(await page('x2')).toContainEqual({ type: 'text', tone: 'dim', text: 'No license named in the search.' })
+    // words of the site: text, and an address that is not Creative Commons is no link
+    expect(await page('x3')).toContainEqual({ type: 'text', tone: 'dim', text: '<a href="https://example.net/">free</a>' })
+    expect(await page('x4')).toContainEqual({ type: 'text', tone: 'dim', text: 'https://example.net/license' })
+    for (const id of ['x3', 'x4']) expect((await page(id)).filter(c => c.type === 'link').map(c => c.label)).toEqual(['its page on example.org'])
     expect(site.asked).toHaveLength(1)
     // read by its id, and the detail here has no license to read: nothing is said of one
-    expect(await page('x9')).not.toContain('icense')
+    expect(JSON.stringify(await page('x9'))).not.toContain('icense')
+    t.p.close()
+  })
+  it('a search that reads no license: nothing is said of one, neither at the field nor on a found page', async () => {
+    const t = await tab()
+    const v = await t.done('low')
+    expect(about(v)).toContain('Mote has not checked what is found on Demo. Quiet')
+    expect(JSON.stringify([v, await t.view('low', 'found/demo/x1')])).not.toContain('icense')
+    t.p.close()
+  })
+  it('two sources, one of which reads a license: the hint to look for it names that one only', async () => {
+    const t = await tab({ licensed: true, second: true })
+    expect(about(await t.view(''))).toContain("Searches Demo and Again and what is on the shelves here. Mote has not checked what is found on Again. Mote has not checked what is found on Demo: look at a title's page for its license. Quiet")
     t.p.close()
   })
   const texts = v => v.children.map(c => [c.type, c.title || c.text || c.label || (c.children || []).map(x => x.label).join()])
   it('a field over the shelves: what it searches and what it does not; typing asks nothing, Enter puts the words into the address', async () => {
     const t = await tab()
     const v = await t.done('')
-    expect(v.children[1]).toEqual({ type: 'form', inline: true, about: 'Searches Demo and what is on the shelves here. Quiet has no search: only what was loaded here is looked through.', submit: { label: 'search', action: 'search' }, children: [{ type: 'input', name: 'q', label: 'search demo', kind: 'search', value: '' }] })
+    expect(v.children[1]).toEqual({ type: 'form', inline: true, about: 'Searches Demo and what is on the shelves here. Mote has not checked what is found on Demo. Quiet has no search: only what was loaded here is looked through.', submit: { label: 'search', action: 'search' }, children: [{ type: 'input', name: 'q', label: 'search demo', kind: 'search', value: '' }] })
     await t.event('search', undefined, { q: '  low tide ' })
     expect(t.words).toEqual([['browse', 'low tide']])
     expect(t.asked).toEqual([])
