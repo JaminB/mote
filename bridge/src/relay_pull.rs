@@ -475,9 +475,11 @@ struct Lent {
     refused: u32,
     /// Pieces it said it held and then answered 404 for, since one came.
     missing: u32,
+    /// A `have` of it named a piece once.
+    held: bool,
     /// Its last `have` was refused (404).
     barred: bool,
-    /// The generation it first was at, after it had said it holds pieces (a list asked for at it or later
+    /// The generation it first was at, if it `held` (a list asked for at it or later
     /// was asked for after the refusal); `None` once it says again what it holds.
     refused_at: Option<u64>,
 }
@@ -855,6 +857,7 @@ impl Motes {
                             answered: false,
                             refused: 0,
                             missing: 0,
+                            held: false,
                             barred: false,
                             refused_at: None,
                         },
@@ -954,10 +957,14 @@ impl Motes {
                         .get_mut(&hash)
                         .and_then(|t| t.lent.iter_mut().find(|l| Arc::ptr_eq(&l.peer, &peer)))
                     {
-                        let had = l.missing > 0 || l.bits.iter().any(|&b| b != 0);
+                        // not from `bits` and `missing`: a 404 empties the one, and a piece asked for
+                        // before it, in after it, the other
+                        l.held |= b.iter().any(|&x| x != 0);
                         l.refused_at = match l.refused_at {
                             _ if !barred => None,
-                            None if had => Some(me.generation.fetch_add(1, Ordering::SeqCst) + 1),
+                            None if l.held => {
+                                Some(me.generation.fetch_add(1, Ordering::SeqCst) + 1)
+                            }
                             at => at,
                         };
                         l.bits = b;
@@ -2659,6 +2666,8 @@ mod tests {
         Crumb(usize, Vec<u8>),
         /// that answer, this long later
         Delayed(u64, Box<Reply>),
+        /// a good piece, sealed as a 200, once this rings
+        Held(Arc<tokio::sync::Notify>, Vec<u8>),
     }
 
     struct Fake {
@@ -2722,6 +2731,10 @@ mod tests {
                 }
                 match reply {
                     Reply::Delayed(..) => unreachable!(),
+                    Reply::Held(rings, b) => {
+                        rings.notified().await;
+                        (code(200), seal(r.aad(200), b)).into_response()
+                    }
                     Reply::Sealed(s, a, b) => (code(s), seal(r.aad(a), b)).into_response(),
                     Reply::Other(s, b) => {
                         let o = Request { c: r.c + 1, ..r };
@@ -3667,6 +3680,69 @@ mod tests {
             let now = pull.list_fails.lock().unwrap().get(&h.id).copied();
             assert_eq!(now, had, "{list}: a late failure");
             assert_eq!(word(&a), want, "{list}: a late failure");
+        }
+    }
+
+    /// The leave to play is taken back while a piece is under way: another piece is refused, then that one
+    /// comes, then the `have` is refused. It had said it holds pieces, so its list is read for the reason.
+    #[tokio::test]
+    async fn a_piece_that_came_after_a_refused_one_does_not_hide_the_refusal() {
+        let t = three();
+        for (list, want) in [(String::new(), "not-allowed"), (lends(&t), "not-held")] {
+            let revoked = Arc::new(AtomicBool::new(false));
+            let rings = Arc::new(tokio::sync::Notify::new());
+            let (r, held, p0) = (
+                revoked.clone(),
+                rings.clone(),
+                testkit::piece_of(&t, 0).to_vec(),
+            );
+            let ok = good(&t, move |_, i| match i {
+                0 => Some(Reply::Held(held.clone(), p0.clone())),
+                1 => Some(Reply::Plain(404, vec![])),
+                _ => None,
+            });
+            let script: Script = Box::new(move |q, n| match q.ask {
+                Ask::Have if r.load(Ordering::Relaxed) => Reply::Plain(404, vec![]),
+                _ => ok(q, n),
+            });
+            let (m, f, h) = scripted(script, Waits::default()).await;
+            *f.list.lock().unwrap() = list.clone();
+            let pull = Arc::new(Pull {
+                motes: m.clone(),
+                ..Pull::with(true, Scope::TestLoopback)
+            });
+            pull.note_list(&h.id, lends(&t).as_bytes());
+            let id = t.id.0;
+            assert!(m.attach(id, geometry(&t), std::slice::from_ref(&h)).await);
+            let under_way = {
+                let m = m.clone();
+                tokio::spawn(async move { m.want(id, 0).await })
+            };
+            let at = Instant::now();
+            while asks_of(&f, 0) == 0 {
+                assert!(at.elapsed() < ms(10_000), "never asked");
+                sleep(ms(5)).await;
+            }
+            // only this test asks what it holds, so the order is this one
+            let asked = |at: Option<u64>| {
+                m.torrents.lock().unwrap().get_mut(&id).unwrap().lent[0].asked = at;
+            };
+            asked(Some(m.now() + 60_000));
+            revoked.store(true, Ordering::Relaxed);
+            assert!(m.want(id, 1).await.is_err());
+            assert!(!m.has_any(&id), "nothing more is asked of it");
+            rings.notify_one();
+            assert!(under_way.await.unwrap().is_ok());
+            asked(None);
+            m.refresh(id, &[], false).await;
+            assert_eq!(m.stand(&id), Some(Stand::Barred), "{want}");
+            pull.relist();
+            let word = || pull.torrent_json(&id, || false, || None)["why"].clone();
+            let at = Instant::now();
+            while word() != want || f.lists.load(Ordering::Relaxed) == 0 {
+                assert!(at.elapsed() < ms(10_000), "{want}: {}", word());
+                sleep(ms(10)).await;
+            }
         }
     }
 

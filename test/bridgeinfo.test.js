@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, meetNote, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, meetNote, motesAvailable, motesNote, strangers, motesWhy, doorModel, pairingPlan, pairingFailed } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -500,5 +500,47 @@ describe('the meeting point', () => {
     expect(keys(at({ on: true, port: 6683 }))).toEqual(['meet'])
     expect(settingsModel(at({ on: true, port: 6683 }))[0].fields[0].note).toContain('UDP port 6683')
     expect(keys({ settings: { dht: true } })).toEqual(['dht'])
+  })
+})
+
+describe('browsers that connect by themselves', () => {
+  const door = more => ({ door: { on: true, open: true, port: 16683, inUse: [], why: null, told: true, last: [], unreadable: null, ...more } })
+  it('no control for an older bridge or one that never opens a door', () => {
+    for (const info of [null, {}, { door: null }, { door: [] }, { door: { open: true } }]) expect(doorModel(info, 0)).toBeNull()
+  })
+  it('on, off, and how it stands', () => {
+    expect(doorModel(door(), 1000)).toMatchObject({ on: true, lines: [], again: false, out: false })
+    expect(doorModel(door({ last: [400, 820] }), 1000).lines).toEqual(['browsers connected by themselves: 2, last 3 min ago'])
+    expect(doorModel(door({ last: [1, 2, 3, 4, 5, 6, 7, 999] }), 1000).lines).toEqual(['browsers connected by themselves: 8 or more, last just now'])
+    expect(doorModel(door({ on: false, open: false }), 0)).toMatchObject({ on: false, out: true, lines: ['Browsers that are already connected stay connected.'] })
+    expect(doorModel(door({ open: false }), 0)).toMatchObject({ lines: [], again: false })
+    expect(doorModel(door({ open: false, why: 'untold', told: false }), 0).lines[0]).toMatch(/notice/)
+  })
+  it('ports in use, and files that could not be read', () => {
+    const none = doorModel(door({ open: false, why: 'ports', inUse: [16683, 21683, 26683] }), 0)
+    expect([none.again, none.lines.length]).toEqual([true, 4])
+    expect(doorModel(door({ port: 21683, inUse: [16683, 'x'] }), 0).lines).toEqual(['Port 16683 was in use by another program. That can be the Mote bridge of another user of this computer.'])
+    expect(doorModel(door({ on: false, open: false, unreadable: 'door.json' }), 0).lines[0]).toMatch(/off until you turn it on/)
+    expect(doorModel(door({ open: false, unreadable: 'settings.json' }), 0).lines[0]).toMatch(/until it starts again/)
+  })
+  it('a new pairing: today’s words for a bridge without a door', () => {
+    for (const info of [null, {}, { door: null }]) {
+      const p = pairingPlan(info, true)
+      expect(p).toEqual({ lines: ['Every page paired with this bridge, this one included, loses it. Use this if the bridge’s link reached someone it should not have.', 'The bridge restarts and opens its new pairing link on its own computer.'], out: false, back: false, after: 'The bridge has a new pairing link. Open it from the bridge’s computer to pair this page again.' })
+    }
+  })
+  it('a new pairing with a door: what goes, what stays, who comes back', () => {
+    const open = pairingPlan(door(), true)
+    expect([open.out, open.back]).toEqual([true, true])
+    expect(open.lines[0]).toMatch(/Sharing links, paired Motes and remotes stay: remove those under devices/)
+    expect(open.lines[1]).toBe('This page connects again by itself; other browsers on this computer ask once before they do.')
+    expect(open.lines[2]).toMatch(/The new link opens in your default browser/)
+    const else_ = pairingPlan(door(), false) // Mote's first address: no link opens, and it cannot ask
+    expect(else_.back).toBe(false)
+    expect(else_.lines[1]).toMatch(/it opens the link/); expect(else_.after).toMatch(/it opens the link/)
+    const shut = pairingPlan(door({ open: false }), true)
+    expect([shut.out, shut.back, shut.lines[1]]).toEqual([true, false, pairingPlan(null, true).lines[1]])
+    expect(pairingFailed('No.', false)).toBe('No.')
+    expect(pairingFailed('No.', true)).toMatch(/^No\. The pairing is the old one, but/)
   })
 })

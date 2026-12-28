@@ -10,6 +10,17 @@ app=watch.mote.app.debug
 sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 
 system () { adb shell pidof system_server 2> /dev/null | tr -d '\r' || true; }
+root () { # adb as root; right after the start its connection can still close under the question
+  local i
+  for i in $(seq 20); do
+    adb root > /dev/null 2>&1 || true
+    timeout 30 adb wait-for-device || true
+    if [ "$(timeout 20 adb shell id -u 2> /dev/null | tr -d '\r')" = 0 ]; then return 0; fi
+    sleep 2
+  done
+  echo '::error::adb does not become root'
+  return 1
+}
 settled () { # Android answers
   local i
   for i in $(seq 60); do
@@ -24,8 +35,7 @@ settled () { # Android answers
 # instead of 512 and can die of that, whatever the tests do. Started once more it knows. (The emulator action's heap-size would not
 # help: the value is there, only late.)
 if [ "$sdk" -lt 30 ]; then
-  adb root
-  adb wait-for-device
+  root
   adb shell 'stop; setprop sys.boot_completed 0; start'
   sleep 5
   settled
@@ -39,7 +49,7 @@ trap 'kill $logs 2> /dev/null || true' EXIT
 
 adb install -r "$apks/github/debug/app-github-debug.apk"
 adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk"
-adb shell settings put global hide_error_dialogs 1 # of other apps; for Mote itself the log is asked at the end
+bash android/quiet.sh
 notes () { adb shell pm grant $app android.permission.POST_NOTIFICATIONS 2> /dev/null || true; } # older Androids have none
 notes
 adb shell dumpsys package com.google.android.webview | grep -m1 versionName | tee "$out/webview.txt" || true

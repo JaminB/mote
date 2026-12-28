@@ -200,7 +200,7 @@ export class Store {
   }
 
   /**
-   * Write every change. meta: the manifest's meta (prefs). -> [[id, doc | null]] merged in from
+   * Write every change. meta: the manifest's meta (prefs), or a function that makes it of the one stored now (undefined: none). -> [[id, doc | null]] merged in from
    * another tab on the way, also as `merged` on what it throws. Throws (with nothing changed in storage)
    * when it cannot be written; { quota: true } when storage is full.
    */
@@ -236,7 +236,7 @@ export class Store {
         if (rebucket) for (const [b, g] of Object.entries(this.segs)) old.push(segKey(+b, g))
         for (const [b] of writes) segs[b] = gen
         const id = gen
-        const manifest = JSON.stringify({ v: FORMAT, id, b: bits, s: segs, meta })
+        const manifest = JSON.stringify({ v: FORMAT, id, b: bits, s: segs, meta: typeof meta === 'function' ? meta(cur?.meta) : meta })
         const write = () => {
           const written = []
           try {

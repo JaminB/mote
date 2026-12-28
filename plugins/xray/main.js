@@ -19,6 +19,7 @@ const V = require('./lib/views.js')
 const START_MS = 5000
 const LIBRARY_MS = 30000
 const PARAS = 6
+const AGAIN_MS = 4000 // a request that failed is sent once more after this
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const store = makeStore(mote.storage)
@@ -26,7 +27,7 @@ let settings = { ahead: true, pictures: true }
 const readSettings = async () => { settings = { ...settings, ...await mote.settings.get().catch(() => null) } }
 
 const lookup = makeLookup({
-  ask: makeNet({ fetch: req => mote.net.fetch(req), queue: makeQueue() }),
+  ask: makeNet({ fetch: req => mote.net.fetch(req), queue: makeQueue(), sleep, again: AGAIN_MS }),
   store,
   settings: () => settings,
   changed: () => { index = null; refresh() }

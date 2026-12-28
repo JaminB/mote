@@ -28,7 +28,7 @@ pub fn print() {
     let _ = std::io::stdout().write_all(TEXT.as_bytes());
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "self-update"))] // for its checksum
 mod tests {
     use super::*;
 
