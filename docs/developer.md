@@ -34,7 +34,7 @@ cd android
 ./gradlew :core:test :core:koverVerify lintGithubDebug assembleGithubDebug
 ```
 
-CI builds a debug version as the artifact `mote-android-debug` and tries the page, a hostile plugin and the real bridge in an emulator. It installs beside a later real one, as a separate app with its own library, and each one is signed with a different key: to install a newer debug version, uninstall the old one first, which deletes its library. The app has never been run on a phone.
+CI builds a debug version as the artifact `mote-android-debug` and tries the page, a hostile plugin and the real bridge in an emulator. It installs beside a later real one, as a separate app with its own library, and each one is signed with the public test key in `android/debug.keystore`, so a newer debug version installs over an older one and keeps its library. That key protects nothing: take debug versions only from a place you trust. The app has never been run on a phone.
 
 ## Tests and the coverage gate
 
