@@ -21,6 +21,7 @@
 //!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
+//!   PUT    /{token}/door                  may browsers here find this bridge by themselves (door.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
 //!   POST   /{token}/quit                  shut down cleanly, like Ctrl+C
 //!   POST   /{token}/update                update the installed program (signed releases only, update.rs)
@@ -186,6 +187,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/{token}/settings",
             put(settings_put).layer(DefaultBodyLimit::max(SETTINGS_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/door",
+            put(door_put).layer(DefaultBodyLimit::max(crate::door::BODY_LIMIT)),
         )
         .route("/{token}/restart", post(restart))
         .route(
@@ -1261,6 +1266,7 @@ fn info_json(app: &App) -> Value {
         "health": health_json(app),
         "fromMotes": app.pull.bridge_json(),
         "meet": meet_json(app),
+        "door": app.door.as_ref().map(|d| d.lock().unwrap().json()),
     })
 }
 
@@ -1479,6 +1485,28 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
         answer_udp(&app).await;
     }
     Json(info_json(&app)).into_response()
+}
+
+/// The owner's choice in `door.rs`, saved and in effect at once.
+async fn door_put(State(app): S, body: Bytes) -> Response {
+    let Some(door) = &app.door else {
+        return jerr(
+            StatusCode::CONFLICT,
+            "browsers cannot find this bridge by themselves",
+        );
+    };
+    let r = door.lock().unwrap().change(&body);
+    match r {
+        Ok(()) => Json(info_json(&app)).into_response(),
+        Err(None) => jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"on": true|false}, {"told": true} or both"#,
+        ),
+        Err(Some(e)) => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("saving {}: {e}", crate::door::FILE),
+        ),
+    }
 }
 
 /// Start at login changes the system first; if that fails nothing is saved, and if saving fails the
@@ -4287,6 +4315,7 @@ mod tests {
         }
         let app = Router::new()
             .route("/{token}/viewing", put(|| async { StatusCode::NO_CONTENT }))
+            .route("/{token}/door", put(|| async { "{}" }))
             .route("/{token}/quit", post(|| async { StatusCode::ACCEPTED }))
             .route("/{token}/update", post(|| async { StatusCode::ACCEPTED }))
             .route(
@@ -4336,6 +4365,7 @@ mod tests {
         let site = Some("https://jaminb.github.io");
         for (m, route) in [
             (Method::PUT, "viewing"),
+            (Method::PUT, "door"),
             (Method::POST, "quit"),
             (Method::POST, "update"),
             (Method::POST, "pairing/rotate"),
