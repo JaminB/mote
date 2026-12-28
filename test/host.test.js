@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow } from '../js/host.js'
+import { readHost, startHost, watchUpdate, HOST, APP_ORIGIN, PUBLIC_PAGE, createChannel, channelFor, updateState, updateRow, createSaver, saveFailed, backStep } from '../js/host.js'
 import { readFileSync } from 'node:fs'
 import { linkBase } from '../js/remotes.js'
 import { bridgeNotice } from '../js/onboard.js'
@@ -137,6 +137,65 @@ describe('calls to the app', () => {
     expect(channelFor(win, 'update')).toBeNull(); expect(channelFor(win, 'update', { can: ['open'] })).toBeNull()
     expect(channelFor({}, 'update', { can: ['update'] })).toBeNull(); expect(channelFor(win, 'update', { can: ['update'] })).toHaveProperty('ask')
   })
+  it('one channel for each port, whatever it is asked for', () => {
+    const win = { moteHostPort: { postMessage () {} } }; const host = { can: ['update', 'save'] }
+    expect(channelFor(win, 'save', host)).toBe(channelFor(win, 'update', host))
+  })
+})
+
+describe('save a copy', () => {
+  // the app's side: answers each call at once, says what the test says
+  const app = (answer = () => 5) => {
+    const calls = []; let ch
+    const port = { postMessage: s => { const m = JSON.parse(s); calls.push(m); const v = answer(m); queueMicrotask(() => port.onmessage({ data: JSON.stringify(v instanceof Error ? { id: m.id, ok: false, error: v.message } : { id: m.id, ok: true, value: v }) })) } }
+    const saver = createSaver(ch = createChannel(port))
+    return { saver, ch, calls, say: v => port.onmessage({ data: JSON.stringify({ event: 'save', value: v }) }), asked: n => vi.waitFor(() => expect(calls).toHaveLength(n)) }
+  }
+  const settled = () => new Promise(resolve => setTimeout(resolve, 0))
+  const part = { hash: 'a'.repeat(40), index: 2, name: 'film.mp4' }
+  it('a file: started once, how far it is, saved', async () => {
+    const { saver, calls, say } = app(); const started = vi.fn(); const progress = vi.fn()
+    const done = saver.file({ ...part, url: 'x' }, { started, progress }); await settled()
+    expect(calls).toEqual([{ id: 1, do: 'save.file', args: part }])
+    say({ id: 4, phase: 'saved' }); say(null); say({ id: 5, phase: 'saving', done: null }); say({ id: 5, phase: 'saving', done: 70 }); say({ id: 5, phase: 'odd' }); say({ id: 5, phase: 'saved' })
+    await expect(done).resolves.toBe(true)
+    expect(started).toHaveBeenCalledTimes(1); expect(progress.mock.calls).toEqual([[70]])
+  })
+  it('the user went back, it failed, the app refuses', async () => {
+    const { saver, say } = app()
+    let done = saver.file(part); await settled(); say({ id: 5, phase: 'cancelled' }); await expect(done).resolves.toBe(false)
+    done = saver.file(part); await settled(); say({ id: 5, phase: 'saving', done: 1 }); say({ id: 5, phase: 'failed', error: 'write' }); await expect(done).rejects.toThrow('write')
+    done = saver.file(part); await settled(); say({ id: 5, phase: 'failed' }); await expect(done).rejects.toThrow('refused')
+    await expect(app(() => new Error('busy')).saver.file(part)).rejects.toThrow('busy')
+  })
+  it('pressing download again stops it, also when that was before the app answered', async () => {
+    const { saver, calls, say, asked } = app(); const stop = new AbortController()
+    const done = saver.file(part, { signal: stop.signal }); await settled(); stop.abort(); await asked(2)
+    expect(calls[1]).toMatchObject({ do: 'save.cancel', args: { id: 5 } }); say({ id: 5, phase: 'cancelled' }); await expect(done).resolves.toBe(false)
+    const early = app(); early.saver.file(part, { signal: AbortSignal.abort() }); await early.asked(2); expect(early.calls[1].do).toBe('save.cancel')
+  })
+  it('bytes go over in pieces that fit a message, and come out the same', async () => {
+    const bytes = Uint8Array.from({ length: 70000 }, (_, i) => i * 7); const { saver, calls, say, asked } = app()
+    const done = saver.bytes(bytes, 'library.mote'); await asked(4); say({ id: 5, phase: 'saving' }); say({ id: 5, phase: 'saved' }); await expect(done).resolves.toBe(true)
+    expect(calls[0]).toMatchObject({ do: 'save.begin', args: { name: 'library.mote', size: 70000 } })
+    const back = calls.slice(1).map(c => { expect(JSON.stringify(c).length).toBeLessThan(65536); expect(c.args.id).toBe(5); return atob(c.args.data) }).join('')
+    expect(Uint8Array.from(back, c => c.charCodeAt(0))).toEqual(bytes)
+    await expect(app(m => m.do === 'save.put' ? new Error('refused') : 5).saver.bytes(bytes, 'x')).rejects.toThrow('refused')
+  })
+  it('each failure has words', () => {
+    for (const w of ['busy', 'read', 'write', 'lost', 'timeout']) expect(saveFailed(new Error(w)), w).toMatch(/^Not saved\. .{10,}[.?]$/)
+    for (const w of [new Error('toString'), undefined]) expect(saveFailed(w)).toBe('Not saved. The app refused it.')
+  })
+  it('a backup is there before anything is replaced', () => {
+    expect(readFileSync('js/app.js', 'utf8')).toMatch(/if \(!await downloadBytes\(bytes, libFileName\(new Date\(\), 'before-import'\)\)\) throw/)
+  })
+})
+
+describe('Android’s back button', () => {
+  it.each([
+    [{ escape: 'close-modal', depth: 3 }, 'close-modal'], [{ escape: 'dock-full' }, 'dock-full'], [{ escape: 'close-menu', depth: 1 }, 'close-menu'],
+    [{ escape: 'close-theater', depth: 1 }, 'back'], [{ escape: 'close-theater' }, 'close-theater'], [{ depth: 2 }, 'back'], [{}, null], [undefined, null]
+  ])('%o: %s', (at, does) => expect(backStep(at)).toBe(does))
 })
 
 describe('updates', () => {

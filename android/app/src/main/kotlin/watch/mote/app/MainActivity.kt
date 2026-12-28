@@ -15,6 +15,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.webkit.ConsoleMessage
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -23,9 +24,13 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedDispatcher
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import watch.mote.core.Call
 import watch.mote.core.HostObject
 import watch.mote.core.Page
 import watch.mote.core.Pairing
@@ -38,6 +43,8 @@ class MainActivity : Activity() {
   internal var web: WebView? = null
     private set
   private var script: ScriptHandler? = null // tells the page port and token of the bridge that runs now
+  private var files: Files? = null // this page's
+  private val full = FullScreen(this)
   private val app get() = application as MoteApp
 
   override fun onCreate(state: Bundle?) {
@@ -48,7 +55,38 @@ class MainActivity : Activity() {
     root.setOnApplyWindowInsetsListener { v, insets -> keepClear(v, insets) }
     setContentView(root)
     app.onBridgeGone = ::checkBridge
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
+    }
     open()
+  }
+
+  @SuppressLint("GestureBackNavigation") // for Android 12 and older; newer ones use the callback above
+  @Deprecated("Deprecated in Java")
+  override fun onBackPressed() = back()
+
+  /** One layer at a time: full screen, then what the page has open or came from, then the app goes to the background and goes on. */
+  private fun back() {
+    if (full.on) return full.leave()
+    val view = web
+    if (view == null) { moveTaskToBack(true); return }
+    var open = true
+    val leave = Runnable { if (open) { open = false; moveTaskToBack(true) } } // a page that does not answer keeps nobody here
+    root.postDelayed(leave, 1000)
+    // the page's own pages know what is open there (js/app.js); its documentation does not, and goes back like any site
+    view.evaluateJavascript("dispatchEvent(new Event('moteback',{cancelable:true}))") { untouched ->
+      root.removeCallbacks(leave)
+      if (!open || untouched == "false") return@evaluateJavascript
+      if (view.canGoBack()) view.goBack() else moveTaskToBack(true)
+    }
+  }
+
+  @Deprecated("Deprecated in Java")
+  override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+    val uri = data?.data?.takeIf { result == RESULT_OK }
+    val f = files
+    if (f != null) f.result(request, uri)
+    else if (request == Files.PLACE && uri != null) Files.discard(this, uri) // the page that asked is gone
   }
 
   override fun onStart() {
@@ -125,8 +163,27 @@ class MainActivity : Activity() {
         if (BuildConfig.DEBUG) Log.d("mote-page", Redact.line(message.message()))
         return true
       }
+
+      override fun onShowCustomView(v: View, callback: CustomViewCallback) = full.show(v, callback)
+      override fun onHideCustomView() = full.leave()
+
+      override fun onShowFileChooser(from: WebView, then: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+        val f = files ?: return false
+        f.choose(then) { js, answer -> from.evaluateJavascript(js, answer) }
+        return true
+      }
     }
-    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "")
+    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save")
+    var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
+    val f = Files(this, pairing) { if (web === view) line?.postMessage(it) }
+    files = f
+    WebViewCompat.addWebMessageListener(view, "moteHostPort", setOf(Page.ORIGIN)) { _, message, _, mainFrame, reply ->
+      val call = if (web === view) Call.read(if (message.type == WebMessageCompat.TYPE_STRING) message.data else null, mainFrame) else null
+      if (call != null) {
+        line = reply
+        reply.postMessage(f.call(call))
+      }
+    }
     script = WebViewCompat.addDocumentStartJavaScript(view, text, setOf(Page.ORIGIN))
     root.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     web = view
@@ -136,6 +193,9 @@ class MainActivity : Activity() {
   private fun drop() {
     val view = web ?: return
     web = null
+    full.leave()
+    files?.end()
+    files = null
     script?.remove()
     script = null
     root.removeView(view)
