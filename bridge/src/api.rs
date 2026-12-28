@@ -4930,10 +4930,10 @@ mod tests {
         ] {
             assert!(!part.contains("fetch_list") && !part.contains("fetch_any"));
         }
-        // sharing turned on, turned off, a setting saved, and `keep_up`; the start is in main.rs
+        // sharing turned on, turned off, a setting saved, and `keep_up`; the start is in lib.rs
         assert_eq!(code.matches("answer_udp(app).await;").count(), 3);
         assert_eq!(code.matches("answer_udp(&app).await;").count(), 1);
-        assert!(include_str!("main.rs").contains("api::answer_udp(&app).await;"));
+        assert!(include_str!("lib.rs").contains("api::answer_udp(&app).await;"));
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl Env {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirFlags {
     pub data: Option<PathBuf>,
     pub cache: Option<PathBuf>,
