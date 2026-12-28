@@ -11,6 +11,8 @@ const FONT = '"Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system,
 const clamp = v => v > 0 ? Math.min(1, v) : 0
 const LETTERS = 120 // of a title: it goes round on the stage, and names from files have no end
 
+const RTL = /^[^\p{L}]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u // it begins from right to left
+
 function ground (c, w, h, pal) {
   c.globalAlpha = 1; c.fillStyle = pal.bg
   c.fillRect(0, 0, w, h)
@@ -19,16 +21,21 @@ function ground (c, w, h, pal) {
 // The song's own words, three lines at three sizes and speeds, cut off by the edge.
 function words (c, w, h, f, t, s, { title, artist, album, pal }) {
   ground(c, w, h, pal)
-  c.textBaseline = 'alphabetic'
+  c.textBaseline = 'alphabetic'; c.textAlign = 'left'
   s.width ||= {}
   const line = (text, weight, size, y, speed, color, alpha) => {
     const say = [...String(text || '')].slice(0, LETTERS).join('').toLowerCase().trim()
     if (!say) return
     c.font = `${weight} ${Math.round(size)}px ${FONT}`
-    const step = (s.width[c.font + say] ??= c.measureText(say).width) + size * 0.6
+    const long = s.width[c.font + say] ??= c.measureText(say).width
+    const step = long + size * 0.6
     const off = (((t * speed * w) % step) + step) % step
     c.globalAlpha = clamp(alpha); c.fillStyle = pal[color]
-    for (let x = -off; x < w; x += step) c.fillText(say, x, y)
+    // each begins at its own edge, and goes round from there
+    const rtl = RTL.test(say)
+    c.direction = rtl ? 'rtl' : 'ltr'
+    if (rtl) for (let x = w - long + off; x > -long; x -= step) c.fillText(say, x, y)
+    else for (let x = -off; x < w; x += step) c.fillText(say, x, y)
   }
   line(artist, 600, h * 0.15, h * 0.27, -0.01, 'b', 0.45 + 0.7 * pace(f, 'b').bass)
   line(title, 300, h * 0.44, h * 0.66, 0.018, 'ink', 0.65 + 0.45 * pace(f, 'ink').mid)

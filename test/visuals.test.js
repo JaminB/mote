@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { BANDS, FFT, clockForm, pace, steady } from '../js/spectrum.js'
+import { BANDS, FFT, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
 import { PLAIN, stronger } from '../js/palette.js'
 import { VISUALS, createBudget, createStage } from '../js/visuals.js'
 import { FLASH_AREA, flashing, gridCanvas } from './flash.js'
@@ -52,6 +52,28 @@ describe('each picture', () => {
         }
       }
     })
+  }
+})
+
+it('words begin where they are read from, and cover the width as they go round', () => {
+  const { draw } = VISUALS[0]
+  const at = (title, t) => {
+    const c = { ...gridCanvas(1280, 488), fillRect () {} }; const out = []
+    c.fillText = (text, x) => out.push([x, x + c.measureText(text).width])
+    draw(c, 1280, 488, { ...calm(newCalm(), { bands: all(0.5) }, 0) }, t, {}, { title, pal: PLAIN })
+    return out.sort((a, b) => a[0] - b[0])
+  }
+  const long = 'low tide radio, the long version'; const rtl = 'שיר ארוך מאוד על הים והרוח בלילה'
+  expect(at(long, 0)[0][0]).toBeCloseTo(0)
+  expect(at(rtl, 0).at(-1)[1]).toBeCloseTo(1280)
+  expect(at('12. ' + rtl, 0).at(-1)[1]).toBeCloseTo(1280)
+  for (const title of [long, rtl, 'ab']) {
+    for (const t of [0, 7, 63, 400]) {
+      const all = at(title, t); const gap = 488 * 0.44 * 0.6 + 1
+      expect(all[0][0]).toBeLessThanOrEqual(gap)
+      expect(all.at(-1)[1]).toBeGreaterThanOrEqual(1280 - gap)
+      for (let k = 1; k < all.length; k++) expect(all[k][0] - all[k - 1][1]).toBeLessThanOrEqual(gap)
+    }
   }
 })
 
