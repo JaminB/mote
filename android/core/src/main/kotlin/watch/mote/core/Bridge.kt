@@ -20,6 +20,9 @@ class Pairing(val port: Int, val token: String) {
 
   override fun toString() = "Pairing(hidden)"
 
+  /** The bridge's address of a torrent's file. Only for a request the app makes itself, never for a log, an intent or the page. */
+  fun address(part: Save.Part) = "http://127.0.0.1:$port/$token/t/${part.hash}/${part.index}"
+
   private companion object {
     val TOKEN = Regex("[0-9a-f]{32}")
   }
