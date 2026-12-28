@@ -70,6 +70,26 @@ jobs:
           cargo build --release --locked --target ${{ matrix.target }}
           cp target/${{ matrix.target }}/release/mote-bridge.exe "$GITHUB_WORKSPACE/${{ matrix.out }}"
 
+      # bridge/build.rs, read back by Windows itself
+      - name: What Windows shows of the program
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $exe = (Get-Item "$env:GITHUB_WORKSPACE/${{ matrix.out }}").FullName
+          $v = (Get-Item $exe).VersionInfo
+          $v | Format-List CompanyName, ProductName, FileDescription, FileVersion, ProductVersion, LegalCopyright, OriginalFilename, Comments
+          $want = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($v.FileVersion -ne $want -or $v.ProductVersion -ne $want -or "$($v.FileVersionRaw)" -ne "$want.0") { throw "version $($v.FileVersion), $($v.FileVersionRaw), not $want" }
+          if ($v.ProductName -ne 'Mote' -or $v.FileDescription -ne 'Mote bridge') { throw 'its name is missing' }
+          Add-Type -Namespace Shell -Name Icons -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, IntPtr large, IntPtr small, uint n);'
+          $icons = [Shell.Icons]::ExtractIconExW($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0)
+          if ($icons -ne 1) { throw "$icons icons, not 1" }
+          $kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Select-Object -Last 1
+          & $kit.FullName -nologo "-inputresource:$exe;#1" "-out:$env:RUNNER_TEMP\bridge.manifest"
+          if ($LASTEXITCODE -or -not (Select-String -Quiet -Path "$env:RUNNER_TEMP\bridge.manifest" -Pattern 'level="asInvoker"')) { throw 'no manifest, or not asInvoker' }
+          & $exe --version
+          if ($LASTEXITCODE) { throw 'it does not start' }
+
       - name: Build (macOS, Apple silicon + Intel in one file)
         if: matrix.target == 'universal-apple-darwin'
         env:
@@ -141,10 +161,68 @@ jobs:
         if: ${{ !cancelled() }} # a download that failed still gets its rows
         run: node scripts/bridge-size.mjs out ${{ startsWith(github.ref, 'refs/tags/') && '--over-warns' || '' }}
 
+  # Defender took the released 0.10.1 for a trojan on a user's computer. A find here stops the release. No find says
+  # little: the scan is on demand, without Microsoft's cloud and without running the program.
+  defender:
+    name: Windows Defender
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.scan.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mote-bridge-windows-x64.exe
+          path: out
+      - name: Newest definitions
+        run: |
+          # nothing of ours is sent anywhere
+          Set-MpPreference -SubmitSamplesConsent NeverSend -MAPSReporting Disabled
+          $p = Get-MpPreference
+          if ($p.SubmitSamplesConsent -ne 2 -or $p.MAPSReporting -ne 0) { throw 'Defender would still send something' }
+          $mp = "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe"
+          $mp = (Get-ChildItem $mp -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1).FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          "MP=$mp" >> $env:GITHUB_ENV
+          foreach ($i in 1..3) { & $mp -SignatureUpdate; if (-not $LASTEXITCODE) { break }; Start-Sleep 20 }
+          $s = Get-MpComputerStatus
+          "definitions $($s.AntivirusSignatureVersion) of $($s.AntivirusSignatureLastUpdated), engine $($s.AMEngineVersion)"
+          if ($s.AntivirusSignatureLastUpdated -lt (Get-Date).AddDays(-2)) { throw 'the definitions are more than two days old: run this job again' }
+          exit 0
+      - name: Scan
+        id: scan
+        run: |
+          function Find-Threat($file) {
+            $said = & $env:MP -Scan -ScanType 3 -File $file -DisableRemediation
+            $code = $LASTEXITCODE
+            $said | Out-Host
+            if ($code -eq 0 -and "$said" -match 'found no threats') { return $false }
+            if ($code -eq 2 -and "$said" -match 'found \d+ threats') { return $true }
+            throw "the scan did not work (exit $code)"
+          }
+          # The test text every scanner knows: without a find there, no find below means nothing. Beside the program and
+          # with its ending, so that no exclusion covers the program alone. It stays on this machine.
+          $test = "$((Get-Item out).FullName)\scanner-test.exe"
+          [IO.File]::WriteAllText($test, 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR' + '-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+          if (-not (Find-Threat $test)) { throw 'the test file was not found: the scanner does not work' }
+          $exe = (Get-Item out/mote-bridge-windows-x64.exe).FullName
+          $sum = (Get-FileHash $exe).Hash.ToLower()
+          "sha256 $sum"
+          if (Find-Threat $exe) {
+            '::error::Defender takes this build for malware (its name for it stands above). Not to be published: report it to Microsoft as a wrong detection, or find what changed.'
+            exit 1
+          }
+          "sha256=$sum" >> $env:GITHUB_OUTPUT
+          exit 0
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/bridge-v')
-    needs: build
+    needs: [build, defender]
     runs-on: ubuntu-latest
     # holds MOTE_RELEASE_KEY; restricted to bridge-v* tags. The build jobs never see it.
     environment: release
@@ -160,6 +238,12 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - name: The Windows program is the one that was scanned
+        env:
+          SCANNED: ${{ needs.defender.outputs.sha256 }}
+        run: |
+          have=$(sha256sum out/mote-bridge-windows-x64.exe | cut -d' ' -f1)
+          [ -n "$SCANNED" ] && [ "$have" = "$SCANNED" ] || { echo "::error::scanned: ${SCANNED:-nothing}, to be published: $have"; exit 1; }
       - name: Sign the manifest
         # The bridge updates itself only from a manifest signed by a key in bridge/release-keys.txt
         # (update.rs). No key, no release: an unsigned release would leave every bridge unable to update.

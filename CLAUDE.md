@@ -170,7 +170,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and `log::no_paths` and without its address and path fields, so a peer's address written as librqbit writes one, a quoted
    path and an absolute path never reach it; a kept file is named by hash and index, and a librqbit error the bridge logs
    goes through `log::no_paths`; an unquoted relative file name in librqbit's text is not caught, so read the log before
-   sending it to anyone; none in a temporary run), and reads only
+   sending it to anyone; none in a temporary run; a start that `check_args` refuses writes one line there, `log_refusal`:
+   only into a data directory with a `lock` or `bridge.log` in it, while no bridge holds it, and it names the flag, never its value), and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
@@ -404,6 +405,13 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+Defender: before a release is published, the `Windows Defender` job of `bridge-release.yml` scans the Windows program with the
+definitions of that day; a find stops the release, and so does a scan that does not find its own test file. It runs in pull
+requests too. It proves little when it finds nothing: no cloud, no installation, and only that day (0.10.1 was taken for a trojan
+on a user's computer and is clean there). Never change the program only to get past a scanner: report the wrong detection.
+A wrong find holds back the files for the other systems too, by choice. The way past it is a pull request that changes the workflow, with
+the reason in it and the user's own yes; never a job skipped by hand. `release` publishes only the very file that was scanned (SHA-256).
+
 Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
 builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in
 the run's summary. A pull request with a file over budget, missing or not listed fails. Raise a number (the
@@ -585,10 +593,14 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
+                ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
+                file without a crate; Windows reads them back in bridge-release.yml. The texts there must stay true
                 owner.rs whether the program at the other end of a loopback connection is this user's (Linux, Windows): the
                 system's table of connections, looked at twice; on Windows the process must be older than the
                 connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
                 its own CI job); and whether the bridge itself runs with more rights than a user
+                browser.rs opens the page's link: only http(s) on Windows, by ShellExecuteEx itself (the crate `open` would
+                start a hidden PowerShell); that crate elsewhere (tested, on Windows by the same CI job)
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
                 never waited for, the last known value or null (tested)
