@@ -166,6 +166,15 @@ export function idsAfter (was, now, edit, spare) {
   if (edit?.as && after[edit.in]?.id.split('#')[0] === edit.as.split('#')[0]) ids.set(edit.as, after[edit.in].id)
   return ids
 }
+/** Such a number from a random one. Below a million: comeback.js reads no larger one back. */
+export const spareNo = random => 1000 + random % 999000
+
+/**
+ * All songs of a list as playorder.js wants them, by the list alone: the same after a reload, before a linked library
+ * has answered. For what a pass had played (comeback.js), not for playing.
+ */
+export const everyEntry = songs => entriesOf(songs).map(({ id, h, i, artist }) => ({ id, h, i, by: slug(artist || '') || id }))
+
 /** The order with its entries' new ids. A song of the queue is of no list. */
 export function renamed (order, ids) {
   const id = x => ids.get(x) ?? x

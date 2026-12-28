@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
 import {
-  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, songsOfRows, keepPlace, standAt, idsAfter, renamed, gripKey
+  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, songsOfRows, keepPlace, standAt, idsAfter, renamed, gripKey, everyEntry, spareNo
 } from '../js/listview.js'
 import { newOrder, next } from '../js/playorder.js'
 import { entry } from './fixtures.js'
@@ -220,5 +220,19 @@ describe('gripKey: a row moved with the keyboard', () => {
     for (const k of ['Escape', 'Tab']) expect(gripKey(k, { from: 1, at: 3 }, at)).toEqual({ held: null, act: 'back', say: 'Low Tide put back, 2 of 4.' })
     expect(gripKey('x', { from: 1, at: 3 }, at)).toBeNull()
     for (const k of ['ArrowDown', 'Escape', 'Tab']) expect(gripKey(k, null, at)).toBeNull()
+  })
+})
+
+describe('for what a pass had played', () => {
+  it('every entry, whose it is by the list alone', () => {
+    const it = everyEntry([{ h: H(1), i: 0, artist: 'Some One' }, { h: H(1), i: 0, artist: '' }])
+    expect(it.map(s => s.id)).toEqual([H(1) + ':0#0', H(1) + ':0#1'])
+    expect(it.map(s => s.by)).toEqual(['some-one', H(1) + ':0#1'])
+  })
+  it('the number of an entry that is gone is one no entry has, and one that can be stored', () => {
+    for (const r of [0, 998999, 999000, 4294967295]) {
+      expect(spareNo(r)).toBeGreaterThan(999)
+      expect(spareNo(r)).toBeLessThan(1e6)
+    }
   })
 })

@@ -180,13 +180,16 @@ export function songsAround (cat, order) {
 }
 /**
  * For every album of ctx one file of the recording to play: the one ref is in, else its first. Also for an album held only
- * once: a second recording can come while the order is in use.
+ * once: a second recording can come while the order is in use. was: picks from before a reload, which go first.
  */
-export function picksOf (cat, ctx, ref) {
+export function picksOf (cat, ctx, ref, was = []) {
+  const old = new Set(was)
   const item = cat.byId.get(ctx)
   const albums = ctx === 'music' ? cat.albums : item?.kind === 'artist' ? [...item.albums, ...item.appearsOn] : item?.kind === 'album' ? [item] : []
-  return albums.map(al => fileId(recordingOf(al, ref).parts[0]))
+  return albums.map(al => fileId((al.versions.find(v => v.parts.some(p => old.has(fileId(p)))) || recordingOf(al, ref)).parts[0]))
 }
+/** Those picks that say something: of an album held in several recordings. */
+export const picksThatCount = (cat, picks) => picks.filter(id => { const [h, i] = id.split(':'); return refOf(cat, h, +i)?.item?.versions?.length > 1 })
 const fileId = r => r.h + ':' + r.i
 const sameRef = (a, b) => a.h === b.h && a.i === b.i
 const recordingOf = (al, ref) => al.versions.find(v => v.parts.some(p => p.h === ref.h && p.i === ref.i)) || al.versions[0]

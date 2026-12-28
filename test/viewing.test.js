@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
+import { dockFile, HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -9,6 +9,13 @@ describe('newClientId', () => {
     expect(newClientId(n => new Uint8Array(n).fill(0xab))).toBe('abababababababab')
     expect(newClientId(n => Uint8Array.from({ length: n }, (_, i) => i))).toBe('0001020304050607')
     expect(newClientId()).toMatch(/^[0-9a-f]{16}$/)
+  })
+})
+
+describe('dockFile', () => {
+  it('a song that came back after a reload holds nothing: no lease before play', () => {
+    expect(dockFile({ play: null, kept: { order: { now: { h: H, i: 0 } } } })).toBeNull()
+    expect(dockFile({ play: { hash: H, idx: 2, kept: 9 }, kept: null })).toEqual({ hash: H, idx: 2 })
   })
 })
 

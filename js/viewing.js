@@ -20,6 +20,9 @@ export function newClientId (rand = n => crypto.getRandomValues(new Uint8Array(n
 
 const HASH = /^[0-9a-f]{40}$/
 
+/** The dock's file for the lease: only what is in the audio element. A song that came back after a reload (kept) holds nothing before play. */
+export const dockFile = ({ play }) => play ? { hash: play.hash, idx: play.idx } : null
+
 /**
  * players: [{ hash, idx, playing, pausedFor, ended, hidden }] -> { watch, idle }: lists of [hash, idx],
  * deduplicated, a file watched by one player never idle because of another, at most MAX_ENTRIES each.
