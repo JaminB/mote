@@ -7,6 +7,15 @@ import { BUILDS, SOURCE, downloadUrl } from './platform.js'
 // Below this the parts stand under each other (style.css has the same number).
 export const NARROW = 900
 
+// Until bridge 0.10.1 is out: the bridge people download pairs with Mote's first address only. Goes with that release,
+// and with it `elsewhere` below and its callers.
+export const ELSEWHERE = {
+  host: 'mote.watch',
+  text: 'For now the bridge works with Mote at its first address, jaminb.github.io/mote: the tab it opens is there, already paired, so carry on in that tab.'
+}
+/** What to say about the bridge at this address, or ''. host: location.hostname. */
+export const elsewhere = host => host === ELSEWHERE.host ? ELSEWHERE.text : ''
+
 const doc = (text, page) => ({ text, page }) // a page of docs/
 
 // A text with words in bold or as code is a list: 'plain', { b }, { code }.
@@ -24,7 +33,7 @@ export const FRONT_TEXT = {
 
   bridge: 'the bridge',
   bridgeLead: 'On its own, a browser can reach only a few of the people sharing a torrent, and for most torrents that is nobody. The bridge is a small program on your computer that reaches the rest, the way any BitTorrent program does. A link that found nobody can start to play.',
-  bridgeOwn: 'It keeps what you played on disk, so the second evening needs nobody at all. And it answers this site only, and only from this computer.',
+  bridgeOwn: 'It keeps what you played on disk, so the second evening needs nobody at all. And it answers Mote only, and only from this computer.',
   corner: ['The few a browser reaches by itself are called WebRTC peers. That is the ', { code: 'webrtc' }, ' in the corner; it turns to ', { code: 'bridge' }, ' once the bridge is running.'],
   download: label => `download for ${label}`,
   copy: lines => `copy the ${lines} lines`,
@@ -86,13 +95,13 @@ function offer (platform) {
   return { button: { do: 'copy', text: FRONT_TEXT.copy(lines), code }, steps: b.steps, note: '' }
 }
 
-function bridgePart ({ about, notice, bridge, looking, platform, narrow }) {
+function bridgePart ({ about, notice, bridge, looking, platform, narrow, host }) {
   const part = { id: 'bridge', title: FRONT_TEXT.bridge, how: FRONT_TEXT.bridgeHow }
   if (about && bridge) return { ...part, state: 'connected', lead: FRONT_TEXT.bridgeLead, own: FRONT_TEXT.bridgeOwn }
   if (about && looking) return { ...part, state: 'looking', lead: FRONT_TEXT.bridgeLead, own: FRONT_TEXT.bridgeOwn }
   if (!about && notice === 'front-folded') return { ...part, state: 'folded' }
   if (platform === 'ios') return { ...part, state: 'ios', lead: FRONT_TEXT.ios, remote: FRONT_TEXT.remote }
-  const required = notice === 'front-required'
+  const required = notice === 'front-required'; const place = elsewhere(host)
   return {
     ...part,
     state: 'offer',
@@ -100,8 +109,10 @@ function bridgePart ({ about, notice, bridge, looking, platform, narrow }) {
     own: FRONT_TEXT.bridgeOwn,
     required: required && NOTICE_TEXT.required,
     ...offer(platform),
+    place, // no bridge will answer here then: nothing says that it could
+    started: !place,
     remote: platform === 'android' && FRONT_TEXT.remote,
-    corner: !required && !narrow && FRONT_TEXT.corner, // a narrow header has only the dot, without its word
+    corner: !required && !narrow && !place && FRONT_TEXT.corner, // a narrow header has only the dot, without its word
     without: !required && FRONT_TEXT.without,
     decline: !required && !about
   }
@@ -119,6 +130,7 @@ const pluginsPart = installed => ({
  *   about:      #/about: the whole page, whatever the library and the bridge are
  *   bridge, looking, platform, declined, webrtc: as bridgeNotice takes them (onboard.js)
  *   empty:      nothing in the library, and no linked library lists anything
+ *   host:       location.hostname
  *   narrow:     the window is under NARROW: the parts stand under each other, plugins before the bridge
  *   installed:  ids of the installed plugins, or null where plugins cannot run
  * }
@@ -126,13 +138,13 @@ const pluginsPart = installed => ({
  *    with its line (a paired bridge); box: the field for a link (left out where this page cannot play one); parts in
  *    the order they are read and reached by keyboard.
  */
-export function frontModel ({ about = false, bridge = false, looking = false, platform = null, declined = false, webrtc = true, empty = true, narrow = false, installed = [] } = {}) {
+export function frontModel ({ about = false, bridge = false, looking = false, platform = null, declined = false, webrtc = true, empty = true, host = '', narrow = false, installed = [] } = {}) {
   const notice = bridgeNotice({ bridge, looking, platform, view: 'home', declined, webrtc, empty })
   const whole = about || notice.startsWith('front')
   const plugins = installed && pluginsPart(installed)
   if (!whole) return empty ? { whole, box: true, parts: bridge && installed && !installed.length ? [plugins] : [] } : null
   const required = !bridge && !webrtc && platform !== 'ios'
-  const first = bridgePart({ about, notice: about && required ? 'front-required' : notice, bridge, looking, platform, narrow })
+  const first = bridgePart({ about, notice: about && required ? 'front-required' : notice, bridge, looking, platform, narrow, host })
   const parts = narrow && !required ? [plugins, first] : [first, plugins]
   return {
     whole,

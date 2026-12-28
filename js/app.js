@@ -17,7 +17,7 @@ import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT 
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { frontModel, FRONT_TEXT, NARROW as FRONT_NARROW } from './front.js'
+import { frontModel, elsewhere, FRONT_TEXT, NARROW as FRONT_NARROW } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
@@ -1728,7 +1728,7 @@ async function bridgeHelp (pick) {
   const body = id === 'ios'
     ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
     : [bridgeGuide(id, repick)]
-  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
+  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), id !== 'ios' && elsewhere(location.hostname) && h('p', { class: 'notice' }, elsewhere(location.hostname)), ...body,
     h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
 }
@@ -1862,8 +1862,9 @@ function frontBridge (p) {
   const { again, msg } = startedButton()
   return [...lead,
     h('p', { class: 'fr-acts' }, bridgeButton(p.button), p.note && h('span', {}, p.note)),
+    p.place && h('p', { class: 'notice' }, p.place),
     p.steps.length > 0 && h('ol', { class: 'steps' }, p.steps.map(s => h('li', {}, s.text, s.code && h('pre', { tabindex: '0' }, s.code)))),
-    links(p.button.do !== 'choose' && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), again, frontDoc(p.how), msg),
+    links(p.button.do !== 'choose' && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), p.started && again, frontDoc(p.how), p.started && msg),
     remote,
     p.corner && h('p', { class: 'fr-quiet' }, words(p.corner)),
     p.without && h('p', {}, p.without, p.decline && [' ', withoutBridge()])]
@@ -1906,7 +1907,7 @@ function drawFrontButtons () {
 
 const nothingHere = () => !lib.all().length && !merged().remote.size
 const frontFacts = about => ({
-  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), narrow: FRONT.narrow.matches, installed: PL.host ? PL.host.list().map(p => p.id) : null
+  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), host: location.hostname, narrow: FRONT.narrow.matches, installed: PL.host ? PL.host.list().map(p => p.id) : null
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {

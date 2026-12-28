@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
-import { frontModel, FRONT_TEXT, FRONT_PLUGINS, NARROW } from '../js/front.js'
+import { frontModel, elsewhere, ELSEWHERE, FRONT_TEXT, FRONT_PLUGINS, NARROW } from '../js/front.js'
 import { NOTICE_TEXT } from '../js/onboard.js'
 import { BUILDS, SOURCE, downloadUrl } from '../js/platform.js'
 import { SUGGESTED } from '../js/plugin-repo.js'
@@ -81,6 +81,12 @@ describe('the bridge for each system', () => {
     expect(part(frontModel({ platform: 'ios', declined: true, webrtc: false }), 'bridge').state).toBe('ios')
   })
   it('unknown: the whole list', () => expect(offer(null).button).toEqual({ do: 'choose', text: 'choose your system' }))
+})
+
+it('at mote.watch: where the bridge’s tab opens, and nothing that a bridge would do here', () => {
+  const at = host => part(frontModel({ ...win, host }), 'bridge')
+  expect(at('mote.watch')).toMatchObject({ place: ELSEWHERE.text, started: false, corner: false, button: { do: 'download' } })
+  for (const host of ['jaminb.github.io', 'localhost', 'x.mote.watch', '']) { expect(at(host)).toMatchObject({ place: '', started: true, corner: FRONT_TEXT.corner }); expect(elsewhere(host)).toBe('') }
 })
 
 describe('what it says is so', () => {
