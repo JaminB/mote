@@ -41,7 +41,7 @@ describe('a bridge that answers only the old address', () => {
   })
   it('gets words that say what to do, on each platform', () => {
     expect(refusedWords('windows')).toMatch(/0\.10\.1.*jaminb\.github\.io\/mote.*check for updates/)
-    for (const p of ['windows', 'android']) expect(refusedWords(p)).toMatch(/--site/)
+    for (const p of ['windows', 'android']) expect(refusedWords(p)).toMatch(/running on this computer, but it does not answer this address\. .*--site/)
     expect(refusedWords(null)).toBe(refusedWords('macos'))
     expect(refusedWords('android')).toMatch(/0\.10\.1.*Termux/)
     expect(refusedWords('android')).not.toMatch(/check for updates/)

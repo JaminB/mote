@@ -24,7 +24,7 @@ export async function refuses ({ host, root, token, get, ms = ASK_MS, again = AG
   return !(await other())
 }
 
-const LEAD = 'A bridge seems to be running on this computer, but not this address. '
+const LEAD = 'A bridge seems to be running on this computer, but it does not answer this address. '
 /** What to do about it. platform: currentPlatform(). Android's bridge does not update itself. */
 export const refusedWords = platform => LEAD + (platform === 'android'
   ? 'Update it to 0.10.1 or newer: download the new bridge in Termux and start it.'
