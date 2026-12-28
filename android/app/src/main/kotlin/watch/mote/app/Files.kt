@@ -70,6 +70,7 @@ class Files(private val screen: Activity, private val pairing: Pairing, private 
     val app = screen.applicationContext
     val main = screen.window.decorView
     thread(name = "mote-save") {
+      val ours = isEmpty(app, uri) // asked before the first byte: a file that the user chose to replace is not ours to delete
       val why = try {
         val out = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("no stream")
         out.use { to ->
@@ -80,7 +81,7 @@ class Files(private val screen: Activity, private val pairing: Pairing, private 
       } catch (_: Exception) { // whatever the other app that owns the place throws
         "write"
       }
-      if (why != null) discard(app, uri)
+      if (why != null && ours) delete(app, uri)
       main.post { saves.finished(save, why) }
     }
   }
@@ -112,9 +113,20 @@ class Files(private val screen: Activity, private val pairing: Pairing, private 
     const val CHOOSE = 1
     const val PLACE = 2
 
-    /** The empty or half file that the user's choice made. */
+    /** The file that Android's dialog made for a copy nobody waits for any more; one that was there before stays as it is. */
     fun discard(context: Context, uri: Uri) {
-      try { DocumentsContract.deleteDocument(context.contentResolver, uri) } catch (_: Exception) { } // it is another app's: it may refuse
+      val app = context.applicationContext
+      thread(name = "mote-discard") { if (isEmpty(app, uri)) delete(app, uri) } // another app answers: it may take its time
+    }
+
+    /** Made by the dialog just now, as far as its place can tell. Unknown is no. */
+    private fun isEmpty(context: Context, uri: Uri) = try {
+      context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } == 0L
+    } catch (_: Exception) { false }
+
+    /** A test looks here what would go. */
+    internal var delete = { context: Context, uri: Uri ->
+      try { DocumentsContract.deleteDocument(context.contentResolver, uri) } catch (_: Exception) { } // it may refuse
     }
   }
 }
