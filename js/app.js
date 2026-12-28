@@ -299,6 +299,7 @@ function gc () {
   for (const [hash, t] of S.live) {
     // the background queue lets go of what it connected itself, also while it waits for metadata
     if (peekBusy(hash) || peekWaiting.has(hash)) continue
+    if (S.opening?.hash === hash) continue // a song or chapter on its way, whatever page the user goes to meanwhile
     // a peek in flight lets the torrent go itself when it is done (peekTorrent)
     if (peeking.has(hash)) { peekRelease.add(hash); continue }
     if (DISK.asks.running(hash)) continue // keep or warm waits for its file details, on whatever page the user is
@@ -5732,7 +5733,7 @@ function queueSong (ref, front = false) {
   if (to.act === 'full') return toast(to.say, 'bad')
   S.queue = to.queue
   drawModes()
-  if (to.act === 'step') stepAudio(1); else toast(to.say)
+  if (to.act === 'step') stepAudio(1); else toast(to.say, 'queued')
 }
 let cleared = null // what clear took, until it is brought back or a queued song plays
 function clearQueue () {
@@ -5759,6 +5760,7 @@ function aboutSong ({ h: hh, i }) {
 const NEXT_SHOWN = 20
 let QP = null // the open dialog's content
 function showQueue () {
+  document.querySelectorAll('.toast.queued').forEach(t => t.remove()) // what they say is in the list, and on a phone they lie over it
   const box = h('div', { class: 'queue' })
   modal(h('h2', {}, 'queue'), box)
   box.parentElement.addEventListener('closed', () => {
