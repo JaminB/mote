@@ -113,7 +113,7 @@ jobs:
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
           export MOTE_APP_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
-          keytool -genkeypair -keystore "$RUNNER_TEMP/k.p12" -storetype PKCS12 -storepass:env MOTE_APP_KEYSTORE_PASSWORD -alias trial -keyalg RSA -keysize 4096 -validity 2 -dname 'CN=A trial, trusted by nobody'
+          keytool -genkeypair -keystore "$RUNNER_TEMP/k.p12" -storetype PKCS12 -storepass:env MOTE_APP_KEYSTORE_PASSWORD -alias trial -keyalg RSA -keysize 4096 -validity 2 -dname 'CN=A trial that nobody trusts'
           cert=$(keytool -exportcert -keystore "$RUNNER_TEMP/k.p12" -storepass:env MOTE_APP_KEYSTORE_PASSWORD -alias trial | sha256sum | cut -d' ' -f1)
           export MOTE_APP_KEYSTORE=$(base64 -w0 "$RUNNER_TEMP/k.p12")
           mkdir out
