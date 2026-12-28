@@ -302,7 +302,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
-   (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
+   (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; the worker's script names nothing before that (`runtimeSource`), since a file can leave the function around it; plugin code is never evaluated
    in the page, never given the DOM, the URL fragment, the bridge token or address, library storage or
    Cache Storage. It reaches the page only through the RPC channel (`plugin-rpc.js`: size, rate and
    in-flight limits, timeouts) and the API table in `plugin-api.js`, one permission per call; its UI is

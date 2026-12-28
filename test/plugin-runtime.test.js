@@ -146,9 +146,11 @@ describe('plugin-runtime: the plugin side', () => {
   it('writes the worker script: lockdown first, then the runtime', () => {
     const src = runtimeSource({ id: 'a.b', main: 'main.js' }, '{}')
     expect(src.startsWith("'use strict';\n(function lockdown")).toBe(true)
-    const self = { fetch () {} }
-    new Function('self', src)(self)  
+    const said = []
+    const self = { fetch () {}, postMessage: m => said.push([m, typeof self.fetch]) }
+    new Function('self', src).call(self, self)
     expect(self.fetch).toBeUndefined()
+    expect(said).toEqual([[0, 'undefined']]) // that it runs, said after the lockdown
     expect(typeof self.onmessage).toBe('function')
   })
 })
@@ -224,12 +226,9 @@ describe('plugin-sandbox', () => {
       return { did, worker, script }
     }
     const a = start()
-    const said = []
-    new Function('self', a.script.replace(/code$/, 'self.strict = !(function () { return this })()'))(a.self = { postMessage: m => said.push(m) })
-    expect(said).toEqual([0]) // that it runs, before the script it was given
-    expect(a.self.strict).toBe(true)
+    expect(a.script).toBe('code') // nothing is put before the script it was given
     a.worker.onmessage({ data: 0 })
-    a.worker.onmessage({ data: 0 })
+    expect(a.worker.onmessage).toBeNull() // the first message is all the frame hears
     expect(a.did).toEqual(['revoked blob:code'])
     const b = start()
     const e = { message: 'boom', preventDefault () {} }

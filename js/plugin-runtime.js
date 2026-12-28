@@ -180,7 +180,13 @@ export function pluginRuntime (g, modules, info) {
   return mote
 }
 
-/** The worker script's text: lockdown first, then the runtime with the package's modules. */
+/**
+ * The worker script's text: the lockdown, one message that says that the script runs (plugin-sandbox.js then revokes its
+ * address), and the runtime with the package's modules. The global is `this`, never `self`: a plugin's file that closes
+ * the function around it can declare names at the top, which count from before the first statement; `this` is no name.
+ * For the same reason no function is called by its name before the lockdown is done. The lockdown itself needs `Object`: a file that
+ * replaces it stops the whole script, so nothing starts.
+ */
 export function runtimeSource (info, modulesLiteral) {
-  return "'use strict';\n(" + String(lockdown) + ')(self);\n(' + String(pluginRuntime) + ')(self, ' + modulesLiteral + ', ' + JSON.stringify(info) + ');\n'
+  return "'use strict';\n(" + String(lockdown) + ')(this);\nthis.postMessage(0);\n(' + String(pluginRuntime) + ')(this, ' + modulesLiteral + ', ' + JSON.stringify(info) + ');\n'
 }
