@@ -1,0 +1,143 @@
+import { describe, it, expect } from 'vitest'
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { look, publish } from '../scripts/app-publish.mjs'
+import { note } from '../scripts/app-release.mjs'
+
+const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+const KEYS = [publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex')]
+const PEM = privateKey.export({ format: 'pem', type: 'pkcs8' })
+const REPO = 'somebody/mote'
+
+// GitHub's releases as far as these scripts know them. breakAt: the step of the nth change that fails, done half where GitHub would.
+class Hub {
+  releases = []
+  ids = 0
+  steps = 0
+  breakAt = 0
+  step () { if (++this.steps === this.breakAt) throw new Error('the connection broke') }
+  put (r, file) {
+    r.assets = r.assets.filter(a => a.name !== basename(file)) // --clobber: gone first
+    this.step()
+    r.assets.push({ name: basename(file), state: 'uploaded', bytes: readFileSync(file) })
+  }
+
+  gh = (...a) => {
+    const after = f => a[a.indexOf(f) + 1]
+    const of = tag => this.releases.find(r => r.tag_name === tag)
+    if (a[0] === 'api' && a[1] === '--paginate') return JSON.stringify([this.releases])
+    if (a[0] === 'api' && a[2] === 'DELETE') { this.step(); this.releases = this.releases.filter(r => !a[3].endsWith('/' + r.id)); return '' }
+    const tag = a[2]
+    if (a[1] === 'download') {
+      const f = of(tag).assets.find(x => x.name === after('-p'))
+      writeFileSync(a.includes('-O') ? after('-O') : join(after('-D'), f.name), f.bytes)
+    } else if (a[1] === 'create') {
+      expect(a).toContain('--prerelease')
+      expect(a).toContain('--latest=false')
+      if (of(tag)) throw new Error('there is one already')
+      this.step()
+      const r = { id: ++this.ids, tag_name: tag, draft: true, assets: [] } // gh itself makes a draft, uploads, then publishes
+      this.releases.push(r)
+      for (const f of a.slice(a.indexOf('--notes') + 2)) this.put(r, f)
+      this.step()
+      if (!a.includes('--draft')) r.draft = false
+    } else if (a[1] === 'edit') {
+      expect(a).toContain('--draft=false')
+      this.step()
+      of(tag).draft = false
+    } else if (a[1] === 'upload') this.put(of(tag), a[3])
+    else throw new Error('unknown: ' + a.join(' '))
+    return ''
+  }
+
+  seen () { return Object.fromEntries(this.releases.filter(r => !r.draft).map(r => [r.tag_name, Object.fromEntries(r.assets.map(x => [x.name, x.bytes.toString()]))])) }
+}
+
+// The whole job: another build gives other bytes each time, as a repeated one may
+let build = 0
+function job (hub, version) {
+  const dir = mkdtempSync(join(tmpdir(), 'mote-app-'))
+  try {
+    const apk = join(dir, `mote-${version}.apk`)
+    if (!look(hub.gh, REPO, version, dir, KEYS)) { expect(existsSync(apk)).toBe(false); writeFileSync(apk, `build ${++build} of ${version}`) }
+    writeFileSync(join(dir, 'mote-app.manifest'), note(readFileSync(apk), version, PEM))
+    publish(hub.gh, REPO, version, dir, KEYS)
+  } finally { rmSync(dir, { recursive: true }) }
+}
+function whole (hub, version) {
+  const s = hub.seen()
+  const apk = s[`app-v${version}`][`mote-${version}.apk`]
+  expect(s['app-latest']['mote-app.manifest']).toBe(note(Buffer.from(apk), version, PEM))
+  expect(s[`app-v${version}`].SHA256SUMS).toMatch(new RegExp(`^[0-9a-f]{64}  mote-${version}\\.apk\\n$`))
+  expect(hub.releases.filter(r => r.draft)).toEqual([])
+}
+
+describe('scripts/app-publish.mjs', () => {
+  it('publishes the first version, and the next', () => {
+    const hub = new Hub()
+    job(hub, '0.1.0')
+    whole(hub, '0.1.0')
+    job(hub, '0.2.0')
+    whole(hub, '0.2.0')
+    expect(Object.keys(hub.seen()).sort()).toEqual(['app-latest', 'app-v0.1.0', 'app-v0.2.0'])
+  })
+  it('broken off at any step it is finished by another run, and a file that was out is never exchanged', () => {
+    for (const first of [true, false]) {
+      let broke = 0
+      for (let at = 1; ; at++) {
+        const hub = new Hub()
+        if (!first) job(hub, '0.1.0')
+        hub.steps = 0
+        hub.breakAt = at
+        let failed = false
+        try { job(hub, '0.2.0') } catch (e) { expect(e.message).toBe('the connection broke'); failed = true }
+        if (!failed) break
+        broke++
+        const out = hub.seen()['app-v0.2.0']
+        if (out) expect(Object.keys(out).sort()).toEqual(['SHA256SUMS', 'mote-0.2.0.apk']) // never half of one
+        hub.breakAt = 0
+        job(hub, '0.2.0')
+        whole(hub, '0.2.0')
+        if (out) expect(hub.seen()['app-v0.2.0']).toEqual(out)
+      }
+      expect(broke).toBeGreaterThan(5)
+    }
+  })
+  it('once more after all went well changes nothing', () => {
+    const hub = new Hub()
+    job(hub, '0.1.0')
+    const s = hub.seen()
+    job(hub, '0.1.0')
+    expect(hub.seen()).toEqual(s)
+  })
+  it('refuses an older version, with a note and without one', () => {
+    const hub = new Hub()
+    job(hub, '0.2.0')
+    expect(() => job(hub, '0.1.9')).toThrow('app-v0.2.0 is out, and newer than 0.1.9')
+    const release = hub.releases.find(r => r.tag_name === 'app-v0.2.0')
+    hub.releases = hub.releases.filter(r => r !== release)
+    expect(() => job(hub, '0.1.9')).toThrow('0.2.0 is out, and newer than 0.1.9')
+    hub.releases = [release]
+    expect(() => job(hub, '0.1.9')).toThrow('newer')
+  })
+  it('refuses a note of somebody else, a release without its file, and a note about another file', () => {
+    const hub = new Hub()
+    job(hub, '0.1.0')
+    const dir = mkdtempSync(join(tmpdir(), 'mote-app-'))
+    expect(() => look(hub.gh, REPO, '0.2.0', dir, [])).toThrow('not signed')
+    hub.releases.find(r => r.tag_name === 'app-v0.1.0').assets = []
+    expect(() => job(hub, '0.1.0')).toThrow('without mote-0.1.0.apk')
+    writeFileSync(join(dir, 'mote-0.3.0.apk'), 'one')
+    writeFileSync(join(dir, 'mote-app.manifest'), note(Buffer.from('two'), '0.3.0', PEM))
+    expect(() => publish(hub.gh, REPO, '0.3.0', dir, KEYS)).toThrow('not about this file')
+    rmSync(dir, { recursive: true })
+  })
+  it('the desktop bridge and other releases are nothing to it', () => {
+    const hub = new Hub()
+    hub.releases.push({ id: 900, tag_name: 'bridge-v9.9.9', draft: false, assets: [] }, { id: 901, tag_name: 'bridge-v9.9.10', draft: true, assets: [] })
+    job(hub, '0.1.0')
+    expect(hub.releases.filter(r => r.id >= 900)).toHaveLength(2)
+  })
+})

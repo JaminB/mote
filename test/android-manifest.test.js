@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { IDS, TEST_KEY, elements, problems, signature } from '../scripts/android-manifest.mjs'
+import { IDS, TEST_KEY, elements, problems, signature, versions } from '../scripts/android-manifest.mjs'
 
 // as aapt2 prints a manifest (made up here, in its form)
 const ns = 'http://schemas.android.com/apk/res/android'
@@ -25,6 +25,13 @@ const permission = p => `      E: uses-permission (line=12)\n        A: ${ns}:na
 const part = (kind, exported) => `          E: ${kind} (line=20)\n            A: ${ns}:name(0x01010003)="x.Y" (Raw: "x.Y")${exported ? `\n            A: ${ns}:exported(0x01010010)=${exported}` : ''}`
 
 describe('scripts/android-manifest.mjs', () => {
+  it('knows the version by its name and its number', () => {
+    const t = (name, number) => release().replace('=1\n', `=${number}\n    A: ${ns}:versionName(0x0101021c)="${name}" (Raw: "${name}")\n`)
+    expect(versions(t('0.2.0', 2000), '0.2.0')).toEqual([])
+    for (const [name, number] of [['0.2.0', 1], ['0.2.1', 2000], ['0.1.0', 1000]]) expect(versions(t(name, number), '0.2.0')).toHaveLength(1)
+    expect(versions(release(), '0.2.0')).toHaveLength(1)
+    expect(versions(release(), 'x')).toHaveLength(1)
+  })
   it('reads elements with their attributes', () => {
     const els = elements(tree())
     expect(els.map(e => e.name)).toEqual(['manifest', 'uses-permission', 'application', 'activity'])

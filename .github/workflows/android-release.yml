@@ -4,8 +4,14 @@
 # - A tag `app-vX.Y.Z` (the version in android/app/build.gradle.kts, on main): the same, then signed with the real keys and published.
 #
 # Three jobs, so that no code that was built or fetched for the build ever runs beside a key: `build` has no key and no cache of
-# others, `trial` tries the result, `publish` only signs files and hands them to GitHub. The keys are in the environment `app-release`,
-# open to `app-v*` tags alone; Mote's owner puts them there. A Google Play release is not made here yet.
+# others, `trial` tries the result, `publish` only signs files and hands them to GitHub (scripts/app-publish.mjs, with the repair by hand).
+#
+# A tag runs this file as it is in the tag's own commit. So nothing written here, the look at main included, keeps a foreign commit from
+# the keys. What does is outside: they are in the environment `app-release`, open to `app-v*` tags alone, and each run waits there
+# until Mote's owner has approved it.
+#
+# The APK for phones (arm64) is checked but never started here: the emulator runs the same code built for its own processor.
+# A Google Play release is not made here yet.
 name: Android release
 
 on:
@@ -20,6 +26,7 @@ on:
       - 'android/sign.sh'
       - 'android/make-keys.sh'
       - 'scripts/app-release.mjs'
+      - 'scripts/app-publish.mjs'
       - 'scripts/android-manifest.mjs'
   workflow_dispatch:
 
@@ -37,10 +44,12 @@ jobs:
     timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
+      sha256: ${{ steps.app.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: actions/setup-node@v7
         with:
@@ -78,7 +87,8 @@ jobs:
           cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
           node ../scripts/elf-align.mjs ../android/native/*/*.so
       - run: npm run build # the page; copies files, needs no package
-      - name: The app
+      - id: app
+        name: The app
         working-directory: android
         run: | # x86_64 for the emulator of the next job, never published
           mkdir ../out
@@ -89,6 +99,7 @@ jobs:
           mv app/build/outputs/apk/github/release/app-github-release-unsigned.apk ../out/emulator.apk
           mv app/build/outputs/apk/github/debug/app-github-debug.apk ../out/emulator-debug.apk
           ls -l ../out
+          echo "sha256=$(sha256sum ../out/github.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: unsigned
@@ -121,7 +132,12 @@ jobs:
           export MOTE_APP_KEYSTORE MOTE_APP_KEYSTORE_PASSWORD
           mkdir out
           for c in github play emulator; do bash android/sign.sh "in/$c.apk" "out/$c.apk"; done
-          for c in github play; do node scripts/android-manifest.mjs "$tools" "out/$c.apk" $c release "$cert"; done
+          for c in github play; do node scripts/android-manifest.mjs "$tools" "out/$c.apk" $c release "$cert" "$V"; done
+          if node scripts/android-manifest.mjs "$tools" out/github.apk github release "$cert" 9.9.9; then echo '::error::took another version'; exit 1; fi
+          # what writes the page's console into the device's log is in the debug build and in no release
+          logs () { unzip -p "$1" '*.dex' | grep -aFc mote-page || true; }
+          [ "$(logs in/emulator-debug.apk)" != 0 ] || { echo '::error::the debug build has it neither: this check proves nothing'; exit 1; }
+          for c in github play emulator; do [ "$(logs "out/$c.apk")" = 0 ] || { echo "::error::$c.apk can write the console of its page into the log"; exit 1; }; done
           "$tools/apksigner" verify --verbose out/github.apk | grep -E 'v2|v3'
           # no key, another key: refused
           if MOTE_APP_KEYSTORE= bash android/sign.sh in/github.apk no.apk; then echo '::error::signed without a key'; exit 1; fi
@@ -166,45 +182,43 @@ jobs:
       group: app-release-publish
     env:
       V: ${{ needs.build.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+    steps: # each action by its commit: a tag of theirs can be moved
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - name: It must be newer than what is out
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name' > tags
-          if grep -qx 'app-latest' tags; then
-            gh release download app-latest -R "$GITHUB_REPOSITORY" -p mote-app.manifest -O old
-            was=$(node scripts/app-release.mjs check old)
-            [ "$(node scripts/app-release.mjs code "$V")" -gt "$(node scripts/app-release.mjs code "$was")" ] || { echo "::error::$V is not newer than $was"; exit 1; }
-          elif grep -q '^app-v' tags; then echo '::error::there are releases, but no note about the newest'; exit 1; fi
-      - uses: actions/download-artifact@v8
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned
           path: in
-      - name: Sign the app
+      - name: It is the file that was built
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          [ -n "$SHA256" ]
+          echo "$SHA256  in/github.apk" | sha256sum --check --strict
+      - name: It must be newer than what is out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/app-publish.mjs look "$V" out
+      - name: Sign the app, unless this version is out already
         env:
           MOTE_APP_KEYSTORE: ${{ secrets.MOTE_APP_KEYSTORE }}
           MOTE_APP_KEYSTORE_PASSWORD: ${{ secrets.MOTE_APP_KEYSTORE_PASSWORD }}
+        run: '[ -f "out/mote-$V.apk" ] || bash android/sign.sh in/github.apk "out/mote-$V.apk"'
+      - name: Name, key, version, permissions
         run: |
-          mkdir out
-          bash android/sign.sh in/github.apk "out/mote-$V.apk"
-          cert=$(grep -v '^#' android/release-cert.txt | tr -d '[:space:]')
+          cert=$(grep -v '^#' android/release-cert.txt | tr -d '[:space:]' || true)
           [ -n "$cert" ] || { echo '::error::android/release-cert.txt names no certificate'; exit 1; }
-          node scripts/android-manifest.mjs "$ANDROID_HOME/build-tools/36.0.0" "out/mote-$V.apk" github release "$cert"
+          node scripts/android-manifest.mjs "$ANDROID_HOME/build-tools/36.0.0" "out/mote-$V.apk" github release "$cert" "$V"
       - name: Sign the note
         env:
           MOTE_APP_NOTE_KEY: ${{ secrets.MOTE_APP_NOTE_KEY }}
         run: node scripts/app-release.mjs note "out/mote-$V.apk" "$V" > out/mote-app.manifest
       - name: Publish
-        run: | # never --latest: the desktop bridges look there for their own updates. The file first, then the note that points at it.
-          node scripts/app-release.mjs check out/mote-app.manifest "out/mote-$V.apk"
-          (cd out && sha256sum "mote-$V.apk" | tee SHA256SUMS)
-          gh release create "app-v$V" -R "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "Mote for Android $V" \
-            --notes "Mote for Android phones (Android 8 and newer, 64-bit ARM). Open mote-$V.apk on the phone; Android asks whether it may be installed." \
-            "out/mote-$V.apk" out/SHA256SUMS
-          grep -qx 'app-latest' tags || gh release create app-latest -R "$GITHUB_REPOSITORY" --target main --latest=false --prerelease --title 'Mote for Android: which version is the newest' \
-            --notes 'Read by the app itself. The app is in the releases called "Mote for Android" and a version.'
-          gh release upload app-latest out/mote-app.manifest -R "$GITHUB_REPOSITORY" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/app-publish.mjs out "$V" out

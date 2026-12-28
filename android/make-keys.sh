@@ -9,27 +9,36 @@
 set -euo pipefail
 umask 077
 [ $# = 2 ] && [[ $1 = make || $1 = check ]] || { echo 'usage: bash make-keys.sh make|check <folder>'; exit 2; }
-if [ "$1" = make ]; then mkdir "$2" || { echo 'give a new folder: keys that are there are never overwritten'; exit 1; }; fi
-cd "$2"
-trap 'rm -f key.tmp cert.tmp store.tmp' EXIT
+if [ "$1" = make ]; then
+  if [ -e "$2" ]; then echo 'give a new folder: keys that are there are never overwritten'; exit 1; fi
+  [ -d "$(dirname "$2")" ] || { echo "there is no folder $(dirname "$2") to put it in"; exit 1; }
+  mkdir "$2"
+fi
+[ -d "$2" ] || { echo "there is no folder $2"; exit 1; }
+to=$(cd "$2" && pwd)
+# What is open for a moment lies here on the computer, never beside a copy on a stick, where a deleted file can be read again.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
 hex () { od -An -v -tx1 | tr -d ' \r\n'; }
 
 if [ "$1" = make ]; then
-  printf '%s' "$(openssl rand -hex 24 | tr -d '\r')" > MOTE_APP_KEYSTORE_PASSWORD.txt
+  printf '%s' "$(openssl rand -hex 24 | tr -d '\r')" > "$to/MOTE_APP_KEYSTORE_PASSWORD.txt"
   # 50 years: Android goes on taking updates only while they are signed with this key. The name is a file's, as Git Bash would take /CN= for a path.
-  printf '[req]\nprompt = no\ndistinguished_name = name\nx509_extensions = more\n[name]\nCN = Mote\n[more]\nsubjectKeyIdentifier = hash\n' > cert.tmp
-  openssl req -x509 -newkey rsa:4096 -noenc -sha256 -days 18262 -config cert.tmp -keyout key.tmp -out store.tmp 2> /dev/null
-  P=$(cat MOTE_APP_KEYSTORE_PASSWORD.txt) openssl pkcs12 -export -name mote -inkey key.tmp -in store.tmp -passout env:P | base64 -w0 > MOTE_APP_KEYSTORE.txt
-  openssl genpkey -algorithm ed25519 -out MOTE_APP_NOTE_KEY.txt
+  printf '[req]\nprompt = no\ndistinguished_name = name\nx509_extensions = more\n[name]\nCN = Mote\n[more]\nsubjectKeyIdentifier = hash\n' > config
+  openssl req -x509 -newkey rsa:4096 -noenc -sha256 -days 18262 -config config -keyout key -out cert 2> /dev/null
+  P=$(cat "$to/MOTE_APP_KEYSTORE_PASSWORD.txt") openssl pkcs12 -export -name mote -inkey key -in cert -passout env:P | base64 -w0 > "$to/MOTE_APP_KEYSTORE.txt"
+  openssl genpkey -algorithm ed25519 > "$to/MOTE_APP_NOTE_KEY.txt"
 fi
 
-base64 -d MOTE_APP_KEYSTORE.txt > store.tmp
-export P; P=$(cat MOTE_APP_KEYSTORE_PASSWORD.txt)
-openssl pkcs12 -in store.tmp -passin env:P -nodes -nocerts -out key.tmp
-openssl pkcs12 -in store.tmp -passin env:P -nokeys -out cert.tmp
-[ "$(openssl pkey -in key.tmp -pubout)" = "$(openssl x509 -in cert.tmp -noout -pubkey)" ] || { echo 'the key and its certificate do not belong together'; exit 1; }
-cert=$(openssl x509 -in cert.tmp -outform DER | sha256sum | cut -d' ' -f1)
-note=$(openssl pkey -in MOTE_APP_NOTE_KEY.txt -pubout -outform DER | tail -c 32 | hex)
-[[ $cert =~ ^[0-9a-f]{64}$ && $note =~ ^[0-9a-f]{64}$ ]] || { echo 'these are not the two keys'; exit 1; }
-echo "release-cert.txt $cert"
+for f in MOTE_APP_KEYSTORE MOTE_APP_KEYSTORE_PASSWORD MOTE_APP_NOTE_KEY; do [ -s "$to/$f.txt" ] || { echo "$f.txt is not there, or empty"; exit 1; }; done
+base64 -d "$to/MOTE_APP_KEYSTORE.txt" > store
+export P; P=$(cat "$to/MOTE_APP_KEYSTORE_PASSWORD.txt")
+openssl pkcs12 -in store -passin env:P -nodes -nocerts -out key
+openssl pkcs12 -in store -passin env:P -nokeys -out cert
+[ "$(openssl pkey -in key -pubout)" = "$(openssl x509 -in cert -noout -pubkey)" ] || { echo 'the key and its certificate do not belong together'; exit 1; }
+app=$(openssl x509 -in cert -outform DER | sha256sum | cut -d' ' -f1)
+note=$(openssl pkey -pubout -outform DER < "$to/MOTE_APP_NOTE_KEY.txt" | tail -c 32 | hex)
+[[ $app =~ ^[0-9a-f]{64}$ && $note =~ ^[0-9a-f]{64}$ ]] || { echo 'these are not the two keys'; exit 1; }
+echo "release-cert.txt $app"
 echo "release-keys.txt $note"
