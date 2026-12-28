@@ -262,6 +262,17 @@ function formatsOf (e, i) {
   const enc = e.files[i].m?.enc
   return enc == null ? [i] : e.files.flatMap((f, j) => f?.m?.enc === enc ? [j] : [])
 }
+// The edit a file takes when its own is taken back: the one the film's other formats share, if they do. Which files
+// those are is read from the names alone: the file's own edit set it apart. `leaving`: files reset with it.
+function sharedEdit (e, i, leaving) {
+  const at = e.files.flatMap((f, j) => f ? [j] : []) // a partial entry holds its media files only
+  const enc = identifyAll(at.map(j => e.files[j]), e.n || '').map(m => m.enc)
+  const group = enc[at.indexOf(i)]
+  if (group == null) return null
+  const edits = at.filter((j, k) => enc[k] === group && !leaving.has(j)).map(j => cleanOverride(e.ov?.[j])).filter(o => !o?.type || WORKS.has(o.type))
+  const said = edits.map(o => { const x = o?.type ? { ...o } : {}; for (const k of KEPT) delete x[k]; return x })
+  return said.length && said[0].type && said.every(o => D.canon(o) === D.canon(said[0])) ? said[0] : null
+}
 // Audio that is a book, not music (books.js): decided over a torrent's files together, once each is read.
 function books (e, list, indexOf, md) {
   markBooks(list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] })), { name: e.n || '', md, hash: e.h })
@@ -903,7 +914,9 @@ export function setOverrides (refs, ov) {
   for (const { h, i } of refs) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     // naming a film or taking its name back goes for every format of it; made something else, a file leaves them
-    for (const j of !clean?.type || WORKS.has(clean.type) ? formatsOf(e, i) : [i]) put(e, j, clean)
+    const same = !clean?.type || WORKS.has(clean.type) ? formatsOf(e, i) : [i]
+    const edit = clean || (same.length === 1 && e.files[i].m?.kind === 'video' ? sharedEdit(e, i, new Set(refs.flatMap(r => r.h === h ? [r.i] : []))) : null)
+    for (const j of same) put(e, j, edit)
     touched.add(e)
   }
   for (const e of touched) { derive(e); changed(e.h) }

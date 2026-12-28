@@ -902,7 +902,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   folder and the same name but for the extension, `_512kb` or `.ia`) is one film with a version per format. `identifyAll`
   alone decides that and marks the files with `m.enc`; it drops a group of samples or trailers, one whose edits differ,
   and an album's bonus clip, and reads those as if the names had nothing in common. An edit in the app
-  goes to every format. Of the formats a kept one counts for keep, one left halfway for play; else play takes the
+  goes to every format. Of the formats a kept one counts for keep, one left halfway (since any was finished) for play; else play takes the
   biggest a browser may play (`encodingOrder`: mpeg, avi, ogv and the like last; mkv and mov keep their place by size). Names are title-cased word by word: a word in small letters is
   capitalised, except small words (of, at, over, ...) inside the name (not first or last, a number aside, nor after a colon or
   a dash); a word that already has a capital is kept as it is (`title` in `infer.js`). Lookup questions and item ids go through `slug`, so a change of case asks nothing again. An

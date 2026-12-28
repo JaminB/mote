@@ -211,9 +211,11 @@ export function classifyTorrent (files, extra = null) {
   for (const f of files) { const k = f.m.sample ? 'sample' : f.m.kind; c[k] = (c[k] || 0) + 1; size += f.l }
   for (const [k, n] of Object.entries(extra || {})) if (Number.isInteger(n) && n > 0) c[k] = (c[k] || 0) + n
   const media = c.video + c.audio
+  // one clip in several formats is one video beside songs, not a film that outnumbers them
+  const clip = c.audio > 1 && files.some(f => f.m.enc != null) && features(files) === 1 && !files.some(f => f.m.kind === 'video' && f.m.season != null)
   let kind = 'other'
   let detail = ''
-  if (c.video && c.video >= c.audio) {
+  if (c.video && c.video >= c.audio && !clip) {
     const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null && f.m.type !== 'extra')
     // one episode in two qualities is still one episode, not a series and not a film; S01E01 of two shows is two
     const showOf = m => String(m.show || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
