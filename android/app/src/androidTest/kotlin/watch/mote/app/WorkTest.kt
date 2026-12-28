@@ -13,6 +13,7 @@ import org.junit.runner.RunWith
 import watch.mote.core.Background
 import watch.mote.core.Page
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Out of sight: Android's service and notification are there only while the user's film or download goes on. */
 @RunWith(AndroidJUnit4::class)
@@ -129,8 +130,8 @@ class WorkTest : OnScreen() {
     until("coming back was not said") { now("window.__said.join()") == "\"leave,seen\"" }
   }
 
-  // the bridge saves while it closes: without the service Android could end the process in the middle of it
-  @Test fun theServiceStaysUntilTheBridgeHasClosed() {
+  /** The user's stop with the screen gone and a bridge that takes its time to close; [look] while it does. */
+  private fun stopped(says: (Background.State) -> Unit, look: () -> Unit) {
     fetching()
     home()
     until("no service") { runs() && notes.isNotEmpty() }
@@ -138,17 +139,37 @@ class WorkTest : OnScreen() {
     FakeBridge.seen.clear()
     device.runOnMainSync { screen.finish() }
     until("the screen is still there") { screen.isDestroyed }
-    val shown = CopyOnWriteArrayList<Background.State>()
-    device.runOnMainSync { WorkService.shown = { shown += it } }
+    device.runOnMainSync { WorkService.shown = says }
     notes.single().notification.actions[0].actionIntent.send()
     until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
     Thread.sleep(3000)
-    // Android can lose what comes right after it (WorkService)
-    assertTrue("after stop: $shown", shown.isNotEmpty() && shown.all { it.kinds.isEmpty() })
     assertTrue("the service went before the bridge had closed", runs())
-    assertEquals("Closing", title())
+    look()
     until("the service stayed") { !runs() && notes.isEmpty() }
     assertFalse((device.targetContext.applicationContext as MoteApp).bridgeAlive())
+  }
+
+  // the bridge saves while it closes: without the service Android could end the process in the middle of it
+  @Test fun theServiceStaysUntilTheBridgeHasClosed() {
+    val shown = CopyOnWriteArrayList<Background.State>()
+    stopped({ shown += it }) {
+      // Android can lose what comes right after it (WorkService)
+      assertTrue("after stop: $shown", shown.isNotEmpty() && shown.all { it.kinds.isEmpty() })
+      assertEquals("Closing", title())
+    }
+    open()
+  }
+
+  // its time for downloads may be used up just then: startForeground throws, as here
+  @Test fun aStopWhoseNotificationAndroidRefusesIsStillTheUsers() {
+    val all = device.targetContext.getSystemService(NotificationManager::class.java)
+    fun ended() = all.activeNotifications.any { it.id == WorkService.ENDED }
+    WorkService.forget(device.targetContext)
+    until("an old word stayed") { !ended() }
+    val refused = AtomicInteger()
+    stopped({ refused.incrementAndGet(); throw IllegalStateException("not now") }) { assertTrue("nothing was refused", refused.get() > 0) }
+    Thread.sleep(1000)
+    assertFalse("it says that Android ended it", ended())
     open()
   }
 

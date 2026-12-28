@@ -26,13 +26,16 @@ class WorkService : Service() {
     coming = false
     last = startId
     // Before anything is shown: of two notifications right after each other Android sometimes posts the first one twice, and "Closing" was lost.
-    if (intent?.action == STOP) work.stop()
+    val stop = intent?.action == STOP
+    if (stop) work.stop()
     try {
       front(work.state) // Android wants the notification once it was promised, also when all has ended meanwhile
     } catch (_: IllegalStateException) { // not now after all: its time for downloads is used up, or Mote was away too long
-      work.refused()
-      leave()
-      return START_NOT_STICKY
+      if (!stop) {
+        work.refused()
+        leave()
+        return START_NOT_STICKY
+      } // the user ended it, not Android; and the bridge still saves
     }
     if (!work.serving) leave()
     return START_NOT_STICKY // after Android ended the process nothing starts by itself
@@ -87,7 +90,7 @@ class WorkService : Service() {
     fun show(s: Background.State) {
       val it = here ?: return // not there yet: it asks for the state itself
       try { it.front(s) } catch (e: IllegalStateException) { // no longer allowed
-        if (s.kinds.isEmpty()) it.leave() else throw e
+        if (s.kinds.isNotEmpty()) throw e // else only the word "Closing" is missing: [end] comes when the bridge has closed
       }
     }
 

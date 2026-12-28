@@ -5,13 +5,14 @@
 set -euo pipefail
 adb shell settings put global hide_error_dialogs 1
 for i in $(seq 30); do
-  windows=$(adb shell dumpsys window windows | tr -d '\r')
-  # an answer that names no window at all proves nothing
+  windows=$(adb shell dumpsys window windows | tr -d '\r' || true)
+  # no answer, or one that names no window at all, proves nothing
   if grep -q 'Window #' <<< "$windows"; then
     there=$(grep -oE 'Application (Not Responding|Error): [^ }]+' <<< "$windows" | sort -u || true)
     [ -n "$there" ] || exit 0
+    if grep -q ' watch\.mote\.app' <<< "$there"; then echo "::error::Mote itself: $there"; exit 1; fi
     echo "over the screen since the start, closed: $there"
-    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null || true
   fi
   sleep 2
 done
