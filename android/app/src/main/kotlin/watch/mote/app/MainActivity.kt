@@ -62,6 +62,7 @@ class MainActivity : Activity() {
     root.setOnApplyWindowInsetsListener { v, insets -> keepClear(v, insets) }
     setContentView(root)
     app.onBridgeGone = ::checkBridge
+    app.extras?.front = front
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
     }
@@ -163,6 +164,7 @@ class MainActivity : Activity() {
     if (app.onBridgeGone == ::checkBridge) app.onBridgeGone = null
     asks?.dismiss()
     drop() // the page first, then its bridge
+    app.extras?.let { if (it.front === front) it.front = null } // another screen may be there already
     app.closeBridge(this)
     app.work.gone(this)
     super.onDestroy()
@@ -236,7 +238,6 @@ class MainActivity : Activity() {
     var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
     val tell = { it: String -> if (web === view) line?.postMessage(it) }
     this.tell = tell
-    app.extras?.say = tell
     val f = Files(this, pairing, app.work::copies) { tell(it) }
     files = f
     val page = object : Work.Screen {
@@ -267,7 +268,25 @@ class MainActivity : Activity() {
     root.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     web = view
     app.work.attach(page, pairing)
-    view.loadUrl(Page.HOME)
+    view.loadUrl(Page.HOME + place)
+    place = ""
+  }
+
+  private var place = "" // where in the page to begin
+  private val front = object : Front {
+    private var away = false
+    override fun say(message: String) = tell(message)
+    override fun aside(text: Int, button: Int) {
+      if (isDestroyed) return
+      away = true
+      this@MainActivity.say(getString(text), button, ::back)
+    }
+    override fun back() {
+      if (!away || isDestroyed) return
+      away = false
+      place = "#/settings/bridge"
+      open()
+    }
   }
 
   private fun drop() {
@@ -275,7 +294,6 @@ class MainActivity : Activity() {
     web = null
     full.leave()
     tell = {}
-    app.extras?.say = {}
     files?.end()
     files = null
     side?.let(app.work::detach)

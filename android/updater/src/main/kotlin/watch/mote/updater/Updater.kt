@@ -61,12 +61,14 @@ class Updater(
   private var fetched = false // file is what known names, checked
   private var remembered = false
   private var busy = false // something of these is asked for or under way
+  private var quiet = false // it is the daily look, which nobody asked for: a press waits for it
+  private var next: ((looked: Boolean, word: String?) -> Unit)? = null // that press; it hears whether there was a look, and what went wrong
 
   /** The page's calls; null for any other. */
   fun call(c: Call): String? {
     when (c.what) {
       "update.state" -> {}
-      "update.check" -> begin("checking", { true }, ::look)
+      "update.check" -> check()
       "update.install" -> press(c.args["busy"] == true)
       "update.auto" -> memory["auto"] = if (c.args["on"] as? Boolean ?: return c.refused("refused")) "yes" else "no"
       else -> return null
@@ -74,16 +76,57 @@ class Updater(
     return c.ok(state())
   }
 
-  /** Mote came into sight. */
-  fun opened() = begin(null, { true }) {
-    if (auto() && due()) try { look() } catch (_: Trouble) { rest(null) } // nobody pressed anything: tomorrow again
+  /** Mote came into sight: the daily look, if it is time. What goes wrong is told only to a press that came meanwhile; without one, tomorrow again. */
+  fun opened() {
+    synchronized(this) {
+      if (busy) return
+      busy = true
+      quiet = true
+    }
+    run {
+      var looked = false
+      var word: String? = null
+      try {
+        remember()
+        looked = auto() && due()
+        if (looked) look()
+      } catch (t: Trouble) {
+        word = t.word
+      } catch (_: Exception) {
+        word = "refused"
+      }
+      val then = synchronized(this) {
+        if (word != null || next != null) rest(null)
+        busy = false
+        quiet = false
+        next.also { next = null }
+      }
+      then?.invoke(looked, word)
+      say(state())
+    }
+  }
+
+  /** During the daily look: [then] comes after it, and until then the page shows that something goes on. */
+  @Synchronized private fun later(then: (looked: Boolean, word: String?) -> Unit): Boolean {
+    if (quiet && next == null) {
+      next = then
+      set("checking")
+    }
+    return quiet
+  }
+
+  private fun check() {
+    val meanwhile = later { looked, word -> // that look was as good as this one
+      if (!looked) check() else if (word != null) rest(word) else synchronized(this) { if (newer() == null) set("latest") }
+    }
+    if (!meanwhile) begin("checking", { true }, ::look)
   }
 
   @Synchronized fun state(): Map<String, Any?> {
     val newer = newer()
     return mapOf(
       "phase" to phase, "version" to newer?.version, "done" to percent?.let { it / 100.0 }, "error" to error,
-      "auto" to auto(), "at" to memory["answered"]?.toLongOrNull(), "named" to known?.version,
+      "auto" to auto(), "at" to memory["answered"]?.toLongOrNull(), "named" to known?.version, "dated" to known?.date, "size" to newer?.size,
     )
   }
 
@@ -92,16 +135,16 @@ class Updater(
   // a clock that was set back does not stop it for years
   private fun due() = (clock() - (memory["looked"]?.toLongOrNull() ?: Long.MIN_VALUE / 2)).let { it < 0 || it >= DAY }
 
-  private fun newer() = known?.takeIf { it.code > phone.self.code }
+  @Synchronized private fun newer() = known?.takeIf { it.code > phone.self.code }
 
   /** One thing at a time: a press while another is under way does nothing. */
-  private fun begin(to: String?, may: () -> Boolean, work: () -> Unit) {
+  private fun begin(to: String, may: () -> Boolean, work: () -> Unit) {
     synchronized(this) {
       if (busy || !may()) return
       busy = true
-      if (to != null) set(to)
+      set(to)
     }
-    if (to != null) say(state())
+    say(state())
     run {
       try {
         remember()
@@ -140,8 +183,8 @@ class Updater(
     val n = Note.read(bytes.toByteArray(), check) ?: throw Trouble("signature")
     synchronized(this) {
       val before = known
-      // an old note stays signed for ever: it takes nothing back, and does not count as an answer
-      if (before != null && n.code < before.code) throw Trouble("old")
+      // an old note stays signed for ever: it takes nothing back, and does not count as an answer. Nor does one from before this very version.
+      if (n.code < maxOf(before?.code?.toLong() ?: 0, phone.self.code)) throw Trouble("old")
       memory["note"] = bytes.toString("ISO-8859-1")
       memory["answered"] = clock().toString()
       known = n
@@ -151,6 +194,8 @@ class Updater(
   }
 
   private fun press(pageBusy: Boolean) {
+    val n = newer()
+    if (later { _, _ -> if (newer()?.code == n?.code) press(pageBusy) }) return // not if that look has found another one than the button named
     val ready = synchronized(this) { phase == "ready" }
     if (!ready) return begin("downloading", { phase == "found" }, ::fetch)
     val why = if (pageBusy || phone.busy()) "busy" else if (!phone.mayInstall()) "permission" else null

@@ -10,12 +10,24 @@ interface Extras {
   /** The words the page finds in `moteHost.can` for it. */
   val can: String
 
-  /** Says something to the page. */
-  var say: (String) -> Unit
+  /** The screen that is there now, if any. */
+  var front: Front?
 
   /** The answer to a call of the page; null when it is none of these. */
   fun call(c: Call): String?
 
   /** Mote came into sight. */
   fun opened()
+}
+
+/** The screen, for [Extras]. */
+interface Front {
+  /** To the page. */
+  fun say(message: String)
+
+  /** Closes the page, which writes what it still holds, and shows a sentence and a button that brings the page back. */
+  fun aside(text: Int, button: Int)
+
+  /** Opens the page again, where it speaks of the app, if it is still [aside]. */
+  fun back()
 }

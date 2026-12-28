@@ -27,15 +27,15 @@ internal class Updates(app: MoteApp, source: Source, keys: String) : Extras {
     override fun set(key: String, value: String) = kept.edit().putString(key, value).apply()
   }
 
-  override var say: (String) -> Unit = {}
+  @Volatile override var front: Front? = null
   private val updater = Updater(
     source = source,
     check = { text, signature -> try { NativeBridge.verify(keys, text, signature) } catch (_: LinkageError) { false } }, // no library, no yes
-    phone = AndroidPhone(app),
+    phone = AndroidPhone(app) { front },
     memory = memory,
     folder = app.noBackupFilesDir.resolve("update"),
     run = { worker.execute(it) },
-    say = { state -> main.post { say(Call.event("update", state)) } },
+    say = { state -> main.post { front?.say(Call.event("update", state)) } },
   )
 
   override val can = "update"

@@ -4,7 +4,6 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -38,8 +37,8 @@ class UpdaterTest {
     val s = Signature.getInstance("Ed25519").run { initSign(with.private); update(text.toByteArray()); sign() }
     return ("ed25519 " + s.joinToString("") { "%02x".format(it) } + "\n" + text).toByteArray()
   }
-  private fun text(version: String = "0.2.0", code: Int = 2000, size: Int = apk.size, sha: String = sum(apk), file: String = version) =
-    "mote-app-manifest 1\nversion $version\ncode $code\nsize $size\nsha256 $sha mote-$file.apk\n"
+  private fun text(version: String = "0.2.0", code: Int = 2000, size: Int = apk.size, sha: String = sum(apk), file: String = version, date: String = "2026-12-03") =
+    "mote-app-manifest 1\nversion $version\ncode $code\ndate $date\nsize $size\nsha256 $sha mote-$file.apk\n"
 
   // the server: path -> code, headers, body
   private class Answer(val code: Int, val body: ByteArray = ByteArray(0), val to: String? = null)
@@ -122,6 +121,7 @@ class UpdaterTest {
     assertEquals(listOf("idle", null, null), u.now())
     u.ask("update.check")
     assertEquals(listOf("found", "0.2.0", null), u.now())
+    assertEquals(apk.size.toLong(), u.state()["size"])
     assertEquals(listOf("/app-latest/mote-app.manifest"), asked)
     u.ask("update.install")
     assertEquals(listOf("ready", "0.2.0", null), u.now())
@@ -153,10 +153,12 @@ class UpdaterTest {
 
   @Test fun `a signed text that is no note for the app is none`() {
     fun read(t: String) = Note.read(signed(t), check)
-    assertNotNull(read(text()))
+    assertEquals("2026-12-03", read(text())!!.date)
+    assertEquals("0.2.0", read(text() + "x-later something this app does not know\nx-2 b\n")!!.version) // room for later
     for (t in listOf(
       "mote-bridge-manifest 1\nversion 0.2.0\n", text() + "more\n", text().dropLast(1), "\n" + text(), text().replace("\n", "\r\n"),
-      text(code = 2001), text(file = "0.3.0"), text(version = "0.02.0"), text(version = "0.2"), text(version = "0.0.0", code = 0), text(size = 0), text(sha = "A".repeat(64)),
+      text(code = 2001), text(file = "0.3.0"), text(version = "0.02.0"), text(version = "0.2"), text(version = "0.0.0", code = 0), text(size = 0), text(date = "2026-02-30"), text(date = "2026-13-01"), text(date = "2026-1-01"), text(date = ""), text().replace("date 2026-12-03\n", ""),
+      "x-a b\n" + text(), text() + "x-a\n", text() + "x-a b", text() + "x-A b\n", text() + "x-a \u00e9\n", text() + "x-a b\nmore\n", text(sha = "A".repeat(64)),
     )) assertNull(t, read(t))
     // the signature comes first: nothing else is looked at
     val asked = ArrayList<String>()
@@ -165,14 +167,15 @@ class UpdaterTest {
   }
 
   @Test fun `the same or an older version is never offered, however well it is signed`() {
-    for ((version, code) in listOf("0.1.0" to 1000, "0.0.9" to 9)) {
+    for ((version, code, ends) in listOf(Triple("0.1.0", 1000, "latest"), Triple("0.0.9", 9, "failed"))) {
       kept.clear()
       offers(signed(text(version, code)), version = version)
       val u = updater()
       u.ask("update.check")
       u.ask("update.install")
-      assertEquals(listOf("latest", null, null), u.now())
-      assertEquals(version, u.state()["named"])
+      assertEquals(listOf(ends, null, if (ends == "failed") "old" else null), u.now())
+      // a note from before this very version, as after an install by hand, is no answer
+      assertEquals(if (ends == "failed") listOf(null, null, null) else listOf(now, version, "2026-12-03"), u.state().let { listOf(it["at"], it["named"], it["dated"]) })
     }
     assertEquals(emptyList<String>(), asked.filter { it.endsWith(".apk") })
   }
@@ -355,6 +358,50 @@ class UpdaterTest {
     assertEquals(1, waiting!!.size)
     waiting!!.single()()
     assertEquals("found", u.now()[0])
+  }
+
+  @Test fun `a press during the daily look is heard, and comes after it`() {
+    fun during(u: Updater, vararg press: String): List<Any?> {
+      waiting = ArrayList()
+      now += 86_400_000L
+      u.opened()
+      for (p in press) assertEquals("checking", (u.ask(p)["value"] as Map<*, *>)["phase"])
+      while (waiting!!.isNotEmpty()) waiting!!.removeAt(0)()
+      waiting = null
+      return u.now()
+    }
+    val note = "/app-latest/mote-app.manifest"
+    // "check": that look is the answer, one request
+    assertEquals(listOf("found", "0.2.0", null), during(updater(), "update.check", "update.check"))
+    assertEquals(listOf(note), asked)
+    offers(signed(text("0.1.0", 1000)))
+    kept.clear()
+    assertEquals(listOf("latest", null, null), during(updater(), "update.check"))
+    offers(signed(text(), pair()))
+    assertEquals(listOf("failed", null, "signature"), during(updater(), "update.check"))
+    // not the day for a look: the press does its own
+    offers(signed(text()))
+    val u = updater()
+    kept["auto"] = "no"
+    asked.clear()
+    assertEquals(listOf("found", "0.2.0", null), during(u, "update.check"))
+    assertEquals(listOf(note), asked)
+    kept.remove("auto")
+    // the others run after it, also when it failed
+    answers[note] = Answer(500)
+    assertEquals(listOf("ready", "0.2.0", null), during(u, "update.install"))
+    assertEquals(0, phone.installed.size)
+    phone.busy = true
+    assertEquals(listOf("ready", "0.2.0", "busy"), during(u, "update.install"))
+    phone.busy = false
+    assertEquals(listOf("ready", "0.2.0", null), during(u, "update.install"))
+    assertEquals(1, phone.installed.size)
+    // it finds another one than the button named: that is offered, not fetched
+    offers(signed(text("0.3.0", 3000)), version = "0.3.0")
+    asked.clear()
+    assertEquals(listOf("found", "0.3.0", null), during(u, "update.install"))
+    assertEquals(listOf(note), asked)
+    assertEquals(1, phone.installed.size)
   }
 
   @Test fun `GitHub alone, over https`() {

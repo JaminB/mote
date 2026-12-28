@@ -12,6 +12,8 @@ import android.content.pm.PackageInstaller.SessionParams
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import watch.mote.updater.App
 import watch.mote.updater.Phone
@@ -19,10 +21,13 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** What Android knows of this app and of a file, and Android's own installer. */
-internal class AndroidPhone(private val app: MoteApp) : Phone {
+internal class AndroidPhone(private val app: MoteApp, private val front: () -> Front? = { null }) : Phone {
   private val packages = app.packageManager
+  private val main = Handler(Looper.getMainLooper())
 
   override val self by lazy { known(packages.getPackageInfo(app.packageName, KEYS)) }
   override fun look(file: File) = packages.getPackageArchiveInfo(file.path, KEYS)?.let(::known)
@@ -47,8 +52,21 @@ internal class AndroidPhone(private val app: MoteApp) : Phone {
     }
   }
 
+  /**
+   * Android ends this process hard, and the WebView may hold what the page wrote for up to a minute before it goes to disk. Closing the page
+   * makes it write at once (Chromium: LocalStorageImpl, OnNoBindings); it does not say when it has, so it gets [WRITES] more.
+   */
+  private fun settle() {
+    val gone = CountDownLatch(1)
+    main.post { front()?.aside(R.string.updating, R.string.back_to_page); gone.countDown() }
+    gone.await(10, TimeUnit.SECONDS)
+    Thread.sleep(WRITES)
+  }
+
   @SuppressLint("RequestInstallPackagesPolicy") // about Google Play, whose app has none of this
   override fun install(size: Long, fill: (OutputStream) -> Boolean, ended: (String?) -> Unit) {
+    fun back() = main.post { front()?.back() }
+    val over = { why: String? -> ended(why); back(); Unit }
     val installer = packages.packageInstaller
     for (old in installer.mySessions) try { installer.abandonSession(old.sessionId) } catch (_: SecurityException) { /* it has just ended */ }
     val asked = SessionParams(SessionParams.MODE_FULL_INSTALL).apply {
@@ -61,21 +79,27 @@ internal class AndroidPhone(private val app: MoteApp) : Phone {
       val id = installer.createSession(asked)
       installer.openSession(id).use { s ->
         val whole = s.openWrite("mote.apk", 0, size).use { to -> fill(to).also { s.fsync(to) } }
+        if (whole && !busy()) settle()
         val why = if (!whole) "signature" else if (busy()) "busy" else null
         if (why != null) {
           s.abandon()
-          return ended(why)
+          return over(why)
         }
-        InstallAnswer.waits = id to ended
+        InstallAnswer.waits = id to over
         val change = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0 // Android writes its answer into it
         s.commit(PendingIntent.getBroadcast(app, id, Intent(app, InstallAnswer::class.java), PendingIntent.FLAG_UPDATE_CURRENT or change).intentSender)
       }
     } catch (_: IOException) {
-      ended("space")
+      over("space")
+    } catch (e: RuntimeException) { // Android can refuse in many ways
+      back()
+      throw e
     }
   }
 
   private companion object {
+    const val WRITES = 3000L
+
     // Android 9 fills in the newer one for a file only when asked for both
     @Suppress("DEPRECATION")
     @SuppressLint("PackageManagerGetSignatures") // the newest system checks them itself; here they are only compared

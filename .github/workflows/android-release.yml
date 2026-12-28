@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
+      date: ${{ steps.version.outputs.date }}
       sha256: ${{ steps.app.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
@@ -64,6 +65,7 @@ jobs:
         run: |
           v=$(node scripts/app-release.mjs version)
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "date=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%d HEAD)" >> "$GITHUB_OUTPUT" # the same when it runs again
           echo "code=$(node scripts/app-release.mjs code "$v")" >> "$GITHUB_OUTPUT"
           case "$GITHUB_REF" in refs/tags/*)
             [ "$GITHUB_REF_NAME" = "app-v$v" ] || { echo "::error::tag $GITHUB_REF_NAME is not app-v$v"; exit 1; }
@@ -118,6 +120,7 @@ jobs:
     timeout-minutes: 30
     env:
       V: ${{ needs.build.outputs.version }}
+      DATE: ${{ needs.build.outputs.date }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -152,11 +155,11 @@ jobs:
           if MOTE_APP_KEYSTORE= bash android/sign.sh in/github.apk no.apk; then echo '::error::signed without a key'; exit 1; fi
           if node scripts/android-manifest.mjs "$tools" out/github.apk github release "$(printf '0%.0s' $(seq 64))"; then echo '::error::took another key'; exit 1; fi
           # the note, with a throwaway key as well
-          MOTE_APP_NOTE_KEY=$(cat "$keys/MOTE_APP_NOTE_KEY.txt") node scripts/app-release.mjs note out/github.apk "$V" > note
+          MOTE_APP_NOTE_KEY=$(cat "$keys/MOTE_APP_NOTE_KEY.txt") node scripts/app-release.mjs note out/github.apk "$V" "$DATE" > note
           cat note
           if node scripts/app-release.mjs check note; then echo '::error::took a note signed by somebody else'; exit 1; fi
           sed -n 's/^release-keys.txt //p' public > android/release-keys.txt
-          [ "$(node scripts/app-release.mjs check note out/github.apk)" = "$V" ]
+          [ "$(node scripts/app-release.mjs check note out/github.apk)" = "$V $DATE" ]
           if node scripts/app-release.mjs check note out/play.apk; then echo '::error::took a note about another file'; exit 1; fi
       - name: Let the emulator use the processor's virtualisation
         run: |
@@ -191,6 +194,7 @@ jobs:
       group: app-release-publish
     env:
       V: ${{ needs.build.outputs.version }}
+      DATE: ${{ needs.build.outputs.date }}
     steps: # each action by its commit: a tag of theirs can be moved
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,7 +230,7 @@ jobs:
       - name: Sign the note
         env:
           MOTE_APP_NOTE_KEY: ${{ secrets.MOTE_APP_NOTE_KEY }}
-        run: node scripts/app-release.mjs note "out/mote-$V.apk" "$V" > out/mote-app.manifest
+        run: node scripts/app-release.mjs note "out/mote-$V.apk" "$V" "$DATE" > out/mote-app.manifest
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

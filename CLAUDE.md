@@ -843,9 +843,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Updater code may exist only in `updater/` and `app/src/github`, never in `core/`, `src/main` or `src/play`; `scripts/play-clean.mjs` looks into the built files.
 * The app from GitHub updates itself (`Updater`): it looks when Mote is opened, at most once a day (a switch turns that off), fetches only after a press and
   installs only after another, never while something plays, is fetched or saved. In this order: the note's signature against
-  `android/release-keys.txt`; a version not older than one it has seen signed (kept with its signature, so an old note takes nothing back) and higher than its own;
+  `android/release-keys.txt`; a version not older than one it has seen signed (kept with its signature, so an old note takes nothing back) nor than itself, offered only when higher than its own;
   the file's size and SHA-256; its package name, certificate and version as Android reads them. Android then checks the certificate itself. Without both public
-  lines, and in debug builds, there is no updater. It cannot notice that somebody holds back news: **updates** shows the last answer.
+  lines, and in debug builds, there is no updater. It cannot notice that somebody holds back news: the same signed note, handed out again, looks like no news. **updates** shows the last answer and the day of the version it named.
+  Android kills the process for it, and the WebView may hold for a minute what the page wrote: the page is closed first, which makes it write, and
+  comes back when Android does not install (`Front`).
+  An installed app takes no line in the note that it does not know, except `x-<name> <text>` at the end, which it ignores: any new form of the note must respect that.
   `UpdaterTest` in `updater/` has every refusal; the one in `src/androidTestGithub` updates the app in the emulator, with throwaway keys and a server of its own.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
