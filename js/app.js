@@ -5407,6 +5407,7 @@ async function readFull (ask, file) {
   if (!plan) return
   const bmp = await createImageBitmap(new Blob([bytes], { type: plan.type }), { resizeWidth: plan.width, resizeQuality: 'high' })
   if (signal.aborted || !PV.img || !samePicture(tiny(PV.img), tiny(bmp))) return bmp.close()
+  Object.assign(PV.full, { width: bmp.width, height: bmp.height }) // its shape: a canvas is 300 x 150 until it is told, and would stretch the picture
   PV.full.getContext('bitmaprenderer').transferFromImageBitmap(bmp)
   PV.full.hidden = false // in the small one's box: nothing moves
 }
