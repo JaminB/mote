@@ -58,8 +58,8 @@ sealed interface Started {
   companion object {
     fun why(code: String): Why = when (code) {
       "library" -> Why.NO_LIBRARY
-      "busy", "running", "stopped" -> Why.STILL_BUSY // the last run, or another process, still holds the files
-      "storage" -> Why.STORAGE // the phone's storage or card does not answer
+      "busy", "running", "stopped", "hung", "timeout" -> Why.STILL_BUSY // the last run, or another process, still holds the files
+      "storage" -> Why.STORAGE // saving at the end did not come back
       else -> Why.OTHER
     }
 
@@ -122,8 +122,18 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
     return lib?.let { Started.stopped(it.stop()) }
   }
 
-  /** The bridge's own thread hangs on the storage: every further start fails too, and only the end of the process frees its port. */
-  fun hangs(why: Started.Failed) = why.code == "storage" && lib?.status()?.let(Json::readObject)?.get("state") == "stopping"
+  /**
+   * After a failure: the bridge does not come to its end, so every further start fails too, and only the end of the process
+   * frees its port. Gives it [LOOKS] looks with a [pause] between them: not on the main thread.
+   */
+  fun hangs(why: Started.Failed, pause: () -> Unit = { Thread.sleep(500) }): Boolean {
+    if (why.code !in setOf("storage", "hung", "timeout")) return false
+    repeat(LOOKS) {
+      if (lib?.status()?.let(Json::readObject)?.get("state") != "stopping") return false
+      pause()
+    }
+    return true
+  }
 
   /**
    * Blocks for as long as the library answers: a thread of its own. [gone] is called each time a bridge that ran no longer
@@ -152,6 +162,8 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
     val s = lib?.status()?.let(Json::readObject) ?: return null
     return if (s["state"] == "failed") Started.failure(s["error"]) else null
   }
+
+  private companion object { const val LOOKS = 20 }
 
   private fun runs(status: Map<String, Any?>?) = status?.get("state") in setOf("running", "restarting")
 }

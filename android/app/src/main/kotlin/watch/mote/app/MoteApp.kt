@@ -46,13 +46,15 @@ open class MoteApp : Application() {
   var onBridgeGone: (() -> Unit)? = null
   private var watched = false // worker's
 
-  fun openBridge(user: Any, then: (Started) -> Unit) = worker.execute {
+  /** hangs: nothing but the end of the process helps. */
+  fun openBridge(user: Any, then: (answer: Started, hangs: Boolean) -> Unit) = worker.execute {
     val r = keeper.open(user)
     if (r is Started.Running && !watched) {
       watched = true
       thread(name = "mote-bridge-watch", isDaemon = true) { keeper.watch { main.post { onBridgeGone?.invoke() } } }
     }
-    main.post { then(r) }
+    val hangs = r is Started.Failed && keeper.hangs(r)
+    main.post { then(r, hangs) }
   }
 
   /** The page is gone by then. With no screen left to say it on, a bridge that hangs takes the process with it. */
@@ -61,7 +63,6 @@ open class MoteApp : Application() {
     if (why != null && keeper.hangs(why)) main.post { if (onBridgeGone == null) end() }
   }
 
-  fun bridgeHangs(why: Started.Failed) = keeper.hangs(why)
   fun end() = Process.killProcess(Process.myPid())
 
   fun bridgeAlive() = keeper.alive()

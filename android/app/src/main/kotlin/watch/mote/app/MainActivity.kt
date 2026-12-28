@@ -76,13 +76,13 @@ class MainActivity : Activity() {
     root.removeAllViews()
     val wait = Runnable { root.addView(line(getString(R.string.starting))) } // a second or two needs no words
     root.postDelayed(wait, 3000)
-    app.openBridge(this) { r ->
+    app.openBridge(this) { r, hangs ->
       root.removeCallbacks(wait)
       if (isDestroyed) return@openBridge
       when (r) {
         is Started.Running -> show(r.pairing)
-        is Started.Failed -> if (app.bridgeHangs(r)) {
-          say(getString(R.string.storage_hangs), R.string.end) { finishAndRemoveTask(); app.end() }
+        is Started.Failed -> if (hangs) {
+          say(getString(R.string.bridge_hangs), R.string.end) { finishAndRemoveTask(); app.end() }
         } else say(when (Started.why(r.code)) {
           Started.Why.NO_LIBRARY -> getString(R.string.no_library)
           Started.Why.STILL_BUSY -> getString(R.string.bridge_busy)

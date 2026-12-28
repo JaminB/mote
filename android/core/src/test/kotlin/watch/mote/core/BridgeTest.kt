@@ -124,19 +124,25 @@ class BridgeTest {
     assertTrue(k.open("x") is Started.Running) // the user pressed "try again"
   }
 
-  @Test fun `a bridge that hangs is known from a stop that failed for the storage and never ended`() {
+  @Test fun `a bridge hangs when it does not come to its end within some looks`() {
     val lib = FakeLib()
     val k = keeper(lib)
     val storage = Started.Failed("storage", "words")
-    assertFalse(k.hangs(storage)) // none yet
+    var pauses = 0
+    val pause = { pauses++; Unit }
+    assertFalse(k.hangs(storage, pause)) // none yet
     k.open("x")
     assertNull(k.close("y"))
     lib.stops = failed("storage")
     assertEquals(storage, k.close("x"))
-    assertFalse(k.hangs(storage)) // given up, but ended
+    assertFalse(k.hangs(storage, pause)) // given up, but ended
     lib.state = "stopping"
-    assertTrue(k.hangs(storage))
-    assertFalse(k.hangs(Started.Failed("busy", "words")))
+    assertFalse(k.hangs(Started.Failed("busy", "words"), pause))
+    assertEquals(0, pauses)
+    for (code in listOf("storage", "hung", "timeout")) assertTrue(k.hangs(Started.Failed(code, "words"), pause))
+    pauses = 0
+    assertFalse(k.hangs(Started.Failed("timeout", "")) { if (++pauses == 3) lib.state = "stopped" }) // it only took its time
+    assertEquals(3, pauses)
     lib.stops = ""
     k.open("x")
     assertNull(k.close("x"))
@@ -151,7 +157,7 @@ class BridgeTest {
 
   @Test fun `each failure has its words`() {
     assertEquals(Started.Why.NO_LIBRARY, Started.why("library"))
-    for (c in listOf("busy", "running", "stopped")) assertEquals(Started.Why.STILL_BUSY, Started.why(c))
+    for (c in listOf("busy", "running", "stopped", "hung", "timeout")) assertEquals(Started.Why.STILL_BUSY, Started.why(c))
     assertEquals(Started.Why.STORAGE, Started.why("storage"))
     for (c in listOf("start", "panic", "config", "answer", "new")) assertEquals(Started.Why.OTHER, Started.why(c))
   }
