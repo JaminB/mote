@@ -139,6 +139,12 @@ class WorkTest : OnScreen() {
     FakeBridge.seen.clear()
     device.runOnMainSync { screen.finish() }
     until("the screen is still there") { screen.isDestroyed }
+    // leaving made Mote look at the downloads: an answer that comes only now would show them once more, right before the stop.
+    // After one more look the next is 15 s away.
+    Thread.sleep(1000)
+    FakeBridge.seen.clear()
+    until("it looks no more") { FakeBridge.seen.any { it.endsWith("/downloads") } }
+    Thread.sleep(1000)
     device.runOnMainSync { WorkService.shown = says }
     notes.single().notification.actions[0].actionIntent.send()
     until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
