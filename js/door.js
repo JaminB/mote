@@ -5,11 +5,6 @@ import { readCapped } from './plugin-net.js'
 import { doorOf } from './bridgeinfo.js'
 import { samePairing } from './pairlink.js'
 
-// Off until bridge 0.10.2 is out: a browser that was never paired cannot know whether its bridge has a door, so the button
-// would raise the browser's question for nothing. Until then a browser with DOOR_TRY = '1' in localStorage has the button;
-// the page never sets it. The key goes away with this constant.
-export const DOOR_OUT = false
-export const DOOR_TRY = 'mote:door-try'
 export const DOOR_PROOF = 'mote:door-proof'
 export const DOOR_NOTE = 'mote:door-note'
 
@@ -22,8 +17,8 @@ const DOOR_SYSTEMS = ['windows', 'linux-x64', 'linux-arm64']
 
 /** May this page ask at all? origin: its own; top: it is no frame; app: inside the Android app, which has its bridge. */
 export const mayAsk = ({ origin, top, app }) => origin === DOOR_ORIGIN && top === true && !app
-/** Is the button there? mark: what DOOR_TRY holds; platform: currentPlatform(): the bridge has a door on Windows and Linux only. */
-export const offersDoor = ({ mark = null, platform = null, out = DOOR_OUT, ...page }) => mayAsk(page) && (out || mark === '1') && DOOR_SYSTEMS.includes(platform)
+/** Is the button there? platform: currentPlatform(): the bridge has a door on Windows and Linux only. */
+export const offersDoor = ({ platform = null, ...page }) => mayAsk(page) && DOOR_SYSTEMS.includes(platform)
 
 /** An answer of the door -> { port, token }, or null for anything that is not exactly one. */
 export function readAnswer (text) {
@@ -207,7 +202,7 @@ export const DOOR_TEXT = {
   prompt: 'Your browser will ask whether mote.watch may reach programs on this device. Mote uses that only to talk to its bridge.',
   unsure: 'Your browser may ask whether mote.watch may reach programs on this device. Mote uses that only to talk to its bridge.',
   looking: 'Looking for the bridge…',
-  none: 'No bridge found on this computer. Start it, or open its pairing link: the link always works.',
+  none: 'No bridge answered. It has to run, be 0.10.2 or newer, and have shown its notice in a browser that is already connected. Or open its pairing link here: the link always works.',
   denied: 'This browser does not let mote.watch reach programs on this device, so Mote cannot find the bridge. Allow it in the site’s settings, left of the address, or open the bridge’s link.',
   conflict: 'Two programs on this computer answered as the bridge. Open the bridge’s link to choose.',
   ask: 'A program on this computer answers as the bridge, with another pairing than this browser had. Connect only if you made a new pairing. If not, open the bridge’s link.',

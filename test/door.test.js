@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import {
-  DOOR_OUT, DOOR_TRY, DOOR_PROOF, DOOR_NOTE, noteStore, noticeNews, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
+  DOOR_PROOF, DOOR_NOTE, noteStore, noticeNews, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
   decide, afterPress, fitsProof, awaitNew, mayRestore, tokenSum, proofStore, strayTab, overPart, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
 } from '../js/door.js'
 import { doorOf } from '../js/bridgeinfo.js'
@@ -26,23 +26,17 @@ describe('who may ask', () => {
     expect(mayAsk(here)).toBe(true)
     for (const x of [{ top: false }, { app: true }, { origin: 'https://jaminb.github.io' }, { origin: 'http://127.0.0.1:8080' }, { origin: 'http://mote.watch' }, { origin: 'null' }]) expect(mayAsk({ ...here, ...x })).toBe(false)
   })
-  it('until 0.10.2 is out the button is there only with the mark set by hand', () => {
-    expect(DOOR_OUT).toBe(false)
+  it('the button is there on Windows and Linux, where a bridge can have a door', () => {
     const on = { ...here, platform: 'windows' }
-    expect(offersDoor(on)).toBe(false)
-    for (const mark of ['', '0', 'true', null]) expect(offersDoor({ ...on, mark })).toBe(false)
-    expect(offersDoor({ ...on, mark: '1' })).toBe(true)
-    expect(offersDoor({ ...on, out: true })).toBe(true)
-    for (const platform of ['linux-x64', 'linux-arm64']) expect(offersDoor({ ...on, platform, mark: '1' })).toBe(true)
-    for (const platform of ['macos', 'android', 'ios', null]) expect(offersDoor({ ...on, platform, mark: '1' })).toBe(false)
-    for (const x of [{ top: false }, { app: true }, { origin: 'https://jaminb.github.io' }]) expect(offersDoor({ ...on, ...x, mark: '1' })).toBe(false)
+    for (const platform of ['windows', 'linux-x64', 'linux-arm64']) expect(offersDoor({ ...on, platform })).toBe(true)
+    for (const platform of ['macos', 'android', 'ios', null, undefined]) expect(offersDoor({ ...on, platform })).toBe(false)
+    for (const x of [{ top: false }, { app: true }, { origin: 'https://jaminb.github.io' }]) expect(offersDoor({ ...on, ...x })).toBe(false)
   })
-  it('the page never sets the mark, and only app.js imports the door client', () => {
+  it('the mark of the time before 0.10.2 is gone, and only app.js imports the door client', () => {
     const files = [...readdirSync('js').map(f => 'js/' + f), 'remote/remote.js', 'sw.js', 'index.html', 'remote/index.html']
     const src = f => readFileSync(f, 'utf8')
-    for (const f of files) expect(src(f), f).not.toMatch(/setItem\((DOOR_TRY|'mote:door-try')/)
+    for (const f of files) expect(src(f), f).not.toMatch(/DOOR_TRY|mote:door-try/)
     expect(files.filter(f => /['"][./]*(js\/)?door\.js['"]/.test(src(f)))).toEqual(['js/app.js'])
-    expect(DOOR_TRY).toBe('mote:door-try')
   })
   it('only app.js can say that the notice was seen: no plugin, no remote', () => {
     const files = [...readdirSync('js').map(f => 'js/' + f), 'remote/remote.js']
@@ -348,6 +342,7 @@ describe('the words', () => {
     expect(doorPart('looking', 'prompt')).toEqual({ text: DOOR_TEXT.prompt, button: 'connect', busy: true })
     expect(doorPart('looking', 'granted').text).toBe(DOOR_TEXT.looking)
     expect(doorPart('none', 'granted')).toEqual({ text: DOOR_TEXT.none, button: 'connect', busy: false })
+    for (const why of ['has to run', '0.10.2 or newer', 'shown its notice', 'the link always works']) expect(DOOR_TEXT.none).toContain(why) // a silent door says nothing of the reason
     expect(doorPart('conflict', 'granted').text).toBe(DOOR_TEXT.conflict)
     expect(doorPart('ask', 'granted')).toEqual({ text: DOOR_TEXT.ask, button: 'take', busy: false })
     for (const p of ['granted', 'prompt', null]) expect(doorPart('other', p)).toEqual({ text: DOOR_TEXT.other, button: 'again', busy: false })

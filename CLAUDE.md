@@ -56,8 +56,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    or loaded as a page file: it lives only in IndexedDB and runs only in the sandbox (rule 10). The
    database is opened without a version and upgraded by one only when a store is missing (`idb.js`,
    tested from an older database keeping its data). The old single blob
-   `mote:library:v1` is read for migration only. `mote:door-try` is read and never written by the page: `1`, set by hand or by a
-   test script, shows the button of `door.js` while `DOOR_OUT` there is false. It goes away together with that constant when bridge 0.10.2 is out. `mote:door-proof` (`proofStore` in
+   `mote:library:v1` is read for migration only. `mote:door-proof` (`proofStore` in
    `door.js`; never synced or exported) is the proof of the last new pairing made in this browser, 64 hex letters: written right after the 202, read by every tab before a press, without a time limit. It
    goes only when the bridge of an accepted link has answered, an answer that fits it has connected, or a newer pairing takes its place.
    `mote:door-note` (`noteStore`, the same way) is the `tokenSum` of the bridge whose notice was shown here and not answered yet, never the token; it goes with **ok** or **turn it off**. In `sessionStorage`, for
@@ -877,9 +876,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 * **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
-* **The page's part of the door** was run in headless Chrome and Edge only, with a stand-in bridge and door, the built files handed to the
-  browser as mote.watch. That look is run by hand; the wiring in `app.js` (what the notice asks, what a press leads to) is covered by nothing in CI. Never with a real bridge, in a window, in Firefox or Safari, nor through the browser's own question answered by a
-  person. Whether asking three ports at once raises one question or three was not measured. A paired page
+* **The page's part of the door** was run in headless Chrome and Edge with a stand-in bridge and door, the built files handed to the
+  browser as mote.watch, and on 2026-12-28 by hand with a real bridge in Chrome 159 and Edge 159 on Windows (all seven steps passed). Both are run by hand; the wiring in `app.js` (what the notice asks, what a press leads to) is covered by nothing in CI. Never on Linux with a real bridge, in Firefox or Safari, or with two accounts on one computer. Whether asking three ports at once raises one question or three was not measured. A paired page
   that lost its bridge asks only on a press (issue 173 says what that loses). A tab whose pairing another tab undid or
   made anew says so (`strayTab`, `overPart`: **reload** once the other tab is connected, else that the pairing was ended; told over the BroadcastChannel `mote:over` by the token's sum, never by the storage event). It never
   reloads by itself; a link opened in another tab changes nothing for it.

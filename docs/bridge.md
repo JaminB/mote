@@ -50,7 +50,7 @@ If you downloaded the macOS file with a browser instead, macOS blocks it. Clear 
 ### Browsers that connect by themselves
 
 > [!NOTE]
-> In bridge 0.10.2, on Windows and Linux, and not released yet. It has only passed automatic tests; it has not been run with real browsers and two accounts. Until 0.10.2 is out the page does not show the button named here.
+> From bridge 0.10.2 on, on Windows and Linux. It has been run by hand in Chrome 159 and Edge 159 on Windows. By hand it has not been tried on Linux, in Firefox, or with two accounts on one computer.
 
 A page of `https://mote.watch` in any browser of **your** user account can get the pairing from the bridge on the same computer, without the link. It is on by default, but it opens only after a page here has told you about it: a page that is paired already shows a notice at its top, with **ok** and **turn it off** on it. It stays there, also after a reload, until you press one of them. It counts as seen once it has been on the screen for 3 seconds with nothing of the page over it, or once you press **ok**. The bridge listens for it on your own computer only (port 16683, 21683 or 26683), and asks the system whose program is connecting: a program of another account on this computer gets nothing, and neither does one the system says nothing certain about. It does not work while the bridge runs as root or as administrator. A web shield or proxy that runs as the system makes it refuse too; use the link then.
 

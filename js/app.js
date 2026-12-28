@@ -41,7 +41,7 @@ import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, 
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
-import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
+import { DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
 import { linkKeeper, samePairing, linkQuestion, LINK_TEXT } from './pairlink.js'
 import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
@@ -2059,7 +2059,7 @@ function startedButton () {
 const PROOF = proofStore(localStorage)
 const D = { state: '', answer: null, perm: null, permission: null, run: 0, cancel: null, old: null, undo: null, linked: null, trying: null }
 const thisPage = () => ({ origin: location.origin, top: window.top === window, app: !!HOST, lan: overLan(location) })
-const doorOffered = () => engine.mode !== 'bridge' && (offersDoor({ ...thisPage(), platform, mark: localStorage.getItem(DOOR_TRY) }) || (D.state !== '' && mayAsk(thisPage())))
+const doorOffered = () => engine.mode !== 'bridge' && (offersDoor({ ...thisPage(), platform }) || (D.state !== '' && mayAsk(thisPage())))
 const doorPermission = () => (D.perm ||= readPermission(d => navigator.permissions.query(d)).then(p => { D.permission = p; p.onchange(() => { if (D.state === 'denied' && p.state !== 'denied') D.state = ''; drawDoor() }); return p }))
 const doorGet = (url, o) => fetch(url, o)
 function doorBox () {
