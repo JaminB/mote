@@ -15,7 +15,7 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **home**: continue (what you are part way through, and the next episode), recently added and recently played.
 - **movies**: all, unwatched, collections (a torrent of several films), other videos, and the **needs a look** and **no details** tabs when they have something.
 - **shows**: all, unwatched, then each show by season and episode.
-- **music**: artists and albums.
+- **music**: artists, albums and your playlists (below).
 - **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
 - **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
@@ -84,9 +84,20 @@ On an item's page:
 
 A wrong match is still possible when the site's answer holds only an unrelated work of the same name and year (the one you have is not in it): **edit** the title, or **pick a match**.
 
+## Playlists
+
+**playlists**, in music, holds the lists you make. **new playlist** asks for a name and opens the list. Its picture is made of the first four different album covers in it, or of one cover while there are fewer.
+
+- **Move a song** by the grip at the start of its row. With the keyboard: `Space` on the grip picks the row up, the arrow keys move it, `Space` drops it, `Escape` puts it back. A phone shows no grips.
+- **rename** and **delete** are on the list's page. Deleting asks first, and removes the list from every browser that shares this library. The songs stay in the library.
+- A song whose torrent you removed keeps its row and says **not in this library**. **add it back** adds the torrent again and opens its page. The song can play once its list of files has arrived, so somebody has to share the torrent.
+- A song that only a linked library has says which one. Playing it adds its torrent to yours.
+
+Your lists are part of the library: with the bridge every paired browser has them, and a library file saves them under **edits**. If two browsers change the same list at the same moment, one of the two changes is lost. There can be 200 lists of 1,000 songs each, as far as the browser's storage has room. When it has none, the page says so: such a list is gone when you close the page, unless you use the bridge.
+
 ## What it does not do
 
 - It does not scan folders on your disk: only torrents you open.
-- There are no playlists or collections you make yourself; collections come from torrents.
+- There are no collections you make yourself; they come from torrents.
 - Lookups are not offered for collections or artists, Apple Books is not offered in **pick a match**, and you cannot type a site's id.
 - Chapter marks are read only from `.m4b`/`.mp4` files' Nero-style chapter list, not from an MP3's `CHAP` frames.

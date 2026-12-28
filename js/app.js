@@ -33,6 +33,8 @@ import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridg
 import { openIdb } from './idb.js'
 import { BOX_ONLY } from './front.js'
 import { MANIFEST } from './db.js'
+import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
+import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, gripKey } from './listview.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
@@ -1156,6 +1158,7 @@ const pathText = (p, label = 'Copy location') => h('span', { class: 'kpath' },
   h('code', { class: 'mono' }, p), ' ', h('button', { class: 'link', type: 'button', 'aria-label': label + ': ' + p, onclick: () => copyText(p, 'Location copied') }, 'copy'))
 
 // A yes/no dialog. buttons: [{ label, run, danger }]; resolves when one runs or the dialog closes.
+// -> close()
 function confirmBox (title, body, buttons) {
   const close = modal(h('h3', {}, title), ...body,
     h('div', { class: 'foot' }, h('span', {}),
@@ -1163,6 +1166,7 @@ function confirmBox (title, body, buttons) {
         h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? 'cancel' : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
         ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', id: b.id || null, data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
+  return close
 }
 
 // "drop cached data": the cache only. The library entry, the magnet and kept files stay.
@@ -2012,7 +2016,7 @@ async function fillArt () {
   }))
 }
 const KIND_LABEL = { movie: 'movie', series: 'series', episode: 'episode', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', other: 'files' }
-const SECTION_VIEWS = new Set(['home', 'about', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'audiobooks', 'book', 'files', 'disk'])
+const SECTION_VIEWS = new Set(['home', 'about', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'playlist', 'audiobooks', 'book', 'files', 'disk'])
 const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
@@ -2377,6 +2381,7 @@ function showSection (r, { quiet = false } = {}) {
     case 'music': kids = musicView(c, r.query); break
     case 'artist': kids = artistView(c, r.id); break
     case 'album': kids = albumView(c, r.id); break
+    case 'playlist': kids = playlistView(r.id); break
     case 'audiobooks': kids = booksView(c, r.query); break
     case 'book': kids = bookView(c, r.id); break
     case 'files': kids = filesView(items); break
@@ -2403,6 +2408,7 @@ const rerender = () => route()
 let refreshTimer = null
 lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshSection, 300) })
 function refreshSection (force = false) {
+  if (LV.held) return // a playlist's row is being moved: drawn when it is let go (dropRow)
   if (force) clearTimeout(refreshTimer)
   const r = pageRoute()
   if (!REFRESH_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
@@ -3180,9 +3186,10 @@ function musicView (c, query) {
   const look = mediaLook('music')
   const nf = noDetails('music')
   const tabs = st.tabs.filter(t => t === st.tab || (t === 'look' ? look.length : t === 'nf' ? nf.length : true))
-  listNav('music', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' ? [] : st.sorts }, { look: lookTab(look), nf: missingTab(nf.length) })
+  listNav('music', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' || st.tab === 'playlists' ? [] : st.sorts }, { look: lookTab(look), nf: missingTab(nf.length) })
   if (st.tab === 'look') return lookList(look)
   if (st.tab === 'nf') return noDetailsList('music', nf)
+  if (st.tab === 'playlists') return playlistsView()
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
     return [heading('albums', list.length), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
@@ -3250,6 +3257,189 @@ function albumVersionRow (v) {
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, albumVersionLine(v)),
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
+}
+
+/* ---- playlists (listview.js: what is said and drawn of one; library.js keeps them) ---- */
+
+// rows: a list's rows (rowsOf), until the library or a linked one changes. held: the row being moved, { id, entry, row, from, at, by, y }
+const LV = { key: null, rows: new Map(), held: null }
+function listRows (id) {
+  const k = [SRC.loud, SRC.seen, listsKey(), PL.rev, BI.rev, MI.rev].join('|')
+  if (LV.key !== k) { LV.key = k; LV.rows.clear() }
+  if (!LV.rows.has(id)) LV.rows.set(id, rowsOf(lib.playlist(id)?.songs || [], { mine: localCat(), whole: wholeCat(), entry: hh => lib.get(hh) }))
+  return LV.rows.get(id)
+}
+function mosaicOf (rows, name, cls) {
+  const pics = mosaic(rows)
+  if (!pics.length) return h('div', { class: cls + ' mosaic none', 'aria-hidden': 'true' }, h('span', {}, letterOf(name)))
+  if (pics.length === 1) return h('div', { class: cls, ...artProps(pics[0].th, pics[0].id) })
+  return h('div', { class: cls + ' mosaic' }, pics.map(p => h('div', { class: 'pic', ...artProps(p.th, p.id) })))
+}
+const waitingNote = () => { const line = waitingLine(lib.playlistState().waiting); return line && h('p', { class: 'notice' }, line) }
+
+// The user's own, whatever library the views are narrowed to
+function playlistsView () {
+  const lists = lib.playlists()
+  return [
+    heading('playlists', lists.length),
+    waitingNote(),
+    h('div', { class: 'grid sq' },
+      h('div', { class: 'tile sq newlist' }, h('button', { class: 'ptile', type: 'button', data: { k: 'newlist' }, onclick: () => newPlaylist() },
+        h('div', { class: 'art' }, icon('plus')), h('div', { class: 't' }, 'new playlist'))),
+      lists.map(l => {
+        const rows = listRows(l.id)
+        return h('div', { class: 'tile sq' }, h('a', { href: href.playlist(l.id), data: { k: 'pl:' + l.id } },
+          mosaicOf(rows, l.name, 'art'), h('div', { class: 't', dir: 'auto' }, l.name), h('div', { class: 's' }, listLine(rows))))
+      }))
+  ]
+}
+
+function playlistView (id) {
+  const back = h('a', { class: 'back', href: href.list('music', { f: 'playlists' }) }, icon('back'), ' playlists')
+  const l = lib.playlist(id)
+  if (!l) return [back, h('h1', { class: 'display' }, 'playlist'), empty(PLAYLIST_TEXT.gone)]
+  const rows = listRows(id)
+  return [
+    back,
+    h('section', { class: 'detail album' },
+      mosaicOf(rows, l.name, 'dart sq'),
+      h('div', { class: 'dmain' },
+        h('h1', { class: 'display', dir: 'auto' }, l.name),
+        h('p', { class: 'small' }, listLine(rows)),
+        waitingNote(),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'pl-rename' }, onclick: () => renameList(id) }, 'rename'),
+          // data-pad="no": what is lost for good is the owner's own press, never a remote's
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'pl-delete', pad: 'no' }, onclick: () => deleteList(id) }, 'delete')))),
+    rows.length > 0 && h('div', { class: 'list plist' }, rows.map(r => playlistRow(id, r)))
+  ]
+}
+function playlistRow (id, r) {
+  const { artist, album } = r
+  const note = rowNote(r, r.state === 'far' ? badgeFor({ refs: [r] }) : '')
+  const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone'), data: { ref: key(r.h, r.i), entry: r.id } },
+    h('button', { class: 'ib grip', type: 'button', 'aria-label': 'Move ' + r.title, title: 'Drag to move', data: { k: 'grip:' + r.id }, onkeydown: ev => gripPressed(ev, id, r, row), onpointerdown: ev => dragRow(ev, id, r, row), onblur: () => { if (LV.held?.by === 'keys') dropRow(false) } }, icon('grip')),
+    h('span', { class: 'num' }, r.at + 1),
+    h('div', { class: 'ficon audio', ...artProps(album?.th, album?.id) }, !album?.th && icon('audio')),
+    h('div', { class: 'rmain' },
+      plays(r)
+        ? h('button', { class: 'rt', type: 'button', dir: 'auto', title: 'Play from here', data: { k: 't:' + r.id }, onclick: () => openFile(r.h, r.i) }, r.title)
+        : h('span', { class: 'rt', dir: 'auto' }, r.title),
+      h('div', { class: 'rs' }, artist && h('span', { dir: 'auto' }, artist), note && h('span', {}, note),
+        // data-pad="no", as addButton: bringing a torrent into the library is the owner's own press
+        r.state === 'gone' && h('button', { class: 'link', type: 'button', 'aria-label': 'add back the torrent of ' + r.title, data: { k: 'back:' + r.id, pad: 'no' }, onclick: () => addBack(r.h) }, 'add it back'))),
+    album ? h('a', { class: 'al', href: href.album(album.artistId, album.id), data: { k: 'al:' + r.id } }, album.title) : h('span', { class: 'al' }),
+    h('time', { class: 'dur' }, r.dur ? fmtTime(r.dur) : ''))
+  return row
+}
+// The info-hash is enough, as in a share link: its page fetches the list of files, and the row plays once that is known.
+function addBack (hh) {
+  lib.upsert(hh, { n: '', tr: libraryTrackers(null, []) })
+  lib.touch(hh)
+  location.hash = href.torrent(hh)
+}
+
+/* moving a row: by the grip, dragged or with the keyboard (listview.js gripKey) */
+// The others go round it: a row taken out of the page, even for a moment, loses the focus and the pointer.
+function shiftRow (row, to) {
+  let at = [...row.parentElement.children].indexOf(row)
+  for (; at < to; at++) row.before(row.nextElementSibling)
+  for (; at > to; at--) row.after(row.previousElementSibling)
+}
+function gripPressed (ev, id, r, row) {
+  const m = LV.held
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return
+  const to = gripKey(ev.key, m, { at: r.at, n: row.parentElement.children.length, name: r.title })
+  if (!to) return
+  ev.stopPropagation() // the player's own keys are the same ones
+  if (ev.key !== 'Tab') ev.preventDefault()
+  if (!m) { LV.held = { id, entry: r, row, by: 'keys', ...to.held }; row.classList.add('held') } else if (to.held) {
+    m.at = to.held.at
+    if (to.act === 'move') { shiftRow(row, m.at); row.scrollIntoView({ block: 'nearest' }) }
+  } else dropRow(to.act === 'drop')
+  say(to.say)
+}
+function dragRow (ev, id, r, row) {
+  if (ev.button !== 0 || !ev.isPrimary || LV.held) return
+  const grip = ev.currentTarget
+  const m = LV.held = { id, entry: r, row, from: r.at, at: r.at, by: 'pointer', y: ev.clientY }
+  row.classList.add('held')
+  grip.setPointerCapture(ev.pointerId)
+  const over = new AbortController()
+  const end = keep => {
+    over.abort()
+    if (LV.held !== m) return
+    if (m.at !== m.from) say(keep ? `${r.title}: ${m.at + 1} of ${row.parentElement?.children.length ?? m.at + 1}` : r.title + ' put back')
+    dropRow(keep)
+  }
+  grip.addEventListener('pointermove', e => { if (e.pointerId === ev.pointerId) m.y = e.clientY }, { signal: over.signal })
+  grip.addEventListener('pointerup', e => { if (e.pointerId === ev.pointerId) end(true) }, { signal: over.signal })
+  grip.addEventListener('lostpointercapture', () => end(false), { signal: over.signal })
+  const follow = () => {
+    if (LV.held !== m) return over.abort()
+    if (!row.isConnected) return end(false)
+    const band = padBand()
+    const by = m.y < band.top + 40 ? -10 : m.y > band.bottom - 40 ? 10 : 0
+    if (by) scrollBy({ top: by, behavior: 'instant' })
+    for (;;) {
+      const up = row.previousElementSibling?.getBoundingClientRect(); const down = row.nextElementSibling?.getBoundingClientRect()
+      const d = up && m.y < up.top + up.height / 2 ? -1 : down && m.y > down.top + down.height / 2 ? 1 : 0
+      if (!d) break
+      shiftRow(row, m.at += d)
+    }
+    requestAnimationFrame(follow)
+  }
+  requestAnimationFrame(follow)
+}
+// keep: it stays where it is now; else it returns to where it was
+async function dropRow (keep) {
+  const m = LV.held
+  if (!m) return
+  LV.held = null
+  m.row.classList.remove('held')
+  if (keep && m.at !== m.from) await changeList(lib.moveInPlaylist(m.id, { at: m.from, h: m.entry.h, i: m.entry.i }, m.at))
+  else refreshSection(true)
+}
+addEventListener('hashchange', () => { LV.held = null })
+
+// Every change to a list: a refusal is said in its own words, and the page shows what is so now.
+async function changeList (change) {
+  const res = await change
+  if (!res.ok) toast(res.text, 'bad')
+  refreshSection(true)
+  return res
+}
+function askListName (title, value, label, run) {
+  const name = h('input', { id: 'pl-name-q', type: 'text', value, maxlength: PLAYLIST_LIMITS.name, autocomplete: 'off' })
+  const go = () => run(name.value)
+  const close = confirmBox(title, [h('label', { class: 'field', for: 'pl-name-q' }, 'name ', name)], [{ label, run: go }])
+  name.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); close(); go() } })
+  name.focus(); name.select()
+}
+function newPlaylist (songs = []) {
+  askListName('new playlist', '', 'make', async name => {
+    const res = await changeList(lib.createPlaylist(name, songs))
+    if (res.ok) location.hash = href.playlist(res.id)
+  })
+}
+const renameList = id => askListName('rename playlist', lib.playlist(id)?.name || '', 'rename', name => changeList(lib.setPlaylistName(id, name)))
+function deleteList (id) {
+  const l = lib.playlist(id)
+  if (!l) return refreshSection(true)
+  confirmBox('delete playlist?', [h('p', { dir: 'auto' }, l.name), h('p', {}, 'It goes from every browser that shares this library. Its songs stay in the library.')], [{
+    label: 'delete',
+    danger: true,
+    padNo: true,
+    run: async () => {
+      const res = await lib.deletePlaylist(id)
+      if (!res.ok) return toast(res.text, 'bad')
+      toast('Playlist deleted')
+      if (pageRoute().id !== id) return
+      putPage(href.list('music', { f: 'playlists' })) // back does not lead to a page that is gone
+      route()
+      view.focus({ preventScroll: true })
+    }
+  }])
 }
 
 /* ---- audiobooks ---- */

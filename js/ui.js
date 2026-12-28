@@ -39,6 +39,9 @@ const PATHS = {
   folder: 'M3 5h7l2 2h9v12H3z',
   back: 'M15 5 8 12l7 7-1.4 1.4L5.2 12l8.4-8.4z',
   trash: 'M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z',
+  // six dots: a row is moved by it
+  grip: 'M8 4h3v3H8zM13 4h3v3h-3zM8 10.5h3v3H8zM13 10.5h3v3h-3zM8 17h3v3H8zM13 17h3v3h-3z',
+  plus: 'M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z',
   link: 'M10.6 13.4a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 1.4 1.4 1-1a2 2 0 1 1 2.9 2.9l-3 3a2 2 0 0 1-2.9 0zM13.4 10.6a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1-1.4-1.4-1 1a2 2 0 1 1-2.9-2.9l3-3a2 2 0 0 1 2.9 0z',
   text: 'M5 4h14v3h-1V6h-5v12h2v1H9v-1h2V6H6v1H5z',
   series: 'M3 6h18v12H3zM8 21h8v-1.5H8z',
