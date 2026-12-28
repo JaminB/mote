@@ -9,6 +9,7 @@
 #[macro_use]
 mod log;
 mod api;
+mod browser;
 mod cache;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
 mod door;
@@ -336,16 +337,7 @@ impl Flags {
 /// The address other devices on the LAN would use to reach us (UDP "connect" sends nothing).
 /// Opens the pairing link in the default browser. Failure is fine: the link is printed too.
 fn open_page(link: &str) {
-    // Termux (Android) has its own opener; the generic ones are usually absent there.
-    #[cfg(target_os = "android")]
-    if std::process::Command::new("termux-open-url")
-        .arg(link)
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        return;
-    }
-    let _ = open::that(link);
+    let _ = browser::open(link);
 }
 
 pub(crate) fn lan_ip() -> Option<std::net::IpAddr> {

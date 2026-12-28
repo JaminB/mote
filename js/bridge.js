@@ -73,12 +73,12 @@ const quietTabs = () => { tabs?.close(); tabs = null; heard = 0 }
 const long = new Set() // what ends each long request under way
 // keep: the browser still saves a file from the bridge, which stops sending when no page is in touch: the stream stays.
 export function putAway (keep = false) {
-  away = true; if (!keep) settle(); quietTabs()
+  away = true; if (!keep) settle(); quietTabs(); overs?.close(); overs = null
   const n = long.size
   for (const end of [...long]) end()
   return n
 }
-export function comeBack () { away = false; settle() }
+export function comeBack () { away = false; settle(); if (onOver) hearOver(onOver) }
 const never = () => new Promise(() => {})
 // run(signal) -> a long request; outer: the caller's signal
 async function longRun (run, outer) {
@@ -97,6 +97,22 @@ export function pair (port, token) {
   if (!/^\d{2,5}$/.test(port) || !/^[0-9a-f]{32}$/.test(token)) throw new Error('bad bridge pairing link')
   localStorage.setItem(KEY, JSON.stringify({ port, token }))
 }
+const savedNow = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null') } catch { return null } }
+/** This browser's pairing ({ port, token }), or null. */
+export const savedPairing = () => HOST ? null : savedNow()
+// Another tab says that a pairing is over: { sum, how }, the sum of its token (door.js tokenSum) and how (overPart). A channel, never the storage event: that
+// one also comes when a link was opened, and two tabs with two bridges go on side by side. Closed while the page is put aside.
+let overs = null; let onOver = null
+export function hearOver (fn) {
+  onOver = fn
+  if (HOST || away || overs || !globalThis.BroadcastChannel) return
+  overs = new BroadcastChannel('mote:over'); overs.onmessage = ev => onOver(ev.data)
+}
+export const sayOver = (sum, how) => { overs?.postMessage({ sum, how }) }
+/** The token of the bridge this page uses now, or null. */
+export const liveToken = () => HOST ? null : cfg?.base.split('/').pop() ?? null
+/** Puts back what savedPairing() gave: null forgets it. */
+export const restorePairing = was => { if (HOST) return; if (was) localStorage.setItem(KEY, JSON.stringify(was)); else localStorage.removeItem(KEY) }
 export const forgetPairing = () => { if (!HOST) localStorage.removeItem(KEY); cfg = null }
 export const paired = () => !!HOST || !!localStorage.getItem(KEY)
 
@@ -330,7 +346,10 @@ export const resumeAll = () => call('/downloads/resume', { method: 'POST' })
 // update.rs: answers at once with the run's state; GET /bridge follows it
 export const update = () => pcall('/update', { method: 'POST' })
 // a new token: every page pairs again (the bridge opens its new link on its own computer)
-export const rotatePairing = () => pcall('/pairing/rotate', { method: 'POST' })
+// close: browsers on its computer no longer get the pairing by themselves either (0.10.2, only where `door` is an object)
+export const rotatePairing = (close = false) => pcall('/pairing/rotate', close ? { ...json({ door: false }), method: 'POST' } : { method: 'POST' })
+/** The choice about the door, { on } and/or { told: true } (0.10.2); the answer is info()'s. Only app.js asks: never a plugin or a remote. */
+export const setDoor = body => pcall('/door', json(body))
 
 // The viewing lease (js/viewing.js decides it): what this page's players show. A bridge before 0.6
 // answers 404; nothing is sent again on that connection (cfg is made anew whenever one opens, so another
@@ -393,9 +412,9 @@ async function pcall (path, init, bytes = false) {
     const r = await fetch(cfg.base + path, init)
     if (!r.ok) {
       const text = await r.text().catch(() => '')
-      let why = ''
-      try { const w = JSON.parse(text)?.why; if (typeof w === 'string') why = w.slice(0, 32) } catch { /* not JSON: no reason word */ }
-      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why })
+      let why = ''; let doorShut = false
+      try { const j = JSON.parse(text); if (typeof j?.why === 'string') why = j.why.slice(0, 32); doorShut = j?.door === false } catch { /* not JSON: no reason word */ }
+      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why, doorShut })
     }
     if (r.status === 204) return null
     const b = await whole(r, beat)
