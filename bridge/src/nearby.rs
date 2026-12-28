@@ -1786,7 +1786,10 @@ impl Nearby {
         self.sweep(now);
         // a bridge that was just allowed still gets its yes
         let allowed = self.asks.iter().any(|a| a.pk == k.pk && !a.open());
-        if !(self.data.asks || allowed) || !self.shown_on(nets, src) {
+        // hidden since: a request already here goes on, for the address it came from
+        let known = self.asks.iter().any(|a| a.pk == k.pk && a.ip == src);
+        let reached = self.shown_on(nets, src) || (known && on_link(nets, src).is_some());
+        if !(self.data.asks || allowed) || !reached {
             return nothing();
         }
         if k.hpk != self.key.pk {
@@ -4122,14 +4125,43 @@ mod tests {
         n.data.asks = false;
         assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Off);
         n.data.asks = true;
-        n.data.visible = false;
+        n.data.hide(&["192.168.1.0/24".into()]);
         assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Off);
-        n.data.visible = true;
+        n.data.show_on("192.168.1.0/24");
         assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Reveal);
         assert_eq!(turn(&mut n, &mut a, 1, "192.168.1.33"), Step::Wait);
         n.drop_requests();
         assert_eq!(n.asking(2), 0);
         assert_eq!(turn(&mut n, &mut a, 2000, "192.168.1.33"), Step::Silent);
+    }
+
+    #[test]
+    fn a_request_on_screen_goes_on_after_hide_and_nobody_else_gets_in() {
+        let src = "192.168.1.33";
+        for hide_first in [true, false] {
+            let mut n = host();
+            let mut a = asker(&n);
+            assert_eq!(turn(&mut n, &mut a, 0, src), Step::Reveal);
+            assert_eq!(turn(&mut n, &mut a, 1, src), Step::Wait);
+            let r = rid(&mut n, 2);
+            let hide = |n: &mut Nearby| n.data.hide(&["192.168.1.0/24".into()]);
+            if hide_first {
+                hide(&mut n);
+                assert_eq!(turn(&mut n, &mut a, 3, src), Step::Wait);
+            }
+            n.answer(4, 1, &verdict(&r, true, false), saved).unwrap();
+            hide(&mut n);
+            // a stranger, and the request's own body from elsewhere
+            let mut b = asker(&n);
+            assert_eq!(turn(&mut n, &mut b, 5, src), Step::Off);
+            assert_eq!(turn(&mut n, &mut b, 5, "192.168.1.34"), Step::Off);
+            for from in ["192.168.1.34", "192.168.2.33", "192.168.1.20"] {
+                assert_eq!(n.knock(5, ip(from), &home(), &body(&a)).0, 404, "{from}");
+            }
+            // this computer has left the network it asked on
+            assert_eq!(n.knock(5, ip(src), &[], &body(&a)).0, 404);
+            assert!(matches!(turn(&mut n, &mut a, 2000, src), Step::Yes(_)));
+        }
     }
 
     #[test]

@@ -150,6 +150,12 @@ describe('links with two addresses', () => {
     expect(parseJoin(shareLink('https://x.example/', only, J.key, V))).toEqual({ ip: V, port: 6683, key: J.key })
     expect(linkNote(only, V)).toMatch(/same VPN only/)
     expect(parseJoin(shareLink('https://x.example/', only, 'p' + J.key)).ip).toBe(V)
+    // two VPNs and no home network: the tick is for one of them, a play code may have both
+    const two = { ...only, vpn: true, vpnAddr: '10.44.0.3' }
+    expect(vpnTick(two)).toMatchObject({ at: V })
+    expect(shareLink('https://x.example/', two, J.key)).toBe(null)
+    expect(parseJoin(shareLink('https://x.example/', two, J.key, V))).toEqual({ ip: V, port: 6683, key: J.key })
+    expect(parseJoin(shareLink('https://x.example/', two, 'p' + J.key))).toMatchObject({ ip: V, alt: '10.44.0.3' })
     // with Tailscale a link has that alone until the tick
     const both = { ...only, tailscale: TS }
     expect(parseJoin(shareLink('https://x.example/', both, J.key))).toEqual({ ip: TS, port: 6683, key: J.key })

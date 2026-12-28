@@ -67,8 +67,8 @@ export const vpnAt = share => (share?.addrVpn === true ? share.addr : !share?.ta
  */
 export function shareLink (base, share, key, ticked = null) {
   const at = vpnAt(share)
-  const may = !!at && (ticked === at || String(key).startsWith('p'))
-  const [ip, alt] = [share?.addrVpn === true && !may ? null : share?.addr, share?.tailscale || (may && share?.vpnAddr)].filter(Boolean)
+  const may = a => !!a && (ticked === a || String(key).startsWith('p')) // on two VPNs a tick is for one of them
+  const [ip, alt] = [share?.addrVpn === true && !may(at) ? null : share?.addr, share?.tailscale || (may(share?.vpnAddr) && share.vpnAddr)].filter(Boolean)
   return ip ? joinLink(base, { ip, port: share.port, key, alt }) : null
 }
 
