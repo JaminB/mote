@@ -44,7 +44,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and the hint `h` where its bridge answers (private IPv4 addresses and a port only, `decodeHint` in `pad-meet.js`);
    the playing item's pictures a page sends it are held in memory only, at most 4, never stored),
    the music to come back to after a reload (`comeback.js`, checked again when read, never synced or exported, at most 64 KB): `mote:now`,
-   the song, its order and history, and the queue; the first thing dropped when the library does not fit,
+   the song, its order and history, and the queue; the first thing dropped when the library or a playlist does not fit,
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
@@ -455,7 +455,7 @@ js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's
 js/playorder.js the order songs play in: shuffle by a seed, repeat, next, previous and its history, the queue; which songs,
                 `songsOf` in shelves.js (tested)
 js/queue.js     what the queue's buttons and dialog do and say: can a song be played, add, undo, the focus (tested)
-js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library (tested)
+js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library and the playlists (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
