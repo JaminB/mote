@@ -117,6 +117,17 @@ export function keepPlace (was, songs, at) {
   return { songs: [...songs.slice(0, to), was[k], ...songs.slice(to)], kept: at.id }
 }
 
+/**
+ * The order when the song it stands at is not in the list: at the last one played that is. queue songs (q) are of no list.
+ * The same order when it stands well, or when nothing it played is there.
+ */
+export function standAt (songs, order) {
+  const there = new Set(songs.map(s => s.id))
+  if (there.has(order.at.id)) return order
+  const at = [...order.back, order.now].findLast(s => !s.q && there.has(s.id))
+  return at ? { ...order, at } : order
+}
+
 /* ------------------------------------------------------------------- moving a row */
 
 const spot = (at, n) => `${at + 1} of ${n}`

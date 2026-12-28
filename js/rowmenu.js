@@ -1,14 +1,21 @@
 // The menu at the end of a row: which entries it has where. Pure; app.js draws it and does what an entry says.
 
 /**
- * ctx: { kind: what the row is ('song'), queueFull }. -> [{ id, label, why }]; why: the reason it cannot be pressed now,
- * '' when it can. Nothing to offer: [].
+ * ctx: { kind: what the row is ('song'), queueFull, plays: can it be played, album, artist: has it a page to go to,
+ * list: { name, first, last } the playlist whose row it is }. -> [{ id, label, why }]; why: the reason it cannot be
+ * pressed now, '' when it can. Nothing to offer: [].
  */
-export function rowMenu ({ kind, queueFull = false } = {}) {
+export function rowMenu ({ kind, queueFull = false, plays = true, album = false, artist = false, list = null } = {}) {
   if (kind !== 'song') return []
   const why = queueFull ? 'The queue is full' : ''
   return [
-    { id: 'play-next', label: 'play next', why },
-    { id: 'queue-add', label: 'add to queue', why }
-  ]
+    plays && { id: 'play-next', label: 'play next', why },
+    plays && { id: 'queue-add', label: 'add to queue', why },
+    album && { id: 'go-album', label: 'go to album', why: '' },
+    artist && { id: 'go-artist', label: 'go to artist', why: '' },
+    // at every width: the grip is for a pointer and a keyboard, a remote has neither
+    list && { id: 'move-up', label: 'move up', why: list.first ? 'It is the first song' : '' },
+    list && { id: 'move-down', label: 'move down', why: list.last ? 'It is the last song' : '' },
+    list && { id: 'list-remove', label: 'remove from ' + list.name, why: '' }
+  ].filter(Boolean)
 }

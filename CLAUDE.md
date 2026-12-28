@@ -729,7 +729,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   nothing else: `isSong` decides, and a book, a chapter, a loose sound file or one a plugin's media type claimed goes
   through `aroundPlaying` as before. A song's place comes from the seed and the song alone, so an added song leaves the
   others' order; only where three songs of one artist would meet does `spread` hold one back, so an edit can move songs
-  there. The order names only the library's own songs (`localCat`), never another bridge's. Seed and history are in memory
+  there. The order names only the library's own songs (`localCat`), never another bridge's, except in a playlist (`listSongsFor`): there the user
+  put the song, as in the queue. A playlist's entries have ids of their own (`hash:idx#n`, listview.js), since it may hold a file twice. Seed and history are in memory
   only; the preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can

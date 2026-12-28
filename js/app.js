@@ -37,7 +37,7 @@ import { openIdb } from './idb.js'
 import { BOX_ONLY } from './front.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
-import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, gripKey } from './listview.js'
+import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, gripKey, songsOfRows, keepPlace, standAt } from './listview.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
@@ -1118,16 +1118,17 @@ view.addEventListener('click', ev => {
 const rowMenuEl = $('#row-menu')
 const ROW = { menu: null } // { btn, k: its focus key }
 const ROW_ACTS = { 'play-next': t => queueSong(t.ref, true), 'queue-add': t => queueSong(t.ref) }
-const rowMenuBtn = t => {
-  const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k: 'm:' + key(t.ref.h, t.ref.i) } })
+// more: { k: its focus key, menu: what else rowMenu is told, acts: { [id]: what an entry does } }, for a row with more to offer
+const rowMenuBtn = (t, more = {}) => {
+  const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t, more), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k: more.k || 'm:' + key(t.ref.h, t.ref.i) } })
   return b
 }
-function openRowMenu (btn, t) {
+function openRowMenu (btn, t, more) {
   closeRowMenu(false)
-  const list = rowMenu({ kind: 'song', queueFull: S.queue.length >= PO.QUEUE_MAX })
+  const list = rowMenu({ kind: 'song', queueFull: S.queue.length >= PO.QUEUE_MAX, ...more.menu })
   ROW.menu = { btn, k: btn.dataset.k }
   btn.setAttribute('aria-expanded', 'true')
-  const act = a => { if (a.why) return; closeRowMenu(); ROW_ACTS[a.id](t) }
+  const act = a => { if (a.why) return; closeRowMenu(); (more.acts?.[a.id] || ROW_ACTS[a.id])(t) }
   rowMenuEl.replaceChildren(
     h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
     h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why)))))
@@ -2513,7 +2514,10 @@ let wantFocusKey = null // set when the theater returns to a catalog screen
 function markNowPlaying () {
   if (QP) drawQueue()
   const k = S.play ? key(S.play.hash, S.play.idx) : null
-  for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k)
+  // a playlist may hold a song twice: of its own order, only the row that plays
+  const r = pageRoute()
+  const row = r.view === 'playlist' && S.order?.ctx === LIST_CTX + r.id && !S.order.now.q ? S.order.now.id : null
+  for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k && (!row || el.dataset.entry === row))
   for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
 }
 
@@ -3276,9 +3280,9 @@ function playSongs (ctx, shuffle, own = null) {
   lib.setPref('shuffle', shuffle ? 1 : null)
   playRef(song, { fromStart: true, order: orderFrom(ctx, song) })
 }
-const playButtons = (ctx, own) => [
-  h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playSongs(ctx, false, own) }, [icon('play'), 'play']),
-  h('button', { class: 'btn sec', type: 'button', data: { k: 'shuffle' }, onclick: () => playSongs(ctx, true, own) }, [icon('shuffle'), 'shuffle'])
+const playButtons = (ctx, own, play = shuffle => playSongs(ctx, shuffle, own)) => [
+  h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => play(false) }, [icon('play'), 'play']),
+  h('button', { class: 'btn sec', type: 'button', data: { k: 'shuffle' }, onclick: () => play(true) }, [icon('shuffle'), 'shuffle'])
 ]
 // The library's own music: nothing to offer while the view shows only another bridge's
 const shuffleAll = () => !remoteFilter() && localCat().albums.length > 0 && h('span', { class: 'acts' },
@@ -3351,8 +3355,10 @@ function albumVersionRow (v) {
 
 // rows: a list's rows (rowsOf), until the library or a linked one changes. held: the row being moved, { id, entry, row, from, at, by, y }
 const LV = { key: null, rows: new Map(), held: null }
+const LIST_CTX = 'playlist:' // + its id: where an order's songs come from (playorder.js)
+const listRev = () => [SRC.loud, SRC.seen, listsKey(), PL.rev, BI.rev, MI.rev].join('|')
 function listRows (id) {
-  const k = [SRC.loud, SRC.seen, listsKey(), PL.rev, BI.rev, MI.rev].join('|')
+  const k = listRev()
   if (LV.key !== k) { LV.key = k; LV.rows.clear() }
   if (!LV.rows.has(id)) LV.rows.set(id, rowsOf(lib.playlist(id)?.songs || [], { mine: localCat(), whole: wholeCat(), entry: hh => lib.get(hh) }))
   return LV.rows.get(id)
@@ -3363,6 +3369,15 @@ function mosaicOf (rows, name, cls) {
   if (pics.length === 1) return h('div', { class: cls, ...artProps(pics[0].th, pics[0].id) })
   return h('div', { class: cls + ' mosaic' }, pics.map(p => h('div', { class: 'pic', ...artProps(p.th, p.id) })))
 }
+const songsInList = id => songsOfRows(listRows(id), r => inReach({ h: r.h, i: r.i, q: true }) === true)
+function playList (id, shuffle) {
+  const song = PO.firstOf(songsInList(id), newSeed(), shuffle)
+  if (!song) return toast('No song of this playlist can be played now.', 'bad')
+  lib.setPref('shuffle', shuffle ? 1 : null)
+  S.start.set(key(song.h, song.i), 0)
+  playEntry(id, song)
+}
+const playEntry = (id, { id: entry, h: hh, i }) => openFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
 const waitingNote = () => { const line = waitingLine(lib.playlistState().waiting); return line && h('p', { class: 'notice' }, line) }
 
 // The user's own, whatever library the views are narrowed to
@@ -3396,13 +3411,14 @@ function playlistView (id) {
         h('p', { class: 'small' }, listLine(rows)),
         waitingNote(),
         h('div', { class: 'actions' },
+          rows.some(plays) && playButtons(null, null, shuffle => playList(id, shuffle)),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'pl-rename' }, onclick: () => renameList(id) }, 'rename'),
           // data-pad="no": what is lost for good is the owner's own press, never a remote's
           h('button', { class: 'btn sec', type: 'button', data: { k: 'pl-delete', pad: 'no' }, onclick: () => deleteList(id) }, 'delete')))),
-    rows.length > 0 && h('div', { class: 'list plist' }, rows.map(r => playlistRow(id, r)))
+    rows.length > 0 && h('div', { class: 'list plist' }, rows.map(r => playlistRow(l, r)))
   ]
 }
-function playlistRow (id, r) {
+function playlistRow ({ id, name, songs }, r) {
   const { artist, album } = r
   const note = rowNote(r, r.state === 'far' ? badgeFor({ refs: [r] }) : '')
   const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone'), data: { ref: key(r.h, r.i), entry: r.id } },
@@ -3411,14 +3427,43 @@ function playlistRow (id, r) {
     h('div', { class: 'ficon audio', ...artProps(album?.th, album?.id) }, !album?.th && icon('audio')),
     h('div', { class: 'rmain' },
       plays(r)
-        ? h('button', { class: 'rt', type: 'button', dir: 'auto', title: 'Play from here', data: { k: 't:' + r.id }, onclick: () => openFile(r.h, r.i) }, r.title)
+        ? h('button', { class: 'rt', type: 'button', dir: 'auto', title: 'Play from here', data: { k: 't:' + r.id }, onclick: () => playEntry(id, r) }, r.title)
         : h('span', { class: 'rt', dir: 'auto' }, r.title),
       h('div', { class: 'rs' }, artist && h('span', { dir: 'auto' }, artist), note && h('span', {}, note),
         // data-pad="no", as addButton: bringing a torrent into the library is the owner's own press
         r.state === 'gone' && h('button', { class: 'link', type: 'button', 'aria-label': 'add back the torrent of ' + r.title, data: { k: 'back:' + r.id, pad: 'no' }, onclick: () => addBack(r.h) }, 'add it back'))),
     album ? h('a', { class: 'al', href: href.album(album.artistId, album.id), data: { k: 'al:' + r.id } }, album.title) : h('span', { class: 'al' }),
-    h('time', { class: 'dur' }, r.dur ? fmtTime(r.dur) : ''))
+    h('time', { class: 'dur' }, r.dur ? fmtTime(r.dur) : ''),
+    rowMenuBtn({ title: r.title, ref: { h: r.h, i: r.i } }, {
+      k: 'm:' + r.id,
+      menu: { plays: plays(r), album: !!album, artist: !!album, list: { name, first: r.at === 0, last: r.at === songs.length - 1 } },
+      acts: {
+        'go-album': () => { location.hash = href.album(album.artistId, album.id) },
+        'go-artist': () => { location.hash = href.artist(album.artistId) },
+        'move-up': () => moveEntry(id, r.id, -1),
+        'move-down': () => moveEntry(id, r.id, 1),
+        'list-remove': () => dropEntry(id, r.id)
+      }
+    }))
   return row
+}
+// By its id, not its place: the list may have changed since the menu was opened.
+const entryNow = (id, entry) => listRows(id).find(r => r.id === entry)
+async function moveEntry (id, entry, d) {
+  const r = entryNow(id, entry)
+  if (!r) return refreshSection(true)
+  const res = await changeList(lib.moveInPlaylist(id, r, r.at + d))
+  if (res.ok) say(`${r.title}: ${r.at + d + 1} of ${listRows(id).length}`)
+}
+async function dropEntry (id, entry) {
+  const r = entryNow(id, entry)
+  if (!r) return refreshSection(true)
+  const res = await changeList(lib.removeFromPlaylist(id, [r]))
+  if (!res.ok) return
+  say('Removed ' + r.title)
+  if (pageRoute().id !== id) return
+  const next = listRows(id)[Math.min(r.at, listRows(id).length - 1)] // the row went with the focus
+  ;((next && byFocusKey('k:m:' + next.id)) || view).focus({ preventScroll: true })
 }
 // The info-hash is enough, as in a share link: its page fetches the list of files, and the row plays once that is known.
 function addBack (hh) {
@@ -5738,6 +5783,7 @@ function passOver (o) { if (PO.continues(S.order, o?.order)) S.order = PO.missed
 let listed = {}
 function songsFor (order) {
   const { ctx, picks, at } = order
+  if (ctx.startsWith(LIST_CTX)) return listSongsFor(order)
   const rev = SRC.loud + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) {
     const around = songsAround(localCat(), order)
@@ -5745,6 +5791,17 @@ function songsFor (order) {
     listed = { rev, ctx, picks, songs: around.songs }
   }
   return { songs: listed.songs, order }
+}
+// A playlist's: what was taken out while it played keeps its place until the order has gone on (listview.js keepPlace).
+function listSongsFor (order) {
+  const { ctx, picks, at } = order
+  const rev = listRev()
+  if (listed.rev !== rev || listed.ctx !== ctx || (listed.kept && listed.kept !== at.id)) {
+    listed = { rev, ctx, picks, ...keepPlace(listed.ctx === ctx ? listed.songs : [], songsInList(ctx.slice(LIST_CTX.length)), at) }
+  }
+  const to = standAt(listed.songs, order)
+  if (to !== order) setOrder(to)
+  return { songs: listed.songs, order: to }
 }
 // A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
 const inReach = ({ h: hh, i, q }) => {
@@ -5759,6 +5816,8 @@ const inReach = ({ h: hh, i, q }) => {
     linked: remotesOn() && R.list.every(r => R.status.get(r.id) === 'online')
   })
 }
+// ... and so in a playlist
+const reachIn = order => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }) : inReach
 const songStep = (why, now) => PO.step(why, {
   ...songsFor(now.order),
   queue: S.queue,
@@ -5766,7 +5825,7 @@ const songStep = (why, now) => PO.step(why, {
   loading: now.loading,
   seconds: audio.readyState ? audio.currentTime : 0,
   ended: audio.ended,
-  has: inReach
+  has: reachIn(now.order)
 })
 function stepSong (why, now) {
   const to = songStep(why, now)
@@ -5891,8 +5950,8 @@ function drawQueue () {
     ib('down', 'Move down: ' + name, () => move(s, 1, name), { tip: 'Move down', disabled: n === S.queue.length - 1, data: { k: 'down:' + s.id } }),
     ib('close', 'Remove: ' + name, () => change(PO.queueDrop(S.queue, s.id), 'Removed ' + name), { tip: 'Remove', data: { k: 'drop:' + s.id } })]))
   const stands = now && songsFor(now.order)
-  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, inReach)) : []
-  const from = now && localCat().byId.get(now.order.ctx)
+  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, reachIn(stands.order))) : []
+  const from = now && (now.order.ctx.startsWith(LIST_CTX) ? lib.playlist(now.order.ctx.slice(LIST_CTX.length)) : localCat().byId.get(now.order.ctx))
   QP.replaceChildren(...[
     h('h3', {}, 'now playing'),
     now ? row(now, '') : h('p', { class: 'small' }, 'No music.'),
