@@ -28,7 +28,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    document (two browsers changing one list at once: the last writer wins), exported with the edits. Its keys must never be one of `LOCAL` in
    `docs.js`, nor `x`: pages already out there strip `LOCAL` from every document. A list is never why the library cannot be saved: when it needs
    the room, list keys are taken away and put back as far as they fit in one synchronous step, and the rest wait in memory, `playlistState()`; and for the moment between a page that goes and the next start one key per page,
-   `mote:late:<random>`, with the settings, entries and playlists that page had not saved yet: `late.js`), the bridge pairing
+   `mote:late:<random>`, with the settings, entries and playlists that page had not saved yet, the first thing to make room for a save: `late.js`), the bridge pairing
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,

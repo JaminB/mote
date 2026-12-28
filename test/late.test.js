@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { MemStorage } from './storage.js'
+import { b64uEncode, deflate } from '../js/codec.js'
 import { MANIFEST } from '../js/db.js'
-import { LATE_PREFIX, dropLate, readLate, writeLate } from '../js/late.js'
+import { LIST_PREFIX } from '../js/playlist-store.js'
+import { LATE_PREFIX, dropLate, readLate, withoutNotes, writeLate } from '../js/late.js'
 
 const H = n => n.toString(16).padStart(2, '0').repeat(20)
 const files = [{ p: 'One/a.mkv', l: 9e8 }, { p: 'One/b.mkv', l: 9e8 }]
@@ -102,28 +104,161 @@ describe('what a page that is going still has to save', () => {
   })
 })
 
+/* ---- a storage with next to no room, and pages that live on beside each other ---- */
+const used = () => [...localStorage.m].reduce((n, [, v]) => n + v.length, 0)
+const noise = n => { let x = n * 7919 + 1; return Array.from({ length: 40 }, () => { x = (x * 48271) % 2147483647; return x.toString(36) }).join('') } // hardly gets smaller when packed
+const songs = n => Array.from({ length: n }, (_, i) => ({ h: H(1), i, title: noise(i).slice(0, 60), artist: noise(i + 500).slice(0, 40) }))
+const listKeys = () => [...localStorage.m.keys()].filter(k => k.startsWith(LIST_PREFIX))
+
+describe('with next to no room', () => {
+  let a
+  beforeEach(async () => {
+    globalThis.localStorage = new MemStorage()
+    a = await page()
+    for (let n = 1; n < 60; n++) a.lib.upsert(H(n), { n: noise(n), files })
+    await a.lib.flush()
+  })
+  const edit = lib => { for (let n = 1; n <= 10; n++) lib.setOverrides([{ h: H(n), i: 0 }], { type: 'movie', title: noise(n + 100).slice(0, 180) }) }
+  const title = lib => lib.get(H(10)).ov?.[0]?.title
+
+  it('a note does not stand in the way of the save that makes it needless', async () => {
+    edit(a.lib); a.gone = true; a.lib.keepLate(); const note = localStorage.getItem(lateKeys()[0]).length
+    expect(note).toBeGreaterThan(3000)
+    localStorage.quota = used() + 10000 // the segment is written anew before the old one goes: enough for it, but not beside the note
+    const b = await page(); expect(await b.lib.flush()).toBe(true)
+    expect(lateKeys()).toEqual([]); expect(title((await page()).lib)).toBe(title(a.lib))
+  })
+
+  it('nor does the page\'s own note, when the page stays', async () => {
+    edit(a.lib); a.lib.keepLate(); expect(lateKeys()).toHaveLength(1)
+    localStorage.quota = used() + 10000
+    expect(await a.lib.flush()).toBe(true)
+    expect(lateKeys()).toEqual([]); expect(title((await page()).lib)).toBe(title(a.lib))
+  })
+
+  it('is back in its place when the save fails even so', async () => {
+    edit(a.lib); a.gone = true; a.lib.keepLate(); const [key] = lateKeys(); const text = localStorage.getItem(key)
+    localStorage.quota = used() + 1500
+    const b = await page(); expect(await b.lib.flush()).toBe(false)
+    expect(localStorage.getItem(key)).toBe(text)
+    localStorage.quota = Infinity
+    expect(title((await page()).lib)).toBe(title(a.lib))
+  })
+
+  it('a playlist does not go with its note: it has a key, or a note of its own', async () => {
+    await a.lib.createPlaylist('Kitchen', songs(80)); a.gone = true; a.lib.keepLate(); expect(listKeys()).toEqual([])
+    localStorage.quota = used() + 1500
+    const b = await page(); await b.lib.flush(); await b.lib.flush()
+    expect(listKeys().length + lateKeys().length).toBe(1)
+    const c = await page()
+    expect((await c.lib.snapshot()).lists.map(l => l.n)).toEqual(['Kitchen'])
+    localStorage.quota = Infinity; await c.lib.flush(); await c.lib.flush()
+    expect([listKeys().length, lateKeys()]).toEqual([1, []])
+  })
+
+  it('a list there was no room for is written down too when the page goes', async () => {
+    localStorage.quota = used() + 12000 // less than what a new list has to leave free
+    await a.lib.createPlaylist('Kitchen', songs(40)); await a.lib.flush(); expect(listKeys()).toEqual([])
+    a.gone = true; expect(a.lib.keepLate()).toBe(true)
+    expect((await (await page()).lib.snapshot()).lists.map(l => l.n)).toEqual(['Kitchen'])
+  })
+
+  it('says when not all of it could be written down', async () => {
+    expect(a.lib.keepLate()).toBe(true) // nothing waits
+    localStorage.quota = used() + 300
+    a.lib.setPref('fade', 1); expect(a.lib.keepLate()).toBe(true)
+    edit(a.lib); expect(a.lib.keepLate()).toBe(false)
+    localStorage.quota = 0
+    expect(a.lib.keepLate()).toBe(false)
+  })
+
+  it('and in the old format, where it writes nothing down, whether a save waits', async () => {
+    globalThis.localStorage = new MemStorage()
+    localStorage.setItem('mote:library:v1', b64uEncode(await deflate(new TextEncoder().encode(JSON.stringify({ v: 2, items: [{ h: H(1), n: 'One', added: 1, opened: 1, files: [{ p: 'a.mkv', l: 9e8 }] }], cols: [] })))))
+    localStorage.quota = used() + 20
+    const { lib } = await page(); expect(lib.status().legacy).toBe(true)
+    expect(lib.keepLate()).toBe(true)
+    localStorage.quota = Infinity; lib.setPref('fade', 1); expect(lib.keepLate()).toBe(false); expect(lateKeys()).toEqual([])
+    await lib.flush(); expect(lib.keepLate()).toBe(true)
+  })
+})
+
+describe('a setting in a note, and pages that stayed', () => {
+  let a, b
+  beforeEach(async () => {
+    globalThis.localStorage = new MemStorage()
+    a = await page(); a.lib.setPref('fade', 4); await a.lib.flush(); b = await page()
+  })
+  it('gives way when another page changed it after that', async () => {
+    a.gone = true; a.lib.setPref('fade', 1); a.lib.keepLate()
+    b.lib.setPref('fade', 2); await b.lib.flush()
+    expect((await page()).lib.pref('fade')).toBe(2)
+  })
+  it('also when that was between the change and the note', async () => {
+    a.gone = true; a.lib.setPref('fade', 1)
+    b.lib.setPref('fade', 2); await b.lib.flush()
+    a.lib.keepLate()
+    expect((await page()).lib.pref('fade')).toBe(2)
+  })
+  it('counts when only something else was saved meanwhile, and of two notes the later one', async () => {
+    a.gone = true; a.lib.setPref('fade', 1); a.lib.keepLate()
+    b.lib.setPref('shuffle', 1); await b.lib.flush()
+    expect((await page()).lib.pref('fade')).toBe(1)
+    const [c, d] = [await page(), await page()]; await c.lib.flush(); await d.lib.flush()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    c.gone = d.gone = true
+    vi.setSystemTime(2e12); c.lib.setPref('fade', 6); c.lib.keepLate(); vi.setSystemTime(2e12 + 5); d.lib.setPref('fade', 8); d.lib.keepLate()
+    vi.useRealTimers()
+    expect((await page()).lib.pref('fade')).toBe(8)
+  })
+  it('changed again while it was being saved: that one is in the note', async () => {
+    let go; const held = new Promise(resolve => { go = resolve })
+    a.lib.configure({ lock: async fn => { const r = await fn(); await held; return r } }); await a.lib.load()
+    a.lib.setPref('fade', 1); const saving = a.lib.flush()
+    await new Promise(resolve => setTimeout(resolve, 20)); a.lib.setPref('fade', 6); go(); await saving
+    a.gone = true; a.lib.keepLate()
+    expect((await page()).lib.pref('fade')).toBe(6)
+  })
+})
+
 describe('the note itself', () => {
   const s = () => new MemStorage(); const none = { prefs: {}, docs: {}, lists: {} }
-  it('is not written for nothing, and holds the settings alone when there is no room for more', () => {
+  const full = { prefs: { fade: [0, 4] }, docs: { [H(1)]: { n: 'x'.repeat(500) } }, lists: { _plaaaaaaaaaaaa: { n: 'y'.repeat(300) } } }
+  it('is not written for nothing, and holds what fits', () => {
     const st = s()
-    expect(writeLate(st, 'mote:late:a', none)).toBe(false)
-    st.quota = 200
-    expect(writeLate(st, 'mote:late:a', { ...none, prefs: { fade: 0 }, docs: { [H(1)]: { n: 'x'.repeat(500) } } })).toBe(true)
-    expect(readLate(st)[0]).toMatchObject({ prefs: { fade: 0 }, docs: {} })
-    st.quota = 0
-    expect(writeLate(st, 'mote:late:b', { ...none, prefs: { fade: 0 } })).toBe(false)
+    expect(writeLate(st, 'mote:late:a', none)).toEqual({ wrote: false, all: true })
+    const kept = quota => { st.quota = quota; const r = writeLate(st, 'mote:late:a', full); const l = readLate(st)[0]; return [r.wrote, r.all, ...['prefs', 'docs', 'lists'].map(k => l ? Object.keys(l[k]).length : 0)] }
+    expect(kept(2000)).toEqual([true, true, 1, 1, 1])
+    expect(kept(700)).toEqual([true, false, 1, 1, 0])
+    expect(kept(500)).toEqual([true, false, 1, 0, 1])
+    expect(kept(100)).toEqual([true, false, 1, 0, 0])
+    st.m.clear(); expect(kept(10)).toEqual([false, false, 0, 0, 0])
   })
-  it('is read oldest first; one that is damaged or newer is left alone', () => {
+  it('is read oldest first', () => {
     const st = s()
-    writeLate(st, 'mote:late:b', { ...none, prefs: { fade: 2 } }, 20); writeLate(st, 'mote:late:a', { ...none, prefs: { fade: 1 } }, 10)
-    st.setItem('mote:late:c', '{'); st.setItem('mote:late:d', JSON.stringify({ v: 2, at: 1 })); st.setItem('mote:late:e', JSON.stringify({ v: 1, prefs: [] })); st.setItem('mote:late:f', 'null')
-    expect(readLate(st).map(l => [l.key, l.prefs.fade])).toEqual([['mote:late:e', undefined], ['mote:late:a', 1], ['mote:late:b', 2]])
-    expect(st.length).toBe(6)
+    writeLate(st, 'mote:late:b', { ...none, prefs: { fade: [2, null] } }, 20); writeLate(st, 'mote:late:a', { ...none, prefs: { fade: [1, null] } }, 10)
+    expect(readLate(st).map(l => [l.key, l.prefs.fade[0]])).toEqual([['mote:late:a', 1], ['mote:late:b', 2]])
+  })
+  it('goes when nobody can read it; one of a newer version waits 30 days for its page', () => {
+    const st = s(); const day = 86400e3; const newer = JSON.stringify({ v: 2, at: 0, prefs: {} })
+    for (const [k, text] of Object.entries({ c: '{', d: 'null', e: '{"v":1}', f: '{"at":1}', g: newer })) st.setItem('mote:late:' + k, text)
+    st.setItem('mote:late:h', JSON.stringify({ v: 1, at: 1, prefs: [] })); st.setItem('mote:other', '{')
+    expect(readLate(st, 30 * day)).toMatchObject([{ key: 'mote:late:h', prefs: {}, docs: {}, lists: {} }])
+    expect([...st.m.keys()]).toEqual(['mote:late:g', 'mote:late:h', 'mote:other'])
+    readLate(st, 31 * day); expect([...st.m.keys()]).toEqual(['mote:late:h', 'mote:other'])
   })
   it('stays when its page wrote it anew', () => {
-    const st = s(); writeLate(st, 'mote:late:a', { ...none, prefs: { fade: 1 } }, 10)
-    const [l] = readLate(st); writeLate(st, 'mote:late:a', { ...none, prefs: { fade: 2 } }, 20)
+    const st = s(); writeLate(st, 'mote:late:a', full, 10)
+    const [l] = readLate(st); writeLate(st, 'mote:late:a', full, 20)
     dropLate(st, l); expect(st.length).toBe(1)
     dropLate(st, readLate(st)[0]); expect(st.length).toBe(0)
+  })
+  it('makes room for a write only when storage is full, and only when there is one', () => {
+    const st = s(); st.setItem('mote:late:a', 'x'.repeat(50)); st.quota = 80
+    expect(() => withoutNotes(st, ['mote:late:a'], () => { throw new Error('other') })).toThrow('other'); expect(st.length).toBe(1)
+    expect(() => withoutNotes(st, ['mote:late:b'], () => st.setItem('k', 'y'.repeat(60)))).toThrow(/quota/)
+    expect(() => withoutNotes(st, ['mote:late:a'], () => st.setItem('k', 'y'.repeat(90)))).toThrow(/quota/); expect(st.getItem('mote:late:a')).toHaveLength(50)
+    withoutNotes(st, ['mote:late:a'], () => st.setItem('k', 'y'.repeat(20))); expect(st.length).toBe(2)
+    withoutNotes(st, ['mote:late:a'], () => st.setItem('k', 'y'.repeat(60))); expect([...st.m.keys()]).toEqual(['k'])
   })
 })
