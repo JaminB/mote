@@ -252,6 +252,13 @@ describe('songsOf: the songs an order goes through', () => {
     expect(moved.order).toEqual({ ...order, at: song(salt, 0) })
     expect(at(moved.songs)).toEqual([...refs(early, 0), ...refs(salt, 0, 1)])
     expect(next(moved.songs, moved.order).song.i).toBe(1)
+    // the one that plays came from the queue: the list's own entry of its file, else the order had nowhere to go on
+    const queued = { id: 'q1', h: salt.h, i: 0, q: true }
+    for (const ctx of ['music', 'gone']) {
+      const from = songsAround(less, { ...order, ctx, now: queued })
+      expect(from.order.at).toEqual(song(salt, 0))
+      expect(next(from.songs, from.order).song.i).toBe(1)
+    }
     // the one that plays was filed elsewhere, or is gone as well
     const { order: last } = songsAround(build([early]), order)
     expect(last.at).toEqual(song(early, 0))

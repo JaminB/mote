@@ -5658,6 +5658,8 @@ function unclearQueue () {
   S.queue = unclear(S.queue, cleared)
   cleared = null
   queueMoved(plural(S.queue.length, 'song') + ' in the queue again')
+  // pressed in the message, over the open dialog: the button is gone, and the focus belongs in here
+  if (QP && !QP.parentElement.contains(document.activeElement)) QP.parentElement.focus()
 }
 function queueMoved (said) { drawModes(); if (QP && !SB) drawQueue(); if (said) say(said) }
 // What a row says of a song: from the library, else from a linked one; null when neither has it any more.
@@ -5689,7 +5691,7 @@ function drawQueue () {
     const about = aboutSong(s)
     return h('div', { class: 'row trk', data: acts ? { q: s.id } : {} },
       h('span', { class: 'num' }, n),
-      h('div', { class: 'rmain' + (about ? '' : ' gone') }, h('div', {}, about ? about.title : lostWords(inReach(s))), about && h('div', { class: 'rs' }, about.artist)),
+      h('div', { class: 'rmain' + (about ? '' : ' gone') }, h('div', {}, about ? about.title : lostWords(inReach(s), s.loading)), about && h('div', { class: 'rs' }, about.artist)),
       h('span'), acts && h('span', { class: 'qact' }, acts(about?.title || 'this song')))
   }
   const change = (q, said) => { S.queue = q; queueMoved(said) }

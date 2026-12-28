@@ -197,8 +197,14 @@ export function step (why, { songs, order, queue = [], modes, loading = false, s
   if (why === 'end' && loading) return null
   if (why === 'end' && modes.repeat === 'one') return again(true)
   const unheard = loading || !!order.lost
+<<<<<<< HEAD
   if (why === 'previous' && !unheard && restarts(seconds)) return again(ended)
   const to = (why === 'previous' ? prev : next)(songs, order, modes, has, queue)
+=======
+  // after a missed song too: the one before it may have been played on
+  if (why === 'previous' && !loading && restarts(seconds)) return again(ended)
+  const to = (why === 'previous' ? prev : next)(songs, order, modes, has)
+>>>>>>> music-shuffle
   if (!to) return why === 'previous' && !unheard ? again(ended) : null
   if (!unheard && sameFile(to.song, order.now)) return again(true, to)
   if (unheard) to.order = { ...to.order, lost: false, back: why === 'previous' ? to.order.back : order.back }
