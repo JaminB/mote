@@ -7,7 +7,6 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
-import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -78,29 +77,31 @@ abstract class Screen {
   protected fun shell(command: String): String =
     ParcelFileDescriptor.AutoCloseInputStream(device.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
-  /** A finger on the middle of an element (an expression): only then does the WebView count the press as the user's. */
+  /**
+   * A finger on the middle of an element (an expression): only then does the WebView count the press as the user's. Scrolled to and measured in
+   * one go, until it holds still inside the page: a list drawn anew may have moved it, and a finger lands where it was, or beside the screen.
+   */
   protected fun tap(element: String) {
-    now("$element.scrollIntoView({ block: 'center', behavior: 'instant' }); 0")
-    Thread.sleep(300)
-    val (x, y) = now("(r => (r.left + r.width / 2) * devicePixelRatio + ' ' + (r.top + r.height / 2) * devicePixelRatio)($element.getBoundingClientRect())")
-      .trim('"').split(' ').map(String::toFloat)
+    val at = """(e => {
+      if (!e) return 'no such element'
+      e.scrollIntoView({ block: 'center', behavior: 'instant' })
+      const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+      return (x > 0 && y > 0 && x < innerWidth && y < innerHeight ? 'at ' : 'outside ') + x * devicePixelRatio + ' ' + y * devicePixelRatio
+    })($element)"""
+    var last = ""
+    until("$element holds no place to tap inside the page") {
+      val before = last
+      last = now(at).trim('"')
+      last.startsWith("at ") && last == before
+    }
+    val (x, y) = last.removePrefix("at ").split(' ').map(String::toFloat)
     val corner = IntArray(2)
     device.runOnMainSync { screen.web!!.getLocationOnScreen(corner) }
-    fun send(action: Int, start: Long, at: Long) {
-      val e = MotionEvent.obtain(start, at, action, corner[0] + x, corner[1] + y, 0)
-      try { device.sendPointerSync(e) } finally { e.recycle() }
-    }
-    // Refused when a window of another app lies there (the launcher's bar, for a moment): then nobody got it, and it is tried again.
-    val end = SystemClock.uptimeMillis() + 10_000
-    while (true) {
-      val start = SystemClock.uptimeMillis()
-      try { send(MotionEvent.ACTION_DOWN, start, start) } catch (e: RuntimeException) {
-        if ("not directed at a window" !in e.message.orEmpty() || start > end) throw e
-        Log.w("MoteTest", "a tap was refused") // scripts/android-log.mjs warns of it: something lies over Mote
-        Thread.sleep(500)
-        continue
-      }
-      return send(MotionEvent.ACTION_UP, start, start + 60)
+    val start = SystemClock.uptimeMillis()
+    for ((action, time) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_UP to start + 60)) {
+      val e = MotionEvent.obtain(start, time, action, corner[0] + x, corner[1] + y, 0)
+      device.sendPointerSync(e)
+      e.recycle()
     }
   }
 

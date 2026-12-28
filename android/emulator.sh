@@ -39,7 +39,7 @@ trap 'kill $logs 2> /dev/null || true' EXIT
 
 adb install -r "$apks/github/debug/app-github-debug.apk"
 adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk"
-adb shell settings put global hide_error_dialogs 1 # other apps' lie over Mote; for Mote itself the log is asked at the end
+adb shell settings put global hide_error_dialogs 1 # of other apps; for Mote itself the log is asked at the end
 notes () { adb shell pm grant $app android.permission.POST_NOTIFICATIONS 2> /dev/null || true; } # older Androids have none
 notes
 adb shell dumpsys package com.google.android.webview | grep -m1 versionName | tee "$out/webview.txt" || true
