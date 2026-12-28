@@ -86,6 +86,7 @@ class MainActivity : Activity() {
         } else say(when (Started.why(r.code)) {
           Started.Why.NO_LIBRARY -> getString(R.string.no_library)
           Started.Why.STILL_BUSY -> getString(R.string.bridge_busy)
+          Started.Why.SLOW -> getString(R.string.bridge_slow)
           Started.Why.STORAGE -> getString(R.string.storage_silent)
           Started.Why.OTHER -> getString(R.string.bridge_failed, r.message.ifEmpty { r.code })
         })

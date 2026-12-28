@@ -14,11 +14,13 @@ private const val TOKEN = "0123456789abcdef0123456789abcdef"
 /** Stands in for the native library, in these tests only. */
 private class FakeLib(var answers: List<String> = emptyList()) : BridgeLib {
   val calls = ArrayList<String>()
+  val configs = ArrayList<String>()
   var state = "stopped"
   private var n = 0
 
   override fun start(config: String): String {
     calls += "start"
+    configs += config
     val a = answers.getOrNull(n++) ?: running(40000 + n)
     if ("\"ok\":true" in a) state = "running"
     return a
@@ -139,13 +141,27 @@ class BridgeTest {
     lib.state = "stopping"
     assertFalse(k.hangs(Started.Failed("busy", "words"), pause))
     assertEquals(0, pauses)
-    for (code in listOf("storage", "hung", "timeout")) assertTrue(k.hangs(Started.Failed(code, "words"), pause))
+    for (code in listOf("storage", "hung")) assertTrue(k.hangs(Started.Failed(code, "words"), pause))
     pauses = 0
-    assertFalse(k.hangs(Started.Failed("timeout", "")) { if (++pauses == 3) lib.state = "stopped" }) // it only took its time
+    assertFalse(k.hangs(Started.Failed("hung", "")) { if (++pauses == 3) lib.state = "stopped" }) // it only took its time
     assertEquals(3, pauses)
     lib.stops = ""
     k.open("x")
     assertNull(k.close("x"))
+  }
+
+  @Test fun `a start that takes long is asked again with the very same configuration`() {
+    val lib = FakeLib(listOf(failed("timeout"), failed("timeout")))
+    var name = 0
+    val k = BridgeKeeper({ lib }, { config.copy(name = "Phone ${name++}") })
+    assertEquals(Started.Failed("timeout", "words"), k.open("x"))
+    k.open("x")
+    assertTrue(k.open("x") is Started.Running)
+    assertEquals(1, lib.configs.toSet().size)
+    assertEquals(listOf("start", "start", "start"), lib.calls)
+    k.close("x")
+    k.open("x")
+    assertEquals(2, lib.configs.toSet().size) // a new start asks anew
   }
 
   @Test fun `reads the answer to a stop`() {
@@ -157,7 +173,8 @@ class BridgeTest {
 
   @Test fun `each failure has its words`() {
     assertEquals(Started.Why.NO_LIBRARY, Started.why("library"))
-    for (c in listOf("busy", "running", "stopped", "hung", "timeout")) assertEquals(Started.Why.STILL_BUSY, Started.why(c))
+    for (c in listOf("busy", "running", "stopped", "hung")) assertEquals(Started.Why.STILL_BUSY, Started.why(c))
+    assertEquals(Started.Why.SLOW, Started.why("timeout"))
     assertEquals(Started.Why.STORAGE, Started.why("storage"))
     for (c in listOf("start", "panic", "config", "answer", "new")) assertEquals(Started.Why.OTHER, Started.why(c))
   }

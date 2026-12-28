@@ -6,6 +6,7 @@
     <string name="no_library">This build of Mote has no bridge for this device.</string>
     <string name="bridge_busy">The bridge has not finished its last work yet. Wait a few seconds, then try again.</string>
     <string name="storage_silent">This device’s storage or memory card does not answer. Wait a moment, then try again. If this stays, take out the card or restart the device.</string>
+    <string name="bridge_slow">Mote is still starting: this takes longer than usual. Wait a moment, then try again.</string>
     <string name="bridge_hangs">Mote has not quite closed yet and cannot start again like this. End it, then open it again. If this stays, restart the device.</string>
     <string name="end">End Mote</string>
     <string name="starting">Mote is starting…</string>

@@ -53,12 +53,13 @@ sealed interface Started {
   data class Failed(val code: String, val message: String) : Started
 
   /** Which words the user gets; each has "try again" and nothing repeats itself. */
-  enum class Why { NO_LIBRARY, STILL_BUSY, STORAGE, OTHER }
+  enum class Why { NO_LIBRARY, STILL_BUSY, SLOW, STORAGE, OTHER }
 
   companion object {
     fun why(code: String): Why = when (code) {
       "library" -> Why.NO_LIBRARY
-      "busy", "running", "stopped", "hung", "timeout" -> Why.STILL_BUSY // the last run, or another process, still holds the files
+      "busy", "running", "stopped", "hung" -> Why.STILL_BUSY // the last run, or another process, still holds the files
+      "timeout" -> Why.SLOW // it goes on starting; the next start waits for it
       "storage" -> Why.STORAGE // saving at the end did not come back
       else -> Why.OTHER
     }
@@ -94,6 +95,7 @@ sealed interface Started {
 class BridgeKeeper(private val library: () -> BridgeLib, private val config: () -> BridgeConfig) {
   @Volatile private var lib: BridgeLib? = null // alive() reads it without waiting for a start or a stop
   private var held: Pairing? = null
+  private var slow: String? = null // the configuration of a start that still goes on: only the very same one waits for it
   private val users = HashSet<Any>()
 
   @Synchronized
@@ -103,10 +105,14 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
     held = null
     val answer = try {
       val l = lib ?: library().also { lib = it }
-      val first = Started.read(l.start(config().json()))
+      val with = slow ?: config().json()
+      slow = null
+      val first = Started.read(l.start(with))
       // one that nobody here started: its token is lost, so it is of no use
       // (once, never in a loop: a stop that fails is told in words)
-      if (first is Started.Failed && first.code == "running") Started.stopped(l.stop()) ?: Started.read(l.start(config().json())) else first
+      (if (first is Started.Failed && first.code == "running") Started.stopped(l.stop()) ?: Started.read(l.start(with)) else first).also {
+        if (it is Started.Failed && it.code == "timeout") slow = with
+      }
     } catch (_: LinkageError) { // no library in the APK for this processor, or one that does not fit
       Started.Failed("library", "")
     }
@@ -119,6 +125,7 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
   fun close(user: Any): Started.Failed? {
     if (!users.remove(user) || users.isNotEmpty()) return null
     held = null
+    slow = null
     return lib?.let { Started.stopped(it.stop()) }
   }
 
@@ -127,7 +134,7 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
    * frees its port. Gives it [LOOKS] looks with a [pause] between them: not on the main thread.
    */
   fun hangs(why: Started.Failed, pause: () -> Unit = { Thread.sleep(500) }): Boolean {
-    if (why.code !in setOf("storage", "hung", "timeout")) return false
+    if (why.code !in setOf("storage", "hung")) return false
     repeat(LOOKS) {
       if (lib?.status()?.let(Json::readObject)?.get("state") != "stopping") return false
       pause()
