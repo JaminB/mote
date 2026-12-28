@@ -1615,11 +1615,18 @@ start and brings a new version with itself.
 
 ### `POST /{token}/pairing/rotate`
 
-Added in 0.6. No body. Makes a new token, saves it in `pairing.json`, answers
+Added in 0.6. No body, or since 0.10.2 `{"door":false}` (below). Makes a new token, saves it in `pairing.json`, answers
 `202 {"rotating": true}` and restarts (as `POST /restart`, same port). Every page holding the old
 link, this one included, loses the bridge; the new process opens its new pairing link on its own
-computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart). A second request before the
+computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart), unless [the door](#the-door-post-hello) was
+open: then it opens no tab, and browsers there connect again through the door. A second request before the
 restart joins the first: there is one new token, the one saved. If it cannot be saved: `500`, nothing changes.
+
+With `{"door":false}` browsers on this computer no longer get the pairing by themselves either: first the door is saved
+as off and closed, then the token is made, so what a crash leaves in between lets in fewer, not more. If "off" cannot
+be saved: `500`, nothing changes. If the token cannot be saved after that: `500` with `"door": false` beside `error`:
+the pairing is the old one, but the door is off. `409` where `door` of `GET /bridge` is `null`, `400` for any other body.
+A bridge before 0.10.2 answers `400` to it and changes nothing.
 
 ### `POST /{token}/update`
 

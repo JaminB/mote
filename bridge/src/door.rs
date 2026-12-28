@@ -216,6 +216,19 @@ impl Door {
         Ok(())
     }
 
+    /// Off, on the disk first, and closed. Not saved: nothing changes, and it stays open.
+    pub fn turn_off(&mut self) -> std::io::Result<()> {
+        let next = Saved {
+            on: false,
+            ..self.saved.clone()
+        };
+        save(&self.dir, &next)?;
+        self.unread = false;
+        self.saved = next;
+        self.close();
+        Ok(())
+    }
+
     /// `/bridge`'s `door`.
     pub fn json(&self) -> Value {
         json!({

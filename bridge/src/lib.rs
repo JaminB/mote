@@ -372,7 +372,7 @@ struct Restart {
     exe: PathBuf,
     port: u16,
     token: String,
-    /// A new token (`POST /pairing/rotate`): the new process opens its pairing link.
+    /// A new token (`POST /pairing/rotate`) and no open door (`door.rs`): the new process opens its pairing link.
     open: bool,
 }
 
@@ -1060,8 +1060,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
     }
+    let mut had_door = false;
     if let Some(d) = &app.door {
-        d.lock().unwrap().close();
+        let mut d = d.lock().unwrap();
+        had_door = d.is_open();
+        d.close();
     }
     if let Some(h) = app_only(host) {
         h.ending(restart);
@@ -1092,7 +1095,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     Ok(Some(Restart {
         exe: app.exe.clone(),
         port,
-        open: next.is_some(),
+        // browsers here find it by themselves: no tab nobody asked for
+        open: next.is_some() && !had_door,
         token: next.unwrap_or(token),
     }))
 }

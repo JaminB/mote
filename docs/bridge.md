@@ -64,7 +64,7 @@ The pairing is kept on both sides: the bridge keeps its port and token across st
 
 Starting the program again (without flags) while a bridge runs prints the running bridge's pairing link, opens it in your default browser, and exits. To pair another browser later, copy that link into it.
 
-If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer.
+If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer (not while browsers there connect by themselves).
 
 ## Start at login
 
