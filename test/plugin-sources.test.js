@@ -416,7 +416,7 @@ describe('plugin-sources: titles written into the definition', () => {
 describe('plugin-sources: a search in the tab', () => {
   const films = n => ({ label: 'chosen', kind: 'movie', items: Array.from({ length: n }, (_, i) => ({ id: 'f' + i, title: ['Low Tide', 'Déjà Two'][i] || 'Film ' + i, year: 1940 + i, infoHash: String(i).padStart(40, 'a'), imdb: 'tt000000' + i })) })
   const other = { 'mote-source': 1, id: 'quiet', name: 'Quiet', description: 'No search.', kinds: ['album'], requests: { feed: { url: 'https://example.org/feed', response: 'json' } }, lists: { shows: { label: 'shows', kind: 'album', request: 'feed', reuse: 1800, onPress: true, rows: 'results', fields: { id: 'id', title: 'name', artist: 'by', infoHash: 'hash' } } } }
-  async function tab ({ list = films(3), fetch, permissions } = {}) {
+  async function tab ({ list = films(3), fetch, permissions, second } = {}) {
     const d = definition(); d.lists = { chosen: list }; d.detail = { request: 'item', fields: { title: 'name', infoHash: 'hash' } }
     const m = manifest({ permissions: ['net', 'ui', 'search', 'trackers'], files: ['sources/demo.json', 'quiet.json'], contributes: { sources: ['sources/demo.json', 'quiet.json'], search: [{ id: 'demo', label: 'demo' }], tabs: [{ id: 'browse', label: 'demo', shelves: [{ source: 'demo', list: 'chosen' }, { source: 'quiet', list: 'shows' }] }] } })
     const site = net({
@@ -431,7 +431,8 @@ describe('plugin-sources: a search in the tab', () => {
     const deps = fakeDeps(); deps.net = { bridge: () => null, fetch: fetch || site.fetch }
     const t = { asked: site.asked, words: [], changed: 0, played: [] }
     deps.page = { words: (pid, id, q) => t.words.push([id, q]), changed: () => t.changed++, play: async f => { t.played.push(f.title); t.last = f; return true } }
-    const pkg = await packageOf({ ...files(m, d), 'quiet.json': JSON.stringify(other) })
+    if (second) for (const a of [m.files, m.contributes.sources]) a.push('again.json')
+    const pkg = await packageOf({ ...files(m, d), 'quiet.json': JSON.stringify(other), ...(second ? { 'again.json': JSON.stringify({ ...d, id: 'again', name: 'Again', lists: {} }) } : {}) })
     t.p = await runPlugin(pkg, { deps })
     t.view = (q, path = '') => t.p.call('view', { tab: 'browse', path, query: { q } })
     t.event = (event, value, values) => t.p.call('event', { tab: 'browse', event, value, values })
@@ -515,7 +516,18 @@ describe('plugin-sources: a search in the tab', () => {
     for (let n = 0; n < 2; n++) { await t.event('more', { source: 'demo', words }); await t.done(words) }
     const v = await t.view(words)
     expect(v.children.find(c => c.type === 'shelf').children).toHaveLength(150)
+    expect(JSON.stringify(v)).not.toContain('more than fits')
     expect(() => check(v, { hosts: ['example.org'], own: true })).not.toThrow()
+    t.p.close()
+  })
+  it('two sources and the shelves with more than fits: said, not cut in silence', async () => {
+    const reply = p => new Response(JSON.stringify({ total: 60, results: Array.from({ length: 50 }, (_, i) => ({ name: `Low ${p} ${i}`, id: `x${p}-${i}`, hash: H })) }), { status: 200, headers: { 'content-type': 'application/json' } })
+    const t = await tab({ list: { ...films(3), items: films(3).items.map(f => ({ ...f, title: 'Low ' + f.title })) }, second: true, fetch: async url => reply(new URL(url).searchParams.get('p')) })
+    await t.done('low')
+    for (const source of ['demo', 'demo', 'again', 'again']) { await t.event('more', { source, words: 'low' }); await t.done('low') }
+    const v = await t.view('low')
+    expect(v.children.filter(c => c.type === 'shelf').map(c => c.children.length)).toEqual([3, 150, 147])
+    expect(v.children.at(-1).text).toBe('There may be more than fits here. Add a word to narrow the search.')
     t.p.close()
   })
   it('a title of the search: other tabs and sources', async () => {
@@ -575,18 +587,19 @@ describe('plugin-sources: a search in the tab', () => {
 describe('plugin-sources: a list its site is asked for rarely', () => {
   const T0 = Date.parse('2026-12-28T12:00:00Z')
   const feed = (...ids) => ({ results: ids.map(id => ({ name: 'Harbor Hall ' + id, id, by: 'The Glass Hours', tor: `https://example.org/${id}.torrent` })) })
-  const rare = (over = {}) => ({
+  const rare = (over = {}, top = {}) => ({
     'mote-source': 1,
     id: 'demo',
     name: 'Demo',
     description: 'Shows.',
     kinds: ['album'],
     requests: { feed: { url: 'https://example.org/feed', response: 'json' } },
-    lists: { latest: { label: 'shows', kind: 'album', about: 'Live.', request: 'feed', reuse: 1800, onPress: true, bridge: true, rows: 'results', fields: { id: 'id', title: 'name', artist: 'by', kind: { const: 'album' }, torrent: 'tor' }, ...over } }
+    lists: { latest: { label: 'shows', kind: 'album', about: 'Live.', request: 'feed', reuse: 1800, onPress: true, bridge: true, rows: 'results', fields: { id: 'id', title: 'name', artist: 'by', kind: { const: 'album' }, torrent: 'tor' }, ...over } },
+    ...top
   })
   const m = () => { const x = manifest({ permissions: ['net', 'ui'] }); delete x.contributes.search; return x }
   const torrent = bencode({ announce: 'http://t.example.org/announce', info: { name: 'show', 'piece length': 16384, length: 5, pieces: 'x'.repeat(20) } })
-  function world (over) {
+  function world (over, top) {
     const w = { t: T0, asked: [], status: {}, body: feed('1', '2'), bridge: true, played: [], store: createPluginStore(null), tabs: [] }
     const lock = (() => { let tail = Promise.resolve(); return (name, fn) => { const run = tail.then(fn); tail = run.catch(() => {}); return run } })()
     const fetch = async (url, o) => {
@@ -600,7 +613,7 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
     }
     // one more tab of the browser, or the same one after a reload: the store is all they share
     w.tab = async () => {
-      const pkg = await packageOf(files(m(), rare(over)))
+      const pkg = await packageOf(files(m(), rare(over, top)))
       const deps = { ...fakeDeps(), now: () => w.t }
       deps.net = { bridge: () => null, fetch }
       const { buildApi } = await import('../js/plugin-api.js')
@@ -755,6 +768,18 @@ describe('plugin-sources: a list its site is asked for rarely', () => {
     expect((await (await w.tab()).texts())[2]).toHaveLength(2)
     await (await w.tab()).texts()
     expect(w.asked).toEqual(['/feed'])
+  })
+  it('an address of a title that is not kept is asked for by its id, but not while the site has a pause, whichever tab met it', async () => {
+    const requests = { feed: { url: 'https://example.org/feed', response: 'json' }, item: { url: 'https://example.org/item/{row.id}', response: 'json' } }
+    const w = world({ onPress: false }, { requests, detail: { request: 'item', fields: { title: 'name' } } })
+    const a = await w.tab(); await a.texts()
+    await a.view('item/demo/latest/99')
+    expect(w.asked).toEqual(['/feed', '/item/99'])
+    w.t += 31 * 60000
+    w.status['/feed'] = 503
+    const b = await w.tab(); await b.texts()
+    expect((await a.view('item/demo/latest/98')).children[1].text).toMatch('no longer listed')
+    expect(w.asked).toEqual(['/feed', '/item/99', '/feed'])
   })
   it('an empty answer says so, and the day when it was read on another one', async () => {
     const w = world(); w.body = feed(); const a = await w.tab()

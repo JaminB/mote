@@ -556,8 +556,9 @@ export function createSource (def, deps) {
   function fixed (q, id) {
     const c = context(null, { url: '' }, {}, deadline())
     c.fields.id = id
-    const known = v => v.const !== undefined || (v.field && !empty(c.fields[v.field])) || !!v.first?.every(known)
-    for (const [name, v] of Object.entries(q?.fields || {})) if (name !== 'id' && !v.if && known(v)) c.fields[name] = evalValue(v, c)
+    // a condition may read the answer, which there is none of: such a value is left out, also as one of several
+    const known = v => !v.if && (v.const !== undefined || (v.field && !empty(c.fields[v.field])) || !!v.first?.every(known))
+    for (const [name, v] of Object.entries(q?.fields || {})) if (name !== 'id' && known(v)) c.fields[name] = evalValue(v, c)
     return normalizeFields(c.fields, { allowed }).fields
   }
 

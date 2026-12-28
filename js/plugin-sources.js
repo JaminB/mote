@@ -354,7 +354,8 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const head = [{ type: 'back', label: 'all shelves', action: { route: '' } }, { type: 'heading', level: 1, text: t.label }, ...searchForm(t, words)]
     if (!input.query) return { type: 'stack', children: [...head, { type: 'empty', text: 'Type a word to search for.' }] }
     let room = SEARCH_ITEMS
-    const fit = items => { const x = items.slice(0, room); room -= x.length; return x }
+    let cut = false
+    const fit = items => { const x = items.slice(0, room); room -= x.length; cut ||= x.length < items.length; return x }
     const here = t.shelves.flatMap(s => {
       const q = pkg.sources[s.source].lists[s.list]
       const r = written(s.source, s.list)
@@ -373,7 +374,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
       if (!r.items.length) return [{ type: 'empty', text: `${def.name}: nothing found.` }, ...(r.more ? [more('look further')] : [])]
       return [...found(src, fit(r.items), words), ...(r.more && room ? [more('more results')] : []), ...(r.loading ? [{ type: 'text', tone: 'dim', text: `asking ${def.name}…` }] : [])]
     })
-    return { type: 'stack', children: [...head, ...here, ...there] }
+    return { type: 'stack', children: [...head, ...here, ...there, ...(cut || !room ? [{ type: 'text', tone: 'dim', text: 'There may be more than fits here. Add a word to narrow the search.' }] : [])] }
   }
   const found = (src, items, words) => items.length ? drawn({ title: pkg.sources[src].name, items, kinds: true, name: pkg.sources[src].name, route: x => ({ route: `found/${src}/${x.key}`, q: words }) }) : []
 
@@ -467,8 +468,10 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     if (kept) {
       // an address asks a site that is read on a press only for nothing: only what is kept counts
       if (!r.opened) await (r.loading || readKept(src, list, false)).catch(() => {})
-      // nor is a site asked that wants to be left alone for now
-      if (listed() || kept.onPress || (r.rec?.err && keep.wait(r.rec, kept.reuse))) return listed() || null
+      if (listed() || kept.onPress) return listed() || null
+      // nor is a site asked that wants to be left alone for now, as any tab found out
+      const rec = await keep.read(keepKey(src, list)).catch(() => r.rec)
+      if (rec?.err && keep.wait(rec, kept.reuse)) return null
     } else if (!r.page && !r.err && (list != null || at.words)) {
       // of a search too: its rows say more than the detail does (the kind, the trackers)
       try { await (list == null ? readFind(src, at.words) : readList(src, list)) } catch (err) { if (wasStopped(err, scope)) throw halted() }
