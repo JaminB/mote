@@ -56,6 +56,10 @@ describe('playlists in the library', () => {
     const { ok, id } = await lib.createPlaylist('Kitchen', [song(1), song(2)])
     expect(ok).toBe(true)
     expect((await lib.addToPlaylist(id, [song(3)])).ok).toBe(true)
+    expect(await lib.playlistKept(id)).toBe(true)
+    expect((await lib.addToPlaylist(id, [song(4)], 0)).ok).toBe(true) // before the first, as undo does
+    expect(lib.playlist(id).songs[0]).toMatchObject({ h: song(4).h, i: song(4).i })
+    expect((await lib.removeFromPlaylist(id, [{ at: 0, h: song(4).h, i: song(4).i }])).ok).toBe(true)
     expect((await lib.moveInPlaylist(id, { at: 2, h: H(3), i: 0 }, 0)).ok).toBe(true)
     expect((await lib.removeFromPlaylist(id, [{ at: 1, h: H(1), i: 0 }])).ok).toBe(true)
     expect((await lib.setPlaylistName(id, 'Garden')).ok).toBe(true)
@@ -114,6 +118,7 @@ describe('playlists in the library', () => {
     expect(await lib.deletePlaylist(P('a'))).toEqual(refuse('legacy'))
     lib.applyRemote([remote(P('a'), 5)])
     expect(lib.playlistState()).toEqual({ kept: false, waiting: 1 })
+    expect(await lib.playlistKept(lib.playlists()[0].id)).toBe(false)
     expect(await lib.flush()).toBe(true)
     expect(await decode('z' + localStorage.getItem(KEY))).not.toHaveProperty('lists')
   })

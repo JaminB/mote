@@ -23,6 +23,15 @@ describe('reach: can a song be played', () => {
   })
 })
 
+describe('reach: a torrent the user removed here and a linked Mote has', () => {
+  it('comes back from the queue, where the user put it, never by itself', () => {
+    const ask = more => reach({ here: false, queued: true, far: true, ...more })
+    expect(ask({ removed: true })).toBe(true)
+    expect(ask({ removed: true, revive: false })).toBe(false)
+    expect(ask({ revive: false })).toBe(true)
+  })
+})
+
 describe('enqueue: play next and add to queue', () => {
   const song = { h: H, i: 9 }
   const dock = { any: true, song: true, ended: false }

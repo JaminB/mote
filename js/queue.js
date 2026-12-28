@@ -4,12 +4,13 @@ import { queueAdd, QUEUE_MAX } from './playorder.js'
 /**
  * Can a song be played? here: this library files it as a song. queued: the user put it into the queue. far: a linked Mote has
  * it now. held: its torrent is in this library, listed: with its file list. removed: it was, and was taken out. linked: every
- * linked Mote's list is here to look at. -> true | 'away': not now, it may come back | false: gone
+ * linked Mote's list is here to look at. revive: may this bring back a torrent the user removed here? Not where nobody asks
+ * for the very song: a playlist goes past it. -> true | 'away': not now, it may come back | false: gone
  */
-export function reach ({ here, queued = false, far = false, held = false, listed = false, removed = false, linked = true }) {
+export function reach ({ here, queued = false, far = false, held = false, listed = false, removed = false, linked = true, revive = true }) {
   if (here) return true
   if (!queued) return false
-  if (far) return true
+  if (far) return !removed || revive
   return (held ? !listed : !removed && !linked) ? 'away' : false
 }
 
