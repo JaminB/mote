@@ -1,5 +1,5 @@
 //! Whether browsers on this computer may find this bridge without its link (issue 173): the owner's choice, and
-//! what was said and done with it, in `<data>/door.json`. The listener that goes by it comes later.
+//! what was said and done with it, in `<data>/door.json`. The listener that goes by it is in `hello.rs`.
 //!
 //! Not in `settings.json`: a bridge of before would set that whole file aside for a field it does not know, and
 //! every setting with it. And a file that is there and cannot be used here means "off": it may have said so.
@@ -102,6 +102,12 @@ pub struct Door {
     shut: Option<Shut>,
     /// There is a `door.json` that was not read: what it says is not known.
     unread: bool,
+    /// The port it is at, and the task that listens there.
+    open: Option<(u16, tokio::task::JoinHandle<()>)>,
+    /// It was tried to open it since it was last wanted.
+    tried: bool,
+    /// Ports that others had then.
+    in_use: Vec<u16>,
 }
 
 impl Door {
@@ -134,7 +140,72 @@ impl Door {
             saved,
             shut: if settings { own } else { Some(Shut::Settings) },
             unread,
+            open: None,
+            tried: false,
+            in_use: Vec::new(),
         }
+    }
+
+    /// Never before the owner has seen that there is such a thing.
+    pub fn wanted(&self) -> bool {
+        self.saved.on && self.saved.told && self.shut.is_none()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Wanted, and nobody has tried to open it yet.
+    pub fn waits(&self) -> bool {
+        self.wanted() && self.open.is_none() && !self.tried
+    }
+
+    /// What came of opening it. Turned off meanwhile: it is closed again.
+    pub fn tried(&mut self, open: Option<(u16, tokio::task::JoinHandle<()>)>, in_use: Vec<u16>) {
+        self.close();
+        self.open = open;
+        if self.wanted() {
+            (self.tried, self.in_use) = (true, in_use);
+        } else {
+            self.close();
+        }
+    }
+
+    /// Ends the listener and every connection it has. Whether there was one.
+    pub fn close(&mut self) -> bool {
+        (self.tried, self.in_use) = (false, Vec::new());
+        self.open.take().map(|(_, task)| task.abort()).is_some()
+    }
+
+    /// A browser is about to be given the pairing; `None`: it is not to be. That the time could not be saved
+    /// is no reason.
+    pub fn gave(&mut self, now: u64) -> Option<()> {
+        if !self.wanted() {
+            return None;
+        }
+        self.saved.last.push(now);
+        let over = self.saved.last.len().saturating_sub(LAST);
+        self.saved.last.drain(..over);
+        if let Err(e) = save(&self.dir, &self.saved) {
+            elogln!("{FILE}: could not save it ({e})");
+        }
+        Some(())
+    }
+
+    /// Why it is shut although it is on, when `unreadable` does not say.
+    fn why(&self) -> Option<&'static str> {
+        if !self.saved.on || self.shut.is_some() || self.open.is_some() {
+            None
+        } else if !self.saved.told {
+            Some("untold")
+        } else {
+            self.tried.then_some("ports")
+        }
+    }
+
+    /// Whether this asks for a door that is on.
+    pub fn asks_on(body: &[u8]) -> bool {
+        serde_json::from_slice::<Value>(body).is_ok_and(|v| v["on"] == true)
     }
 
     /// What the page asks for, saved before it counts. `Err(None)`: not a request.
@@ -153,13 +224,27 @@ impl Door {
         Ok(())
     }
 
+    /// Off, on the disk first, and closed. Not saved: nothing changes, and it stays open.
+    pub fn turn_off(&mut self) -> std::io::Result<()> {
+        let next = Saved {
+            on: false,
+            ..self.saved.clone()
+        };
+        save(&self.dir, &next)?;
+        self.unread = false;
+        self.saved = next;
+        self.close();
+        Ok(())
+    }
+
     /// `/bridge`'s `door`.
     pub fn json(&self) -> Value {
         json!({
             "on": self.saved.on,
-            "open": false,
-            "port": null,
-            "inUse": [],
+            "open": self.open.is_some(),
+            "port": self.open.as_ref().map(|o| o.0),
+            "inUse": self.in_use,
+            "why": self.why(),
             "told": self.saved.told,
             "last": self.saved.last,
             "unreadable": self.shut.map(|s| match s {
@@ -214,7 +299,7 @@ mod tests {
         assert_eq!(
             (&j["open"], &j["port"]),
             (&json!(false), &Value::Null),
-            "there is no listener yet"
+            "nobody opened it"
         );
         (j["on"].as_bool().unwrap(), j["unreadable"].clone())
     }
@@ -255,6 +340,23 @@ mod tests {
         }
         assert_eq!(told(&door), (true, Value::Null));
         assert!(!d.0.join(FILE).exists());
+    }
+
+    #[test]
+    fn who_asks_for_an_open_door() {
+        for on in [r#"{"on":true}"#, r#"{"told":true,"on":true}"#] {
+            assert!(Door::asks_on(on.as_bytes()), "{on}");
+        }
+        for not in [
+            "",
+            "[]",
+            "true",
+            r#"{"on":false}"#,
+            r#"{"told":true}"#,
+            r#"{"on":false,"told":true}"#,
+        ] {
+            assert!(!Door::asks_on(not.as_bytes()), "{not}");
+        }
     }
 
     #[test]
@@ -370,6 +472,79 @@ mod tests {
         assert_eq!(told(&door).1, json!("settings.json"));
         door.change(br#"{"on":true}"#).unwrap();
         assert_eq!(told(&door).1, json!("settings.json"), "still");
+    }
+
+    #[tokio::test]
+    async fn it_is_open_only_while_it_is_wanted() {
+        let d = dir("open");
+        let task = || tokio::spawn(std::future::pending());
+        let says = |d: &Door| {
+            let j = d.json();
+            (
+                j["open"].clone(),
+                j["port"].clone(),
+                j["inUse"].clone(),
+                j["why"].clone(),
+            )
+        };
+        let shut = |why| (json!(false), Value::Null, json!([]), why);
+        let mut door = Door::load(&d.0, true, 5);
+        // nobody has heard of it yet
+        assert!(!door.wanted() && !door.waits());
+        assert_eq!(says(&door), shut(json!("untold")));
+        door.tried(Some((16_683, task())), vec![]);
+        assert_eq!((says(&door), door.gave(5)), (shut(json!("untold")), None));
+        door.change(br#"{"told":true}"#).unwrap();
+        assert!(door.wanted() && !door.is_open() && door.waits());
+        assert_eq!(says(&door), shut(Value::Null));
+        door.tried(None, PORTS.to_vec());
+        assert!(!door.waits(), "all taken: not again and again");
+        assert_eq!(
+            says(&door),
+            (json!(false), Value::Null, json!(PORTS), json!("ports"))
+        );
+        door.tried(Some((21_683, task())), vec![16_683]);
+        assert_eq!(
+            says(&door),
+            (json!(true), json!(21_683), json!([16_683]), Value::Null)
+        );
+        assert!(!door.waits(), "open");
+        for t in 1..=10 {
+            assert_eq!(door.gave(t), Some(()));
+        }
+        assert_eq!(door.json()["last"], json!([3, 4, 5, 6, 7, 8, 9, 10]));
+        let again = Door::load(&d.0, true, 6);
+        assert_eq!(again.json()["last"], door.json()["last"], "kept");
+        assert!(again.wanted(), "told is kept too");
+        // turned off, and what is opened too late is closed again
+        door.change(br#"{"on":false}"#).unwrap();
+        assert_eq!((door.wanted(), door.gave(11)), (false, None));
+        assert!(door.close(), "it was open");
+        assert!(!door.close(), "and is not now");
+        assert!(!door.waits(), "off");
+        assert_eq!(says(&door), shut(Value::Null));
+        let late = task();
+        let ends = late.abort_handle();
+        door.tried(Some((16_683, late)), vec![]);
+        assert_eq!(says(&door), shut(Value::Null));
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(ends.is_finished());
+    }
+
+    #[test]
+    fn a_file_that_says_nothing_opens_nothing() {
+        let d = dir("never");
+        std::fs::write(d.0.join(FILE), b"x").unwrap();
+        let mut door = Door::load(&d.0, true, 5);
+        door.change(br#"{"told":true}"#).unwrap();
+        assert!(!door.wanted(), "still off");
+        door.change(br#"{"on":true}"#).unwrap();
+        assert!(door.wanted());
+        let mut door = Door::load(&d.0, false, 6);
+        door.change(br#"{"on":true}"#).unwrap();
+        assert!(!door.wanted(), "the settings are not known");
     }
 
     /// A bridge of before reads its settings as ever, beside this file.

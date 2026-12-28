@@ -7,8 +7,6 @@
 //! be running, and to be older than its socket. Whatever cannot be read, is there twice or does not stand
 //! still is a refusal. Not told apart: programs of the same user, a sandboxed one among them; and
 //! what comes through a relay (a proxy, a tunnel, a forward) is the relay's.
-//!
-//! Nothing calls this yet: the listener that needs it comes later (issue 173).
 
 use std::net::{SocketAddr, SocketAddrV4};
 
@@ -16,6 +14,7 @@ use std::net::{SocketAddr, SocketAddrV4};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
     /// This system does not say.
+    #[cfg(not(any(target_os = "linux", windows)))]
     System,
     /// Not a connection from 127.0.0.1 to 127.0.0.1.
     Place,
@@ -44,6 +43,7 @@ pub enum No {
 impl No {
     pub fn text(self) -> &'static str {
         match self {
+            #[cfg(not(any(target_os = "linux", windows)))]
             No::System => "this system does not tell whose a connection is",
             No::Place => "not a connection within this computer",
             No::Unread => "the table of connections could not be read",
@@ -187,6 +187,13 @@ pub fn ours(asker: SocketAddr, door: SocketAddr) -> Result<(), No> {
     }
 }
 
+/// Whether the bridge itself runs as an ordinary user: not as root, as a service or as administrator. Who is
+/// let in commands it.
+#[cfg(any(target_os = "linux", windows))]
+pub fn ordinary_user() -> bool {
+    os::ordinary()
+}
+
 /// Linux: `/proc/net/tcp` and `tcp6`. One line that is not understood spoils the table.
 #[cfg(any(target_os = "linux", test))]
 mod proc {
@@ -194,6 +201,7 @@ mod proc {
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     /// What a user from outside this container is shown as.
+    #[cfg(target_os = "linux")]
     pub const NOBODY: u32 = 65_534;
     const ESTABLISHED: u8 = 1;
 
@@ -272,6 +280,11 @@ mod os {
 
     pub struct This;
 
+    pub fn ordinary() -> bool {
+        // SAFETY: it takes nothing and cannot fail.
+        unsafe { libc::geteuid() != 0 }
+    }
+
     impl System for This {
         type Held = ();
         fn v4(&self) -> Option<Vec<Row>> {
@@ -345,6 +358,13 @@ mod table {
             .collect()
     }
 
+    /// Not with an administrator's rights (`TokenElevation`), not in the session of the services, and not as
+    /// SYSTEM, LocalService or NetworkService (S-1-5-18 to 20).
+    pub fn ordinary(elevated: u32, session: u32, sid: &[u8]) -> bool {
+        let service = matches!(sid, [1, 1, 0, 0, 0, 0, 0, 5, 18..=20, 0, 0, 0]);
+        elevated == 0 && session != 0 && !sid.is_empty() && !service
+    }
+
     pub fn v6(b: &[u8]) -> Option<Vec<Ports>> {
         rows(b, V6)?
             .map(|r| Some((port(r, 20)?, port(r, 44)?)))
@@ -369,6 +389,8 @@ mod os {
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const TOKEN_QUERY: u32 = 8;
     const TOKEN_USER: u32 = 1;
+    const TOKEN_SESSION_ID: u32 = 12;
+    const TOKEN_ELEVATION: u32 = 20;
 
     #[link(name = "iphlpapi")]
     extern "system" {
@@ -456,34 +478,41 @@ mod os {
         whole(t)
     }
 
-    /// The user a process runs as: its SID's bytes.
-    fn user(process: RawHandle) -> Option<Vec<u8>> {
+    fn token(process: RawHandle) -> Option<OwnedHandle> {
         let mut token = null_mut();
         // SAFETY: `process` is open for as long as the caller has it; `token` lives through the call.
         if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
             return None;
         }
         // SAFETY: just opened, and nobody else's to close.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        // a `TOKEN_USER` and the SID it points to, which has 68 bytes at most
-        let mut info = [0u64; 32];
+        Some(unsafe { OwnedHandle::from_raw_handle(token) })
+    }
+
+    /// The first `size` bytes of it: what is one number must be asked for with its 4 bytes, no more. On the heap:
+    /// a pointer in it may point into it. A `TOKEN_USER` with its SID, the longest, has 84 bytes at most.
+    fn info(token: &OwnedHandle, class: u32, size: usize) -> Option<Box<[u64; 32]>> {
+        let mut info = Box::new([0u64; 32]);
+        let size = size.min(std::mem::size_of_val(&*info)) as u32;
         let mut len = 0;
-        // SAFETY: `info` is as long as it says, and aligned for the pointer it begins with.
+        // SAFETY: `info` has `size` bytes, and is aligned for the pointer it may begin with.
         let ok = unsafe {
             GetTokenInformation(
                 token.as_raw_handle(),
-                TOKEN_USER,
+                class,
                 info.as_mut_ptr().cast(),
-                std::mem::size_of_val(&info) as u32,
+                size,
                 &mut len,
             )
         };
-        if ok == 0 {
-            return None;
-        }
+        (ok != 0).then_some(info)
+    }
+
+    /// The user a token stands for: its SID's bytes.
+    fn user(token: &OwnedHandle) -> Option<Vec<u8>> {
+        let info = info(token, TOKEN_USER, 256)?;
         // SAFETY: a `TOKEN_USER` begins with the pointer to its SID, which lies in `info`.
         let sid = unsafe { *info.as_ptr().cast::<*const u8>() };
-        // SAFETY: the call above succeeded, so `sid` is one, and has as many bytes as it says.
+        // SAFETY: the call succeeded, so `sid` is one, and has as many bytes as it says.
         unsafe {
             if sid.is_null() || IsValidSid(sid.cast()) == 0 {
                 return None;
@@ -491,6 +520,26 @@ mod os {
             let n = GetLengthSid(sid.cast()) as usize;
             Some(std::slice::from_raw_parts(sid, n).to_vec())
         }
+    }
+
+    fn own() -> Option<OwnedHandle> {
+        // SAFETY: it takes nothing; what it returns needs no closing.
+        token(unsafe { GetCurrentProcess() })
+    }
+
+    /// `TokenElevation`, the session, and the user of this process.
+    pub fn rights() -> Option<(u32, u32, Vec<u8>)> {
+        let t = own()?;
+        let number = |class| Some(info(&t, class, 4)?[0] as u32);
+        Some((
+            number(TOKEN_ELEVATION)?,
+            number(TOKEN_SESSION_ID)?,
+            user(&t)?,
+        ))
+    }
+
+    pub fn ordinary() -> bool {
+        rights().is_some_and(|(elevated, session, sid)| table::ordinary(elevated, session, &sid))
     }
 
     pub struct This;
@@ -514,9 +563,7 @@ mod os {
             }
             // SAFETY: just opened, and nobody else's to close.
             let h = unsafe { OwnedHandle::from_raw_handle(h) };
-            // SAFETY: it takes nothing; what it returns needs no closing.
-            let me = user(unsafe { GetCurrentProcess() })?;
-            let mine = user(h.as_raw_handle())? == me;
+            let mine = user(&token(h.as_raw_handle())?)? == user(&own()?)?;
             let started = started(h.as_raw_handle())?;
             Some(Owner {
                 held: h,
@@ -883,6 +930,20 @@ mod tests {
         assert_eq!(table::v6(&table(2)), None);
     }
 
+    #[test]
+    fn a_bridge_with_more_rights_than_its_user_is_not_ordinary() {
+        let sid = |last: u32| [&[1, 1, 0, 0, 0, 0, 0, 5][..], &last.to_le_bytes()].concat();
+        let user = [&[1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0][..], &[7; 16]].concat();
+        assert!(table::ordinary(0, 1, &user));
+        assert!(!table::ordinary(1, 1, &user));
+        assert!(!table::ordinary(0, 0, &user));
+        assert!(!table::ordinary(0, 1, &[]));
+        for service in [18, 19, 20] {
+            assert!(!table::ordinary(0, 1, &sid(service)), "{service}");
+        }
+        assert!(table::ordinary(0, 1, &sid(21)));
+    }
+
     /// The real tables.
     #[cfg(any(target_os = "linux", windows))]
     mod live {
@@ -932,6 +993,8 @@ mod tests {
                     let h = s.as_raw_socket();
                     // SAFETY: `s` is open; 1 is `HANDLE_FLAG_INHERIT`.
                     assert_ne!(unsafe { SetHandleInformation(h as usize, 1, 1) }, 0);
+                    // it goes on without this one: that is the test
+                    #[allow(clippy::zombie_processes)]
                     again(&format!("have {h}"));
                 }
                 #[cfg(windows)]
@@ -981,6 +1044,40 @@ mod tests {
             c.wait().unwrap();
             let r = ours(asker, door);
             assert!(matches!(r, Err(No::Missing | No::Closed)), "gone: {r:?}");
+        }
+
+        /// `net session` is an administrator's only.
+        #[test]
+        fn the_rights_of_this_program() {
+            #[cfg(target_os = "linux")]
+            let more = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout)
+                .unwrap()
+                .trim()
+                == "0";
+            #[cfg(windows)]
+            let more = Command::new("net")
+                .arg("session")
+                .output()
+                .unwrap()
+                .status
+                .success();
+            println!(
+                "rights: more than a user's: {more}; ordinary: {}",
+                ordinary_user()
+            );
+            #[cfg(windows)]
+            {
+                // a CI runner may be in session 0, and then nobody there is ordinary
+                let (elevated, session, sid) = os::rights().unwrap();
+                println!(
+                    "rights: elevated {elevated}, session {session}, a SID of {} bytes",
+                    sid.len()
+                );
+                assert_eq!(elevated != 0, more);
+                assert_eq!(ordinary_user(), !more && session != 0);
+            }
+            #[cfg(target_os = "linux")]
+            assert_eq!(ordinary_user(), !more);
         }
 
         #[test]
@@ -1183,6 +1280,8 @@ mod tests {
                         bound.to_string(),
                     ]);
                     if f[2] == "hand" {
+                        // it goes on without this one: that is the test
+                        #[allow(clippy::zombie_processes)]
                         again(&format!("late {}", f.join(" ")));
                         return;
                     }
