@@ -17,6 +17,47 @@ for (const [k, v] of Object.entries(EXT)) for (const e of v.split(' ')) KIND_BY_
 export const extOf = p => (p.match(/\.([a-z0-9]{1,5})$/i) || ['', ''])[1].toLowerCase()
 export const kindOf = p => KIND_BY_EXT[extOf(p)] || 'other'
 
+/*
+ * Encodings: one film in several formats side by side, as the Internet Archive's torrents have it ("film.mpeg",
+ * "film.mp4", "film.ogv", "film_512kb.mp4", "film.ia.mp4"). The same folder and the same name but for the format
+ * is all that counts: two films, a film and its trailer, or two episodes never share a name. identifyAll (naming.js)
+ * decides which of these groups hold and marks their files with `m.enc`; everything else reads that mark.
+ */
+const ENC_SUFFIX = /(?:_\d{2,4}kb|\.ia)(?=\.[a-z0-9]{1,5}$)/i
+/** What tells one format from another: ".mpeg", "_512kb.mp4". */
+export const formatOf = p => (String(p).match(/(?:_\d{2,4}kb|\.ia)?\.[a-z0-9]{1,5}$/i) || [''])[0].toLowerCase()
+/** A path without the mark of a smaller encoding: "film_512kb.mp4" -> "film.mp4". */
+export const bareEncoding = p => String(p).replace(ENC_SUFFIX, '')
+// Below this size a file with a bigger one's name must hold a fair share of it, or it is a sample of it
+const ENC_SMALL = 50 * 1024 * 1024
+const ENC_SHARE = 1 / 20
+/**
+ * The videos ({ p, l }) that are encodings of one another: index in the list -> the indexes of its group, itself
+ * included. A video that stands alone is not in the map, nor are "Tape.mp4" and "tape.mp4": two files of one format.
+ */
+export function encodings (files) {
+  const by = new Map()
+  files.forEach((f, i) => {
+    if (typeof f?.p !== 'string' || kindOf(f.p) !== 'video') return
+    const k = bareEncoding(f.p).replace(/\.[a-z0-9]{1,5}$/i, '').toLowerCase()
+    if (!by.has(k)) by.set(k, [])
+    by.get(k).push(i)
+  })
+  const out = new Map()
+  for (const all of by.values()) {
+    if (all.length < 2) continue
+    const top = Math.max(...all.map(i => files[i].l || 0))
+    const group = all.filter(i => (files[i].l || 0) >= Math.min(ENC_SMALL, top * ENC_SHARE))
+    if (group.length > 1 && new Set(group.map(i => formatOf(files[i].p))).size === group.length) for (const i of group) out.set(i, group)
+  }
+  return out
+}
+// Formats no current desktop browser plays (Chrome dropped Theora too). Not mkv and mov: many play, and the
+// bigger file is the better picture.
+const NEVER_PLAYS = new Set(['mpg', 'mpeg', 'avi', 'wmv', 'flv', 'ts', 'm2ts', 'ogv', '3gp'])
+/** Order for encodings of one film ({ p, l }): what a browser can play first, then the biggest. */
+export const encodingOrder = (a, b) => NEVER_PLAYS.has(extOf(a.p)) - NEVER_PLAYS.has(extOf(b.p)) || (b.l || 0) - (a.l || 0)
+
 export const RX = {
   // S02E05, S02E05-06, S02E05E06E07: group 3 is the whole chain after the first episode (lastEpisode)
   se: /\bS(\d{1,2})[ ._-]?E(\d{1,3})((?:-?E\d{1,3}|-\d{1,3})*)\b/i,
@@ -154,8 +195,12 @@ function labelOf (m) {
   return m.title
 }
 
-// Videos that are not samples or extras, a film's parts counted once
-const features = files => new Set(files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.type !== 'extra').map((f, i) => f.m.stack || i)).size
+export const SAMPLE_MAX_BYTES = 50 * 1024 * 1024
+// Videos that are not samples or extras, a film's parts and its encodings counted once
+function features (files) {
+  const vids = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.type !== 'extra')
+  return new Set(vids.map((f, i) => f.m.stack || (f.m.enc != null ? 'enc' + f.m.enc : i))).size
+}
 
 // Describe the whole torrent from its files. extra: counts by kind of files not in `files` (the
 // library index keeps only media files; it counts the rest).
@@ -167,9 +212,11 @@ export function classifyTorrent (files, extra = null) {
   for (const f of files) { const k = f.m.sample ? 'sample' : f.m.kind; c[k] = (c[k] || 0) + 1; size += f.l }
   for (const [k, n] of Object.entries(extra || {})) if (Number.isInteger(n) && n > 0) c[k] = (c[k] || 0) + n
   const media = c.video + c.audio
+  // a tiny format beside a bigger one of the same film is no second video that outnumbers the songs, unless the user said it is a film
+  const small = files.filter(f => f.m.enc != null && f.m.type === 'movie' && !f.m.override && !f.m.part && f.l < SAMPLE_MAX_BYTES && files.some(g => g.m.enc === f.m.enc && g.l > f.l)).length
   let kind = 'other'
   let detail = ''
-  if (c.video && c.video >= c.audio) {
+  if (c.video && c.video - small >= c.audio) {
     const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null && f.m.type !== 'extra')
     // one episode in two qualities is still one episode, not a series and not a film; S01E01 of two shows is two
     const showOf = m => String(m.show || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
