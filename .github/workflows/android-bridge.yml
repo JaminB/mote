@@ -48,7 +48,7 @@ jobs:
         run: |
           [ -d "$ANDROID_HOME/ndk/$NDK" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
-      - run: cargo install cargo-ndk --locked
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
       - name: Short source paths
         run: |
           cargo fetch --locked

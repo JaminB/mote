@@ -1372,7 +1372,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 
 | Field | Type | Applies | |
 | --- | --- | --- | --- |
-| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (`cacheDefault` of `GET /bridge`: 20 GB, less inside an app) | now | refused while `--cache-limit` is given |
+| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (`cacheDefault` of `GET /bridge`: 20 GB; inside an app it follows the free space) | now | refused while `--cache-limit` is given |
 | `downLimit`, `upLimit` | bytes/s, 16 384 to 1 000 000 000, or `null` (none) | now | librqbit's rate limiter (it cannot limit above 1e9) |
 | `fetch` | bool | now | `POST /fetch` answers `403` `turned off in the bridge settings` when false |
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |

@@ -149,7 +149,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         port: 0,
         origins: Vec::new(),
         device: None,
-        cache_default: crate::cache::DEFAULT_CACHE_LIMIT,
+        cache_default: AtomicU64::new(crate::cache::DEFAULT_CACHE_LIMIT),
         lan: false,
         site_port: None,
         store: Store::new(dirs, true, limit),

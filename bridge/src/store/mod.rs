@@ -1867,6 +1867,7 @@ pub async fn tick(app: &App) {
     load_unloaded(app).await;
     settle_copies(app).await;
     if app.store.persistent {
+        crate::api::cache_default(app);
         let alive = page_alive(app);
         let mut rows: Vec<(String, u64, u64, bool, bool)> = Vec::new();
         for &id in &ids {
@@ -3023,7 +3024,7 @@ mod tests {
                 ));
                 assert!(code.contains("rt.shutdown_timeout(Duration::from_secs(10));"));
                 assert!(code.contains("held.free();ifletErr(e)=relaunch("));
-                assert!(code.contains("fnfree(&mutself){self.stop_index();self.lock=None;}"));
+                assert!(code.contains("{i.stop();}self.lock=None;"));
             }
         }
     }

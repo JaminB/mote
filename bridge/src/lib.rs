@@ -100,8 +100,8 @@ pub(crate) struct App {
     pub origins: Vec<String>,
     /// What the app this runs in calls the device; `None`: the computer's own name (`name`).
     pub device: Option<String>,
-    /// The cache limit while the owner has set none.
-    pub cache_default: u64,
+    /// The cache limit while the owner has set none, as last worked out (`api::cache_default`).
+    pub cache_default: AtomicU64,
     /// `--lan`: listening on all interfaces so a phone on the same network can use it.
     pub lan: bool,
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
@@ -377,15 +377,11 @@ struct Held {
 impl Held {
     /// The index and the lock; not the port.
     fn free(&mut self) {
-        self.stop_index();
-        self.lock = None;
-    }
-
-    /// A save the shutdown did not wait for must not land on the next run's index.
-    fn stop_index(&mut self) {
+        // a save the shutdown did not wait for must not land on the next run's index
         if let Some(i) = self.index.take() {
             i.stop();
         }
+        self.lock = None;
     }
 
     #[cfg(unix)]
@@ -859,13 +855,14 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         site_port: origins[0].rsplit(':').next().and_then(|p| p.parse().ok()),
         origins,
         device: app_only(host).and_then(|h| h.device.clone()),
-        cache_default,
+        cache_default: AtomicU64::new(cache_default),
         lan,
         seen: AtomicU64::new(api::now()),
         tv_waits: Default::default(),
         store,
         space: persistent.then(|| {
-            let s = space::Space::new(&dirs.cache, &dirs.keep);
+            let count = app_only(host).is_some_and(|h| h.limit_follows());
+            let s = space::Space::new(&dirs.cache, &dirs.keep, count);
             s.refresh(std::time::Instant::now());
             s
         }),
