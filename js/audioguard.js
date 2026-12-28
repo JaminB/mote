@@ -96,13 +96,14 @@ export async function soundVerdict ({ header, probe, ready, signal = null, wait 
 
 /**
  * Waits until a media element knows its file. -> true; false when it cannot play it (its error may have come
- * before or come now) or signal aborts: the wait would never end.
+ * before or come now) or signal aborts: the wait would never end. An error event without an error is not about
+ * the file (stages.js mediaFailed): the wait goes on.
  */
 export function hasMetadata (v, signal) {
   if (v.error || signal?.aborted) return Promise.resolve(false)
   if (v.readyState >= 1) return Promise.resolve(true)
   return new Promise(resolve => {
-    const ends = [[v, 'loadedmetadata', () => end(true)], [v, 'error', () => end(false)], ...(signal ? [[signal, 'abort', () => end(false)]] : [])]
+    const ends = [[v, 'loadedmetadata', () => end(true)], [v, 'error', () => { if (v.error) end(false) }], ...(signal ? [[signal, 'abort', () => end(false)]] : [])]
     const end = ok => { for (const [t, ev, fn] of ends) t.removeEventListener(ev, fn); resolve(ok) }
     for (const [t, ev, fn] of ends) t.addEventListener(ev, fn)
   })
