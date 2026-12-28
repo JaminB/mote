@@ -169,7 +169,7 @@ installed one. Nothing is ever installed or updated automatically.
 | `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab under the apps pivot (a sub-pivot there, and a line on `#/apps`), attributed, at `#/x/<plugin id>/<tab id>/...` |
 | `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint?, secret? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select`; `secret` for a key (below) |
-| `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`, `library.read` for `item`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below). `on: "item"` (with `"api": 5`): a button on a film's or a show's page, which opens the same panel |
+| `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`, `library.read` for `item`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below). `on: "item"` (with `"api": 6`): a button on a film's or a show's page, which opens the same panel |
 | `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
 
 **A setting that holds a key.** Mark an API key, a token or a password `"secret": true`, with `"api": 4` in the
@@ -213,8 +213,8 @@ module.exports = {
   // contributes.media: [{ h, name, size, files: [{ i, path, size, kind, title, artist, album, track, dur }] }]
   //   -> [{ h, kind: <media id> | null, data? }]   (data: a small object kept on the item for you)
   async classify ({ media, items }) {},
-  // contributes.actions on "player" and "item": view({ panel, at, h, i, media, showing, path: '', query: {} }) and
-  //   event({ panel, at, h, i, media, showing, event, value, values }), where panel is the action's id
+  // contributes.actions on "player" and "item": view({ panel, at, h, i, opened, media, showing, path: '', query: {} }) and
+  //   event({ panel, at, h, i, opened, media, showing, event, value, values }), where panel is the action's id
   // contributes.actions on "torrent": -> optional text shown as a message
   async action ({ action, h }) {}
 }
@@ -329,14 +329,16 @@ on is replaced: a refresh is never a press.
 ## The player panel
 
 An action with `"on": "player"` is a button under the video. Pressing it opens a dialog over the video, which
-keeps playing, and Mote draws the plugin's view tree in it: `view({ panel, at, h, i, media, showing, ... })`, where `panel` is
+keeps playing, and Mote draws the plugin's view tree in it: `view({ panel, at, h, i, opened, media, showing, ... })`, where `panel` is
 the action's id, `at` is `player`, `h` and `i` name the file, and `media` says what Mote knows about it: `{ name, file, size, type,
 title, year, show, season, episode, epTitle, dur, imdb }`, null where it knows nothing (`type` is `movie`,
 `episode` or `extra`). `showing` is the plugin's own subtitles on this video, `{ label, offset }`, or null when it
 has none; go by it rather than by what the plugin remembers, since tracks end when the video is closed. Another
-plugin's are never told. Presses go to `event({ panel, at, h, i, media, showing, event, value, values })` and the panel is drawn again,
+plugin's are never told. Presses go to `event({ panel, at, h, i, opened, media, showing, event, value, values })` and the panel is drawn again,
 as it is by `ui.refresh()`. It has no address of its own: `{ route }` actions do nothing, and `{ open }` and
 `{ play }` are refused, since they would close the video. The panel closes when the file changes.
+`opened` is a plain count of the panels opened since the page was loaded: the same number for every drawing and press
+of one opening, a new one when the user opens the panel again.
 `player.state()` and the `player` event are about the audio dock only, not the video.
 
 An action with `"on": "item"` is a button on the page of a film or a show that is in the user's own library, and
