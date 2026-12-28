@@ -1,0 +1,214 @@
+// The gate: what the bridge says of its hold on torrent traffic (a VPN it holds to, a proxy, the stop by hand), what the
+// page may show and press for it, and all its words. Pure; no bridge before 0.11 has a `gate`, and without one nothing
+// here shows anything. Only what `gate.can` names is offered: the bridge says so once it keeps it.
+//
+// Two readings, on purpose. For the screen (gateOf) an answer that is not understood is no gate: no control, no mark.
+// For what the browser itself may do (holdsNow) it is a hold: a mistake there would send past it.
+import { ago } from './remotes.js'
+import { ID as PLUGIN_ID } from './plugin-manifest.js'
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const WAYS = ['direct', 'vpn', 'proxy', 'closed']
+const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
+const MAX_NAME = 80
+// a name comes from the system (an adapter) or the owner (a proxy): shown as text, on one line, without marks that turn it around
+const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, MAX_NAME) : ''
+const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null
+const portOk = v => Number.isInteger(v) && v >= 1 && v <= 65535
+
+/**
+ * Does the bridge hold anything back now? raw: the `gate` of /bridge or `_gate` of the events stream, as it came.
+ * -> true | false (it says that nothing is held) | null (it says nothing). Only one plain answer is "nothing is held".
+ */
+export function holdsNow (raw) {
+  if (raw === undefined) return null
+  return !(isObj(raw) && raw.way === 'direct' && raw.stop !== true && raw.hold == null && raw.proxy == null && raw.why == null)
+}
+
+/**
+ * May this browser itself do it? held: the page's bridge holds something back, or did when it was last heard; bridge: this page
+ * is connected with it. A torrent: only without the bridge. A plugin's request, its pictures, a repository: also beside a
+ * bridge that does not carry them, but never past a hold.
+ */
+export const mayGoDirect = (what, { held = false, bridge = false } = {}) => !held && (what === 'plugin' || (what === 'torrent' && !bridge))
+
+function readHold (v) {
+  if (!isObj(v) || v.kind !== 'vpn') return null
+  return { name: nameOf(v.name), there: v.there === true, v6: v.v6 !== false }
+}
+function readProxy (v) {
+  if (!isObj(v) || !nameOf(v.host) || !portOk(v.port)) return null
+  return {
+    host: nameOf(v.host),
+    port: v.port,
+    auth: v.auth === true,
+    by: v.by === 'owner' || (typeof v.by === 'string' && v.by.startsWith('plugin:') && PLUGIN_ID.test(v.by.slice(7))) ? v.by : null,
+    check: ['pass', 'unknown'].includes(v.check) ? v.check : 'never',
+    checkedAgo: count(v.checkedAgo)
+  }
+}
+/** info: an answer of GET /bridge (or /gate). -> its gate, checked, or null: this bridge has none, or none this page understands. */
+export function gateOf (info) {
+  const g = isObj(info) ? info.gate : null
+  if (!isObj(g) || g.v !== 1 || !WAYS.includes(g.way) || !isObj(g.can)) return null
+  const can = k => g.can[k] === true
+  const offer = Array.isArray(g.offer) ? g.offer.filter(o => isObj(o) && idOk(o.id) && nameOf(o.name)).slice(0, 16).map(o => ({ id: o.id, name: nameOf(o.name) })) : []
+  return {
+    can: { stop: can('stop'), vpn: can('vpn'), proxy: can('proxy'), android: g.can.why === 'android' },
+    editable: g.editable === true,
+    way: g.way,
+    why: g.way !== 'closed' ? null : WHYS.includes(g.why) ? g.why : 'other', // a newer bridge's reason: closed all the same
+    stop: g.stop === true,
+    hold: readHold(g.hold),
+    proxy: readProxy(g.proxy),
+    likely: g.vpn === 'likely',
+    hint: g.hint === true,
+    offer
+  }
+}
+
+/* ---- words ---- */
+
+export const GATE_TEXT = {
+  hold: 'only use torrents through my VPN or proxy',
+  holdOff: 'Torrents use this computer’s normal connection.',
+  holdProxy: 'Always on while a proxy is set.',
+  holdFirst: 'Connect your VPN first, then turn this on.',
+  holdTo: 'hold to it',
+  android: 'Android can do this for every app: in its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.',
+  noV6: 'This VPN carries no IPv6. Mote uses IPv4 only while it holds to it.',
+  proxy: 'proxy',
+  proxyNone: 'With a proxy Mote finds peers through fewer ways, so fewer torrents start. The proxy’s owner can see what passes. SOCKS5 does not encrypt.',
+  stop: 'stop all torrent traffic',
+  go: 'go on',
+  stopSays: 'Nothing is fetched or shared until you press go on, also after a restart.',
+  stopped: 'Stopped. Nothing is fetched until you press go on, also after a restart.',
+  without: 'use Mote without it',
+  withoutBody: 'Torrents will use this computer’s normal connection. Peers and trackers can then see its address.',
+  still: 'What was already downloaded still plays.',
+  again: 'set it again',
+  other: 'choose another',
+  off: 'turn off',
+  elsewhere: 'This can be changed only on the bridge’s own computer.',
+  advice: 'Peers and trackers can see the address this computer uses.',
+  adviceMore: 'what can be done',
+  adviceNo: 'not now',
+  // a page whose bridge does not answer
+  silent: 'The bridge is not answering. Torrents and plugin requests are stopped because a VPN or proxy is set, or you stopped them.',
+  tryAgain: 'try again',
+  withoutHere: 'This browser then fetches torrents itself, over this computer’s normal connection. Peers and trackers can see its address. The bridge keeps its setting, and the next time it answers this browser follows it again.'
+}
+const VPN = 'your VPN'
+const vpnName = g => g.hold?.name || VPN
+/** The question before a hold. name: the connection the bridge offered. */
+export const holdQuestion = name => ({
+  title: `Hold to ${name || VPN}?`,
+  body: 'Torrents and plugin requests will leave only through it, and stop when it is off. Mote cannot check what the VPN does with them.',
+  yes: GATE_TEXT.holdTo
+})
+function checkWords ({ check, checkedAgo }) {
+  const when = checkedAgo === null ? '' : ago(checkedAgo)
+  if (check === 'pass') return `Not caught tampering${when && ` (checked ${when})`}.`
+  return check === 'unknown' ? `It could not be checked for tampering${when && `; the last check that passed was ${when}`}.` : 'Not checked for tampering yet.'
+}
+const CLOSED = {
+  stopped: () => 'You stopped all torrent traffic.',
+  unreadable: () => 'Stopped: Mote could not read its setting for the VPN or proxy.',
+  starting: g => g.proxy ? 'Checking the proxy.' : 'Looking at your VPN.',
+  'vpn-gone': g => `Stopped: ${vpnName(g)} is off. ${GATE_TEXT.still} Mote goes on by itself when it is back.`,
+  'vpn-aside': g => `Stopped: this computer now sends through another connection, not ${vpnName(g)}.`,
+  unsupported: () => 'Stopped: a VPN is set, and this bridge cannot hold to it here.',
+  'proxy-down': () => 'Stopped: the proxy is not answering.',
+  'proxy-refused': () => 'Stopped: the proxy did not take the login.',
+  'proxy-tampered': () => 'This proxy changed what was sent through it. Mote stopped using it.',
+  other: () => 'Stopped, for a reason this page does not know. Reload the page.'
+}
+/** Why nothing is fetched, for the player, "fetching now" and the sheet; '' while the gate is open. */
+export const whyWords = g => g?.way === 'closed' ? CLOSED[g.why](g) : ''
+
+/* ---- what may be pressed ---- */
+
+const act = (id, label) => ({ id, label })
+const held = g => !!(g.hold || g.proxy || ['unreadable', 'unsupported'].includes(g.why))
+// what each reason offers beside its words; every one only where the owner may change it, and what sets something only where the bridge can keep it
+function closedActs (g) {
+  if (g.why === 'stopped') return g.can.stop ? [act('go', GATE_TEXT.go)] : []
+  const without = act('off', GATE_TEXT.without)
+  if (g.why === 'starting') return []
+  if (g.why.startsWith('proxy-')) return [g.can.proxy && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)].filter(Boolean)
+  if (g.why === 'other') return []
+  return [(g.can.vpn || g.can.proxy) && act('set', GATE_TEXT.again), without].filter(Boolean)
+}
+
+/**
+ * The mark in the header and its sheet, or null for none. -> { word, stopped, text, acts: [{ id, label }] }
+ * It says what Mote does, never what the VPN or the proxy is worth.
+ */
+export function markOf (g) {
+  if (!g) return null
+  const acts = list => g.editable ? list : []
+  if (g.way === 'closed') return { word: g.why === 'starting' ? 'checking' : 'stopped', stopped: g.why !== 'starting', text: whyWords(g), acts: acts(closedActs(g)) }
+  if (g.way === 'proxy') return { word: 'proxy', stopped: false, text: `Torrents and plugin requests go through the proxy${g.proxy ? ' at ' + g.proxy.host : ''}. ${checkWords(g.proxy || { check: 'never', checkedAgo: null })}`, acts: [] }
+  if (g.way === 'vpn') return { word: 'VPN', stopped: false, text: `Torrents leave only through ${vpnName(g)}. Mote cannot check what the VPN does with them.${g.hold && !g.hold.v6 ? ' ' + GATE_TEXT.noV6 : ''}`, acts: [] }
+  return g.likely ? { word: 'VPN, probably', stopped: false, text: 'This computer seems to send through a VPN. Mote does not hold to it.', acts: acts(g.can.vpn ? [act('vpn', GATE_TEXT.holdTo)] : []) } : null
+}
+
+/** The line shown once under the header, where Mote can offer something and has seen no VPN; else null. */
+export const adviceOf = g => g?.way === 'direct' && g.hint && g.editable && !g.likely && (g.can.vpn || g.can.proxy)
+  ? { text: GATE_TEXT.advice, acts: [act('more', GATE_TEXT.adviceMore), act('hint', GATE_TEXT.adviceNo)] }
+  : null
+
+/**
+ * The group in the settings, or null when there is nothing to show. rows: { k, label, text, on (a switch) or absent, locked, acts }.
+ * Where the page may not change anything the rows say how it stands and have no buttons.
+ */
+export function gateModel (g) {
+  if (!g) return null
+  const rows = []
+  const row = (k, label, text, more = {}) => rows.push({ k, label, text: Array.isArray(text) ? text.filter(Boolean).join(' ') : text, locked: !g.editable, ...more, acts: g.editable ? (more.acts || []).filter(Boolean) : [] })
+  if (g.can.vpn || g.can.proxy) {
+    const on = held(g)
+    const text = g.proxy ? GATE_TEXT.holdProxy : g.hold ? [`Torrents leave only through ${vpnName(g)}. When it is off, they stop.`, !g.hold.v6 && GATE_TEXT.noV6] : on ? whyWords(g) : [GATE_TEXT.holdOff, g.can.vpn && !g.offer.length && GATE_TEXT.holdFirst]
+    // turning it off goes by "use Mote without it", which asks first; with a proxy it is the proxy that is turned off
+    row('hold', GATE_TEXT.hold, text, { on, locked: !g.editable || !!g.proxy || (!on && !(g.can.vpn && g.offer.length)) })
+  } else if (g.can.android) row('android', GATE_TEXT.hold, GATE_TEXT.android, { locked: true })
+  if (g.can.proxy) row('proxy', GATE_TEXT.proxy, g.proxy ? [`${g.proxy.host}, port ${g.proxy.port}.`, checkWords(g.proxy)] : GATE_TEXT.proxyNone, { acts: [act('proxy', g.proxy ? GATE_TEXT.other : 'set a proxy'), g.proxy && act('off', GATE_TEXT.off)] })
+  if (g.can.stop) row('stop', GATE_TEXT.stop, g.stop ? GATE_TEXT.stopped : GATE_TEXT.stopSays, { acts: [g.stop ? act('go', GATE_TEXT.go) : act('stop', GATE_TEXT.stop)] })
+  if (held(g) && !g.proxy) row('without', GATE_TEXT.without, GATE_TEXT.withoutBody, { acts: [act('off', GATE_TEXT.without)] }) // also where the bridge can no longer keep it: there is always a way out
+  return rows.length ? { rows, note: g.editable ? '' : GATE_TEXT.elsewhere } : null
+}
+
+/* ---- the bodies of PUT /gate ---- */
+
+const idOk = v => typeof v === 'string' && /^[a-z][0-9]{1,4}$/.test(v)
+const bytes = s => new TextEncoder().encode(s).length
+const MAX_BODY = 1024
+const LABEL = /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/i
+/** An IPv4 address in its usual form, or a name; no scheme, path, login or port, and no number that some programs read as an address. */
+export function proxyHostOk (host) {
+  if (typeof host !== 'string' || host.length > 253) return false
+  const parts = host.split('.')
+  if (parts.length === 4 && parts.every(p => /^(0|[1-9]\d{0,2})$/.test(p) && +p <= 255)) return true
+  return parts.every(p => LABEL.test(p)) && !/^(\d+|0x[0-9a-f]*)$/i.test(parts.at(-1))
+}
+const loginOk = s => bytes(s) <= 255 && !/\p{Cc}/u.test(s)
+/**
+ * What the page sends. kind: 'stop', 'go', 'off', 'hint', 'vpn' ({ id }: one the bridge offered) or 'proxy' ({ host, port, user, pass }).
+ * -> { body } or { error }: words for the person who typed it. Neither the error nor anything else repeats a login.
+ */
+export function askBody (kind, { id, host, port, user = '', pass = '' } = {}) {
+  if (kind === 'stop') return { body: { stop: true } }
+  if (kind === 'go') return { body: { stop: false } }
+  if (kind === 'off') return { body: { off: true } }
+  if (kind === 'hint') return { body: { hint: false } }
+  if (kind === 'vpn') return idOk(id) ? { body: { vpn: { id } } } : { error: 'Choose the connection again.' }
+  if (kind !== 'proxy') return { error: 'Mote does not know this request.' }
+  const at = String(host ?? '').trim()
+  if (!proxyHostOk(at)) return { error: 'Enter the proxy’s name or IPv4 address alone, without https:// or a port.' }
+  const n = /^\d{1,5}$/.test(String(port ?? '').trim()) ? +port : 0
+  if (!portOk(n)) return { error: 'The port is a number from 1 to 65535.' }
+  if (typeof user !== 'string' || typeof pass !== 'string' || !loginOk(user) || !loginOk(pass)) return { error: 'The name or password is too long, or holds a character that cannot be sent.' }
+  if (pass && !user) return { error: 'A password needs a name.' }
+  const body = { proxy: { host: at, port: n, ...(user && { user, pass }) }, by: 'owner' }
+  return bytes(JSON.stringify(body)) > MAX_BODY ? { error: 'The name or password is too long, or holds a character that cannot be sent.' } : { body }
+}
