@@ -42,7 +42,7 @@ import {
   ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
+import { targetsOf, holdOf, stopPlan, askedMode, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -521,7 +521,9 @@ async function setModes (hash, idxs, mode) {
 // at a time; stops: what is said once the bridge has done it; presses: what failed of each, said once when it is over
 const DISK = { pending: new Map(), asks: createAskQueue({ run: hash => fileDetails(hash) }), stops: [], presses: new Set(), n: 0, growth: createGrowth(), line: null, rows: [], sending: false, pressed: 0 }
 const lengthAt = (hh, i) => (lib.get(hh) || merged().byHash?.get(hh))?.files?.[i]?.l || 0
-const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, length: lengthAt })
+const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, length: lengthAt, held: (hh, i) => holdOf(fileCache(hh, i)) })
+// the versions of the film or episode a file belongs to
+const versionsOf = r => wholeCat().byRef.get(key(r.h, r.i))?.item?.versions
 const diskSet = refs => {
   const now = Date.now()
   return setState(refs, { fileOf: fileCache, liveOf, dl: dlSnap(), pending: DISK.pending, since: hh => DISK.growth.since(hh, now), now })
@@ -541,18 +543,21 @@ const diskRoom = st => roomOf(C.state, { hashes: st.hashes, reading: hash => Obj
 
 /**
  * The line for one item, or null where there is nothing to say (no bridge, --no-cache). Before the bridge's state was
- * read it is drawn empty, so the page does not move when it arrives.
+ * read it is drawn empty, so the page does not move when it arrives. again(): the item's files now.
  */
-function diskLine (refs, { name, noun = '', version = '' }) {
+function diskLine (refs, { name, noun = '', version = '', again = null }) {
   DISK.line = null
   if (!refs?.length || !['controls', 'unknown'].includes(controls())) return null
   const el = h('div', { class: 'diskline' })
-  DISK.line = { el, refs, name, noun, version, id: refs.map(r => key(r.h, r.i)).join(), key: '' }
+  DISK.line = { el, refs, name, noun, version, again, id: refs.map(r => key(r.h, r.i)).join(), key: '' }
   drawDiskLine()
   return el
 }
 function drawDiskLine () {
   const L = DISK.line
+  // which version stands for the film changes with what is kept (targetsOf)
+  const refs = L.again?.()
+  if (refs?.length) { L.refs = refs; L.id = refs.map(r => key(r.h, r.i)).join() }
   const on = controls() === 'controls'
   L.el.hidden = !on && controls() !== 'unknown'
   if (!on) return
@@ -636,10 +641,16 @@ function pressDisk (a, refs, name) {
   if (again) return
   if (a.id === 'resume' || a.id === 'retry') return resumeFiles(diskSet(refs).resume)
   const by = new Map()
-  if (typeof refs === 'string') by.set(refs, null)
-  else for (const r of refs) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
   const stop = a.mode === 'stream'
-  const words = pressWords(a.mode, name, stop || typeof refs === 'string' ? 0 : diskSet(refs).need)
+  let words
+  let tell = say
+  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0) } else {
+    // a file another version still needs is not stopped with this one
+    const plan = stop ? stopPlan(refs, { versionsOf, modeOf: p => askedMode(DISK.pending, fileCache(p.h, p.i), p.h, p.i), wholeOf: p => !!fileCache(p.h, p.i)?.ready }) : { stop: refs, stay: [] }
+    for (const r of plan.stop) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
+    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length })
+    if (plan.stay.length) tell = toast // seen as well as heard: less was stopped than pressed for
+  }
   DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
   const press = { n: ++DISK.n, total: by.size, failed: new Map() }
   DISK.presses.add(press)
@@ -650,7 +661,7 @@ function pressDisk (a, refs, name) {
     if (e) { e.mine ||= lib.has(hash); e.press = press } else endAsk(hash) // taken back before the bridge had its file details
   }
   // a stop is said when it is true: at once where nothing had been started, else when the bridge has done it
-  if (stop) DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words }); else say(words)
+  if (stop) DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words, tell }); else say(words)
   sendModes()
   drawDisk()
 }
@@ -658,7 +669,7 @@ function pressDisk (a, refs, name) {
 // What the last press came to, once it is over: a stop that is done, and what failed, one message for each reason.
 function sayEnds () {
   const done = s => !s.hashes.some(hh => DISK.pending.has(hh))
-  for (const s of DISK.stops.filter(done)) say(s.words)
+  for (const s of DISK.stops.filter(done)) s.tell(s.words)
   DISK.stops = DISK.stops.filter(s => !done(s))
   for (const p of DISK.presses) {
     if ([...DISK.pending.values()].some(e => e.press === p)) continue
@@ -1188,9 +1199,11 @@ function dropCached (hash) {
 function deleteKept (hash, idx) {
   const f = cacheTorrent(hash)?.files?.[idx]
   const name = (f?.path || '').split('/').pop() || 'this file'
+  const sharers = versionsOf({ h: hash, i: idx })?.filter(v => v.parts.some(p => p.h === hash && p.i === idx)).length || 0
   confirmBox('delete kept file?', [
     h('p', {}, h('strong', {}, name), ' is deleted from disk:'),
     f?.localPath && h('p', { class: 'mono path' }, f.localPath),
+    sharers > 1 && h('p', {}, `${sharers} versions of this film use this file.`),
     h('p', {}, 'The torrent stays in the library and can stream the file again.')
   ], [{
     label: 'delete file',
@@ -3004,7 +3017,7 @@ function movieView (c, id) {
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')],
           pluginItemActions(mv.refs, [first, ...allParts(mv)])),
-        diskLine(diskRefs(mv, 'movie'), { name: mv.title, version: mv.versions.length > 1 ? v.resolution || v.label || '' : '' }))),
+        diskLine(diskRefs(mv, 'movie'), { again: () => diskRefs(mv, 'movie'), name: mv.title, version: mv.versions.length > 1 ? v.resolution || v.label || '' : '' }))),
     collectionNext(col, mv),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
     mv.extras.length > 0 && section('extras', mv.extras.map(extraRow)),
@@ -4674,7 +4687,7 @@ function captureThumb (hash, idx, v) {
 }
 
 async function loadSubtitles (t, idx, v) {
-  const files = t.files.map(f => ({ p: f.path, l: f.length }))
+  const files = t.files.map((f, i) => ({ p: f.path, l: f.length, m: lib.get(t.infoHash)?.files?.[i]?.m }))
   const pick = subtitlesFor(files, idx).filter(s => s.loadable && files[s.i].l < 2e6).slice(0, 4)
   const first = pick.find(s => !s.forced) || pick[0]
   for (const s of pick) {
