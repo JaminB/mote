@@ -28,7 +28,7 @@ export function listDoc (id, d) {
 export class PlaylistStore {
   /**
    * storage: localStorage or a stand-in. lock: the library's cross-tab lock (db.js). spare: keys of the page's
-   * own that are not worth a failed save of the library: withRoom drops them before it touches a list.
+   * own that are not worth a failed save: withRoom drops them for the library before it touches a list, saveOne for a list.
    */
   constructor (storage, { lock = fn => fn(), spare = [] } = {}) {
     Object.assign(this, { storage, lock, spare })
@@ -131,7 +131,7 @@ export class PlaylistStore {
       if (this.docs.get(id) !== doc || this.storage.getItem(key) !== raw) continue
       const same = !!other && D.canon(other) === D.canon(doc)
       if (same || (other && D.wins(other, doc))) { this.docs.set(id, other); this.onDisk(id, raw); return !same }
-      if (this.write(key, text)) this.onDisk(id, text); else this.waiting.add(id)
+      if (this.write(key, text) || this.instead(key, text)) this.onDisk(id, text); else this.waiting.add(id)
       return false
     }
     return false
@@ -175,6 +175,15 @@ export class PlaylistStore {
         }
       }
     } finally { this.giveBack() }
+  }
+
+  // A list is worth more than the spare keys, but they go for it only when that makes the room.
+  instead (key, text) {
+    const were = this.spare.map(k => [k, this.storage.getItem(k)]).filter(([, v]) => v != null)
+    if (!this.dropSpare()) return false
+    if (this.write(key, text)) return true
+    for (const [k, v] of were) try { this.storage.setItem(k, v) } catch { /* as it would have gone for the library */ }
+    return false
   }
 
   // -> true when there was one to drop

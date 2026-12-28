@@ -3632,7 +3632,7 @@ async function changeList (id, change, edit = null) {
   followLists() // what changed before this
   LV.edit = edit && { id, ...edit }
   const res = await change
-  if (!res.ok) toast(res.text, 'bad')
+  if (res.ok) lib.flush(); else toast(res.text, 'bad') // at once: a page closed in the next moment would lose it
   refreshSection(true)
   return res
 }
@@ -3700,6 +3700,7 @@ function deleteList (id) {
     run: async () => {
       const res = await lib.deletePlaylist(id)
       if (!res.ok) return toast(res.text, 'bad')
+      lib.flush()
       toast('Playlist deleted')
       if (pageRoute().id !== id) return
       putPage(href.list('music', { f: 'playlists' })) // back does not lead to a page that is gone
@@ -6239,8 +6240,10 @@ audio.addEventListener('pause', () => {
 // the page of the book in the dock shows whether it plays
 for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const r = pageRoute(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
 for (const ev of ['play', 'ratechange', 'loadedmetadata']) audio.addEventListener(ev, mediaPosition)
-addEventListener('visibilitychange', () => { if (document.hidden && dk?.book) { savePlace(); lib.flush() } })
-addEventListener('pagehide', () => { if (dk?.book) { savePlace(); lib.flush() } })
+// Out of sight, a page may be closed without another word: what waits to be written goes now, and only if something waits.
+const leaving = () => { if (dk?.book) { savePlace(); lib.flush() } else lib.flushSoon() }
+addEventListener('visibilitychange', () => { if (document.hidden) leaving() })
+addEventListener('pagehide', leaving)
 
 /* ---- the viewing lease: through the bridge, a streamed file is fetched only while a page watches it ---- */
 // js/viewing.js decides; this gathers the theater and the dock. One random client id per page load.
@@ -9462,12 +9465,13 @@ const STORE_WORDS = {
 lib.onError(kind => {
   const k = STORE_WORDS[kind] ? kind : 'index'; if (!warned.has(k)) { warned.add(k); toast(STORE_WORDS[k], 'bad') }
 })
-// Seen, not only shown: with the page hidden it waits until the user is back.
+// It stays until somebody has seen it: after a reload nothing would say so again. One message, whatever number of lists.
+const PUSHED = { names: new Set(), box: null }
 lib.onPushedOut(names => {
-  const tell = () => toast(pushedLine(names), 'bad', { label: 'backup', run: () => { location.hash = href.backup() } })
-  if (!document.hidden) return tell()
-  const back = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', back); tell() } }
-  document.addEventListener('visibilitychange', back)
+  for (const n of names) PUSHED.names.add(n)
+  PUSHED.box?.remove()
+  const closed = () => { PUSHED.names.clear(); PUSHED.box = null }
+  PUSHED.box = toast(pushedLine([...PUSHED.names]), 'bad', { label: 'backup', stay: true, closed, run: () => { closed(); location.hash = href.backup() } })
 })
 // Above the start: from here on the module waits, and what runs meanwhile finds every const and let ready (lint:
 // names/ready-before-start).

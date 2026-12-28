@@ -781,6 +781,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .toast.bad { border-left-color: var(--bad); animation-delay: 0s, 6.8s; pointer-events: auto; } /* an error's words can be selected and copied */
 .toast:focus-within { animation: none; } /* it stays while its button has the focus (ui.js) */
 .toast.act { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); animation-delay: 0s, 9.8s; pointer-events: auto; }
+.toast.stay { animation: toast-in var(--dur-2) var(--ease-out); align-items: center; }
 @keyframes toast-in { from { opacity: 0; transform: translateX(-16px); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
 .dropveil { position: fixed; inset: 0; z-index: var(--z-drop); background: var(--veil); box-shadow: inset 0 0 0 1px var(--accent); display: grid; place-items: center;

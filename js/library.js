@@ -99,7 +99,7 @@ const listeners = new Set()
 const errorListeners = new Set()
 const stampListeners = new Set()
 const pushedListeners = new Set()
-const pushedTold = new Set() // ids of lists the listeners heard of: once each
+const pushedTold = new Set() // ids of lists the listeners heard of: once each, until it has a place again
 export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn) }
 export const onError = fn => { errorListeners.add(fn); return () => errorListeners.delete(fn) }
 /** fn(id, kind): a document's synced content changed here (kind 'normal' | 'quiet'). For sync.js. */
@@ -599,6 +599,9 @@ export function flush () {
   return flushing
 }
 
+/** Is a change waiting to be written? Then now: the page may be gone in a moment. */
+export const flushSoon = () => timer ? flush() : flushing
+
 // What the store took from another tab. An edit made here meanwhile stays: the next save stamps it over theirs.
 // The rest is read from the store as it is now, since the bridge may have delivered a newer copy meanwhile.
 function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) adopt(id, store.get(id)) }
@@ -637,6 +640,7 @@ async function saveLists () {
   const was = lists.waiting.size
   const theirs = await lists.save()
   if (theirs.length || lists.waiting.size !== was) { rev++; emit() }
+  for (const id of pushedTold) if (!lists.waiting.has(id)) pushedTold.delete(id)
   const pushed = lists.takePushed().filter(id => !pushedTold.has(id))
   if (pushed.length) {
     for (const id of pushed) pushedTold.add(id)
