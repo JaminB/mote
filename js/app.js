@@ -5920,11 +5920,11 @@ addEventListener('pagehide', ev => { if (ev.persisted) startOver = !!(engine.put
 addEventListener('pageshow', ev => {
   if (!ev.persisted) return
   if (startOver) { location.reload(); return }
-  engine.comeBack(); if (engine.mode === 'bridge') refreshCache()
+  VW.sender.back(); engine.comeBack(); if (engine.mode === 'bridge') refreshCache()
 })
 addEventListener('pagehide', () => {
-  if (engine.mode !== 'bridge' || !VW.sender.holds()) return
-  engine.releaseViewing(VW.client); VW.sender.released()
+  if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
+  VW.sender.released()
 })
 audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song) stepSong('end', song); else stepAudio(1) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
