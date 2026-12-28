@@ -1,0 +1,2 @@
+# The SHA-256 of the certificate every release of Mote's Android app is signed with: 64 hex digits, one line, never changed
+# afterwards. None yet: until the owner of Mote has made the key, no release can be published.
