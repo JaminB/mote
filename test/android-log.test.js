@@ -29,10 +29,10 @@ describe('scripts/android-log.mjs', () => {
     expect(started(at(550, 'I ActivityManager: Start proc 2571:com.example/u0a209 for watch.mote.app.debug'))).toBe(false)
     expect(started(at(550, 'I ActivityManager: Start proc 2571:watch.mote.app.debug.test/u0a209 for x'))).toBe(false)
   })
-  it('both emulator scripts hide the windows, and ask the log instead', () => {
+  it('both emulator scripts close the windows and keep them away, and ask the log instead', () => {
     for (const f of ['emulator.sh', 'playing.sh']) {
       const s = readFileSync(new URL('../android/' + f, import.meta.url), 'utf8')
-      expect(s).toContain('settings put global hide_error_dialogs 1')
+      expect(s).toMatch(/^ *bash android\/quiet\.sh( \|\| return 1)?$/m)
       expect(s).toContain('node scripts/android-log.mjs "$out/log.txt" "${ran[@]}"')
     }
   })

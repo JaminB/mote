@@ -29,11 +29,27 @@ The header says `looking…` or `webrtc` although the bridge runs.
 
 `looking…` means this browser is paired and the bridge has not answered yet. A busy disk can hold its first answer back. Mote keeps looking and switches to the bridge by itself, without a reload. It waits while something plays or downloads in the page, also while a player is only paused, while a field you are in holds text, and while a dialog is open: close them, and it switches. A film or song whose file list has not come yet does not hold it back: it is opened again through the bridge. One opened from a `.torrent` file does, and so does a download you asked for: close the player or reload the page. A scanned link that waits for the bridge can stay open: it goes on by itself.
 
-1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link.
+1. Check that the bridge runs: its window is open, or (installed) it started at login. Run it again: a second start opens the running bridge's pairing link. If the program is gone, [Windows may have removed it](#windows-removed-the-bridge).
 2. Open that link in the browser you use Mote in. Each browser profile pairs once.
+   With bridge 0.10.2 on Windows or Linux you can press **connect to the bridge on this computer** instead (not released yet). If it finds nothing although the bridge runs, use the link. Reasons can be:
+   - The browser does not let mote.watch reach programs on this device. The page says so when it can tell: allow it in the site's settings, left of the address.
+   - The bridge has not shown its notice yet, or **browsers on this computer** is off under **settings**, then **network**.
+   - Other programs have all three of its ports, for example the bridges of other users of this computer. The same switch then says so and has **try again**.
+   - The bridge runs as administrator or root, or a web shield or proxy of the system stands between.
 3. If you pressed **new pairing**, every browser has to pair again from the new link. The bridge opens that link on its own computer, except while [browsers there connect by themselves](bridge.md#browsers-that-connect-by-themselves). If none opened, start the bridge program again there: that opens it.
 4. The bridge only answers the site it was built for: `https://mote.watch/` (from 0.10.1 on) and Mote's first address, `https://jaminb.github.io/mote/`. A browser keeps the two apart: open the bridge's pairing link once at the address you want to use. A copy of the page on another address needs a bridge started with `--site` for that address.
 5. On a phone or another computer, the bridge is not reachable: it listens on `127.0.0.1` only, unless you use **lan mode** with a copy of the page served on your network (see [The bridge](bridge.md#network)).
+
+## Windows removed the bridge
+
+Microsoft Defender has taken the Windows bridge (seen with 0.10.1, in December 2026) for a trojan, "Trojan:Win32/Bearfoos.A!ml", and removed it together with its start-at-login entry. The bridge is then gone without a word from Mote, which cannot see why. To find out, open **Windows Security**, then **Protection history**.
+
+We believe this is a mistake: the name ends in "ml", which stands for a rule made by machine learning, and the file is the one GitHub built from Mote's public source. We cannot prove it to you.
+
+- Your library and settings are in another folder, `%LOCALAPPDATA%\Mote`, and are not part of the program.
+- Do not turn Defender off for Mote. Let Windows update its protection first (**Windows Security**, **Virus & threat protection**, **Protection updates**): a scan of the same file with newer definitions found nothing.
+- Or wait for a newer bridge. Mote works without one meanwhile, with WebRTC peers only.
+- Before you use the file again, compare its SHA-256 with the one in `SHA256SUMS` on the [release page](https://github.com/JaminB/mote/releases). In PowerShell: `Get-FileHash .\mote-bridge-windows-x64.exe`. If they match, the file is ours and unchanged. That does not show that it is harmless.
 
 ## The page stays empty, or the bridge does not answer
 

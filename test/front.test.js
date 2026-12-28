@@ -136,3 +136,10 @@ describe('what it says is so', () => {
     for (const s of [FRONT_TEXT.credits, read('docs/getting-started.md')]) expect(s).toMatch(/Sintel.* a short film by the Blender Foundation \(CC BY\)/)
   })
 })
+
+describe('the button that asks the bridge on this computer', () => {
+  it('stands for “I’ve started it” only where it is offered', () => {
+    expect(bridgeOf(win)).toMatchObject({ started: true, door: false })
+    expect(bridgeOf({ ...win, door: true })).toMatchObject({ started: false, door: true })
+  })
+})

@@ -97,7 +97,7 @@ function button (platform) {
   return platform === 'windows' ? { text: FRONT_TEXT.download(b.label), href: downloadUrl(platform) } : { text: FRONT_TEXT.install(b.label) }
 }
 
-function bridgePart ({ about, notice, bridge, looking, platform, webrtc }) {
+function bridgePart ({ about, notice, bridge, looking, platform, webrtc, door }) {
   const part = { title: FRONT_TEXT.bridge, lead: FRONT_TEXT.bridgeLead }
   if (about && bridge) return { ...part, state: 'connected' }
   if (about && looking) return { ...part, state: 'looking' }
@@ -109,7 +109,8 @@ function bridgePart ({ about, notice, bridge, looking, platform, webrtc }) {
     required: !webrtc && NOTICE_TEXT.required,
     button: button(platform),
     others: !!BUILDS[platform],
-    started: true,
+    started: !door,
+    door,
     decline: webrtc && !about
   }
 }
@@ -128,6 +129,7 @@ export const BOX_ONLY = { whole: false, box: true, bridge: null, plugins: null }
  *   bridge, looking, platform, declined, webrtc: as bridgeNotice takes them (onboard.js)
  *   empty:      nothing in the library, and no linked library lists anything
  *   cols:       how many tiles fit side by side (FRONT_COLS)
+ *   door:       the button that asks the bridge on this computer for its pairing is there (door.js): it stands for "started"
  *   installed:  ids of the installed plugins, or null where plugins cannot run
  * }
  * plugins: the ones that can be shown.
@@ -135,7 +137,7 @@ export const BOX_ONLY = { whole: false, box: true, bridge: null, plugins: null }
  *    only the box with its line (a paired bridge); box: the field for a link (left out where this page cannot play
  *    one); bridge: its panel, or null; plugins: their tiles, or null.
  */
-export function frontModel ({ about = false, bridge = false, looking = false, platform = null, declined = false, webrtc = true, empty = true, cols = 4, installed = [] } = {}, plugins = FRONT_PLUGINS) {
+export function frontModel ({ about = false, bridge = false, looking = false, platform = null, declined = false, webrtc = true, empty = true, cols = 4, installed = [], door = false } = {}, plugins = FRONT_PLUGINS) {
   const notice = bridgeNotice({ bridge, looking, platform, view: 'home', declined, webrtc, empty })
   const whole = about || notice.startsWith('front')
   if (!whole && !empty) return null
@@ -145,7 +147,7 @@ export function frontModel ({ about = false, bridge = false, looking = false, pl
     whole,
     lead: FRONT_TEXT.lead(['android', 'ios'].includes(platform) ? FRONT_TEXT.device : FRONT_TEXT.computer),
     box: bridge || webrtc,
-    bridge: bridgePart({ about, notice, bridge, looking, platform, webrtc }),
+    bridge: bridgePart({ about, notice, bridge, looking, platform, webrtc, door }),
     plugins: tiles
   }
 }

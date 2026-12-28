@@ -251,7 +251,8 @@ bridge, which refuses private, loopback and link-local addresses. Every request 
 declared hosts (`"hosts"` in `POST /fetch`, `bridge/API.md`): the bridge checks the address and every
 redirect hop against them and contacts nothing off the list; the page checks the final address again.
 A refused request gets one of a few fixed messages: never the bridge's own text, an address it
-resolved, or where a redirect pointed.
+resolved, or where a redirect pointed. When the bridge itself was closed or is starting again, the error is
+`failed` with the message `the bridge did not answer`; the request is not sent from the page instead.
 
 **Stream health** (`health.check`, API level 3): how well each torrent would stream through the bridge, the
 same 0-100 score the page shows (docs/playing.md, "Stream health"). Give at most 50 info-hashes or magnet
