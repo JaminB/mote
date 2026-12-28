@@ -1494,7 +1494,15 @@ async fn door_put(State(app): S, body: Bytes) -> Response {
     let Some(door) = &app.door else {
         return jerr(StatusCode::CONFLICT, NO_DOOR);
     };
-    let r = door.lock().unwrap().change(&body);
+    let r = {
+        let mut d = door.lock().unwrap();
+        // the pages a new pairing shuts out still have the old token for a moment: they must not open the
+        // door to the new one. Looked at under the door's lock, as `pairing_rotate` holds it.
+        if crate::door::Door::asks_on(&body) && app.next_token.lock().unwrap().is_some() {
+            return jerr(StatusCode::CONFLICT, "a new pairing is being made");
+        }
+        d.change(&body)
+    };
     match r {
         Ok(()) => {
             #[cfg(any(windows, target_os = "linux"))]
@@ -1727,11 +1735,14 @@ async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
     if let Some(r) = host_owns(&app) {
         return r;
     }
+    // held until the new token is there: nobody turns the door on in between (`door_put`). The door's lock
+    // first, then `next_token`'s.
+    let mut door = app.door.as_ref().map(|d| d.lock().unwrap());
     if !alone {
-        let Some(door) = &app.door else {
+        let Some(door) = &mut door else {
             return jerr(StatusCode::CONFLICT, NO_DOOR);
         };
-        if let Err(e) = door.lock().unwrap().turn_off() {
+        if let Err(e) = door.turn_off() {
             return jerr(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("saving {}: {e}; nothing changed", crate::door::FILE),
@@ -1744,6 +1755,7 @@ async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
         }
         crate::pairing::save(&app.store.dirs.data, app.port, t)
     });
+    drop(door);
     if let Err(e) = saved {
         let mut say = json!({ "error": format!("saving the pairing: {e}") });
         if !alone {
@@ -5205,6 +5217,13 @@ mod tests {
 
         assert_eq!(ask(&app, OFF).await, (202, json!({ "rotating": true })));
         assert_eq!(state(&app), (false, false, true));
+
+        // who is being shut out still has the old token, and may not open the door to the new one
+        let put = |body: &'static str| door_put(State(app.clone()), Bytes::from(body));
+        for on in [r#"{"on":true}"#, r#"{"told":true,"on":true}"#] {
+            assert_eq!(put(on).await.status(), 409, "{on}");
+            assert_eq!(state(&app), (false, false, true));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

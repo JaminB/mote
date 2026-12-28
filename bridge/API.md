@@ -1418,8 +1418,8 @@ version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 Added in 0.10.2 (`door.rs`), Windows and Linux: the owner's choice whether browsers on this computer may get the
 pairing by themselves, at [the door](#the-door-post-hello). Body, at most 64 bytes: `{"on": true|false}`,
 `{"told": true}` or both, nothing else. It is saved, then the door is opened or closed, then this answers with
-`GET /bridge`'s body; `400` for another body, `409` where `door` of `GET /bridge` is `null`, `500` when it could not
-be saved (nothing changes then).
+`GET /bridge`'s body; `400` for another body, `409` where `door` of `GET /bridge` is `null`, and for `"on": true` between
+a [new pairing](#post-tokenpairingrotate) and the restart, `500` when it could not be saved (nothing changes then).
 
 `open`, `port`: whether it is open, and where. `inUse`: ports that another program had when it was opened. `why`: why it
 is shut although `on` is `true` and `unreadable` `null`: `untold`, or `ports` (none of the three was free; the next
@@ -1629,8 +1629,10 @@ start and brings a new version with itself.
 Added in 0.6. No body, or since 0.10.2 `{"door":false}` (below). Makes a new token, saves it in `pairing.json`, answers
 `202 {"rotating": true}` and restarts (as `POST /restart`, same port). Every page holding the old
 link, this one included, loses the bridge; the new process opens its new pairing link on its own
-computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart), unless [the door](#the-door-post-hello) was
-open: then it opens no tab, and browsers there connect again through the door. A second request before the
+computer (environment `MOTE_NEW_PAIRING=1` and `MOTE_OPEN_PAIRING=1`, set only by this restart), unless
+[the door](#the-door-post-hello) was open: then it opens no tab, and browsers there connect again through the door (a
+browser that cannot: start the bridge program again, it opens the link). Links to a share, paired bridges and remotes
+have keys of their own and stay. A second request before the
 restart joins the first: there is one new token, the one saved. If it cannot be saved: `500`, nothing changes.
 
 With `{"door":false}` browsers on this computer no longer get the pairing by themselves either: first the door is saved
