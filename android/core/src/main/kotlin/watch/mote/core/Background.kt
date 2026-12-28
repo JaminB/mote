@@ -25,13 +25,14 @@ data class Fetching(val files: Int, val down: Long) {
 
 /**
  * What goes on now. playing: the user's film or song, also one that still loads. at: its position, only to see that it moves.
- * copies: "save a copy" that still write. page: it is there, so what it played may go on.
+ * copies: "save a copy" that still write. page: it is there, so what it played may go on. held: paused, and can be played on.
  */
-data class Doing(val playing: Boolean = false, val at: Long = 0, val copies: Int = 0, val fetching: Fetching = Fetching.NONE, val page: Boolean = true)
+data class Doing(val playing: Boolean = false, val at: Long = 0, val copies: Int = 0, val fetching: Fetching = Fetching.NONE, val page: Boolean = true, val held: Boolean = false)
 
 /**
  * Whether Mote may work on with its screen away, and as what: only for what the user started, only as long as it lasts, and
- * always with a notification that can end it. In sight it needs neither. One thread calls all of it; [t] is in ms.
+ * always with a notification that can end it. Playing begins in sight already: a service that Android sees begin too late may not
+ * ask for the sound again. Downloads need one only out of sight. One thread calls all of it; [t] is in ms.
  */
 class Background {
   enum class Kind { PLAYBACK, DOWNLOAD }
@@ -47,6 +48,7 @@ class Background {
   private var told: Told? = null
   private var awaySince = 0L
   private var quietSince = 0L // no pause between two songs ends it, and none that lasts keeps it
+  private var hush = 0L // until then the page may still say what it played before it heard of the stop
   private var movedSince = 0L
   private var emptySince = 0L
 
@@ -56,32 +58,32 @@ class Background {
   fun visible(yes: Boolean, t: Long): State {
     if (!yes && !visible) return look(doing, t)
     visible = yes
+    told = null
     if (yes) {
-      kinds = emptySet()
-      told = null
       over = false
+      kinds = inSight(t)
     } else {
       awaySince = t
-      quietSince = t
       movedSince = t
       emptySince = t
-      kinds = wanted(doing)
+      kinds = wanted(doing, t) + inSight(t)
     }
     return state()
   }
 
   fun look(now: Doing, t: Long): State {
     if (now.at != doing.at || (now.playing && !doing.playing)) movedSince = t
+    if (now.playing || doing.playing) quietSince = t
     doing = now
+    if (visible) kinds = inSight(t)
     if (visible || over) return state()
-    val want = wanted(now)
-    if (Kind.PLAYBACK in want) quietSince = t
+    val want = wanted(now, t)
     if (now.copies > 0 || now.fetching.down > 0) emptySince = t
     // nothing new begins out of sight but what was pressed just before leaving, and a film that ends may leave its download going
     val fresh = t - awaySince < ARRIVES
     val next = HashSet<Kind>()
     val plays = Kind.PLAYBACK in kinds || (fresh && Kind.PLAYBACK in want)
-    if (plays && now.page && t - quietSince < BETWEEN && t - movedSince < STILL) next += Kind.PLAYBACK
+    if (plays && now.page && (if (now.playing) t - movedSince < STILL else t - quietSince < pause())) next += Kind.PLAYBACK
     if (told == null && Kind.DOWNLOAD in want && (fresh || kinds.isNotEmpty())) {
       if (t - awaySince >= LIMIT) told = Told.SIX_HOURS
       else if (t - emptySince >= NOTHING) told = Told.NOTHING_COMES
@@ -97,26 +99,44 @@ class Background {
   /** Android did not let it begin. */
   fun refused() = ends(Told.REFUSED)
 
-  /** The user pressed stop. */
-  fun stop(): State {
-    doing = Doing(page = doing.page)
+  /** The user pressed play: the page's answer is on its way, and the pause must not run out before it. */
+  fun pressed(t: Long) { if (Kind.PLAYBACK in kinds) quietSince = t }
+
+  /** The user pressed stop. In sight it ends what plays: downloads go on there, without a notification. */
+  fun stop(t: Long): State {
+    doing = if (visible) doing.copy(playing = false, held = false) else Doing(page = doing.page)
+    hush = t + HUSH
     return ends(null)
   }
 
   private fun ends(why: Told?): State {
     kinds = emptySet()
-    over = true
+    over = !visible // in sight the next film begins anew
     told = why ?: told
     return state()
   }
 
-  private fun wanted(d: Doing): Set<Kind> = buildSet {
-    if (d.playing) add(Kind.PLAYBACK)
+  private fun inSight(t: Long) = if (Kind.PLAYBACK in wanted(doing, t) || waits(t)) setOf(Kind.PLAYBACK) else emptySet()
+
+  /** Nothing plays now, but it may at any moment. */
+  private fun waits(t: Long) = Kind.PLAYBACK in kinds && doing.page && !doing.playing && t - quietSince < pause()
+
+  private fun pause() = when {
+    doing.held -> HELD
+    visible -> SOON
+    else -> BETWEEN
+  }
+
+  private fun wanted(d: Doing, t: Long): Set<Kind> = buildSet {
+    if (d.playing && t >= hush) add(Kind.PLAYBACK)
     if (d.copies > 0 || d.fetching.files > 0) add(Kind.DOWNLOAD)
   }
 
   companion object {
     const val BETWEEN = 60_000L
+    const val SOON = 10_000L // in sight: the player was closed, or the next song begins at once
+    const val HELD = 10 * 60_000L // paused: so long it can be played on from the notification
+    const val HUSH = 2_000L
     const val STILL = 5 * 60_000L // a film that finds no peers, or stalled for good
     const val NOTHING = 30 * 60_000L
     const val ARRIVES = 10_000L

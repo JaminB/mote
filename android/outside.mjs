@@ -88,14 +88,44 @@ async function moves (seconds) {
   return `${moved.toFixed(1)} s in ${seconds}`
 }
 
+const paused = () => page("document.querySelector('.theater video').paused")
+/** A finger on a button of the notification. */
+async function press (name) {
+  shell('cmd statusbar expand-notifications')
+  await sleep(2000)
+  picture('outside-note-' + name)
+  shell('uiautomator dump /data/local/tmp/ui.xml')
+  const at = new RegExp(`text="${name}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`, 'i').exec(shell('cat /data/local/tmp/ui.xml'))
+  if (!at) throw new Error(`no ${name} to press`)
+  shell(`input tap ${(+at[1] + +at[3]) / 2} ${(+at[2] + +at[4]) / 2}`)
+  await sleep(500)
+  shell('cmd statusbar collapse')
+}
+
 const checks = {
+  // Android refuses the sound to a service that began when the app was already out of sight: at the film's second start it stood still
+  async 'left on a slow phone when it has only just begun' () {
+    await open('Other.Film')
+    await until('it does not play', async () => await time() > 0)
+    await page("document.querySelector('.theater video').loop = true")
+    const p = pid()
+    shell(`kill -STOP ${p}`) // what the app does on the way out comes too late
+    try { key('HOME'); await sleep(2000) } finally { shell(`kill -CONT ${p}`) }
+    await until('no service', serves, 10)
+    const went = await moves(60)
+    front()
+    await sleep(2000)
+    await page("location.hash = '#/'")
+    return went
+  },
   async 'another app in front for a minute' () {
     await play()
     key('HOME')
     await until('no service', serves, 10)
     const went = await moves(60)
     front()
-    await until('the service stayed', () => !serves(), 15)
+    await sleep(2000)
+    if (!serves()) throw new Error('the service went although it plays')
     return went
   },
   async 'locked for a minute' () {
@@ -103,7 +133,6 @@ const checks = {
     await until('no service', serves, 10)
     const went = await moves(60)
     key('WAKEUP'); shell('wm dismiss-keyguard')
-    await until('the service stayed', () => !serves(), 15)
     return went
   },
   async 'a large film that still comes from its peer, locked for a minute' () {
@@ -115,27 +144,30 @@ const checks = {
     await sleep(60000)
     const [to, whole] = await have(); const off = await time()
     key('WAKEUP'); shell('wm dismiss-keyguard')
-    await until('the service stayed', () => !serves(), 15)
     if (off - at < 50) throw new Error(`it stood still: ${at} to ${off}`)
     if (!(to > from + 10e6 && to < whole)) throw new Error(`it did not come meanwhile: ${from} to ${to} of ${whole}`)
     await page("location.hash = '#/'")
     await play()
     return `${at.toFixed(1)} to ${off.toFixed(1)} s, ${(from / 1e6).toFixed(1)} to ${(to / 1e6).toFixed(1)} of ${(whole / 1e6).toFixed(1)} MB`
   },
+  async 'paused in the notification, and played on there after two minutes' () {
+    key('HOME')
+    await until('no service', serves, 10)
+    await press('Pause')
+    await until('it was not paused', paused, 10)
+    await sleep(120000)
+    if (!serves()) throw new Error('the service went')
+    await press('Play')
+    await until('it was not played on', async () => !await paused(), 10)
+    return await moves(50) // past the film's end as well
+  },
   async 'Stop in the notification' () {
     key('HOME')
     await until('no service', serves, 10)
-    shell('cmd statusbar expand-notifications')
-    await sleep(2000)
-    picture('outside-note')
-    shell('uiautomator dump /data/local/tmp/ui.xml')
-    const at = /text="Stop"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/i.exec(shell('cat /data/local/tmp/ui.xml'))
-    if (!at) throw new Error('no Stop to press')
-    shell(`input tap ${(+at[1] + +at[3]) / 2} ${(+at[2] + +at[4]) / 2}`)
+    await press('Stop')
     await until('the service stayed', () => !serves(), 20)
-    shell('cmd statusbar collapse')
     front()
-    await until('the film was not paused', () => page("document.querySelector('.theater video').paused"), 15)
+    await until('the film was not paused', paused, 15)
     return 'paused, no service'
   },
   async 'swiped away while it plays: the place is kept' () {

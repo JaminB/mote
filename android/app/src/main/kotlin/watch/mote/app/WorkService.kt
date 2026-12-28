@@ -25,6 +25,12 @@ class WorkService : Service() {
     here = this
     coming = false
     last = startId
+    // the page answers with what plays then, and that is shown; the service is there already
+    if (intent?.action == PAUSE || intent?.action == PLAY) {
+      work.press(intent?.action == PLAY)
+      if (!work.serving) leave()
+      return START_NOT_STICKY
+    }
     // Before anything is shown: of two notifications right after each other Android sometimes posts the first one twice, and "Closing" was lost.
     val stop = intent?.action == STOP
     if (stop) work.stop()
@@ -70,6 +76,8 @@ class WorkService : Service() {
 
   companion object {
     const val STOP = "watch.mote.app.STOP"
+    const val PAUSE = "watch.mote.app.PAUSE"
+    const val PLAY = "watch.mote.app.PLAY"
     const val ONGOING = 1
     const val ENDED = 2
     private const val CHANNEL = "work"
@@ -129,15 +137,22 @@ class WorkService : Service() {
       manager(context)
       val f = s.doing.fetching
       val lines = listOfNotNull(
-        context.getString(R.string.note_playing).takeIf { Background.Kind.PLAYBACK in s.kinds },
+        context.getString(if (s.doing.playing) R.string.note_playing else if (s.doing.held) R.string.note_paused else R.string.note_nothing)
+          .takeIf { Background.Kind.PLAYBACK in s.kinds },
         context.resources.getQuantityString(R.plurals.note_fetching, f.files, f.files, Background.speed(f.down)).takeIf { f.files > 0 && Background.Kind.DOWNLOAD in s.kinds },
         context.getString(R.string.note_saving).takeIf { s.doing.copies > 0 && Background.Kind.DOWNLOAD in s.kinds },
         context.getString(R.string.note_ending).takeIf { s.kinds.isEmpty() },
       )
-      val stop = PendingIntent.getService(context, 0, Intent(context, WorkService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+      fun button(text: Int, action: String): Notification.Action {
+        val does = PendingIntent.getService(context, 0, Intent(context, WorkService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Action.Builder(Icon.createWithResource(context, R.drawable.note), context.getString(text), does).build()
+      }
       val b = builder(context, lines.firstOrNull() ?: context.getString(R.string.app_name))
         .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
-        .addAction(Notification.Action.Builder(Icon.createWithResource(context, R.drawable.note), context.getString(R.string.stop), stop).build())
+      if (Background.Kind.PLAYBACK in s.kinds) {
+        if (s.doing.playing) b.addAction(button(R.string.pause, PAUSE)) else if (s.doing.held) b.addAction(button(R.string.play, PLAY))
+      }
+      b.addAction(button(R.string.stop, STOP))
       if (lines.size > 1) b.setContentText(lines.drop(1).joinToString(" · "))
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
       return b.build()

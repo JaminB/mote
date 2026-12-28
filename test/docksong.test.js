@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { about, setOrder, asked, plays, failed, cameBack, leave, heldOf, rename } from '../js/docksong.js'
+import { readFileSync } from 'node:fs'
+import { about, setOrder, asked, hold, letCome, plays, failed, cameBack, leave, heldOf, rename } from '../js/docksong.js'
 import { newOrder, next, queueAdd, passOf, upcoming } from '../js/playorder.js'
 import { pack, unpack, hearAgain } from '../js/comeback.js'
 import { entriesOf, everyEntry, idsAfter, keepPlace, spareNo, standAt } from '../js/listview.js'
@@ -23,6 +24,36 @@ describe('which song the dock is about', () => {
     expect(s.kept).toBeNull()
     plays(s, file(list[1]), order)
     expect(about(s)).toEqual({ from: 'play', h: H(2), i: 0, order })
+  })
+  it('a pause holds what is on its way, play lets it go, and the next one asked for is not held', () => {
+    const s = empty()
+    hold(s, true); expect(s.opening).toBeNull()
+    asked(s, { ...file(list[1]), order: from(1) }); const o = s.opening
+    hold(s, true); expect(s.opening).toBe(o); expect(o.held).toBe(true); expect(about(s).h).toBe(H(2))
+    hold(s, false); expect(o.held).toBe(false)
+    hold(s, true); asked(s, { ...file(list[1]), order: from(1) }); expect(s.opening.held).toBeFalsy()
+  })
+  it('every play button lets what was held come, once, and touches nothing else', () => {
+    const s = empty(); expect(letCome(s)).toBe(false)
+    asked(s, { ...file(list[1]), order: from(1) }); expect(letCome(s)).toBe(false)
+    hold(s, true); expect(letCome(s)).toBe(true); expect(s.opening.held).toBe(false); expect(letCome(s)).toBe(false)
+    // app.js: the dock's button and a remote (toggleDock), a headset and a book's page (resumeDock), a plugin, the notification
+    const app = readFileSync('js/app.js', 'utf8')
+    expect(app).toMatch(/const toggleDock = \(\) => \{ if \(playComing\(\)\) return; /)
+    expect(app).toMatch(/function resumeDock \(\) \{\n {2}if \(playComing\(\)\) return\n/)
+    expect(app).toMatch(/resume: \(\) => \{ if \(!S\.play && !S\.opening\?\.held\) return false; resumeDock\(\)/)
+    expect(app).toMatch(/'dock-toggle': \(\) => \{ if \(SB && onItsWay\(\) && !S\.opening\.held\) return false/)
+    expect(app.match(/letCome\(/g)).toHaveLength(1)
+    // the dock of a song on its way: its button can be pressed while the song is held, and only then
+    const drawn = app.slice(app.indexOf('function drawOpening () {')).split('\n}\n')[0]
+    expect(drawn).toContain("S.opening.held ? ib('play', 'Play when it is there', playComing, { cls: 'go' }) : ib('play', 'Loading', null, { cls: 'go', disabled: true })")
+    expect(app.slice(app.indexOf('function rest (')).split('\n}\n')[0]).toMatch(/DO\.hold\(S, true\); renderDock\(\)/) // drawn again when it is held
+  })
+  it('what is opened again stays paused if it was', () => {
+    const app = readFileSync('js/app.js', 'utf8')
+    expect(app).toMatch(/for \(const x of again\) openAgain\(x\)/)
+    const again = app.slice(app.indexOf('function openAgain (x) {')).split('\n}\n')[0]
+    expect(again).toMatch(/openFile\(x\.hash, x\.idx, x\.order\)[^]*wantPlay = false[^]*x\.held\) DO\.hold\(S, true\)/)
   })
   it('a file played without having been announced ends the song that came back', () => {
     const s = back(0)

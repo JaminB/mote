@@ -20,7 +20,7 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /**
- * Looks at what goes on and keeps [WorkService] there while Mote may work on out of sight; core's [Background] decides. While
+ * Looks at what goes on and keeps [WorkService] there while Mote plays, or works on out of sight; core's [Background] decides. While
  * it is there it needs the bridge itself, so swiping the screen away does not end a download. All on the main thread but the asking.
  *
  * The end has one order: the bridge is told to stop fetching, it closes (and saves), and only then the service and the wake
@@ -54,6 +54,7 @@ class Work(private val app: MoteApp) {
   private var pairing: Pairing? = null
   private var silent = 0
   private var seen = false
+  private var renew = false // the first word to the service since Mote is in sight again
   private var leftAt = 0L
   private var said = false // why it ended, once each time out of sight
   private var ending = 0 // counts up; an end that was overtaken does nothing
@@ -90,21 +91,27 @@ class Work(private val app: MoteApp) {
   fun detach(s: Screen) {
     if (screen !== s) return
     screen = null
-    change(doing.copy(page = false, playing = false, copies = 0))
+    change(doing.copy(page = false, playing = false, held = false, copies = 0))
     forget()
   }
 
   /** The page was replaced by another document of Mote's: what it played is gone, and it cannot say so. */
-  fun pageReplaced(s: Screen) { if (screen === s) change(doing.copy(playing = false)) }
-  fun playing(yes: Boolean, at: Long) = change(doing.copy(playing = yes, at = at))
+  fun pageReplaced(s: Screen) {
+    if (screen !== s) return
+    change(doing.copy(page = false, playing = false, held = false))
+    change(doing.copy(page = true))
+  }
+
+  /** held: it is paused, and [press] can play it on. */
+  fun playing(yes: Boolean, at: Long, held: Boolean = false) = change(doing.copy(playing = yes, at = at, held = held && !yes))
   fun copies(n: Int) = change(doing.copy(copies = n))
 
   /** In sight, or on the way out: called with false when the user begins to leave (Android still allows a service then) and again when the
    *  screen is gone. A screen that goes late does not speak for the one that came after it. */
   fun visible(who: Any, yes: Boolean) {
     if (yes) front = who else if (front !== who) return
-    if (yes) { said = false; others = Others.GO_ON } else if (seen) leftAt = now()
-    if (yes != seen) screen?.say(Call.event("now", mapOf("do" to if (yes) "seen" else "leave"))) // it answers with what plays now, and keeps a book's place
+    if (yes) { said = false; others = Others.GO_ON; if (!seen) renew = true } else if (seen) leftAt = now()
+    if (yes != seen) say(if (yes) "seen" else "leave") // it answers with what plays now, and keeps a book's place
     seen = yes
     act(background.visible(yes, now()))
     ask()
@@ -117,13 +124,24 @@ class Work(private val app: MoteApp) {
   fun timeout() = act(background.timeout())
   fun refused() = act(background.refused())
 
-  /** The user's stop, in the notification: nothing plays, fetches or writes any more. */
+  /** The user's pause or play, in the notification: the page does it, and says so. */
+  fun press(play: Boolean) {
+    if (play) background.pressed(now()) // nothing is shown yet: the answer comes at once, and Android can lose the second of two notifications
+    say(if (play) "play" else "pause")
+  }
+
+  private fun say(what: String) { screen?.say(Call.event("now", mapOf("do" to what))) }
+
+  /** The user's stop, in the notification: nothing plays, fetches or writes any more. With Mote in sight the notification speaks only of what plays. */
   fun stop() {
-    screen?.say(Call.event("now", mapOf("do" to "pause")))
-    screen?.stopCopies()
-    stopFetching()
-    doing = doing.copy(playing = false, copies = 0, fetching = Fetching.NONE)
-    act(background.stop())
+    say("stop")
+    doing = doing.copy(playing = false, held = false)
+    if (!seen) {
+      screen?.stopCopies()
+      stopFetching()
+      doing = doing.copy(copies = 0, fetching = Fetching.NONE)
+    }
+    act(background.stop(now()))
   }
 
   private fun change(to: Doing) {
@@ -220,7 +238,7 @@ class Work(private val app: MoteApp) {
 
   private fun act(s: Background.State) {
     val why = s.told
-    if (why != null && !said) {
+    if (why != null && !said && !seen) {
       said = true
       // or the word would not be true while the screen still has the bridge
       if (Background.Kind.PLAYBACK in s.kinds) others = Others.TO_STOP else if (why != Background.Told.REFUSED) stopFetching()
@@ -232,12 +250,15 @@ class Work(private val app: MoteApp) {
       else if (others == Others.TO_STOP) { others = Others.STOPPING; stopOthers() }
     }
     if (s.kinds.isNotEmpty()) {
-      awake.acquire(60_000) // renewed with each look, so none is left behind
+      val paused = s.doing.held && Background.Kind.DOWNLOAD !in s.kinds
+      if (!seen && !paused) awake.acquire(60_000) // renewed with each look, so none is left behind
       try {
         if (!serving || closing) app.openBridge(this) { _, _ -> }
         serving = true
         closing = false
-        if (WorkService.there) WorkService.show(s) else WorkService.start(app) // Android may have ended it while the bridge was still closing
+        // Android may have ended it while the bridge was still closing. And one that began too late may do all again once it is asked for in sight.
+        if (WorkService.there && !renew) WorkService.show(s) else WorkService.start(app)
+        renew = false
       } catch (_: IllegalStateException) { // Android allows none now
         return refused()
       }
@@ -249,7 +270,11 @@ class Work(private val app: MoteApp) {
     closing = true
     val mine = ++ending
     awake.acquire(ASKS + CLOSES)
-    if (!seen) WorkService.show(state)
+    if (!seen) {
+      WorkService.show(state)
+      // once more: right after another one Android can lose it
+      main.postDelayed({ if (closing && ending == mine && !seen) WorkService.show(state) }, 1000)
+    }
     // after what is still being asked: "stop fetching" has its answer before its bridge goes
     asker.execute {
       main.post {

@@ -1,5 +1,6 @@
 // Which song the dock is about. app.js keeps the facts in S; they change together here, and nowhere else but to null:
-//   opening  { hash, idx, order, kept }: asked for, not there yet. order: null for a book; kept: what it took the place of
+//   opening  { hash, idx, order, kept, held }: asked for, not there yet. order: null for a book; kept: what it took the place of;
+//            held: paused meanwhile, so that it arrives without playing
 //   kept     { order, from }: came back after a reload, nothing in the element. from: seconds, when not the saved place
 //   play     { hash, idx }: in the element, with its order in `order` (null for a book, or until it is asked for)
 // Each function changes s in place: an opening is known by its identity.
@@ -24,6 +25,16 @@ export function setOrder (s, order) {
 export function asked (s, o) {
   s.opening = { ...o, kept: s.kept || s.opening?.kept || null }
   s.kept = null
+}
+
+/** Pause, or play after it, while what was asked for is on its way. */
+export function hold (s, yes) { if (s.opening) s.opening.held = yes }
+
+/** Play for what was held on its way: it comes and plays. -> was there any? */
+export function letCome (s) {
+  if (!s.opening?.held) return false
+  hold(s, false)
+  return true
 }
 
 /** A file is in the element, also one that was never announced (a link to a torrent not known yet): nothing else is left. */

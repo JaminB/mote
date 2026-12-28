@@ -34,7 +34,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE 
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
-import { newClientId, leaseFor, dockFile, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete, songNear } from './viewing.js'
+import { newClientId, leaseFor, dockFile, pausedFor, playerState, toldOf, createLeaseSender, streamingIncomplete, songNear } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
@@ -161,7 +161,7 @@ const PAD_ACTIONS = {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     return true
   },
-  'dock-toggle': () => { if (SB && onItsWay()) return false; toggleDock(); return true },
+  'dock-toggle': () => { if (SB && onItsWay() && !S.opening.held) return false; toggleDock(); return true },
   'dock-back': () => { skipBook(-SEEK_STEP); return true },
   'dock-ahead': () => { skipBook(SEEK_STEP); return true },
   'dock-prev': () => { stepAudio(-1); return true },
@@ -1915,8 +1915,16 @@ function moveOver () {
     t.__moved = true // to the bridge: whoever waits on this one has nothing to report
     try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
   }
-  for (const x of again) openFile(x.hash, x.idx, x.order)
+  for (const x of again) openAgain(x)
   return again
+}
+// x: the theater (tv) or S.opening, whose torrent has to be opened anew. What was paused meanwhile stays so.
+function openAgain (x) {
+  const paused = x === tv && x.phase === 'start' && !x.wantPlay
+  openFile(x.hash, x.idx, x.order)
+  if (paused) { if (tv) tv.wantPlay = false } else if (x.held) DO.hold(S, true)
+  if (S.opening?.held) renderDock()
+  updateViewing()
 }
 
 // Probe for the bridge again: after "I've started it", or when another tab of this page paired. said(): what to tell instead of "connected".
@@ -5067,7 +5075,7 @@ function watchTorrent (mine) {
   mine.t = null
   if (S.live.get(mine.hash) === t) S.live.delete(mine.hash)
   if (!t.destroyed) engine.destroy(t)
-  openFile(mine.hash, mine.idx)
+  openAgain(mine)
 }
 
 // What the bridge answers for a file's first byte: whether it serves it, and if not, why.
@@ -5730,8 +5738,17 @@ function stepChapter (d) {
   const to = marks[d > 0 ? n + 1 : n > 0 && m.at === at && t - m.t < 5 ? n - 1 : n]
   if (to) moveBook(to.at, to.t)
 }
+// Play while a song that was paused on its way is not there yet. -> was there one?
+function playComing () {
+  if (!DO.letCome(S)) return false
+  restedAt = 0
+  renderDock()
+  updateViewing()
+  return true
+}
 // Play after a pause. Another device may have gone on meanwhile: then its place counts, not this page's.
 function resumeDock () {
+  if (playComing()) return
   if (SB && onItsWay()) return // a headset's play, say: what stopped for a song on its way does not start under it
   if (!dk?.book || dockOn()) return void playElement()
   const book = bookAt(S.play.hash, S.play.idx) || dk.book
@@ -5747,7 +5764,7 @@ function resumeDock () {
   }
   if (back.at === here.at && back.t === here.t) playElement(); else playBookAt(book.chapters, back.at, back.t)
 }
-const toggleDock = () => { if (S.kept) playKept(); else if (dockOn()) pauseAudio(); else resumeDock() }
+const toggleDock = () => { if (playComing()) return; if (S.kept) playKept(); else if (dockOn()) pauseAudio(); else resumeDock() }
 // On the way to another file of the same book. A different book still connecting does not stop this one's saves.
 const goingWithin = () => !!S.going && localCat().byRef.get(S.going)?.item?.id === dk.book.b.id
 // Where the listener is, kept at once when it matters (a pause, a jump, the page going away) and every
@@ -5945,7 +5962,7 @@ function drawOpening () {
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.eq, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       h('div', { class: 'dsub' }, DS.box, DS.peers), h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
-    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
+    h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, S.opening.held ? ib('play', 'Play when it is there', playComing, { cls: 'go' }) : ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
@@ -5966,6 +5983,7 @@ function dockFacts () {
   const m = !o ? mediaFacts(audio) : null
   return {
     opening: !!o,
+    held: !!o?.held,
     ...peersFor(ref.h, t?.numPeers || 0),
     metadata: !!t?.ready,
     waited: (now - (o?.at || t?.__t0 || now)) / 1000,
@@ -6418,7 +6436,7 @@ async function playAudio (t, idx, opening = null) {
   audioGuard = createStreamGuard()
   dropConversion()
   const sk = key(hash, idx)
-  const hold = S.hold.delete(sk) || ask <= restedAt
+  const hold = S.hold.delete(sk) || !!opening?.held || ask <= restedAt
   S.play.hold = hold
   // a format no browser decodes is converted at once, rather than after a failed first attempt
   const convert = convertFirst(f.path, type => audio.canPlayType(type))
@@ -7215,10 +7233,11 @@ function viewingNext () {
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
-const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
-// The user's stop in the app's notification: also a film or a song that is still being fetched, held or converted must not begin.
+const tellNow = nowLine && createNow(nowLine, { pause: () => rest(), stop: () => rest(true), play: playOn, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing(); lookStage() }, seen: () => { away = false; lookStage() } })
+// The user's pause and stop in the app's notification: also a film or a song that is still being fetched, held or converted must not
+// begin. After a pause a song on its way arrives without playing, also beside a film that is played on; a stop ends its coming.
 let restedAt = 0
-function rest () {
+function rest (stop = false) {
   if (tv) {
     tv.wantPlay = false
     if (tv.seek) tv.seek.resume = false
@@ -7226,9 +7245,28 @@ function rest () {
     tv.video?.pause()
     if (tv.upnext) { tv.upnext = null; drawUpNext(tv) }
   }
-  if (S.opening) cancelOpening()
+  if (stop && S.opening) cancelOpening()
+  else if (S.opening) { DO.hold(S, true); renderDock() }
   restedAt = audioAsk
   pauseAudio()
+  updateViewing()
+}
+const inTheater = () => !!tv && (tv.kind === 'video' || tv.kind === 'audio')
+function goingOn () {
+  const v = tv?.video
+  return toldOf({
+    opening: S.opening,
+    film: inTheater() ? { failed: !!tv.error, phase: tv.phase, wantPlay: tv.wantPlay, seek: tv.seek, player: tv.player && !tv.player.closed ? tv.player : null, paused: v?.paused, ended: v?.ended } : null,
+    dock: S.play ? { on: dockOn(), failed: dc?.fx?.phase === 'failed', ended: audio.ended } : null
+  })
+}
+function playOn () {
+  const { on } = goingOn()
+  if (on === 'opening') playComing()
+  else if (on === 'dock') playElement()
+  else if (on !== 'film') return
+  else if (tv.video) tv.video.play().catch(() => {}) // one that is not ready remembers it
+  else tv.wantPlay = true
   updateViewing()
 }
 function keepPlaces () {
@@ -7236,14 +7274,10 @@ function keepPlaces () {
   if (v && v.currentTime > 0 && isFinite(v.duration)) lib.setProgress(tv.hash, tv.idx, v.currentTime, v.duration)
   savePlace(); lib.flush()
 }
-function goesOn () {
-  const v = tv?.video
-  return !!S.opening || (dockOn() && dc?.fx?.phase !== 'failed') || (!!tv && (tv.kind === 'video' || tv.kind === 'audio') &&
-    wishes({ failed: !!tv.error, phase: tv.phase, wantPlay: tv.wantPlay, seek: tv.seek, player: tv.player && !tv.player.closed ? tv.player : null, paused: v?.paused, ended: v?.ended }))
-}
 function updateViewing () {
   tidyNext()
-  tellNow?.(goesOn(), (tv?.video?.currentTime || 0) + (audio.currentTime || 0))
+  const { playing, held: waits } = goingOn()
+  tellNow?.(playing, (tv?.video?.currentTime || 0) + (audio.currentTime || 0), waits)
   if (engine.mode !== 'bridge') return
   const { held } = decks // the other element reads it already
   VW.sender.update(leaseFor([...viewingPlayers(), ...(held ? [{ hash: held.h, idx: held.i, playing: true }] : [])], viewingNext()))
@@ -7530,7 +7564,7 @@ function pluginDeps () {
         return true
       },
       pause: () => { pauseAudio(); return true },
-      resume: () => { if (S.play) resumeDock(); return !!S.play },
+      resume: () => { if (!S.play && !S.opening?.held) return false; resumeDock(); return true },
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
       // a song that came back after a reload is not playing: a plugin does not start it
@@ -8948,7 +8982,7 @@ const askApp = (call, args) => APP.channel.ask(call, args).then(appHeard, e => a
 async function pressApp (call) {
   if (call !== 'update.install') return askApp(call)
   await lib.flush().catch(() => {})
-  return askApp(call, { busy: goesOn() })
+  return askApp(call, { busy: goingOn().playing })
 }
 function hostUpdateRow () {
   const r = appUpdateRow(HOST, APP.state)
