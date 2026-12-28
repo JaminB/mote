@@ -22,11 +22,11 @@ album; what they may be used for could not be shown clearly enough, so they are 
 
 | film | reason | source |
 |---|---|---|
-| The Cabinet of Dr. Caligari (1920) | published before 1931; this copy is silent, without a later score | its age |
 | D.O.A. (1950), Gulliver's Travels (1939), His Girl Friday (1940), Rain (1932), The Strange Love of Martha Ivers (1946), The Stranger (1946), Suddenly (1954) | copyright not renewed | Wikipedia, List of films in the public domain in the United States, each with its source |
 | Dressed to Kill (1946), Sherlock Holmes and the Secret Weapon (1943) | copyright not renewed | Wikipedia, Sherlock Holmes (1939 film series) |
 
-Checked in December 2026. Left out: Scarlet Street (named as public domain, but no reason given), silent films whose copy has a score of unknown origin, and films with no source for their
+Checked in December 2026. Left out: The Cabinet of Dr. Caligari (3.0.0 had it; this copy has no H.264 file, so a browser may show no
+picture), Scarlet Street (named as public domain, but no reason given), silent films whose copy has a score of unknown origin, and films with no source for their
 status or with somebody claiming them, and films whose own copyright ended while the play or novel behind them is still protected
 (Life with Father, Beat the Devil, Algiers, The Animal Kingdom and others). Second Chorus is left out too: it is widely called
 public domain, but we found no source for its renewal records that could be cited. A film goes in only with a reason that can be shown.
@@ -37,8 +37,9 @@ Prelinger Archives films are in the public domain" and that the dedications they
 Left out, though somebody shared them: A Right to Health and Babies and Breadwinners (another account uploaded them),
 Experiments in the Revival of Organisms (a Soviet film whose rights in the United States we could not settle), two collections of
 television commercials (many makers, the years up to 1969), two films of sex education and an army film on washing (by their
-descriptions, not for a front page). Duck and Cover is out too: Chrome played its sound without a picture. Its `.mp4` is not
-H.264; that of every film on the shelf is, by the Archive's own file list. The search still finds them.
+descriptions, not for a front page), and From the Ground Up (advertising for a food supplement whose brand still exists). Duck and Cover
+is out too: Chrome played its sound without a picture. The `.mp4` Mote opens there is not H.264; that of every classic and
+Prelinger film here is, by the Archive's own file list. The search still finds them.
 
 **Audiobooks.** LibriVox reads only texts that are in the public domain in the United States, and gives its recordings to the
 public domain (librivox.org/pages/public-domain). In other countries a book's text or its translation may still be protected.

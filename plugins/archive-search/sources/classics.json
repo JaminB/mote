@@ -35,19 +35,6 @@
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
-          "id": "DasKabinettdesDoktorCaligariTheCabinetofDrCaligari",
-          "title": "The Cabinet of Dr. Caligari",
-          "year": 1920,
-          "directors": ["Robert Wiene"],
-          "runtime": 3061,
-          "summary": "A showman at a fair has a sleepwalker who tells the future, and the town begins to find its people dead. Silent.",
-          "license": "Public domain in the United States: published before 1931",
-          "imdb": "tt0010323",
-          "url": "https://archive.org/details/DasKabinettdesDoktorCaligariTheCabinetofDrCaligari",
-          "infoHash": "b9ad826f6a28e54b6cdacf4f1c711a8e55465bf0",
-          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
-        },
-        {
           "id": "TheStranger_0",
           "title": "The Stranger",
           "year": 1946,
@@ -207,19 +194,6 @@
           "poster": "https://archive.org/cors/HealthYo1953/__ia_thumb.jpg",
           "url": "https://archive.org/details/HealthYo1953",
           "infoHash": "0197380bd8692aa8aaff6da931303a8e7ec5e0eb",
-          "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
-        },
-        {
-          "id": "FromtheG1954",
-          "title": "From the Ground Up",
-          "year": 1954,
-          "runtime": 1111,
-          "language": "en",
-          "summary": "A 1950s advertising film for a food supplement, selling it from the soil up.",
-          "license": "Given to the public domain by the Prelinger Archives (Creative Commons Public Domain Dedication)",
-          "poster": "https://archive.org/cors/FromtheG1954/__ia_thumb.jpg",
-          "url": "https://archive.org/details/FromtheG1954",
-          "infoHash": "7cb95b3ad056d93fc94c68ab05dab39bee6d794a",
           "trackers": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"]
         },
         {
