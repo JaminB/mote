@@ -542,12 +542,105 @@ const HIDDEN: &str = "[redacted]";
 /// like a key goes too. A magnet's `tr=` is kept only when it is shareable. The pairing link's
 /// `#b=<port>.<token>` loses both. Any other run of 32 or more hex digits (the token, a link key, a
 /// ticket, a pair's secret) goes, also glued to letters, except 40 standing alone (an info-hash).
-/// Every secret the bridge makes is hex: a secret in another format must extend this.
+/// Every secret the bridge makes is hex: a secret in another format must extend this. One that somebody typed (a
+/// proxy's login) is told with `hide`.
 pub fn redact(text: &str) -> String {
+    // hidden texts last: one taken out of an address before would keep `urls` from knowing it
+    without_hidden(&by_form(text))
+}
+
+fn by_form(text: &str) -> String {
     let t = urls(text);
     let t = magnet_trackers(&t);
     let t = pairing(&t);
     hex_runs(&t)
+}
+
+/// While one of these lives its text is in no line of the file.
+#[derive(Clone)]
+pub struct Hidden(#[allow(dead_code)] std::sync::Arc<()>);
+
+struct Secret {
+    held: std::sync::Weak<()>,
+    /// As it is, and as an address or a quoted text writes it.
+    forms: Vec<String>,
+}
+
+static SECRETS: Mutex<Vec<Secret>> = Mutex::new(Vec::new());
+/// So many that nobody holds any more stay hidden as well: a line about one can come late.
+const LET_GO: usize = 32;
+
+/// Take `text` out of every line from now on.
+pub fn hide(text: &str) -> Hidden {
+    let encoded = |keep: fn(u8) -> bool| -> String {
+        let one = |b: u8| match keep(b) {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        };
+        text.bytes().map(one).collect()
+    };
+    let quoted = format!("{text:?}");
+    let mut forms = vec![
+        text.to_string(),
+        quoted[1..quoted.len() - 1].to_string(),
+        encoded(|b| b.is_ascii_alphanumeric()),
+        encoded(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)),
+        encoded(|b| b.is_ascii_graphic() && !b"\"#%/:;<=>?@[\\]^`{|}'".contains(&b)),
+        // `Url::set_password` leaves a `%` as it is
+        encoded(|b| b.is_ascii_graphic() && !b"\"#/:;<=>?@[\\]^`{|}'".contains(&b)),
+    ];
+    // and as the steps before leave it, when it looks like an address itself
+    let left: Vec<String> = forms.iter().map(|f| by_form(f)).collect();
+    forms.extend(left.into_iter().filter(|f| f != HIDDEN));
+    forms.sort();
+    forms.dedup();
+    forms.retain(|f| !f.is_empty());
+    let mut all = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+    // a file read again and again tells the same one each time: it must not push the others out
+    if let Some(s) = all.iter_mut().find(|s| s.forms == forms) {
+        let mark = s.held.upgrade().unwrap_or_default();
+        s.held = std::sync::Arc::downgrade(&mark);
+        return Hidden(mark);
+    }
+    let mark = std::sync::Arc::new(());
+    let gone = all.iter().filter(|s| s.held.strong_count() == 0).count();
+    if gone > LET_GO {
+        let first = all.iter().position(|s| s.held.strong_count() == 0);
+        first.map(|i| all.remove(i));
+    }
+    all.push(Secret {
+        held: std::sync::Arc::downgrade(&mark),
+        forms,
+    });
+    Hidden(mark)
+}
+
+/// A text under 4 characters goes only where it stands alone, or it would eat half the log.
+fn without_hidden(text: &str) -> String {
+    let all = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut forms: Vec<&String> = all.iter().flat_map(|s| &s.forms).collect();
+    // one may lie inside another
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    let mut out = text.to_string();
+    for f in forms {
+        if f.chars().count() >= 4 {
+            out = out.replace(f.as_str(), HIDDEN);
+            continue;
+        }
+        let (mut done, mut from) = (String::new(), 0);
+        for (i, _) in out.match_indices(f.as_str()) {
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let alone =
+                !word(out[..i].chars().next_back()) && !word(out[i + f.len()..].chars().next());
+            if alone {
+                done += &out[from..i];
+                done += HIDDEN;
+                from = i + f.len();
+            }
+        }
+        out = done + &out[from..];
+    }
+    out
 }
 
 /// What stands for a peer's address in librqbit's lines (`addresses`).
@@ -1339,6 +1432,52 @@ mod tests {
             "#b=[redacted] and on"
         );
         assert_eq!(redact("MOTE_RESUME=50123.0123"), "MOTE_RESUME=50123.0123");
+    }
+
+    /// The texts are of this test alone: what is hidden is hidden from every other test's lines too.
+    #[test]
+    fn a_hidden_text_is_in_no_line() {
+        assert_eq!(redact("as Qx-user7 today"), "as Qx-user7 today");
+        let pass = "zW\"q@ 9%é";
+        let held = [hide("Qx-user7"), hide("Qx-user7b"), hide(pass), hide("q7Z")];
+        assert_eq!(
+            redact("as Qx-user7, Qx-user7b!"),
+            "as [redacted], [redacted]!"
+        );
+        assert_eq!(redact(&format!("pass {pass}.")), "pass [redacted].");
+        assert_eq!(redact(&format!("pass {pass:?}.")), "pass \"[redacted]\".");
+        let mut u = url::Url::parse("socks5h://proxy.example:1080").unwrap();
+        u.set_password(Some(pass)).unwrap();
+        assert_ne!(u.password(), Some(pass));
+        assert_eq!(redact(u.password().unwrap()), HIDDEN);
+        assert_eq!(redact("zW%22q%40%209%25%C3%A9"), HIDDEN);
+        // a short one would eat half the log
+        assert_eq!(
+            redact("q7Z aq7Z q7Z1 (q7Z)"),
+            "[redacted] aq7Z q7Z1 ([redacted])"
+        );
+        // one that the other steps change first
+        let odd = hide("Kk7://Ww8word/Yy9");
+        assert!(!redact("pass Kk7://Ww8word/Yy9 no").contains("Ww8word"));
+        // a line that comes after it was let go
+        drop((held, odd));
+        assert_eq!(redact("as Qx-user7"), "as [redacted]");
+    }
+
+    #[test]
+    fn hidden_texts_that_nobody_holds_make_room() {
+        let held = hide("Vv-held-0");
+        drop(hide("Vv-first"));
+        for _ in 0..100 {
+            hide("Vv-again");
+        }
+        assert_eq!(redact("Vv-first"), HIDDEN);
+        for i in 0..100 {
+            hide(&format!("Vv-gone-{i}-"));
+        }
+        assert_eq!(redact("Vv-held-0 Vv-gone-99-"), "[redacted] [redacted]");
+        assert_eq!(redact("Vv-gone-0-"), "Vv-gone-0-");
+        drop(held);
     }
 
     #[test]

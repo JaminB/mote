@@ -195,7 +195,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    where no home address was stored; and
    the bridge's own install id from its list), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
-   the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,
+   the one fixed file `<data>/remotes.json`. A fifth kind is built and no route reaches it yet: the gate's record
+   (`egress/record.rs`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
+   the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json`, with the empty
+   `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, or is gone
+   while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -309,7 +313,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code. A new place that opens a socket, looks a name up, makes an HTTP client
    or starts a program needs a row in the tables of `egress/sources.rs`, with whose traffic it is; code under `bridge/src/net/` never gets one.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `shape` / `asks` / `possible` in `hello.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -608,7 +612,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 egress/ one gate for all traffic, built up in steps and not in use yet: rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
-                new crates and functions of the system too), the others hold a comment that says what comes there
+                new crates and functions of the system too), record.rs (what the owner
+                asked for: gate.json and gate.held, a proxy's host, address and login), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
@@ -2232,7 +2237,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   apart again. A rotation that fails (another program holds a file) empties `bridge.log` in place instead and says so
   as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
   Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters
-  too; 40 only standing alone or written `0x…`, an info-hash): a secret in another format must extend `redact`. Not caught: a passkey
+  too; 40 only standing alone or written `0x…`, an info-hash): a secret in another format must extend `redact`. What somebody typed (a proxy's login)
+  is told to it with `log::hide`, and then goes from every line, whatever it looks like. Not caught: a passkey
   in a tracker written without its scheme, or in a `Debug`-printed `Url`. A peer's address (from 0.8.0, before the
   tag): librqbit's lines go through `log::addresses` (an IPv4 `a.b.c.d[:port]`, exactly four dotted numbers that make an
   address, and a bracketed or plain IPv6 one become `[address]`; a version such as `0.8.0` stays), and its fields
