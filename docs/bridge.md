@@ -50,15 +50,24 @@ If you downloaded the macOS file with a browser instead, macOS blocks it. Clear 
 ### Browsers that connect by themselves
 
 > [!NOTE]
-> In bridge 0.10.2, on Windows and Linux, and not released yet. It has only passed automatic tests; it has not been run with real browsers and two accounts.
+> In bridge 0.10.2, on Windows and Linux, and not released yet. It has only passed automatic tests; it has not been run with real browsers and two accounts. Until 0.10.2 is out the page does not show the button named here.
 
-A page of `https://mote.watch` in any browser of **your** user account can get the pairing from the bridge on the same computer, without the link. It is on by default, but it opens only after a page here has told you about it. The bridge listens for it on your own computer only (port 16683, 21683 or 26683), and asks the system whose program is connecting: a program of another account on this computer gets nothing, and neither does one the system says nothing certain about. It does not work while the bridge runs as root or as administrator. A web shield or proxy that runs as the system makes it refuse too; use the link then.
+A page of `https://mote.watch` in any browser of **your** user account can get the pairing from the bridge on the same computer, without the link. It is on by default, but it opens only after a page here has told you about it: a page that is paired already shows a notice, with **turn it off** on it. That notice counts once it has been on the screen for 3 seconds with nothing over it. The bridge listens for it on your own computer only (port 16683, 21683 or 26683), and asks the system whose program is connecting: a program of another account on this computer gets nothing, and neither does one the system says nothing certain about. It does not work while the bridge runs as root or as administrator. A web shield or proxy that runs as the system makes it refuse too; use the link then.
 
 Any program you run yourself can get the pairing this way. Most could read it from the bridge's files before. A sandboxed one that may not read your files, but shares this computer's network, could not, and now it can: a Flatpak, for example, or a container on the host's network that runs as your user. Anyone who can use a proxy or tunnel you run on this computer can get the pairing too, and so can whoever is handed a connection by a program of yours.
 
+What the page does:
+
+- **A browser that was never paired** connects only when you press **connect to the bridge on this computer** (on the home page, and where the page says that it has no bridge). The first time, the browser may ask whether mote.watch may reach programs on this device. Allow it, and Mote goes on by itself. Afterwards **undo** takes the pairing away again; what the page had sent to the bridge by then stays there.
+- **A paired browser** that has lost its bridge has the same button. If the bridge only changed its port, that press mends it. If it has a new pairing, the page says so and asks for one more press.
+- If two programs answer as the bridge, the page connects to neither. Open the bridge's link to choose.
+- The page never does this inside another page, in the Android app, or at Mote's first address, `jaminb.github.io/mote`.
+
+To turn it off, press **turn it off** on the notice or clear **browsers on this computer** under **settings**, then **network**.
+
 ### With the link
 
-Without that, only the pairing link pairs a browser. **I’ve started it** on the home page does not: it only looks again for a bridge this browser is already paired with (after you started one that was not running).
+The link always works, in every browser. Without the button above, only the link pairs a browser. **I’ve started it** on the home page does not: it only looks again for a bridge this browser is already paired with (after you started one that was not running).
 
 The pairing is kept on both sides: the bridge keeps its port and token across starts, and the browser keeps the pairing. Every browser profile pairs once, from the link.
 
@@ -66,7 +75,7 @@ Starting the program again (without flags) while a bridge runs prints the runnin
 
 If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer. Sharing links, paired Motes and remotes stay: remove those under **devices**.
 
-While browsers there connect by themselves, it opens no link. If a browser does not get back in (it may not reach programs on this device, or it is at Mote's first address), start the bridge program again on its computer: that opens the link.
+While browsers there connect by themselves, it opens no link: the page you pressed it in connects again by itself, and other browsers on that computer ask once. **new pairing, and close this computer’s browsers out too** turns that off as well: no browser gets in by itself any more, and the new link opens in your default browser. If a browser does not get back in (it may not reach programs on this device, or it is at Mote's first address), start the bridge program again on its computer: that opens the link.
 
 ## Start at login
 
@@ -136,6 +145,7 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 - **meeting point** (`meet`, bridge 0.10): off by default; applies at once. On: your bridge answers one kind of question, "what is my address?", to devices on a private network this computer is connected to (your home network, but also a VPN that puts this computer on a shared private subnet) and, while Tailscale runs here, on your Tailscale network. A phone and this computer can then find each other on a network they share, also when a VPN on this computer hides its home address. Nothing else is answered, and never to an address on the internet. It uses UDP port 6683, the one bridges nearby use; while another program has that port the bridge keeps trying. Windows may ask once whether to allow the bridge through the firewall. It is also a switch under **devices**, then **remotes** (see [Remotes](remotes.md#the-meeting-point)). It has never been tried between two devices. See [Privacy](privacy.md#the-bridge).
 - **lan mode**: lets phones and other devices on your network use the bridge with its link. Anyone on the network who has the link can drive the bridge. Applies at restart. It is meant for a copy of the page served on your own network over plain http (see [`--site`](#start-flags)); the hosted https page cannot reach a bridge over http. A start with `--lan` fixes it on. A restart into LAN mode has not been run. While it is on, the address phones on your network open stands under the switch.
 - **play from your other Motes** (bridge 0.9): off by default. When another of your computers running Mote has ticked **can play from here** for this one, the parts of a torrent it has downloaded come from it over your home network or Tailscale, and the rest from peers as usual. That computer learns which of its torrents you play and which parts you fetch. Never for a private torrent; the torrent's peers learn nothing of it. Applies at once. With a 0.9 bridge not on macOS or Android: there the page shows one line instead of the switch. See [Streaming between your Motes](motes.md) and [Privacy](privacy.md#the-bridge).
+- **browsers on this computer** (bridge 0.10.2, Windows and Linux): on by default; applies at once. Every browser of your user account on this computer can connect at `https://mote.watch` without the link: see [Browsers that connect by themselves](#browsers-that-connect-by-themselves). Under it the page says how many did and when the last one did, and which of the three ports another program had. Turned off, browsers that are already connected stay connected; the button below it closes them out too. A bridge that cannot do this has no such switch.
 - **tell your other Motes your plugins** (bridge 0.10.1): off by default; applies at once. The bridges you allowed see which plugins are installed here, by id, version and checksum, so that their owner can add them there too. Never the plugins, their settings or their data. An id can show which sites you use. A computer that only has a link never sees them. See [Plugins on your other Motes](plugins.md#plugins-on-your-other-motes).
 
 ### Finding peers

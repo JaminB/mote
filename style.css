@@ -797,6 +797,7 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .guide .others { margin-top: var(--s4); }
 .guide .src { margin-top: var(--s2); }
 .dlg .foot .acts { display: flex; align-items: center; gap: var(--s3); flex: none; }
+.dlg .foot.wraps .acts { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
 .dlg .foot { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); margin-top: var(--s5); color: var(--faint); font-size: var(--t-small); }
 
 /* pick a match (app.js openPicker): what was searched for, then the answers as rows, one press picks */

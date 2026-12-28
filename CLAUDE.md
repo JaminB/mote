@@ -55,7 +55,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    or loaded as a page file: it lives only in IndexedDB and runs only in the sandbox (rule 10). The
    database is opened without a version and upgraded by one only when a store is missing (`idb.js`,
    tested from an older database keeping its data). The old single blob
-   `mote:library:v1` is read for migration only. Changing the shape of the localStorage or
+   `mote:library:v1` is read for migration only. `mote:door-try` is read and never written by the page: `1`, set by hand or by a
+   test script, shows the button of `door.js` while `DOOR_OUT` there is false. It goes away together with that constant when bridge 0.10.2 is out. Changing the shape of the localStorage or
    IndexedDB data means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
    format; reordering or removing an entry silently breaks every link already shared.
@@ -145,6 +146,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    Open only while `door.json` says `on` and `told` (the owner saw the notice: only a page of a paired browser says so, once it was on the
    screen, never a plugin or a remote). Never on macOS or Android, in an app, without the data directory, in a development build, as root, elevated or as a
    service, or with a site other than mote.watch. The log says that the pairing was given, never to whom.
+   The page (`js/door.js`) asks only at `https://mote.watch`, never in a frame, the app or `remote/`, and only on a press; by itself once more after the
+   browser's own question, and after a new pairing made in that page, where another API port than before takes a press again. A browser that was
+   never paired is never connected without one. `told` is sent by `app.js` alone, after `noteShows` held for 3 s. A bridge without `door` gets no new request.
    Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
@@ -523,6 +527,8 @@ docs/           the user documentation: Markdown files that read on GitHub and a
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/oldbridge.js  at mote.watch, a bridge from before 0.10.1 (it answers the old address only) told from no bridge, and the words (tested)
+js/door.js      the door from the page's side: who may ask, asking the three ports, one press, what an answer means, coming back
+                after a new pairing, when the notice counts as seen, the words. Imported by app.js alone, never by remote/ (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
 js/audioguard.js  whether a film's sound plays (header or probe), and keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
@@ -809,6 +815,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
 
 ## Known gaps (do not paper over them)
+
+* **The page's part of the door** was run in headless Chrome and Edge only, with a stand-in bridge and door, the built files handed to the
+  browser as mote.watch. Never with a real bridge, in a window, in Firefox or Safari, nor through the browser's own question answered by a
+  person. Whether asking three ports at once raises one question or three was not measured. The notice comes with a `GET /bridge` that
+  the page makes anyway, so with an empty library it waits until the bridge's page is opened or something is added. A paired page
+  that lost its bridge asks only on a press (issue 173 says what that loses). After a new pairing other open tabs of the same browser need a reload.
 
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.

@@ -1280,7 +1280,7 @@ const pathText = (p, label = 'Copy location') => h('span', { class: 'kpath' },
 // -> close()
 function confirmBox (title, body, buttons) {
   const close = modal(h('h3', {}, title), ...body,
-    h('div', { class: 'foot' }, h('span', {}),
+    h('div', { class: 'foot' + (buttons.length > 1 ? ' wraps' : '') }, h('span', {}),
       h('span', { class: 'acts' },
         h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, buttons.length ? 'cancel' : 'close'),
         // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
@@ -2800,9 +2800,9 @@ function homeView (c, items) {
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
   // without the bridge a library stays what home shows, under one line
   const quiet = notice === 'looking'
-    ? noBridge()
+    ? [noBridge(), doorBox()].filter(Boolean)
     : notice === 'banner' || notice === 'required'
-      ? h('p', { class: 'notice bridgebar wide' }, NOTICE_TEXT[notice], ' ', getBridge(), notice === 'banner' && [' · ', withoutBridge()])
+      ? [h('p', { class: 'notice bridgebar wide' }, NOTICE_TEXT[notice], ' ', getBridge(), notice === 'banner' && [' · ', withoutBridge()]), doorBox()].filter(Boolean)
       : (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
   const front = frontView(false, quiet)
   if (front) return front
@@ -2825,7 +2825,7 @@ function homeView (c, items) {
   }
   // nothing here, and the linked libraries list nothing the collection shows (a PDF): the way in
   if (!out.length) return drawFront(BOX_ONLY, quiet)
-  return quiet ? [quiet, ...out] : out
+  return quiet ? [quiet, ...out].flat() : out
 }
 
 // albums last played, and now shows and films too: posters and squares in the poster columns (format.js gridShape)
