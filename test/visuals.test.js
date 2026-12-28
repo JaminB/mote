@@ -174,6 +174,17 @@ it('ridge: what sounds walks back, hill by hill', () => {
   expect(far).toBeGreaterThan(near + 4)
 })
 
+it('ridge: a song with nothing in the upper bands has hills over the whole width', () => {
+  const { draw } = VISUALS.find(v => v.id === 'ridge')
+  const c = gridCanvas(1280, 488); const bands = Array.from({ length: 24 }, (_, i) => i < 12 ? 1 : 0)
+  draw(c, 1280, 488, { ...calm(newCalm(), { bands: all(0) }, 0.2), slow: { bands, level: 0.5, bass: 1, mid: 0.5, treble: 0, beat: 0 } }, 0, {}, song)
+  const near = c.calls.filter(a => a.length === 4).slice(-23) // the near hill's points: x, y, and halfway to the next
+  for (let q = 0; q < 4; q++) {
+    const ys = near.filter(([x]) => x >= q * 320 && x < (q + 1) * 320).map(([, y]) => y)
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(100)
+  }
+})
+
 it('words begin where they are read from, and cover the width as they go round', () => {
   const { draw } = VISUALS[0]
   const at = (title, t) => {
