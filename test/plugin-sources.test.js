@@ -444,7 +444,7 @@ describe('plugin-sources: a search in the tab', () => {
     const site = net({ '/api': { total: 2, results: [row('x1', 'https://creativecommons.org/publicdomain/mark/1.0/'), row('x2')] }, '/item/x9': { name: 'Nine', hash: H } })
     const t = await tab({ licensed: true, fetch: site.fetch })
     const v = await t.done('low')
-    expect(v.children.find(c => c.type === 'form').about).toContain("What Demo finds was put there by others and is not checked: look at a title's page for its license. Quiet has no search")
+    expect(v.children.find(c => c.type === 'form').about).toContain("What is found on Demo was put there by others and is not checked: look at a title's page for its license. Quiet has no search")
     const page = async id => JSON.stringify(await t.view('low', 'found/demo/' + id))
     expect(await page('x1')).toContain('Marked as public domain')
     expect(await page('x2')).toContain('No license given.')
