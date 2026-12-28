@@ -27,6 +27,7 @@ on:
       - 'android/make-keys.sh'
       - 'scripts/app-release.mjs'
       - 'scripts/app-publish.mjs'
+      - 'scripts/no-updater.mjs'
       - 'scripts/android-manifest.mjs'
   workflow_dispatch:
 
@@ -86,6 +87,7 @@ jobs:
           rm paths.env
           cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
           node ../scripts/elf-align.mjs ../android/native/*/*.so
+          node ../scripts/no-updater.mjs ../android/native/*/libmote_bridge_jni.so
       - run: npm run build # the page; copies files, needs no package
       - id: app
         name: The app

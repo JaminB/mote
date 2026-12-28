@@ -42,8 +42,8 @@ describe('scripts/no-updater.mjs', () => {
     expect(look).toBeGreaterThan(w.lastIndexOf(builds.at(-1)))
     expect(look).toBeLessThan(w.indexOf('uses: actions/upload-artifact'))
   })
-  it('the app asks for the bridge without it, and both workflows look', () => {
+  it('the app asks for the bridge without it, and every workflow that builds it looks', () => {
     expect(read('android/bridge-jni/Cargo.toml')).toMatch(/^mote-bridge = \{ path = "\.\.\/\.\.\/bridge", default-features = false \}$/m)
-    for (const w of ['android.yml', 'android-bridge.yml']) expect(read('.github/workflows/' + w)).toContain('node ../scripts/no-updater.mjs ../android/native/*/libmote_bridge_jni.so')
+    for (const w of ['android.yml', 'android-bridge.yml', 'android-release.yml']) expect(read('.github/workflows/' + w)).toContain('node ../scripts/no-updater.mjs ../android/native/*/libmote_bridge_jni.so')
   })
 })
