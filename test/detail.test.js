@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createDetail, memoryBackend, picOf, withPic, thumbKey, isQuota, STORES } from '../js/detail.js'
-import { openIdb } from '../js/idb.js'
+import { openIdb, openAtStart, START_TEXT, START_WAIT } from '../js/idb.js'
 
 const H = 'a'.repeat(40)
 
@@ -279,5 +280,77 @@ describe('detail: review fixes', () => {
     expect(Object.values(r.f).every(v => typeof v === 'string' || typeof r.f[v] === 'string')).toBe(true)
     const own = withPic(withPic(null, 0, 'data:a'), null, 'data:a') // only the torrent points at it
     expect(picOf(withPic(own, 0, 'data:b'), null)).toBe('data:a')
+  })
+})
+
+describe('idb: the page\'s start', () => {
+  // the database answers after ms
+  const slowly = (f, ms) => ({ open: (n, v) => new Proxy(f.open(n, v), { set (t, k, val) { t[k] = k === 'onsuccess' ? () => setTimeout(val, ms) : val; return true } }) })
+  const page = () => {
+    const shown = []
+    const toast = vi.fn(text => { shown.push(text); return { remove: () => shown.splice(shown.indexOf(text), 1) } })
+    return { shown, toast, reload: vi.fn() }
+  }
+  const start = async (factory, p) => {
+    const out = { done: false }
+    openAtStart(factory, p).then(be => { out.done = true; out.be = be })
+    await vi.advanceTimersByTimeAsync(0)
+    return out
+  }
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('says nothing when the database opens at once', async () => {
+    const p = page()
+    const out = await start(fakeIndexedDB(), p)
+    expect(out.be.durable).toBe(true)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(p.toast).not.toHaveBeenCalled()
+  })
+
+  it('waits for one that takes longer than 3 s, says so meanwhile, and has what was stored', async () => {
+    const f = fakeIndexedDB()
+    const p = page()
+    const before = await openIdb(f)
+    const put = before.put('plugins', 'org.x.y', { id: 'org.x.y' })
+    await vi.advanceTimersByTimeAsync(0)
+    await put
+    const out = await start(slowly(f, 4600), p)
+    await vi.advanceTimersByTimeAsync(START_WAIT.slow)
+    expect(p.shown).toEqual([START_TEXT.slow])
+    expect(out.done).toBe(false)
+    await vi.advanceTimersByTimeAsync(4600 - START_WAIT.slow)
+    expect(out.done).toBe(true)
+    expect(p.shown).toEqual([])
+    const got = out.be.get('plugins', 'org.x.y')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await got).toEqual({ id: 'org.x.y' })
+  })
+
+  it('goes on without one that does not open in time, and offers to load the page again', async () => {
+    const p = page()
+    const out = await start(fakeIndexedDB({ blocked: true }), p)
+    await vi.advanceTimersByTimeAsync(START_WAIT.timeout)
+    expect(out).toEqual({ done: true, be: null })
+    expect(p.shown).toEqual([START_TEXT.late])
+    const act = p.toast.mock.calls.at(-1)[2]
+    expect(act).toMatchObject({ label: START_TEXT.reload, stay: true })
+    expect(p.reload).not.toHaveBeenCalled()
+    act.run()
+    expect(p.reload).toHaveBeenCalledOnce()
+  })
+
+  it('says nothing when there is no database at all or it refuses', async () => {
+    const p = page()
+    expect((await start(null, p)).be).toBeNull()
+    expect((await start(fakeIndexedDB({ fail: 'denied' }), p)).be).toBeNull()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(p.toast).not.toHaveBeenCalled()
+  })
+
+  it('gives up before index.html says that Mote has not started', () => {
+    const boot = Number(/Mote has not started yet\. '\) \}, (\d+)\)/.exec(readFileSync('index.html', 'utf8'))[1])
+    expect(START_WAIT.timeout).toBeLessThan(boot)
+    expect(readFileSync('js/app.js', 'utf8')).toContain('await openAtStart(globalThis.indexedDB, {')
   })
 })

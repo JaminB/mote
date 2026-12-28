@@ -17,17 +17,33 @@ export const STORES = [...DETAIL_STORES, ...PLUGIN_STORES, BOOKS, MEDIA]
 
 export async function openIdb (factory = globalThis.indexedDB, opts = {}) {
   const db = await connect(factory, opts)
-  return db && wrap(db, () => connect(factory, opts))
+  return db && wrap(db, () => connect(factory, { name: opts.name, stores: opts.stores }))
+}
+
+// The page's start waits longer than a reopen does: without the database it runs without the plugins, file lists and
+// pictures it has, until it is loaded again. Less than the 20 s after which index.html says that nothing has started.
+export const START_WAIT = { slow: 2500, timeout: 12000 }
+export const START_TEXT = {
+  slow: 'Opening what this browser keeps for Mote…',
+  late: 'This browser\'s storage did not open in time. Your plugins, file lists and pictures are missing until you load Mote again.',
+  reload: 'load again'
+}
+/** openIdb for the page's start. toast: ui.js's; reload(): loads the page again. A wait is shown, and so is giving up. */
+export async function openAtStart (factory, { toast, reload, slow = START_WAIT.slow, timeout = START_WAIT.timeout }) {
+  let note = null
+  const timer = setTimeout(() => { note = toast(START_TEXT.slow, '', { stay: true }) }, slow)
+  const onTimeout = () => toast(START_TEXT.late, 'bad', { label: START_TEXT.reload, stay: true, run: reload })
+  try { return await openIdb(factory, { timeout, onTimeout }) } finally { clearTimeout(timer); note?.remove() }
 }
 
 // A raw connection, or null. Its onclosed runs when another tab's newer page upgrades the database and
 // this connection is let go.
-function connect (factory, { name = DB_NAME, timeout = 3000, stores = STORES } = {}) {
+function connect (factory, { name = DB_NAME, timeout = 3000, stores = STORES, onTimeout } = {}) {
   if (!factory?.open) return Promise.resolve(null)
   return new Promise(resolve => {
     let done = false
     const finish = v => { if (!done) { done = true; clearTimeout(timer); resolve(v) } }
-    const timer = setTimeout(() => finish(null), timeout) // blocked by another tab, or never answers
+    const timer = setTimeout(() => { finish(null); onTimeout?.() }, timeout) // blocked by another tab, or never answers
     const attempt = (version, tries) => {
       let req
       try { req = version == null ? factory.open(name) : factory.open(name, version) } catch { return finish(null) }
