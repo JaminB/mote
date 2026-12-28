@@ -3,7 +3,7 @@ import globals from 'globals'
 import names from './scripts/lint-names.js'
 
 export default [
-  { ignores: ['vendor/**', 'sw.min.js', 'node_modules/**', 'bridge/**', 'dist/**', 'coverage/**'] },
+  { ignores: ['vendor/**', 'sw.min.js', 'node_modules/**', 'bridge/**', 'dist/**', 'coverage/**', 'android/**'] },
   js.configs.recommended,
   { files: ['js/**/*.js', 'remote/**/*.js', 'docs/**/*.js'], languageOptions: { globals: globals.browser } },
   // a const read above its own line throws when it runs; functions may be used before they stand in the file
