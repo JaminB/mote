@@ -49,13 +49,13 @@ class WorkTest : OnScreen() {
     playing(true)
     assertFalse("it runs in sight", runs())
     home()
-    until("no service") { runs() }
+    until("no service") { runs() && notes.isNotEmpty() }
     assertEquals(2, types()) // mediaPlayback
     assertEquals("Playing", title())
     back()
     until("the service stayed") { !runs() && notes.isEmpty() }
     home()
-    until("no service the second time") { runs() }
+    until("no service the second time") { runs() && notes.isNotEmpty() }
     val n = notes.single().notification
     assertEquals(1, n.actions.size)
     n.actions[0].actionIntent.send()
@@ -67,7 +67,7 @@ class WorkTest : OnScreen() {
   @Test fun aDownloadGoesOnWithoutTheScreen() {
     fetching()
     home()
-    until("no service") { runs() }
+    until("no service") { runs() && notes.isNotEmpty() }
     assertEquals(1, types()) // dataSync
     assertEquals("Fetching 1 file, 2.5 MB/s", title())
     val token = FakeBridge.token
@@ -86,7 +86,7 @@ class WorkTest : OnScreen() {
   @Test fun stopStopsTheDownload() {
     fetching()
     home()
-    until("no service") { runs() }
+    until("no service") { runs() && notes.isNotEmpty() }
     FakeBridge.seen.clear()
     notes.single().notification.actions[0].actionIntent.send()
     until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
