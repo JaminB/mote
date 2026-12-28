@@ -155,6 +155,7 @@ A **list** takes these as well:
 | `label` | required: its name, ≤ 32 characters |
 | `kind` | the kind of what it holds |
 | `about` | a line under its heading, ≤ 200 characters: say why its titles may be shared |
+| `show` | 4 to 50: how many of its titles are shown on one day (below). Needs `items`, or `reuse` without `onPress`; API level 7 |
 | `reuse` | 60 to 86400 seconds: how long one answer serves (below). Such a list has one page |
 | `onPress` | `true`: the site is asked only when the user presses the shelf's button. Needs `reuse` |
 | `bridge` | `true`: the site cannot be read from a web page (no CORS); without the bridge the shelf says so and asks nothing |
@@ -163,10 +164,17 @@ A **list** takes these as well:
 plugin: every tab and every reload uses it until it is that old, and only then may the site be asked again, with
 `if-modified-since` when the bridge asks. Two tabs never ask at the same time. After an error of the site the list waits
 twice as long, after a 429 or 503 four times; when the site never answered (offline, the bridge busy), five minutes. The
-shelf says when it may be asked again; nothing is tried again by itself. An item's address asks nothing: a title that is
-not kept is no longer listed. A `.torrent` is fetched only when the user plays or adds that item, once, also after a reload;
+shelf says when it may be asked again; nothing is tried again by itself. With `onPress` an item's address asks nothing: a title that is
+not kept is no longer listed. Without it, a title that is not kept is asked for by its id (the `detail` request), except
+during a pause. A `.torrent` is fetched only when the user plays or adds that item, once, also after a reload;
 one that failed waits as the list does, also after a reload. A 429 or 503, for the list or for a `.torrent`, stops both. The
 rows are kept without their file lists; an answer over 1 MiB is refused.
+
+**A different choice each day.** With `show`, a list longer than that shows as many of its titles, others the next day,
+until each has had its turn; when `show` is more than half of the list, some are there two days running. When a `reuse`
+list gets a new answer, the choice may change within the day. The date on the device decides, so it is the same all day and for everybody with that date,
+and it costs no request. **show all** shows the rest, and the tab's search finds every one. A list with `reuse` and
+without `onPress` is asked when the tab is opened, and by a later look at it once its answer is that old.
 
 **Titles written into the definition.** A list with `items` instead of `request` asks no site: 1 to 50 objects of
 standard fields, each with a `title` and an `infoHash`, checked like the fields of an answer. Besides `items` it takes
@@ -364,7 +372,14 @@ it). `js/source-fields.js` is the reference.
   there is another page. A tile opens an item screen (people, year, runtime, language, genres, summary) with **play**
   (**open** for kind `other`) and **add to library**, the license in words, and a link to its page (`url`). When every
   title of a list has an `imdb` id, they stand as posters, the ones Mote shows in movies, and only while its lookups are
-  on; without them the title's own `poster`, else its name. A list with `reuse` is drawn as rows: person, title, source.
+  on; without them the title's own `poster`, else its name. Covers of
+  audiobooks and albums are square. A list of albums without any pictures is drawn as rows: person, title, source.
+* **Search in the tab.** A tab of shelves has a field when one of the plugin's definitions has a `search`. On Enter or a
+  press, never while typing, Mote first shows what matches on the tab's shelves (every title it has of them, without a
+  request), then asks this plugin's own sources, each with **more**. The words are in the address, so back and reload
+  bring the search again, and a title's address runs it again too, then asks for the title by its id if it is not in the
+  answer. The plugin needs the `search` permission for the field. `kind:` and `year:` work as in Mote's search. The line under the field says what is searched,
+  and names a source of the tab's shelves that has no `search`: only what was loaded of it is looked through.
 * **The library.** Adding (or opening a new item) stores the result's fields as the plugin's note on the
   item (`{ "md": { … } }`, at most 4 KiB). Only fields marked *kept* above are stored. If the record is
   too big, the summary is shortened (2000 → 1000 → 500 → 200 characters, then dropped), and then
@@ -378,7 +393,8 @@ it). `js/source-fields.js` is the reference.
   or pictures, and the user's own identify still overrides it.
 * **The catalog** uses the stored record. The order of precedence is: **the file name < what the source
   supplied < the files' embedded tags < the user's own identify**. A `movie` record names a torrent with
-  one feature film (title, year, ids, and an *about*: summary, genres, directors, runtime). `show` /
+  one feature film (title, year, ids, and an *about*: summary, genres, directors, runtime); one film in several
+  formats, files of one folder with the same name (`film.mpeg`, `film.mp4`, `film_512kb.mp4`), counts as one. `show` /
   `season` name its episodes' show. `episode` names a single video. `album` / `audiobook` name the audio
   files' album and album artist (an audiobook's author, with genre *Audiobook*); an
   `audiobook` record also puts the files in the audiobooks section, with its narrator and series. `track` names a single

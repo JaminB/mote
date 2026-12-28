@@ -214,21 +214,19 @@ describe('the key in this browser', () => {
     expect(() => keep.save({ order, queue: queueOf(3) })).not.toThrow()
     expect(st.getItem(NOW_KEY)).toBeNull()
   })
-  it('gives way to the library once, and is not written again', () => {
+  it('dropped by the library for its room, it is written again with the next change, not before', () => {
     const st = new MemStorage(); const keep = createKeeper(st)
-    keep.save({ order, queue: [] })
-    expect(keep.giveWay()).toBe(true)
+    keep.save({ order, queue: [] }); st.removeItem(NOW_KEY)
+    const queue = queueOf(1)
+    keep.seen({ order, queue }); keep.save({ order, queue })
     expect(st.getItem(NOW_KEY)).toBeNull()
-    keep.save({ order, queue: queueOf(1) })
-    expect(st.getItem(NOW_KEY)).toBeNull()
-    expect(keep.giveWay()).toBe(false)
-    expect(createKeeper(new MemStorage()).giveWay()).toBe(false)
+    keep.save({ order, queue: queueOf(2) })
+    expect(st.getItem(NOW_KEY)).not.toBeNull()
   })
   it('works without a storage', () => {
     const no = () => { throw new Error('denied') }
     const keep = createKeeper({ getItem: no, setItem: no, removeItem: no })
     expect(keep.read(newId)).toBeNull()
     expect(() => { keep.save({ order, queue: [] }); keep.save({ order: null, queue: [] }) }).not.toThrow()
-    expect(keep.giveWay()).toBe(false)
   })
 })

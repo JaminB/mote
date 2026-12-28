@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { registry, usable, whenReady, createConnector, reopenWhy, STUCK_AFTER, MAX_REOPENS, eventsRetry } from '../js/handles.js'
+import { registry, usable, whenReady, createConnector, reopenWhy, letGo, STUCK_AFTER, MAX_REOPENS, eventsRetry } from '../js/handles.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 
@@ -176,6 +176,28 @@ describe('createConnector', () => {
     const t0 = await first
     t0.deferred = true
     expect(await again).toBe(t0)
+  })
+})
+
+describe('letGo: may the page let go of a torrent', () => {
+  const looking = { looking: true }
+  it('one nobody uses goes at the next page', () => {
+    expect(letGo({})).toBe('go')
+    expect(letGo({}, { ready: true })).toBe('go')
+  })
+  it('not one that is used, on its way, or waited for', () => {
+    for (const use of ['open', 'playing', 'video', 'saving', 'opening', 'waiting', 'asked', 'next']) {
+      for (const how of [{}, looking, { ready: true }]) expect(letGo({ [use]: true }, how)).toBe(null)
+    }
+  })
+  it('one that is read goes when that is done', () => {
+    expect(letGo({ peeking: true })).toBe('peeked')
+    expect(letGo({ peeking: true, playing: true })).toBe(null)
+  })
+  it('the opening was stopped, or another took its place: at once while its file details are looked for', () => {
+    expect(letGo({ opening: true }, looking)).toBe(null)
+    expect(letGo({ opening: false }, looking)).toBe('go')
+    expect(letGo({ opening: false }, { ...looking, ready: true })).toBe(null)
   })
 })
 
