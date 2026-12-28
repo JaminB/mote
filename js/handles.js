@@ -95,13 +95,14 @@ export function createConnector ({ live, connecting, find, add, attach }) {
 
 /**
  * May the page let go of this torrent? used: { open: its page is, playing, video, saving, opening: its song or chapter is on its
- * way, waiting: the background queue connected it, peeking: a read of it is under way, asked: keep or warm waits for its details }.
+ * way, waiting: the background queue connected it, peeking: a read of it is under way, asked: keep or warm waits for its details,
+ * next: the song after the one that plays is its, loaded ahead }.
  * ready: its file list is there. looking: only one still without it (an opening was stopped, or another took its place:
  * the bridge must not go on looking; one that is ready keeps until the next page, a press may come back to it).
  * -> 'go' | 'peeked': once that read is done | null: no
  */
-export function letGo ({ open, playing, video, saving, opening, waiting, peeking, asked }, { ready = false, looking = false } = {}) {
-  if (open || playing || video || saving || opening || waiting || (looking && ready)) return null
+export function letGo ({ open, playing, video, saving, opening, waiting, peeking, asked, next }, { ready = false, looking = false } = {}) {
+  if (open || playing || video || saving || opening || waiting || next || (looking && ready)) return null
   if (peeking) return 'peeked'
   return asked ? null : 'go'
 }

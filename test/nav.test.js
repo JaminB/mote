@@ -86,12 +86,12 @@ describe('subnavFor', () => {
   it('devices without a bridge: this library and remotes (a remote needs no bridge)', () => {
     expect(subnavFor(parseRoute('#/devices/remotes'), { bridge: false, nearbyKnown: true }).links.map(l => [l.label, l.on])).toEqual([['libraries', false], ['remotes', true]])
   })
-  it('settings: plugins, bridge, network, backup, with or without a bridge', () => {
-    expect(subnavFor(parseRoute('#/settings')).links.map(l => [l.label, l.href, l.on])).toEqual([['plugins', '#/settings/plugins', true], ['bridge', '#/settings/bridge', false], ['network', '#/settings/network', false], ['backup', '#/settings/backup', false]])
+  it('settings: plugins, playback, bridge, network, backup, with or without a bridge', () => {
+    expect(subnavFor(parseRoute('#/settings')).links.map(l => [l.label, l.href, l.on])).toEqual([['plugins', '#/settings/plugins', true], ['playback', '#/settings/playback', false], ['bridge', '#/settings/bridge', false], ['network', '#/settings/network', false], ['backup', '#/settings/backup', false]])
     for (const bridge of [true, false]) {
-      SETTINGS_TABS.forEach((t, i) => expect(subnavFor(parseRoute('#/settings/' + t), { bridge }).links.map(l => l.on), t).toEqual([0, 1, 2, 3].map(n => n === i)))
+      SETTINGS_TABS.forEach((t, i) => expect(subnavFor(parseRoute('#/settings/' + t), { bridge }).links.map(l => l.on), t).toEqual([0, 1, 2, 3, 4].map(n => n === i)))
     }
-    expect(subnavFor(parseRoute('#/backup')).links[3].on).toBe(true)
+    expect(subnavFor(parseRoute('#/backup')).links[4].on).toBe(true)
     expect(subnavFor(parseRoute('#/plugins')).id).toBe('settings')
   })
   it('media views draw their own', () => {

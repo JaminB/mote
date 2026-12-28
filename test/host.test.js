@@ -345,8 +345,8 @@ describe('the page inside the app', () => {
   })
   it('the front page of the version from Google Play leaves Subtitles out; the other one and a browser do not', () => {
     const names = m => m.plugins.list.map(p => p.name); const facts = { empty: true, installed: [] }
-    expect(names(appFrontModel(facts, 'play'))).toEqual(['Free to Share', 'Cast and facts'])
-    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts'])
+    expect(names(appFrontModel(facts, 'play'))).toEqual(['Free to Share', 'Cast and facts', 'Rings and Lanterns'])
+    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts', 'Rings and Lanterns'])
   })
   it('the bridge’s page: no start at login, its place, its updates, its own cache default', () => {
     const settings = { autostart: true, cacheLimit: null }

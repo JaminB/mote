@@ -2,7 +2,7 @@
   "mote": 1,
   "id": "io.github.jaminb.xray",
   "name": "Cast and facts",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Who is in a film or show, who they play, where else you have them, where it was shot and what is true. From Wikidata, Wikipedia and TVmaze. No account or key.",
   "author": "Mote",
   "license": "MIT",

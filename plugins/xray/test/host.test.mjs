@@ -205,6 +205,22 @@ test('a bridge that is starting again: tried once more unasked, and only a secon
     expect(w.log).toEqual([]) // and no site was asked without it
   })
 })
+test('a site that wants to know who asks (Wikidata) is told, through the bridge; a refusal is said as one', async () => {
+  const real = sites().answer
+  let named = /^Mote-CastAndFacts\/\d+\.\d+\.\d+ \(https:\/\/mote\.watch\)$/
+  const bridge = async req => {
+    const no = req.url.includes('/sparql') && !named.test(req.headers['user-agent'])
+    const a = no ? { status: 403, body: '<html>Your user-agent does not conform' } : await real(req.url)
+    return new Response(a.body, { headers: { 'x-mote-status': String(a.status), 'x-mote-url': req.url } })
+  }
+  await using({ bridge }, async w => {
+    const v = await w.panel(sintel).done()
+    expect(v).toContain('Halina Reijn')
+    expect(v).not.toContain('refused')
+  })
+  named = /^nobody$/
+  await using({ bridge }, async w => expect(await w.panel(sintel).done()).toContain('Wikidata refused the request.'))
+})
 test('one site down: what arrived is shown, with what is missing', async () => {
   await using({ over: [down(/^https:\/\/en\.wikipedia/)] }, async w => {
     const v = await w.panel(sintel).done()

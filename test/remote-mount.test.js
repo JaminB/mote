@@ -215,6 +215,35 @@ it('what is read out goes to the screen it was said on, though another is drawn 
   vi.advanceTimersByTime(60); expect(live.textContent).toBe('Connected to Den.')
 })
 
+describe('shuffle and repeat of a song', () => {
+  const state = (ack, play) => tries[0].opts.onMessage({ t: 'state', ack, view: 'music', focus: '', typing: null, play: play && { title: 'T', sub: '', pos: 0, dur: 9, paused: true, rate: 1, vol: 1, muted: false, at: Date.now(), art: '', shape: '', prev: true, next: true, fill: false, loading: false, chap: null, subs: [], rates: [], shuffle: false, repeat: '', ...play }, gesture: false, others: [], pivot: 'music', layer: 'page' })
+  const chip = k => S().el.modes.find(b => b.attrs['data-k'] === k)
+  const both = () => ['shuffle', 'repeat'].map(k => !chip(k).hidden)
+  const song = { kind: 'audio', repeat: 'off' }
+  it('a press goes out once and shows at once; the page has the last word', async () => {
+    const t = await connected(); S().f = 4; state(0, song); expect(both()).toEqual([true, true])
+    t.sess.sent.length = 0
+    chip('repeat').dispatch('click', { detail: 0 }); chip('shuffle').dispatch('click', { detail: 0 })
+    chip('repeat').dispatch('click', { detail: 0 })
+    expect(t.sess.sent.map(m => [m.k, m.to])).toEqual([['repeat', 'all'], ['shuffle', true], ['repeat', 'one']])
+    expect([chip('repeat').attrs['aria-label'], chip('shuffle').attrs['aria-pressed']]).toEqual(['repeat one', 'true'])
+    state(S().seq, song); expect([chip('repeat').attrs['aria-label'], chip('shuffle').attrs['aria-pressed']]).toEqual(['repeat off', 'false'])
+    expect('aria-pressed' in chip('repeat').attrs).toBe(false) // its name says which of the three
+  })
+  it('the focus goes to play when they leave, and is not taken from elsewhere', async () => {
+    await connected(); S().f = 4; state(0, song); chip('repeat').focus(); state(0, { ...song, repeat: 'all' })
+    expect(document.activeElement).toBe(chip('repeat'))
+    state(0, { kind: 'book' }); expect([document.activeElement.attrs['data-k'], S().el.tr.contains(document.activeElement)]).toEqual(['toggle', true])
+    layer.focus(); state(0, song); state(0, null); expect(document.activeElement).toBe(layer)
+  })
+  it('not for a book, for nothing, or on an older Mote', async () => {
+    await connected(); S().f = 4
+    state(0, { kind: 'book' }); expect(both()).toEqual([false, false])
+    state(0, null); expect(both()).toEqual([false, false])
+    S().f = 3; state(0, song); expect(both()).toEqual([false, false])
+  })
+})
+
 describe('the keyboard inside Mote', () => {
   it('a held arrow steps as often as a held button; quick presses all count', async () => {
     const { sess } = await connected()

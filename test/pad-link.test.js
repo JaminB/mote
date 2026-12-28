@@ -145,8 +145,8 @@ describe('handshake', () => {
   it('claims a fresh pairing, then admits only that phone', async () => {
     const host = fresh()
     const [p, t] = await run(host)
-    expect(p.value).toEqual({ name: 'Living room', f: 3 })
-    expect(t.value).toEqual({ id: pad.id, inst, name: 'Pixel', claim: true, f: 3 })
+    expect(p.value).toEqual({ name: 'Living room', f: 4 })
+    expect(t.value).toEqual({ id: pad.id, inst, name: 'Pixel', claim: true, f: 4 })
     const claimed = seenPad(host, pad.id, inst, 'Pixel', now)
     const [p2, t2] = await run(claimed, { at: now + 99 * CLAIM_MS })
     expect(p2.status).toBe('fulfilled'); expect(t2.value.claim).toBe(false)

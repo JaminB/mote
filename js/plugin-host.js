@@ -141,6 +141,15 @@ export function createPluginHost (opts) {
     }
     return p.local
   }
+  /** The plugin's pictures for the music player (visual-def.js). They are data: nothing of the plugin starts. [] when it may not. */
+  async function visuals (id) {
+    const p = plugins.get(id)
+    const may = () => plugins.get(id) === p && p.rec.enabled && !p.removing && !p.stale && !held && p.state !== 'invalid' && p.rec.granted.permissions.includes('visuals')
+    if (!p || !may()) return []
+    const { sha256 } = p.rec
+    const pkg = await verified(p)
+    return pkg && may() && p.rec.sha256 === sha256 ? pkg.visuals : []
+  }
   // Is this call one for the interpreter rather than the plugin's code?
   function bySources (m, method, arg) {
     if (!m.main) return true
@@ -428,6 +437,7 @@ export function createPluginHost (opts) {
     settings: id => ({ ...(plugins.get(id)?.rec.settings || {}) }),
     running: id => !!plugins.get(id)?.run?.provides,
     local,
+    visuals,
     held: () => held,
     release () { if (held) { held = false; changed() } }
   }

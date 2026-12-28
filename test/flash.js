@@ -2,14 +2,14 @@
 // are filled as whole blocks, which is more than any letters cover.
 import { calm, newCalm } from '../js/spectrum.js'
 
-const X = 16; const Y = 2 // px between points: a mark of 2 px is still met
+const CELL = [16, 2]; const [X, Y] = CELL // px between points: a mark of 2 px is still met
 const lin = Array.from({ length: 256 }, (_, v) => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)
 
 /** A stand-in cover: at(x, y) -> [r, g, b] for a place in it. */
 export const cover = (at, width = 64, height = width) => ({ width, height, at })
 
 const STATE = ['fillStyle', 'strokeStyle', 'lineWidth', 'globalAlpha', 'globalCompositeOperation', 'font']
-export function gridCanvas (w, h) {
+export function gridCanvas (w, h, [X, Y] = CELL) {
   const cols = Math.ceil(w / X); const rows = Math.ceil(h / Y)
   const rgb = new Float32Array(cols * rows * 3)
   const hex = color => [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
@@ -56,7 +56,7 @@ export function gridCanvas (w, h) {
       const to = hex(this.fillStyle); const k = this.globalAlpha
       box(x, y, dx, dy, (r, c) => put(r, c, to, k))
     },
-    size () { return +/(\d+)px/.exec(this.font)[1] },
+    size () { return +/([\d.]+)px/.exec(this.font)[1] },
     measureText (text) { return { width: text.length * this.size() * 0.5 } },
     words: null, // []: each line of words, its colour and every colour it is written over
     fillText (text, x, y) {
@@ -85,7 +85,13 @@ export function gridCanvas (w, h) {
     // rings only
     stroke () {
       const to = hex(this.strokeStyle); const thick = this.lineWidth / 2
-      for (const { ring: [x, y, r] } of path) box(x - r - thick, y - r - thick, 2 * (r + thick), 2 * (r + thick), (q, c) => { if (Math.abs(Math.hypot(c * X - x, q * Y - y) - r) <= thick) put(q, c, to, this.globalAlpha) })
+      for (const { ring: [x, y, r] } of path) {
+        const [far, near] = [r + thick, Math.max(0, r - thick)]
+        for (let q = Math.max(0, Math.ceil((y - far) / Y)); q < rows && q * Y <= y + far; q++) {
+          const d = (q * Y - y) ** 2; const out = Math.sqrt(far * far - d); const hole = near * near > d ? Math.sqrt(near * near - d) : 0
+          for (const [a, b] of hole ? [[x - out, x - hole], [x + hole, x + out]] : [[x - out, x + out]]) for (let c = Math.max(0, Math.ceil(a / X)); c < cols && c * X <= b; c++) put(q, c, to, this.globalAlpha)
+        }
+      }
     },
     drawImage (art, sx, sy, sw, sh, x, y, dx, dy) {
       this.calls.push([sx, sy, sw, sh, x, y, dx, dy])
@@ -102,12 +108,15 @@ export function gridCanvas (w, h) {
 export function flashing (draw, raw, { w = 1280, h = 488, song, seconds = 5, fps = 60 }) {
   const c = gridCanvas(w, h); const n = c.cols * c.rows
   const ends = new Float32Array(n); const way = new Int8Array(n); const last = new Float32Array(n * 7).fill(-9); const bad = new Uint8Array(n)
-  const s = newCalm(); const own = {}
+  const s = newCalm(); const own = {}; const before = new Float32Array(n * 3).fill(-1)
   for (let k = 0; k < seconds * fps; k++) {
     const t = k / fps
     draw(c, w, h, calm(s, raw(t), 1 / fps), t, own, song)
     c.calls.length = 0
     for (let i = 0; i < n; i++) {
+      const j = i * 3
+      if (c.rgb[j] === before[j] && c.rgb[j + 1] === before[j + 1] && c.rgb[j + 2] === before[j + 2]) continue
+      before[j] = c.rgb[j]; before[j + 1] = c.rgb[j + 1]; before[j + 2] = c.rgb[j + 2]
       const L = 0.2126 * lin[Math.round(c.rgb[i * 3])] + 0.7152 * lin[Math.round(c.rgb[i * 3 + 1])] + 0.0722 * lin[Math.round(c.rgb[i * 3 + 2])]
       if (!k) { ends[i] = L; continue }
       const d = L - ends[i]

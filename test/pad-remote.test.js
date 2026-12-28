@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, askTwice, AGAIN_MS, JUST_USED_MS, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
+  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, askTwice, AGAIN_MS, JUST_USED_MS, livePos, nextSkew, takeState, takeText, liveKeys, modesOf, modeWanted, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
   screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
   STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, pace, hintKeeper, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT
@@ -250,6 +250,25 @@ describe('level 2: liveKeys and transport', () => {
     expect(transport(book, 1)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
     expect(transport({ kind: 'video' }, 2)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
     expect(transport(null)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
+  })
+})
+
+describe('level 4: shuffle and repeat', () => {
+  const song = { kind: 'audio', shuffle: true, repeat: 'one' }
+  it('offers the two for a song on a page that knows them', () => {
+    expect(['shuffle', 'repeat'].map(k => liveKeys(song, 4).has(k))).toEqual([true, true])
+    for (const [play, f] of [[song, 3], [song, 1], [{ kind: 'book', shuffle: false, repeat: '' }, 4], [{ kind: 'audio' }, 4], [null, 4]]) {
+      expect(modesOf(play, f)).toBeNull(); expect(liveKeys(play, f).has('shuffle')).toBe(false)
+    }
+  })
+  it('says how each is', () => {
+    expect(modesOf(song, 4)).toEqual({ shuffle: { on: true, label: 'shuffle', word: 'shuffle' }, repeat: { on: true, label: 'repeat one', word: 'repeat one' } })
+    expect(modesOf({ ...song, shuffle: false, repeat: 'off' }, 4)).toMatchObject({ shuffle: { on: false }, repeat: { on: false, label: 'repeat off', word: 'repeat' } })
+  })
+  it('a press asks for what it is to be: shuffle the other way, repeat off, all, one', () => {
+    expect([modeWanted(song, 'shuffle'), modeWanted({ ...song, shuffle: false }, 'shuffle')]).toEqual([false, true])
+    expect(['one', 'off', 'all'].map(repeat => modeWanted({ ...song, repeat }, 'repeat'))).toEqual(['off', 'all', 'one'])
+    expect([modeWanted(song, 'next'), modeWanted(null, 'ok')]).toEqual([undefined, undefined])
   })
 })
 

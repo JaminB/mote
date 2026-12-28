@@ -54,7 +54,7 @@ While it is open:
 - **⋯** has **open as its own app**, which leads to the remote's own page, where it can be installed.
 - **⋯** also has **remotes of this Mote**: the phones that control this one. The header's ring leads there only while this device controls no Mote.
 - A Mote is never its own remote: in the list it is called "this Mote".
-- While the remote is open here, a phone that controls this Mote still has the player: play, pause, seek, previous and next, chapters, speed, subtitles and volume. Anything that moves, opens or types here is refused, and so is full screen.
+- While the remote is open here, a phone that controls this Mote still has the player: play, pause, seek, previous and next, chapters, speed, subtitles, shuffle, repeat and volume. Anything that moves, opens or types here is refused, and so is full screen.
 
 One window at a time controls a Mote. When you open the remote in a second window of the same browser, or in the installed remote, that one takes over once it is connected, and the first says "The remote for Living room is used in another window." Press **use it here** to take it back.
 
@@ -86,10 +86,13 @@ It shows the picture, the title and the time of what plays on the TV, and its co
 
 - play and pause, back and ahead 10 seconds (30 seconds for an audiobook), the previous and next file, and for a book the previous and next chapter;
 - a bar to seek;
+- **shuffle** and **repeat** for a song. A press on **repeat** goes from off to all songs to **repeat one**. Previous and next follow the shuffled order and the queue, as they do on the TV;
 - **subtitles** for a film, to choose a track or **off**;
 - for an audiobook, the speed;
 - **fill**, which fills the TV's window with the video. Real full screen needs a press on the TV itself.
-- volume and mute. The volume is Mote's own on the TV, not the TV's or the computer's.
+- volume and mute. The volume is Mote's own on the TV, not the TV's or the computer's. For music and audiobooks it stays until you change it; on the TV the player shows it while it is below full, and a press there brings it back.
+
+**shuffle** and **repeat** need a Mote on the TV that is as new as the remote. With an older one they are not there; everything else works as before.
 
 When nothing plays it says "Nothing playing."
 
@@ -98,7 +101,7 @@ When nothing plays it says "Nothing playing."
 A remote can do what a keyboard in the next room could, and no more. It cannot bring anything new onto the TV:
 
 - It cannot open a magnet link, a share link or a pairing code.
-- It cannot use **settings** (plugins, bridge, network, backup).
+- It cannot use **settings** (plugins, playback, bridge, network, backup).
 - Under **devices** it can only move between the tabs: it cannot pair, share, link another library or press any of the buttons there.
 - It never reads a password field.
 - Back never leaves Mote: from the first page it goes home.

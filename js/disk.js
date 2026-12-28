@@ -46,14 +46,42 @@ export function targetsOf (item, kind, { season = null, length = () => 0, held =
   }
   if (kind === 'torrent') {
     if (!item?.files?.length) return null
-    // a list still being read holds only the media files: its gaps are not files to ask for by a size of 0
-    return item.files.map((f, i) => ({ h: item.h, i, l: num(f?.l), u: i }))
+    // a list still being read holds only the media files: its gaps are no files (torrentRefs has all of them)
+    return item.files.flatMap((f, i) => f ? [{ h: item.h, i, l: num(f.l), u: i }] : [])
   }
   if (kind === 'show') {
     item.seasons.filter(s => season == null || s.n === season).flatMap(s => s.episodes).forEach((ep, u) => version(ep.versions).forEach(r => add(r, u)))
   } else if (kind === 'album') item.tracks.forEach((t, u) => add(t.ref, u))
   else version(item.versions).forEach(r => add(r, 0))
   return out
+}
+
+/**
+ * Every file of a torrent, or null while nobody has the whole list: a press then means the torrent (its hash), and
+ * wholeRef stands for it. en: the library's entry, or another Mote's; a list still being read (partial) or shortened
+ * (cut) is not taken for all of it. known: the bridge's files ({ length }), when it knows the torrent.
+ */
+export function torrentRefs (en, known) {
+  if (en?.files && !en.partial && !en.cut) return targetsOf(en, 'torrent')
+  return en ? targetsOf({ h: en.h, files: known?.map(f => ({ l: f.length })) }, 'torrent') : null
+}
+/**
+ * One ref for a torrent without a whole file list, on what was asked for, so the ask is seen: all of it (i: ALL, which
+ * stands before the exceptions made to it, see want), else one of the files.
+ */
+export function wholeRef (h, size, pending) {
+  const asked = [...pending?.get(h)?.files || []].find(([, mode]) => mode !== 'stream')
+  return [{ h, i: asked?.[0] ?? 0, l: num(size), u: 0 }]
+}
+
+/** paint(), or where that fails clear() and one word of why, not one a second: a tile without its corner, not a view that does not open. */
+export function drawnOr (e, paint, clear, log) {
+  try { paint(); e.failed = false } catch (err) {
+    clear()
+    if (!e.failed) log(err)
+    e.failed = true
+  }
+  return !e.failed
 }
 
 /* ------------------------------------- what was asked and not answered yet */

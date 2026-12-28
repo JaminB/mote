@@ -1,6 +1,6 @@
 # Plugins and sources
 
-Plugins add to Mote: places to search for torrents, tabs to browse, subtitles for what you watch, new kinds of media. Nothing is installed until you agree to what a plugin asks for, and each one can do only that. This page is about using plugins; how to write one is in [PLUGINS.md](../PLUGINS.md) and [SOURCES.md](../SOURCES.md).
+Plugins add to Mote: places to search for torrents, tabs to browse, subtitles for what you watch, new kinds of media, pictures for the music player. Nothing is installed until you agree to what a plugin asks for, and each one can do only that. This page is about using plugins; how to write one is in [PLUGINS.md](../PLUGINS.md) and [SOURCES.md](../SOURCES.md).
 
 > [!NOTE]
 > Plugins have been run in headless Chrome only, without the bridge: installing from a zip and from a repository on the same computer, searching the Internet Archive, a plugin's tab, its settings, turning it off and removing it. Never run: anything through a real bridge, installing from github.com or gitlab.com, playing something started from a plugin's tab, and any browser other than Chrome.
@@ -18,11 +18,12 @@ Every way leads to the same dialog, below. A plugin that fails Mote's checks is 
 
 With the bridge, what you install is also copied to the bridge's disk. Another browser paired with the same bridge then lists it under **on the bridge’s disk**, with **install**, so you do not have to find it again. A [library file](files.md#back-up-your-library) can carry plugins too, and their settings when you tick them; they are never installed without the same dialog. A plugin with a name Mote took for itself later (`network`, `backup`) can still be installed from a library file or the bridge's disk, but not from a zip or a repository.
 
-Mote's own repository has three plugins:
+Mote's own repository has four plugins:
 
-- **Free to Share** adds a tab of films and concerts you may share: open movies, classic films whose copyright has ended in the United States (it may still run in other countries), and the newest live concerts from etree.org. It also searches the Internet Archive's freely licensed films, audio and LibriVox audiobooks from the search box. A title's page says why it may be shared. The concerts are read when you press **show live concerts**, at most every half hour. Most of it needs the bridge, and a title plays only while somebody is sharing it.
+- **Free to Share** adds a tab of films and concerts you may share: open movies, classic films whose copyright has ended in the United States (it may still run in other countries), old ads and school films from the Prelinger Archives, audiobooks read by LibriVox, and the newest live concerts from etree.org. A field at the top searches these shelves and the Internet Archive. Anyone can upload there, and only the shelves are checked: what the search finds carries a license that its uploader named, so look at the title's page. It also searches the Internet Archive's freely licensed films, audio and LibriVox audiobooks from the search box. A title's page says why it may be shared. The concerts are read when you press **show live concerts**, at most every half hour. Opening the tab loads up to 16 pictures from archive.org (more after **show all**), which sees your address, also when Mote's lookups are off. Most of it needs the bridge, and a title plays only while somebody is sharing it.
 - **Subtitles** finds subtitles for the video that is playing, from OpenSubtitles (through Stremio's public add-on) and Gestdown, and shows them on it. It adds a **subtitles** button under the player. No account is needed.
 - **Cast and facts** shows who is in a film or show, whom they play, where else in your library they are, and what is known about it, from Wikidata, Wikipedia and TVmaze. It adds a **cast & facts** button under the player and on the pages of films and shows, and a **people** tab. What tells the story is shown only after you press **show it**. Unless you turn off **look up the whole library** in its settings, it sends the title of everything in your library that counts as a film or show, home videos included, to those sites (and Cinemeta): once, and again every 30 days while nothing is found. A title usually comes from the file name. No account is needed. Run in headless Chrome without the bridge, with five openly licensed titles.
+- **Rings and Lanterns** adds two [pictures that move](playing.md#pictures-that-move) to the music player. It has no code, contacts nobody, and is meant as an example for [your own](pictures.md).
 
 ## Plugins on your other Motes
 
@@ -57,10 +58,11 @@ The dialog names the plugin, who made it, its version, its license and where it 
 - "Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download."
   Torrents from it keep up to 4 of its own trackers, on those sites.
 - "Sort library items into a new kind, which then moves out of its usual section."
+- "Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play."
 
 A plugin that may check how well torrents would stream (the **health** permission) asks only about torrents it showed you itself, or about your library's items when it may also see your library, at most 50 torrents a request, 6 requests a minute and 200 requests a day (counted from when the page was loaded). It gets the score and how many people share each torrent, never how fast your own connection is. [Privacy](privacy.md#plugins) has the details.
 
-At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here." A plugin made only of sources (below) says instead that it contains no code.
+At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here." A plugin made only of sources (below) or pictures says instead that it contains no code.
 
 ## Updating, turning off, removing
 
@@ -91,7 +93,7 @@ Most search plugins need the bridge's **plugin requests** setting (see [The brid
 
 A plugin that adds a tab puts it under **apps** in the row of sections. With one such tab, **apps** opens it; with more, it lists them by plugin. Each tab says which plugin it is from.
 
-A tab made of shelves can have a search field at the top. Type and press Enter: it looks through the shelves of that tab first, then asks the sites that plugin searches, and nobody else. The line under the field says which they are, and which shelves can only be searched as far as they are loaded. The search box at the top of Mote still searches everything.
+A tab made of shelves can have a search field at the top. Type and press Enter: it looks through the shelves of that tab first, then asks the sites that plugin searches, and nobody else. The line under the field says which they are, and which shelves can only be searched as far as they are loaded. Mote does not check what such a site finds. When a search reads licenses, a found title's page shows its license, or **No license named in the search.** The search box at the top of Mote still searches everything.
 
 ## Sources
 

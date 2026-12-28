@@ -89,6 +89,13 @@
     "request": "metadata",
     "fields": {
       "title": { "path": "metadata.title", "pipe": ["first", "collapse"] },
+      "kind": {
+        "first": [
+          { "field": "kind" },
+          { "path": "metadata.collection", "pipe": [{ "filter": { "equals": "librivoxaudio" } }, "first", { "map": { "librivoxaudio": "audiobook" } }] },
+          { "path": "metadata.mediatype", "pipe": [{ "map": { "movies": "movie", "audio": "album", "*": "other" } }] }
+        ]
+      },
       "year": { "first": ["metadata.year", "metadata.date"] },
       "infoHash": { "path": "files[*].btih", "pipe": ["first"] },
       "files": { "each": { "rows": "files[*]", "fields": { "path": "name", "size": { "path": "size", "pipe": ["number"] } } } },

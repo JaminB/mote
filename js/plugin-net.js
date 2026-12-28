@@ -177,6 +177,9 @@ export async function send (req, hosts, senders) {
     const dropped = [...req.dropped, ...String(res.headers.get('x-mote-dropped') || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)]
     return shape({ status, url: final.href, type: res.headers.get('x-mote-content-type') || '', bytes, truncated: truncated || res.headers.get('x-mote-truncated') === '1', dropped }, req.as)
   }
+  // a browser names itself: some ignore this header, others first ask the site whether it may be sent, and most sites say no
+  const { 'user-agent': agent, ...headers } = req.headers
+  const dropped = agent === undefined ? req.dropped : [...req.dropped, 'user-agent']
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), req.timeoutMs)
   try {
@@ -184,7 +187,7 @@ export async function send (req, hosts, senders) {
     try {
       res = await senders.fetch(req.url, {
         method: req.method,
-        headers: req.headers,
+        headers,
         body: req.body ?? undefined,
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
@@ -201,6 +204,6 @@ export async function send (req, hosts, senders) {
     try { final = new URL(res.url || req.url) } catch { final = new URL(req.url) }
     if (!hostAllowed(final.hostname, hosts)) throw new PluginError('host', REDIRECT_REFUSED)
     const { bytes, truncated } = await readCapped(res.body, req.maxBytes)
-    return shape({ status: res.status, url: final.href, type: res.headers.get('content-type') || '', bytes, truncated, dropped: req.dropped }, req.as)
+    return shape({ status: res.status, url: final.href, type: res.headers.get('content-type') || '', bytes, truncated, dropped }, req.as)
   } finally { clearTimeout(timer) }
 }

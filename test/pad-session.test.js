@@ -7,7 +7,8 @@ import { newHost, newPad, addPad, newInst, seenPad } from '../js/pad-pair.js'
 import { roomHash } from '../js/pad-pair.js'
 import { QUIET_MS, PING_MS } from '../js/pad-link.js'
 import { bin } from '../js/pad-signal.js'
-import { artParts } from '../js/pad-wire.js'
+import { artParts, stateMessage } from '../js/pad-wire.js'
+import { liveKeys } from '../js/pad-remote.js'
 import { encodeHint } from '../js/pad-meet.js'
 import { lifetime } from '../js/pad-mount.js'
 
@@ -102,7 +103,7 @@ function fakeNet ({ dropAnswers = false, noChannel = false, seedersApart = false
 
 const T = ['wss://t']
 
-async function setup (net = fakeNet(), { claimed = false, meet } = {}) {
+async function setup (net = fakeNet(), { claimed = false, meet, level } = {}) {
   const pad = newPad(); const inst = newInst()
   let rec = addPad(newHost(), pad, Date.now())
   if (claimed) rec = seenPad(rec, pad.id, inst, 'Pixel', Date.now())
@@ -110,7 +111,7 @@ async function setup (net = fakeNet(), { claimed = false, meet } = {}) {
   const host = createPadHost({
     trackers: T, hash: await roomHash(rec.room), host: () => rec, tvName: () => 'Living room', RTC: net.RTC, WebSocket: net.WS,
     onLive: s => ev.live.push(s), onEnd: s => ev.end.push(s), onMessage: (s, m) => ev.msg.push(m),
-    onReach: ok => ev.reach.push(ok), onTrouble: saw => ev.trouble.push(saw), meet
+    onReach: ok => ev.reach.push(ok), onTrouble: saw => ev.trouble.push(saw), meet, level
   })
   await settle()
   const tv = { room: rec.room, ...pad }
@@ -200,6 +201,17 @@ describe('a remote and the page', () => {
     host.stop()
   })
 
+  const song = { kind: 'audio', title: 'T', pos: 1, at: 1, shuffle: true, repeat: 'all' }
+  it.each([['this phone and this page', {}, {}, 4, true], ['a level-3 phone', { level: 3 }, {}, 3, false], ['a level-3 page', {}, { level: 3 }, 3, false]])('shuffle and repeat, %s', async (_, phone, page, f, offered) => {
+    const { host, ev, connect } = await setup(fakeNet(), page)
+    const got = []; const s = await connect({ ...phone, onMessage: m => got.push(m) }); await settle()
+    expect([s.f, ev.live[0].f]).toEqual([f, f])
+    ev.live[0].send(stateMessage({ play: song })); await settle()
+    expect(got[0].play.title).toBe('T'); expect(liveKeys(got[0].play, s.f).has('shuffle')).toBe(offered)
+    s.send({ t: 'key', k: 'next', s: 1 }); await settle(); expect(ev.msg).toEqual([{ t: 'key', k: 'next', s: 1, r: false }])
+    host.stop()
+  })
+
   const H = encodeHint({ port: 6683, ips: ['192.168.1.20'] }); const H2 = encodeHint({ port: 6683, ips: ['10.0.0.4'] })
   const PRIVATE = /192\.168\.|10\.0\.0\./
   it('meet through the bridge: home addresses reach the other end, never a tracker', async () => {
@@ -218,7 +230,7 @@ describe('a remote and the page', () => {
     host.tell(''); host.tell(null); await settle()
     expect(got).toEqual([{ t: 'at', h: H }, { t: 'at', h: '' }])
     s.close(); host.stop()
-    expect(ev.live[0].f).toBe(3)
+    expect(ev.live[0].f).toBe(4)
   })
 
   it('an address the browser does not take, or a bridge that fails, stops nothing', async () => {
@@ -353,7 +365,7 @@ describe('a remote and the page', () => {
     const got = []
     const s = await connect({ onMessage: m => got.push(m) })
     await settle()
-    expect(s.f).toBe(3); expect(ev.live[0].f).toBe(3)
+    expect(s.f).toBe(4); expect(ev.live[0].f).toBe(4)
     s.send({ t: 'go', to: 'books', s: 1 }); s.send({ t: 'sub', i: -1, s: 2 }); s.send({ t: 'rate', v: 1.5, s: 3 }); s.send({ t: 'key', k: 'chap-next', s: 4 })
     s.send({ t: 'go', to: '#/settings', s: 5 }) // dropped: not a section
     await settle()

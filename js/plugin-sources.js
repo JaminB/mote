@@ -345,7 +345,10 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     if (!searchable.length) return []
     // a shelf of a source that has no search, by its site's wish or for want of one: said, not left to be found out
     const without = [...new Set(t.shelves.filter(s => !pkg.sources[s.source].search && !pkg.sources[s.source].lists[s.list]?.items).map(s => pkg.sources[s.source].name))]
-    const about = `Searches ${names(searchable.map(id => pkg.sources[id].name))} and what is on the shelves here.` + (without.length ? ` ${names(without)} ${without.length > 1 ? 'have' : 'has'} no search: only what was loaded here is looked through.` : '')
+    // Mote can say only that it did not look; and where a license is to be read, when the search reads one
+    const unchecked = (ids, more) => ids.length ? ` Mote has not checked what is found on ${names(ids.map(id => pkg.sources[id].name))}${more}.` : ''
+    const licensed = id => !!pkg.sources[id].search.fields.license
+    const about = `Searches ${names(searchable.map(id => pkg.sources[id].name))} and what is on the shelves here.` + unchecked(searchable.filter(id => !licensed(id)), '') + unchecked(searchable.filter(licensed), ": look at a title's page for its license") + (without.length ? ` ${names(without)} ${without.length > 1 ? 'have' : 'has'} no search: only what was loaded here is looked through.` : '')
     return [{ type: 'form', inline: true, about, submit: { label: 'search', action: 'search' }, children: [{ type: 'input', name: 'q', label: `search ${t.label}`, kind: 'search', value: words }] }]
   }
   // What is on the shelves already, without a request, then what each source answers.
@@ -506,7 +509,9 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const value = at
     const square = !portrait && ['audiobook', 'album', 'track'].includes(f.kind) && image ? true : undefined
     const shared = f.infoHash ? sharedWords(page?.sharing?.(f, plugin.id, t.id)) : null
-    const license = f.license ? licenseOf(f.license) : null
+    // a found title whose search reads licenses and had none for it: said (no request more)
+    const from = at.list == null && (recordOf(at).items.some(x => x.key === at.key) ? pkg.sources[at.source].search : pkg.sources[at.source].detail)
+    const license = f.license ? licenseOf(f.license) : from?.fields?.license ? { text: 'No license named in the search.', href: null } : null
     // the press plays it, unless what it is does not play
     const main = f.kind === 'other' ? { label: 'open', action: { event: 'open', value } } : { label: 'play', icon: 'play', action: { event: 'play', value } }
     return {

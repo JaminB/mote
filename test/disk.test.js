@@ -3,7 +3,7 @@ import { fileState, bridgeError } from '../js/cache.js'
 import { build } from '../js/catalog.js'
 import { entry } from './fixtures.js'
 import {
-  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, roomOf, focusAfter, choices, lineWords, rowWord,
+  ALL, STALLED_AFTER, targetsOf, torrentRefs, wholeRef, drawnOr, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, roomOf, focusAfter, choices, lineWords, rowWord,
   pressWords, finishWords, fetchingWord, cornerWords, headWords, stopPlan, askedMode,
   HOLD, longPress, SHEET_MAX, isSheet, menuPlace, openLines, covers
 } from '../js/disk.js'
@@ -151,9 +151,85 @@ describe('targetsOf', () => {
     expect(targetsOf({ versions: [] }, 'book')).toEqual([])
   })
   it('takes every file of a torrent, or null without a file list', () => {
-    expect(targetsOf({ h: A, files: [{ l: 5 }, null, { l: 7 }] }, 'torrent')).toEqual([{ h: A, i: 0, l: 5, u: 0 }, { h: A, i: 1, l: 0, u: 1 }, { h: A, i: 2, l: 7, u: 2 }])
+    expect(targetsOf({ h: A, files: [{ l: 5 }, { l: 0 }, { l: 7 }] }, 'torrent')).toEqual([{ h: A, i: 0, l: 5, u: 0 }, { h: A, i: 1, l: 0, u: 1 }, { h: A, i: 2, l: 7, u: 2 }])
     expect(targetsOf({ h: A }, 'torrent')).toBe(null)
     expect(targetsOf(null, 'torrent')).toBe(null)
+  })
+})
+
+// The library holds only the media files of a torrent whose list is still being read: an array with gaps (issue 255).
+describe('a file list that is still being read', () => {
+  const files = new Array(4)
+  files[0] = { l: 5 * MB }
+  files[2] = { l: 7 * MB }
+  const half = { h: A, size: 14 * MB, partial: true, files }
+  const bridge = [5, 1, 7, 1].map(n => ({ length: n * MB }))
+  const state = ready => (h, i) => ({ state: ready.includes(i) ? 'kept' : 'none', mode: 'stream', have: ready.includes(i) ? bridge[i].length : 0, length: bridge[i].length, ready: ready.includes(i), localPath: 'x' })
+
+  it('has no gaps among the files of a press, and each file keeps its own index', () => {
+    const refs = targetsOf(half, 'torrent')
+    expect([...refs]).toEqual([{ h: A, i: 0, l: 5 * MB, u: 0 }, { h: A, i: 2, l: 7 * MB, u: 2 }])
+    expect(setState(refs, { fileOf: () => null }).state).toBe('unknown')
+  })
+  it('takes the whole list from the bridge, so what is missing is not read as kept', () => {
+    const refs = torrentRefs(half, bridge)
+    expect(refs.map(r => [r.i, r.l])).toEqual([[0, 5 * MB], [1, MB], [2, 7 * MB], [3, MB]])
+    expect(setState(refs, { fileOf: state([0, 2]) }).state).toBe('mixed')
+    expect(setState(refs, { fileOf: state([0, 1, 2, 3]) }).state).toBe('kept')
+  })
+  it('is the whole torrent, with no list, while the bridge does not know it either', () => {
+    expect(torrentRefs(half, null)).toBe(null)
+    expect(torrentRefs(half, [])).toBe(null)
+    expect(torrentRefs({ h: A }, undefined)).toBe(null)
+    expect(torrentRefs(undefined, null)).toBe(null)
+  })
+  it('does not take the short list of another Mote for all of it', () => {
+    const cut = { h: A, cut: true, files: [{ l: 5 }] }
+    expect(torrentRefs(cut, null)).toBe(null)
+    expect(torrentRefs(cut, bridge)).toHaveLength(4)
+  })
+  it('takes a whole list from the library', () => {
+    expect(torrentRefs({ h: A, files: [{ l: 5 }, { l: 6 }] }, null)).toEqual([{ h: A, i: 0, l: 5, u: 0 }, { h: A, i: 1, l: 6, u: 1 }])
+  })
+  it('shows what was asked of it, all of it or one file, before the bridge has answered', () => {
+    const pending = new Map()
+    const st = () => setState(wholeRef(A, 14 * MB, pending), { fileOf: () => null, pending })
+    expect(wholeRef(A, 14 * MB, pending)).toEqual([{ h: A, i: 0, l: 14 * MB, u: 0 }])
+    expect(st().state).toBe('unknown')
+    want(pending, A, 'warm', [2])
+    expect(st()).toMatchObject({ state: 'fetching', mode: 'warm', size: 14 * MB })
+    pending.clear()
+    want(pending, A, 'keep', null)
+    expect(st()).toMatchObject({ state: 'fetching', mode: 'keep' })
+  })
+  it('shows the ask for all of it, not the exception made for one file', () => {
+    const shown = (...asks) => {
+      const pending = new Map()
+      asks.forEach(([mode, idxs], n) => { want(pending, A, mode, idxs); if (!n) pending.get(A).resolving = true })
+      return setState(wholeRef(A, 14 * MB, pending), { fileOf: () => null, pending })
+    }
+    const kept = { state: 'fetching', mode: 'keep', status: 'resolving', size: 14 * MB }
+    expect(shown(['keep', null], ['stream', [0]])).toMatchObject(kept)
+    expect(shown(['keep', null], ['warm', [0]])).toMatchObject(kept)
+    expect(shown(['keep', null], ['warm', [2]])).toMatchObject(kept)
+    // the later ask for all takes the place of the one file's
+    expect(shown(['warm', [2]], ['keep', null])).toMatchObject({ state: 'fetching', mode: 'keep' })
+    // all of it taken back takes the exception with it
+    expect(shown(['keep', null], ['warm', [2]], ['stream', null]).state).toBe('unknown')
+  })
+})
+
+describe('drawnOr', () => {
+  it('draws, or takes away what cannot be drawn and says why once', () => {
+    const e = {}; const said = []; let cleared = 0; let bad = true
+    const go = () => drawnOr(e, () => { if (bad) throw new Error('no') }, () => cleared++, err => said.push(err.message))
+    expect([go(), go()]).toEqual([false, false])
+    expect([said, cleared]).toEqual([['no'], 2])
+    bad = false
+    expect(go()).toBe(true)
+    bad = true
+    go()
+    expect(said).toEqual(['no', 'no'])
   })
 })
 

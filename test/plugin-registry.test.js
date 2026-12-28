@@ -20,6 +20,9 @@ describe('plugin-registry: contributions', () => {
     expect(out.media).toEqual([{ pid: 'a.x', name: 'A.X', id: 'm', label: 'M', tab: 't', from: ['music'] }])
     expect(out.actions).toEqual([{ pid: 'a.x', name: 'A.X', id: 'act', label: 'A', on: 'torrent' }])
     expect(CONTRIBUTION_POINTS).toContain('media')
+    expect(out.visuals).toEqual([])
+    const pics = plug('v.x', c({ visuals: ['a.json'] })); pics.rec.sha256 = 'f0'
+    expect(contributions([pics, plug('w.x', c({ visuals: ['a.json'] }), { enabled: false })]).visuals).toEqual([{ pid: 'v.x', name: 'V.X', sha: 'f0' }])
     expect(RESERVED_POINTS).toEqual(['cast'])
   })
 })

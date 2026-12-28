@@ -219,6 +219,8 @@ test('a failed request is sent once more after 4 s, and what failed is told apar
   // a second try would only take as long, say the same, or be what the site asked not to get
   expect(await ask([no('the site did not answer in time')])).toEqual(['slow', 0])
   expect(await ask([{ status: 400 }])).toEqual(['broken', 0])
+  expect(await ask([{ status: 401 }])).toEqual(['refused', 0])
+  expect(await ask([{ status: 403, body: '<html>' }])).toEqual(['refused', 0])
   expect(await ask([{ status: 200, body: 'no' }])).toEqual(['broken', 0])
   expect(await ask([{ status: 200, body: '{}', truncated: true }])).toEqual(['broken', 0])
   expect(await ask([{ status: 429 }])).toEqual(['busy', 0])
@@ -231,11 +233,19 @@ test('a failed request is sent once more after 4 s, and what failed is told apar
   expect(await ask([gone], net)).toEqual([{ a: 1 }, 1])
 })
 
+test('every request names the plugin, its version and where to ask', async () => {
+  const { makeNet } = require('../lib/sources.js')
+  const { version } = require('../plugin.json')
+  let seen
+  await makeNet({ fetch: async req => { seen = req; return { status: 200, body: '{}' } }, queue: { run: job => job(), pause () {} } })('Wikidata', 'https://x')
+  expect(seen.headers).toEqual({ 'user-agent': `Mote-CastAndFacts/${version} (https://mote.watch)` })
+})
+
 test('every reason has words of its own, and only an unknown one blames the connection', () => {
   const V = require('../lib/views.js')
   const said = why => JSON.stringify(V.creditsScreen({ people: [], loading: false, error: { source: 'Wikidata', why }, value: [] }))
-  const all = ['bridge', 'slow', 'error', 'broken', 'busy', 'limit'].map(said)
-  expect(new Set(all).size).toBe(6)
+  const all = ['bridge', 'slow', 'error', 'refused', 'broken', 'busy', 'limit'].map(said)
+  expect(new Set(all).size).toBe(7)
   for (const s of all) expect(s).not.toContain('Check the connection')
   for (const why of ['failed', undefined, 'toString']) expect(said(why)).toContain('Could not reach Wikidata. Check the connection.')
 })

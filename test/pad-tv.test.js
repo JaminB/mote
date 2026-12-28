@@ -70,7 +70,7 @@ describe('padAction', () => {
 describe('what a remote may not do', () => {
   it('refuses settings, the backup page, dangerous and marked controls', () => {
     // written out, not read from REFUSED_VIEWS: dropping one there must fail here
-    for (const view of ['plugins', 'bridge', 'network', 'backup']) {
+    for (const view of ['plugins', 'playback', 'bridge', 'network', 'backup']) {
       expect(padMayPress({ view })).toBe(false)
       expect(padMayPress({ view, link: true })).toBe(false)
       expect(padMayPress({ view, frame: true })).toBe(false) // a button up there is still refused
@@ -219,7 +219,7 @@ describe('a remote\'s Enter', () => {
     expect(padMaySubmit({ view: 'home', kind: 'search', value: v, search: true })).toBe(true)
   })
   it('goes only where typing may: never in settings, the backup page, a data-pad="no" or a secret field', () => {
-    for (const view of ['plugins', 'bridge', 'network', 'backup']) expect(padMaySubmit({ view, kind: 'text', value: '64' })).toBe(false)
+    for (const view of ['plugins', 'playback', 'bridge', 'network', 'backup']) expect(padMaySubmit({ view, kind: 'text', value: '64' })).toBe(false)
     expect(padMaySubmit({ view: 'movies', kind: 'text', padNo: true, value: 'x' })).toBe(false)
     expect(padMaySubmit({ view: 'movies', kind: 'secret', value: 'x' })).toBe(false)
     expect(padMaySubmit({ view: 'movies', kind: null, value: 'x' })).toBe(false)
@@ -292,6 +292,14 @@ describe('level 2: the section strip', () => {
     expect(padAction('chap-next', { dock: true })).toBeNull()
     expect(padAction('chap-prev', { book: true, theater: true })).toBeNull()
   })
+  it('shuffles and repeats a song, never a book, a film or nothing', () => {
+    for (const k of ['shuffle', 'repeat']) {
+      expect(padAction(k, { song: true, dock: true })).toBe('music-' + k)
+      expect(padAction(k, { song: true, dock: true, full: true, modal: true })).toBe('music-' + k) // as next does
+      for (const ctx of [{ book: true, dock: true }, { dock: true }, { song: true, dock: true, theater: true }, {}]) expect(padAction(k, ctx)).toBeNull()
+      expect(padNope({ t: 'key', k, s: 1 }, false)).toEqual({ msg: { t: 'nope', k }, toast: false })
+    }
+  })
   it('refuses a go out loud, and a stale subtitle or speed quietly', () => {
     expect(padNope({ t: 'go', to: 'movies', s: 1 }, false)).toEqual({ msg: { t: 'nope', k: 'go' }, toast: true })
     expect(padNope({ t: 'sub', i: 3, s: 1 }, false)).toEqual({ msg: { t: 'nope', k: 'sub' }, toast: false })
@@ -356,6 +364,14 @@ describe('level 2: the playing item', () => {
     expect(stateChanged(a, { play: playState({ ...p, rates: [1] }, 0) })).toBe(true)
     expect(stateChanged(a, { play: playState({ ...p, fill: true }, 0) })).toBe(true)
     expect(stateChanged(a, { play: playState({ ...p, loading: true }, 0) })).toBe(true) // the file arriving is news
+  })
+  it('tells a song\'s shuffle and repeat, and counts each as a change', () => {
+    const song = { kind: 'audio', title: 'T', pos: 0, paused: true, shuffle: false, repeat: 'off' }
+    const a = playState(song, 0)
+    expect(a).toMatchObject({ shuffle: false, repeat: 'off' }); expect(checkPlay(a)).toEqual(a)
+    expect(stateChanged({ play: a }, { play: playState(song, 0) })).toBe(false)
+    for (const x of [{ shuffle: true }, { repeat: 'one' }]) expect(stateChanged({ play: a }, { play: playState({ ...song, ...x }, 0) })).toBe(true)
+    expect(playState({ ...song, kind: 'book', shuffle: true }, 0)).toMatchObject({ shuffle: false, repeat: '' })
   })
   it('names a picture by its data, the same each time, in the form the phone accepts', () => {
     const a = artId('data:image/jpeg;base64,AAAA'); const b = artId('data:image/jpeg;base64,AAAB')
@@ -432,7 +448,7 @@ describe('the page opened at its remotes pane', () => {
 
 describe('padPastLayer: a phone while this page is another Mote\'s remote', () => {
   it('still works the player', () => {
-    for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next']) expect(padPastLayer({ t: 'key', k }), k).toBe(true)
+    for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next', 'shuffle', 'repeat']) expect(padPastLayer({ t: 'key', k }), k).toBe(true)
     for (const t of ['seek', 'vol', 'sub', 'rate']) expect(padPastLayer({ t }), t).toBe(true)
   })
   it('moves, opens, fills the screen and types nothing', () => {

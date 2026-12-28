@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { randomBytes } from 'node:crypto'
-import { checkPackage, fromZip, fromFiles, assetUrl, workerSource, sha256hex, encodeText } from '../js/plugin-package.js'
+import { checkPackage, faultLine, fromZip, fromFiles, assetUrl, workerSource, sha256hex, encodeText } from '../js/plugin-package.js'
 import { writeZip, ZIP_LIMITS } from '../js/plugin-zip.js'
 
 const te = new TextEncoder()
@@ -15,6 +15,21 @@ describe('plugin-package: checks', () => {
     const r = checkPackage(entries({ 'plugin.json': manifest(['main.js', 'a.json', 'i.png', 'j.jpg', 'w.webp', 'r.md', 'x.svg']), 'main.js': 'x', 'a.json': '{}', 'i.png': PNG, 'j.jpg': JPG, 'w.webp': WEBP, 'r.md': '# r', 'x.svg': '<svg/>' }))
     expect(r.errors).toEqual([])
     expect(r.manifest.id).toBe('org.example.p')
+  })
+  it('checks each picture, and refuses the package for one mistake in it', () => {
+    const scene = { mote: 'visual', id: 'one', name: 'One', layers: [{ shape: 'disc', color: 'a', x: 0.5, y: 0.5, r: 0.1 }] }
+    const pack = (a, b) => checkPackage(entries({ 'plugin.json': manifest(['a.json', 'b.json'], { main: undefined, api: 8, permissions: ['visuals'], contributes: { visuals: ['a.json', 'b.json'] } }), 'a.json': a, 'b.json': b }))
+    expect(pack(scene, { ...scene, id: 'two' }).visuals.map(v => v.id)).toEqual(['one', 'two'])
+    expect(pack(scene, scene).errors).toEqual(['b.json: another picture already has the id "one"'])
+    expect(pack(scene, { ...scene, id: 'two', layers: [{ shape: 'star' }] }).errors.join()).toMatch('b.json: layer 1: "shape" must be one of')
+    expect(pack(scene, JSON.stringify(scene) + ' '.repeat(17000)).errors).toEqual(['"b.json" is larger than 16 KiB'])
+  })
+  it('names the line where JSON is broken', () => {
+    const files = { 'plugin.json': manifest(['main.js', 'a.json']), 'main.js': '1', 'a.json': '{\n  "a": 1,\n  "b": x\n}' }
+    expect(checkPackage(entries(files)).errors).toEqual(['"a.json" is not valid JSON: look at line 3'])
+    const at = { '': 1, '{': 1, '{\n"a": 1\n"b": 2}': 3, '[1,\n2,\n]': 3, '{"a": [1, {}, [], {"b": null}],\n"c": 01}': 2, '{"a": "x\ny"}': 1, "{\n'a': 1}": 2, '[]\n]': 2, '{"a": tru}': 1, '{\n"a" 1}': 2, '[1]\n\nx': 3 }
+    for (const [text, line] of Object.entries(at)) { expect(() => JSON.parse(text)).toThrow(); expect(faultLine(text), text).toBe(line) }
+    expect(faultLine('[\n'.repeat(200000))).toBe(200001) // however deep
   })
   it('names every problem', () => {
     expect(checkPackage(new Map()).errors).toEqual(['the package has no plugin.json at its root'])
@@ -34,7 +49,7 @@ describe('plugin-package: checks', () => {
     expect(r.errors).toEqual([
       '"extra.js" is in the package but not listed in "files"',
       '"gone.js" is listed in "files" but missing from the package',
-      '"a.json" is not valid JSON',
+      '"a.json" is not valid JSON: look at line 1',
       '"b.png" is not a real .png image',
       '"c.webp" is not a real .webp image',
       '"d.txt" is not valid UTF-8 text'

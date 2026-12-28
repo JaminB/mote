@@ -470,6 +470,8 @@ js/spectrum.js  what a picture knows of the sound: bands, wave, beat, the clock 
 js/palette.js   a picture's four colours from a cover's pixels (tested)
 js/soundtap.js  listening beside the sound for the pictures: which source, when to open and close (tested)
 js/visuals.js   the stage that draws a picture frame by frame, its budget, and the pictures: words, tiles, bars, disc, ridge (tested)
+js/visual-def.js   a plugin's picture, a scene in JSON: the check, the caps, the sentences for its author (tested)
+js/visual-scene.js draws a scene, and decides for each layer how fast it may follow the sound (tested)
 js/adding.js    "add to playlist": an album's or artist's songs, the chooser, a song already there, undo (tested)
 js/late.js      what a page that is going had not saved yet: written at once, taken over by the next start (tested)
 js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
@@ -491,6 +493,9 @@ js/queue.js     what the queue's buttons and dialog do and say: can a song be pl
 js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library and the playlists (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/playing.js   the playing view (the dock's full screen for music): its words, layout, the stage's cover and lines, when its rows leave (tested)
+js/fades.js     songs that run into each other: when, how long, how loud each is, the words in settings (tested)
+js/decks.js     the dock's two audio elements: when the next song may be loaded into the second, the hand-over, back to one (tested)
+js/fader.js     when the dock's songs fade, and everything that ends it: the wiring between decks.js, fades.js and the dock (tested)
 js/imagesize.js what kind of picture bytes are and its size, from the header, before anything is decoded (tested)
 js/fullcover.js the embedded cover in full, in the playing view: when it is read, caps, is it the one shown (tested)
 js/layers.js    what Back closes: a history entry for each sheet and for the playing view (tested)
@@ -513,7 +518,7 @@ js/disk.js      keep and warm without playing: which files an item's press cover
                 and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
-js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
+js/viewing.js   the viewing lease: what this page's players watch, the open title's next and the next song, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
@@ -598,6 +603,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
+                names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
+                waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
+                The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
@@ -708,7 +716,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -919,7 +927,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until the song changes; not when the file has none, when it is another picture than the stored one, with the setting for reading
   files off, or where the browser says that data costs. Its rows leave for the eye only (opacity), so a screen reader keeps them. Escape in real full
   screen is the browser's: the page only learns that it ended, and closes the topmost layer, so with nothing over the view one
-  Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  Escape closes both. Seen in headless Chrome at five sizes, real full screen included; not with a remote or on a phone. The next song is loaded into a second element 20 s before the end
+  (`decks.js`, `readyNext`), when the one that plays is loaded to its end; `playAudio` takes it from there, else the element that
+  plays loads the song as ever. Listen to the dock with `hear()`, never on `audio` itself: `audio` changes. Never for a book, a
+  converted file, an iPhone or an Android page out of sight. Songs fade into each
+  other (`fader.js`, what it asks of the dock in app.js; `fades.js`; the preference `fade`, 4 s when not set), on a phone in sight only: both elements sound, `decks.step` makes
+  them as loud as they are to be from the place of the one that ends, and half way the dock goes over to the next. A page in sight that hangs goes on from there; a hidden one with 400 ms between two steps cuts the fade. Whatever happens in between calls
+  `fader.end`, and a pause pauses first, or the end is heard at full volume. A song left by hand goes quiet with `decks.leave`. The listener's volume
+  is `decks.volume`, the page's own part of it (sleep timer) `decks.level`: never set `audio.volume`. A volume below full stays, so the dock says it (`DS.vol`).
+  A film does not stop the dock (it never did); it ends a fade. The song after it is named in the lease's `next` in the last
+  90 s of the one that plays.
+  The pictures learn of the new element from `decks.turned`; in the app they also stop when its screen is gone (`outOfSight`). Seen in
+  headless Chrome, and tried together with the fades in the test app on one Android phone; Bluetooth, the lock screen and calls were not gone into. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
@@ -931,6 +950,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a picture gets its values from there, never from `f.bands`. `test/flash.js` counts flashes per pixel on a stand-in canvas:
   every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output, once for each element and never stopped: of several captures of one element Chromium lets only one hear; a converted file gives a branch beside its way out).
   The record's cover does not turn and the hills are slow: a turning fine pattern flickers, and hills stand in front of other colours.
+  A plugin's scene (`contributes.visuals`, API level 8) never says how fast: `visual-scene.js` gives fast values to the first layers in `a` or `bg` and to thin ones by `quick()`,
+  and holds all others together to `SWEPT` px² of moved edges and `FADE` of strength a second (the sum that proves it is in its header; the slow values alone let stripes flicker).
+  A new shape is worked out in `formOf`, which both the drawing and the count take, and needs its line in `sweeps`, `around` and `paints`, no upper bound guessed: the test that compares the count with the pixels runs over every shape by itself. Give it a hostile scene in `test/visual-scene.test.js` too. The plugin gets nothing back, and no error text but Mote's.
   In the playing view (`VZ` in app.js) the cover is the default (preference `picture`); nothing is captured until another is chosen, and back on it the canvas is 1 × 1, the context and the bitmap are closed (the captured stream stays: once for each element). The preference `hear` 0 turns the listening off.
   The three small bars (`body.sounding`) are CSS and say that a song plays, not what is heard. Seen in headless Chrome at four sizes; no phone has run any of this yet: whether `captureStream` leaves the sound alone on a phone least of all.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the
@@ -1642,7 +1664,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   says so (`openLines`). A sheet has a history entry of its own (`moteSheet`, same address and depth), so a phone's
   Back closes it; the entry goes with it, and one left behind by a page change is stepped over, which leaves one dead
   step for Forward. "part cached" is said from a tenth on, and never on a show or album. A remote does not reach the
-  corner; it can move in a choice somebody opened. Run in headless Chrome against a stand-in bridge in Node with
+  corner; it can move in a choice somebody opened. A torrent's corner goes by its whole file list (`torrentRefs`): the
+  library's once it is read, until then (`partial`, an array with gaps) the bridge's, and with neither it is one torrent
+  without a list (`wholeRef`), so a half-read list never says "kept" while files are missing, and a press means all of it.
+  A corner that cannot be drawn is left out and logged once (`drawnOr`); the view opens all the same. Run in headless Chrome against a stand-in bridge in Node with
   invented items at 1280 and 390 px: keyboard, mouse, a tap, a double press, a stop while the request was under way, a
   refusal, pause and resume, an error and try again, file details arriving late, never and stopped, leaving the page
   meanwhile, another Mote's item, a season of which one episode is only another Mote's, a season partly kept, a season
@@ -1655,7 +1680,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   keyboard, right-click, a held finger, a scroll that is no hold, a double press, a redraw with the choice open and
   with the focus on a corner, the tile removed, kept while open, Back and a remote's back with the sheet open, a reload
   with it open, the screen turned, a refusal, a whole show, one episode, another version, `--no-cache`, a bridge
-  without `_dl`, no bridge. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
+  without `_dl`, no bridge; with every list half read: all, some and none of a torrent kept, one asked for before the
+  bridge has its details, a corner made to fail. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
   Firefox or Safari, a screen reader, two pages asking at once.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
@@ -1822,14 +1848,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   screen reader gets five plain buttons inside it. A picture that passed `artOk` but does not decode shows the placeholder. Search
   takes the screen while it has the keyboard; Enter searches on the TV, whose focus lands on the first result, and the
   keyboard goes. A Mote that is not answering (or a pairing that ended) gets a card of its own with try again and the other
-  pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 3, in auth and ok; none is level 1) and both
+  pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 4, in auth and ok; none is level 1) and both
   speak the lower: a level-1 phone drives a level-2 page as before and the reverse (unknown messages and fields are dropped on
   both ends); the phone shows the strip, subtitles, speeds and chapters only at level 2. Level 2 adds, phone to page, `go`
   (a closed list of sections, `GO_TO`, mapped by the page to its own hashes: never a route, link, magnet or id; refused with
   a menu, a dialog or the player open, `padGo`), `sub` (a track by its place in the list sent, or -1), `rate` (only a speed the
   page offered, `phoneRates`: 8 at most, the playing one always among them) and the keys `chap-prev` / `chap-next`; page to
   phone, `pivot`, `layer` and `offer` in state and the picture's id, shape, prev / next, fill, loading, chapter, subtitles (8 at
-  most) and speeds in play, and **pictures**: only a `data:` URL the page already holds, JPEG, PNG or WebP whose first bytes
+  most) and speeds in play; level 4 the keys `shuffle` and `repeat` (`to`: what it is to be) and a song's two in play (`songModes`; '' for a book, a film and
+  an older page, and then the phone has no chips: `modesOf`; the wire carries no queue), and **pictures**: only a `data:` URL the page already holds, JPEG, PNG or WebP whose first bytes
   are what it says, 64 KB at most (`artOk`; never SVG, never an address), in parts of 3500 characters (`artParts`), once per
   picture per remote, joined on the phone for the playing item only and checked whole again (`artJoin`), at most 4 held in
   memory, never stored. Run in headless Chrome only (the TV and the phone in two windows of one throwaway browser on
@@ -1857,7 +1884,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a
   bridge that reports `meet`. While it is on, the pairing link carries `&h=<hint>` (an older remote reads the link without it), both ends
   add `stun:<addr>:<port>` and Tailscale's to their ICE servers, and the page says the hint again after the handshake (`{ t: 'at' }`,
-  `FEATURES` 3, never to a lower level; '' when the switch is off). `GET /bridge` and `GET /share` are read at every offer (`meetWord`: after 0.8 s
+  level 3, never to a lower one; '' when the switch is off). `GET /bridge` and `GET /share` are read at every offer (`meetWord`: after 0.8 s
   what was said last, never a hint from before the owner switched it; a later answer still redraws the switch and tells the phones). Private IPv4
   addresses never go to a tracker in what the bridge told: `sealSdp` takes them out of the SDP (also the `c=` line and `raddr`) and adds `a=x-mote:`,
   AES-256-GCM under HKDF of the pairing key and the room's hash; the page finds the phone by trying each paired key. A browser's own
