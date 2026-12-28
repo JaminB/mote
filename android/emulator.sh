@@ -13,7 +13,16 @@ adb shell dumpsys package com.google.android.webview | grep -m1 versionName | te
 # `am instrument` ends with 0 whatever the tests did
 run () { # <class> [more arguments]
   local name=$1; shift
-  adb shell am instrument -w "$@" -e class "watch.mote.app.$name" watch.mote.app.debug.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/$name.txt"
+  local try
+  for try in 1 2; do
+    adb shell am instrument -w "$@" -e class "watch.mote.app.$name" watch.mote.app.debug.test/watch.mote.app.TestRunner | tr -d '\r' | tee "$out/$name.txt" || true
+    # the emulator's Android itself fell over (seen with API 29), which says nothing about the app: once more, and only then
+    grep -q 'System has crashed' "$out/$name.txt" || break
+    echo "::warning::the emulator's system crashed in $name"
+    sleep 60
+    adb wait-for-device
+    until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && adb shell pm path watch.mote.app.debug > /dev/null; do sleep 5; done
+  done
   grep -Eq '^OK \([1-9][0-9]* tests?\)' "$out/$name.txt"
 }
 
