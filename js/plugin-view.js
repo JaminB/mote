@@ -167,15 +167,28 @@ const BLANKS = 6 // empty tiles of a shelf still being read
 const heldBy = f => f.type === 'checkbox' ? !!f.checked : String(f.value ?? '')
 const putBack = new WeakSet() // fields whose text redraw() wrote back
 
+// What `root` scrolls in: a dialog of its own, or the page. null where nothing is laid out.
+function scrollerOf (root) {
+  const page = root.ownerDocument
+  const win = page?.defaultView
+  if (!win) return null
+  for (let el = root; el && el !== page.body && el !== page.documentElement; el = el.parentElement) {
+    if (/auto|scroll/.test(win.getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight) return { el, box: el.getBoundingClientRect() }
+  }
+  return page.scrollingElement && { el: page.scrollingElement, box: { top: 0, bottom: win.innerHeight } }
+}
+
 /**
  * Draw a plugin's screen again without losing the user's place. swap() puts the new screen into `root`.
  * A field the user changed since its value last went to the plugin keeps that value (when the new
- * screen still has it); focus goes back to the same field, button or link.
+ * screen still has it); focus goes back to the same field, button or link. What the user was looking at stays
+ * where it was, whatever came or went above it; at the very top nothing is held, so that news there is seen.
  * -> true: focus is back; false: it was in root and has nowhere to go; null: it was not in root.
  */
 export function redraw (root, swap) {
+  const seen = new Map() // how often each thing is drawn
   const find = () => {
-    const seen = new Map()
+    seen.clear()
     const out = new Map()
     // the same thing drawn twice is told apart by its place among the two
     for (const el of root.querySelectorAll('input, select, button, a')) {
@@ -191,7 +204,8 @@ export function redraw (root, swap) {
   let focus = null
   let caret = null
   const kept = []
-  for (const [k, el] of find()) {
+  const before = find()
+  for (const [k, el] of before) {
     if (el === at) {
       focus = k
       if (el.selectionStart != null) caret = [el.selectionStart, el.selectionEnd]
@@ -199,6 +213,21 @@ export function redraw (root, swap) {
     if (told.has(el) && heldBy(el) !== told.get(el)) kept.push([k, el.type, heldBy(el)])
   }
   const inside = !!at && root.contains(at)
+  // Things in sight by where they stand, the one last pressed or its neighbours first. Only what is there once: of
+  // two alike nobody can say afterwards which was which.
+  const scroller = scrollerOf(root)
+  const held = []
+  let end = null // none of them left: where the screen ends, for what stands under it
+  if (scroller?.el.scrollTop > 0) {
+    for (const [k, el] of before) {
+      const r = el.getBoundingClientRect()
+      if (seen.get(keyOf.get(el)) === 1 && r.bottom > r.top && r.bottom > scroller.box.top && r.top < scroller.box.bottom) held.push([k, r.top])
+    }
+    const from = held.find(([k]) => k === focus)?.[1] ?? scroller.box.top
+    const { bottom } = root.getBoundingClientRect()
+    if (bottom > scroller.box.top && bottom < scroller.box.bottom) end = bottom
+    held.sort((a, b) => Math.abs(a[1] - from) - Math.abs(b[1] - from))
+  }
   swap()
   const now = find()
   for (const [k, type, value] of kept) {
@@ -207,6 +236,13 @@ export function redraw (root, swap) {
     if (type === 'checkbox') el.checked = value
     else if (el.tagName !== 'SELECT' || [...el.querySelectorAll('option')].some(o => o.getAttribute('value') === value)) { el.value = value; putBack.add(el) }
   }
+  let moved = end == null ? 0 : root.getBoundingClientRect().bottom - end
+  for (const [k, top] of held) {
+    const el = now.get(k)
+    const r = el && seen.get(keyOf.get(el)) === 1 && el.getBoundingClientRect()
+    if (r && r.bottom > r.top) { moved = r.top - top; break }
+  }
+  if (moved) scroller.el.scrollTop += moved
   if (!inside) return null
   const to = focus && now.get(focus)
   if (!to || to.getAttribute('disabled') != null) return false

@@ -396,4 +396,64 @@ describe('plugin-view: drawing a screen again', () => {
     uses()[0].focus()
     expect(draw({ type: 'button', label: 'use', action: { event: 'use', value: 1 }, disabled: true })).toBe(false)
   })
+  // rows of 50 px in a box of 200 px, laid out by their order; what scrolls is the dialog, or the page
+  const laidOut = inDialog => {
+    const root = h('div')
+    const box = h('div', {}, root)
+    const page = doc(box)
+    const el = inDialog ? box : page.documentElement
+    Object.assign(el, { scrollTop: 0, scrollHeight: 1000, clientHeight: 200 })
+    page.defaultView = { innerHeight: 200, getComputedStyle: e => ({ overflowY: inDialog && e === box ? 'auto' : 'visible' }) }
+    page.scrollingElement = page.documentElement
+    const at = (top, height) => ({ top: top - el.scrollTop, bottom: top - el.scrollTop + height })
+    for (const e of [root, box]) Object.defineProperty(e, 'parentElement', { get () { return e.parent } })
+    box.getBoundingClientRect = () => ({ top: 0, bottom: 200 })
+    const rows = () => root.all().filter(e => e.tagName === 'BUTTON')
+    root.getBoundingClientRect = () => at(0, rows().length * 50)
+    const draw = names => redraw(root, () => {
+      root.replaceChildren(render(check({ type: 'stack', children: names.map(n => ({ type: 'button', label: n, action: { event: n } })) }, ctx), { h, icon: () => null, href: () => null, image: () => null, label: 'P', emit () {} }))
+      rows().forEach((e, i) => { e.getBoundingClientRect = () => at(i * 50, 50) })
+    })
+    const row = name => rows().find(e => e.textContent === name)
+    return { el, draw, row, top: name => row(name).getBoundingClientRect().top }
+  }
+  const ROWS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+
+  it('what the user looks at stays where it was when something comes or goes above it, in a dialog and on the page', () => {
+    for (const inDialog of [true, false]) {
+      const { el, draw, top } = laidOut(inDialog)
+      draw(ROWS)
+      el.scrollTop = 120
+      draw(['new', 'too', ...ROWS])
+      expect([el.scrollTop, top('d')]).toEqual([220, 30])
+      draw(ROWS.slice(1))
+      expect([el.scrollTop, top('d')]).toEqual([70, 30])
+    }
+  })
+  it('at the very top nothing is held: news there is seen', () => {
+    const { el, draw } = laidOut(true)
+    draw(ROWS)
+    draw(['new', ...ROWS])
+    expect(el.scrollTop).toBe(0)
+  })
+  it('holds the one that was pressed, else its nearest neighbour, and never one of two alike', () => {
+    const { el, draw, top, row } = laidOut(true)
+    draw(ROWS)
+    el.scrollTop = 120
+    row('e').focus() // at 80
+    draw(['n1', 'n2', 'n3', 'c', 'n4', 'd', 'n5', 'e', 'f'])
+    expect(top('e')).toBe(80)
+    draw(['n6', 'n7', 'n8', 'n9', 'c', 'd', 'f']) // f was at 130, d at -20: the nearer one
+    expect(top('f')).toBe(130)
+    row('f').focus()
+    draw(['m1', 'f', 'm2', 'f', 'm3', 'm4', 'm5', 'd']) // d was at 80
+    expect(top('d')).toBe(80)
+  })
+  it('with none of them left, what stands under the screen stays', () => {
+    const { el, draw } = laidOut(true)
+    draw(ROWS)
+    el.scrollTop = 300 // the screen ends at 100, and the dialog's own button is under it
+    draw(ROWS.concat('i').map(n => 'n' + n))
+    expect(el.scrollTop).toBe(350)
+  })
 })
