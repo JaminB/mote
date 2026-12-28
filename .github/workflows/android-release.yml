@@ -18,6 +18,7 @@ on:
       - 'android/gradle/**'
       - 'android/release*'
       - 'android/sign.sh'
+      - 'android/make-keys.sh'
       - 'scripts/app-release.mjs'
       - 'scripts/android-manifest.mjs'
   workflow_dispatch:
@@ -112,10 +113,12 @@ jobs:
       - name: Sign, check, and refuse
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          export MOTE_APP_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
-          keytool -genkeypair -keystore "$RUNNER_TEMP/k.p12" -storetype PKCS12 -storepass:env MOTE_APP_KEYSTORE_PASSWORD -alias trial -keyalg RSA -keysize 4096 -validity 2 -dname 'CN=A trial that nobody trusts'
-          cert=$(keytool -exportcert -keystore "$RUNNER_TEMP/k.p12" -storepass:env MOTE_APP_KEYSTORE_PASSWORD -alias trial | sha256sum | cut -d' ' -f1)
-          export MOTE_APP_KEYSTORE=$(base64 -w0 "$RUNNER_TEMP/k.p12")
+          keys="$RUNNER_TEMP/keys" # made the way the owner makes the real ones
+          bash android/make-keys.sh make "$keys" | tee public
+          cert=$(sed -n 's/^release-cert.txt //p' public)
+          MOTE_APP_KEYSTORE=$(cat "$keys/MOTE_APP_KEYSTORE.txt")
+          MOTE_APP_KEYSTORE_PASSWORD=$(cat "$keys/MOTE_APP_KEYSTORE_PASSWORD.txt")
+          export MOTE_APP_KEYSTORE MOTE_APP_KEYSTORE_PASSWORD
           mkdir out
           for c in github play emulator; do bash android/sign.sh "in/$c.apk" "out/$c.apk"; done
           for c in github play; do node scripts/android-manifest.mjs "$tools" "out/$c.apk" $c release "$cert"; done
@@ -124,11 +127,10 @@ jobs:
           if MOTE_APP_KEYSTORE= bash android/sign.sh in/github.apk no.apk; then echo '::error::signed without a key'; exit 1; fi
           if node scripts/android-manifest.mjs "$tools" out/github.apk github release "$(printf '0%.0s' $(seq 64))"; then echo '::error::took another key'; exit 1; fi
           # the note, with a throwaway key as well
-          openssl genpkey -algorithm ed25519 -out "$RUNNER_TEMP/n.pem"
-          MOTE_APP_NOTE_KEY=$(cat "$RUNNER_TEMP/n.pem") node scripts/app-release.mjs note out/github.apk "$V" > note
+          MOTE_APP_NOTE_KEY=$(cat "$keys/MOTE_APP_NOTE_KEY.txt") node scripts/app-release.mjs note out/github.apk "$V" > note
           cat note
           if node scripts/app-release.mjs check note; then echo '::error::took a note signed by somebody else'; exit 1; fi
-          openssl pkey -in "$RUNNER_TEMP/n.pem" -pubout -outform DER | tail -c 32 | xxd -p -c 32 > android/release-keys.txt
+          sed -n 's/^release-keys.txt //p' public > android/release-keys.txt
           [ "$(node scripts/app-release.mjs check note out/github.apk)" = "$V" ]
           if node scripts/app-release.mjs check note out/play.apk; then echo '::error::took a note about another file'; exit 1; fi
       - name: Let the emulator use the processor's virtualisation
