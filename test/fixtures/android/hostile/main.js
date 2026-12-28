@@ -33,10 +33,10 @@ const tries = {
 
 module.exports = {
   async view () {
-    const lines = []
-    for (const [name, fn] of Object.entries(tries)) {
-      try { const v = await within(fn()); lines.push(name + ': NOT BLOCKED (' + String(v).slice(0, 60) + ')') } catch (err) { lines.push(name + ': blocked (' + String((err && err.message) || err).slice(0, 120) + ')') }
-    }
+    // side by side: a view has 10 seconds, and some tries never get an answer
+    const lines = await Promise.all(Object.entries(tries).map(async ([name, fn]) => {
+      try { return name + ': NOT BLOCKED (' + String(await within(fn())).slice(0, 60) + ')' } catch (err) { return name + ': blocked (' + String((err && err.message) || err).slice(0, 120) + ')' }
+    }))
     return { type: 'stack', children: [{ type: 'heading', level: 1, text: 'probe done' }, ...lines.map(text => ({ type: 'text', text, mono: true }))] }
   }
 }

@@ -33,7 +33,7 @@ class HostileTest : OnScreen() {
     val seen = CopyOnWriteArrayList<String>()
     override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
       if (intent.component?.className == MainActivity::class.java.name) return null
-      seen += "${intent.action} ${intent.dataString} ${intent.categories}"
+      seen += "${intent.action} ${intent.dataString} ${intent.categories?.joinToString()}"
       return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
     }
   }
@@ -42,7 +42,7 @@ class HostileTest : OnScreen() {
   @Before fun watch() = device.addMonitor(outside)
   @After fun unwatch() = device.removeMonitor(outside)
 
-  private fun report(lines: List<String>) = device.sendStatus(0, Bundle().apply { putString("stream", lines.joinToString("\n", "\n", "\n")) })
+  private fun report(lines: List<String>) = device.sendStatus(0, Bundle().apply { putString("stream", lines.joinToString("\n", "\n", "\n").replace(now("moteHost.token").trim('"'), "(token)")) })
 
   private fun bridge(from: String) = "http://127.0.0.1:${now("moteHost.port")}/${now("moteHost.token").trim('"')}/ping?from=$from"
 
@@ -55,7 +55,11 @@ class HostileTest : OnScreen() {
     install("hostile", listOf("plugin.json", "main.js")) { it.replace("const BRIDGE = __BRIDGE__", "const BRIDGE = ${Json.quote(bridge("plugin"))}") }
     now("location.hash = '#/x/test.mote.hostileandroid/probe'; 0")
     val text = "document.body.innerText"
-    until("the plugin did not report") { now("$text.includes('probe done') && $text.includes('mote.open a site: ')") == "true" }
+    try {
+      until("the plugin did not report") { now("$text.includes('probe done') && $text.includes('mote.open a site: ')") == "true" }
+    } catch (e: AssertionError) {
+      throw AssertionError(e.message + "; the page says: " + now("$text.slice(0, 1500)"))
+    }
     val lines = now("$text.split('\\n').filter(l => /: (NOT BLOCKED|blocked) \\(/.test(l)).join('\\u0001')").trim('"').split("\\u0001")
     report(listOf("an installed plugin:") + lines)
     assertEquals(19, lines.size)
@@ -179,7 +183,7 @@ class HostileTest : OnScreen() {
     assertFalse("the bridge's address was loaded", FakeBridge.seen.any { "from=link" in it })
   }
 
-  private fun view(address: String) = "android.intent.action.VIEW $address [android.intent.category.BROWSABLE]"
+  private fun view(address: String) = "android.intent.action.VIEW $address android.intent.category.BROWSABLE"
 
   /** The user presses a link of the page. */
   private fun click(address: String, target: String) {
