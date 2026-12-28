@@ -6,13 +6,12 @@ Open Mote, add a torrent, and play it. This page also says what works without th
 
 Go to [jaminb.github.io/mote](https://jaminb.github.io/mote/) in a current browser. There is no account and nothing to sign in to. What you add is kept in this browser, and with the bridge also on your computer (see [Privacy](privacy.md)).
 
-On a first visit, the home page says what Mote is. Under the box for a link it has three parts:
+On a first visit, the home page says what Mote is and has a box for a link. Beside it and below:
 
-- **the bridge**, with the download or the commands for your system. **other systems** lists the rest, and **I’ve started it** looks for the bridge again. See [The bridge](bridge.md).
-- **plugins**: the two from Mote's own repository. **look before installing** adds that repository to your list and opens the usual question, which lists the plugin's access. Nothing is installed until you agree there. See [Plugins and sources](plugins.md).
-- **open source**: the license and the project on GitHub.
+- **the bridge**: the button downloads it (Windows) or opens the commands for your system, and the steps come with it. **other systems** lists the rest, **I’ve started it** looks for the bridge again, and **continue without it** folds this part away. See [The bridge](bridge.md).
+- **plugins**: a tile for each plugin of Mote's own repository. A press adds that repository to your list and opens the usual question, which lists the plugin's access. Nothing is installed until you agree there. See [Plugins and sources](plugins.md).
 
-To use the page on its own, press **continue without the bridge**. You can get the bridge later from the `webrtc` dot in the header.
+You can get the bridge later from the `webrtc` dot in the header.
 
 Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, open [`#/about`](https://jaminb.github.io/mote/#/about).
 
