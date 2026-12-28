@@ -138,6 +138,7 @@ class MainActivity : Activity() {
     if (app.onBridgeGone == ::checkBridge) app.onBridgeGone = null
     drop() // the page first, then its bridge
     app.closeBridge(this)
+    app.work.gone(this)
     super.onDestroy()
   }
 
