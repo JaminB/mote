@@ -16,16 +16,18 @@ import watch.mote.core.Background
 /** Android's side of working out of sight: the notification with its stop button. What runs, and for how long, is [Work]'s. */
 class WorkService : Service() {
   private val work get() = (application as MoteApp).work
+  private var last = 0
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     here = this
+    last = startId
     val s = work.state
     // Android wants the notification once it was promised, also when all has ended meanwhile
     front(s)
     if (intent?.action == STOP) work.stop()
-    if (work.state.kinds.isEmpty()) stopSelf()
+    if (work.state.kinds.isEmpty()) leave()
     return START_NOT_STICKY // after Android ended the process nothing starts by itself
   }
 
@@ -40,7 +42,12 @@ class WorkService : Service() {
 
   override fun onTimeout(startId: Int, fgsType: Int) { // Android 15 and newer
     work.timeout()
-    if (work.state.kinds.isEmpty()) stopSelf()
+    if (work.state.kinds.isEmpty()) leave()
+  }
+
+  // by the number of the last start: a newer one that is still on its way has promised its notification
+  private fun leave() {
+    if (stopSelfResult(last) && here === this) here = null
   }
 
   override fun onDestroy() {
@@ -57,6 +64,11 @@ class WorkService : Service() {
 
     fun show(s: Background.State) {
       here?.front(s) // not there yet: it asks for the state itself
+    }
+
+    /** One that was started but is not there yet ends itself on arrival: Android ends the app when it is stopped before. */
+    fun end() {
+      here?.leave()
     }
 
     /** Why it ended although there was more to do. */

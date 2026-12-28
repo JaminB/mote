@@ -42,7 +42,13 @@ class Work(private val app: MoteApp) {
   /** The user started something that goes on out of sight. */
   var onDownload: () -> Unit = {}
 
+  /** Whether a film plays on out of sight may have changed. */
+  var onChange: () -> Unit = {}
+
   val state get() = background.state()
+
+  /** In sight this is what will hold once the screen is away: the WebView may hear of that before [visible] does. */
+  fun playsOn() = if (seen) doing.playing else serving && Background.Kind.PLAYBACK in state.kinds
 
   fun bridge(p: Pairing?) {
     pairing = p
@@ -129,12 +135,13 @@ class Work(private val app: MoteApp) {
       end()
       s.told?.let { WorkService.tell(app, it) }
     }
+    onChange()
   }
 
   private fun end() {
     serving = false
     if (awake.isHeld) awake.release()
-    app.stopService(Intent(app, WorkService::class.java))
+    WorkService.end()
     app.closeBridge(this)
   }
 

@@ -738,7 +738,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
 * Out of sight Mote works on only for what the user started: a film that plays, files to keep or warm, copies being written (`Background` decides,
-  `Work` looks, `WorkService` is Android's notification with **Stop**). It never starts out of sight, at boot, or again by itself; with nothing
+  `Work` looks, `WorkService` is Android's notification with **Stop**). The WebView stops a film as soon as it hears that its window is gone, so `PageView` does not tell it while the film may play on; `document.hidden` is then false. It never starts out of sight, at boot, or again by itself; with nothing
   arriving for 30 minutes, or after Android's six hours, it ends and says so. The notification names no title: it is read on a locked phone.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.

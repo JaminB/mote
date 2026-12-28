@@ -42,7 +42,7 @@ import watch.mote.core.Started
 /** The one screen: the page in a WebView, or a few words about why it is not there. */
 class MainActivity : Activity() {
   private lateinit var root: FrameLayout
-  internal var web: WebView? = null
+  internal var web: PageView? = null
     private set
   private var script: ScriptHandler? = null // tells the page port and token of the bridge that runs now
   private var files: Files? = null // this page's
@@ -160,7 +160,7 @@ class MainActivity : Activity() {
     // for the calls of the next steps; asked for now, so that no update of the app needs a newer WebView than this one
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return say(getString(R.string.old_webview))
     PageFiles.refuseServiceWorkers()
-    val view = WebView(this)
+    val view = PageView(this, app.work::playsOn)
     view.setBackgroundColor(getColor(R.color.bg))
     view.isSaveEnabled = false // nothing of the page goes into the saved state, which Android writes to disk
     with(view.settings) {
@@ -199,6 +199,7 @@ class MainActivity : Activity() {
     app.work.pageThere(true)
     app.work.page = { say(it) }
     app.work.stopCopies = f::stop
+    app.work.onChange = view::settle
     app.work.bridge(pairing)
     WebViewCompat.addWebMessageListener(view, "moteHostPort", setOf(Page.ORIGIN)) { _, message, _, mainFrame, reply ->
       val call = if (web === view) Call.read(if (message.type == WebMessageCompat.TYPE_STRING) message.data else null, mainFrame) else null
@@ -226,6 +227,7 @@ class MainActivity : Activity() {
     files = null
     app.work.page = null
     app.work.stopCopies = {}
+    app.work.onChange = {}
     app.work.pageThere(false)
     script?.remove()
     script = null

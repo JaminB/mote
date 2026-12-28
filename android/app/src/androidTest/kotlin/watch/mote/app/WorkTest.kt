@@ -64,6 +64,36 @@ class WorkTest : OnScreen() {
     back()
   }
 
+  // the WebView stops a film when its page counts as hidden
+  @Test fun thePageIsHiddenOnlyWhenNoFilmGoesOn() {
+    home()
+    until("the page does not know that it is out of sight") { now("document.hidden") == "true" }
+    back()
+    until("the page is still hidden") { now("document.hidden") == "false" }
+    playing(true)
+    home()
+    until("no service") { runs() && notes.isNotEmpty() }
+    Thread.sleep(3000)
+    assertEquals("false", now("document.hidden"))
+    notes.single().notification.actions[0].actionIntent.send()
+    until("it stayed after stop") { now("document.hidden") == "true" }
+    back()
+    until("the page is still hidden after stop") { now("document.hidden") == "false" }
+  }
+
+  // Android ends an app whose service is stopped before it could show its notification
+  @Test fun aGlanceAwayDoesNoHarm() {
+    playing(true)
+    val work = (device.targetContext.applicationContext as MoteApp).work
+    for (i in 1..5) device.runOnMainSync { work.visible(false); work.visible(true); work.visible(false); work.visible(true) }
+    Thread.sleep(3000)
+    until("a service stayed") { !runs() && notes.isEmpty() }
+    home()
+    until("no service afterwards") { runs() && notes.isNotEmpty() }
+    back()
+    until("the service stayed") { !runs() && notes.isEmpty() }
+  }
+
   @Test fun aDownloadGoesOnWithoutTheScreen() {
     fetching()
     home()
