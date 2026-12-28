@@ -29,7 +29,7 @@
 }
 * { box-sizing: border-box; }
 html { background: var(--bg); scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-html:has(> body.dock-full) { scrollbar-gutter: auto; } /* the dock has the whole window: no strip kept free at its side */
+html:has(#dock.full.pv) { scrollbar-gutter: auto; } /* the playing view has the whole window: no strip kept free at its side */
 ::selection { background: var(--wash); color: var(--text); }
 body {
   margin: 0; color: var(--text); background: var(--bg);
