@@ -123,6 +123,19 @@ describe('archive-search: in the host', () => {
     expect(played).toEqual([['Suddenly', '70ce9c26def52f376d22d9f38a8e899422a92737', 'io.github.jaminb.archive-search']])
     p.close()
   })
+  it('a title the search found, asked for by its id after a reload: its kind, its page and the Archive\'s trackers', async () => {
+    const book = JSON.stringify({ metadata: { identifier: 'example_book_librivox', title: 'An Example', mediatype: 'audio', collection: ['librivoxaudio', 'audio_bookspoetry'] }, files: [{ name: 'a_archive.torrent', btih: 'e'.repeat(40) }] })
+    const net = served('{"response":{"numFound":0,"docs":[]}}', book)
+    const deps = fakeDeps()
+    let played = null
+    deps.page = { play: async f => { played = f; return true }, changed: () => {} }
+    deps.net = { bridge: () => null, fetch: net.fetch }
+    const p = await runPlugin(pkg, { deps })
+    await p.call('event', { tab: 'browse', event: 'play', value: { source: 'archive', words: 'example', key: 'example_book_librivox' } })
+    expect(net.asked).toHaveLength(2)
+    expect(played).toMatchObject({ kind: 'audiobook', title: 'An Example', infoHash: 'e'.repeat(40), url: 'https://archive.org/details/example_book_librivox', trackers: ['http://bt1.archive.org:6969/announce', 'http://bt2.archive.org:6969/announce'] })
+    p.close()
+  })
   it('a show keeps etree\'s own tracker', async () => {
     const asked = []
     const torrent = bencode({ announce: 'http://tracker.etree.org:6969/announce', info: { name: 'show101', 'piece length': 16384, length: 5, pieces: 'x'.repeat(20) } })
