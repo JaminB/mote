@@ -130,7 +130,10 @@ describe('plugin-manifest: validation', () => {
     expect(errs({ ...none, contributes: { visuals: ['c.json'] } }).join()).toMatch('not in "files"')
     expect(errs({ ...none, contributes: { visuals: ['a.json', 'a.json'] } }).join()).toMatch('twice')
     expect(errs({ ...none, contributes: { visuals: ['main.js'] } }).join()).toMatch('must be .json files')
-    expect(errs({ ...none, contributes: { visuals: ['a.json', 'b.json', 'a.json', 'b.json', 'a.json'] } }).join()).toMatch('more than 4')
+    const many = (n, api) => { const files = Array.from({ length: n }, (_, i) => `p${i}.json`); return errs({ ...none, api, files, contributes: { visuals: files } }) }
+    expect([many(4, 8), many(5, 9), many(12, 9)]).toEqual([[], [], []])
+    expect(many(5, 8).join()).toMatch('more than 4 pictures need "api": 9')
+    expect(many(13, 9).join()).toMatch('more than 12')
     expect(errs({ ...none, contributes: { visuals: [] } }).join()).toMatch('"main" must name')
     expect(grantDiff({ permissions: ['ui'], hosts: [] }, m.manifest)).toMatchObject({ consent: true, permissions: ['visuals'] })
   })
@@ -401,9 +404,9 @@ describe('plugin-manifest: the health permission', () => {
     expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(8)
+    expect(API_LEVEL).toBe(9)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 9 }).errors.join()).toMatch('needs a newer Mote (host API 9; this page has 8)')
+    expect(validateManifest({ ...base, api: 10 }).errors.join()).toMatch('needs a newer Mote (host API 10; this page has 9)')
   })
 })
 
