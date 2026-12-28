@@ -25,13 +25,14 @@ import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
 import { newClientId, leaseFor, dockFile, pausedFor, playerState, wishes, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
+import { DOOR_TRY, DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, decide, doorPart, noticeDue, seenFor, turnOn } from './door.js'
 import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, TOUCH_MS, LOOK_MS, LOOK_TEXT } from './bridge-wait.js'
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -372,7 +373,8 @@ async function restoreTrackers () {
     // the connection was lost, since the bridge that answers next may be another version
     if (restoreCheckDue(RT, Date.now())) {
       RT.asked = Date.now()
-      RT.ok = restoreSupported((await engine.bridgeInfo().catch(() => null))?.version)
+      const info = await engine.bridgeInfo().catch(() => null)
+      RT.ok = restoreSupported(info?.version); doorNews(info)
     }
     if (!RT.ok) return
     for (const { hash, magnet } of todo) {
@@ -1545,7 +1547,7 @@ function healthRerun () {
 }
 function healthProbe () {
   if (HL.on !== null || HL.probing || engine.mode !== 'bridge') return
-  HL.probing = engine.bridgeInfo().then(healthInfo, () => { HL.on = false }).finally(() => { HL.probing = null; repaintHealth() })
+  HL.probing = engine.bridgeInfo().then(info => { healthInfo(info); doorNews(info) }, () => { HL.on = false }).finally(() => { HL.probing = null; repaintHealth() })
 }
 const healthHere = () => engine.mode === 'bridge' && HL.on !== false
 const healthEntry = hh => lib.get(hh) || merged().byHash?.get(hh) || null
@@ -1819,6 +1821,7 @@ async function handlePairing (str) {
 }
 
 function renderMode () {
+  if (engine.mode === 'bridge') doorDone()
   header({ bridge: engine.mode === 'bridge', looking: LOOK.on && !inPage(), info: BR.info })
 }
 $('#mode').onclick = () => { const m = bridgeMark(HEAD); if (m.guide) bridgeHelp(); else location.hash = m.href }
@@ -1860,6 +1863,7 @@ async function bridgeHelp (pick, got = false) {
     : [bridgeGuide(id, repick)]
   const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
     h('p', { class: 'hint' }, id !== 'ios' && [words(FRONT_TEXT.corner), ' '], frontDoc(FRONT_TEXT.bridgeHow)),
+    doorBox(),
     ['ios', 'android'].includes(id) && h('p', { class: 'hint' }, FRONT_TEXT.remote.before, frontDoc(FRONT_TEXT.remote.link), FRONT_TEXT.remote.after),
     h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
@@ -1894,9 +1898,9 @@ function moveOver () {
   return again
 }
 
-// Probe for the bridge again: after "I've started it", or when another tab of this page paired.
+// Probe for the bridge again: after "I've started it", or when another tab of this page paired. said(): what to tell instead of "connected".
 let rechecking = null
-function recheckBridge (ms, may) {
+function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
   if (rechecking && (may || !rechecking.quiet)) return rechecking // one that was asked for takes the place of a quiet look
   const mine = engine.init(ms, may).then(found => {
     if (rechecking === mine) rechecking = null
@@ -1904,7 +1908,7 @@ function recheckBridge (ms, may) {
     const again = moveOver()
     renderMode()
     healthReset() // another bridge, or this one again: ask what it checks
-    toast(recheckMessage(true))
+    said()
     const j = joinHere(); joinWaits = null
     if (j) askJoin(j)
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
@@ -1957,6 +1961,108 @@ function startedButton () {
   return { again, msg }
 }
 
+/* the door (door.js): a page without its bridge asks the one on this computer for its pairing. On a press only; by itself
+   once more after the browser's own question, and after a new pairing made here. data-pad="no": never a remote's press. */
+
+const D = { state: '', answer: null, perm: null, permission: null, run: 0, cancel: null }
+const thisPage = () => ({ origin: location.origin, top: window.top === window, app: !!HOST, lan: overLan(location) })
+const doorOffered = () => engine.mode !== 'bridge' && (offersDoor({ ...thisPage(), platform, mark: localStorage.getItem(DOOR_TRY) }) || (D.state !== '' && mayAsk(thisPage())))
+const doorPermission = () => (D.perm ||= readPermission(d => navigator.permissions.query(d)).then(p => { D.permission = p; p.onchange(drawDoor); return p }))
+const doorGet = (url, o) => fetch(url, o)
+function doorBox () {
+  if (!doorOffered()) return null
+  const el = h('div', { class: 'doorpart', data: { pad: 'no' } },
+    h('button', { class: 'btn sec', type: 'button', data: { k: 'door-go' }, onclick: () => { if (D.state === 'ask') takeDoor(D.answer); else askDoorHere() } }),
+    h('p', { class: 'small', role: 'status' }))
+  fillDoor(el)
+  if (!D.permission) doorPermission().then(drawDoor)
+  return el
+}
+function fillDoor (el) {
+  const m = doorPart(D.state, D.permission ? D.permission.state : undefined)
+  const [b, p] = el.children
+  el.hidden = !doorOffered(); b.hidden = !m.button
+  if (m.button) setText(b, DOOR_TEXT[m.button])
+  if (m.busy) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled')
+  setText(p, m.text); p.hidden = !m.text
+}
+function drawDoor () { for (const el of document.querySelectorAll('.doorpart')) fillDoor(el) }
+function sayDoor (state, answer = null) { D.state = state; D.answer = answer; drawDoor() }
+function doorDone () { if (!D.state && !D.cancel) return; D.run++; D.cancel?.(); D.cancel = null; sayDoor('') }
+// This run is the last one begun, and the page still has no bridge
+const doorRun = () => { D.cancel?.(); D.cancel = null; const run = ++D.run; return () => run === D.run && engine.mode !== 'bridge' }
+
+async function askDoorHere () {
+  if (['looking', 'back', 'slow'].includes(D.state) || !doorOffered()) return
+  const mine = doorRun()
+  sayDoor('looking')
+  const got = r => {
+    if (!mine()) return
+    if (r.state !== 'found') return sayDoor(r.state)
+    if (decide({ answer: r.answer, saved: engine.savedPairing(), pressed: true }) === 'ask') sayDoor('ask', r.answer); else takeDoor(r.answer)
+  }
+  const { result, cancel } = await pressDoor({ get: doorGet, permission: await doorPermission() }, got)
+  if (!mine()) return cancel()
+  D.cancel = cancel
+  got(result)
+}
+// The pairing this browser had is kept until the page is closed: undo puts it back. mended: it asked for this pairing itself.
+async function takeDoor (answer, mended = false) {
+  const was = engine.savedPairing()
+  const mine = doorRun()
+  sayDoor('looking')
+  if (rechecking && !rechecking.quiet) await rechecking
+  if (!mine()) return
+  engine.pair(String(answer.port), answer.token)
+  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => toast(DOOR_TEXT.connected, '', { label: DOOR_TEXT.undo, stay: true, run: () => { engine.restorePairing(was); location.reload() } }))
+  if (found) return
+  engine.restorePairing(was)
+  if (mine()) sayDoor('none')
+}
+// After a new pairing made here, with the door open: the bridge opens no link, this page finds it again.
+async function comeBackIn (was) {
+  const mine = doorRun()
+  const r = await awaitNew({ was, get: doorGet, permission: await doorPermission(), slow: () => { if (mine()) sayDoor('slow') }, going: mine })
+  if (!mine()) return
+  if (r.state === 'take') takeDoor(r.answer, true); else sayDoor(r.state === 'none' ? 'late' : r.state, r.answer)
+}
+
+// The notice: once per bridge, that browsers here connect by themselves. Only after it was really on the screen is the
+// bridge told, and only then does its door open. news: every GET /bridge this page makes anyway; it makes none for this.
+const NOTE = { token: null, timer: null }
+const noteBox = $('#door-note')
+function doorNews (info) {
+  const token = engine.savedPairing()?.token
+  if (!noteBox.hidden && (info?.door?.on !== true || token !== NOTE.token)) hideNote()
+  if (!token || token === NOTE.token || !noticeDue(info, thisPage())) return
+  NOTE.token = token
+  noteBox.replaceChildren(h('p', {}, DOOR_TEXT.notice, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves')),
+    h('div', { class: 'acts' },
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-off' }, onclick: () => refuseDoor() }, DOOR_TEXT.off),
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'door-close' }, onclick: () => { if (NOTE.timer) tellSeen(); hideNote() } }, DOOR_TEXT.close)))
+  noteBox.hidden = false
+  const seen = seenFor()
+  NOTE.timer = setInterval(() => { if (seen(noteShows(), Date.now())) tellSeen() }, 500)
+}
+function hideNote () { clearInterval(NOTE.timer); NOTE.timer = null; noteBox.hidden = true; noteBox.replaceChildren() }
+// All of it in the window of a tab in sight, and nothing (a dialog, the player, a card) over it
+function noteShows () {
+  if (document.hidden || noteBox.hidden || engine.savedPairing()?.token !== NOTE.token) return false
+  const r = noteBox.getBoundingClientRect()
+  if (!r.width || r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) return false
+  return [[0.02, 0.5], [0.5, 0.5], [0.98, 0.5], [0.5, 0.1], [0.5, 0.9]].every(([x, y]) => noteBox.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)))
+}
+// Once: not again after a failure, until the next load
+async function tellSeen () {
+  clearInterval(NOTE.timer); NOTE.timer = null
+  try { doorSet(await engine.setDoor({ told: true })) } catch { /* the door stays shut, and the next page shows the notice */ }
+}
+async function refuseDoor () {
+  clearInterval(NOTE.timer); NOTE.timer = null
+  try { doorSet(await engine.setDoor({ on: false })); hideNote(); toast(DOOR_TEXT.turnedOff) } catch (e) { toast(e.message || 'not saved', 'bad') }
+}
+function doorSet (info) { if (BR.info) BR.info = info; showBridge({ quiet: true }) }
+
 /* the front page (front.js decides and words it) */
 
 const FRONT = { form: null, busy: null, widths: FRONT_COLS.map(([w, n]) => [matchMedia(`(min-width: ${w}px)`), n]) }
@@ -1991,7 +2097,7 @@ function frontBridge (p) {
   const top = [h('h2', { id: 'fr-bridge' }, p.title), h('p', {}, p.lead), p.required && h('p', { class: 'notice' }, p.required)]
   if (p.state === 'ios') return [...top, remote]
   if (p.state === 'connected') return [...top, line(FRONT_TEXT.connected, h('a', { class: 'link', href: href.bridge(), data: { pad: 'target' } }, FRONT_TEXT.connectedLink))]
-  if (p.state === 'looking') return [...top, noBridge()]
+  if (p.state === 'looking') return [...top, noBridge(), doorBox()]
   if (p.state === 'folded') return [...top, line(getBridge())]
   const { again, msg } = startedButton()
   const b = p.button
@@ -2001,7 +2107,7 @@ function frontBridge (p) {
       ? h('a', { class: 'btn', href: b.href, download: '', data: { pad: 'no', k: 'front-go' }, onclick: () => { bridgeHelp(platform, true) } }, b.text)
       : h('button', { class: 'btn', type: 'button', data: { pad: 'target', k: 'front-go' }, onclick: () => bridgeHelp() }, b.text)),
     line(p.others && h('button', { class: 'link', type: 'button', data: { pad: 'target', k: 'front-others' }, onclick: () => bridgeHelp() }, FRONT_TEXT.others), p.started && again, p.decline && withoutBridge(FRONT_TEXT.decline)),
-    p.started && h('p', { class: 'fr-msg' }, msg)]
+    p.started && h('p', { class: 'fr-msg' }, msg), p.door && doorBox()]
 }
 function frontTile (x) {
   const inside = [h('b', {}, x.name), h('span', { class: 'fr-line' }, x.tagline)]
@@ -2041,7 +2147,7 @@ function drawFrontButtons () {
 
 const nothingHere = () => !lib.all().length && !merged().remote.size
 const frontFacts = about => ({
-  about, bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
+  about, door: doorOffered(), bridge: engine.mode === 'bridge', looking: LOOK.on, platform, declined: !!lib.pref(PREF), webrtc: engine.supported(), empty: nothingHere(), cols: FRONT.widths.find(([mq]) => mq.matches)?.[1] ?? 1, installed: PL.host ? PL.host.list().map(p => p.id) : null
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
@@ -8074,7 +8180,7 @@ async function loadBridgeInfo () {
     const info = await engine.bridgeInfo()
     if (stillQuit(BR.gone, info)) return BR.info
     BR.info = info; BR.missing = false; BR.gone = null
-    healthInfo(info)
+    healthInfo(info); doorNews(info)
   } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
   const u = BR.info?.update
   if (u?.found && (u.phase === 'ready' || u.phase === 'restarting')) BR.updated = { to: u.found }
@@ -8097,7 +8203,7 @@ function showBridge ({ quiet = false } = {}) {
   document.title = r.view + ' · Mote'
   const head = h('h1', { class: 'display' }, r.view)
   if (engine.mode !== 'bridge') {
-    view.replaceChildren(head, noBridge('No bridge is connected.'), ...(HOST && r.view === 'bridge' ? [h('section', { class: 'shelf' }, hostUpdateRow())] : []))
+    view.replaceChildren(head, noBridge('No bridge is connected.'), ...[doorBox()].filter(Boolean), ...(HOST && r.view === 'bridge' ? [h('section', { class: 'shelf' }, hostUpdateRow())] : []))
     return
   }
   // figures change every few seconds: refresh them while the page is shown, never the form under a cursor
@@ -8186,15 +8292,18 @@ function networkPage () {
   const { lanLink } = bridgeSummary(info)
   const lan = lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, lanLink), ' and then pair with the bridge’s link.')
   const groups = (settingsModel(info) || []).filter(g => g.tab === 'network')
+  const door = doorField(info)
   const draw = g => h('fieldset', { class: 'bgroup' },
     h('legend', {}, g.label),
     g.id === 'devices' && h('p', { class: 'small' }, 'Who is connected is under ', h('a', { class: 'link', href: href.devices(), data: { k: 'bn-devices' } }, 'devices'), '.'),
-    g.fields.map(f => bridgeField(f, f.key === 'lan' ? lan : null)))
+    g.fields.map(f => bridgeField(f, f.key === 'lan' ? lan : null)),
+    g.id === 'devices' && door)
   const [left, right] = [['speed', 'devices'], ['peers', 'inout']].map(ids => groups.filter(g => ids.includes(g.id)))
   return [
     h('p', { class: 'small' }, 'How the bridge connects. Saved by the bridge, for every browser paired with it. ', docsLink('what each setting does', 'bridge', 'settings')),
     bridgeBar(info),
     groups.length > 0 && h('form', { class: 'bset bcols', onsubmit: ev => ev.preventDefault() }, [left, right].map(col => h('div', { class: 'bcol' }, col.map(draw)))),
+    !groups.some(g => g.id === 'devices') && door,
     !groups.some(g => g.fields.some(f => f.key === 'lan')) && lan // no settings to stand under, still open to the network
   ]
 }
@@ -8279,20 +8388,30 @@ async function quitNow () {
   showBridge({ quiet: true })
 }
 
-function askNewPairing () {
-  confirmBox('new pairing?', [
-    h('p', {}, 'Every page paired with this bridge, this one included, loses it. Use this if the bridge’s link reached someone it should not have.'),
-    h('p', {}, 'The bridge restarts and opens its new pairing link on its own computer.')
-  ], [{ label: 'new pairing', danger: true, run: () => newPairing() }])
+// only: just the choice that also closes out this computer's browsers
+function askNewPairing (only = false) {
+  const plan = pairingPlan(BR.info, mayAsk(thisPage()))
+  confirmBox('new pairing?', plan.lines.map(x => h('p', {}, x)), [
+    !only && { label: 'new pairing', danger: true, run: () => newPairing(false, plan) },
+    plan.out && { label: CLOSE_OUT, danger: true, run: () => newPairing(true, plan) }
+  ].filter(Boolean))
 }
 
-async function newPairing () {
-  try { await engine.rotatePairing() } catch (e) { toast(bridgeError(e.status, e.message), 'bad'); return }
+async function newPairing (close, plan) {
+  const was = engine.savedPairing()
+  try { await engine.rotatePairing(close) } catch (e) {
+    toast(pairingFailed(bridgeError(e.status, e.message), e.doorShut), 'bad')
+    if (e.doorShut) loadBridgeInfo().then(() => showBridge({ quiet: true }), () => {})
+    return
+  }
   engine.forgetBridge()
   BR.info = null
+  const back = plan.back && !close && !!was
+  if (back) sayDoor('back')
+  else toast(close ? 'The bridge has a new pairing. Its link opens in the default browser of its computer.' : plan.after)
   renderMode()
-  toast('The bridge has a new pairing link. Open it from the bridge’s computer to pair this page again.')
   showBridge({ quiet: true })
+  if (back) comeBackIn(was)
 }
 
 function pendingBar (info, plan) {
@@ -8330,6 +8449,30 @@ function bridgeField (f, under = null) {
   return h('div', { class: 'bfield' },
     h('label', { class: 'field', for: id }, f.label, h('span', { class: 'bin' }, input, f.unit && h('span', { class: 'unit' }, f.unit))),
     note)
+}
+
+// Browsers that connect by themselves (door.js): not one of the settings, it has a file and a request of its own.
+function doorField (info) {
+  const m = doorModel(info, Date.now() / 1000)
+  if (!m) return null
+  const id = 'bset-door'; const err = BR.errors.door
+  return h('div', { class: 'bfield', data: { pad: 'no' } },
+    h('label', { class: 'opt', for: id },
+      h('input', { id, type: 'checkbox', checked: m.on || null, disabled: !!BR.busy || null, data: { k: id }, 'aria-describedby': id + '-n', onchange: ev => saveDoor(ev.target.checked) }), DOOR_LABEL),
+    h('small', { id: id + '-n', class: err ? 'bad' : '' }, err || [m.help, ' ', docsLink('more', 'bridge', 'browsers-that-connect-by-themselves', 'bset-more-door'),
+      m.lines.map(l => h('span', { class: 'bnote' }, l))]),
+    m.again && h('p', { class: 'small' }, h('button', { class: 'link', type: 'button', data: { k: 'door-again' }, onclick: () => saveDoor(true) }, 'try again')),
+    m.out && h('p', { class: 'small' }, 'To close them out as well: ', h('button', { class: 'link', type: 'button', data: { k: 'door-out' }, onclick: () => askNewPairing(true) }, CLOSE_OUT)))
+}
+async function saveDoor (on) {
+  if (BR.busy) return
+  BR.busy = 'door'; delete BR.errors.door
+  try { BR.info = await engine.setDoor(on ? turnOn(thisPage()) : { on: false }); doorNews(BR.info); toast('Saved.') } catch (e) {
+    BR.errors.door = e.message || 'not saved'
+    if (e.status === 409) await loadBridgeInfo().catch(() => {}) // none here any more: the control goes
+  }
+  BR.busy = null
+  showBridge({ quiet: true })
 }
 
 async function saveBridgeField (key, raw) {
