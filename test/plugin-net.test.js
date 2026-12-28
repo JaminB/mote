@@ -65,6 +65,16 @@ describe('plugin-net: sending directly', () => {
     const bytes = await send(checkRequest({ url: 'https://archive.org/x', as: 'bytes' }, HOSTS), HOSTS, { bridge: null, fetch })
     expect(bytes.body).toBeInstanceOf(Uint8Array)
   })
+  it('leaves the name of the program to the browser, and says so', async () => {
+    const seen = []
+    const fetch = async (url, init) => { seen.push(init.headers); return { status: 200, url, headers: new Headers(), body: body('x') } }
+    const req = checkRequest({ url: 'https://archive.org/x', headers: { 'User-Agent': 'Plugin/1', accept: 'a/b', cookie: 'c' } }, HOSTS)
+    expect((await send(req, HOSTS, { bridge: null, fetch })).dropped).toEqual(['cookie', 'user-agent'])
+    expect(seen).toEqual([{ accept: 'a/b' }])
+    const { bridge, seen: asked } = fakeBridge(() => ok('x'))
+    expect((await send(req, HOSTS, { bridge, fetch })).dropped).toEqual(['cookie'])
+    expect(asked[0].headers).toEqual({ 'user-agent': 'Plugin/1', accept: 'a/b' })
+  })
   it('refuses a final address off the declared hosts and reports failures plainly', async () => {
     const away = async () => ({ status: 200, url: 'https://evil.org/', headers: new Headers(), body: body('x') })
     await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: away })).rejects.toThrow("the site redirected outside the plugin's declared hosts")

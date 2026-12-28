@@ -11,6 +11,9 @@ const SPARQL = 'https://query.wikidata.org/sparql'
 const WIKIDATA = 'https://www.wikidata.org/w/api.php'
 const WIKIPEDIA = 'https://en.wikipedia.org/w/api.php'
 const COMMONS = 'https://commons.wikimedia.org/w/api.php'
+// Who is asking, as Wikimedia's policy wants it (https://w.wiki/EuL5): Wikidata's query service refuses the bridge's own
+// name with a 403. Only the bridge sends it; a browser names itself. The version is plugin.json's.
+const AGENT = 'Mote-CastAndFacts/1.0.2 (https://mote.watch)'
 const URL_MAX = 3900 // Mote takes an address of 4096 characters
 const PAUSE = 60000
 const PAUSE_MAX = 30 * 60000
@@ -28,7 +31,8 @@ const q = o => Object.entries(o).map(([k, v]) => k + '=' + enc(v)).join('&')
 
 /**
  * A site that did not answer. why: 'failed' (it could not be reached), 'bridge' (Mote's bridge did not pass the request
- * on), 'slow' (no answer in time), 'error' (it answered with one), 'broken' (an answer of no use), 'busy' (it asked for a pause) or
+ * on), 'slow' (no answer in time), 'error' (it answered with one), 'refused' (it does not
+ * want the request: 401 or 403), 'broken' (an answer of no use), 'busy' (it asked for a pause) or
  * 'limit' (Mote's own).
  */
 class SourceError extends Error {
@@ -55,7 +59,7 @@ function makeNet ({ fetch, queue, now = Date.now, sleep = ms => new Promise(reso
     if (url.length > URL_MAX) throw new SourceError(source, 'broken', 'the address is too long')
     const res = await queue.run(async () => {
       if (rest.get(source)?.until > now()) throw new SourceError(source, 'busy')
-      try { return await fetch({ url, as: 'text', maxBytes, timeoutMs: 30000 }) } catch (err) {
+      try { return await fetch({ url, headers: { 'user-agent': AGENT }, as: 'text', maxBytes, timeoutMs: 30000 }) } catch (err) {
         if (err && err.code === 'limit') { queue.pause(PAUSE); throw new SourceError(source, 'limit') }
         const said = String((err && err.message) || err).slice(0, 200) // one of Mote's fixed sentences
         throw new SourceError(source, /^the bridge /.test(said) ? 'bridge' : /in time$/.test(said) ? 'slow' : 'failed', said)
@@ -70,6 +74,7 @@ function makeNet ({ fetch, queue, now = Date.now, sleep = ms => new Promise(reso
       rest.set(source, { until: now() + ms, ms })
       throw new SourceError(source, 'busy', 'answered ' + status)
     }
+    if (status === 401 || status === 403) throw new SourceError(source, 'refused', 'answered ' + status)
     if (status !== 200) throw new SourceError(source, status >= 500 ? 'error' : 'broken', 'answered ' + String(status).slice(0, 20))
     rest.delete(source)
     if (res.truncated) throw new SourceError(source, 'broken', 'the answer is too large')
