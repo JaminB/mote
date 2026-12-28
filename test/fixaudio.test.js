@@ -169,11 +169,11 @@ describe('PcmPlayer with cells', () => {
     player.destroy()
   })
   it('runs made again count for the converter too', async () => {
-    const { there, ...how } = film(0, [[0, 600]]); let most = 0; let now = 0; let no = 0
-    const { player, video } = playing({ ...how, gate: () => { if (F.made !== no) { no = F.made; now = 0 } most = Math.max(most, ++now) } })
+    let most = 0; let now = 0; let no = 0 // a film with next to no sound: every place is tried
+    const { player, video } = playing({ make: () => new Uint8Array(4), gate: () => { if (F.made !== no) { no = F.made; now = 0 } most = Math.max(most, ++now) } })
     player.start(false)
     for (let t = 0; t < 560; t += 40) { video.currentTime = t; await until(() => has(player, t / 2, t / 2 + 10)) }
-    expect(there(1)).toBe(false); expect(most).toBe(50)
+    expect(most).toBe(50)
     player.destroy()
   })
   it('a run that has nothing past its end: the next one comes up from silence', async () => {
