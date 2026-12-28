@@ -457,14 +457,15 @@ mod tests {
         let shut = |why| (json!(false), Value::Null, json!([]), why);
         let mut door = Door::load(&d.0, true, 5);
         // nobody has heard of it yet
-        assert!(!door.wanted());
+        assert!(!door.wanted() && !door.waits());
         assert_eq!(says(&door), shut(json!("untold")));
         door.tried(Some((16_683, task())), vec![]);
         assert_eq!((says(&door), door.gave(5)), (shut(json!("untold")), None));
         door.change(br#"{"told":true}"#).unwrap();
-        assert!(door.wanted() && !door.is_open());
+        assert!(door.wanted() && !door.is_open() && door.waits());
         assert_eq!(says(&door), shut(Value::Null));
         door.tried(None, PORTS.to_vec());
+        assert!(!door.waits(), "all taken: not again and again");
         assert_eq!(
             says(&door),
             (json!(false), Value::Null, json!(PORTS), json!("ports"))
@@ -474,6 +475,7 @@ mod tests {
             says(&door),
             (json!(true), json!(21_683), json!([16_683]), Value::Null)
         );
+        assert!(!door.waits(), "open");
         for t in 1..=10 {
             assert_eq!(door.gave(t), Some(()));
         }
@@ -485,6 +487,7 @@ mod tests {
         door.change(br#"{"on":false}"#).unwrap();
         assert_eq!((door.wanted(), door.gave(11)), (false, None));
         door.close();
+        assert!(!door.waits(), "off");
         assert_eq!(says(&door), shut(Value::Null));
         let late = task();
         let ends = late.abort_handle();
