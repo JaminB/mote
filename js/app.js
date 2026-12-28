@@ -8642,6 +8642,12 @@ const sync = createSync({
 })
 let SW = { hadController: false, changed: false } // of the service worker (pwa.js controllerChanged)
 
+// Another tab saved: heard from before the first read, so nothing written while this page starts is missed, and
+// taken over once plugins and lookups have started (a view may be drawn then).
+let hear
+const hearing = new Promise(resolve => { hear = resolve })
+addEventListener('storage', e => { hearing.then(() => e.key === MANIFEST ? lib.refresh() : lib.refreshList(e.key)) })
+
 // Detail (file lists, thumbnails) lives in IndexedDB; navigator.locks keeps two tabs from writing
 // the index at the same moment. Without either the library still works (see library.js).
 const idb = await openIdb()
@@ -8649,11 +8655,6 @@ lib.configure({
   backend: idb,
   lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined
 })
-// Another tab saved: heard from before the first read, so nothing written while this page starts is missed, and
-// taken over once plugins and lookups have started (a view may be drawn then).
-let hear
-const hearing = new Promise(resolve => { hear = resolve })
-addEventListener('storage', e => { hearing.then(() => e.key === MANIFEST ? lib.refresh() : lib.refreshList(e.key)) })
 await lib.load()
 // Audiobooks indexed before .m4b was known as audio: their file lists are read again, once per browser.
 if (!lib.pref('m4b')) (window.requestIdleCallback || setTimeout)(() => lib.reindexOthers().then(() => { if (!lib.needsReindex()) lib.setPref('m4b', 1) }).catch(() => {}))
