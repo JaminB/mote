@@ -10,6 +10,7 @@ on:
       - 'android/gradle/**'
       - 'android/gradle.properties'
       - 'android/checksums.sh'
+      - 'scripts/gradle-checksums.mjs'
       - 'android/**/*.gradle.kts'
       - '.github/workflows/android-checksums.yml'
   pull_request:
@@ -39,7 +40,15 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # red here, without a new list to take: a file that kept its version has other contents than this branch's list says, or than main's
       - run: bash android/checksums.sh
+      - name: No version has other contents than on main
+        run: |
+          git fetch --quiet --depth=1 origin main
+          if git cat-file -e FETCH_HEAD:android/gradle/verification-metadata.xml 2> /dev/null; then
+            git show FETCH_HEAD:android/gradle/verification-metadata.xml > "$RUNNER_TEMP/main.xml"
+            node scripts/gradle-checksums.mjs "$RUNNER_TEMP/main.xml" android/gradle/verification-metadata.xml
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: verification-metadata

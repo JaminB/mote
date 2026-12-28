@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 file=gradle/verification-metadata.xml
+old=$(mktemp)
+trap 'rm -f "$old"' EXIT
+cp "$file" "$old"
 cat > "$file" << 'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 <verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
@@ -37,3 +40,5 @@ for os in windows osx; do
 done
 for os in linux windows osx; do grep -q "\"aapt2-$aapt2-$os.jar\"" "$file"; done
 echo "$(grep -c '<sha256 ' "$file") checksums"
+# the same version with other contents is no update: the old list comes back
+node ../scripts/gradle-checksums.mjs "$old" "$file" || { cp "$old" "$file"; exit 1; }
