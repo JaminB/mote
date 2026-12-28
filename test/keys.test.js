@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, afterAskFocus, trapMove, rowToRefocus } from '../js/keys.js'
 import { keyAction, closes, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut, SHORTCUT_KEYS } from '../js/keys.js'
@@ -335,6 +336,15 @@ describe('the playing view and what lies over it', () => {
       all[k] = false
     }
     expect(closes(all)).toBeNull()
+  })
+  it('every caller hands over all that can lie open: the keyboard and the app\'s Back close the same thing', () => {
+    const names = [...new Set([...String(closes).matchAll(/ctx\.(\w+)/g)].map(m => m[1]))]
+    expect(names).toContain('peers')
+    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+    // each call up to the end of its context; the one that only asks about the letters of music has no layers
+    const calls = app.split(/\bkeyAction\(/).slice(1).map(rest => rest.slice(0, rest.search(/\}\)/))).filter(c => !c.startsWith('ev, { music: true'))
+    expect(calls).toHaveLength(2)
+    for (const c of calls) expect(names.filter(n => !new RegExp('\\b' + n + ':').test(c))).toEqual([])
   })
   it('the peers over a film close before the film', () => {
     expect(keyAction({ key: 'Escape' }, { theater: true, peers: true, onControl: true })).toBe('close-peers')

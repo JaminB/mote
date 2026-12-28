@@ -5622,7 +5622,7 @@ addEventListener('keydown', e => {
 if (HOST) {
   addEventListener('moteback', ev => {
     const act = backStep({
-      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
+      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, peers: !!PEERS.open, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
       depth: NAV.depth
     })
     if (!act) return
@@ -11307,6 +11307,7 @@ async function openRemote () {
   const mine = ++RM.turn
   if (!theater.hidden) closeTheater(false)
   if (dock.classList.contains('full')) setFull(false)
+  shutPeers()
   RM.fresh = NAV.fresh && NAV.depth > 0 // the first entry of a visit has nothing of Mote's behind it
   const had = document.activeElement
   RM.opener = had && had !== document.body ? { el: had, k: focusKeyOf(had) } : null
