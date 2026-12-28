@@ -26,6 +26,8 @@ export const PAD_TARGETS = [
   'button.hline', // an item's stream-health line: it opens why (its glyphs, on tiles and rows, are never targets)
   '.place .pmain', // a library on the devices view
   '.scope-item', // the scope menu, when it is open
+  '.row > .more', '#row-menu .di', // a song's menu, and what is in it
+  '.qact > .ib', // the queue's own buttons: up, down, remove
   '.cand', // "pick a match": a candidate
   '.dlg .btn', // a dialog's buttons (danger and data-pad="no" ones are refused by pad-tv.js)
   '.loader .lact > .btn', // the player's loader: play without sound, cancel
