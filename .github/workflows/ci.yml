@@ -63,7 +63,7 @@ jobs:
       - name: A program of another account is refused
         env:
           MOTE_OTHER_USER: "sudo -n -u daemon bash -c 'exec 3<>/dev/tcp/127.0.0.1/PORT; sleep 5'"
-        run: cargo test --locked owner:: -- --ignored --nocapture
+        run: 'cargo test --locked owner:: -- --ignored --nocapture'
 
   # Whose a connection is, asked of Windows itself: nothing else of the bridge is tested there.
   owner-windows:
@@ -78,7 +78,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bridge
-      - run: cargo test --locked owner::
+      - run: 'cargo test --locked owner::'
       # an account of this runner only, gone with it
       - name: A program of another account is refused
         shell: pwsh
@@ -93,11 +93,11 @@ jobs:
           param($port)
           $secret = ConvertTo-SecureString $env:MOTE_OTHER_PASS -AsPlainText -Force
           $who = [pscredential]::new("$env:COMPUTERNAME\moteother", $secret)
-          $do = "`$c = [Net.Sockets.TcpClient]::new('127.0.0.1', $port); Start-Sleep 5"
+          $do = "`$c = [Net.Sockets.TcpClient]::new('127.0.0.1', $port); [Threading.Thread]::Sleep(5000)"
           Start-Process powershell.exe -Credential $who -WorkingDirectory C:\Windows -ArgumentList '-NoProfile', '-Command', $do -Wait
           '@ | Set-Content "$env:RUNNER_TEMP\other.ps1"
           $env:MOTE_OTHER_PASS = $pass
-          $env:MOTE_OTHER_USER = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$RUNNER_TEMP/other.ps1" PORT'
+          $env:MOTE_OTHER_USER = 'pwsh -NoProfile -File "$RUNNER_TEMP/other.ps1" PORT'
           cargo test --locked owner:: -- --ignored --nocapture
           exit $LASTEXITCODE
 
