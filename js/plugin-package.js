@@ -135,6 +135,8 @@ export function assetUrl (pkg, name) {
  * The one script the plugin's worker runs: the lockdown and runtime (trusted text, written here),
  * then every .js and .json file of the package as a module the runtime's require() can load.
  * Plugin code is never evaluated as a string at run time: it is part of this script's source.
+ * Not checked: that each file parses on its own. Without a JavaScript parser of our own only running or evaluating it
+ * would tell. So the script must stand a file that closes the function around it (runtimeSource).
  */
 export function workerSource (pkg) {
   const mods = []

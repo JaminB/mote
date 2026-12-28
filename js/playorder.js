@@ -15,11 +15,13 @@
 //   at     the song of the list where the order stands: the next one follows it
 //   now    the song that plays: `at`, or one gone back to
 //   lost   set when `now` never came (missed): it is no part of what was heard. The song heard last, or true when not known
-//   back   what was played before, oldest first; ahead: the songs gone back from, played again before the order goes on
+//   back   what was played before, oldest first; ahead: the songs gone back from, played again before the order goes on; a
+//          queued one is among them only when the queue had no room for it
 //
 // The queue is apart from the order, since a press begins a new order and the queue outlives it: a plain list of
 // { id, h, i, q: true }, first first, the ids unlike any in a list. Its songs play before the order goes on, in the queue's
-// own order whatever shuffle says, once, and leave `at` where it is. One gone back from is put back in front.
+// own order whatever shuffle says, once, and leave `at` where it is. One gone back from is put back in front, or when the
+// queue is full in `ahead`: it plays after the queue.
 
 export const BACK_MAX = 50
 export const QUEUE_MAX = 200
@@ -36,6 +38,7 @@ export const restarts = seconds => seconds > RESTART_AFTER
 
 const bare = ({ id, h, i, q }) => ({ id: id ?? h + ':' + i, h, i, ...(q && { q }) })
 const sameFile = (a, b) => a.h === b.h && a.i === b.i
+const ofQueue = list => list.filter(s => s.q)
 const inside = songs => song => songs.some(s => s.id === song.id)
 
 // 32 bits from a seed and a text: FNV-1a, then murmur3's finish, so songs that differ in one digit land far apart.
@@ -110,7 +113,7 @@ export function reshuffle (order, seed, ref = order.now) {
   const now = [order.now, ...[...order.back].reverse()].find(s => sameFile(ref, s)) || bare(ref)
   // a queued song is not of the list: the order goes on from the last one of the list that was played
   const at = now.q ? order.back.findLast(s => !s.q) || order.at : now
-  return { ...order, seed, first: at.id, heard: [at.id], at, now, ahead: [], lost: false }
+  return { ...order, seed, first: at.id, heard: [at.id], at, now, ahead: ofQueue(order.ahead), lost: false }
 }
 /** The song `now` did not come: next and previous go on from it, though something else is in the element, if anything. */
 export const missed = (order, was) => ({ ...order, lost: (was && (was.lost?.id ? was.lost : was.now)) || true })
@@ -127,7 +130,8 @@ export const firstOf = (songs, seed, shuffle) => shuffle ? byPlace(songs, seed)[
 export const continues = (a, b) => !!a && !!b && a.picks === b.picks
 
 /**
- * After the song that plays. -> { song, order, queue, gone } | null. Repeat one is not looked at: it is only for a song that
+ * After the song that plays. -> { song, order, queue, gone } | null; song: null when nothing follows and only the queue has
+ * changed. Repeat one is not looked at: it is only for a song that
  * ended. has(song): true when it can be played, false when it is gone for good, 'away' when it may come back. Asked of queued
  * songs and of those gone back to, which need not be in the list. queue: without the song taken and those gone for good,
  * gone: how many those are; one that is away is passed over and stays.
@@ -143,14 +147,16 @@ export function next (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
     if (there === 'away') keep.push(to); else gone++
   }
   while (ahead.length) {
-    const to = ahead.pop()
-    if (has(to) === true) return go(to)
+    const to = ahead.pop(); const there = has(to)
+    if (there === true) return go(to)
+    if (to.q) { if (there === 'away' && keep.length < QUEUE_MAX) keep.push(to); else gone++ }
   }
+  const end = () => gone ? { song: null, gone, queue: keep, order: { ...order, ahead } } : null
   const list = passOf(songs, order, shuffle)
   const at = list.findIndex(s => s.id === order.at.id)
   if (!shuffle) {
     const to = at < 0 ? null : list[at + 1] || (repeat === 'all' ? list[0] : null)
-    return to && go(to, { at: bare(to) })
+    return to ? go(to, { at: bare(to) }) : end()
   }
   const heard = new Set(order.heard)
   const fresh = s => !heard.has(s.id)
@@ -166,7 +172,7 @@ export function next (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
     const s = other || to
     return go(s, { at: other ? order.at : bare(to), heard: [...order.heard, s.id] })
   }
-  if (repeat !== 'all' || !list.length) return null
+  if (repeat !== 'all' || !list.length) return end()
   // round again in a new order, not beginning with the song just heard
   const seed = place(order.seed, 'again')
   const [a, b = a] = byPlace(songs, seed)
@@ -174,10 +180,10 @@ export function next (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
   return go(first, { seed, first: first.id, heard: [first.id], at: bare(first) })
 }
 
-/** Before the song that plays: what was played, then in album order the song above it. -> { song, order, queue } | null */
+/** Before the song that plays: what was played, then in album order the song above it. The queue never gets longer than QUEUE_MAX. -> { song, order, queue } | null */
 export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, has = inside(songs), queue = []) {
   const back = [...order.back]
-  const again = order.now.q ? { queue: [order.now, ...queue], ahead: order.ahead } : { queue, ahead: [...order.ahead, order.now] }
+  const again = order.now.q && queue.length < QUEUE_MAX ? { queue: [order.now, ...queue], ahead: order.ahead } : { queue, ahead: [...order.ahead, order.now] }
   const go = (song, ahead, moved) => ({ song, queue: again.queue, order: { ...order, ...moved, ahead, back, now: bare(song) } })
   while (back.length) {
     const was = back.pop()
@@ -186,7 +192,7 @@ export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
   if (shuffle) return null
   const at = songs.findIndex(s => s.id === order.now.id)
   const to = at > 0 ? songs[at - 1] : at === 0 && repeat === 'all' && songs.length > 1 ? songs.at(-1) : null
-  return to && go(to, [], { at: bare(to) })
+  return to && go(to, ofQueue(order.ahead), { at: bare(to) })
 }
 
 /**
@@ -195,12 +201,14 @@ export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
  * nothing any more. A song that never played, on its way or missed, does not get into `back`. seconds: how far into it; ended: it had played out.
  * -> null: nothing
  * gone: how many queued songs left because they cannot be played any more.
- *    { again: true, play, order, queue, gone }: the same song from its beginning; play: start it, else leave it paused or playing
+ *    { again: true, play, order, queue, gone, song }: the same song from its beginning; play: start it, else leave it paused or
+ *      playing; song: the entry it is now, when the order went on
+ *    { order, queue, gone }: nothing to play, only the queue has changed
  *    { song, order, queue, gone, fresh }: this song; fresh: from its beginning, wherever it was left some other time. In album
  *      order such a song goes on where it was left, as it always did; a queued one starts at its beginning.
  */
 export function step (why, { songs, order, queue = [], modes, loading = false, seconds = 0, ended = false, has }) {
-  const again = (play, to = { order, queue }) => ({ again: true, play, order: to.order, queue: to.queue, gone: to.gone || 0 })
+  const again = (play, to = { order, queue }) => ({ again: true, play, order: to.order, queue: to.queue, gone: to.gone || 0, ...(to.song && { song: to.song }) })
   if (why === 'end' && loading) return null
   if (why === 'end' && modes.repeat === 'one') return again(true)
   const unheard = loading || !!order.lost
@@ -208,6 +216,7 @@ export function step (why, { songs, order, queue = [], modes, loading = false, s
   if (why === 'previous' && !loading && restarts(seconds)) return again(ended)
   const to = (why === 'previous' ? prev : next)(songs, order, modes, has, queue)
   if (!to) return why === 'previous' && !unheard ? again(ended) : null
+  if (!to.song) return { order, queue: to.queue, gone: to.gone }
   if (!unheard && sameFile(to.song, order.now)) return again(true, to)
   if (unheard) to.order = { ...to.order, lost: false, back: why === 'previous' ? to.order.back : order.back }
   return { ...to, fresh: !!to.song.q || modes.shuffle || modes.repeat !== 'off' }
@@ -218,7 +227,7 @@ export function upcoming (songs, order, modes, n, has) {
   const out = []
   while (out.length < n) {
     const to = next(songs, order, modes, has)
-    if (!to) break
+    if (!to?.song) break
     out.push(to.song)
     order = to.order
   }
