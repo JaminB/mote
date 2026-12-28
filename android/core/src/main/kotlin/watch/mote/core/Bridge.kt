@@ -1,11 +1,14 @@
 package watch.mote.core
 
-/** The native library's functions (host-interface: "Functions"). Blocking; none may run on the main thread but [status]. */
+/**
+ * The native library's functions (host-interface: "Functions"). Blocking; none may run on the main thread but [status].
+ * Null: the library broke, or there was no memory for an answer.
+ */
 interface BridgeLib {
-  fun start(config: String): String
-  fun stop(): String
-  fun status(): String
-  fun waitForChange(seq: Long): String
+  fun start(config: String): String?
+  fun stop(): String?
+  fun status(): String?
+  fun waitForChange(seq: Long): String?
 }
 
 /** Where the bridge answers. In memory only; toString says nothing, so that no log line and no error can. */
@@ -50,7 +53,8 @@ sealed interface Started {
   data class Failed(val code: String, val message: String) : Started
 
   companion object {
-    fun read(answer: String): Started {
+    fun read(answer: String?): Started {
+      if (answer == null) return Failed("panic", "")
       val a = Json.readObject(answer) ?: return Failed("answer", "")
       if (a["v"] != 1L) return Failed("answer", "")
       val error = a["error"] as? Map<*, *>
@@ -108,7 +112,7 @@ class BridgeKeeper(private val library: () -> BridgeLib, private val config: () 
     var seq = -1L
     var ran = false
     while (true) {
-      val s = Json.readObject(l.waitForChange(seq))
+      val s = l.waitForChange(seq)?.let(Json::readObject)
       val next = s?.get("seq") as? Long
       val runs = runs(s)
       if (ran && !runs) gone()

@@ -25,7 +25,7 @@ private class FakeLib(var answers: List<String> = emptyList()) : BridgeLib {
   }
   override fun stop(): String { calls += "stop"; state = "stopped"; return """{"v":1,"ok":true}""" }
   val changes = ArrayDeque<String>()
-  override fun waitForChange(seq: Long) = changes.removeFirstOrNull()?.also { calls += "after $seq" } ?: ""
+  override fun waitForChange(seq: Long) = changes.removeFirstOrNull()?.also { calls += "after $seq" }
   override fun status() = """{"v":1,"seq":1,"state":"$state","port":null,"error":null}"""
 }
 
@@ -63,6 +63,7 @@ class BridgeTest {
     assertEquals(43117, r.pairing.port)
     assertEquals(TOKEN, r.pairing.token)
     assertEquals(Started.Failed("busy", "words"), Started.read(failed("busy")))
+    assertEquals(Started.Failed("panic", ""), Started.read(null))
     assertEquals(Started.Failed("busy", ""), Started.read("""{"v":1,"ok":false,"error":{"code":"busy"}}"""))
   }
 

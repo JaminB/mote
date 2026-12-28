@@ -4,8 +4,8 @@ package watch.mote.bridge
 object NativeBridge {
   init { System.loadLibrary("mote_bridge_jni") }
 
-  external fun start(config: String): String
-  external fun stop(): String
-  external fun status(): String
-  external fun waitForChange(seq: Long): String
+  external fun start(config: String): String?
+  external fun stop(): String?
+  external fun status(): String?
+  external fun waitForChange(seq: Long): String?
 }
