@@ -579,6 +579,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 system's table of connections, looked at twice; on Windows the process must be older than the
                 connection (numbers are given again); whatever cannot be read is a refusal (tested, on Windows by
                 its own CI job); and whether the bridge itself runs with more rights than a user
+                browser.rs opens the page's link: only http(s) on Windows, by ShellExecuteEx itself (the crate `open` would
+                start a hidden PowerShell); that crate elsewhere (tested, on Windows by the same CI job)
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
                 never waited for, the last known value or null (tested)
