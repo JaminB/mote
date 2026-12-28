@@ -1119,17 +1119,17 @@ view.addEventListener('click', ev => {
 const rowMenuEl = $('#row-menu')
 const ROW = { menu: null } // { btn, k: its focus key }
 const ROW_ACTS = { 'play-next': t => queueSong(t.ref, true), 'queue-add': t => queueSong(t.ref), 'list-add': t => chooseList([namedSong(t.ref, t)], t.title) }
-// more: { k: its focus key, menu: what else rowMenu is told, acts: { [id]: what an entry does } }, for a row with more to offer
-const rowMenuBtn = (t, more = {}) => {
-  const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t, more), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k: more.k || 'm:' + key(t.ref.h, t.ref.i) } })
+// ctx: what rowMenu is told of the row, and acts: { [id]: what an entry does here instead }. k: the button's focus key
+const rowMenuBtn = (t, ctx, k = 'm:' + key(t.ref.h, t.ref.i)) => {
+  const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t, ctx), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k } })
   return b
 }
-function openRowMenu (btn, t, more) {
+function openRowMenu (btn, t, ctx = { kind: 'song' }) {
   closeRowMenu(false)
-  const list = rowMenu({ kind: 'song', queueFull: S.queue.length >= PO.QUEUE_MAX, ...more.menu })
+  const list = rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX })
   ROW.menu = { btn, k: btn.dataset.k }
   btn.setAttribute('aria-expanded', 'true')
-  const act = a => { if (a.why) return; closeRowMenu(); (more.acts?.[a.id] || ROW_ACTS[a.id])(t) }
+  const act = a => { if (a.why) return; closeRowMenu(); (ctx.acts?.[a.id] || ROW_ACTS[a.id])(t) }
   rowMenuEl.replaceChildren(
     h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
     h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why)))))
@@ -3437,8 +3437,11 @@ function playlistRow ({ id, name, songs }, r) {
     album ? h('a', { class: 'al', href: href.album(album.artistId, album.id), data: { k: 'al:' + r.id } }, album.title) : h('span', { class: 'al' }),
     h('time', { class: 'dur' }, r.dur ? fmtTime(r.dur) : ''),
     rowMenuBtn({ title: r.title, ref: { h: r.h, i: r.i } }, {
-      k: 'm:' + r.id,
-      menu: { plays: plays(r), album: !!album, artist: !!album, list: { name, first: r.at === 0, last: r.at === songs.length - 1 } },
+      kind: 'song',
+      plays: plays(r),
+      album: !!album,
+      artist: !!album,
+      list: { name, first: r.at === 0, last: r.at === songs.length - 1 },
       acts: {
         'list-add': () => chooseList([{ h: r.h, i: r.i, title: r.title, artist }], r.title),
         'go-album': () => { location.hash = href.album(album.artistId, album.id) },
@@ -3447,7 +3450,7 @@ function playlistRow ({ id, name, songs }, r) {
         'move-down': () => moveEntry(id, r.id, 1),
         'list-remove': () => dropEntry(id, r.id)
       }
-    }))
+    }, 'm:' + r.id))
   return row
 }
 // By its id, not its place: the list may have changed since the menu was opened.
