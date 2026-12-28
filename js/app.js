@@ -6310,7 +6310,7 @@ function readyNext () {
   if (Date.now() - readyAt < 1000) return
   readyAt = Date.now()
   const { paused, duration, buffered } = audio
-  const may = mayLoad({ device: DEVICE, hidden: document.hidden, book: !!dk?.book, converting: !!dc, paused, at: audio.currentTime, duration, rate: audio.playbackRate, buffered, fade: fadeOf(lib.pref('fade')) })
+  const may = mayLoad({ device: DEVICE, hidden: document.hidden || away, book: !!dk?.book, converting: !!dc, paused, at: audio.currentTime, duration, rate: audio.playbackRate, buffered, fade: fadeOf(lib.pref('fade')) })
   const to = may ? songAfter() : null
   if (!to) return decks.drop()
   const t = S.live.get(to.h)
@@ -6347,7 +6347,7 @@ function dropNext () {
 }
 
 /* ---- songs that run into each other (fader.js; when and how loud: fades.js; the two elements: decks.js) ---- */
-const awayPhone = () => document.hidden && (DEVICE === 'android' || DEVICE === 'ios')
+const awayPhone = () => (document.hidden || away) && (DEVICE === 'android' || DEVICE === 'ios')
 const fader = createFader(decks, fadeDock({
   S,
   around,
@@ -6357,7 +6357,7 @@ const fader = createFader(decks, fadeDock({
   book: () => dk?.book,
   converting: () => dc,
   away: awayPhone,
-  hidden: () => document.hidden,
+  hidden: () => document.hidden || away,
   setting: () => fadeOf(lib.pref('fade')),
   step: song => stepSong('end', song),
   pause: () => pauseAudio(),
@@ -6689,7 +6689,7 @@ function viewingNext () {
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
-const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; keepPlaces(); updateViewing() }, seen: () => { away = false } })
+const tellNow = nowLine && createNow(nowLine, { pause: rest, leave: () => { away = true; fader.end(); decks.drop(); keepPlaces(); updateViewing() }, seen: () => { away = false } })
 // The user's stop in the app's notification: also a film or a song that is still being fetched, held or converted must not begin.
 let restedAt = 0
 function rest () {
