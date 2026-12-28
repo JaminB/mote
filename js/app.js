@@ -36,7 +36,7 @@ import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealt
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
-  ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
+  ACTION, completeHere, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
 import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
@@ -47,7 +47,7 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
 } from './nearby.js'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, howLines, TEXT as LTEXT } from './playlink.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
@@ -1536,14 +1536,14 @@ function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } 
 }
 // Why a torrent another Mote lists is not played from it (a bridge that says so: `/state` `fromMotes.why`), kept up by
 // updateLive's tick. Empty and hidden otherwise.
-function whyNotLine (hh) {
-  const el = h('p', { class: 'small whynot', data: { wn: hh }, hidden: true })
+function whyNotLine (hh, i = null) { // i: the one file it is about
+  const el = h('p', { class: 'small whynot', data: { wn: hh, ...(i == null ? {} : { wi: String(i) }) }, hidden: true })
   paintWhyNot(el)
   return el
 }
 function paintWhyNot (el) {
   const hh = el.dataset.wn
-  const w = engine.mode === 'bridge' ? whyNot(cacheTorrent(hh)?.fromMotes, listerOf(R.list, R.listings, hh)) : null
+  const w = engine.mode === 'bridge' ? whyNot(cacheTorrent(hh)?.fromMotes, listerOf(R.list, R.listings, hh), completeHere(cacheTorrent(hh), el.dataset.wi ? +el.dataset.wi : null)) : null
   const sig = JSON.stringify(w)
   if (el.dataset.sig === sig) return
   el.dataset.sig = sig; el.hidden = !w
@@ -1552,7 +1552,7 @@ function paintWhyNot (el) {
 async function whyNotAct (id, hh) {
   if (id === 'how') { confirmBox(LTEXT.howAsk, howLines(listerOf(R.list, R.listings, hh)).map(t => h('p', {}, t)), []); return }
   if (id === 'on') try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info) } catch (e) { toast(e.message || 'not saved', 'bad') }
-  if (id === 'again') await Promise.all(R.list.filter(x => R.listings.get(x.id)?.torrents.some(t => t.infoHash === hh)).map(x => askListing(x.id)))
+  if (id === 'again') await Promise.all(againOf(R.list, R.listings, R.status, hh, cacheTorrent(hh)?.fromMotes?.why).map(x => askListing(x.id)))
   await refreshCache(); paintWhyNots()
 }
 const paintWhyNots = () => { for (const el of view.querySelectorAll('[data-wn]')) paintWhyNot(el) }
@@ -2981,7 +2981,7 @@ function movieView (c, id) {
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(lineItem(mv))),
         healthLine(first.h, { need: versionNeed(v), local: !!refMark(first.h, first.i) }),
-        whyNotLine(first.h),
+        whyNotLine(first.h, v.parts.length === 1 ? first.i : null),
         mediaAbout('movie', mv),
         ...movieState(mv),
         // a source's words, unless what was looked up goes first (mediaAbout shows them then, after its own)

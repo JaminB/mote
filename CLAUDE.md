@@ -292,7 +292,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `only` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` / `late_counts` /
    `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `pick` / `Motes::attach` and `Motes::piece` (`piece_ok` before librqbit gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
-   `peer_given` / `step` / `why` / `list_due` / `list_backoff` / `Motes::silenced` / `slowest_needed` / `geometry_of` /
+   `peer_given` / `step` / `why` / `no_list` / `list_due` / `list_backoff` / `Motes::silenced` / `slowest_needed` / `geometry_of` /
    `Pull::forget_host` / `Motes::forgotten_since` / `Motes::back` in `relay_pull.rs`, the local peer's
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in

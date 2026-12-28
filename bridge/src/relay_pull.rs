@@ -1418,13 +1418,24 @@ pub fn list_due(
     silenced: u32,
     now: u64,
 ) -> bool {
-    let waited = failed.is_none_or(|(_, until)| now >= until);
-    let since_asked = |ms: u64| asked.is_none_or(|t| now >= t + ms);
+    now >= list_at(known, asked, failed, silenced)
+}
+
+/// When `list_due` holds next.
+fn list_at(
+    known: Option<u64>,
+    asked: Option<u64>,
+    failed: Option<(u32, u64)>,
+    silenced: u32,
+) -> u64 {
+    let since_asked = |ms: u64| asked.map_or(0, |t| t + ms);
     if silenced > 0 {
-        return since_asked(list_backoff(silenced))
-            && (waited || failed.is_some_and(|(n, _)| n < LIST_QUICK));
+        let waited = failed.filter(|(n, _)| *n >= LIST_QUICK);
+        return since_asked(list_backoff(silenced)).max(waited.map_or(0, |f| f.1));
     }
-    since_asked(LIST_EVERY_MS) && waited && known.is_none_or(|k| now >= k + LIST_FRESH_MS)
+    since_asked(LIST_EVERY_MS)
+        .max(failed.map_or(0, |f| f.1))
+        .max(known.map_or(0, |k| k + LIST_FRESH_MS))
 }
 
 /// The wait after `fails` lists in a row could not be had from a bridge.
@@ -1516,6 +1527,20 @@ pub fn why<'a>(
     }
 }
 
+/// Whether some bridge's list could not be had and none of it is known from before: then nobody can
+/// say whether that bridge has a torrent (`fromMotes.why` `no-list`).
+pub fn no_list(known: &HashMap<String, Known>, fails: &HashMap<String, (u32, u64)>) -> bool {
+    fails.keys().any(|id| !known.contains_key(id))
+}
+
+/// The log's line for a list that could not be had: numbers and words only.
+fn no_list_line(fails: u32, wait_ms: u64) -> String {
+    format!(
+        "Motes: a paired bridge's list could not be had ({fails} in a row), a play asks again after {} s",
+        wait_ms / 1000
+    )
+}
+
 /// The bridges asked for a torrent's pieces: those whose last list said they lend and named it.
 pub fn lenders_of(known: &HashMap<String, Known>, hash: &Hash, hosts: &[Host]) -> Vec<Host> {
     hosts
@@ -1598,6 +1623,9 @@ pub struct Pull {
     asked: Mutex<HashMap<String, u64>>,
     /// Lists that could not be had: in a row, and not asked again before.
     list_fails: Mutex<HashMap<String, (u32, u64)>>,
+    /// Torrents asked for while a bridge had given no list in this run (`no_list`): only for these is
+    /// it said, never for a whole library.
+    unlisted: Mutex<HashSet<Hash>>,
     /// Torrents a prepare is under way for: a second request uses what is known, at once.
     preparing: Mutex<HashSet<Hash>>,
     /// The generation the newest list had, or not had, was asked for at.
@@ -1627,6 +1655,7 @@ impl Pull {
             known: Mutex::default(),
             asked: Mutex::default(),
             list_fails: Mutex::default(),
+            unlisted: Mutex::default(),
             preparing: Mutex::default(),
             tried: Mutex::default(),
             relisting: Mutex::default(),
@@ -1791,7 +1820,14 @@ impl Pull {
             let Ok((id, got)) = r else { continue };
             self.listed(id, got, since);
         }
-        let lenders = lenders_of(&self.known.lock().unwrap(), &hash, &hosts);
+        let (lenders, unlisted) = {
+            let k = self.known.lock().unwrap();
+            let unlisted = no_list(&k, &self.list_fails.lock().unwrap());
+            (lenders_of(&k, &hash, &hosts), unlisted)
+        };
+        if unlisted {
+            self.unlisted.lock().unwrap().insert(hash);
+        }
         if !attach_wanted(self.on(), false, lenders.len()) {
             self.motes.detach(&hash);
             return;
@@ -1838,12 +1874,29 @@ impl Pull {
             // one asked for later is in
             None if self.tried_since(&id, since + 1) => {}
             None => {
-                let mut f = self.list_fails.lock().unwrap();
-                let e = f.entry(id.clone()).or_insert((0, 0));
-                e.0 = e.0.saturating_add(1);
-                e.1 = self.now() + list_backoff(e.0);
-                drop(f);
-                self.tried.lock().unwrap().insert(id, since);
+                let (n, wait) = {
+                    let k = self.known.lock().unwrap();
+                    let a = self.asked.lock().unwrap();
+                    let mut f = self.list_fails.lock().unwrap();
+                    // taken away since the look above: `forget_host` waits for these locks, or was here
+                    if self.motes.forgotten_since(&id, since) {
+                        return;
+                    }
+                    let now = self.now();
+                    let e = f.entry(id.clone()).or_insert((0, 0));
+                    e.0 = e.0.saturating_add(1);
+                    e.1 = now + list_backoff(e.0);
+                    let at = list_at(
+                        k.get(&id).map(|k| k.at),
+                        a.get(&id).copied(),
+                        Some(*e),
+                        self.motes.silenced(&id),
+                    );
+                    let n = e.0;
+                    self.tried.lock().unwrap().insert(id, since);
+                    (n, at.saturating_sub(now))
+                };
+                logln!("{}", no_list_line(n, wait));
             }
         }
     }
@@ -1993,6 +2046,7 @@ impl Pull {
         self.given.lock().unwrap().remove(hash);
         self.had.lock().unwrap().remove(hash);
         self.used.lock().unwrap().remove(hash);
+        self.unlisted.lock().unwrap().remove(hash);
     }
 
     /// `let_go` of those not `loaded` and asked about by no play for `IDLE_MS` (from the tick: a play
@@ -2027,6 +2081,7 @@ impl Pull {
     ) -> serde_json::Value {
         let (pieces, bytes) = self.motes.counts(hash).unwrap_or((0, 0));
         let stand = self.motes.stand(hash);
+        let unlisted = self.unlisted.lock().unwrap().contains(hash);
         let why = {
             let known = self.known.lock().unwrap();
             let fails = self.list_fails.lock().unwrap();
@@ -2034,6 +2089,8 @@ impl Pull {
                 .iter()
                 .any(|(id, k)| k.lends && k.hashes.contains(hash) && fails.contains_key(id));
             let names = known.values().filter(|k| k.hashes.contains(hash));
+            let unnamed = names.clone().next().is_none();
+            let unlisted = unlisted && unnamed && self.on() && no_list(&known, &fails);
             // of one that refuses now, only what its list said (or did not) since
             let (failed, since) = if stand == Some(Stand::Barred) {
                 let mut of = self.motes.refusers(Some(hash));
@@ -2046,7 +2103,11 @@ impl Pull {
             } else {
                 (failed, false)
             };
-            why(names, private, self.on(), stand, failed, since)
+            if unlisted {
+                (!private()).then_some("no-list")
+            } else {
+                why(names, private, self.on(), stand, failed, since)
+            }
         };
         let attached = stand == Some(Stand::Holds);
         let (used, of) = attached
@@ -3337,6 +3398,7 @@ mod tests {
             "off-here",
             "unreachable",
             "not-held",
+            "no-list",
         ] {
             assert!(page.contains(&format!("case '{w}':")), "{w}");
         }
@@ -3388,6 +3450,72 @@ mod tests {
         pull.prepare(t.id.0, false, move || Some(g), vec![gone])
             .await;
         assert_eq!(word(&pull), "unreachable");
+    }
+
+    /// A bridge whose list was never had: a torrent asked for says so, no other does, not a private one,
+    /// not with the setting off, and no longer once its list is in or the bridge is taken away. The log's
+    /// line holds two numbers.
+    #[tokio::test]
+    async fn a_list_that_was_never_had_is_said_of_what_was_asked_for() {
+        let (t, other) = (three(), torrent(vec![f("o.bin", 20_000)], 16384, false));
+        let (port, _) = counting(false).await;
+        let gone = host("127.0.0.1", None, port, "p7654321", [7; 32]);
+        for end in ["list", "taken away", "let go"] {
+            let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+            let word = |t: &T, private: bool| {
+                pull.torrent_json(&t.id.0, || private, || None)["why"].clone()
+            };
+            assert!(word(&t, false).is_null(), "not asked for yet");
+            let g = (*geometry(&t)).clone();
+            pull.prepare(t.id.0, false, move || Some(g), vec![gone.clone()])
+                .await;
+            assert_eq!(word(&t, false), "no-list");
+            assert!(word(&t, true).is_null(), "private");
+            assert!(word(&other, false).is_null(), "nobody asked for it");
+            pull.set_on(false);
+            assert!(word(&t, false).is_null(), "off here");
+            pull.set_on(true);
+            assert_eq!(word(&t, false), "no-list");
+            match end {
+                // it does not name the torrent: nothing to say
+                "list" => pull.note_list(&gone.id, lends(&other).as_bytes()),
+                "taken away" => pull.forget_host(&gone.id),
+                _ => pull.let_go(&t.id.0),
+            }
+            assert!(word(&t, false).is_null(), "{end}");
+        }
+        // a lender left for its silence is asked again after its own wait, not after that of failed lists
+        let (at, failed) = (1_000_000, Some((3, 1_000_000 + list_backoff(3))));
+        assert_eq!(list_at(None, Some(at), failed, 1) - at, 60_000);
+        assert_eq!(list_at(None, Some(at), failed, 0) - at, 15 * 60_000);
+        // a list known from before is gone by, had again or not
+        let known = HashMap::from([("a".to_string(), Known::default())]);
+        let fails = |id: &str| HashMap::from([(id.to_string(), (1, 0))]);
+        assert!(!no_list(&known, &fails("a")));
+        assert!(no_list(&known, &fails("b")));
+        assert!(!no_list(&HashMap::new(), &HashMap::new()));
+        assert_eq!(
+            no_list_line(2, list_backoff(2)),
+            "Motes: a paired bridge's list could not be had (2 in a row), a play asks again after 300 s"
+        );
+    }
+
+    /// A bridge taken away while the answer of its list is being noted leaves no reason behind.
+    #[tokio::test]
+    async fn a_list_that_failed_of_a_bridge_taken_away_meanwhile_is_not_noted() {
+        let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+        let since = pull.generation();
+        let mut fails = pull.list_fails.lock().unwrap();
+        let p = pull.clone();
+        let noting = std::thread::spawn(move || p.listed("p1234567".into(), None, since));
+        // it has looked whether the bridge was taken away, and waits for the lock
+        std::thread::sleep(ms(200));
+        pull.motes().forget("p1234567");
+        fails.remove("p1234567");
+        drop(fails);
+        noting.join().unwrap();
+        assert!(pull.list_fails.lock().unwrap().is_empty());
+        assert!(pull.tried.lock().unwrap().is_empty());
     }
 
     /// A lender that had pieces refuses (404) while one is on its way: the cut piece counts as failed
@@ -4717,6 +4845,10 @@ mod tests {
         ] {
             let got = list_due(known, asked, failed, silenced, now);
             assert_eq!(got, want, "{why}: {silenced}");
+            // the log's wait is this one, to the millisecond
+            let at = list_at(known, asked, failed, silenced);
+            assert!(list_due(known, asked, failed, silenced, at), "{why}");
+            assert!(at == 0 || !list_due(known, asked, failed, silenced, at - 1));
         }
         let t = three();
         let other = torrent(vec![f("o.bin", 20_000)], 16384, false);
