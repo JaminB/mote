@@ -41,7 +41,7 @@ import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength,
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openAtStart } from './idb.js'
 import { handedText, handedTorrent } from './handed.js'
-import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
+import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
 import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, pushedLine, gripKey, songsOfRows, keepPlace, standAt, idsAfter, spareNo, everyEntry } from './listview.js'
@@ -8435,15 +8435,26 @@ function drawThrough () {
 const APP = { channel: channelFor(window, 'update'), state: updateState(null) }
 const appHeard = v => { APP.state = updateState(v); showBridge({ quiet: true }) }
 if (APP.channel) watchUpdate(APP.channel, appHeard)
-const askApp = call => APP.channel.ask(call).then(appHeard, e => appHeard({ ...APP.state, phase: 'failed', error: e.message }))
+const askApp = (call, args) => APP.channel.ask(call, args).then(appHeard, e => appHeard({ ...APP.state, phase: 'failed', error: e.message }))
+// Installing ends Mote: what is not written yet goes to disk first, and what plays here is said, also a film that only loads or converts.
+async function pressApp (call) {
+  if (call !== 'update.install') return askApp(call)
+  await lib.flush().catch(() => {})
+  return askApp(call, { busy: goesOn() })
+}
 function hostUpdateRow () {
   const r = appUpdateRow(HOST, APP.state)
   return [
     h('h3', { class: 'bh3' }, 'updates'),
     h('p', { class: 'small' }, r.line, r.link && [' ', extLink(r.link.href, r.link.text)]),
     APP.channel && r.button && h('div', { class: 'actions' },
-      h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: r.busy || null, onclick: () => askApp(r.button.call) }, r.button.label),
-      h('span', { class: 'small', role: 'status' }, r.text))
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: r.busy || null, onclick: () => pressApp(r.button.call) }, r.button.label),
+      h('span', { class: 'small', role: 'status' }, r.text)),
+    APP.channel && r.auto && h('div', { class: 'bfield', data: { pad: 'no' } },
+      h('label', { class: 'opt', for: 'br-auto' },
+        h('input', { id: 'br-auto', type: 'checkbox', checked: r.auto.on || null, data: { k: 'br-auto' }, 'aria-describedby': 'br-auto-n', onchange: ev => askApp('update.auto', { on: ev.target.checked }) }), AUTO_LABEL),
+      h('small', { id: 'br-auto-n' }, r.auto.note)),
+    APP.channel && r.last && h('p', { class: 'small' }, r.last)
   ]
 }
 

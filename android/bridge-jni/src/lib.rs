@@ -1,14 +1,17 @@
-//! What Mote's Android app calls (`object NativeBridge` in `watch.mote.bridge`): `mote_bridge::host` and nothing
-//! else. The texts and the rules are `bridge/src/host.rs`'s. A panic never reaches Java: it is caught here and
+//! What Mote's Android app calls (`object NativeBridge` in `watch.mote.bridge`): `mote_bridge::host`, one question to
+//! `mote_bridge::signature`, and nothing else. The texts and the rules are `bridge/src/host.rs`'s. A panic never reaches Java: it is caught here and
 //! told as any failure. `null` comes back only when Java cannot make the text, with no memory left for it.
 
 use jni::{
     errors::{LogErrorAndDefault, Result},
-    objects::{JObject, JString},
-    sys::jlong,
+    objects::{JByteArray, JObject, JString},
+    sys::{jboolean, jlong},
     Env, EnvUnowned,
 };
-use mote_bridge::host::{self, Host};
+use mote_bridge::{
+    host::{self, Host},
+    signature,
+};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 // The bridge's release profile is "abort", which would end the app with the bridge.
@@ -66,4 +69,28 @@ pub extern "system" fn Java_watch_mote_bridge_NativeBridge_waitForChange<'l>(
     seq: jlong,
 ) -> JString<'l> {
     answer(env, move |_| Ok(HOST.wait_for_change(seq)))
+}
+
+/// Is `text` signed by one of `keys` (as in android/release-keys.txt)? Anything odd, a panic too, is a no. Android itself
+/// knows such signatures only from version 13 on. Needs no bridge that runs.
+#[no_mangle]
+pub extern "system" fn Java_watch_mote_bridge_NativeBridge_verify<'l>(
+    mut env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+    keys: JString<'l>,
+    text: JByteArray<'l>,
+    signed: JByteArray<'l>,
+) -> jboolean {
+    env.with_env(|env| -> Result<jboolean> {
+        let keys = signature::keys(&keys.try_to_string(env)?);
+        let (text, signed) = (
+            env.convert_byte_array(&text)?,
+            env.convert_byte_array(&signed)?,
+        );
+        let yes = catch_unwind(AssertUnwindSafe(|| {
+            signature::verify(&keys, &text, &signed)
+        }));
+        Ok(yes.unwrap_or(false))
+    })
+    .resolve::<LogErrorAndDefault>()
 }

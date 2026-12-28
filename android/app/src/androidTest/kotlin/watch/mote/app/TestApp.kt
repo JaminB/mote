@@ -20,6 +20,13 @@ class TestRunner : AndroidJUnitRunner() {
 class TestApp : MoteApp() {
   // `-e bridge real`: the native library, for RealBridgeTest
   override fun library(): BridgeLib = if (InstrumentationRegistry.getArguments().getString("bridge") == "real") super.library() else FakeBridge
+
+  // a test build has no updater: only a test of it (src/androidTestGithub) puts one in, before the screen is there
+  override fun makeExtras(): Extras? = extrasFor?.invoke(this) ?: super.makeExtras()
+
+  companion object {
+    @Volatile var extrasFor: ((MoteApp) -> Extras?)? = null
+  }
 }
 
 /** NOT the bridge: a loopback server that knows one address, to prove how the page reaches one from the WebView. */
