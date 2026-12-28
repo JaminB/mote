@@ -7,6 +7,7 @@ import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
 import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
+import { refuses as refusesPage } from './oldbridge.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
@@ -95,6 +96,14 @@ export function pair (port, token) {
 }
 export const forgetPairing = () => { localStorage.removeItem(KEY); cfg = null }
 export const paired = () => !!localStorage.getItem(KEY)
+
+/** The paired bridge answers, but not this address: one from before 0.10.1, at mote.watch (oldbridge.js). */
+export function refuses () {
+  let saved
+  try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* as in probe */ }
+  if (!saved) return Promise.resolve(false)
+  return refusesPage({ host: location.hostname, root: `http://127.0.0.1:${saved.port}/`, token: saved.token, get: (url, o) => fetch(url, o) })
+}
 
 let looking = null // gives up the look under way
 // Open the SSE channel; resolves true if a bridge answers within ms. may(): asked when it answers, may it take over now?
