@@ -214,6 +214,10 @@ const ridge = picture({
 })
 
 export const VISUALS = Object.entries({ words, tiles, bars, disc, ridge }).map(([id, draw]) => ({ id, name: id, draw }))
+/** The choice that moves nothing: the cover as it stands. It is what one gets without choosing. */
+export const COVER = 'cover'
+/** chosen: the preference; off: a picture given up for this song; list: the pictures there are. -> the id to show */
+export const pictureOf = (chosen, { off = null, list = VISUALS } = {}) => chosen !== off && list.some(v => v.id === chosen) ? chosen : COVER
 
 /**
  * What a picture may cost: over 12 ms a frame to draw, or under 25 frames a second whoever is slow (what is drawn is painted
@@ -241,11 +245,11 @@ const SETTLE = 2 // seconds it goes on after a pause: the bars come down
 /**
  * canvas: any, sized by the page's CSS. visuals(): the pictures there are. song(): { key, title, artist, album, art, pal }.
  * state(): { shown, playing, at, dur }. read(): the sound (soundtap.js) or null. still(): reduced motion, one picture per song.
- * strong(): the system asks for more contrast.
+ * strong(): the system asks for more contrast. failed(id, slow): a picture was given up for this song, broken or too slow.
  * frame, cancel, now, ratio: the browser's requestAnimationFrame, cancelAnimationFrame, performance.now, devicePixelRatio.
  * -> { show(id), wake(), stop() }. It stops by itself when there is nothing to move; wake() after anything has changed.
  */
-export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, strong = () => false, frame, cancel, now, ratio = () => 1 }) {
+export function createStage ({ canvas, visuals = () => VISUALS, song, state, read = () => null, still = () => false, strong = () => false, failed = () => {}, frame, cancel, now, ratio = () => 1 }) {
   const c = canvas.getContext('2d')
   let spend = createBudget()
   let budget = { scale: 1, every: 1 }
@@ -283,7 +287,8 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
       const face = [id, on.key, on.title, on.artist, on.album, w, h, ratio(), on.pal.a, on.pal.b].join('|')
       if (face !== drawn || on.art !== art) { own = { key: on.key }; t = 12.3; paint(v, w, h, stillFrame(), on) }
       drawn = face; art = on.art
-      return stop()
+      stop()
+      return broken === v ? failed(v.id, false) : undefined
     }
     drawn = ''
     if (last != null && ++count % budget.every) return next()
@@ -305,7 +310,7 @@ export function createStage ({ canvas, visuals = () => VISUALS, song, state, rea
       broken = v
       ground(c, canvas.width, canvas.height, on.pal)
     }
-    if (broken === v) return stop()
+    if (broken === v) { stop(); return failed(v.id, budget.off) }
     if (rest < SETTLE) next(); else stop()
   }
   return {

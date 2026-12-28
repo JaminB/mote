@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BANDS, FFT, WAVE, calm, clockForm, newCalm, pace, steady } from '../js/spectrum.js'
 import { PLAIN, contrast, paletteOf, stronger, tint } from '../js/palette.js'
-import { VISUALS, createBudget, createStage, picture } from '../js/visuals.js'
+import { COVER, VISUALS, createBudget, createStage, picture, pictureOf } from '../js/visuals.js'
 import { FLASH_AREA, cover, flashing, gridCanvas } from './flash.js'
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -196,6 +196,16 @@ it('words begin where they are read from, and cover the width as they go round',
   }
 })
 
+it('the cover is what one gets: without a choice, with one that is not there any more, or given up for this song', () => {
+  for (const chosen of [null, undefined, 'gone', 'cover', 3]) expect(pictureOf(chosen)).toBe(COVER)
+  for (const { id } of VISUALS) {
+    expect(pictureOf(id)).toBe(id)
+    expect(pictureOf(id, { off: id })).toBe(COVER)
+    expect(pictureOf(id, { off: 'other' })).toBe(id)
+  }
+  expect(VISUALS.map(v => v.id)).not.toContain(COVER)
+})
+
 describe('the budget', () => {
   it('halves the resolution, then the rate, and only after 30 slow frames', () => {
     const add = createBudget()
@@ -232,11 +242,11 @@ describe('the stage', () => {
     const c = { ...gridCanvas(10, 10), save () {}, restore () {}, setTransform () {} }
     const canvas = { clientWidth: 400, clientHeight: 300, width: 0, height: 0, getContext: () => c }
     const at = { shown: true, playing: true, at: 0, dur: 100 }
-    const on = { now: song, still: false, strong: false, sound: null, cost: 0 }
+    const on = { now: song, still: false, strong: false, sound: null, cost: 0, failed: [] }
     let asked = null; let time = 0; let clock = 0; const seen = []
     const draw = (c, w, h, f, t, s, song) => { s.n = (s.n || 0) + 1; seen.push({ w, h, f, t, n: s.n, title: song.title, a: song.pal.a }); clock += on.cost }
     const visuals = [{ id: 'one', name: 'one', draw }, { id: 'two', name: 'two', draw }, { id: 'bad', name: 'bad', draw () { throw new Error('broken') } }]
-    const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, strong: () => on.strong, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
+    const stage = createStage({ canvas, visuals: () => visuals, song: () => on.now, state: () => at, read: () => on.sound, still: () => on.still, strong: () => on.strong, failed: (id, slow) => { on.failed.push([id, slow]) }, frame: fn => { asked = fn; return 1 }, cancel: () => { asked = null }, now: () => clock, ...more })
     const run = (n = 1) => { let k = 0; for (; k < n && asked; k++) { const fn = asked; asked = null; fn(time += 1000 / 60) } return k }
     return { c, canvas, at, on, seen, stage, run, asleep: () => !asked }
   }
@@ -317,6 +327,7 @@ describe('the stage', () => {
     s.stage.show('bad'); s.run(5)
     expect(s.asleep()).toBe(true)
     expect(s.c.fillStyle).toBe(PLAIN.bg)
+    expect(s.on.failed).toEqual([['bad', false]])
     s.stage.show('one'); s.run(5)
     expect(s.seen).toHaveLength(5)
     s.stage.show('nothing'); s.run(5)
@@ -337,6 +348,7 @@ describe('the stage', () => {
     s.stage.show('one'); s.run(1000)
     expect(s.asleep()).toBe(true)
     expect(s.seen.length).toBeLessThan(200)
+    expect(s.on.failed).toEqual([['one', true]])
     expect(warn).toHaveBeenCalledTimes(1)
     s.stage.wake(); const n = s.seen.length; s.run(5)
     expect(s.seen).toHaveLength(n)

@@ -15,6 +15,9 @@ import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
+import { COVER, VISUALS, createStage, pictureOf } from './visuals.js'
+import { canCapture, createTap } from './soundtap.js'
+import { paletteOf } from './palette.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
 import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
@@ -1128,6 +1131,7 @@ const ROW_ACTS = {
   share: t => openShare(t.ref.h, t.ref.i, audio.currentTime > 5 ? audio.currentTime : 0),
   download: t => saveFile(t.ref.h, t.ref.i),
   speed: () => pickRate(),
+  hear: () => { lib.setPref('hear', hearOn() ? 0 : null); toast(hearOn() ? 'The picture follows the sound' : 'The picture goes by the song’s clock'); lookStage() },
   stop: () => onItsWay() ? cancelOpening() : stopAudio()
 }
 // ctx: what rowMenu is told of the row, and acts: { [id]: what an entry does here instead }. k: the button's focus key
@@ -5153,6 +5157,7 @@ function closeTheater (navigate) {
   const idx = tv?.idx; const shown = tv?.hash
   disposeTheater()
   theater.hidden = true; theater.replaceChildren()
+  lookStage()
   theater.classList.remove('fill') // a remote's fill is for this video: the next one opens with its controls
   placeAsk()
   document.body.style.overflow = ''
@@ -5434,9 +5439,11 @@ DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('fu
 /* the playing view: the dock's full screen for music (playing.js). Its parts stay for the whole visit, so a new song neither
    takes the focus nor clears the stage; the dock's own parts are its foot */
 const PV = { on: false, rest: false, guard: false, quiet: false, input: 0, timer: 0, at: '', song: '', cover: null, img: null }
-PV.src = h('h2', { class: 'pvsrc', dir: 'auto' })
+PV.src = h('p', { class: 'pvsrc', dir: 'auto' })
+PV.picks = [{ id: COVER, name: 'cover' }, ...VISUALS].map(({ id, name }) => h('button', { type: 'button', 'aria-pressed': 'false', data: { pic: id }, onclick: () => choosePicture(id) }, name))
+PV.vis = h('div', { class: 'pvvis', role: 'group', 'aria-label': 'Picture' }, PV.picks)
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
-PV.head = h('div', { class: 'pvhead' }, PV.src, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
+PV.head = h('div', { class: 'pvhead' }, PV.vis, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
 PV.full = h('canvas', { hidden: true }) // the embedded cover in full, over the small one
 PV.pic = h('div', { class: 'pvcover', hidden: true }, PV.full)
 PV.words = { artist: h('div', { class: 'pvw artist', dir: 'auto' }), title: h('div', { class: 'pvw title', dir: 'auto' }), album: h('div', { class: 'pvw album', dir: 'auto' }) }
@@ -5446,12 +5453,12 @@ PV.panel = h('aside', { class: 'pvqueue', 'aria-label': 'Queue', tabindex: '-1',
 PV.menu = ib('more', 'More', () => ROW.menu?.btn === PV.menu ? closeRowMenu() : playingMenu(), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
 PV.add = ib('listadd', 'Add to playlist', () => { const s = songNow(); if (s) { const song = namedSong({ h: s.h, i: s.i }); chooseList([song], song.title || 'this song') } }, { 'aria-haspopup': 'dialog' })
 PV.more = h('div', { class: 'pvmore' }, PV.add, PV.menu)
-const PV_PARTS = [PV.head, PV.stage, PV.panel, PV.more]
+const PV_PARTS = [PV.head, PV.stage, PV.panel, PV.src, PV.more]
 for (const el of PV_PARTS) el.classList.add('pvpart')
 dock.append(...PV_PARTS)
 function fillDock (...kids) {
   for (const el of [...dock.children]) if (!PV_PARTS.includes(el)) el.remove()
-  PV.more.before(...kids)
+  PV.src.before(...kids)
 }
 
 // The file asked for is the one in the dock, or another file of the book in it.
@@ -5486,7 +5493,7 @@ function drawOpening () {
   if (SB) { mediaKey('previoustrack', () => stepAudio(-1)); mediaKey('nexttrack', () => stepAudio(1)) } // a song that never comes is left with them, too
   fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
-    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.eq, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
     h('div', { class: 'ctl' }, SB?.shuffle, SB?.prev, ib('play', 'Loading', null, { cls: 'go', disabled: true }), SB?.fwd, SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
   dock.classList.toggle('book', !!book)
@@ -5527,12 +5534,15 @@ function dockFacts () {
     convert: dc && !o ? { ...dc.fx, want: convWant() } : null
   }
 }
+// The three small bars before the title and in the song's row move while it sounds. They say that it plays, not what is heard.
+function drawSounds () { document.body.classList.toggle('sounding', !!SB && dockOn() && !onItsWay() && !DS.busy) }
 function drawState () {
   if (dock.hidden || (!S.play && !S.opening)) return
   const r = dockState(dockFacts())
   if (r.busy && !DS.busy) DS.recvAt = Date.now() // a stall is counted from when the wait began
   const turned = r.busy !== DS.busy
   DS.busy = r.busy
+  drawSounds()
   if (turned) restSoon() // a stall brings the rows back: they say what it waits for
   dock.classList.toggle('busy', r.busy)
   DS.box.classList.toggle('warn', r.warn)
@@ -5598,21 +5608,24 @@ function dressFull () {
       LAYERS.shut(leaveView, [shutModal]) // a dialog may be about something else
     }
   }
-  if (on) drawView(); else if (FC.ask && !(S.play && !onItsWay() && key(S.play.hash, S.play.idx) === PV.song)) freeFull()
+  if (on) drawView(); else dressStage()
+  if (!on && FC.ask && !(S.play && !onItsWay() && key(S.play.hash, S.play.idx) === PV.song)) freeFull()
 }
 function drawView () {
   const now = songNow()
   const e = now && lib.get(now.h)
   const v = playingModel({ file: e?.files?.[now.i], name: e?.n, source: now ? sourceName(now.order) : '' }) || { source: '', title: '', artist: '', album: '', line: '' } // its torrent is gone
-  setText(PV.src, v.source); setText(PV.line, v.line)
+  setText(PV.src, v.source && 'playing from ' + isolate(v.source)); setText(PV.line, v.line)
   for (const k in PV.words) setText(PV.words[k], v[k])
   const song = now ? key(now.h, now.i) : ''
   if (song !== PV.song && ROW.menu?.btn === PV.menu) closeRowMenu() // it was the other song's
   if (song !== PV.song) freeFull()
   PV.song = song
   const cover = v.title ? SB.cover || null : null
+  VZ.now = { key: song, title: v.title, artist: v.artist, album: v.album }
   if (cover !== PV.cover) viewCover(cover)
   fitView()
+  dressStage()
   restSoon()
 }
 // The picture before stays until this one is read.
@@ -5629,6 +5642,7 @@ async function viewCover (k) {
   PV.img = img
   PV.pic.style.backgroundImage = img ? `url(${url})` : ''
   fitStage()
+  takeArt()
 }
 /* the embedded cover in full, for the song the view shows: read again as the tag reader reads it, with its caps for one file,
    once the song has loaded. One at a time, in memory only, until the song changes (fullcover.js) */
@@ -5679,15 +5693,98 @@ async function readFull (ask, file) {
   if (signal.aborted || !PV.img || !samePicture(tiny(PV.img), tiny(bmp))) return bmp.close()
   PV.full.getContext('bitmaprenderer').transferFromImageBitmap(bmp)
   PV.full.hidden = false // in the small one's box: nothing moves
+  takeArt()
 }
-function tiny (picture) {
-  const c = document.createElement('canvas'); c.width = c.height = ALIKE
+function tiny (picture, side = ALIKE) {
+  const c = document.createElement('canvas'); c.width = c.height = side
   const x = c.getContext('2d', { willReadFrequently: true })
   x.imageSmoothingQuality = 'high'
-  x.drawImage(picture, 0, 0, ALIKE, ALIKE)
-  return x.getImageData(0, 0, ALIKE, ALIKE).data
+  x.drawImage(picture, 0, 0, side, side)
+  return x.getImageData(0, 0, side, side).data
 }
 audio.addEventListener('timeupdate', wantFull)
+
+/* a picture that moves with the music, in the cover's place (visuals.js). While the cover is chosen there is no canvas, no
+   drawing and no listening. Only what is on the stage is drawn: not in a hidden page, behind the queue or under the theater */
+// now: the song's words; art: its cover as a bitmap, no larger than the stage, from: what it was made of; pal: its colours;
+// off: { id, song } a picture given up for that song; told: those the user heard of; conv: the converter listened to
+const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null }
+const CONTRAST = matchMedia('(prefers-contrast: more)')
+const hearOn = () => lib.pref('hear') !== 0
+const pictureNow = () => pictureOf(lib.pref('picture'), { off: VZ.off?.song === PV.song ? VZ.off.id : null })
+const stageOn = () => PV.on && pictureNow() !== COVER
+const stageSeen = () => stageOn() && theater.hidden && PV.stage.clientWidth > 0
+function choosePicture (id) {
+  VZ.off = null
+  VZ.stage?.show(COVER) // one that was given up is tried again
+  lib.setPref('picture', id === COVER ? null : id)
+  dressStage()
+}
+function dressStage () {
+  const id = pictureNow()
+  for (const b of PV.picks) b.setAttribute('aria-pressed', String(b.dataset.pic === id))
+  PV.stage.classList.toggle('drawn', id !== COVER)
+  if (!stageOn()) {
+    takeArt()
+    if (!VZ.stage) return
+    VZ.stage.show(COVER); VZ.stage.stop()
+    hearStage() // told that nothing is shown: it closes in a moment, as the view may open again
+    if (id === COVER) VZ.tap.close()
+    return
+  }
+  if (!VZ.stage) makeStage()
+  takeArt()
+  hearStage()
+  VZ.stage.show(id)
+}
+function makeStage () {
+  const canvas = h('canvas', { class: 'pvdraw' })
+  PV.stage.prepend(canvas)
+  VZ.tap = createTap({ el: audio, converter: () => dc?.player || null, AudioContext: window.AudioContext })
+  VZ.stage = createStage({
+    canvas,
+    song: () => ({ ...VZ.now, art: VZ.art, pal: VZ.pal }),
+    state: () => ({ shown: stageSeen() && !document.hidden, playing: dockOn(), at: audio.currentTime, dur: audio.duration }),
+    read: () => { if ((dc?.player || null) !== VZ.conv) hearStage(); return VZ.tap.read() },
+    still: calm,
+    strong: () => CONTRAST.matches || FORCED.matches,
+    failed: (id, slow) => {
+      VZ.off = { id, song: PV.song }
+      if (!VZ.told.has(id)) { VZ.told.add(id); toast(`The picture “${id}” ${slow ? 'is too slow on this device' : 'does not work here'}. This song shows its cover.`) }
+      dressStage()
+    },
+    frame: fn => requestAnimationFrame(fn),
+    cancel: n => cancelAnimationFrame(n),
+    now: () => performance.now(),
+    ratio: () => devicePixelRatio
+  })
+}
+function hearStage () {
+  VZ.conv = dc?.player || null
+  VZ.tap?.set({ hear: hearOn(), shown: stageSeen(), hidden: document.hidden, still: calm(), playing: dockOn() })
+}
+// Something changed that decides whether it moves, or what it hears.
+function lookStage () { if (VZ.stage && stageOn()) { hearStage(); VZ.stage.wake() } }
+// The cover for the picture: the full one once it is there. Gone with the song, and with the view.
+function takeArt () {
+  const from = !stageOn() ? null : PV.full.hidden ? PV.img : PV.full
+  const made = from && (from === PV.full ? 'full ' + PV.song : from)
+  if (made === VZ.from) return
+  VZ.from = made
+  VZ.art?.close(); VZ.art = null
+  if (!from) { VZ.pal = null; return }
+  VZ.pal = paletteOf(tiny(PV.img, 64))
+  const [w, hi] = from === PV.full ? [from.width, from.height] : [from.naturalWidth, from.naturalHeight]
+  const most = Math.max(PV.stage.clientWidth, PV.stage.clientHeight, 1) * Math.min(2, devicePixelRatio || 1)
+  const k = Math.min(1, most / Math.max(w, hi, 1))
+  createImageBitmap(from, k < 1 ? { resizeWidth: Math.max(1, Math.round(w * k)), resizeHeight: Math.max(1, Math.round(hi * k)), resizeQuality: 'high' } : {})
+    .then(b => { if (VZ.from === made) { VZ.art = b; lookStage() } else b.close() })
+    .catch(() => {}) // without it the picture draws what it draws without a cover
+}
+for (const type of ['play', 'pause', 'playing', 'seeked']) audio.addEventListener(type, lookStage)
+audio.addEventListener('loadedmetadata', () => { VZ.tap?.fresh(); lookStage() })
+document.addEventListener('visibilitychange', lookStage)
+for (const q of [CALM, CONTRAST, FORCED]) q.addEventListener('change', lookStage)
 function fitView () {
   if (!PV.on) return
   dock.dataset.lay = playingLayout(innerWidth, innerHeight)
@@ -5699,6 +5796,7 @@ const shutModal = () => { if (!$('#modal').hidden) $('#modal').click() }
 new MutationObserver(() => { if ($('#modal').hidden) LAYERS.shut(shutModal); else if (PV.on) LAYERS.open(shutModal) }).observe($('#modal'), { attributeFilter: ['hidden'] })
 function fitStage () {
   const { clientWidth: w, clientHeight: hi } = PV.stage
+  lookStage()
   if (!PV.on || !w || !hi) return
   const { cover, lines } = stagePlan({ w, h: hi, side: PV.img ? Math.min(PV.img.naturalWidth, PV.img.naturalHeight) : 0, dpr: devicePixelRatio || 1, least: dockCover(innerWidth, innerHeight) })
   PV.pic.hidden = !cover
@@ -5715,7 +5813,7 @@ function playingMenu () {
   const now = songNow()
   if (!now) return
   const e = lib.get(now.h)
-  openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || '', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate })
+  openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || '', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate, hear: !stageOn() || calm() ? '' : !canCapture(audio) && !dc?.player ? 'none' : hearOn() ? 'on' : 'off' })
 }
 function pickRate () {
   const close = modal(h('h2', {}, 'speed'), h('div', { class: 'picks' }, rateChoices(audio.playbackRate).map(r =>
@@ -5929,6 +6027,7 @@ const dockKey = b => b.matches('.go') ? 'go' : b === DS.full ? 'full' : Object.k
 function renderDock () {
   if (SB && dock.contains(document.activeElement)) DS.focus = dockKey(document.activeElement)
   drawDock()
+  drawSounds()
   dressFull()
   if (!DS.focus) return
   const b = SB && (DS.focus === 'go' ? dock.querySelector('.ctl > .go') : DS.focus === 'full' ? DS.full : SB[DS.focus])
@@ -5975,7 +6074,7 @@ function drawDock () {
   }
   fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
-    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB?.eq, SB?.mark, book ? h('a', { href: href.book(book.b.id) }, title) : title),
       DS.box,
       book
         ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
@@ -6190,6 +6289,7 @@ function songButtons () {
     fwd: ib('next', 'Next track', () => stepAudio(1), { cls: 'tp' }),
     repeat: ib('repeat', 'Repeat', setRepeat, { cls: 'mode tp' }),
     queue: ib('queue', 'Queue', showQueue, { cls: 'queueb tp', 'aria-haspopup': 'dialog' }),
+    eq: h('i', { class: 'eq', 'aria-hidden': 'true' }),
     mark: h('span', { class: 'modemark', role: 'img' }, icon('shuffle'), h('span', { class: 'rep' }, icon('repeat'))) // where the bar has no room for the two
   }
   SB.repeat.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '1'))
@@ -6269,7 +6369,7 @@ function drawKept () {
   songButtons().cover = cover
   fillDock(
     h('div', { class: 'ficon audio', ...artProps(cover, hh) }, !cover && icon('audio')),
-    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB.mark, f.m.title || f.p.split('/').pop()),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, SB.eq, SB.mark, f.m.title || f.p.split('/').pop()),
       h('div', { class: 'ar' }, playingLine(f.m) || e.n),
       h('div', { class: 'seek' }, h('time', {}, fmtTime(at)), h('input', { type: 'range', min: 0, max: Math.ceil(dur) || 1, value: Math.floor(at), disabled: true, 'aria-label': 'Seek', 'aria-valuetext': fmtTime(at) + (dur ? ' of ' + fmtTime(dur) : '') }), h('time', {}, dur ? fmtTime(dur) : '–:––'))),
     h('div', { class: 'ctl' }, SB.shuffle, SB.prev, ib('play', 'Play', playKept, { cls: 'go', data: { padStart: '' } }), SB.fwd, SB.repeat, h('i', { class: 'brk' }), SB.queue, DS.full, ib('close', 'Stop', stopAudio)), DS.live)
@@ -6411,7 +6511,7 @@ audio.addEventListener('play', syncPlayIcon)
 // which holds the element until there is sound
 audio.addEventListener('play', () => { if (dc && !dc.player) playElement() })
 audio.addEventListener('pause', syncPlayIcon)
-for (const type of ['play', 'pause']) audio.addEventListener(type, restSoon)
+for (const type of ['play', 'pause']) audio.addEventListener(type, () => { restSoon(); drawSounds() })
 audio.addEventListener('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
 audio.addEventListener('pause', () => { savePlace(); drawTime(); mediaPosition() })
 audio.addEventListener('pause', () => {

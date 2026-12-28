@@ -5,14 +5,15 @@ import { isolate } from './format.js'
 /**
  * ctx: { kind: what the row is ('song'), queueFull, plays: can it be played, album, artist: has it a page to go to,
  * list: { name, first, last } the playlist whose row it is }, or for the song the playing view shows { kind: 'playing',
- * loading, kept: it came back after a reload and nothing is loaded, rate }. -> [{ id, label, why, note }]; why: the reason it
+ * loading, kept: it came back after a reload and nothing is loaded, rate, hear: while a picture moves, does it follow the
+ * sound: 'on' | 'off' | 'none' (the browser gives none) }. -> [{ id, label, why, note }]; why: the reason it
  * cannot be pressed now, '' when it can; note: a second line that stops nothing. Nothing to offer: [].
  */
-export function rowMenu ({ kind, queueFull = false, plays = true, album = false, artist = false, list = null, loading = false, kept = false, rate = 1 } = {}) {
+export function rowMenu ({ kind, queueFull = false, plays = true, album = false, artist = false, list = null, loading = false, kept = false, rate = 1, hear = '' } = {}) {
   if (kind === 'playing') {
     const stop = { id: 'stop', label: 'stop', why: '' }
     if (loading) return [stop]
-    return [{ id: 'share', label: 'share', why: '' }, { id: 'download', label: 'download', why: '' }, ...(kept ? [] : [{ id: 'speed', label: 'speed', why: '', note: rate + '×' }]), stop]
+    return [{ id: 'share', label: 'share', why: '' }, { id: 'download', label: 'download', why: '' }, ...(kept ? [] : [{ id: 'speed', label: 'speed', why: '', note: rate + '×' }]), ...(hear ? [{ id: 'hear', label: 'picture follows the sound', why: hear === 'none' ? 'This browser does not let Mote hear it' : '', note: hear }] : []), stop]
   }
   if (kind !== 'song') return []
   const why = queueFull ? 'The queue is full' : ''

@@ -29,6 +29,13 @@ describe('rowMenu', () => {
     expect(ids({ loading: true })).toEqual(['stop'])
     expect(rowMenu({ kind: 'playing', rate: 1.25, queueFull: true }).map(a => [a.why, a.note])).toEqual([['', undefined], ['', undefined], ['', '1.25×'], ['', undefined]])
   })
+  it('while a picture moves: does it follow the sound, and why it cannot', () => {
+    const at = hear => rowMenu({ kind: 'playing', hear }).find(a => a.id === 'hear')
+    expect(at('')).toBeUndefined()
+    expect(['on', 'off'].map(v => [at(v).why, at(v).note])).toEqual([['', 'on'], ['', 'off']])
+    expect(at('none').why).toBe('This browser does not let Mote hear it')
+    expect(rowMenu({ kind: 'playing', hear: 'on', loading: true }).map(a => a.id)).toEqual(['stop'])
+  })
   it('nothing for a chapter, a book or anything else', () => {
     for (const kind of ['chapter', 'book', 'episode', undefined]) expect(rowMenu({ kind })).toEqual([])
     expect(rowMenu()).toEqual([])
