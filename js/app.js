@@ -39,7 +39,7 @@ import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVe
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
-import { openIdb } from './idb.js'
+import { openAtStart } from './idb.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
@@ -10011,7 +10011,7 @@ addEventListener('storage', e => { hearing.then(() => e.key === MANIFEST ? lib.r
 
 // Detail (file lists, thumbnails) lives in IndexedDB; navigator.locks keeps two tabs from writing
 // the index at the same moment. Without either the library still works (see library.js).
-const idb = await openIdb()
+const idb = await openAtStart(globalThis.indexedDB, { toast, reload: () => location.reload() })
 lib.configure({
   backend: idb,
   lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined,

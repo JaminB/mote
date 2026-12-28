@@ -2232,9 +2232,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   browser (two stores over one storage are tested; two writes in the same few milliseconds can still lose one), a bridge
   carrying the requests, a playing video, a phone, a screen reader. Beyond the 100th item of exactly the same size added on one day, items are not
   found by the pass. A `back` that is an event is drawn as the browser's grey button, so the plugin uses a small button.
-* Plugins and a slow database: `openIdb` (`idb.js`) gives up after 3 s, and the page then runs without any plugin until
-  it is reloaded, though they are installed. Seen in 2 of 25 starts of headless Chrome right after another one was closed;
-  in the one that was timed, opening took 4.6 s. Nothing tries again or says so.
+* Plugins and a slow database: the start waits 12 s for it (`openAtStart`, `idb.js`; a line says so after 2.5 s). One that takes
+  longer leaves the page without any plugin, file list or picture until it is loaded again; a message with a button says
+  that, and nothing tries again by itself. With the 3 s of before, 2 of 25 starts of headless Chrome right after another
+  one was closed had no plugins; in the one that was timed, opening took 4.6 s.
 * Library files (`#/settings/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
   `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
   plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard
