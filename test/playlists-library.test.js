@@ -229,10 +229,10 @@ describe('playlists: room in localStorage', () => {
     const full = list(idAt(900), 1000, 1000)
     const one = (await encode({ [full.h]: full })).length
     const text = cleanPlaylist({ ...full, e: full.e.map(([r, i]) => [r, i, words(40), words(40)]) })
-    const worst = (await encode({ [text.h]: text })).length
     // measured: 570,759 characters, 489,112 in the store's segments; a full list 40,456 with ordinary titles, 87,016 with the longest
     expect(stored).toBeLessThan(L.stored / 2)
     expect(one).toBeGreaterThan(30000)
+    expect((await encode({ [text.h]: text })).length).toBeGreaterThan(one)
     expect(docBytes(text)).toBeLessThan(L.bytes)
     expect(real).toBeLessThan(stored * 1.1)
     expect(one * L.lists).toBeGreaterThan(lib.usage().limit)
@@ -308,6 +308,31 @@ describe('playlists: room in localStorage', () => {
     expect(seen[0]).toBeGreaterThan(0)
     expect(seen.at(-1)).toBeLessThan(24)
     expect(seen.some(n => n > 0 && n < 24)).toBe(true) // not all at once
+  }, 60000)
+
+  it('a tab killed at any write of a save that makes lists give way leaves a whole library', async () => {
+    lib.applyRemote(Array.from({ length: 12 }, (_, i) => list(idAt(i), 200, 200)))
+    const ids = Array.from({ length: 30 }, hex)
+    ids.forEach((h, i) => lib.upsert(h, torrent(i)))
+    await lib.flush()
+    const start = new Map(localStorage.m)
+    const quota = used() + ROOM + 5000
+    let evicted = false
+    for (let k = 1; k < 60; k++) {
+      const st = new MemStorage(); st.m = new Map(start); vi.stubGlobal('localStorage', st)
+      lib = await fresh()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      for (const h of ids) lib.upsert(h, { n: 'renamed' })
+      st.quota = quota; st.writes = 0; st.failAt = k
+      const saved = await lib.flush()
+      if (st.writes < k) { expect(saved).toBe(true); break }
+      st.failAt = null; st.quota = Infinity
+      lib = await fresh()
+      expect(lib.status().readOnly).toBe(false)
+      expect(lib.all().map(e => e.h).sort()).toEqual([...ids].sort())
+      if (lib.playlists().length < 12) evicted = true
+    }
+    expect(evicted).toBe(true)
   }, 60000)
 
   it('a change that does not fit leaves the list on disk as it was', async () => {
