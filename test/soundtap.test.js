@@ -111,6 +111,17 @@ describe('the tap', () => {
     expect(tap.read().db[0]).toBe(LOUD)
     expect([b.el.streams[0].list.length, first.stopped, b.el.streams[0].list[0].stopped]).toEqual([1, true, false])
   })
+  it('the page hears of the next file before the capture does (seen in Chrome): the new track is found a moment later', () => {
+    const b = browser(); const tap = b.make()
+    tap.set(on)
+    for (let song = 2; song <= 4; song++) {
+      tap.fresh(); b.el.skip()
+      let got; for (let k = 0; k < 6; k++) got = tap.read()
+      expect(got.db[0]).toBe(LOUD)
+      expect(b.el.streams[0].list).toHaveLength(1)
+    }
+    expect([b.el.streams.length, b.made.contexts[0].links.length]).toEqual([1, 1])
+  })
   it('its context has no output device; a browser that does not know that gets a plain one', () => {
     const b = browser(); b.make().set(on)
     expect(b.made.contexts[0].how).toEqual({ sinkId: { type: 'none' } })

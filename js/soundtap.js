@@ -91,6 +91,13 @@ export function createTap ({ el, converter = () => null, AudioContext, MediaStre
       if (source === 'capture') refused = true // it would say so every time
     }
   }
+  // The page may hear of a new file before the capture does: the new track comes a moment after fresh(), and the old one
+  // stays live and silent. So the newest is looked for all the time.
+  const outdated = () => {
+    if (tap?.source === 'converted') return tap.ctx !== converter()?.ctx
+    if (tap?.heard.readyState === 'ended') return true
+    return calls % AGAIN.track === 0 && (tap ? tap.heard !== track(el) : waits)
+  }
   const fresh = () => { refused = false; if (tap?.source === 'capture') drop(); look() }
   return {
     set (f) { facts = f; look() },
@@ -99,7 +106,7 @@ export function createTap ({ el, converter = () => null, AudioContext, MediaStre
     read () {
       calls++
       if (timer != null) return null
-      if (tap ? tap.source === 'converted' ? tap.ctx !== converter()?.ctx : tap.heard.readyState === 'ended' : waits && calls % AGAIN.track === 0) look()
+      if (outdated()) look()
       if (!tap) return null
       if (tap.ctx.state !== 'running') {
         if (tap.ctx === own && calls % AGAIN.resume === 0) own.resume().catch(() => {})
