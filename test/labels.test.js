@@ -107,7 +107,7 @@ describe('listState', () => {
     expect(listState('movies', { f: 'unwatched', sort: 'year' })).toMatchObject({ tab: 'unwatched', sort: 'year' })
     expect(listState('movies', { f: 'bogus', sort: 'bogus' })).toMatchObject({ tab: 'all', sort: 'title' })
     expect(listState('shows', { sort: 'year' }).sort).toBe('title') // shows have no year sort
-    expect(listState('music', { f: 'albums' })).toMatchObject({ tab: 'albums', tabs: ['artists', 'albums', 'look', 'nf'] })
+    expect(listState('music', { f: 'albums' })).toMatchObject({ tab: 'albums', tabs: ['artists', 'albums', 'playlists', 'look', 'nf'] })
     expect(listState('movies', { f: 'look' }).tab).toBe('look')
     expect(listState('shows', { f: 'look' }).tab).toBe('look')
     for (const v of ['movies', 'shows', 'music', 'audiobooks']) expect(listState(v, { f: 'nf' }).tab).toBe('nf') // no details

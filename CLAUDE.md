@@ -44,7 +44,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and the hint `h` where its bridge answers (private IPv4 addresses and a port only, `decodeHint` in `pad-meet.js`);
    the playing item's pictures a page sends it are held in memory only, at most 4, never stored),
    the music to come back to after a reload (`comeback.js`, checked again when read, never synced or exported, at most 64 KB): `mote:now`,
-   the song, its order and history, and the queue; the first thing dropped when the library does not fit,
+   the song, its order and history, and the queue; the first thing dropped when the library or a playlist does not fit,
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
@@ -436,6 +436,9 @@ js/playlists.js one playlist: every change to it, limits, cleaning a stranger's 
 js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
+js/listview.js  a playlist's page and tile: what a row says (here, on a linked library, gone), picture, counts, the grip's
+                keys, the songs it plays (tested)
+js/adding.js    "add to playlist": an album's or artist's songs, the chooser, a song already there, undo (tested)
 js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
 js/idb.js       thin IndexedDB adapter behind detail.js       (tested with a fake)
@@ -452,7 +455,7 @@ js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's
 js/playorder.js the order songs play in: shuffle by a seed, repeat, next, previous and its history, the queue; which songs,
                 `songsOf` in shelves.js (tested)
 js/queue.js     what the queue's buttons and dialog do and say: can a song be played, add, undo, the focus (tested)
-js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library (tested)
+js/comeback.js  the music after a reload: the key `mote:now`, what it holds, its cap, giving way to the library and the playlists (tested)
 js/docksong.js  which song the dock is about (asked for, came back after a reload, plays), and the only place that changes it (tested)
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
@@ -653,7 +656,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `platform`, `onboard`, `front`, `stages`, `swarm`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -826,10 +829,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   nothing else: `isSong` decides, and a book, a chapter, a loose sound file or one a plugin's media type claimed goes
   through `aroundPlaying` as before. A song's place comes from the seed and the song alone, so an added song leaves the
   others' order; only where three songs of one artist would meet does `spread` hold one back, so an edit can move songs
-  there. The order names only the library's own songs (`localCat`), never another bridge's. Seed, history and queue come back after
+  there. The order names only the library's own songs (`localCat`), never another bridge's, except in a playlist (`listSongsFor`): there the user
+  put the song, as in the queue. A playlist's entries have ids of their own (`hash:idx#n`, listview.js), since it may hold a file twice. An edit moves
+  those ids; `followLists` gives the order the new ones before anything reads it. A linked Mote's song whose torrent the user removed here is passed over: only a press on its row brings it back.
+  Seed, history and queue come back after
   a reload (`comeback.js`, `S.kept`): the song stands in the dock paused, and until play there is no lease, no torrent and no
   request for it. What the pass had played is stored as the exceptions from "all up to here", at most 500; beyond that a
-  title can come twice. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
+  title can come twice. A playlist's pass is stored over all its entries (`everyEntry`), not over those that play now: linked libraries answer only after
+  the reload. The list itself is not stored: one changed meanwhile is read as it is, so where it holds a file twice, the place may be at the other copy. Not seen in a browser yet. The preferences `shuffle` and `repeat` are kept. The order fixes one recording for every album (`picksOf`) and what the pass
   has played (`heard`), so a catalog that changes under it repeats and drops nothing.
   Except: when a picked recording leaves the library in mid-pass, its album goes on in the other one, and titles already heard can
   come once more. When the song it stands at leaves, it stands at the one that plays or was played last (`songsAround`). `step` decides every press; while a song
@@ -1587,7 +1594,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (or the library is filtered to it) and every 2 min otherwise; nothing is pushed. Their lists are merged into the library's
   views in memory only (`js/sources.js`): one entry per torrent (this device's copy first, then the bridge connected first),
   a quiet badge on items with no copy here, a filter (the scope switch: everywhere, this device, each library) that starts at everywhere on every load. Nothing
-  from another bridge is stored, peeked, looked up or given to plugins until the user opens it, queues it (then when its turn comes) or presses add to library.
+  from another bridge is stored, peeked, looked up or given to plugins until the user opens it, queues it or plays a playlist it is in (then when its turn comes), or presses add to library.
+  Adding it to a playlist only writes hash, file, title and artist into the list, and says that it joins the library when it plays. One whose torrent the user removed here comes back only by a press on its row.
   A list that stops answering stays merged; a revoked or removed one leaves at once. The merge, the filter, search, opening,
   adding, 502 and 403 answers, a reload and 390 px were run in headless Chrome against a stand-in bridge in Node only.
 * The header (`js/topbar.js`, drawn by `header()` in `app.js`): the wordmark, the scope switch, search, then the status

@@ -39,6 +39,9 @@ export function fmtRemaining (t, d) {
   return left > 0 ? fmtDuration(left) + ' left' : ''
 }
 
+// A name inside a sentence: one that runs from right to left must not turn the words around it.
+export const isolate = name => /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(name) ? '\u2068' + name + '\u2069' : name
+
 // "1 torrent", "3 torrents", "0 torrents"; irregular plurals are passed in.
 export function plural (n, word, many = word + 's') {
   return `${n} ${n === 1 ? word : many}`
