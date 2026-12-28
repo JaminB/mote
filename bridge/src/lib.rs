@@ -581,7 +581,10 @@ pub fn program() -> Result<(), String> {
     )
     .ok()
     .map(|d| d.data);
-    if let Some(t) = &target {
+    // `--no-install`: a program that is not there stays so
+    let no_install_env = std::env::var_os("MOTE_NO_INSTALL").is_some();
+    let alone = no_install_env || args.iter().any(|a| a == "--no-install");
+    if let (Some(t), false) = (&target, alone) {
         install::repair(t);
     }
     let facts = install::Facts {
@@ -589,7 +592,7 @@ pub fn program() -> Result<(), String> {
         os: env.os,
         args: args.clone(),
         resume: flags.resume.is_some(),
-        no_install_env: std::env::var_os("MOTE_NO_INSTALL").is_some(),
+        no_install_env,
         exe: exe.clone(),
         target: target.clone(),
         running_pid: data.as_deref().and_then(running_bridge),
@@ -1970,6 +1973,9 @@ mod tests {
         assert!(at("return Err(why);") < at("install::target(&env)"));
         // and before there is a second thread
         assert!(at("Flags::read(&args") < at("forget_handed_over();"));
+        // `--no-install` puts nothing back
+        let before = start[..at("install::repair(t);")].trim_end();
+        assert!(before.ends_with("if let (Some(t), false) = (&target, alone) {"));
         assert!(at("forget_handed_over();") < at("log::panic_hook();"));
     }
 
