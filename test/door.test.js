@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import {
-  DOOR_OUT, DOOR_TRY, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
-  decide, afterPress, fitsProof, awaitNew, mayRestore, samePairing, tokenSum, strayTab, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
+  DOOR_OUT, DOOR_TRY, DOOR_PROOF, DOOR_ORIGIN, DOOR_PORTS, DOOR_MS, DOOR_UNSURE_MS, DOOR_TEXT, SEEN_MS, mayAsk, offersDoor, readAnswer, readPermission, askDoor, pressDoor,
+  decide, afterPress, fitsProof, awaitNew, mayRestore, samePairing, tokenSum, proofStore, strayTab, overPart, noticeStands, inSight, watchNotice, doorPart, noticeDue, seenFor, turnOn
 } from '../js/door.js'
 import { doorOf } from '../js/bridgeinfo.js'
 
@@ -278,6 +278,41 @@ describe('after a new pairing', () => {
   })
 })
 
+describe('the proof, kept for every tab', () => {
+  const browser = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => { m.set(k, String(v)) }, removeItem: k => { m.delete(k) } } }
+  const press = (store, token) => afterPress({ r: { state: 'found', answer: { port: 50123, token } }, saved: () => null, proof: store.read() })
+  it('after a reload a wrong answer is another program’s, the right one is taken', async () => {
+    const b = browser(); proofStore(b).keep(PROOF2)
+    const reloaded = proofStore(b)
+    expect(await press(reloaded, T1)).toEqual({ take: false, state: 'other', answer: null })
+    expect(await press(reloaded, T2)).toMatchObject({ take: true })
+    expect(await press(proofStore(browser()), T1)).toMatchObject({ take: true })
+  })
+  it('a tab connected with another token does not clear it, the new pairing’s does, for every tab', async () => {
+    const b = browser(); proofStore(b).keep(PROOF2); const other = proofStore(b)
+    expect(await other.connected(T1)).toBe(false); expect(other.read()).toBe(PROOF2)
+    expect(await other.connected(T2)).toBe(true); expect([proofStore(b).read(), b.getItem(DOOR_PROOF)]).toEqual([null, null])
+    expect(await other.connected(T2)).toBe(false)
+  })
+  it('one made while the last answer was looked at stays', async () => {
+    const b = browser(); const s = proofStore(b); s.keep(PROOF2); const done = s.connected(T2); const newer = await tokenSum(T1); s.keep(newer)
+    await done; expect(s.read()).toBe(newer)
+  })
+  it('a link clears it, a newer pairing takes its place, also one without a proof', () => {
+    const s = proofStore(browser()); s.keep(PROOF2); s.drop(); expect(s.read()).toBeNull()
+    s.keep(PROOF2); s.keep('0'.repeat(64)); expect(s.read()).toBe('0'.repeat(64)); s.keep(null); expect(s.read()).toBeNull()
+  })
+  it('storage is full: this page still knows it; what is no proof counts as none', () => {
+    const full = { ...browser(), setItem () { throw new Error('QuotaExceededError') } }
+    const s = proofStore(full); s.keep(PROOF2); expect(s.read()).toBe(PROOF2); s.drop(); expect(s.read()).toBeNull()
+    const b = browser(); b.setItem(DOOR_PROOF, 'x'); expect(proofStore(b).read()).toBeNull()
+  })
+  it('only door.js knows its key: it is in no backup', () => {
+    expect(DOOR_PROOF).toBe('mote:door-proof')
+    expect(readdirSync('js').filter(f => /mote:door-proof|DOOR_PROOF/.test(readFileSync('js/' + f, 'utf8')))).toEqual(['door.js'])
+  })
+})
+
 describe('what belongs to whom', () => {
   it('an attempt puts back the old pairing only over what it wrote itself', () => {
     const wrote = { port: '50123', token: T1 }
@@ -293,6 +328,12 @@ describe('what belongs to whom', () => {
     expect(await tokenSum(T2)).toBe(PROOF2)
     expect(await strayTab({ live: T2, over: PROOF2 })).toBe(true)
     for (const x of [{ live: T1 }, { live: null }, { over: T2 }, { over: undefined }, { over: { sum: PROOF2 } }]) expect(await strayTab({ live: T2, over: PROOF2, ...x })).toBe(false)
+  })
+  it('what the other tab says: a reload helps only where there is a new pairing, or none was made', () => {
+    expect(overPart('renewed')).toEqual({ text: DOOR_TEXT.renewed, reload: true })
+    expect(overPart('undone')).toEqual({ text: DOOR_TEXT.undone, reload: true })
+    expect(overPart('ended')).toEqual({ text: DOOR_TEXT.ended, reload: false })
+    for (const how of [undefined, true, 'other', 'toString']) expect(overPart(how)).toBeNull()
   })
   it('the notice stands only for the bridge it was shown for', () => {
     expect(noticeStands({ noted: T1, live: T1, saved: T1 })).toBe(true)
@@ -314,7 +355,7 @@ describe('the words', () => {
     expect(doorPart('none', 'granted')).toEqual({ text: DOOR_TEXT.none, button: 'connect', busy: false })
     expect(doorPart('conflict', 'granted').text).toBe(DOOR_TEXT.conflict)
     expect(doorPart('ask', 'granted')).toEqual({ text: DOOR_TEXT.ask, button: 'take', busy: false })
-    for (const p of ['granted', 'prompt', null]) expect(doorPart('other', p)).toEqual({ text: DOOR_TEXT.other, button: null, busy: false })
+    for (const p of ['granted', 'prompt', null]) expect(doorPart('other', p)).toEqual({ text: DOOR_TEXT.other, button: 'again', busy: false })
     expect(doorPart('back', 'granted')).toEqual({ text: DOOR_TEXT.back, button: null, busy: true })
     expect(doorPart('slow', 'granted').text).toBe(doorPart('late', 'granted').text)
     expect(doorPart('late', 'granted').button).toBe('connect')

@@ -9,6 +9,7 @@ import { doorOf } from './bridgeinfo.js'
 // the page never sets it. The key goes away with this constant.
 export const DOOR_OUT = false
 export const DOOR_TRY = 'mote:door-try'
+export const DOOR_PROOF = 'mote:door-proof'
 
 export const DOOR_ORIGIN = 'https://mote.watch' // the one page the door serves
 export const DOOR_PORTS = [16683, 21683, 26683]
@@ -73,7 +74,7 @@ async function askAll ({ get, permission, unsure = DOOR_UNSURE_MS, most = null, 
   return said
 }
 /**
- * io.proof: of a new pairing made in this page (fitsProof): the answer that fits it is the bridge's, whoever else answers.
+ * io.proof: of a new pairing made in this browser (proofStore): the answer that fits it is the bridge's, whoever else answers.
  * -> { state: 'none' } | { state: 'conflict' } (two programs say different things) | { state: 'found', answer }
  */
 export async function askDoor (io) {
@@ -110,7 +111,7 @@ export async function pressDoor (io, later = () => {}) {
 
 /**
  * What to do with an answer. saved: this browser's pairing ({ port, token }) or null; pressed: somebody pressed the button;
- * proven: false when a new pairing made in this page has a proof and this answer does not fit it.
+ * proven: false when a new pairing made in this browser has a proof and this answer does not fit it.
  * -> 'take' | 'ask' (it has another pairing: a press of its own) | 'other' (certainly not that bridge: no way to it) | 'nothing'
  */
 export function decide ({ answer, saved = null, pressed = false, proven = null }) {
@@ -120,7 +121,7 @@ export function decide ({ answer, saved = null, pressed = false, proven = null }
   return pressed ? 'take' : 'nothing'
 }
 
-/** What a press leads to. r: askDoor's result or pressDoor's; saved(): the pairing now; proof: of a new pairing made in this page, or null. -> { take, state, answer } */
+/** What a press leads to. r: askDoor's result or pressDoor's; saved(): the pairing now; proof: proofStore's, or null. -> { take, state, answer } */
 export async function afterPress ({ r, saved, proof = null }) {
   if (r.state !== 'found') return { take: false, state: r.state, answer: null }
   const proven = proof === null ? null : await fitsProof(r.answer.token, proof)
@@ -135,6 +136,23 @@ export async function afterPress ({ r, saved, proof = null }) {
 export async function fitsProof (token, proof, subtle = globalThis.crypto?.subtle) {
   if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof) || !subtle) return false
   return await tokenSum(token, subtle) === proof
+}
+/**
+ * The proof of the last new pairing made in this browser, under DOOR_PROOF: every tab reads it before a press, also after a
+ * reload, however late. Without it another program's answer could be taken for the new pairing's. It goes only when an answer
+ * that fits it has connected (connected), when a link counts (drop), or when a newer pairing takes its place (keep; null: that one has none).
+ */
+export function proofStore (storage) {
+  let held = null // storage was full: this page alone knows it
+  const read = () => { const x = held ?? storage.getItem(DOOR_PROOF); return /^[0-9a-f]{64}$/.test(x ?? '') ? x : null }
+  const drop = () => { held = null; storage.removeItem(DOOR_PROOF) }
+  return {
+    read,
+    drop,
+    keep (proof) { drop(); if (proof) try { storage.setItem(DOOR_PROOF, proof) } catch { held = proof } },
+    /** The page is connected with this token -> true when it was the new pairing's. */
+    async connected (token) { const x = read(); if (!await fitsProof(token, x)) return false; if (read() === x) drop(); return true }
+  }
 }
 /** The SHA-256 of a token's letters, in hex. */
 export async function tokenSum (token, subtle = globalThis.crypto.subtle) {
@@ -173,11 +191,13 @@ export const samePairing = (a, b) => a?.token === b?.token && String(a?.port) ==
 /** May an attempt that failed, or its undo, put back what was there before? Only while the browser still holds what it wrote. */
 export const mayRestore = ({ wrote, saved }) => !!saved && samePairing(wrote, saved)
 /**
- * Another tab says that a pairing is over (undone, failed, or a new one was made): is it the one this tab runs on? A link
+ * Another tab says that a pairing is over (overPart): is it the one this tab runs on? A link
  * opened in another tab says nothing: two tabs with two bridges go on side by side. live: the token in use, or null; over:
  * what was said, the tokenSum of the token that is over.
  */
 export const strayTab = async ({ live, over }) => !!live && await fitsProof(live, over)
+/** What a tab says when its pairing is over. how: 'undone' | 'renewed' (the other tab is connected with the new one) | 'ended' (it is not). -> { text, reload }, or null */
+export const overPart = how => ['undone', 'renewed', 'ended'].includes(how) ? { text: DOOR_TEXT[how], reload: how !== 'ended' } : null
 /** Does the notice still belong to the bridge in use? Else it is neither told nor turned off. noted, live, saved: tokens. */
 export const noticeStands = ({ noted, live, saved }) => !!noted && noted === live && noted === saved
 
@@ -192,10 +212,12 @@ export const DOOR_TEXT = {
   conflict: 'Two programs on this computer answered as the bridge. Open the bridge’s link to choose.',
   ask: 'A program on this computer answers as the bridge, with another pairing than this browser had. Connect only if you made a new pairing. If not, open the bridge’s link.',
   other: 'The program that answers is not the bridge with your new pairing. Start the bridge again on its computer: it opens the link.',
+  again: 'look again',
   take: 'connect',
   connected: 'Connected to the bridge on this computer.',
   undo: 'undo',
   renewed: 'This computer’s bridge has a new pairing. Reload this tab to connect again.',
+  ended: 'The bridge’s pairing was ended from another tab. Open the bridge’s link.',
   undone: 'The connection made from another tab was taken back. Reload this tab.',
   reload: 'reload',
   notUndone: 'This browser has another pairing by now, so nothing was undone.',
@@ -210,11 +232,11 @@ export const DOOR_TEXT = {
 
 /**
  * What stands where a page has no bridge. state: '' (nothing yet), 'looking', 'back', 'slow' or a result's; permission: its state.
- * -> { text, button: null | 'connect' | 'take', busy }
+ * -> { text, button: null | 'connect' | 'take' | 'again', busy }
  */
 export function doorPart (state, permission) {
   if (state === 'ask') return { text: DOOR_TEXT.ask, button: 'take', busy: false }
-  if (state === 'other') return { text: DOOR_TEXT.other, button: null, busy: false }
+  if (state === 'other') return { text: DOOR_TEXT.other, button: 'again', busy: false }
   if (state === 'looking') return { text: permission === 'prompt' ? DOOR_TEXT.prompt : DOOR_TEXT.looking, button: 'connect', busy: true }
   if (state === 'back' || state === 'slow') return { text: DOOR_TEXT[state], button: null, busy: true }
   if (permission === 'denied' || state === 'denied') return { text: DOOR_TEXT.denied, button: null, busy: false }

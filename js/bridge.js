@@ -100,7 +100,7 @@ export function pair (port, token) {
 const savedNow = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null') } catch { return null } }
 /** This browser's pairing ({ port, token }), or null. */
 export const savedPairing = () => HOST ? null : savedNow()
-// Another tab says that a pairing is over: { sum, undone }, the sum of its token (door.js tokenSum) and whether by undo. A channel, never the storage event: that
+// Another tab says that a pairing is over: { sum, how }, the sum of its token (door.js tokenSum) and how (overPart). A channel, never the storage event: that
 // one also comes when a link was opened, and two tabs with two bridges go on side by side. Closed while the page is put aside.
 let overs = null; let onOver = null
 export function hearOver (fn) {
@@ -108,7 +108,7 @@ export function hearOver (fn) {
   if (HOST || away || overs || !globalThis.BroadcastChannel) return
   overs = new BroadcastChannel('mote:over'); overs.onmessage = ev => onOver(ev.data)
 }
-export const sayOver = (sum, undone) => { overs?.postMessage({ sum, undone }) }
+export const sayOver = (sum, how) => { overs?.postMessage({ sum, how }) }
 /** The token of the bridge this page uses now, or null. */
 export const liveToken = () => HOST ? null : cfg?.base.split('/').pop() ?? null
 /** Puts back what savedPairing() gave: null forgets it. */
