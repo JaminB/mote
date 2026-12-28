@@ -71,6 +71,32 @@ class UpdaterTest : Screen() {
     throw AssertionError("still here; the page says: ${row()}")
   }
 
+  /** Back to the page while it is put away, by the button or by opening Mote anew: then nothing is installed, and Mote goes on. */
+  @Test fun staysWhenWanted() {
+    TestApp.extrasFor = { updates("good", key) }
+    start()
+    until("the page did not load") { loaded() }
+    now("location.hash = '#/settings/bridge'; 0")
+    press("update to ")
+    val ways = listOf(
+      { press(R.string.back_to_page) },
+      { val old = screen; device.runOnMainSync { old.finish() }; start() },
+    )
+    for ((i, way) in ways.withIndex()) {
+      press("restart to finish")
+      until("the page was not put away") { words().any { it.startsWith("Saving, then Android closes Mote") } }
+      way()
+      Thread.sleep(10_000) // Android would have ended this process by now
+      assertEquals("way $i", 0, app.packageManager.packageInstaller.mySessions.size)
+      until("way $i: no page") { screen.web != null && now("document.readyState") == "\"complete\"" }
+      now("location.hash = '#/settings/bridge'; 0")
+    }
+    press("restart to finish") { assertTrue(row(), "is ready" in row()) } // and it can still be done
+    until("the page was not put away again") { words().any { it.startsWith("Saving, then Android closes Mote") } }
+    press(R.string.back_to_page)
+    Thread.sleep(5000)
+  }
+
   /** After [installs], in the new version: closing the page wrote what was changed in the last moment. */
   @Test fun keeps() {
     start()

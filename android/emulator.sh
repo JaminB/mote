@@ -104,7 +104,7 @@ offers () {
   "$tools/apksigner" sign --ks "$dir/other.p12" --ks-pass pass:throwaway --out "$dir/foreign/app-v$version/mote-$version.apk" android/next.apk
   cp "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" "$dir/other/app-v$version/mote-$version.apk"
   for c in good foreign other; do
-    MOTE_APP_NOTE_KEY=$(cat "$dir/note.pem") node scripts/app-release.mjs note "$dir/$c/app-v$version/mote-$version.apk" "$version" 2026-12-03 > "$dir/$c/app-latest/mote-app.manifest"
+    MOTE_APP_NOTE_KEY=$(cat "$dir/note.pem") node scripts/app-release.mjs note "$dir/$c/app-v$version/mote-$version.apk" "$version" 2026-12-03 "x-later a line that this app does not know" > "$dir/$c/app-latest/mote-app.manifest"
   done
   rm "$dir/note.pem" "$dir/other.p12"
   python3 -m http.server 8899 --bind 127.0.0.1 --directory "$dir" > "$out/offers.txt" 2>&1 &
@@ -166,8 +166,10 @@ else
     offers
     run UpdaterTest#refuses -e bridge real -e key "$key" || bad=1
     run UpdaterTest#comesBack -e bridge real -e key "$key" || bad=1
-    adb shell pm clear $app
     adb shell appops set $app REQUEST_INSTALL_PACKAGES allow # the user's yes in Android's settings
+    run UpdaterTest#staysWhenWanted -e bridge real -e key "$key" || bad=1
+    adb shell pm clear $app
+    adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
     run UpdateTest#before "${with[@]}" || bad=1
     updates || bad=1
     run UpdateTest#after "${with[@]}" || bad=1

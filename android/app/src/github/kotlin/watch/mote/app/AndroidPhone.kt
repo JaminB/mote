@@ -21,8 +21,9 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.security.MessageDigest
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 
 /** What Android knows of this app and of a file, and Android's own installer. */
 internal class AndroidPhone(private val app: MoteApp, private val front: () -> Front? = { null }) : Phone {
@@ -57,10 +58,14 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
    * makes it write at once (Chromium: LocalStorageImpl, OnNoBindings); it does not say when it has, so it gets [WRITES] more.
    */
   private fun settle() {
-    val gone = CountDownLatch(1)
-    main.post { front()?.aside(R.string.updating, R.string.back_to_page); gone.countDown() }
-    gone.await(10, TimeUnit.SECONDS)
+    onMain { front()?.aside(R.string.updating, R.string.back_to_page) }
     Thread.sleep(WRITES)
+  }
+
+  private fun <T> onMain(work: () -> T): T {
+    val task = FutureTask(Callable { work() })
+    main.post(task)
+    return try { task.get() } catch (e: ExecutionException) { throw e.cause ?: e }
   }
 
   @SuppressLint("RequestInstallPackagesPolicy") // about Google Play, whose app has none of this
@@ -68,6 +73,7 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
     fun back() = main.post { front()?.back() }
     val over = { why: String? -> ended(why); back(); Unit }
     val installer = packages.packageInstaller
+    InstallAnswer.waits = null // what Android still says about an older one counts no more
     for (old in installer.mySessions) try { installer.abandonSession(old.sessionId) } catch (_: SecurityException) { /* it has just ended */ }
     val asked = SessionParams(SessionParams.MODE_FULL_INSTALL).apply {
       setAppPackageName(app.packageName) // Android refuses any other
@@ -85,9 +91,21 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
           s.abandon()
           return over(why)
         }
-        InstallAnswer.waits = id to over
         val change = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0 // Android writes its answer into it
-        s.commit(PendingIntent.getBroadcast(app, id, Intent(app, InstallAnswer::class.java), PendingIntent.FLAG_UPDATE_CURRENT or change).intentSender)
+        val answer = PendingIntent.getBroadcast(app, id, Intent(app, InstallAnswer::class.java), PendingIntent.FLAG_UPDATE_CURRENT or change)
+        // Who has gone back to the page meanwhile, or opened Mote anew, wants it to stay. Here, where presses come in: none falls between.
+        val going = onMain {
+          (front()?.away != false).also {
+            if (it) {
+              InstallAnswer.waits = id to over
+              s.commit(answer.intentSender)
+            }
+          }
+        }
+        if (!going) {
+          s.abandon()
+          over(null)
+        }
       }
     } catch (_: IOException) {
       over("space")

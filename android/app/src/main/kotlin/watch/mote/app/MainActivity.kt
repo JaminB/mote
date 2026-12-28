@@ -274,7 +274,8 @@ class MainActivity : Activity() {
 
   private var place = "" // where in the page to begin
   private val front = object : Front {
-    private var away = false
+    override var away = false
+      private set
     override fun say(message: String) = tell(message)
     override fun aside(text: Int, button: Int) {
       if (isDestroyed) return
