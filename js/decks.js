@@ -78,6 +78,7 @@ export function createDecks (make) {
     other.pause(); clear(other)
     sound(); changed()
   }
+  const unheard = () => !!fade && !!held && fade.out.ended && fade.p < 1 / 3
   const count = () => { if (++fails >= FAILS) off = true }
   const lost = () => { bad = held; count(); drop() }
   const failed = ev => { if (held && ev.target === other) lost() }
@@ -180,7 +181,7 @@ export function createDecks (make) {
     /** Both sound now. */
     get fading () { return !!fade },
     /** The first ended while the page hung, and too little of the second was loud enough to be heard: it is to begin anew. */
-    get unheard () { return !!fade && !!held && fade.out.ended && fade.p < 1 / 3 },
+    get unheard () { return unheard() },
     /** The song held starts beside the one that plays, for the `length` seconds that are left of that. -> false: it is not ready for it */
     join (length) {
       if (!held || fade || other.readyState < 3 || !loadedTo(other.buffered, held.at, held.at + length)) return false
@@ -208,7 +209,7 @@ export function createDecks (make) {
       const { out } = fade
       if (fade.seen?.at !== out.currentTime) fade.seen = { at: out.currentTime, t }
       else if (late && !fade.seen.hung) Object.assign(fade.seen, { t, hung: true }) // while the page hung nobody looked whether it moves
-      if ((late && hidden) || this.unheard) return 'late'
+      if ((late && hidden) || unheard()) return 'late'
       if (late && !(fade.hung?.done < 1)) fade.hung = { from: fade.loud, t }
       if (fade.hung) fade.hung.done = Math.min(1, (t - fade.hung.t) / CATCH_UP)
       sound()
