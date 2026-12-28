@@ -100,9 +100,8 @@ async fn destination(
 /// At most this many OS name lookups at once, across all fetches.
 const MAX_LOOKUPS: usize = 8;
 
-/// The OS lookup runs on a blocking thread that nothing can cancel. The permit lives in a task
-/// that waits for the lookup to finish, so a fetch that times out still counts against
-/// `MAX_LOOKUPS` until its thread is free again. A name that does not resolve gets the same
+/// The OS lookup runs on a thread that nothing can cancel (`names`). The thread has the permit, so
+/// a fetch that times out still counts against `MAX_LOOKUPS` until its lookup has ended. A name that does not resolve gets the same
 /// answer as one that resolves somewhere refused.
 async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchErr> {
     static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
@@ -111,16 +110,9 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchErr> {
         .clone()
         .try_acquire_owned()
         .map_err(|_| FetchErr::Busy)?;
-    let h = host.to_string();
-    let task = tokio::spawn(async move {
-        let r = tokio::net::lookup_host((h.as_str(), port)).await;
-        drop(permit);
-        r.map(|it| it.collect::<Vec<_>>())
-    });
-    match task.await {
-        Ok(Ok(a)) => Ok(a),
-        _ => Err(FetchErr::Blocked(Block::Resolves)),
-    }
+    crate::names::lookup(permit, host, port)
+        .await
+        .map_err(|_| FetchErr::Blocked(Block::Resolves))
 }
 
 pub fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Client, FetchErr> {

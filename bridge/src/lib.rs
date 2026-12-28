@@ -28,6 +28,7 @@ mod install;
 mod library;
 mod licenses;
 mod meet;
+mod names;
 mod nearby;
 mod netguard;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there

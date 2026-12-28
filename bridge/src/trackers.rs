@@ -52,20 +52,27 @@ fn names_looked_up<'a>(lists: impl IntoIterator<Item = &'a [String]>) -> Vec<Tra
 async fn resolve_all<'a>(
     lists: impl IntoIterator<Item = &'a [String]>,
 ) -> HashMap<TrackerTarget, Vec<SocketAddr>> {
+    resolve_in(crate::names::places(), lists).await
+}
+
+/// `resolve_all` with these places, shared with every other pass. A name still without one at the
+/// deadline did not resolve, like one still without an answer.
+async fn resolve_in<'a>(
+    places: Arc<tokio::sync::Semaphore>,
+    lists: impl IntoIterator<Item = &'a [String]>,
+) -> HashMap<TrackerTarget, Vec<SocketAddr>> {
     let names = names_looked_up(lists);
     let slots = Arc::new(tokio::sync::Semaphore::new(CONCURRENT));
     let mut set = tokio::task::JoinSet::new();
     for n in names {
-        let slots = slots.clone();
+        let (slots, places) = (slots.clone(), places.clone());
         set.spawn(async move {
             let _p = slots.acquire_owned().await.ok()?;
             let TrackerTarget::Name(h, port) = &n else {
                 return None;
             };
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((h.as_str(), *port))
-                .await
-                .ok()?
-                .collect();
+            let place = places.acquire_owned().await.ok()?;
+            let addrs = crate::names::lookup(place, h, *port).await.ok()?;
             Some((n, addrs))
         });
     }
@@ -78,8 +85,8 @@ async fn resolve_all<'a>(
         }
     };
     let _ = tokio::time::timeout(DEADLINE, collect).await;
-    // Lookups still running are abandoned (their tasks end when the OS answers).
-    set.detach_all();
+    // The rest is abandoned: a name still waiting is not looked up any more, and a lookup that
+    // runs keeps its place until the OS answers.
     out
 }
 
@@ -2494,6 +2501,51 @@ mod tests {
             ],
             &["http://t.example.org/".into()]
         ));
+    }
+
+    /// A lookup nobody waits for any more (a client that left, the deadline, the end of a bridge in
+    /// its app) keeps its place until the system answers: silent names cannot pile up threads.
+    #[test]
+    fn abandoned_lookups_keep_their_places() {
+        use crate::names::tests::{Stuck, HANGS};
+        const PLACES: usize = 40;
+        let stuck = Stuck::new(HANGS);
+        let places = Arc::new(tokio::sync::Semaphore::new(PLACES));
+        let run = |n: usize, wait: Duration| {
+            let list: Vec<String> = (0..30)
+                .map(|i| format!("udp://t{n}-{i}{HANGS}:1337/announce"))
+                .collect();
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let got = rt.block_on(async {
+                let all = resolve_in(places.clone(), [list.as_slice()]);
+                tokio::time::timeout(wait, all).await
+            });
+            rt.shutdown_background();
+            got
+        };
+        for n in 0..5 {
+            assert!(run(n, Duration::from_millis(300)).is_err(), "dropped");
+        }
+        let t = Instant::now();
+        assert_eq!(run(5, DEADLINE * 10), Ok(HashMap::new()), "its own end");
+        assert!(
+            t.elapsed() < DEADLINE * 3,
+            "places are waited for within it"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!((stuck.count(), places.available_permits()), (PLACES, 0));
+        drop(stuck);
+        let t = Instant::now();
+        while places.available_permits() < PLACES {
+            assert!(t.elapsed() < Duration::from_secs(30), "a place is lost");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let again = rt.block_on(async {
+            let place = places.acquire_owned().await.unwrap();
+            crate::names::lookup(place, "localhost", 7).await
+        });
+        assert!(!again.unwrap().is_empty());
     }
 
     fn v(list: &[&str]) -> Vec<String> {
