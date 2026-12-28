@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { checkRequest, createLimiter, readCapped, send, bridgeMessage, NET_LIMITS } from '../js/plugin-net.js'
+import { checkRequest, createLimiter, readCapped, send, bridgeMessage, NET_LIMITS, HELD_BACK } from '../js/plugin-net.js'
 
 const HOSTS = ['archive.org', '*.archive.org']
 const body = (...parts) => new ReadableStream({ start (c) { for (const p of parts) c.enqueue(new TextEncoder().encode(p)); c.close() } })
@@ -78,6 +78,8 @@ describe('plugin-net: sending directly', () => {
   it('refuses a final address off the declared hosts and reports failures plainly', async () => {
     const away = async () => ({ status: 200, url: 'https://evil.org/', headers: new Headers(), body: body('x') })
     await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: away })).rejects.toThrow("the site redirected outside the plugin's declared hosts")
+    const kept = async () => { throw Object.assign(new Error('x'), { held: true }) } // a hold (gate.js)
+    await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: kept })).rejects.toThrow(HELD_BACK)
     const down = async () => { throw new TypeError('Failed to fetch') }
     await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: down })).rejects.toThrow('could not be reached')
     const slow = async () => { const e = new Error('x'); e.name = 'AbortError'; throw e }

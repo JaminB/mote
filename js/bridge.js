@@ -10,6 +10,7 @@ import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 import { HOST, HOST_TEXT } from './host.js'
 import { refuses as refusesPage } from './oldbridge.js'
 import { isPairing } from './pairlink.js'
+import { gateMemory, GATE_KEY } from './gate.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
@@ -88,6 +89,20 @@ async function longRun (run, outer) {
   long.add(end)
   try { return await run(ctl.signal) } catch (e) { if (away) return never(); throw e } finally { long.delete(end); outer?.removeEventListener('abort', stop) }
 }
+
+// What the bridge holds back (gate.js), as /bridge, /state (`gate`) and each message of the stream (`_gate`) tell it. This browser
+// remembers it for when the bridge is away. Only the bridge it is paired with counts: two tabs may be on two bridges.
+const gate = gateMemory(localStorage)
+const gateListeners = new Set()
+const gateMoved = () => { for (const fn of gateListeners) fn() }
+export const onGate = fn => { gateListeners.add(fn); return () => gateListeners.delete(fn) } // also when nothing changed
+export const held = gate.on
+export const keepGate = () => { gate.keep(); gateMoved() }
+export const dropGate = () => { gate.drop(); gateMoved() }
+function hearGate (raw) { if (raw !== undefined && (HOST || liveToken() === savedNow()?.token) && gate.hear(raw)) gateMoved() }
+const withGate = path => async init => { const base = cfg?.base; const got = await call(path, init); if (cfg?.base === base) hearGate(got?.gate); return got }
+globalThis.addEventListener?.('storage', e => { if (e.key === GATE_KEY || e.key === null) gateMoved() }) // another tab heard it, or let it go
+globalThis.addEventListener?.('pageshow', e => { if (e.persisted) gateMoved() }) // what the other tabs did while the browser kept this page aside
 
 export const active = () => !!cfg
 export const alive = () => !!cfg?.alive
@@ -198,6 +213,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
           if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
+          if (hash === '_gate') { hearGate(s); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
           t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
@@ -344,12 +360,14 @@ function answer (init, go) {
 const json = body => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 // signal: how long the caller waits (AbortSignal.timeout); without one, as long as it takes
-export const state = signal => call('/state', signal && { signal })
+const askState = withGate('/state')
+export const state = signal => askState(signal && { signal })
 // A known torrent's trackers added from a magnet: nothing loaded or started (bridge 0.7.3: an older
 // one would add the magnet like any other, so the page asks only a bridge that has it)
 export const addTrackers = magnet => post(magnet, false, '?trackers=1').then(() => true, () => false)
 // This bridge: version, uptime, traffic, directories and settings (404 from bridges before 0.5).
-export const info = () => call('/bridge')
+const askInfo = withGate('/bridge')
+export const info = () => askInfo()
 export const saveSettings = patch => call('/settings', json(patch))
 export const restart = () => call('/restart', { method: 'POST' })
 export const quit = () => call('/quit', { method: 'POST' })

@@ -120,6 +120,7 @@ export const GATE_TEXT = {
   // a page whose bridge does not answer
   silent: 'The bridge is not answering. Torrents and plugin requests are stopped because a VPN or proxy is set, or you stopped them.',
   tryAgain: 'try again',
+  ended: 'The bridge holds torrents to a VPN or proxy, or you stopped them. What this browser fetched by itself was ended.',
   withoutHere: 'This browser then fetches torrents itself, over this computer’s normal connection. Peers and trackers can see its address. The bridge keeps its setting, and the next time it answers this browser follows it again.'
 }
 const VPN = 'your VPN'

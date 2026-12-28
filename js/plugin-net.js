@@ -122,6 +122,7 @@ export const RETRY_429 = [300, 1000, 3000] // ms between tries after a 429
 // What a plugin is told when the bridge refuses: fixed sentences only. The bridge's own text is never
 // passed on (it can name a resolved address or a redirect target the plugin must not learn).
 export const BRIDGE_SILENT = 'the bridge did not answer' // it was closed, is starting again or cannot be reached
+export const HELD_BACK = 'Mote is holding back requests right now' // the bridge holds them back, or is away and did (gate.js)
 export const REDIRECT_REFUSED = 'the site redirected outside the plugin\'s declared hosts'
 const BRIDGE_ERRORS = {
   400: 'the bridge refused the request',
@@ -198,6 +199,7 @@ export async function send (req, hosts, senders) {
         signal: ctl.signal
       })
     } catch (err) {
+      if (err?.held) throw new PluginError('failed', HELD_BACK)
       throw new PluginError('failed', err?.name === 'AbortError' ? 'the site did not answer in time' : 'the site could not be reached (without the bridge the site must allow cross-origin requests, and redirects are not followed)')
     }
     let final

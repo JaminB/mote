@@ -7,6 +7,7 @@ import WebTorrent from '../vendor/webtorrent.min.js'
 import { DEFAULT_WS_TRACKERS } from './codec.js'
 import * as bridge from './bridge.js'
 import { HOST, HOST_TEXT } from './host.js'
+import { mayGoDirect, GATE_TEXT } from './gate.js'
 
 // 'bridge' = local Rust bridge (real TCP/UDP/DHT peers); 'webtorrent' = in-page WebRTC-only fallback
 export let mode = 'webtorrent'
@@ -40,9 +41,28 @@ export function registerWorker () {
   return regP
 }
 
+// A bridge that holds torrents to a VPN or a proxy, or stopped them, is not walked around when it is away (gate.js): this is
+// the one door to the page's own client. It is asked before each use, and right before the client is made.
+export const mayGo = what => mayGoDirect(what, { held: bridge.held(), bridge: mode === 'bridge' })
+export { held, keepGate, dropGate, onGate } from './bridge.js'
+const heldBack = () => Object.assign(new Error(GATE_TEXT.silent), { held: true })
+
+let onEnded = () => {}
+export const whenEnded = fn => { onEnded = fn } // fn(info-hashes): the page's own torrents were ended for a hold
+async function endClient () {
+  const p = clientP; clientP = null
+  const client = await p?.catch(() => null)
+  if (!client) return
+  const had = client.torrents.map(t => t.infoHash)
+  await new Promise(resolve => client.destroy(resolve))
+  if (had.length) onEnded(had)
+}
+bridge.onGate(() => { if (bridge.held()) endClient() })
+
 export function getClient () {
+  if (bridge.held()) return Promise.reject(heldBack())
   if (clientP) return clientP
-  clientP = (async () => {
+  const p = clientP = (async () => {
     if (HOST) throw new Error(HOST_TEXT.silent)
     if (!supported()) throw new Error('This page must be served over https:// (or localhost) in a browser with WebRTC and service workers.')
     const reg = await registerWorker()
@@ -54,13 +74,14 @@ export function getClient () {
         setTimeout(resolve, 1500)
       })
     }
+    if (bridge.held()) throw heldBack()
     const client = new WebTorrent({ maxConns: 55 })
     client.on('error', err => console.error('[webtorrent]', err))
     client.createServer({ controller: reg })
     return client
   })()
-  clientP.catch(() => { clientP = null })
-  return clientP
+  p.catch(() => { if (clientP === p) clientP = null })
+  return p
 }
 
 // WebTorrent tells its worker once per page load that this browser cancels streams properly. The browser
@@ -98,11 +119,13 @@ export async function add (source, extra) {
     let t
     try { t = client.add(source, opts(extra)) } catch (e) { return reject(e) }
     t.once('error', reject)
+    t.once('close', () => reject(bridge.held() ? heldBack() : new Error('Torrent closed')))
     if (t.infoHash) resolve(t)
     else { t.once('infoHash', () => resolve(t)); t.once('metadata', () => resolve(t)) }
   })
-  if (mode !== 'bridge') return t
+  if (mode !== 'bridge' && !bridge.held()) return t
   t.destroy({ destroyStore: true })
+  if (mode !== 'bridge') throw heldBack()
   return add(source, extra)
 }
 

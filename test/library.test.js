@@ -844,7 +844,7 @@ describe('library: prefs', () => {
     expect(lib.pref('noBridge')).toBe(1)
   })
 
-  it.each(['mote:door-proof', 'mote:door-note'])('never exports, backs up or syncs what the door left here (%s)', async key => {
+  it.each(['mote:door-proof', 'mote:door-note', 'mote:gate'])('never exports, backs up or syncs what the door or the gate left here (%s)', async key => {
     localStorage.setItem(key, 'ab'.repeat(32))
     await reload()
     lib.upsert(H(1), { n: 'one' })
