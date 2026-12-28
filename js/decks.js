@@ -37,6 +37,21 @@ const same = (a, b) => !!a && !!b && a.h === b.h && a.i === b.i
 /** What the dock says of a volume below full; '' at full, or where the browser keeps it. */
 export const volumeWords = ({ volume, muted, settable }) => settable && (muted || volume < 1) ? `volume ${muted ? 0 : Math.min(99, Math.round(volume * 100))}%` : ''
 
+/**
+ * Is the next song's torrent to be opened ahead of its turn? Once in a play, or one that cannot be opened would be tried all
+ * the time; again when it was open and has been let go of since. play: the play in the dock, the same object as long as it
+ * lasts. torrent: the song's, while the page has it.
+ */
+export function createAhead () {
+  let asked = null // { play, song }
+  return (play, song, torrent) => {
+    if (torrent?.ready) asked = null
+    if (torrent || (asked?.play === play && same(asked.song, song))) return false
+    asked = { play, song }
+    return true
+  }
+}
+
 export function createDecks (make) {
   let now = make()
   let other = null // made when first needed
