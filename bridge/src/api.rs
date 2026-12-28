@@ -1756,19 +1756,24 @@ async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
         crate::pairing::save(&app.store.dirs.data, app.port, t)
     });
     drop(door);
-    if let Err(e) = saved {
-        let mut say = json!({ "error": format!("saving the pairing: {e}") });
-        if !alone {
-            say["door"] = json!(false); // the pairing is the old one, but this did change
+    let token = match saved {
+        Ok(t) => t,
+        Err(e) => {
+            let mut say = json!({ "error": format!("saving the pairing: {e}") });
+            if !alone {
+                say["door"] = json!(false); // the pairing is the old one, but this did change
+            }
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(say)).into_response();
         }
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(say)).into_response();
-    }
+    };
     let a = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         a.restart.notify_one();
     });
-    (StatusCode::ACCEPTED, Json(json!({ "rotating": true }))).into_response()
+    // never the token itself: whoever is being shut out can ask this too
+    let say = json!({ "rotating": true, "proof": crate::pairing::proof(&token) });
+    (StatusCode::ACCEPTED, Json(say)).into_response()
 }
 
 /// This page's lease: replaces its last one; an empty one releases it at once. Any torrent named
@@ -5209,14 +5214,28 @@ mod tests {
         std::fs::create_dir(&block).unwrap();
         let (code, say) = ask(&app, "").await;
         assert_eq!((code, &say["door"]), (500, &Value::Null));
+        assert_eq!(say["proof"], Value::Null, "of nothing");
         assert_eq!(state(&app), (true, true, false));
         let (code, say) = ask(&app, OFF).await;
         assert_eq!((code, &say["door"]), (500, &json!(false)));
+        assert_eq!(say["proof"], Value::Null, "of nothing");
         assert_eq!(state(&app), (false, false, false));
         std::fs::remove_dir(&block).unwrap();
 
-        assert_eq!(ask(&app, OFF).await, (202, json!({ "rotating": true })));
+        let first = ask(&app, OFF).await;
         assert_eq!(state(&app), (false, false, true));
+        // the proof is of the token that is saved and that the restart hands over, which is not told
+        let token = app.next_token.lock().unwrap().clone().unwrap();
+        let file = std::fs::read(data.join(crate::pairing::FILE)).unwrap();
+        let file: Value = serde_json::from_slice(&file).unwrap();
+        assert_eq!(file["token"], json!(token));
+        let proof = crate::plugins::sha256_hex(token.as_bytes());
+        assert_eq!(first, (202, json!({ "rotating": true, "proof": proof })));
+        // asked again: the same token, the same proof
+        assert_eq!(ask(&app, "").await, first);
+        assert_eq!(ask(&app, OFF).await, first);
+        assert_eq!(app.next_token.lock().unwrap().as_ref(), Some(&token));
+        assert!(!info_json(&app).to_string().contains(&proof));
 
         // who is being shut out still has the old token, and may not open the door to the new one
         let put = |body: &'static str| door_put(State(app.clone()), Bytes::from(body));
