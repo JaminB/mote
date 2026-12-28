@@ -5695,6 +5695,7 @@ function dressFull () {
 }
 function drawView () {
   const now = songNow()
+  if (!now && S.play && PV.song === key(S.play.hash, S.play.idx)) return // removed from the library while it plays: what is shown stays
   const e = now && lib.get(now.h)
   const v = playingModel({ file: e?.files?.[now.i], name: e?.n, source: now ? sourceName(now.order) : '' }) || { source: '', title: '', artist: '', album: '', line: '' } // its torrent is gone
   setText(PV.src, v.source); setText(PV.line, v.line)
@@ -5807,7 +5808,7 @@ addEventListener('resize', fitView, { passive: true })
 new ResizeObserver(fitStage).observe(PV.stage)
 function playingMenu () {
   const now = songNow()
-  if (!now) return
+  if (!now) return openRowMenu(PV.menu, { title: 'this song' }, { kind: 'playing', gone: true })
   const e = lib.get(now.h)
   openRowMenu(PV.menu, { title: playingModel({ file: e?.files?.[now.i], name: e?.n })?.title || 'this song', ref: { h: now.h, i: now.i } }, { kind: 'playing', loading: now.loading, kept: !!S.kept, rate: audio.playbackRate })
 }

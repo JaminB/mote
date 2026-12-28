@@ -1447,13 +1447,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-5`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-6`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
-  `crates/librqbit/src` (the last one: on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
-  since the platform verifier panics there without Java). Cargo then takes librqbit's 10 sibling crates (bencode, buffers, clone-to-owned, core, dht,
-  lsd, peer-protocol, sha1-wrapper, tracker-comms, upnp; all 9.1.0) from that commit too, since they are path
-  dependencies in that workspace: their code there is the published code, and `librqbit-utp` and
-  `librqbit-dualstack-sockets` still come from crates.io. `Cargo.lock` records the commit for those 11 instead of a
+  `crates/librqbit/src` (on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
+  since the platform verifier panics there without Java). In the fork the file regex, uTP, UPnP port forwarding and the
+  block and allow lists are features (`file-regex`, `utp`, `upnp`, `blocklist`), on by default there and all left out
+  here: together 1.2 MB of the Windows program. For them the patch also touches three `Cargo.toml` files, librqbit's own
+  and those of the fork's two programs, which name the four. librqbit refuses an option whose feature is not built with an error
+  that names both, never in silence. `utp_opts` can then only be `None`.
+  Cargo then takes librqbit's 9 sibling crates (bencode, buffers, clone-to-owned, core, dht,
+  lsd, peer-protocol, sha1-wrapper, tracker-comms; all 9.1.0) from that commit too, since they are path
+  dependencies in that workspace: their code there is the published code, and
+  `librqbit-dualstack-sockets` still comes from crates.io. `Cargo.lock` records the commit for those 10 instead of a
   checksum, so the branch must never be rewritten or deleted: a new patch is new commits and a new `rev`. Every build
   that has not got that commit in cargo's own cache fetches it from the fork (CI and the release builds too), and there
   is no fallback: with the fork gone, private or unreachable, the bridge does not build. The fork and the crates from it
@@ -2089,7 +2094,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   VPN forwarded port was never tried, and the Windows firewall prompt was not seen (a refused prompt leaves `listening`
   true and the port dead; the bridge cannot tell). The probe is a pre-check so a busy port is reported plainly;
   librqbit's own bind failing after it still falls back. TCP only: librqbit's uTP socket stops for good on Windows after one ICMP port unreachable
-  (librqbit-utp 0.7.0 `socket.rs:369`), so it is not opened. A host that knows a running torrent's hash can hold its
+  (librqbit-utp 0.7.0 `socket.rs:369`), so it is not opened, and since 0.10.2 not in the program. A host that knows a running torrent's hash can hold its
   free peer slots (librqbit has no per-address limit). A VPN that forwards to a different local port is not supported.
   A machine with IPv6 turned off may fail the `[::]` bind; that run is then outbound only. Our extended handshake
   carries no listen port, so peers cannot pass this address on through PEX; it is found through trackers, the DHT and
