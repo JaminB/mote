@@ -18,7 +18,7 @@ import watch.mote.core.Page
 class PageTest : OnScreen() {
   @Test fun thePageKnowsTheBridge() {
     assertEquals(
-      """"1 ${FakeBridge.port} ${FakeBridge.token} ${BuildConfig.CHANNEL} ${BuildConfig.VERSION_NAME} [save now]"""",
+      """"1 ${FakeBridge.port} ${FakeBridge.token} ${BuildConfig.CHANNEL} ${BuildConfig.VERSION_NAME} [save now take]"""",
       now("[moteHost.v, moteHost.port, moteHost.token, moteHost.channel, moteHost.app, '[' + moteHost.can + ']'].join(' ')"),
     )
     assertEquals("true", now("Object.isFrozen(moteHost) && !Object.getOwnPropertyDescriptor(self, 'moteHost').writable && !Object.getOwnPropertyDescriptor(self, 'moteHost').configurable"))
@@ -70,7 +70,7 @@ class PageTest : OnScreen() {
 
   @Test fun thereIsOneScreenAndAnIntentChangesNothing() {
     val web = screen.web
-    val hostile = listOf("https://example.org/", "magnet:?xt=urn:btih:" + "a".repeat(40), "javascript:alert(1)", "${Page.HOME}#b=1.${FakeBridge.token}", "content://a/b")
+    val hostile = listOf("https://example.org/", "javascript:alert(1)", "${Page.HOME}#b=1.${FakeBridge.token}", "content://a/b")
     for (address in hostile) {
       val i = Intent(Intent.ACTION_VIEW, Uri.parse(address), device.targetContext, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK).putExtra(Intent.EXTRA_TEXT, address)

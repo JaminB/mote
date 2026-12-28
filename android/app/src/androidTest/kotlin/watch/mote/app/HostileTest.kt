@@ -165,8 +165,8 @@ class HostileTest : OnScreen() {
   @Test fun otherAddressesInALinkOpenNothing() {
     val here = now("location.href")
     val bad = listOf(
-      "http://example.org/a", "javascript:window.__ran = 1", "intent://example.org/#Intent;scheme=https;end", "market://details?id=a", "tel:1", "file:///sdcard/a",
-      "content://a/b", "data:text/html,a", "blob:${Page.ORIGIN}/a", "https://user@example.org/", "https://127.0.0.1/", bridge("link"),
+      "javascript:window.__ran = 1", "intent://example.org/#Intent;scheme=https;end", "market://details?id=a", "tel:1", "file:///sdcard/a",
+      "content://a/b", "data:text/html,a", "blob:${Page.ORIGIN}/a", "https://user@example.org/", "https://127.0.0.1/", "http://localhost/", "http://${Page.HOST}/", bridge("link"),
     )
     for (address in bad) {
       for (target in listOf("_blank", "_top")) {
@@ -217,10 +217,10 @@ class HostileTest : OnScreen() {
 
   /** Otherwise all of the above would also pass in an app that opens nothing at all. */
   @Test fun aLinkOfThePageOpensInTheBrowser() {
-    for (target in listOf("_blank", "_self", "_top")) {
-      click("https://example.org/page", target)
+    for (address in listOf("https://example.org/page", "http://example.org/page")) for (target in listOf("_blank", "_self", "_top")) {
+      click(address, target)
       until("the link to $target opened nothing") { outside.seen.isNotEmpty() }
-      assertEquals(listOf(view("https://example.org/page")), outside.seen)
+      assertEquals(listOf(view(address)), outside.seen)
       outside.seen.clear()
       assertTrue(loaded())
     }

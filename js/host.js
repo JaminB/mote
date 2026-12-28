@@ -132,6 +132,38 @@ export function createSaver (channel) {
     }
   }
 }
+/**
+ * What another app handed to Mote: a magnet link, shared text, a file. The app keeps it until the page asks, and gives each thing once.
+ * Text and bytes are a stranger's. on: { text(string), file(File), failed() }
+ */
+export function createTaker (channel, on) {
+  let busy = false; let again = false
+  const bytesOf = async ({ id, size }) => {
+    const out = new Uint8Array(size); let at = 0
+    while (at < size) {
+      const piece = Uint8Array.from(atob(await channel.ask('take.part', { id, at })), c => c.charCodeAt(0))
+      if (!piece.length) throw new Error('refused')
+      out.set(piece, at); at += piece.length
+    }
+    return out
+  }
+  const look = async () => {
+    if (busy) { again = true; return }
+    busy = true
+    do {
+      again = false
+      try {
+        const it = await channel.ask('take.next')
+        if (typeof it?.text === 'string') await on.text(it.text)
+        else if (it) await on.file(new File([await bytesOf(it)], it.kind === 'library' ? 'shared.mote' : 'shared.torrent'))
+      } catch { on.failed() }
+    } while (again)
+    busy = false
+  }
+  channel.on('take', look)
+  return look()
+}
+
 const PLACE_MS = 60000 // the app ends a film that has not moved for five minutes
 /**
  * Tells the app whether something plays, or is wished to, so that it may go on out of sight. on: { pause: the user stopped it in the

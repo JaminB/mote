@@ -49,6 +49,9 @@ class MainActivity : Activity() {
   private var files: Files? = null // this page's
   private var side: Work.Screen? = null // this page's, too
   private val full = FullScreen(this)
+  private val arrivals = Arrivals(this, ::arrived)
+  private var asks: AlertDialog? = null
+  private var tell: (String) -> Unit = {} // to this page
   private val app get() = application as MoteApp
 
   override fun onCreate(state: Bundle?) {
@@ -62,7 +65,28 @@ class MainActivity : Activity() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
     }
+    if (state == null) arrivals.take(intent) // else Android made the screen anew, and the intent is an old one
     open()
+  }
+
+  override fun onNewIntent(intent: Intent?) {
+    super.onNewIntent(intent)
+    arrivals.take(intent)
+  }
+
+  /** Something from another app waits: the page asks for it at its start, and when it hears of it. No address is ever made of it. */
+  private fun arrived() {
+    val view = web ?: return
+    full.leave()
+    if (view.url?.substringBefore('#') == Page.HOME) tell(Call.event("take", emptyMap()))
+    else if (Uri.parse(view.url.orEmpty()).path?.startsWith("/remote/") != true) view.loadUrl(Page.HOME) // the documentation
+    else if (asks?.isShowing != true) { // this device is a remote: that does not end because some app sent something
+      asks = AlertDialog.Builder(this).setMessage(R.string.leave_remote)
+        .setPositiveButton(R.string.leave_remote_yes) { _, _ -> web?.loadUrl(Page.HOME) }
+        .setNegativeButton(R.string.note_ask_no) { _, _ -> arrivals.drop() }
+        .setOnCancelListener { arrivals.drop() }
+        .show()
+    }
   }
 
   @SuppressLint("GestureBackNavigation") // for Android 12 and older; newer ones use the callback above
@@ -136,6 +160,7 @@ class MainActivity : Activity() {
 
   override fun onDestroy() {
     if (app.onBridgeGone == ::checkBridge) app.onBridgeGone = null
+    asks?.dismiss()
     drop() // the page first, then its bridge
     app.closeBridge(this)
     app.work.gone(this)
@@ -206,9 +231,10 @@ class MainActivity : Activity() {
         return true
       }
     }
-    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save now")
+    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = "save now take")
     var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
     val tell = { it: String -> if (web === view) line?.postMessage(it) }
+    this.tell = tell
     val f = Files(this, pairing, app.work::copies) { tell(it) }
     files = f
     val page = object : Work.Screen {
@@ -231,7 +257,7 @@ class MainActivity : Activity() {
           if (call.what == "now.state") {
             app.work.playing(call.args["playing"] == true, call.args["at"] as? Long ?: 0)
             call.ok(null)
-          } else f.call(call),
+          } else arrivals.call(call) ?: f.call(call),
         )
       }
     }
@@ -246,6 +272,7 @@ class MainActivity : Activity() {
     val view = web ?: return
     web = null
     full.leave()
+    tell = {}
     files?.end()
     files = null
     side?.let(app.work::detach)
