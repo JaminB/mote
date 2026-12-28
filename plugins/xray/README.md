@@ -57,8 +57,8 @@ off before you first press **cast & facts**, and press it only on titles you wan
 
 **pictures of people** turns the pictures off.
 
-A site that does not answer is named on the screen, and what the others said is shown. One that asks for a pause is
-left alone for that long.
+A request that failed is sent once more after 4 seconds. If that fails too, the screen says what failed: the site, Mote's
+bridge, or the connection. What the other sites said is shown. A site that asks for a pause is left alone for that long.
 
 Text from Wikipedia and data from TVmaze are CC BY-SA 4.0, and are named beside the text. Wikidata is CC0. Pictures
 from Wikimedia Commons have licences of their own: **picture credits** names the file, the author and the licence of
