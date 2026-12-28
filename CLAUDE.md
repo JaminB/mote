@@ -721,10 +721,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The bridge's token is new at each start, in memory only. It reaches the page through a document-start script for that one
   origin's top window; never `addJavascriptInterface`, never an address, a log, a saved state or an intent. `Pairing` prints
   nothing, the page's console reaches the device's log only in debug builds and without addresses (`Redact`).
-* The page is loaded only while its bridge runs (another app could take the port): page away, then `stop`; `start`, then page.
-* The top window opens only the pages in the APK (`Links.decide`); other sites open in the browser, frames open nothing.
+* The page is loaded only while its bridge runs (another app could take the port): page away, then `stop`; `start`, then page. When
+  the bridge breaks down the page goes before a word is shown, and nothing starts again until the user presses.
+* Up to Android 10 other apps can change files on the shared storage, so the cache and kept files lie in `filesDir` there while it
+  has room (`Place`); the choice is made once and written in `filesDir/place`.
+* The top window opens only the pages in the APK (`Links.decide`); other https sites open in the browser, http and
+  everything else nowhere, frames open nothing.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
   Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
+* `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
+  for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
 * A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
 
 ## Known gaps (do not paper over them)
