@@ -372,9 +372,9 @@ describe('plugin-manifest: the health permission', () => {
     expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(5)
+    expect(API_LEVEL).toBe(6)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 6 }).errors.join()).toMatch('needs a newer Mote (host API 6; this page has 5)')
+    expect(validateManifest({ ...base, api: 7 }).errors.join()).toMatch('needs a newer Mote (host API 7; this page has 6)')
   })
 })
 

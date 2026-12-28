@@ -3,7 +3,7 @@
 // returns plain-language errors and never throws.
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 5
+export const API_LEVEL = 6
 // characters a text setting holds; a key may be a long token
 export const TEXT_MAX = 200
 export const SECRET_MAX = 1000
