@@ -9,15 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "aho-corasick"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -536,18 +527,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "dontfrag"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f949ddc2e911eaf995d2cabc132a478c73cacd1cc0a04c1f0636544b9586178d"
-dependencies = [
- "cfg-if",
- "libc",
- "tokio",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1119,15 +1098,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "intervaltree"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "270bc34e57047cab801a8c871c124d9dc7132f6473c6401f645524f4e6edd111"
-dependencies = [
- "smallvec",
-]
-
-[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1341,12 +1311,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lazy_static"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
-[[package]]
 name = "leaky-bucket"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1375,11 +1339,10 @@ dependencies = [
 [[package]]
 name = "librqbit"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "anyhow",
  "arc-swap",
- "async-compression",
  "async-stream",
  "async-trait",
  "axum-extra",
@@ -1393,7 +1356,6 @@ dependencies = [
  "governor",
  "hex",
  "http",
- "intervaltree",
  "itertools",
  "librqbit-bencode",
  "librqbit-buffers",
@@ -1405,16 +1367,14 @@ dependencies = [
  "librqbit-peer-protocol",
  "librqbit-sha1-wrapper",
  "librqbit-tracker-comms",
- "librqbit-upnp",
- "librqbit-utp",
  "memmap2",
  "mime_guess",
  "nix",
  "parking_lot 0.12.5",
  "rand 0.10.5",
- "regex",
  "reqwest",
  "rlimit",
+ "rustls",
  "serde",
  "serde_derive",
  "serde_json",
@@ -1432,13 +1392,14 @@ dependencies = [
  "urlencoding",
  "uuid",
  "walkdir",
+ "webpki-roots",
  "windows",
 ]
 
 [[package]]
 name = "librqbit-bencode"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -1454,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "librqbit-buffers"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "bytes",
  "librqbit-clone-to-owned",
@@ -1465,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "librqbit-clone-to-owned"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "bytes",
 ]
@@ -1473,7 +1434,7 @@ dependencies = [
 [[package]]
 name = "librqbit-core"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1502,7 +1463,7 @@ dependencies = [
 [[package]]
 name = "librqbit-dht"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "anyhow",
  "backon",
@@ -1549,7 +1510,7 @@ dependencies = [
 [[package]]
 name = "librqbit-lsd"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "anyhow",
  "atoi",
@@ -1568,7 +1529,7 @@ dependencies = [
 [[package]]
 name = "librqbit-peer-protocol"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -1588,7 +1549,7 @@ dependencies = [
 [[package]]
 name = "librqbit-sha1-wrapper"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "assert_cfg",
  "aws-lc-rs",
@@ -1597,7 +1558,7 @@ dependencies = [
 [[package]]
 name = "librqbit-tracker-comms"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
+source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1620,50 +1581,6 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
-]
-
-[[package]]
-name = "librqbit-upnp"
-version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=d58e52913c38727e31957313c5dc321ba6138cfc#d58e52913c38727e31957313c5dc321ba6138cfc"
-dependencies = [
- "anyhow",
- "bstr",
- "futures",
- "httparse",
- "librqbit-dualstack-sockets",
- "network-interface",
- "quick-xml",
- "reqwest",
- "serde",
- "serde_derive",
- "socket2",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "librqbit-utp"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f3bfdc73944bc76cab24d5690a98816770040a654c449edf5ff2b9ba22626aa"
-dependencies = [
- "bitvec",
- "dontfrag",
- "lazy_static",
- "libc",
- "librqbit-dualstack-sockets",
- "metrics",
- "parking_lot 0.12.5",
- "rand 0.9.5",
- "ringbuf",
- "rustc-hash",
- "socket2",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -1721,16 +1638,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "metrics"
-version = "0.24.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
-dependencies = [
- "portable-atomic",
- "rapidhash",
 ]
 
 [[package]]
@@ -1797,6 +1704,14 @@ dependencies = [
  "url",
  "webpki-roots",
  "winreg",
+]
+
+[[package]]
+name = "mote-bridge-jni"
+version = "0.0.0"
+dependencies = [
+ "jni",
+ "mote-bridge",
 ]
 
 [[package]]
@@ -2058,16 +1973,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quick-xml"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
-dependencies = [
- "memchr",
- "serde",
-]
-
-[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2207,15 +2112,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rapidhash"
-version = "4.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
 name = "raw-cpuid"
 version = "11.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2273,33 +2169,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "regex"
-version = "1.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-syntax",
-]
-
-[[package]]
-name = "regex-syntax"
-version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reqwest"
@@ -2353,17 +2226,6 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "ringbuf"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe47b720588c8702e34b5979cb3271a8b1842c7cb6f57408efa70c779363488c"
-dependencies = [
- "crossbeam-utils",
- "portable-atomic",
- "portable-atomic-util",
 ]
 
 [[package]]

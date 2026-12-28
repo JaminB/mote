@@ -1470,7 +1470,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     drop_from_session(app, id).await;
     // librqbit removes these only for a torrent it has loaded; after a session list was set aside
     // one the index has not added again still has them.
-    remove_resume_files(&app.store.dirs.cache, &hex(id));
+    remove_resume_files(&app.store.dirs.engine, &hex(id));
     app.store.forget_runtime(id, Gone::Data);
     if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
         let _ = std::fs::remove_dir_all(d);
@@ -1867,6 +1867,7 @@ pub async fn tick(app: &App) {
     load_unloaded(app).await;
     settle_copies(app).await;
     if app.store.persistent {
+        crate::api::limit_from_disk(app);
         let alive = page_alive(app);
         let mut rows: Vec<(String, u64, u64, bool, bool)> = Vec::new();
         for &id in &ids {
@@ -2180,7 +2181,7 @@ pub async fn reconcile(app: &App) -> Recheck {
             }
         }
     }
-    finish_unloaded(taken, &app.store.dirs.cache, &app.store.unloaded).await;
+    finish_unloaded(taken, &app.store.dirs.engine, &app.store.unloaded).await;
     app.store.save_soon();
     checked
 }
@@ -2203,7 +2204,7 @@ pub fn held_in(
     Some(crate::relay_host::Held {
         info: store.info_path(&hx),
         cache: store.torrent_dir(&hx),
-        bitv: resume_path(&store.dirs.cache, &hx),
+        bitv: resume_path(&store.dirs.engine, &hx),
         cached: e.cached,
         kept: e
             .files
@@ -2412,10 +2413,10 @@ mod tests {
         ] {
             assert_eq!(all.matches(line).count(), 1, "{line}");
         }
-        // every librqbit error a line of the store's or main.rs carries goes through no_paths
+        // every librqbit error a line of the store's or lib.rs carries goes through no_paths
         let all_src = sources();
         let code_of = |n: &str| &all_src.iter().find(|(f, ..)| f == n).unwrap().2;
-        let (store, main, api) = (code_of("store"), code_of("main.rs"), code_of("api.rs"));
+        let (store, main, api) = (code_of("store"), code_of("lib.rs"), code_of("api.rs"));
         for args in [store, main]
             .into_iter()
             .flat_map(|c| calls(c, "logln!(").into_iter().chain(calls(c, "elogln!(")))
@@ -2476,7 +2477,7 @@ mod tests {
             }
         }
         assert_eq!(made, 1, "one ListenerOptions, in listen_opts");
-        let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
+        let main = &all.iter().find(|(n, ..)| n == "lib.rs").unwrap().2;
         let opts = body_of(main, "fnlisten_opts(");
         for want in [
             "if!s.incoming{returnNone;}",
@@ -2507,7 +2508,7 @@ mod tests {
     fn the_listener_is_wired_as_tested() {
         let all = sources();
         let code = |n: &str| &all.iter().find(|(f, ..)| f == n).unwrap().2;
-        let run = body_of(code("main.rs"), "asyncfnrun(");
+        let run = body_of(code("lib.rs"), "asyncfnrun(");
         for want in [
             "letwhy=matchsettings::port_clash(port,api_port,share_port){",
             "None=>probe_port(port,ifresume.is_some(){5}else{1}).await,",
@@ -2835,7 +2836,7 @@ mod tests {
             .contains("ifmode!=Mode::Keep{app.store.cancel_copies(hx,Some(&idxs));}"));
         let main = sources()
             .into_iter()
-            .find(|(n, ..)| n == "main.rs")
+            .find(|(n, ..)| n == "lib.rs")
             .unwrap()
             .2;
         let run = body_of(&main, "asyncfnrun(");
@@ -2856,7 +2857,7 @@ mod tests {
             "pub(super)asyncfnflush_all(",
         ];
         for (file, _, code) in sources() {
-            if file == "main.rs" {
+            if file == "lib.rs" {
                 // the start sweep ends before the first tick can begin a keep move
                 let sweep = code.find("store::sweep_parts_at_start(app.clone()).await;");
                 let tick = code.find("tokio::spawn(store::housekeeping(");
@@ -2986,6 +2987,7 @@ mod tests {
                         "pubasyncfnpause_files(",
                         "pubasyncfnresume_files(",
                         "pubasyncfnstop_all(",
+                        "pubasyncfnstop_unwatched(",
                         "pubasyncfnresume_all(",
                     ][..],
                 ),
@@ -3017,11 +3019,13 @@ mod tests {
                         < write.find("index.lock()").unwrap()
                 );
             }
-            if file == "main.rs" {
+            if file == "lib.rs" {
                 assert!(code.contains(
                     "store::flush_at_exit(&app).await;store::save_at_exit(&app.store).await;"
                 ));
-                assert!(code.contains("r.index.stop();drop(r.lock);"));
+                assert!(code.contains("rt.shutdown_timeout(Duration::from_secs(10));"));
+                assert!(code.contains("held.free();ifletErr(e)=relaunch("));
+                assert!(code.contains("{i.stop();}self.lock=None;"));
             }
         }
     }
@@ -3105,10 +3109,10 @@ mod tests {
                     "if!saves.wanted(session,h){returnOk(Flush::Skip);}",
                     "Snapshot::take(session,h)",
                     "one.lock()",
-                    "snap.sync(&c,noting,||all.wanted(&s,&of))?",
+                    "snap.sync(&d.engine,&d.cache,noting,||all.wanted(&s,&of))?",
                     "letguard=ops.clone().lock_owned().await;\
                      if!saves.wanted(session,h){returnOk(Flush::Skip);}",
-                    "snap.write(&c,&synced)?;drop(guard);",
+                    "snap.write(&engine,&synced)?;drop(guard);",
                     "f.sync_all()",
                 ],
             );
@@ -3156,8 +3160,8 @@ mod tests {
                     "Snapshot::take(&session,&h)",
                     "spawn_blocking(",
                     "one.lock()",
-                    "snap.sync(&cache,sync,||true)?",
-                    "snap.write(&cache,&synced)?",
+                    "snap.sync(&dirs.engine,&dirs.cache,sync,||true)?",
+                    "snap.write(&dirs.engine,&synced)?",
                     "f.sync_all()",
                 ],
             );
@@ -3169,7 +3173,7 @@ mod tests {
                 &[
                     "read_resume(",
                     "if!need.iter().all(|i|synced.contains(i)){returnOk((Flush::Skip,None));}",
-                    "write_resume(cache,&self.hx,how,&self.mem)?",
+                    "write_resume(engine,&self.hx,how,&self.mem)?",
                 ],
             );
             // both writes of a resume file are tried again as `put_resume` is
@@ -3184,7 +3188,7 @@ mod tests {
             assert!(inner("fnwrite_in_place(")
                 .ends_with("f.write_all(data)?;f.set_len(data.len()asu64)?;Ok(f)}"));
         }
-        let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
+        let main = &all.iter().find(|(n, ..)| n == "lib.rs").unwrap().2;
         assert!(main.contains(
             "store::pause_all(&app).await;session.stop().await;store::flush_at_exit(&app).await;"
         ));
@@ -4440,6 +4444,7 @@ mod tests {
             data: d.clone(),
             cache: d.join("cache"),
             keep: d.join("keep"),
+            engine: d.join("cache"),
         };
         let store = Store::new(dirs, false, 1000);
         let id = Id20::from_str(H).unwrap();

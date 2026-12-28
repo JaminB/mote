@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.wasm binary
 *.sig binary
+*.bat text eol=crlf
+*.jar binary
+*.keystore binary

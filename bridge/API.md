@@ -683,7 +683,7 @@ The file becomes `stream`. `204`; `404` if the file is not kept.
 
 Added in 0.6. The bridge page's list of what the bridge fetches, with pause and resume. Every route takes
 only an info-hash in the bridge's own index (else `404` `unknown torrent`) and a file index within it
-(else `404` `no such file`); the `POST`s take no body (`400` otherwise) and answer the new list. Nothing
+(else `404` `no such file`); the `POST`s take no body (`400` otherwise; `downloads/stop` may have one, below) and answer the new list. Nothing
 to pause is not an error.
 
 | Route | |
@@ -692,10 +692,21 @@ to pause is not an error.
 | `POST /{token}/t/{hash}/pause`, `/resume` | every file of the torrent that is being fetched now / every held file |
 | `POST /{token}/t/{hash}/{i}/pause`, `/resume` | one file |
 | `POST /{token}/downloads/stop` | stop all: holds every fetching file, cancels every resolve in flight, and makes background resolves and peeks wait (`503` `stopped`) until resume all or a restart |
+| `POST /{token}/downloads/stop` with `{"except":"watched"}` (0.10.2) | pauses what is fetched for later, not what is watched: below |
 | `POST /{token}/downloads/resume` | resume all: every hold ends. A torrent that cannot be loaded again keeps its hold, the rest resume, and the answer is the error |
 
 Resuming a `warm`/`keep` file of an unloaded torrent loads it first; if that fails (its metadata is
 gone: `404`) the answer is the error and the file stays paused.
+
+**`{"except":"watched"}`** pauses, in one step and with one save, every unfinished `warm` or `keep` file of a loaded
+torrent, as a pause of each would. A file that is watched goes on: a `stream` file is not touched, and a `warm` or `keep` one
+is fetched as long as somebody watches it and is paused from then on. The files a lease names in `next` are paused too when
+they are `warm` or `keep`; like every paused one they play as soon as somebody watches them, so it does not matter who
+starts just then (a torrent with a paused file is not pre-rolled). Unlike stop all it does not set `quiet`: no resolve is cancelled and nothing is made to wait, so a file
+marked `warm` or `keep` afterwards is fetched. `resume`, one by one or all, ends these pauses. The answer is the list with
+two more numbers: `paused`, files that were being fetched for later (or waiting to be) and are not any more, and
+`pausedLater`, watched ones that will be paused when nobody watches them. Both are 0 when there was nothing to do. Any
+other body is `400`; a bridge before 0.10.2 refuses this one (`413`) and changes nothing.
 
 The same list rides every `/events` message as `_dl`, rebuilt every 2 s and after every pause.
 
@@ -1272,7 +1283,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "lan": { "on": false, "address": null, "sitePort": null },
   "persistent": true,
   "dirs": { "data": "C:\\Users\\a\\AppData\\Local\\Mote", "cache": "…\\Cache", "keep": "…\\Downloads\\Mote" },
-  "cacheLimit": 20000000000,
+  "cacheLimit": 20000000000, "cacheDefault": 20000000000,
   "traffic": { "down": 2400000, "up": 1024, "fetched": 3000000000, "uploaded": 1000000, "peers": 12,
                "connecting": 40, "connects": { "tried": 2210, "made": 201 } },
   "torrents": { "known": 30, "loaded": 4, "live": 2 },
@@ -1295,7 +1306,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
   "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
                  "joined": 0, "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
-  "meet": { "on": false, "port": null, "waiting": null, "heard": null }
+  "meet": { "on": false, "port": null, "waiting": null, "heard": null },
+  "door": { "on": true, "open": false, "port": null, "inUse": [], "told": false, "last": [], "unreadable": null }
 }
 ```
 
@@ -1342,6 +1354,9 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `on`: the setting in effect. `trackers.usable`: the public UDP trackers this run found usable;
   `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
   rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
+- `door` (0.10.2): whether browsers on this computer may find this bridge without its link, see
+  [`PUT /door`](#put-tokendoor). `null` where they never can: macOS, Android, inside an app, and in a run
+  without a persistent data directory.
 - `meet` (0.10): the [meeting point](#meeting-point-udp-6683); its presence says the bridge has it. `on`: the
   setting in effect. `port`: the UDP port that answers (6683), or `null` while it is off or when another program
   has the port. `waiting`: why no other device can use it although it is on: `"port"` (another program has UDP
@@ -1352,11 +1367,12 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   there also while sharing is off.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
-  (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
+  (Android, in Termux) or `embedded` (inside Mote's Android app, which owns the bridge). `path`: the program's
+  path, for display only; `null` when `embedded`. `autostart.supported`: this copy can start
   at login; `on`: the entry is there and names this program.
 - `update` (0.6): see [`POST /update`](#post-tokenupdate). `can`/`why`: whether this bridge can update
   itself (`why`: `not installed`, `development build`, `unsupported system`, `no release key`,
-  `no data directory`). `phase`: `idle`, `checking`, `downloading`, `verifying`, `ready`,
+  `no data directory`, and `host`: it comes with the app). `phase`: `idle`, `checking`, `downloading`, `verifying`, `ready`,
   `restarting`, `failed`. `found`: the signed version being installed. `result`: `latest` after a
   check found nothing newer. `error`: `network`, `signature` (unsigned, tampered, or a checksum that
   does not match), `replace` (the new program would not run or could not be put in place), `system`
@@ -1371,7 +1387,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 
 | Field | Type | Applies | |
 | --- | --- | --- | --- |
-| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (20 GB) | now | refused while `--cache-limit` is given |
+| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (`cacheDefault` of `GET /bridge`: 20 GB; inside an app it goes by the disk, worked out at the start, when the last torrent goes from the cache, and when this goes back to `null`) | now | refused while `--cache-limit` is given |
 | `downLimit`, `upLimit` | bytes/s, 16 384 to 1 000 000 000, or `null` (none) | now | librqbit's rate limiter (it cannot limit above 1e9) |
 | `fetch` | bool | now | `POST /fetch` answers `403` `turned off in the bridge settings` when false |
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |
@@ -1393,9 +1409,33 @@ The bridge writes its own serialisation of the checked values to `<data>/setting
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 
+### `PUT /{token}/door`
+
+Added in 0.10.2 (`door.rs`), Windows and Linux. Only the choice is there so far: **nothing listens yet**, so
+`open` is `false`, `port` `null` and `inUse` empty. Body, at most 64 bytes: `{"on": true|false}`, `{"told": true}`
+or both, nothing else. Answers with `GET /bridge`'s body once it is saved; `400` for another body, `409` where
+`door` of `GET /bridge` is `null`, `500` when it could not be saved (nothing changes then).
+
+`on` (default `true`): the owner's choice. `told`: the owner has seen on a page that there is such a thing, and how to
+turn it off. **It opens only when both are `true`**: a page of a paired browser shows the notice and sends
+`{"told": true}` once it was really on the screen, never before, and never for a plugin or a remote. `last`: when a browser was given
+the pairing, at most the last 8 times (Unix seconds). `unreadable`: `door.json` or `settings.json` when that file could
+not be used at this start; it then stays shut whatever `on` says. For `door.json` until `{"on": true}` is saved, for
+`settings.json` until the next start that can read it.
+
+It is kept in `<data>/door.json` (`{"v":1,"on","told","last"}`, through `door.json.tmp`), not in `settings.json`: a
+bridge before 0.10.2 would set that file aside for a field it does not know. A `door.json` with anything else in it is
+copied to `door.json.unusable-<time>` and replaced by one that says off, so the next start is off too; if it cannot be
+replaced it stays, without a copy, and the next start finds it again. One that could not be read (another program had
+it) is left as it is: off for this run, and until `on` is sent `{"told": true}` alone answers `500`.
+
+A page will look on 16683, 21683 and 26683, so a save that moves `peerPort` to one of them is refused (`400`
+`peerPort is a port where browsers look for the bridge`). One that was saved before 0.10.2 stays in use, other settings
+can be saved beside it, and that port is then not used for this. `port` says which one is.
+
 ### Incoming connections
 
-Added in 0.8.0 (`listen_opts` in `main.rs`). librqbit is outbound only (`listen: None`) unless the owner
+Added in 0.8.0 (`listen_opts` in `lib.rs`). librqbit is outbound only (`listen: None`) unless the owner
 turns incoming connections on (setting `incoming`, off by default, applied at start): then librqbit
 listens for BitTorrent peers on every interface (`[::]`, IPv4 too) on one TCP port (`peerPort`, 1024
 to 65535, default 6684, never the API's or the share listener's port), announces that port to
@@ -1540,6 +1580,10 @@ page. On Linux and macOS the new process is no longer the terminal's foreground 
 
 Added in 0.6. No body (`400` otherwise). Answers `202 {"quitting": true}`, then shuts down as Ctrl+C
 does. The installed bridge starts again at the next login if start at login is on.
+
+Inside Mote's app (`install.state` `embedded`) this route, `/pairing/rotate` and `/update` answer
+`409 {"error": "the app owns this bridge"}`: the app starts and stops the bridge, hands out a new token at each
+start and brings a new version with itself.
 
 ### `POST /{token}/pairing/rotate`
 

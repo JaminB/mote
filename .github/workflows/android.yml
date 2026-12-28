@@ -1,0 +1,257 @@
+name: Android
+
+# Only when something the app is made of changes: its own code, the bridge inside it, the page inside it.
+on:
+  push:
+    branches: ['android-**']
+    paths: &parts
+      - 'android/**'
+      - 'bridge/**'
+      - 'index.html'
+      - 'style.css'
+      - 'manifest.webmanifest'
+      - 'js/**'
+      - 'vendor/**'
+      - 'icons/**'
+      - 'remote/**'
+      - 'docs/**'
+      - 'scripts/**'
+      - 'test/fixtures/android/**'
+      - 'plugins/subtitles/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths: *parts
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The bridge as the library the app loads. have: 'yes' | 'no' (no android/bridge-jni in this branch yet).
+  native:
+    name: Bridge library
+    runs-on: ubuntu-24.04
+    outputs:
+      have: ${{ steps.look.outputs.have }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        run: if [ -f android/bridge-jni/Cargo.toml ]; then echo have=yes; else echo have=no; fi >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.look.outputs.have == 'yes'
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        if: steps.look.outputs.have == 'yes'
+        with:
+          workspaces: bridge
+      - uses: actions/setup-node@v7
+        if: steps.look.outputs.have == 'yes'
+        with:
+          node-version-file: .nvmrc
+      - name: Short source paths
+        if: steps.look.outputs.have == 'yes'
+        working-directory: bridge
+        run: |
+          cargo fetch --locked
+          node ../scripts/bridge-paths.mjs env aarch64-linux-android >> "$GITHUB_ENV"
+      - name: Build
+        if: steps.look.outputs.have == 'yes'
+        working-directory: bridge
+        env:
+          CARGO_PROFILE_RELEASE_PANIC: unwind # a panic must stay a panic of the bridge, not the end of the app
+          MOTE_SITE: https://mote.watch
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          RUSTFLAGS= cargo install cargo-ndk --version 4.1.2 --locked
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
+          node ../scripts/elf-align.mjs ../android/native/*/*.so
+          ls -l ../android/native/*/
+      - uses: actions/upload-artifact@v7
+        if: steps.look.outputs.have == 'yes'
+        with:
+          name: mote-bridge-jni
+          path: android/native
+
+  app:
+    name: App (test, lint, build)
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # Before anything runs gradlew: its jar must be one that Gradle published.
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm run build # copies files, needs no package
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/download-artifact@v8
+        if: needs.native.outputs.have == 'yes'
+        with:
+          name: mote-bridge-jni
+          path: android/native
+      - name: Decisions (JVM tests and their coverage gate)
+        working-directory: android
+        run: ./gradlew --no-daemon :core:test :core:koverLog :core:koverVerify
+      - name: Lint and build
+        working-directory: android
+        run: ./gradlew --no-daemon lintGithubDebug lintPlayDebug assembleGithubDebug assemblePlayDebug
+      - name: No release without its own key
+        working-directory: android
+        run: |
+          for c in Github Play; do
+            if ./gradlew --no-daemon "assemble${c}Release" > release.txt 2>&1; then echo '::error::a release was built without its key'; exit 1; fi
+            grep -q 'no release key' release.txt || { cat release.txt; exit 1; }
+          done
+          test -z "$(find app/build/outputs -path '*elease*' -name '*.a[pa][kb]')"
+      - name: What the APKs ask for and carry
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          for c in github play; do
+            apk=android/app/build/outputs/apk/$c/debug/app-$c-debug.apk
+            node scripts/android-manifest.mjs "$tools" "$apk" $c debug
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            unzip -l "$apk" | grep -c 'assets/www/'
+            unzip -l "$apk" 'lib/*' || true
+          done
+          cp android/app/build/outputs/apk/github/debug/app-github-debug.apk mote-debug.apk
+          ls -l mote-debug.apk
+          sha256sum mote-debug.apk
+      # Without the library the app can only say that it has no bridge, so its name says it too; also when it is a pull request's.
+      # none of a stranger's code: it would be signed with the test key and install over a real test build
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          name: ${{ needs.native.outputs.have == 'yes' && 'mote-android-debug' || 'mote-android-debug-WITHOUT-BRIDGE' }}${{ github.event_name == 'pull_request' && format('-pr{0}', github.event.number) || '' }}
+          path: mote-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: android-reports
+          path: android/*/build/reports
+          if-no-files-found: ignore
+
+  emulator:
+    name: On an emulator (API ${{ matrix.api }})
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 29] # 29: a WebView too old for Mote, which must say so
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm run build
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/download-artifact@v8
+        if: needs.native.outputs.have == 'yes'
+        with:
+          name: mote-bridge-jni
+          path: android/native
+      - name: Let the emulator use the processor's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build before the emulator takes the memory
+        working-directory: android
+        run: | # next.apk: another build, to be installed over the first
+          ./gradlew --no-daemon -Pmote.abis=x86_64 -Pmote.build=2 assembleGithubDebug
+          mv app/build/outputs/apk/github/debug/app-github-debug.apk next.apk
+          ./gradlew --no-daemon -Pmote.abis=x86_64 assembleGithubDebug assembleGithubDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash android/emulator.sh ${{ needs.native.outputs.have }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: emulator-${{ matrix.api }}
+          path: emulator-out
+          if-no-files-found: ignore
+
+  # Films through the real bridge: played, out of sight, turned, saved. Drawn another way than above, with which the emulator itself
+  # dies under most films. It still may, hence the second try, which a film that stands still does not get (playing.sh).
+  playing:
+    name: Films on an emulator
+    needs: native
+    if: needs.native.outputs.have == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm run build
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/download-artifact@v8
+        with:
+          name: mote-bridge-jni
+          path: android/native
+      - name: Let the emulator use the processor's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build before the emulator takes the memory
+        working-directory: android
+        run: ./gradlew --no-daemon -Pmote.abis=x86_64 assembleGithubDebug assembleGithubDebugAndroidTest
+      - name: Make the films
+        run: |
+          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          bash android/films.sh
+      - name: Play
+        id: first
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash android/playing.sh 1
+      - name: Play again, the emulator having died
+        if: steps.first.outputs.dead == 'yes'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash android/playing.sh 2
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: emulator-films
+          path: emulator-out
+          if-no-files-found: ignore

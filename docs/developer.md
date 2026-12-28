@@ -24,6 +24,18 @@ cargo run -- --site http://127.0.0.1:8137
 
 A bridge started with `--site` runs from where it is: it does not install itself or start at login (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). On Windows the firewall asks once for each place a program runs from, so build into one target folder and keep it.
 
+## The Android app
+
+`android/` is an Android app that is not published yet: the page from `dist/` in a WebView, with the bridge inside. It is a Gradle project of two modules: `core` holds the decisions, in plain Kotlin with unit tests and a coverage gate, and `app` is the thin part that needs Android. You need a JDK 17 or newer and the Android SDK; the bridge's library is built first, with `cargo ndk` (`.github/workflows/android.yml` has every command).
+
+```
+npm run build
+cd android
+./gradlew :core:test :core:koverVerify lintGithubDebug assembleGithubDebug
+```
+
+CI builds a debug version as the artifact `mote-android-debug` and tries the page, a hostile plugin and the real bridge in an emulator. It installs beside a later real one, as a separate app with its own library, and each one is signed with the public test key in `android/debug.keystore`, so a newer debug version installs over an older one and keeps its library. That key is public. **Anyone can build an app that installs over this one and then reads everything in it, including saved keys. Install only the file we give you, and check its SHA-256.** A debug version from before this key (28 December 2026) must be uninstalled once, which deletes its library: save a backup first, in the settings under *backup*. The app has never been run on a phone.
+
 ## Tests and the coverage gate
 
 | Command | What it does |

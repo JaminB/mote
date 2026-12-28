@@ -6,12 +6,15 @@
 import WebTorrent from '../vendor/webtorrent.min.js'
 import { DEFAULT_WS_TRACKERS } from './codec.js'
 import * as bridge from './bridge.js'
+import { HOST, HOST_TEXT } from './host.js'
 
 // 'bridge' = local Rust bridge (real TCP/UDP/DHT peers); 'webtorrent' = in-page WebRTC-only fallback
 export let mode = 'webtorrent'
+let decide; const decided = new Promise(resolve => { decide = resolve })
 export async function init (ms, may) { // -> this probe reached a bridge
   const found = await bridge.probe(ms, may)
   if (found) mode = 'bridge'
+  decide()
   return found
 }
 export const pair = bridge.pair
@@ -21,6 +24,7 @@ let clientP = null
 
 export function supported () {
   if (mode === 'bridge') return true
+  if (HOST) return false // the Android app has no service worker, and its own bridge
   return 'serviceWorker' in navigator && window.isSecureContext && 'RTCPeerConnection' in window
 }
 
@@ -38,6 +42,7 @@ export function registerWorker () {
 export function getClient () {
   if (clientP) return clientP
   clientP = (async () => {
+    if (HOST) throw new Error(HOST_TEXT.silent)
     if (!supported()) throw new Error('This page must be served over https:// (or localhost) in a browser with WebRTC and service workers.')
     const reg = await registerWorker()
     await navigator.serviceWorker.ready
@@ -75,23 +80,34 @@ const opts = extra => ({
   ...extra
 })
 
+// The page's own client, or null: the bridge has the torrents. A page opened on a title's address asks before the first
+// look for the bridge is over, and the bridge can be found while the client starts: a torrent begun in the page then
+// would wait there for ever, beside the bridge.
+async function inPage () {
+  await decided
+  const client = mode === 'bridge' ? null : await getClient()
+  return mode === 'bridge' ? null : client
+}
+
 // source: magnet URI string | Uint8Array (.torrent bytes)
 export async function add (source, extra) {
-  if (mode === 'bridge') return bridge.add(source, { bg: !!extra?.bg })
-  const client = await getClient()
-  return new Promise((resolve, reject) => {
+  const client = await inPage()
+  if (!client) return bridge.add(source, { bg: !!extra?.bg })
+  const t = await new Promise((resolve, reject) => {
     let t
     try { t = client.add(source, opts(extra)) } catch (e) { return reject(e) }
     t.once('error', reject)
     if (t.infoHash) resolve(t)
     else { t.once('infoHash', () => resolve(t)); t.once('metadata', () => resolve(t)) }
   })
+  if (mode !== 'bridge') return t
+  t.destroy({ destroyStore: true })
+  return add(source, extra)
 }
 
 export async function find (hash) {
-  if (mode === 'bridge') return bridge.find(hash)
-  const client = await getClient()
-  return (await client.get(hash)) || null
+  const client = await inPage()
+  return client ? (await client.get(hash)) || null : bridge.find(hash)
 }
 
 // Will this torrent object still get the engine's updates (peers, progress, its metadata)?

@@ -1,0 +1,17 @@
+{
+  "mote-source": 1,
+  "id": "demo",
+  "name": "Demo",
+  "description": "Made-up titles.",
+  "kinds": ["movie"],
+  "lists": {
+    "all": {
+      "label": "made-up titles",
+      "kind": "movie",
+      "items": [
+        { "id": "good", "title": "Made-up title one", "kind": "movie", "url": "https://archive.org/details/made-up", "license": "https://creativecommons.org/licenses/by/3.0/", "infoHash": "cccccccccccccccccccccccccccccccccccccccc" },
+        { "id": "bad", "title": "Made-up title two", "kind": "movie", "license": "javascript:alert(1)", "infoHash": "dddddddddddddddddddddddddddddddddddddddd" }
+      ]
+    }
+  }
+}

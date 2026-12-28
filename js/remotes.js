@@ -5,6 +5,7 @@
 // "Other bridges"). The list is metadata only: an item opened from it is fetched from the swarm by
 // this bridge, like any magnet, and from the other bridge only where its owner allowed that (docs/motes.md). A join link is attacker-controllable text and another bridge's list is a stranger's
 // data: both are parsed strictly here and walked with caps before anything reads them.
+import { APP_ORIGIN, PUBLIC_PAGE } from './host.js'
 import { parseMagnet } from './codec.js'
 import { SHARED_MAX } from './routes.js'
 import { plural, fmtBytes } from './format.js'
@@ -43,13 +44,14 @@ export const joinLink = (base, { ip, port, key, alt }) => `${String(base).replac
 
 /**
  * What a link to this bridge opens. loc: { origin, pathname, protocol, hostname }, site: the page's public
- * address as the bridge knows it. A page served from this computer or by address is of no use elsewhere:
- * its links open the public one.
+ * address as the bridge knows it. A page served from this computer, by address or by the Android app is of no use
+ * elsewhere: its links open the public one.
  */
 export function linkBase (loc, site) {
-  const local = loc.hostname === 'localhost' || loc.hostname === '[::1]' || new RegExp(`^${IP}$`).test(loc.hostname)
+  const app = loc.origin === APP_ORIGIN
+  const local = app || loc.hostname === 'localhost' || loc.hostname === '[::1]' || new RegExp(`^${IP}$`).test(loc.hostname)
   if (local && typeof site === 'string' && /^https:\/\/[^\s#?]+$/.test(site)) return site.replace(/\/*$/, '/')
-  return loc.origin + loc.pathname
+  return app ? PUBLIC_PAGE : loc.origin + loc.pathname
 }
 
 /** This computer's address on a VPN that a link could hold: its only one, or beside the home one where Tailscale has none; else null. */
@@ -134,10 +136,11 @@ export { isPrivate }
 // another (the same set as clean_name in bridge/src/share.rs)
 const HIDDEN = /[\p{Cc}\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/gu
 
-/** Trimmed, no control or hidden characters, at most 32 characters. */
-export function cleanName (s) {
-  return [...String(s ?? '').replace(HIDDEN, '')].slice(0, MAX_NAME).join('').trim()
+/** A stranger's text on one line: trimmed, no control or hidden characters, at most max characters. */
+export function cleanText (s, max) {
+  return [...String(s ?? '').replace(HIDDEN, '')].slice(0, max).join('').trim()
 }
+export const cleanName = s => cleanText(s, MAX_NAME)
 
 /** A name for a pivot: cut at NAME_SHOWN characters. */
 export function shortName (s) {

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
 import {
-  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, songsOfRows, keepPlace, standAt, idsAfter, renamed, gripKey, everyEntry, spareNo
+  entriesOf, rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, pushedLine, songsOfRows, keepPlace, standAt, idsAfter, renamed, gripKey, everyEntry, spareNo
 } from '../js/listview.js'
 import { newOrder, next } from '../js/playorder.js'
 import { entry } from './fixtures.js'
@@ -83,6 +83,13 @@ describe('mosaic', () => {
     expect(letterOf('雨')).toBe('雨')
     expect(letterOf('...')).toBe('.')
     expect(letterOf('')).toBe('')
+  })
+})
+
+describe('pushedLine', () => {
+  it('names one list, counts more, and says what helps', () => {
+    expect(pushedLine(['Kitchen'])).toBe('Your library has grown, and this browser has no more room for your playlist “Kitchen”. Without the bridge it is gone when you close this page. Save a backup, or remove some torrents or songs.')
+    expect(pushedLine(['Kitchen', 'Car'])).toContain('2 of your playlists. Without the bridge they are gone')
   })
 })
 

@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 6; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 7; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -18,7 +18,9 @@ metadata fields and the tooling are in [SOURCES.md](SOURCES.md).
 A plugin is untrusted code. It runs in a **Worker inside a sandboxed iframe**
 (`sandbox="allow-scripts"`, an opaque origin) whose Content-Security-Policy forbids every network
 request, `eval` and loading scripts (`js/plugin-sandbox.js`). Before the plugin's code runs, the worker's
-network, storage and worker constructors are removed (`js/plugin-runtime.js`). So a plugin:
+network, storage and worker constructors are removed, and so are the parts of `navigator` that lead to storage,
+locks, devices, permissions and the connection (`js/plugin-runtime.js`). What `navigator` says about the browser and the
+computer stays readable, as for any web page: `userAgent`, `userAgentData`, `language`, `hardwareConcurrency`, `gpu` and the like. So a plugin:
 
 * cannot read or change the page, its DOM, its address (the share link in the fragment), its storage,
   its service worker or its caches, or another plugin;
@@ -126,7 +128,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 6: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 7: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -312,13 +314,14 @@ components or properties are refused: there is no `style`, `class`, `html` or ev
 Images are `data:` images, `asset:<file>` from the package, `thumb:<hash>[:<file>]` (library thumbnails,
 with `library.read`), or https images on the declared hosts on the default port. Raster types only.
 At most 120 pictures a screen. With a bridge that fetches, pictures come through it (no cookies exist
-there; at most 1 MiB, PNG, JPEG, WebP or GIF) into `blob:` addresses that are released when the screen
-changes. Without one they load with `crossorigin="anonymous"` and no referrer: no cookies are sent,
+there; at most 1 MiB, PNG, JPEG, WebP or GIF) into `blob:` addresses. A tab, a panel or a
+search's section that is drawn again asks for each picture once (at most 240 are held, one whose fetch failed, or whose site was
+busy, is tried again by a drawing 30 seconds later); they are released when it closes. Without a bridge they load with `crossorigin="anonymous"` and no referrer: no cookies are sent,
 and a site that does not allow cross-origin use (the Internet Archive's thumbnails, for one) shows no
 picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
 `{ play: { h, i }, at }` (needs `player.control`). A `shelf`, `tile` or `detail` may be `square` or `portrait` (2:3); a
-`shelf` or a `heading` may have a line under it (`about`), and a shelf, while it has no tiles yet, `waiting`: empty tiles, and these words
+`shelf`, a `heading` or a `form` may have a line under it (`about`), a `form` may stand in one row (`inline`), and a shelf, while it has no tiles yet, `waiting`: empty tiles, and these words
 for screen readers. `poster:` images and `{ page }` links are for the shelves Mote draws from source definitions.
 
 When a screen is drawn again (after an `event`, or by `ui.refresh()`), Mote keeps what the user changed in a named

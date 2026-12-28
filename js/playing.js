@@ -18,26 +18,25 @@ export const COVER_BLOW = 1.5 // above dockCover no picture is drawn larger than
 export const dockCover = (w, h) => Math.min(w * 0.84, h * 0.52, 440)
 
 /**
- * The stage without a moving picture: the cover off-centre and the song's words, very large, cut off by the edge.
- * w, h: the stage; least: dockCover of the window, as far as the stage has room; side: the picture's shorter side in its own pixels, 0 without one; dpr: devicePixelRatio.
+ * The stage without a moving picture: the cover at the left edge and the song's words, very large, cut off by the edge.
+ * w, h: the stage; least: dockCover of the window, as far as the stage has room; side: the picture's shorter side in its own pixels, 0 without one; dpr: devicePixelRatio; edge: the
+ * margin the head and the foot keep too, so all of the view's left edges are one line.
  * -> { cover: { x, y, size } | null, lines: { artist, title, album }: { x, y, size } | null }, in CSS pixels.
  */
-export function stagePlan ({ w, h, side = 0, dpr = 1, least = 0 }) {
+export function stagePlan ({ w, h, side = 0, dpr = 1, least = 0, edge = 16 }) {
   const cap = Math.min(COVER_MAX, side * COVER_BLOW / dpr)
   const sized = (wish, room) => side ? Math.min(Math.max(Math.min(cap, wish), least), room) : 0
   const px = Math.round
   const line = (x, y, size) => ({ x: px(x), y: px(y), size: px(size) })
   if (w >= h * 1.25) { // the words beside the cover
     const size = sized(Math.min(h * 0.72, w * 0.4), Math.min(h * 0.94, w * 0.6))
-    const x = w * 0.07
-    const from = size ? x + size + h * 0.08 : x
-    return { cover: size ? line(x, (h - size) * 0.42, size) : null, lines: { artist: line(from, h * 0.12, h * 0.1), title: line(from, h * 0.25, h * 0.42), album: line(from, h * 0.77, h * 0.09) } }
+    const from = size ? edge + size + h * 0.08 : edge
+    return { cover: size ? line(edge, (h - size) / 2, size) : null, lines: { artist: line(from, h * 0.12, h * 0.1), title: line(from, h * 0.25, h * 0.42), album: line(from, h * 0.77, h * 0.09) } }
   }
   const size = sized(Math.min(h * 0.52, w * 0.64), Math.min(h * 0.62, w * 0.86)) // under it
-  const x = w * 0.06
   const top = size ? h * 0.06 + size : h * 0.2
   const rest = h - top
-  return { cover: size ? line(w - size - Math.min(x, (w - size) * 0.15), h * 0.06, size) : null, lines: { artist: line(x, top + rest * 0.12, Math.min(w * 0.08, rest * 0.15)), title: line(x, top + rest * 0.32, Math.min(w * 0.34, rest * 0.5)), album: null } }
+  return { cover: size ? line(Math.min(edge, w - size), h * 0.06, size) : null, lines: { artist: line(edge, top + rest * 0.12, Math.min(w * 0.08, rest * 0.15)), title: line(edge, top + rest * 0.32, Math.min(w * 0.34, rest * 0.5)), album: null } }
 }
 
 export const REST_AFTER = 30000
@@ -70,3 +69,6 @@ export function onlyWakes ({ key = '', ctrlKey, metaKey, altKey }, action) {
 const PAD_WAKES = new Set(['up', 'down', 'left', 'right', 'ok', 'back'])
 /** The same for a remote's key. */
 export const padOnlyWakes = k => PAD_WAKES.has(k)
+
+/** Where the music comes from, as the view's head and the queue say it. list: from a playlist; from: that, the album or the artist; none once it is gone. */
+export const sourceWords = ({ music = false, list = false, from = null }) => music ? 'all your music' : from?.title || from?.name || (list ? 'a deleted playlist' : 'its album')

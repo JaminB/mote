@@ -98,6 +98,9 @@ export const waitingLine = n => !n
   ? ''
   : `This browser has no room for ${n === 1 ? 'one of your playlists' : `${n} of your playlists`}. Without the bridge ${n === 1 ? 'it is' : 'they are'} gone when you close this page: remove some torrents or songs to make room.`
 
+/** The same, said once wherever the user is, when the growing library took the room of these lists (library.js onPushedOut). */
+export const pushedLine = names => `Your library has grown, and this browser has no more room for ${names.length === 1 ? `your playlist “${names[0]}”` : `${names.length} of your playlists`}. Without the bridge ${names.length === 1 ? 'it is' : 'they are'} gone when you close this page. Save a backup, or remove some torrents or songs.`
+
 /* ------------------------------------------------------------------------ playing */
 
 /** The songs an order goes through (playorder.js), those that play now. reach(row): can a linked library's song be had? */

@@ -21,6 +21,8 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 
+A film that comes in several formats side by side (`film.mpeg`, `film.mp4`) is one film: **play** opens one your browser can play, and the others are under **versions**. If you stopped one halfway, **play** goes on with that one, and a film you keep in one format counts as kept. A film in parts always plays all its parts: one that is missing in a format comes from another.
+
 An item's page shows its versions, files, details and actions: play or resume, mark watched, share, download, and edit. With the bridge, tiles and the item's page also show [stream health](playing.md#stream-health): how well each torrent would stream.
 
 ## Search
@@ -86,7 +88,7 @@ A wrong match is still possible when the site's answer holds only an unrelated w
 
 ## Playlists
 
-**playlists**, in music, holds the lists you make. **new playlist** asks for a name and opens the list. To fill it, use **add to playlist…**: in the menu at the end of a song's row (the three dots), on an album's or an artist's page for all its songs, and in the full-screen player for the song that plays. It lists your playlists, the one changed last first, after **new playlist…**. If a song is already in the list, Mote asks once whether to add it again. **undo** takes back what you just added. Audiobooks cannot go into a playlist. Its picture is made of the first four different album covers in it, or of one cover while there are fewer.
+**playlists**, in music, holds the lists you make. **new playlist** asks for a name and opens the list. To fill it, use **add to playlist…**: in the menu at the end of a song's row (the three dots), on an album's or an artist's page for all its songs, and in the menu of the full-screen player (the three dots) for the song that plays. It lists your playlists, the one changed last first, after **new playlist…**. If a song is already in the list, Mote asks once whether to add it again. **undo** takes back what you just added. Audiobooks cannot go into a playlist. Its picture is made of the first four different album covers in it, or of one cover while there are fewer.
 
 - **play** starts at the first song, **shuffle** plays the list in a random order, and a song you press goes on with the songs after it. Songs that cannot be played now are passed over. See [Playing](playing.md#music).
 - The button with the three dots at the end of a row has **play next**, **add to queue**, **add to playlist…**, **go to album**, **go to artist**, **move up**, **move down** and **remove from** the list (with **undo**). A song you take out while it plays is played to its end, and the next one follows.
@@ -95,7 +97,7 @@ A wrong match is still possible when the site's answer holds only an unrelated w
 - A song whose torrent you removed keeps its row and says **not in this library**. **add it back** adds the torrent again and opens its page. The song can play once its list of files has arrived, so somebody has to share the torrent.
 - A song that only a linked library has says which one. Playing it adds its torrent to yours.
 
-Your lists are part of the library: with the bridge every paired browser has them, and a library file saves them under **edits**. If two browsers change the same list at the same moment, one of the two changes is lost. There can be 200 lists of 1,000 songs each, as far as the browser's storage has room. When it has none, the page says so: such a list is gone when you close the page, unless you use the bridge.
+Your lists are part of the library: with the bridge every paired browser has them, and a library file saves them under **edits**. If two browsers change the same list at the same moment, one of the two changes is lost. There can be 200 lists of 1,000 songs each, as far as the browser's storage has room. When it has none, the page says so: such a list is gone when you close the page, unless you use the bridge. The torrents go first: when your library grows and takes the room of a list that was stored, Mote tells you once, wherever you are, and offers the **backup** page. A library file keeps the list; removing torrents or songs makes room.
 
 ## What it does not do
 

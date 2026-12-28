@@ -98,16 +98,20 @@ const LISTS_AGAIN = 60000
 const listeners = new Set()
 const errorListeners = new Set()
 const stampListeners = new Set()
+const pushedListeners = new Set()
+const pushedTold = new Set() // ids of lists the listeners heard of: once each, until it has a place again
 export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn) }
 export const onError = fn => { errorListeners.add(fn); return () => errorListeners.delete(fn) }
 /** fn(id, kind): a document's synced content changed here (kind 'normal' | 'quiet'). For sync.js. */
 export const onStamp = fn => { stampListeners.add(fn); return () => stampListeners.delete(fn) }
+/** fn(names): these playlists were stored, and the growing library took their room: they are only in memory now. Told once for each list. */
+export const onPushedOut = fn => { pushedListeners.add(fn); return () => pushedListeners.delete(fn) }
 const emit = () => listeners.forEach(fn => fn())
 const fail = kind => errorListeners.forEach(fn => fn(kind))
 
 /**
  * Before load(): backend for the detail tier (idb.js, or null for none), cross-tab lock for the index, spare: the
- * page's own localStorage keys that are dropped for good when a save of the library finds storage full.
+ * page's own localStorage keys that are dropped when a save of the library finds storage full, without a copy; the page may write them again.
  */
 export function configure (o = {}) { cfg = { ...cfg, ...o } }
 
@@ -231,7 +235,7 @@ export function derive (e) {
   if (!e.files) { delete e.cls; return }
   const md = e.pa ? suppliedOf(e.pa, { by: e.by })?.md : null
   if (!e.partial) {
-    const ms = applySupplied(identifyAll(e.files, e.n || ''), md)
+    const ms = applySupplied(readNames(e.files, e, i => i), md)
     e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
     books(e, e.files, i => i, md)
     e.cls = classifyTorrent(e.files)
@@ -239,13 +243,48 @@ export function derive (e) {
   }
   const idx = []; const list = []
   e.files.forEach((f, i) => { idx.push(i); list.push(f) })
-  const ms = applySupplied(identifyAll(list, e.n || ''), md)
+  const ms = applySupplied(readNames(list, e, k => idx[k]), md)
   ms.forEach((m, k) => {
     if (m.ownerIdx != null) m.ownerIdx = idx[m.ownerIdx]
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
   })
   books(e, list, k => idx[k], md)
   e.cls = classifyTorrent(list, e.nm)
+}
+// What the names say. Files the user made something else (an extra) are no format of the film any more; formats whose
+// edits differ, or of which only some were edited, are read each for itself.
+function readNames (list, e, indexOf) {
+  const edit = k => { const o = e.ov?.[indexOf(k)]; return o?.type ? o : null }
+  const what = o => o && JSON.stringify(Object.entries(o).filter(([k]) => !KEPT.includes(k)).sort(([a], [b]) => a < b ? -1 : 1))
+  const apart = new Set(list.flatMap((f, k) => edit(k) && !WORKS.has(edit(k).type) ? [k] : []))
+  const ms = identifyAll(list, e.n || '', apart)
+  const said = new Map() // group -> what its first file's edit says
+  const torn = new Set()
+  ms.forEach((m, k) => {
+    if (m.enc == null) return
+    if (!said.has(m.enc)) said.set(m.enc, what(edit(k)))
+    else if (said.get(m.enc) !== what(edit(k))) torn.add(m.enc)
+  })
+  if (!torn.size) return ms
+  ms.forEach((m, k) => { if (torn.has(m.enc)) apart.add(k) })
+  return identifyAll(list, e.n || '', apart)
+}
+const WORKS = new Set(['movie', 'episode']) // edits that say which film or episode a file is
+// This file, and the others that are the same film or episode in another format.
+function formatsOf (e, i) {
+  const enc = e.files[i].m?.enc
+  return enc == null ? [i] : e.files.flatMap((f, j) => f?.m?.enc === enc ? [j] : [])
+}
+// The edit a file takes when its own is taken back: the one the film's other formats share, if they do. Which files
+// those are is read from the names alone: the file's own edit set it apart. `leaving`: files reset with it.
+function sharedEdit (e, i, leaving) {
+  const at = e.files.flatMap((f, j) => f ? [j] : []) // a partial entry holds its media files only
+  const enc = identifyAll(at.map(j => e.files[j]), e.n || '').map(m => m.enc)
+  const group = enc[at.indexOf(i)]
+  if (group == null) return null
+  const edits = at.filter((j, k) => enc[k] === group && !leaving.has(j)).map(j => cleanOverride(e.ov?.[j])).filter(o => !o?.type || WORKS.has(o.type))
+  const said = edits.map(o => { const x = o?.type ? { ...o } : {}; for (const k of KEPT) delete x[k]; return x })
+  return said.length && said[0].type && said.every(o => D.canon(o) === D.canon(said[0])) ? said[0] : null
 }
 // Audio that is a book, not music (books.js): decided over a torrent's files together, once each is read.
 function books (e, list, indexOf, md) {
@@ -560,6 +599,9 @@ export function flush () {
   return flushing
 }
 
+/** Is a change waiting to be written? Then now: the page may be gone in a moment. */
+export const flushSoon = () => timer ? flush() : flushing
+
 // What the store took from another tab. An edit made here meanwhile stays: the next save stamps it over theirs.
 // The rest is read from the store as it is now, since the bridge may have delivered a newer copy meanwhile.
 function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) adopt(id, store.get(id)) }
@@ -598,6 +640,12 @@ async function saveLists () {
   const was = lists.waiting.size
   const theirs = await lists.save()
   if (theirs.length || lists.waiting.size !== was) { rev++; emit() }
+  for (const id of pushedTold) if (!lists.waiting.has(id)) pushedTold.delete(id)
+  const pushed = lists.takePushed().filter(id => !pushedTold.has(id))
+  if (pushed.length) {
+    for (const id of pushed) pushedTold.add(id)
+    pushedListeners.forEach(fn => fn(pushed.map(id => lists.get(id).n)))
+  }
   if (lists.waiting.size || lists.aside.size) listTimer = setTimeout(() => { flushing = flushing.then(saveLists, saveLists) }, LISTS_AGAIN)
   // moved out of the index once they have a key of their own
   const moved = indexedLists().filter(id => lists.stored(id) || !lists.get(id)) // or are past keeping
@@ -930,13 +978,19 @@ export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)
 export function setOverrides (refs, ov) {
   const touched = new Set()
   const clean = cleanOverride(ov)
-  for (const { h, i } of refs) {
-    const e = items.get(h); if (!e?.files?.[i]) continue
+  const put = (e, i, edit) => {
     e.ov = e.ov || {}
-    const next = clean ? { ...clean } : {}
+    const next = edit ? { ...edit } : {}
     for (const k of KEPT) if (!next[k] && e.ov[i]?.[k]) next[k] = e.ov[i][k]
     if (Object.keys(next).length) e.ov[i] = next
     else delete e.ov[i]
+  }
+  for (const { h, i } of refs) {
+    const e = items.get(h); if (!e?.files?.[i]) continue
+    // naming a film or taking its name back goes for every format of it; made something else, a file leaves them
+    const same = !clean?.type || WORKS.has(clean.type) ? formatsOf(e, i) : [i]
+    const edit = clean || (same.length === 1 && e.files[i].m?.kind === 'video' ? sharedEdit(e, i, new Set(refs.flatMap(r => r.h === h ? [r.i] : []))) : null)
+    for (const j of same) put(e, j, edit)
     touched.add(e)
   }
   for (const e of touched) { derive(e); changed(e.h) }
