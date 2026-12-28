@@ -36,7 +36,8 @@ import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
-import { HOST, HOST_TEXT, channelFor, createSaver, createNow, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
+import { handedText, handedTorrent } from './handed.js'
+import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow } from './host.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
@@ -105,6 +106,7 @@ const PAD_STORE = 'mote:pads'
 const PHONE_STORE = 'mote:pad' // the remote's own record: the Motes this device controls (remote/remote.js STORE)
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const MEET = { word: null, none: 0, busy: false } // meetHint's memory, and when a bridge last had no meeting point
+const HANDED = { dlg: null, next: null } // what another app sent (askHanded): the question on the screen, and what waits for another dialog
 const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
 // the remote mode's ring (padRing): the box, what watches its target's size, and the target it is on
 const padRingEl = h('div', { id: 'padring', 'aria-hidden': 'true', hidden: true })
@@ -9340,6 +9342,43 @@ if ('launchQueue' in window) {
     const at = addressLink(target) // its key never enters the address
     if (at) return openLink(at.link)
     if (target && target !== location.hash) location.hash = target
+  })
+}
+
+// The same from the Android app: what another app handed to it, never a link that carries a key (handed.js).
+// Any app in front can send something without a press here, so: one question, a newer one in its place, and before the answer nothing is in
+// the library, no tracker is asked, no swarm joined, and what plays goes on. A dialog the user has open is not taken away for it.
+// The name is the sender's word, so the hash stands beside it; and since the question can come, or change, under a finger, "open" waits a second.
+function askHanded (it, run) {
+  const open = $('#modal').firstElementChild
+  if (open && open !== HANDED.dlg) {
+    if (!HANDED.next) open.addEventListener('closed', () => setTimeout(() => { const next = HANDED.next; HANDED.next = null; askHanded(...next) }), { once: true })
+    HANDED.next = [it, run]
+    return
+  }
+  const short = it.hash?.slice(0, 12)
+  confirmBox(`Open ${it.name || short}?`, [
+    h('p', {}, it.hash && it.name ? 'Another app sent it and calls it so.' : 'Another app sent it.'),
+    short && it.name ? h('p', {}, 'Its hash begins with ', h('code', { class: 'mono' }, short), '.') : null
+  ], [{ label: 'open', id: 'handed-open', run, padNo: true }])
+  HANDED.dlg = $('#modal').firstElementChild
+  const press = $('#handed-open')
+  press.disabled = true
+  setTimeout(() => { press.disabled = false }, 1000)
+}
+const takeLine = channelFor(window, 'take')
+if (takeLine) {
+  createTaker(takeLine, {
+    async text (text) {
+      const it = await handedText(text)
+      if (!it) return toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
+      askHanded(it, () => { if (location.hash === it.target) route(); else location.hash = it.target })
+    },
+    async file (f) {
+      if (fileKind(f.name) === 'library') return askHanded({ name: 'a library file' }, () => openLibraryFiles([f]))
+      askHanded(await handedTorrent(new Uint8Array(await f.arrayBuffer())) || { name: 'a .torrent file' }, () => openTorrentFile(f))
+    },
+    failed: () => toast('Could not read what the other app sent. Try again.', 'bad')
   })
 }
 

@@ -457,7 +457,8 @@ js/docksong.js  which song the dock is about (asked for, came back after a reloa
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
-js/host.js      the Android app around the page: its bridge's address, saving a copy, the back button, its updates; null in a browser (tested)
+js/handed.js    what another app handed to the Android app, read for the question before it is opened (tested)
+js/host.js      the Android app around the page: its bridge's address, saving a copy, what other apps hand over, the back button, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
 js/front.js     the front page (home with no bridge and an empty library, and `#/about`): its parts, their order and every word (tested)
@@ -634,16 +635,16 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: four funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
-scripts/android-manifest.mjs  holds a built APK to its permissions, its one exported screen and no backup (tested; CI)
+scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
                 core/  every decision that needs no Android, plain Kotlin under a coverage gate (95 % of lines, 85 % of
                 branches): `Page` (the one origin, which file answers), `Links` (what stays, goes to the browser or
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
                 `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
-                `Background` (what goes on out of sight)
+                `Background` (what goes on out of sight), `Incoming` and `Inbox` (what other apps hand over)
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
                 `Files` (Android's
-                dialogs), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
+                dialogs), `Arrivals` (intents of other apps), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
                 emulator's WebView against a stand-in server that is only in the test APK
 scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
@@ -758,8 +759,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Up to Android 10 other apps can change files on the shared storage, so the cache and kept files lie in `filesDir` there while it
   has room (`Place`); the choice is made once and written in `filesDir/place`. With the chosen one away nothing starts:
   the bridge would forget its files.
-* The top window opens only the pages in the APK (`Links.decide`); other https sites open in the browser, http and
-  everything else nowhere, frames open nothing.
+* The top window opens only the pages in the APK (`Links.decide`); other http and https sites open in the browser when the user
+  presses, everything else nowhere (this device's own addresses above all), frames open nothing.
+* What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 16 MB, known by
+  their first bytes (`Incoming`). It waits in the app until the page takes it (`take.next`, once); no address is ever made of it. The page
+  reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way, and asks first (`askHanded`): any app in front can send
+  something without a press. Before the answer nothing is added, asked or joined, and a link's `play` never counts.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.
@@ -774,10 +779,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `document.hidden` is then false, and the page with its plugins goes on as in sight. What must happen at leaving hangs on the app's word
   `leave` (`createNow`), such as keeping a book's place. What plays is the viewer's wish (`wishes`), so **Stop** ends a film that still loads.
 * Back: full screen, then what `backStep` says (the page hears `moteback`), then the app goes to the background; it never ends.
+* `android/debug.keystore` is public on purpose: it signs debug builds alone (`watch.mote.app.debug`, never the real app), protects nothing and says
+  only "a test build", so that one installs over another and keeps the library. Beside every APK goes: "Anyone can build an app that installs over this one and then reads everything in it, including saved keys. Install only the file we give you, and check its SHA-256." with that sum. A release (`watch.mote.app`) is not built without its own key
+  and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
+  the first and looks for the library.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
   Updater code may exist only in `app/src/github`, never in `src/main` or `src/play`.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
+* The job `playing` plays films (`android/films.sh` makes them, `films.py` is tracker and only peer, nothing asks anybody outside): `PlayTest`
+  in the app, then `outside.mjs` through `adb` alone, since Android allows an app under test more than a real one. It runs once more only when
+  the emulator itself died and no check had failed; a film that stands still is a failure.
 * A stand-in for the bridge may exist only in `src/test` and `src/androidTest`.
 
 ## Known gaps (do not paper over them)
@@ -785,13 +797,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
-  Played there by a test that is not kept (its emulator image dies too often): short mp4, webm and AC-3 (converted) clips through the
-  bridge, turned, in full screen, with subtitles from a stand-in source, 12 s with the screen off and 12 s behind another app (the clock
-  went on; nobody listened), and a copy saved through Android's real dialog, byte for byte. On the image without Google's apps (WebView
-  `com.android.webview`, same version) the AC-3 converter hung each time, for a reason not known. Never tried in it: a long film, a real swarm, a night in deep
+  Played there in each CI run (job `playing`): short mp4, webm and AC-3 (converted) clips through the bridge from one peer, turned, in full
+  screen, with subtitles from a stand-in source, a minute behind another app and a minute locked (the clock went on; nobody listened), a
+  copy saved through Android's real dialog, byte for byte, and a film nobody has, which let go after five minutes; a large film that came from its peer at little more than its own speed
+  while the phone was locked; and a film that went on when a download beside it was given up. On the image without
+  Google's apps (WebView `com.android.webview`, same version) the AC-3 converter hung each time: it stayed at "preparing audio, 0 s of 20 s",
+  and the console said nothing. Not looked into. Never tried in it: a long film, a real swarm, a night in deep
   sleep, other Android versions, a device with 16 KB pages. A night of music keeps the page awake too: its timers, and the bridge's event stream; what that costs a battery was not measured. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
   under it. Not in it yet: the camera (no page asks for one), the lock screen's
-  and a headset's buttons, opening links from other apps, updates. Nothing is copied to a new phone.
+  and a headset's buttons, updates. What other apps hand over came from `adb` and from the test itself, never from
+  a real browser or file manager; a `.mote` file is offered to Mote only where the other app knows its type, else use import. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses

@@ -136,10 +136,11 @@ export { isPrivate }
 // another (the same set as clean_name in bridge/src/share.rs)
 const HIDDEN = /[\p{Cc}\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/gu
 
-/** Trimmed, no control or hidden characters, at most 32 characters. */
-export function cleanName (s) {
-  return [...String(s ?? '').replace(HIDDEN, '')].slice(0, MAX_NAME).join('').trim()
+/** A stranger's text on one line: trimmed, no control or hidden characters, at most max characters. */
+export function cleanText (s, max) {
+  return [...String(s ?? '').replace(HIDDEN, '')].slice(0, max).join('').trim()
 }
+export const cleanName = s => cleanText(s, MAX_NAME)
 
 /** A name for a pivot: cut at NAME_SHOWN characters. */
 export function shortName (s) {

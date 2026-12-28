@@ -36,6 +36,7 @@ else
   run PageTest || bad=1
   run FilesTest || bad=1
   run WorkTest || bad=1
+  run ArrivalsTest || bad=1
   run HostileTest || bad=1
   if [ "$1" = yes ]; then
     adb shell pm clear watch.mote.app.debug
@@ -43,6 +44,15 @@ else
     mv "$out/HostileTest.txt" "$out/HostileTest-stand-in.txt"
     run HostileTest -e bridge real || bad=1
   fi
+  # A second build of the same code over the first: the same key, and the library is still there, the bridge's settings too. Once there
+  # is a published APK, that one goes in first.
+  with=(); [ "$1" = yes ] && with=(-e bridge real)
+  adb shell pm clear watch.mote.app.debug
+  run UpdateTest#before "${with[@]}" || bad=1
+  adb install -r android/next.apk || bad=1
+  adb shell dumpsys package watch.mote.app.debug > "$out/package.txt"
+  grep -q 'versionCode=2 ' "$out/package.txt" || { echo '::error::the second build is not there'; bad=1; }
+  run UpdateTest#after "${with[@]}" || bad=1
 fi
 
 adb shell pm clear watch.mote.app.debug
