@@ -37,7 +37,7 @@ class BackgroundTest {
   private fun away(d: Doing): Set<Background.Kind> { b.look(d, 0); return b.visible(false, 0).kinds }
 
   @Test fun `in sight it needs nothing`() {
-    assertEquals(emptySet<Background.Kind>(), b.look(Doing(true, 1, Fetching(1, 1)), 0).kinds)
+    assertEquals(emptySet<Background.Kind>(), b.look(Doing(playing = true, copies = 1, fetching = Fetching(1, 1)), 0).kinds)
   }
 
   @Test fun `out of sight only what is going on, as what it is`() {
