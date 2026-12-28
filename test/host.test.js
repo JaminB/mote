@@ -299,10 +299,21 @@ describe('updates', () => {
     expect(at({ phase: 'found', version: '0.2.0' })).toEqual(['0.2.0 is out', 'update to 0.2.0', 'update.install', false])
     expect(at({ phase: 'found' })).toEqual(['a new version is out', 'update', 'update.install', false])
     expect(at({ phase: 'downloading', version: '0.2.0', done: 0.456 })[0]).toBe('downloading 0.2.0 · 45%'); expect(at({ phase: 'downloading' })[0]).toBe('downloading a new version')
-    expect(at({ phase: 'ready', version: '0.2.0' })).toEqual(['0.2.0 is ready', 'restart to finish', 'update.install', false])
+    expect(at({ phase: 'ready', version: '0.2.0' })).toEqual(['0.2.0 is ready. Android closes Mote to install it: open it again afterwards.', 'restart to finish', 'update.install', false])
+    expect(at({ phase: 'ready', version: '0.2.0', error: 'busy' })).toEqual([expect.stringMatching(/^Something still plays/), 'restart to finish', 'update.install', false])
+    expect(at({ phase: 'ready', version: '0.2.0', error: 'toString' })[0]).toMatch(/^0\.2\.0 is ready/)
     expect(at({ phase: 'failed', error: 'signature' })).toEqual(['Not signed by Mote. Nothing was changed.', 'try again', 'update.check', false])
     for (const error of [null, 'toString']) expect(at({ phase: 'failed', error })[0]).toBe('The update failed. Nothing was changed.')
     expect(updateRow(gh).text).toBe('')
+  })
+  it('the daily look and the last answer: only from an app that says them, and never in the Play version', () => {
+    const s = updateState({ phase: 'latest', auto: false, at: 5, named: '0.1.0' })
+    const r = updateRow(gh, s, ms => 'at ' + ms)
+    expect(r.auto.on).toBe(false); expect(r.auto.note).toMatch(/asks GitHub, at most once a day/); expect(r.last).toBe('Last answer: at 5, the newest was 0.1.0.')
+    expect(updateRow(gh, s).last).toMatch(/^Last answer: .+, the newest was 0\.1\.0\.$/)
+    for (const [h, v] of [[gh, null], [gh, { auto: 'yes', at: '5', named: '0.1.0' }], [gh, { at: 5, named: '<b>' }], [gh, { at: 1e99, named: '0.1.0' }], [play, s], [{ ...gh, can: [] }, s]]) {
+      expect(updateRow(h, updateState(v))).toEqual(expect.objectContaining({ auto: null, last: null }))
+    }
   })
 })
 
