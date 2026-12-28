@@ -7776,7 +7776,8 @@ function allowParts (n) {
     h('input', { type: 'checkbox', checked: p.stream || null, data: { k: 'ps:' + p.pid }, 'aria-label': NTEXT.streamAsk(p.name), onchange: ev => setStream(p, ev.target.checked) }), NTEXT.streamRow)
   return [
     h('h3', {}, NTEXT.here),
-    h('p', {}, line.text, ' ', line.act && h('button', { class: 'link', type: 'button', data: { k: 'nb-vis' }, onclick: () => changeNearby(line.act.change) }, line.act.label)),
+    h('p', {}, line.text, ' ', line.act && h('button', { class: 'link', type: 'button', data: { k: 'nb-vis' }, onclick: () => changeNearby(line.act.change) }, line.act.label),
+      line.more && [' · ', h('button', { class: 'link', type: 'button', data: { k: 'nb-more' }, onclick: () => changeNearby(line.more.change) }, line.more.label)]),
     n.held > 0 && stopAsksLine(),
     h('h3', {}, NTEXT.allowed),
     n.pairs.length

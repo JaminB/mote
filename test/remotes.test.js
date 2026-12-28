@@ -124,7 +124,17 @@ describe('links with two addresses', () => {
     expect(addrLines({ addr: null, tailscale: null, port: 6683 })).toEqual([])
     expect(addrLines({ addr: J.ip })).toEqual([], 'not listening')
     expect(addrLines(null)).toEqual([])
-    expect(vpnNote({ vpn: true })).toMatch(/^A VPN is on\. .*local network traffic\.$/)
+    expect(vpnNote({ vpn: true })).toMatch(/^A VPN may be on\. .*local network traffic\.$/)
+    const V = '10.13.7.9'
+    expect(vpnNote({ vpn: true, vpnAddr: V, port: 6683 })).toMatch(/local network traffic\. .*same VPN.* 10\.13\.7\.9:6683; new links hold/)
+    expect(vpnNote({ vpn: true, vpnAddr: V, port: 6683, tailscale: TS })).toMatch(/10\.13\.7\.9:6683\.$/)
+    // home first, the VPN's address in the second place, unless Tailscale has it
+    const s = { addr: J.ip, tailscale: null, vpn: true, vpnAddr: V, port: 6683 }
+    expect(parseJoin(shareLink('https://x.example/', s, J.key))).toEqual({ ip: J.ip, port: 6683, key: J.key, alt: V })
+    expect(parseJoin(shareLink('https://x.example/', { ...s, tailscale: TS }, J.key)).alt).toBe(TS)
+    expect(parseJoin(shareLink('https://x.example/', { ...s, vpnAddr: null }, J.key)).alt).toBeUndefined()
+    expect(joinTries({ ...J, alt: V }, false).map(x => x.ip)).toEqual([J.ip, V])
+    expect(linkNote(s)).toMatch(/on this network and for devices on the same VPN\./)
     for (const s of [{ vpn: false }, {}, { vpn: 'yes' }, null]) expect(vpnNote(s)).toBe('')
     expect(joinAddrs({ ...J, ip: TS, alt: J.ip })).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`])
     expect(joinAddrs(dual)).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`], 'Tailscale first on screen only')

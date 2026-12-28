@@ -62,7 +62,7 @@ The remote inside Mote and the one on its own page keep the same record in this 
 
 With [the meeting point](remotes.md#the-meeting-point) on, the phone and this page also ask your bridge for their address on your home network or Tailscale. What the bridge answered never goes to the trackers in the clear: each device seals it with the pairing key, and the trackers see that there is a sealed line, not what is in it. When the other device runs an older remote or page, it is left out. Four things to know:
 
-- The pairing link and its code then hold this computer's home and Tailscale address. They work once, for 10 minutes, but the addresses stay readable in a picture of the code.
+- The pairing link and its code then hold this computer's home and Tailscale address, and its address on a VPN while one is on (bridge 0.10.1). They work once, for 10 minutes, but the addresses stay readable in a picture of the code.
 - The phone keeps those addresses with the pairing, in its browser. It asks there each time it connects, also when it is on another network: a device that has the same private address there would see the question, which names nobody.
 - Most browsers hide a device's own address from pages and trackers. One that does not still tells it to the trackers when the other device may not read the seal, as before.
 - Only private IPv4 addresses are sealed. A private IPv6 address (`fc00::/7`, `fe80::/10`) or a `169.254` one that the browser itself does not hide goes to the trackers in the clear, as it does without the meeting point. And a tracker that takes the sealed line out of an offer or an answer makes the other device look like an older one: it then gets the addresses the browser itself does not hide, never what the bridge answered.

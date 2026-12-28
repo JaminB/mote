@@ -2017,6 +2017,7 @@ fn share_json(app: &App, own: bool) -> Value {
             keep.share.waiting(listening.is_some(), reachable),
         )
     };
+    let (ifs, route) = (crate::nearby::ifaces().unwrap_or_default(), crate::lan_ip());
     let facts = crate::share::ShareFacts {
         available: app.shares.is_some(),
         listening,
@@ -2024,8 +2025,8 @@ fn share_json(app: &App, own: bool) -> Value {
         waiting,
         addr: a.lan.map(|i| i.to_string()),
         tailscale: a.tailscale.map(|i| i.to_string()),
-        vpn: crate::nearby::ifaces()
-            .is_some_and(|ifs| crate::nearby::tunnel_routes(&ifs, crate::lan_ip())),
+        vpn: crate::nearby::vpn_on(&ifs, route),
+        vpn_addr: crate::nearby::vpn_addr(&ifs, route).map(|i| i.to_string()),
         site: app.site.clone(),
         name: crate::share::host_name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
@@ -2862,6 +2863,7 @@ fn nearby_json(app: &App) -> Response {
     let facts = crate::nearby::Facts {
         name: &crate::share::host_name(),
         here: here_net(),
+        nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
     };
     Json(cell.lock().unwrap().view(mono(app), &facts)).into_response()

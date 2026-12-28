@@ -55,10 +55,11 @@ export function linkBase (loc, site) {
 /**
  * share: GET /share -> the link for a key, with every address this bridge has; null when it has none. The
  * home network's address stays first: a page or bridge of 0.6 reads only the first, and a 0.7 bridge tries
- * Tailscale first by itself when it runs there (bridge/src/remotes.rs `attempts`).
+ * Tailscale first by itself when it runs there (bridge/src/remotes.rs `attempts`). A link holds two: without
+ * Tailscale the second is this computer's address on a VPN (`vpnAddr`, bridge 0.10.1), which may be the owner's own.
  */
 export function shareLink (base, share, key) {
-  const [ip, alt] = [share?.addr, share?.tailscale].filter(Boolean)
+  const [ip, alt] = [share?.addr, share?.tailscale || share?.vpnAddr].filter(Boolean)
   return ip ? joinLink(base, { ip, port: share.port, key, alt }) : null
 }
 
@@ -89,8 +90,14 @@ export function addrLines (share) {
   return [share.tailscale, share.addr].filter(Boolean).map(ip => ({ label: addrLabel(ip), addr: `${ip}:${share.port}` }))
 }
 
-/** Under them, while a VPN carries this computer's traffic (`vpn`, bridge 0.10.1); else ''. */
-export const vpnNote = share => share?.vpn === true ? 'A VPN is on. Devices at home can reach this computer only if the VPN allows local network traffic.' : ''
+/** Under them, while a VPN seems to carry this computer's traffic (`vpn`, bridge 0.10.1); else ''. */
+export function vpnNote (share) {
+  if (share?.vpn !== true) return ''
+  const at = share.vpnAddr && share.port
+    ? ` For devices on the same VPN this computer is at ${share.vpnAddr}:${share.port}${share.tailscale ? '' : '; new links hold that address too'}.`
+    : ''
+  return 'A VPN may be on. Devices at home can then reach this computer only if the VPN allows local network traffic.' + at
+}
 
 /** A join link's addresses as the connect dialog shows them, Tailscale first. */
 export function joinAddrs (j) {
@@ -448,7 +455,7 @@ export function linkNote (share) {
   if (!share || !('tailscale' in share)) return TEXT.linkNote // a bridge before 0.7
   const until = 'Anyone who has it can see the list until you revoke it.'
   const who = 'for people on your tailnet or who you shared this computer with'
-  if (!share.tailscale) return `A link works without asking, on this network only. ${until}`
+  if (!share.tailscale) return `A link works without asking, on this network${share.vpnAddr ? ' and for devices on the same VPN' : ' only'}. ${until}`
   if (!share.addr) return `A link works without asking, over Tailscale only, ${who}. ${until}`
   return `A link works without asking, on this network and over Tailscale (${share.tailscale}) ${who}. ${until}`
 }

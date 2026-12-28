@@ -39,6 +39,7 @@ export function checkNearby (json) {
     asks: own(json, 'asks') === true,
     here: typeof own(net, 'here') === 'string',
     allowed: own(net, 'allowed') === true,
+    elsewhere: own(net, 'elsewhere') === true, // 0.10.1: visible on another network this computer is on
     port: own(json, 'port') === true,
     held: num(own(json, 'held')),
     // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
@@ -110,14 +111,18 @@ export const TEXT = {
   qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it under devices, then remotes.'
 }
 
-/** Can other bridges here find this one? -> { text, act: { label, change } | null }; change: a PUT /nearby body. */
+/** Can other bridges here find this one? -> { text, act: { label, change } | null, more: a second act or none }; change: a PUT /nearby body. */
 export function nearbyLine (n) {
   if (!n.port) return { text: 'Another program uses the discovery port, so this bridge cannot be found. Links still work.', act: null }
   if (!n.asks) return { text: 'Not taking requests.', act: { label: 'take requests', change: { asks: true } } }
   if (!n.here) return { text: 'This computer is not on a home network right now.', act: null }
   if (!n.visible) return { text: 'Hidden. Bridges here cannot find this computer.', act: { label: 'let them find it', change: { here: true } } }
-  if (!n.allowed) return { text: 'Not visible on this network.', act: { label: 'make visible here', change: { here: true } } }
-  return { text: `${n.name ? `Visible as ${n.name}` : 'Visible by its address'}. Bridges here can ask; you allow or deny.`, act: { label: 'hide', change: { visible: false } } }
+  const here = { label: 'make visible here', change: { here: true } }
+  const hide = { label: 'hide', change: { visible: false } }
+  if (!n.allowed && n.elsewhere) return { text: 'Not visible on this network, but visible on another one this computer is on, which may be a VPN’s.', act: hide, more: here }
+  if (!n.allowed) return { text: 'Not visible on this network.', act: here }
+  const as = n.name ? `Visible as ${n.name}` : 'Visible by its address'
+  return { text: n.elsewhere ? `${as}, on this network and on another one this computer is on, which may be a VPN’s. Bridges there can ask; you allow or deny.` : `${as}. Bridges here can ask; you allow or deny.`, act: hide }
 }
 
 /** An allowed bridge's line. now: Unix seconds. */
