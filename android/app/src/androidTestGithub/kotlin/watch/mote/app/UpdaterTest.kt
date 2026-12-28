@@ -2,6 +2,7 @@ package watch.mote.app
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -15,6 +16,8 @@ import org.junit.runner.RunWith
 import watch.mote.core.Call
 import watch.mote.core.Json
 import watch.mote.updater.Source
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** The app updates itself from a server that emulator.sh sets up with throwaway keys. `-e bridge real`: the signature check is in that library. */
 @RunWith(AndroidJUnit4::class)
@@ -99,13 +102,40 @@ class UpdaterTest : Screen() {
   private fun start() { screen = device.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity }
   private val button = "document.querySelector('[data-k=br-update]')"
   private fun row() = now("$button?.parentElement.textContent ?? 'no button'")
+
+  /**
+   * Until the page has the bridge it shows this button at the top, for about a second, and then far below: so not before the bridge's own
+   * buttons are there. The page says where the click went. One beside the button had no effect, is told in the test's output and made
+   * again; one that reached the button is never repeated, so a press that the app loses still fails the test.
+   */
   private fun press(label: String, first: () -> Unit = {}) {
-    try {
-      until(label) { now("!!$button && !$button.disabled && $button.textContent.startsWith('$label')") == "true" }
-    } catch (_: AssertionError) {
-      throw AssertionError("no \"$label\", but ${row()}")
+    repeat(3) {
+      try {
+        until(label) { now("!!document.querySelector('[data-k=br-restart]') && !!$button && !$button.disabled && $button.textContent.startsWith('$label')") == "true" }
+      } catch (_: AssertionError) {
+        throw AssertionError("no \"$label\", but ${row()}")
+      }
+      now("window.pressed = ''; addEventListener('click', e => { window.pressed = e.target.closest('[data-k=br-update]') ? 'button' : 'beside: ' + e.target.tagName }, { capture: true, once: true }); 0")
+      first()
+      tap(button)
+      val went = landed()
+      if (went == "button") return
+      device.sendStatus(0, Bundle().apply { putString("stream", "\nthe finger missed \"$label\" ($went): once more\n") })
     }
-    first()
-    tap(button)
+    throw AssertionError("the finger missed \"$label\" three times")
+  }
+
+  /** Where the click went. A page that is closed by it has no answer any more: then it was the button. */
+  private fun landed(): String {
+    val said = AtomicReference("")
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (System.nanoTime() < end) {
+      var open = false
+      device.runOnMainSync { screen.web?.let { open = true; it.evaluateJavascript("window.pressed ?? ''") { v -> said.set(v.trim('"')) } } }
+      if (!open) return "button"
+      if (said.get().isNotEmpty()) return said.get()
+      Thread.sleep(100)
+    }
+    return "no click"
   }
 }
