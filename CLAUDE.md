@@ -752,9 +752,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * The Android app was run in an emulator only (Android 15, x86_64, WebView 124; CI), never on a phone: its page, the host object, what
   frames see, and with the real bridge the connection, the refused tokens and origins, a restart, a new token at the next start.
   A hostile plugin, a title's links and Android 10's old WebView were tried there too.
-  Played there once, by a test that is not kept: short mp4, webm and AC-3 (converted) clips through the bridge, turned, with
-  subtitles from a stand-in source, and with the screen off for 8 s (the film stands nearly still, then goes on). Nobody listened.
-  Never tried in it: a long film, a real swarm, saving, other Android versions, a device with 16 KB pages. Not in it yet: the camera (no page asks for one), the lock screen's
+  Played there by a test that is not kept (its emulator image dies too often): short mp4, webm and AC-3 (converted) clips through the
+  bridge, turned, in full screen, with subtitles from a stand-in source, 12 s with the screen off and 12 s behind another app (the clock
+  went on; nobody listened), and a copy saved through Android's real dialog, byte for byte. On the image without Google's apps (WebView
+  `com.android.webview`, same version) the AC-3 converter hung each time, for a reason not known. Never tried in it: a long film, a real swarm, a night in deep
+  sleep, other Android versions, a device with 16 KB pages. In full screen `env(safe-area-inset-*)` is 0 also with a camera hole, so what lies at the very edge can be
+  under it. Not in it yet: the camera (no page asks for one), the lock screen's
   and a headset's buttons, opening links from other apps, updates. Nothing is copied to a new phone.
 * Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
