@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 4; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 5; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -126,7 +126,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 4: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 5: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 actions on film and show pages). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -169,7 +169,7 @@ installed one. Nothing is ever installed or updated automatically.
 | `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab under the apps pivot (a sub-pivot there, and a line on `#/apps`), attributed, at `#/x/<plugin id>/<tab id>/...` |
 | `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint?, secret? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select`; `secret` for a key (below) |
-| `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below) |
+| `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`, `library.read` for `item`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below). `on: "item"` (with `"api": 5`): a button on a film's or a show's page, which opens the same panel |
 | `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
 
 **A setting that holds a key.** Mark an API key, a token or a password `"secret": true`, with `"api": 4` in the
@@ -213,8 +213,8 @@ module.exports = {
   // contributes.media: [{ h, name, size, files: [{ i, path, size, kind, title, artist, album, track, dur }] }]
   //   -> [{ h, kind: <media id> | null, data? }]   (data: a small object kept on the item for you)
   async classify ({ media, items }) {},
-  // contributes.actions on "player": view({ panel, h, i, media, showing, path: '', query: {} }) and
-  //   event({ panel, h, i, media, showing, event, value, values }), where panel is the action's id
+  // contributes.actions on "player" and "item": view({ panel, at, h, i, media, showing, path: '', query: {} }) and
+  //   event({ panel, at, h, i, media, showing, event, value, values }), where panel is the action's id
   // contributes.actions on "torrent": -> optional text shown as a message
   async action ({ action, h }) {}
 }
@@ -327,15 +327,19 @@ on is replaced: a refresh is never a press.
 ## The player panel
 
 An action with `"on": "player"` is a button under the video. Pressing it opens a dialog over the video, which
-keeps playing, and Mote draws the plugin's view tree in it: `view({ panel, h, i, media, showing, ... })`, where `panel` is
-the action's id, `h` and `i` name the file, and `media` says what Mote knows about it: `{ name, file, size, type,
+keeps playing, and Mote draws the plugin's view tree in it: `view({ panel, at, h, i, media, showing, ... })`, where `panel` is
+the action's id, `at` is `player`, `h` and `i` name the file, and `media` says what Mote knows about it: `{ name, file, size, type,
 title, year, show, season, episode, epTitle, dur, imdb }`, null where it knows nothing (`type` is `movie`,
 `episode` or `extra`). `showing` is the plugin's own subtitles on this video, `{ label, offset }`, or null when it
 has none; go by it rather than by what the plugin remembers, since tracks end when the video is closed. Another
-plugin's are never told. Presses go to `event({ panel, h, i, media, showing, event, value, values })` and the panel is drawn again,
+plugin's are never told. Presses go to `event({ panel, at, h, i, media, showing, event, value, values })` and the panel is drawn again,
 as it is by `ui.refresh()`. It has no address of its own: `{ route }` actions do nothing, and `{ open }` and
 `{ play }` are refused, since they would close the video. The panel closes when the file changes.
 `player.state()` and the `player` event are about the audio dock only, not the video.
+
+An action with `"on": "item"` is a button on the page of a film or a show that is in the user's own library, and
+opens the same panel: `at` is `item`, `h`, `i` and `media` name the file the page's play button starts (of a show,
+an episode of it), and `showing` is null. It closes when the user goes to another page.
 
 `player.subtitles.set` puts one track per plugin on that video, shown at once in place of any other; a second
 `set` replaces it. `text` is SRT or WebVTT of at most 400,000 characters and 10,000 cues. Mote reads the times
@@ -425,7 +429,12 @@ retired: it cannot be installed, and a copy already installed is listed as not n
   video and shows the one picked at once (`on: "player"`, `player.subtitles`). OpenSubtitles through Stremio's
   public add-on, and Gestdown for shows; no account or key. Searches run detached, and a download is waited for
   only as long as the press lasts: the pattern for anything slower than a call may be.
+* `plugins/xray` (**Cast and facts**): a **code** plugin with a button on the player and on film and show pages
+  (`on: "player"` and `on: "item"`) that shows who is in it, who they play, where else in the library they are, and
+  what is known about it, with a **people** tab over the whole library. It keeps what it looked up in its own
+  storage, draws from there first, and looks the rest up behind the screen in one paced queue. Metadata and
+  pictures from Wikidata, Wikipedia, Wikimedia Commons, TVmaze and Cinemeta; no account or key.
 
 Plugins must follow Mote's content rule: never bundle, link or hard-code copyrighted content or sites
-that exist to distribute it. `plugins/subtitles` is the one approved exception (CLAUDE.md,
-conventions).
+that exist to distribute it. `plugins/subtitles` is an approved exception, and the sites
+`plugins/xray` may ask for metadata are listed (both in CLAUDE.md, conventions).
