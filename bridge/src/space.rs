@@ -57,9 +57,14 @@ impl Slot {
 
     /// Start a read if one is due and none runs. Never waits.
     fn refresh(&self, now: Instant) {
+        self.start(now, |t| now.duration_since(t) >= EVERY);
+    }
+
+    /// `due`: by when the last read began.
+    fn start(&self, now: Instant, due: impl Fn(Instant) -> bool) {
         {
             let mut s = self.seen.lock().unwrap();
-            let due = s.asked.is_none_or(|t| now.duration_since(t) >= EVERY);
+            let due = s.asked.is_none_or(due);
             if s.running || !due {
                 return;
             }
@@ -92,6 +97,8 @@ impl Slot {
 pub struct Space {
     cache: Slot,
     keep: Slot,
+    /// What the cache holds is counted too.
+    pub counts: bool,
 }
 
 impl Space {
@@ -99,6 +106,7 @@ impl Space {
     pub fn new(cache: &Path, keep: &Path, count: bool) -> Space {
         let mut s = Space::with(cache, keep, Arc::new(read));
         if !crate::PROGRAM && count {
+            s.counts = true;
             s.cache.read = Arc::new(|d| {
                 let mut r = read(d)?;
                 // one that cannot be read is not an empty one
@@ -115,10 +123,37 @@ impl Space {
         Some((r.free, r.taken?))
     }
 
+    /// The same by a read that began at `since` or later; one is started if there is none.
+    pub fn cache_room_since(&self, since: Instant, now: Instant) -> Option<(u64, u64)> {
+        self.cache.start(now, |t| t < since);
+        let at = self.cache.seen.lock().unwrap().last.as_ref()?.0;
+        if at < since {
+            return None;
+        }
+        self.cache_room(now)
+    }
+
+    /// Free and taken from `f`, for tests of what goes by them.
+    #[cfg(test)]
+    pub(crate) fn counting(f: impl Fn() -> (u64, u64) + Send + Sync + 'static) -> Space {
+        let read = move |_: &Path| {
+            let (free, taken) = f();
+            Some(Room {
+                free,
+                volume: String::new(),
+                taken: Some(taken),
+            })
+        };
+        let mut s = Space::with(Path::new("cache"), Path::new("keep"), Arc::new(read));
+        s.counts = true;
+        s
+    }
+
     fn with(cache: &Path, keep: &Path, read: Read) -> Space {
         Space {
             cache: Slot::new(cache, read.clone()),
             keep: Slot::new(keep, read),
+            counts: false,
         }
     }
 
@@ -480,6 +515,19 @@ mod tests {
             None,
             "not there is not empty"
         );
+    }
+
+    #[test]
+    fn a_read_from_before_does_not_count() {
+        let s = Space::counting(|| (1, 2));
+        let t = Instant::now();
+        let later = t + Duration::from_secs(1);
+        s.refresh(t);
+        until("read", || idle(&s.cache));
+        assert_eq!(s.cache_room_since(t, t), Some((1, 2)));
+        assert_eq!(s.cache_room_since(later, later), None, "it starts one");
+        until("read again", || idle(&s.cache));
+        assert_eq!(s.cache_room_since(later, later), Some((1, 2)));
     }
 
     /// The real disk, by a directory that is there and one that is not made yet.

@@ -568,7 +568,10 @@ async fn remove(
         Ok(DeleteWhat::Forget(k)) => store::forget(&app, &hx, k).await,
     };
     match res {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            limit_again(&app);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -1478,32 +1481,64 @@ fn save_with_login(
     Err(e)
 }
 
-/// The cache limit while the owner has set none, and that limit itself when it is so. In an app it follows the
-/// disk as last read, so this waits for none.
-pub fn cache_default(app: &App) -> u64 {
-    let now = std::time::Instant::now();
-    if let Some(s) = app.space.as_ref().filter(|_| !crate::PROGRAM) {
-        if let Some((free, taken)) = s.cache_room(now) {
-            follow_disk(app, free, taken);
-        }
-    }
-    app.cache_default.load(Ordering::Relaxed)
+/// Inside an app that gives no limit.
+fn by_disk(app: &App) -> bool {
+    !crate::PROGRAM && app.space.as_ref().is_some_and(|s| s.counts)
 }
 
-/// What the cache holds counts no further than the limit there is: a cache over its limit would else raise it,
-/// and nothing would ever be evicted.
-fn follow_disk(app: &App, free: u64, taken: u64) {
+/// What the cache limit is, or would be, without one from the owner.
+fn cache_default(app: &App) -> u64 {
+    let Some(s) = app.space.as_ref().filter(|s| !crate::PROGRAM && s.counts) else {
+        return app.cache_default;
+    };
+    if app.running.lock().unwrap().cache_limit.is_none() {
+        return app.store.limit();
+    }
+    s.cache_room(std::time::Instant::now())
+        .map_or(app.cache_default, |(free, taken)| {
+            limit_for(app, free, taken)
+        })
+}
+
+/// What the cache holds counts no further than the limit there is.
+fn limit_for(app: &App, free: u64, taken: u64) -> u64 {
+    crate::host::default_limit(Some(free), taken.min(app.store.limit()))
+}
+
+/// The limit nobody set is to be worked out anew. Only what the owner does asks for it, never an eviction: the
+/// limit would follow the shrinking cache, and evict it all.
+fn limit_again(app: &App) {
+    if by_disk(app) {
+        *app.limit_due.lock().unwrap() = Some(std::time::Instant::now());
+    }
+}
+
+/// In the tick: works it out once the disk was read after that. Waits for no disk.
+pub fn limit_from_disk(app: &App) {
+    if crate::PROGRAM {
+        return;
+    }
+    let since = *app.limit_due.lock().unwrap();
+    let (Some(since), Some(s)) = (since, &app.space) else {
+        return;
+    };
+    let Some((free, taken)) = s.cache_room_since(since, std::time::Instant::now()) else {
+        return;
+    };
+    // `running` before `limit_due`, as in `apply_live`
     let running = app.running.lock().unwrap();
-    let n = crate::host::default_limit(Some(free), taken.min(app.store.limit()));
-    app.cache_default.store(n, Ordering::Relaxed);
-    if running.cache_limit.is_none() && !app.locks.cache_limit {
-        app.store.set_limit(n);
+    let mut due = app.limit_due.lock().unwrap();
+    if *due != Some(since) {
+        return; // asked for again meanwhile
+    }
+    *due = None;
+    if running.cache_limit.is_none() {
+        app.store.set_limit(limit_for(app, free, taken));
     }
 }
 
 fn apply_live(app: &App, s: &crate::settings::Settings) {
     use std::num::NonZeroU32;
-    let default = cache_default(app);
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     app.session.ratelimits.set_download_bps(bps(s.down_limit));
     app.session.ratelimits.set_upload_bps(bps(s.up_limit));
@@ -1515,8 +1550,14 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.meet.lock().unwrap().set_on(s.meet); // its socket: `answer_udp`
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
-        r.cache_limit = s.cache_limit;
-        app.store.set_limit(s.cache_limit.unwrap_or(default));
+        let had = std::mem::replace(&mut r.cache_limit, s.cache_limit).is_some();
+        match s.cache_limit {
+            Some(n) => app.store.set_limit(n),
+            None if !by_disk(app) => app.store.set_limit(app.cache_default),
+            // the owner's stays until the disk was read
+            None if had => limit_again(app),
+            None => {}
+        }
     }
     r.down_limit = s.down_limit;
     r.up_limit = s.up_limit;
@@ -5340,37 +5381,113 @@ mod tests {
         assert!(says.contains("remove it there") && says.contains("make a new code"));
     }
 
+    /// An app whose disk is `disk`: free and what the cache holds, in MB.
     #[cfg(not(windows))]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_limit_nobody_set_follows_the_disk() {
-        const GB: u64 = 1_000_000_000;
-        let d = std::env::temp_dir().join(format!("mote-follow-{}", std::process::id()));
+    async fn app_on(
+        name: &str,
+        limit: u64,
+        disk: &Arc<Mutex<(u64, u64)>>,
+    ) -> (std::path::PathBuf, Arc<App>) {
+        let d = std::env::temp_dir().join(format!("mote-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("index")).unwrap();
-        let app = crate::store::test_support::test_app(&d, 12 * GB).await;
-        let both = |app: &App| {
-            let d = app.cache_default.load(Ordering::Relaxed) / GB;
-            (d, app.store.limit() / GB)
-        };
-        // a full phone keeps what is there, and no more than that
-        follow_disk(&app, 0, 12 * GB);
-        assert_eq!(both(&app), (12, 12));
-        follow_disk(&app, 0, 15 * GB);
-        assert_eq!(both(&app), (12, 12), "over the limit does not raise it");
-        // cleared: it does not stay at what was there once
-        follow_disk(&app, 12 * GB, 0);
-        assert_eq!(both(&app), (3, 3));
-        // the owner's own is left alone, and what grew under it is not cut when the default comes back
+        let mut app = crate::store::test_support::test_app(&d, limit * MB).await;
+        let disk = disk.clone();
+        let space = crate::space::Space::counting(move || {
+            let (free, taken) = *disk.lock().unwrap();
+            (free * MB, taken * MB)
+        });
+        Arc::get_mut(&mut app).unwrap().space = Some(space);
+        (d, app)
+    }
+
+    #[cfg(not(windows))]
+    const MB: u64 = 1_000_000;
+
+    /// Ticks until the limit nobody set is worked out anew.
+    #[cfg(not(windows))]
+    async fn worked_out(app: &App) -> u64 {
+        assert!(app.limit_due.lock().unwrap().is_some());
+        for _ in 0..1000 {
+            crate::store::tick(app).await;
+            if app.limit_due.lock().unwrap().is_none() {
+                return app.store.limit() / MB;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the disk was not read");
+    }
+
+    /// A full phone: 12 films of 1 GB in the cache, 1 GB free, and one of 2 GB is fetched. The disk is read again
+    /// before every tick, as with a page open.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_eviction_never_lowers_the_limit() {
+        let disk = Arc::new(Mutex::new((1_000, 12_000)));
+        let (d, app) = app_on("evict", 12_000, &disk).await;
+        let names: Vec<String> = (0..12).map(|i| format!("{i:02}")).collect();
+        let (mut old, mut new) = (names.iter().map(String::as_str).collect::<Vec<_>>(), 0);
+        let mut at = std::time::Instant::now();
+        for _ in 0..60 {
+            new = (new + 100).min(2_000);
+            let taken = old.len() as u64 * 1_000 + new;
+            *disk.lock().unwrap() = (13_000u64.saturating_sub(taken), taken);
+            at += crate::space::EVERY;
+            app.space.as_ref().unwrap().refresh(at);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            crate::store::tick(&app).await;
+            let item = |hash, bytes: u64, pinned| crate::cache::CacheItem {
+                hash,
+                bytes: bytes * MB,
+                last_used: 0,
+                pinned,
+                saving: false,
+            };
+            let mut items: Vec<_> = old.iter().map(|h| item(h, 1_000, false)).collect();
+            items.push(item("new", new, true));
+            let go = crate::cache::pick_evictions(&items, app.store.limit());
+            old.retain(|h| !go.contains(h));
+        }
+        assert_eq!((new, old.len()), (2_000, 10), "room for the new one only");
+        assert_eq!(app.store.limit(), 12_000 * MB);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_limit_nobody_set_is_worked_out_when_the_owner_asks_for_it() {
+        let disk = Arc::new(Mutex::new((0, 12_000)));
+        let (d, app) = app_on("limit", 12_000, &disk).await;
+        // the cache is cleared
+        *disk.lock().unwrap() = (12_000, 0);
+        crate::store::tick(&app).await;
+        assert_eq!(app.store.limit(), 12_000 * MB, "nobody asked");
+        let gone = Path(("t".to_string(), "0".repeat(40)));
+        let q = Query(HashMap::from([("scope".to_string(), "cache".to_string())]));
+        let r = remove(State(app.clone()), gone, q).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert!(app.limit_due.lock().unwrap().is_none(), "nothing cleared");
+        limit_again(&app);
+        assert_eq!(worked_out(&app).await, 3_000);
+        assert_eq!(cache_default(&app), 3_000 * MB);
+        // the owner sets one: it holds at once, and what is asked for the other does not change it
         let mut s = crate::settings::Settings {
-            cache_limit: Some(20 * GB),
+            cache_limit: Some(20_000 * MB),
             ..Default::default()
         };
         apply_live(&app, &s);
-        follow_disk(&app, 14 * GB, 18 * GB);
-        assert_eq!(both(&app), (18, 20));
+        *disk.lock().unwrap() = (14_000, 18_000);
+        limit_again(&app);
+        assert_eq!(worked_out(&app).await, 20_000);
+        assert_eq!(cache_default(&app), 18_000 * MB, "what it would be");
+        // back to the default: nothing of the 18 GB goes, not even before the disk is read
         s.cache_limit = None;
         apply_live(&app, &s);
-        assert_eq!(both(&app), (18, 18));
+        assert_eq!(app.store.limit(), 20_000 * MB);
+        assert_eq!(worked_out(&app).await, 18_000);
+        // another setting saved later asks for nothing
+        apply_live(&app, &s);
+        assert!(app.limit_due.lock().unwrap().is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

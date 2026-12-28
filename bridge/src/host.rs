@@ -177,7 +177,7 @@ impl Failure {
     fn storage() -> Failure {
         Failure::new(
             "storage",
-            "the storage does not answer; what was fetched last may be missing",
+            "saving did not finish in time; what was fetched last may be missing",
         )
     }
     /// A thread of the run is still there, and nothing tells what it waits for: a write, or only a name lookup.
@@ -188,7 +188,7 @@ impl Failure {
     /// Also when the runtime waits for ever in `build`: it does when the system gives it a first thread and
     /// not a later one.
     fn timeout() -> Failure {
-        Failure::new("timeout", "the bridge took too long to start")
+        Failure::new("timeout", "the bridge has not started yet")
     }
     fn stopped() -> Failure {
         Failure::new("stopped", "stopped while it started")
@@ -248,8 +248,11 @@ struct Inner {
     stop: Option<watch::Sender<bool>>,
     /// Of a run that failed, until the next `stop` or `start`.
     left: Option<Left>,
-    /// A `start` or a `stop` gave up waiting for the bridge's own thread, and answered this.
+    /// A `stop` gave up waiting for the bridge's own thread, and answered this.
     stuck: Option<Failure>,
+    /// A `start` gave up waiting: what it was asked for, and where the answer will come. The run goes on, and
+    /// the next `start` with the same configuration waits on.
+    slow: Option<(Config, mpsc::Receiver<First>)>,
 }
 
 /// What a failed run leaves behind.
@@ -329,7 +332,7 @@ impl Link {
             .unwrap_or_else(|| default_limit(space::free(cache), space::taken(cache)))
     }
 
-    /// The app gave no limit: it follows the disk (`api::cache_default`).
+    /// The app gave no limit: it is worked out from the disk (`api::limit_from_disk`).
     pub fn limit_follows(&self) -> bool {
         self.cache_limit.is_none()
     }
@@ -398,6 +401,7 @@ impl Host {
                 stop: None,
                 left: None,
                 stuck: None,
+                slow: None,
             }),
             changed: Condvar::new(),
             waits,
@@ -420,7 +424,8 @@ impl Host {
         self.changed.wait(i).unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Starts the bridge and returns once it listens, has failed, or took too long; that one is stopped.
+    /// Starts the bridge and returns once it listens, has failed, or takes long (`timeout`). That one goes on,
+    /// and another `start` waits on for it: only a `start` tells the token.
     pub fn start(&'static self, config: &str) -> String {
         let config = match Config::parse(config) {
             Ok(c) => c,
@@ -433,6 +438,11 @@ impl Host {
                 return f.answer();
             }
             if !i.state.over() {
+                if let Some((_, answer)) = i.slow.take_if(|(c, _)| *c == config) {
+                    let mine = i.start;
+                    drop(i);
+                    return self.told(mine, config, answer);
+                }
                 return Failure::new("running", "a bridge is there already").answer();
             }
             if i.left
@@ -442,6 +452,7 @@ impl Host {
                 return Failure::hung().answer();
             }
             i.left = None;
+            i.slow = None;
             i.start += 1;
             i.port = None;
             i.error = None;
@@ -450,6 +461,7 @@ impl Host {
             i.start
         };
         let (first, answer) = mpsc::channel();
+        let asked = config.clone();
         let link = Link {
             host: self,
             origin: config.origin,
@@ -466,12 +478,24 @@ impl Host {
             self.end(Some(f.clone()), None);
             return f.answer();
         }
+        self.told(mine, asked, answer)
+    }
+
+    /// Waits for what the start `mine` comes to.
+    fn told(&self, mine: u64, config: Config, answer: mpsc::Receiver<First>) -> String {
         let told = match answer.recv_timeout(self.waits.start) {
-            Err(mpsc::RecvTimeoutError::Timeout) => match self.give_up(mine) {
-                Some(f) => Ok(Err(f)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let mut i = self.lock();
+                if i.start == mine && matches!(i.state, State::Starting | State::Stopping) {
+                    if i.state == State::Starting {
+                        i.slow = Some((config, answer));
+                    }
+                    return Failure::timeout().answer();
+                }
+                drop(i);
                 // it listens or is over: that is told in a moment
-                None => answer.recv(),
-            },
+                answer.recv()
+            }
             r => r.map_err(|_| mpsc::RecvError),
         };
         match told.unwrap_or_else(|_| Err(Failure::panic())) {
@@ -483,29 +507,18 @@ impl Host {
         }
     }
 
-    /// The start `mine` took too long: it is to stop, unless it has just come to something.
-    fn give_up(&self, mine: u64) -> Option<Failure> {
-        let mut i = self.lock();
-        if i.start != mine || !matches!(i.state, State::Starting | State::Stopping) {
-            return None;
-        }
-        if let Some(s) = &i.stop {
-            let _ = s.send(true);
-        }
-        let f = i.stuck.get_or_insert_with(Failure::timeout).clone();
-        self.set(&mut i, State::Stopping);
-        Some(f)
-    }
-
     /// Returns once the bridge has saved everything and is gone, or with why not (`storage`, `hung`). The port
     /// is free then, but for a bridge whose own thread hangs (`stuck`).
     pub fn stop(&self) -> String {
         let mut i = self.lock();
         let mine = i.start;
         let w = &self.waits;
-        let long = match i.stuck {
-            Some(_) => w.more,
-            None => w.save + w.shutdown + w.threads + w.more,
+        // one that took too long already is not given all that time again
+        let slow = i.slow.take().is_some() && i.state == State::Starting;
+        let long = if slow || i.stuck.is_some() {
+            w.more
+        } else {
+            w.save + w.shutdown + w.threads + w.more
         };
         let until = Instant::now() + long;
         let waited = !i.state.over();
@@ -582,6 +595,7 @@ impl Host {
         i.port = None;
         i.stop = None;
         i.stuck = None;
+        i.slow = None;
         let state = error.as_ref().map_or(State::Stopped, |_| State::Failed);
         i.error = error;
         self.set(&mut i, state);
@@ -1250,7 +1264,7 @@ mod tests {
 
         /// `build` never returns when a later worker gets no thread: it waits for the first, which nobody ends.
         #[test]
-        fn a_start_that_never_comes_to_an_end_is_given_up() {
+        fn a_start_that_takes_long_can_be_waited_for_or_stopped() {
             let _one = ALONE.lock().unwrap_or_else(|e| e.into_inner());
             let (d, config) = bed("build");
             let h: &'static Host = Box::leak(Box::new(Host::with(Waits {
@@ -1261,10 +1275,29 @@ mod tests {
             let (go, rx) = mpsc::channel();
             *h.trouble.lock().unwrap() = Some(Trouble::Build(rx));
             assert_eq!(code(&h.start(&config)), "timeout");
-            assert_eq!(state(h), "stopping");
+            assert_eq!(state(h), "starting");
             assert_eq!(code(&h.start(&config)), "timeout");
-            assert_eq!(code(&h.stop()), "timeout", "soon, not after the whole wait");
-            // it was only slow: nobody is told a port any more, and the next start is a new one
+            // the token is not for one who asks for something else
+            let mut another = of(&config);
+            another["origin"] = json!("https://mote.example");
+            assert_eq!(code(&h.start(&another.to_string())), "running");
+            // it was only slow
+            go.send(()).unwrap();
+            let port = until(h, "running", 0)["port"].clone();
+            assert_eq!(code(&h.start(&another.to_string())), "running");
+            let (p, token) = up(&h.start(&config));
+            assert_eq!(port, p);
+            assert_eq!(ask(p, &token, "GET", "/bridge", ORIGIN).0, 200);
+            assert_eq!(code(&h.start(&config)), "running", "told once");
+            assert_eq!(of(&h.stop())["ok"], true);
+            // it hangs
+            let (go, rx) = mpsc::channel();
+            *h.trouble.lock().unwrap() = Some(Trouble::Build(rx));
+            assert_eq!(code(&h.start(&config)), "timeout");
+            assert_eq!(code(&h.stop()), "hung", "soon, not after the whole wait");
+            assert_eq!(state(h), "stopping");
+            assert_eq!(code(&h.start(&config)), "hung");
+            // once stopped nobody is told a port any more
             go.send(()).unwrap();
             let v = until(h, "stopped", 0);
             assert_eq!((&v["port"], &v["error"]), (&Value::Null, &Value::Null));

@@ -100,8 +100,11 @@ pub(crate) struct App {
     pub origins: Vec<String>,
     /// What the app this runs in calls the device; `None`: the computer's own name (`name`).
     pub device: Option<String>,
-    /// The cache limit while the owner has set none, as last worked out (`api::cache_default`).
-    pub cache_default: AtomicU64,
+    /// The cache limit while the owner has set none; where it goes by the disk (`Space::counts`), that at the
+    /// start.
+    pub cache_default: u64,
+    /// The limit is to be worked out anew, by the disk as it is from then on (`api::limit_from_disk`).
+    pub limit_due: Mutex<Option<std::time::Instant>>,
     /// `--lan`: listening on all interfaces so a phone on the same network can use it.
     pub lan: bool,
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
@@ -855,7 +858,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         site_port: origins[0].rsplit(':').next().and_then(|p| p.parse().ok()),
         origins,
         device: app_only(host).and_then(|h| h.device.clone()),
-        cache_default: AtomicU64::new(cache_default),
+        cache_default,
+        limit_due: Mutex::default(),
         lan,
         seen: AtomicU64::new(api::now()),
         tv_waits: Default::default(),
