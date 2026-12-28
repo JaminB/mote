@@ -77,10 +77,12 @@ export function icon (name) {
 export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, scrollEdges, revealBy, sidewaysWheel } from './format.js'
 
 // Errors interrupt (role=alert); everything else is read politely by the #toasts live region.
-export function toast (msg, kind = '') {
-  const t = h('div', { class: 'toast ' + kind, role: kind === 'bad' ? 'alert' : null }, msg)
+// act: { label, run }: one button, and longer to reach it
+export function toast (msg, kind = '', act = null) {
+  const t = h('div', { class: 'toast ' + (act ? 'act ' : '') + kind, role: kind === 'bad' ? 'alert' : null }, msg,
+    act && h('button', { class: 'link', type: 'button', data: { pad: 'skip' }, onclick: () => { t.remove(); act.run() } }, act.label))
   document.getElementById('toasts').append(t)
-  setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 3800)
+  setTimeout(() => t.remove(), act ? 10000 : kind === 'bad' ? 7000 : 3800)
 }
 // Read by the same live region, never drawn: for a change the screen already shows.
 export function say (msg) {

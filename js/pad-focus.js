@@ -1,6 +1,6 @@
 // What a TV remote's arrows may land on. A remote is not a mouse: from across the room it reaches what a TV's
 // own menus offer (the pivots, the tiles, a row's title, play and resume), never the small things a pointer
-// is for (an icon button in a row, a field, a select, share and edit, the header's own buttons). So nothing
+// is for (an icon button in a row but a song's menu and the queue's, a field, a select, share and edit, the header's own buttons). So nothing
 // is a target unless it says so (default deny): by the table below, or by data-pad="target" on itself.
 // Pure: app.js measures and matches the elements and asks here.
 //

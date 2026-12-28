@@ -131,22 +131,59 @@ export function neighbors (cat, ref) {
  * The songs an order goes through (playorder.js), in album order: { id, h, i, by }. ctx: 'album:<id>', 'artist:<id>' or
  * 'music'. by: whose song it is, for shuffle to spread them; in an artist's own songs that is the album. Of an album
  * held in several recordings it is the one picks names, whichever song plays: a pass that changed over would play some
- * titles twice and leave others out. When ctx is gone or does not have ref (an edit or a tag moved it), the list is
- * ref's own album. No songs (a book, a film): [].
+ * titles twice and leave others out; only when ref is in another one, its album goes on in that. When ctx is gone or does
+ * not have ref (an edit or a tag moved it), the list is ref's own album. No songs (a book, a film): [].
  */
 export function songsOf (cat, ctx, { ref = null, picks = [] } = {}) {
-  const list = songsUnder(cat, ctx, new Set(picks))
-  if (!ref || list.some(s => s.h === ref.h && s.i === ref.i)) return list
+  if (!ref) return songsUnder(cat, ctx, new Set(picks))
+  const list = songsWith(cat, ctx, ref, picks)
+  if (list) return list
   const hit = refOf(cat, ref.h, ref.i)
   return hit?.kind === 'album' ? songsIn(hit.item, new Set([fileId(recordingOf(hit.item, ref).parts[0])])) : []
 }
-/** For every album of ctx held in several recordings one file of the recording to play: the one ref is in, else its first. */
+// The songs of ctx when ref is one of them, else null.
+function songsWith (cat, ctx, ref, picks) {
+  const has = list => list.some(s => sameRef(s, ref))
+  const list = songsUnder(cat, ctx, new Set(picks))
+  if (has(list)) return list
+  const hit = refOf(cat, ref.h, ref.i)
+  if (hit?.kind !== 'album') return null
+  const its = new Set(hit.item.versions.flatMap(v => v.parts.map(fileId)))
+  const again = songsUnder(cat, ctx, new Set([...picks.filter(id => !its.has(id)), fileId(recordingOf(hit.item, ref).parts[0])]))
+  return has(again) ? again : null
+}
+/**
+ * The songs of an order (playorder.js), and the order standing at one of them: when the song it stood at has left, at the
+ * one that plays, else at the last one played that is still there. -> { songs, order }
+ */
+export function songsAround (cat, order) {
+  const { ctx, picks, at, now, back } = order
+  const standing = s => s === at ? order : { ...order, at: s }
+  for (const s of [at, now]) {
+    const songs = songsWith(cat, ctx, s, picks)
+    if (songs) return { songs, order: standing(s) }
+  }
+  const songs = songsOf(cat, ctx, { picks })
+  const there = new Set(songs.map(s => s.id))
+  const last = back.findLast(s => there.has(s.id))
+  if (last) return { songs, order: standing(last) }
+  for (const s of [at, now]) {
+    const own = songsOf(cat, ctx, { ref: s, picks })
+    if (own.length) return { songs: own, order: standing(s) }
+  }
+  return { songs: [], order }
+}
+/**
+ * For every album of ctx one file of the recording to play: the one ref is in, else its first. Also for an album held only
+ * once: a second recording can come while the order is in use.
+ */
 export function picksOf (cat, ctx, ref) {
   const item = cat.byId.get(ctx)
   const albums = ctx === 'music' ? cat.albums : item?.kind === 'artist' ? [...item.albums, ...item.appearsOn] : item?.kind === 'album' ? [item] : []
-  return albums.filter(al => al.versions.length > 1).map(al => fileId(recordingOf(al, ref).parts[0]))
+  return albums.map(al => fileId(recordingOf(al, ref).parts[0]))
 }
 const fileId = r => r.h + ':' + r.i
+const sameRef = (a, b) => a.h === b.h && a.i === b.i
 const recordingOf = (al, ref) => al.versions.find(v => v.parts.some(p => p.h === ref.h && p.i === ref.i)) || al.versions[0]
 const songsIn = (al, picked) => (al.versions.find(v => v.parts.some(p => picked.has(fileId(p)))) || al.versions[0]).tracks
   .map(t => ({ id: fileId(t.ref), h: t.ref.h, i: t.ref.i, by: (al.compilation && slug(t.artist)) || al.artistId }))

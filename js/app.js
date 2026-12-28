@@ -8,9 +8,10 @@ import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } fr
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
-import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, picksOf } from './shelves.js'
+import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf } from './shelves.js'
 import * as PO from './playorder.js'
 import { rowMenu } from './rowmenu.js'
+import { reach, enqueue, unclear, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -1150,6 +1151,7 @@ function followRowMenu () {
   if (!b) return closeRowMenu(false)
   m.btn = b
   b.setAttribute('aria-expanded', 'true')
+  placeMenu(rowMenuEl, b.getBoundingClientRect())
 }
 rowMenuEl.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); ev.stopPropagation(); return closeRowMenu() }
@@ -2468,7 +2470,7 @@ const rerender = () => route()
 // thumbnail, a finished episode), keeping keyboard focus on the same control. Never while the
 // theater or a dialog is open: that would pull the page out from under them.
 let refreshTimer = null
-lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshSection, 300) })
+lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { refreshSection(); drawModes() }, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
   if (force) clearTimeout(refreshTimer)
   const r = pageRoute()
@@ -3847,7 +3849,8 @@ async function openFile (hash, idx, order) {
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
   const forgetStart = () => { S.going = null; S.hold.delete(key(hash, idx)); S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
-  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx, order) : null
+  // a song of an order may be of a file list not read yet (a linked Mote's, cut short)
+  const opening = known?.m.kind === 'audio' || (order && !known) ? startOpening(hash, idx, order) : null
   // a later play, or stop, while this one connects: this one gives way
   const gone = () => !!opening && S.opening !== opening
   const endOpening = () => { if (opening && S.opening === opening) { S.opening = null; passOver(opening); renderDock() } }
@@ -5540,20 +5543,34 @@ function songNow () {
 }
 function setOrder (order) { if (S.opening?.order) S.opening.order = order; else S.order = order }
 // A song that did not come (it failed, or was stopped): next and previous go on from it, not to it again.
-function passOver (o) { if (PO.continues(S.order, o?.order)) S.order = o.order }
-// The songs of an order: worked out again only when the library changed. A list without the song the order stands at
-// (a tag moved it to another album) is not used.
+function passOver (o) { if (PO.continues(S.order, o?.order)) S.order = PO.missed(o.order) }
+// The songs of an order: worked out again only when the library changed, or when the song it stands at is not among them.
 let listed = {}
-function songsFor ({ ctx, picks, at }) {
+function songsFor (order) {
+  const { ctx, picks, at } = order
   const rev = SRC.loud + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
-  if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) listed = { rev, ctx, picks, songs: songsOf(localCat(), ctx, { ref: at, picks }) }
-  return listed.songs
+  if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) {
+    const around = songsAround(localCat(), order)
+    if (around.order !== order) setOrder(order = around.order)
+    listed = { rev, ctx, picks, songs: around.songs }
+  }
+  return { songs: listed.songs, order }
 }
 // A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
-const inReach = s => isSong(s.h, s.i) || (!!s.q && wholeCat().byRef.get(key(s.h, s.i))?.kind === 'album')
+const inReach = ({ h: hh, i, q }) => {
+  const here = isSong(hh, i)
+  return reach({
+    here,
+    queued: !!q,
+    far: !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album',
+    held: lib.has(hh),
+    listed: !!lib.get(hh)?.files?.length,
+    removed: !lib.has(hh) && lib.stampOf(hh) != null,
+    linked: remotesOn() && R.list.every(r => R.status.get(r.id) === 'online')
+  })
+}
 const songStep = (why, now) => PO.step(why, {
-  songs: songsFor(now.order),
-  order: now.order,
+  ...songsFor(now.order),
   queue: S.queue,
   modes: modes(),
   loading: now.loading,
@@ -5565,6 +5582,8 @@ function stepSong (why, now) {
   const to = songStep(why, now)
   if (!to) return
   S.queue = to.queue // taken out at the press: what is changed in the queue while the song loads stays changed
+  if (to.song?.q) cleared = null
+  if (to.gone) toast(goneWords(to.gone))
   if (to.again) { setOrder(to.order); drawModes(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
   openFile(to.song.h, to.song.i, to.order)
@@ -5619,14 +5638,28 @@ function drawModes () {
 }
 
 /* the queue (playorder.js): what plays before the order goes on, and the dialog that shows both */
+const queueId = () => 'q' + newSeed().toString(36) + Date.now().toString(36)
 function queueSong (ref, front = false) {
-  if (!S.play && !S.opening) return void openFile(ref.h, ref.i) // nothing it could wait for
-  const q = PO.queueAdd(S.queue, ref, 'q' + newSeed().toString(36) + Date.now().toString(36), front)
-  if (!q) return toast('The queue is full', 'bad')
-  S.queue = q
+  const to = enqueue({ queue: S.queue, song: ref, id: queueId(), front, dock: { any: !!(S.play || S.opening), song: !!SB, ended: audio.ended && !onItsWay() }, repeat: modes().repeat, far: !lib.has(ref.h) })
+  if (to.act === 'play') return void openFile(ref.h, ref.i)
+  if (to.act === 'full') return toast(to.say, 'bad')
+  S.queue = to.queue
   drawModes()
-  toast(!SB ? 'In the queue, for when you play music again' : front ? 'Plays next' : 'Added to the queue')
+  if (to.act === 'step') stepAudio(1); else toast(to.say)
 }
+let cleared = null // what clear took, until it is brought back or a queued song plays
+function clearQueue () {
+  const was = cleared = S.queue
+  S.queue = []
+  toast('The queue is empty', '', { label: 'undo', run: () => { if (cleared === was) unclearQueue() } })
+  queueMoved()
+}
+function unclearQueue () {
+  S.queue = unclear(S.queue, cleared)
+  cleared = null
+  queueMoved(plural(S.queue.length, 'song') + ' in the queue again')
+}
+function queueMoved (said) { drawModes(); if (QP && !SB) drawQueue(); if (said) say(said) }
 // What a row says of a song: from the library, else from a linked one; null when neither has it any more.
 function aboutSong ({ h: hh, i }) {
   const hit = isSong(hh, i) ? localCat().byRef.get(key(hh, i)) : wholeCat().byRef.get(key(hh, i))
@@ -5639,10 +5672,14 @@ let QP = null // the open dialog's content
 function showQueue () {
   const box = h('div', { class: 'queue' })
   modal(h('h2', {}, 'queue'), box)
-  box.parentElement.addEventListener('closed', () => { if (QP === box) QP = null })
+  box.parentElement.addEventListener('closed', () => {
+    if (QP === box) QP = null
+    // the dock was drawn again meanwhile: the button that opened this is another one now
+    queueMicrotask(() => { if (document.activeElement === document.body) [SB?.queue, DS.full].find(b => b?.getClientRects().length)?.focus() })
+  })
   QP = box
   drawQueue()
-  ;(box.querySelector('button') || box.parentElement).focus()
+  box.parentElement.focus() // not on a button: Enter pressed twice on Queue must change nothing
 }
 function drawQueue () {
   const now = SB && songNow()
@@ -5652,35 +5689,32 @@ function drawQueue () {
     const about = aboutSong(s)
     return h('div', { class: 'row trk', data: acts ? { q: s.id } : {} },
       h('span', { class: 'num' }, n),
-      h('div', { class: 'rmain' + (about ? '' : ' gone') }, h('div', {}, about ? about.title : 'No longer in a library'), about && h('div', { class: 'rs' }, about.artist)),
+      h('div', { class: 'rmain' + (about ? '' : ' gone') }, h('div', {}, about ? about.title : lostWords(inReach(s))), about && h('div', { class: 'rs' }, about.artist)),
       h('span'), acts && h('span', { class: 'qact' }, acts(about?.title || 'this song')))
   }
-  const change = (q, said) => { S.queue = q; drawModes(); if (!SB) drawQueue(); say(said) }
+  const change = (q, said) => { S.queue = q; queueMoved(said) }
   const move = (s, d, name) => { const q = PO.queueMove(S.queue, s.id, d); change(q, `${name}: ${q.findIndex(e => e.id === s.id) + 1} of ${q.length}`) }
   const queued = S.queue.map((s, n) => row(s, n + 1, name => [
     ib('up', 'Move up: ' + name, () => move(s, -1, name), { tip: 'Move up', disabled: n === 0, data: { k: 'up:' + s.id } }),
     ib('down', 'Move down: ' + name, () => move(s, 1, name), { tip: 'Move down', disabled: n === S.queue.length - 1, data: { k: 'down:' + s.id } }),
     ib('close', 'Remove: ' + name, () => change(PO.queueDrop(S.queue, s.id), 'Removed ' + name), { tip: 'Remove', data: { k: 'drop:' + s.id } })]))
-  const songs = now ? songsFor(now.order) : []
-  // round again, or a list shorter than what is shown: each song is named once
-  const seen = new Set()
-  const coming = now ? PO.upcoming(songs, now.order, modes(), NEXT_SHOWN, inReach).filter(s => !seen.has(s.id) && seen.add(s.id)) : []
+  const stands = now && songsFor(now.order)
+  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, inReach)) : []
   const from = now && localCat().byId.get(now.order.ctx)
   QP.replaceChildren(...[
     h('h3', {}, 'now playing'),
     now ? row(now, '') : h('p', { class: 'small' }, 'No music.'),
     now && modes().repeat === 'one' && h('p', { class: 'small' }, 'Repeat one is on: this song plays again until you press next.'),
-    h('div', { class: 'qhead' }, h('h3', {}, 'next in queue'), S.queue.length > 0 && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'clear' }, onclick: () => change([], 'The queue is empty') }, 'clear')),
+    h('div', { class: 'qhead' }, h('h3', {}, 'next in queue'), S.queue.length > 0
+      ? h('button', { class: 'btn sec sm', type: 'button', data: { k: 'clear', pad: 'skip' }, onclick: clearQueue }, 'clear')
+      : cleared && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'undo', pad: 'skip' }, onclick: unclearQueue }, 'undo')),
     ...(queued.length ? queued : [h('p', { class: 'small' }, 'Nothing. A song’s menu has play next and add to queue.')]),
     now && h('h3', {}, 'next from ' + (now.order.ctx === 'music' ? 'all your music' : from?.title || from?.name || 'its album')),
     ...(coming.length ? coming.map((s, n) => row(s, n + 1)) : [now && h('p', { class: 'small' }, 'Nothing: the music ends there.')])
   ].filter(Boolean))
   if (!had) return
-  // the button pressed; at the end of its way the other one of its row; its row gone, the next row's
-  const [what, id] = had.split(':')
-  const find = k => QP.querySelector(`[data-k="${CSS.escape(k)}"]:not(:disabled)`)
-  const rows = QP.querySelectorAll('[data-q]')
-  ;(find(had) || (id && find((what === 'up' ? 'down:' : 'up:') + id)) || rows[Math.min(at, rows.length - 1)]?.querySelector('[data-k^="drop:"]') || QP.parentElement).focus()
+  const k = queueFocus(had, at, S.queue)
+  ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
 function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(false); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)

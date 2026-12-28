@@ -14,6 +14,7 @@
 //          is left out
 //   at     the song of the list where the order stands: the next one follows it
 //   now    the song that plays: `at`, or one gone back to
+//   lost   set when `now` never came (missed): it is no part of what was heard
 //   back   what was played before, oldest first; ahead: the songs gone back from, played again before the order goes on
 //
 // The queue is apart from the order, since a press begins a new order and the queue outlives it: a plain list of
@@ -107,30 +108,36 @@ export function newOrder (ctx, seed, ref, picks = []) {
 /** Shuffle was turned on or off: the order goes on from the song that plays; previous still finds what was played. */
 export function reshuffle (order, seed, ref = order.now) {
   const now = [order.now, ...[...order.back].reverse()].find(s => sameFile(ref, s)) || bare(ref)
-  // a queued song is not of the list: the order goes on from where it stands there
-  if (now.q) return { ...order, seed, first: order.at.id, heard: [order.at.id], now, ahead: [] }
-  return { ...order, seed, first: now.id, heard: [now.id], at: now, now, ahead: [] }
+  // a queued song is not of the list: the order goes on from the last one of the list that was played
+  const at = now.q ? order.back.findLast(s => !s.q) || order.at : now
+  return { ...order, seed, first: at.id, heard: [at.id], at, now, ahead: [], lost: false }
 }
+/** The song `now` did not come: next and previous go on from it, though something else is in the element, if anything. */
+export const missed = order => ({ ...order, lost: true })
 /** The song a whole album, artist or library begins with, undefined without songs. */
 export const firstOf = (songs, seed, shuffle) => shuffle ? byPlace(songs, seed)[0] : songs[0]
 /** Did b come out of a by steps (rather than from another press)? */
 export const continues = (a, b) => !!a && !!b && a.picks === b.picks
 
 /**
- * After the song that plays. -> { song, order, queue } | null, the queue without what was taken from it. Repeat one is not looked at: it is only for a song that ended.
- * has(song): can it still be played? Asked of queued songs and of those gone back to, which need not be in the list.
+ * After the song that plays. -> { song, order, queue, gone } | null. Repeat one is not looked at: it is only for a song that
+ * ended. has(song): true when it can be played, false when it is gone for good, 'away' when it may come back. Asked of queued
+ * songs and of those gone back to, which need not be in the list. queue: without the song taken and those gone for good,
+ * gone: how many those are; one that is away is passed over and stays.
  */
 export function next (songs, order, { shuffle = false, repeat = 'off' } = {}, has = inside(songs), queue = []) {
   const ahead = [...order.ahead]
-  queue = [...queue]
-  const go = (song, moved) => ({ song, queue, order: { ...order, ...moved, ahead, now: bare(song), back: [...order.back, order.now].slice(-BACK_MAX) } })
-  while (queue.length) {
-    const to = queue.shift()
-    if (has(to)) return go(to)
+  const keep = []; let gone = 0; let rest = queue
+  const go = (song, moved) => ({ song, gone, queue: [...keep, ...rest], order: { ...order, ...moved, ahead, now: bare(song), back: [...order.back, order.now].slice(-BACK_MAX) } })
+  for (let n = 0; n < queue.length; n++) {
+    const to = queue[n]; const there = has(to)
+    rest = queue.slice(n + 1)
+    if (there === true) return go(to)
+    if (there === 'away') keep.push(to); else gone++
   }
   while (ahead.length) {
     const to = ahead.pop()
-    if (has(to)) return go(to)
+    if (has(to) === true) return go(to)
   }
   const list = passOf(songs, order, shuffle)
   const at = list.findIndex(s => s.id === order.at.id)
@@ -141,8 +148,17 @@ export function next (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
   const heard = new Set(order.heard)
   const fresh = s => !heard.has(s.id)
   // what the pass went past without playing (it was added, or changed its place) comes before the end
-  const to = list.slice(at + 1).find(fresh) || list.find(fresh)
-  if (to) return go(to, { at: bare(to), heard: [...order.heard, to.id] })
+  const left = [...list.slice(at + 1), ...list.slice(0, at + 1)].filter(fresh)
+  if (left.length) {
+    // A pass is spread as a whole. Once it has changed, what is left of it can put a third song of an artist behind two
+    // just heard: then another's comes between, and the order goes on from where it stood.
+    const [to] = left
+    const k = list.indexOf(to)
+    const asPlanned = [order.back.at(-1), order.now].every((s, n) => s && list[k - RUN + n]?.id === s.id)
+    const other = !asPlanned && [order.back.at(-1), order.now].every(s => s && songs.find(x => sameFile(x, s))?.by === to.by) && left.find(s => s.by !== to.by)
+    const s = other || to
+    return go(s, { at: other ? order.at : bare(to), heard: [...order.heard, s.id] })
+  }
   if (repeat !== 'all' || !list.length) return null
   // round again in a new order, not beginning with the song just heard
   const seed = place(order.seed, 'again')
@@ -158,7 +174,7 @@ export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
   const go = (song, ahead, moved) => ({ song, queue: again.queue, order: { ...order, ...moved, ahead, back, now: bare(song) } })
   while (back.length) {
     const was = back.pop()
-    if (was.id !== order.now.id && has(was)) return go(was, again.ahead)
+    if (was.id !== order.now.id && has(was) === true) return go(was, again.ahead)
   }
   if (shuffle) return null
   const at = songs.findIndex(s => s.id === order.now.id)
@@ -168,19 +184,24 @@ export function prev (songs, order, { shuffle = false, repeat = 'off' } = {}, ha
 
 /**
  * What a press does, or the end of a song. why: 'next' | 'previous' | 'end'. loading: the song is still on its way, so
- * there is nothing to start again and a press goes on from it. seconds: how far into it; ended: it had played out.
+ * there is nothing to start again, a press goes on from it, and an end is that of the song before it, which means
+ * nothing any more. A song that never played, on its way or missed, does not get into `back`. seconds: how far into it; ended: it had played out.
  * -> null: nothing
- *    { again: true, play, order, queue }: the same song from its beginning; play: start it, else leave it paused or playing
- *    { song, order, queue, fresh }: this song; fresh: from its beginning, wherever it was left some other time. In album
+ * gone: how many queued songs left because they cannot be played any more.
+ *    { again: true, play, order, queue, gone }: the same song from its beginning; play: start it, else leave it paused or playing
+ *    { song, order, queue, gone, fresh }: this song; fresh: from its beginning, wherever it was left some other time. In album
  *      order such a song goes on where it was left, as it always did; a queued one starts at its beginning.
  */
 export function step (why, { songs, order, queue = [], modes, loading = false, seconds = 0, ended = false, has }) {
-  const again = (play, to = { order, queue }) => ({ again: true, play, order: to.order, queue: to.queue })
+  const again = (play, to = { order, queue }) => ({ again: true, play, order: to.order, queue: to.queue, gone: to.gone || 0 })
+  if (why === 'end' && loading) return null
   if (why === 'end' && modes.repeat === 'one') return again(true)
-  if (why === 'previous' && !loading && restarts(seconds)) return again(ended)
+  const unheard = loading || !!order.lost
+  if (why === 'previous' && !unheard && restarts(seconds)) return again(ended)
   const to = (why === 'previous' ? prev : next)(songs, order, modes, has, queue)
-  if (!to) return why === 'previous' && !loading ? again(ended) : null
-  if (!loading && sameFile(to.song, order.now)) return again(true, to)
+  if (!to) return why === 'previous' && !unheard ? again(ended) : null
+  if (!unheard && sameFile(to.song, order.now)) return again(true, to)
+  if (unheard) to.order = { ...to.order, lost: false, back: why === 'previous' ? to.order.back : order.back }
   return { ...to, fresh: !!to.song.q || modes.shuffle || modes.repeat !== 'off' }
 }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { passOf, newOrder, reshuffle, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX, QUEUE_MAX, queueAdd, queueDrop, queueMove } from '../js/playorder.js'
+import { passOf, newOrder, reshuffle, missed, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX, QUEUE_MAX, queueAdd, queueDrop, queueMove } from '../js/playorder.js'
 import { cpuTime } from './cpu.js'
 
 const H = 'a'.repeat(40)
@@ -142,6 +142,19 @@ describe('shuffle', () => {
       const half = playOn(before, newOrder('artist:x', seed, before[seed % 30]), ON, 15)
       const rest = playOn(after, half.at(-1).order, ON).slice(1)
       expect([...nums(half), ...nums(rest)].sort((a, b) => a - b)).toEqual(Array.from({ length: 36 }, (_, i) => i))
+    }
+  })
+})
+
+describe('a pass that changed', () => {
+  it('puts no third song of an artist behind two just heard while another\'s is left', () => {
+    for (const seed of [35, ...SEEDS]) {
+      const all = songs(6, i => ['ada', 'tam', 'ada', 'tam', 'ada', 'tam'][i])
+      const half = playOn(all.slice(0, 5), newOrder('music', seed, all[0]), ON, 2)
+      const rest = playOn(all, half.at(-1).order, ON).slice(1)
+      const heard = [...half, ...rest].map(x => all[x.song.i])
+      expect(heard.map(s => s.i).sort()).toEqual([0, 1, 2, 3, 4, 5])
+      expect(longestRun(heard)).toBeLessThanOrEqual(2)
     }
   })
 })
@@ -299,6 +312,19 @@ describe('the queue', () => {
     const to = next(list, newOrder('album:x', 1, list[1]), OFF, s => s.id !== 'q7', add([], 7, 8, 9))
     expect(to.song.id).toBe('q8')
     expect(names(to.queue)).toEqual(['q9'])
+    expect(to.gone).toBe(1)
+    expect(step('next', { songs: list, order: newOrder('album:x', 1, list[1]), queue: add([], 7), modes: OFF, has: s => s.id !== 'q7' })).toMatchObject({ song: { i: 2 }, queue: [], gone: 1 })
+  })
+  it('one that is away for a while is passed over and stays, in its place', () => {
+    const has = s => s.id === 'q7' || s.id === 'q9' ? 'away' : true
+    const order = newOrder('album:x', 1, list[1])
+    const to = next(list, order, OFF, has, add([], 7, 8, 9))
+    expect(to).toMatchObject({ song: { id: 'q8' }, gone: 0 })
+    expect(names(to.queue)).toEqual(['q7', 'q9'])
+    const on = next(list, to.order, OFF, has, to.queue)
+    expect(on.song.i).toBe(2)
+    expect(names(on.queue)).toEqual(['q7', 'q9'])
+    expect(names(next(list, on.order, OFF, yes, on.queue).queue)).toEqual(['q9'])
   })
   it('the same song may be in it twice, and may be of the list', () => {
     const queue = queueAdd(queueAdd([], list[1], 'a'), list[1], 'b')
@@ -314,6 +340,14 @@ describe('the queue', () => {
     expect(run({ order: on, queue: [] }, ON).sort()).toEqual([0, 1, 3, 4, 5])
     expect(run({ order: reshuffle(on, 6, guest(7)), queue: [] }, OFF)).toEqual([3, 4, 5])
     expect(prev(list, on, ON, yes, []).song.i).toBe(2)
+  })
+  it('shuffle switched after going back to a queued song drops none of the songs gone back from', () => {
+    let at = { order: newOrder('album:x', 1, list[1]), queue: add([], 7) }
+    for (let n = 0; n < 3; n++) at = next(list, at.order, OFF, yes, at.queue) // the queued one, then two of the list
+    for (let n = 0; n < 2; n++) at = prev(list, at.order, OFF, yes, at.queue)
+    expect(at.song.id).toBe('q7')
+    expect(run({ order: reshuffle(at.order, 5, guest(7)), queue: [] }, ON).sort()).toEqual([0, 2, 3, 4, 5])
+    expect(run({ order: reshuffle(at.order, 5, guest(7)), queue: [] }, OFF)).toEqual([2, 3, 4, 5])
   })
   it('a queued song starts at its beginning; repeat one keeps to it; a restart leaves the queue alone', () => {
     const at = { songs: list, order: newOrder('album:x', 1, list[1]), queue: add([], 7), modes: OFF, has: yes }
@@ -362,6 +396,25 @@ describe('step: what a press or the end of a song does', () => {
     expect(step('previous', at(0, { loading: true }))).toBeNull()
     // two presses: two songs on
     expect(step('next', { ...at(1), loading: true, order: step('next', at(1)).order }).song.i).toBe(3)
+  })
+  it('the end of the song before one that is on its way does nothing', () => {
+    for (const repeat of ['off', 'all', 'one']) expect(step('end', at(1, { loading: true, modes: { shuffle: false, repeat } }))).toBeNull()
+  })
+  it('a song that never played is not gone back to', () => {
+    for (const modes of [OFF, ON]) for (const lost of [false, true]) {
+      const asked = step('next', at(0, { modes })) // the first was heard, this one is only asked for
+      const from = lost ? { order: missed(asked.order) } : { order: asked.order, loading: true }
+      const on = step('next', at(0, { modes, seconds: 90, ...from }))
+      expect(on.song.id).not.toBe(asked.song.id)
+      expect(on.order.lost).toBeFalsy()
+      expect(step('previous', at(0, { modes, order: on.order })).song.i).toBe(0)
+      expect(step('previous', at(0, { modes, seconds: 90, ...from })).song.i).toBe(0)
+    }
+  })
+  it('the only song, missed, is asked for again and not started in the element', () => {
+    const o = missed(newOrder('album:x', 1, list[0]))
+    expect(step('next', { songs: list.slice(0, 1), order: o, modes: { shuffle: false, repeat: 'all' } })).toMatchObject({ song: { i: 0 } })
+    expect(reshuffle(o, 2, list[3]).lost).toBe(false)
   })
   it('repeat one: the end plays it again, next still goes on', () => {
     const one = { modes: { shuffle: false, repeat: 'one' } }
