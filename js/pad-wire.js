@@ -12,7 +12,7 @@
 // Level 2 adds go, sub, rate and the chapter keys (phone -> TV); pivot, layer and offer in state, the
 // picture's id, prev/next, fill, chapter, subtitles and speeds in play, and art chunks (TV -> phone).
 // Level 3 adds at (TV -> phone): where its bridge tells the phone its address (pad-meet.js), '' for nowhere.
-// Level 4 adds the keys shuffle and repeat (phone -> TV), and shuffle and repeat in play (TV -> phone) while a song
+// Level 4 adds the keys shuffle and repeat (phone -> TV; to: what it is to be, so one sent twice changes nothing), and shuffle and repeat in play (TV -> phone) while a song
 // plays: the phone offers the two only then, so neither an older page nor a book is ever asked.
 // Both MACs cover the DTLS fingerprints of the two ends as each saw them in the SDP. The tracker that
 // carried the SDP could put itself in the middle with fingerprints of its own, but then the two ends see
@@ -100,7 +100,11 @@ export function fromPad (m) {
   switch (m.t) {
     case 'hello': return m.v === 1 && isId(m.id) && NONCE.test(m.n ?? '') ? { t: 'hello', id: m.id, n: m.n } : null
     case 'auth': return MAC.test(m.mac ?? '') && isInst(m.inst) && str(m.name ?? '', 256) ? { t: 'auth', mac: m.mac, inst: m.inst, name: cleanName(m.name), f: level(m.f) } : null
-    case 'key': return KEYS.has(m.k) && seqOk(m.s) && (m.r === undefined || bool(m.r)) ? { t: 'key', k: m.k, s: m.s, r: !!m.r } : null
+    case 'key': {
+      if (!KEYS.has(m.k) || !seqOk(m.s) || !(m.r === undefined || bool(m.r))) return null
+      const wants = m.k === 'shuffle' ? bool(m.to) : m.k === 'repeat' ? REPEATS.includes(m.to) : null
+      return wants === false ? null : { t: 'key', k: m.k, s: m.s, r: !!m.r, ...(wants && { to: m.to }) }
+    }
     // a section of the strip by its name in GO_TO; the phone never sends a route, a link or an id
     case 'go': return GO_TO.includes(m.to) && seqOk(m.s) ? { t: 'go', to: m.to, s: m.s } : null
     // a subtitle track by its place in the list the page sent (play.subs), or -1 for none

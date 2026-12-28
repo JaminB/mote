@@ -149,7 +149,7 @@ export function liveKeys (play, f = 1) {
 
 /**
  * The two chips of a song on the playing card -> { shuffle, repeat: { on, label, word } }, or null: nothing plays, it is no
- * song, or the page is older than level 4. label: for a screen reader; word: what is on the chip.
+ * song, or the page is older than level 4. label: for a screen reader, which hears repeat's three ways there; word: what is on the chip.
  */
 export function modesOf (play, f = 1) {
   if (f < 4 || !play?.repeat) return null
@@ -159,8 +159,8 @@ export function modesOf (play, f = 1) {
     repeat: { on: repeat !== 'off', label: 'repeat ' + repeat, word: repeat === 'one' ? 'repeat one' : 'repeat' }
   }
 }
-/** The play after the phone's own press on one of them, shown until the page says how it is. */
-export const modePressed = (play, k) => k === 'shuffle' ? { ...play, shuffle: !play.shuffle } : { ...play, repeat: cycleRepeat(play.repeat) }
+/** What a press on one of them asks for; undefined for any other key. */
+export const modeWanted = (play, k) => k === 'shuffle' ? !play.shuffle : k === 'repeat' ? cycleRepeat(play.repeat) : undefined
 
 /* ---- the screens ---- */
 

@@ -203,8 +203,12 @@ describe('level 2: phone -> TV', () => {
 
 describe('level 4: shuffle and repeat', () => {
   const song = { kind: 'audio', title: 'T', pos: 1, at: 2 }
-  it('takes the two keys', () => {
-    for (const k of ['shuffle', 'repeat']) expect(fromPad({ t: 'key', k, s: 1, to: 'one' })).toEqual({ t: 'key', k, s: 1, r: false })
+  it('takes the two keys with what is wanted, and nothing else', () => {
+    for (const to of [true, false]) expect(fromPad({ t: 'key', k: 'shuffle', s: 1, to })).toEqual({ t: 'key', k: 'shuffle', s: 1, r: false, to })
+    for (const to of ['off', 'all', 'one']) expect(fromPad({ t: 'key', k: 'repeat', s: 1, to })).toEqual({ t: 'key', k: 'repeat', s: 1, r: false, to })
+    for (const to of [undefined, null, 1, 'on', {}, ['one'], 'x'.repeat(3000)]) for (const k of ['shuffle', 'repeat']) expect(fromPad({ t: 'key', k, s: 1, to })).toBeNull()
+    expect([fromPad({ t: 'key', k: 'shuffle', s: 1, to: 'one' }), fromPad({ t: 'key', k: 'repeat', s: 1, to: true })]).toEqual([null, null])
+    expect(fromPad({ t: 'key', k: 'next', s: 1, to: 'one' })).toEqual({ t: 'key', k: 'next', s: 1, r: false })
   })
   it('reads the two of a song', () => {
     for (const repeat of ['off', 'all', 'one']) expect(checkPlay({ ...song, shuffle: true, repeat })).toMatchObject({ shuffle: true, repeat })

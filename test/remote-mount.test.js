@@ -224,9 +224,17 @@ describe('shuffle and repeat of a song', () => {
     const t = await connected(); S().f = 4; state(0, song); expect(both()).toEqual([true, true])
     t.sess.sent.length = 0
     chip('repeat').dispatch('click', { detail: 0 }); chip('shuffle').dispatch('click', { detail: 0 })
-    expect(t.sess.sent.map(m => m.k)).toEqual(['repeat', 'shuffle'])
-    expect([chip('repeat').attrs['aria-label'], chip('shuffle').attrs['aria-pressed']]).toEqual(['repeat all', 'true'])
+    chip('repeat').dispatch('click', { detail: 0 })
+    expect(t.sess.sent.map(m => [m.k, m.to])).toEqual([['repeat', 'all'], ['shuffle', true], ['repeat', 'one']])
+    expect([chip('repeat').attrs['aria-label'], chip('shuffle').attrs['aria-pressed']]).toEqual(['repeat one', 'true'])
     state(S().seq, song); expect([chip('repeat').attrs['aria-label'], chip('shuffle').attrs['aria-pressed']]).toEqual(['repeat off', 'false'])
+    expect('aria-pressed' in chip('repeat').attrs).toBe(false) // its name says which of the three
+  })
+  it('the focus goes to play when they leave, and is not taken from elsewhere', async () => {
+    await connected(); S().f = 4; state(0, song); chip('repeat').focus(); state(0, { ...song, repeat: 'all' })
+    expect(document.activeElement).toBe(chip('repeat'))
+    state(0, { kind: 'book' }); expect([document.activeElement.attrs['data-k'], S().el.tr.contains(document.activeElement)]).toEqual(['toggle', true])
+    layer.focus(); state(0, song); state(0, null); expect(document.activeElement).toBe(layer)
   })
   it('not for a book, for nothing, or on an older Mote', async () => {
     await connected(); S().f = 4

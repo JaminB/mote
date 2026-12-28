@@ -16,7 +16,7 @@ import { connectPad } from '../js/pad-client.js'
 import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns, remoteAble } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, askTwice, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  modesOf, modePressed, spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
+  modesOf, modeWanted, spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
@@ -296,7 +296,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
 
   // The phone shows its own press at once and lets the page's later state confirm it (pad-remote takeState).
-  function guess (k) {
+  function guess (k, to) {
     const p = S.play
     if (!p) return
     const now = Date.now(); const pos = livePos(p, now, S.skew ?? 0)
@@ -305,15 +305,16 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     else if (k === 'rew' || k === 'ffw') S.play = { ...p, pos: Math.max(0, Math.min(p.dur || Infinity, pos + (k === 'rew' ? -1 : 1) * jump(p))), at }
     else if (k === 'mute') S.play = { ...p, muted: !p.muted }
     else if (k === 'fill') S.play = { ...p, fill: !p.fill }
-    else if (k === 'shuffle' || k === 'repeat') S.play = modePressed(p, k)
+    else if (k === 'shuffle' || k === 'repeat') S.play = { ...p, [k]: to }
     drawNp()
   }
 
   function press (k, repeat = false) {
     if (!live() || !liveKeys(S.play, S.f).has(k)) { refusedBuzz(); return false }
-    if (!send({ t: 'key', k, r: repeat || undefined })) return false
+    const to = modeWanted(S.play, k)
+    if (!send({ t: 'key', k, r: repeat || undefined, to })) return false
     buzz(repeat ? 4 : 8)
-    guess(k)
+    guess(k, to)
     return true
   }
 
@@ -662,14 +663,17 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     fill.setAttribute('aria-pressed', String(!!p?.fill))
     fill.classList.toggle('on', !!p?.fill)
     const song = modesOf(p, S.f)
+    const had = modes.includes(document.activeElement)
     for (const b of modes) {
       const m = song?.[b.dataset.k]
       b.hidden = !m
       if (!m) continue
-      b.setAttribute('aria-label', m.label); b.setAttribute('aria-pressed', String(m.on))
+      b.setAttribute('aria-label', m.label)
+      if (b.dataset.k === 'shuffle') b.setAttribute('aria-pressed', String(m.on))
       b.classList.toggle('on', m.on); b.querySelector('.w').textContent = m.word
     }
     card.querySelector('.extras').hidden = subs.hidden && speed.hidden && fill.hidden && !song
+    if (had && !song) keysOf('toggle').find(b => S.el.tr.contains(b))?.focus({ preventScroll: true })
     if (!p) return
     card.querySelector('.dur').textContent = clock(p.dur)
     scrub.max = String(Math.max(1, Math.floor(p.dur)))

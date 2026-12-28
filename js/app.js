@@ -118,6 +118,9 @@ const padRingSeen = new ResizeObserver(() => padRing())
 let padRingOn = null
 // The press as the page performs it; false when there was nothing to do or it is refused here.
 const PAD_ACTIONS = {
+  // what the phone wants, not "the other way round": one that comes late or twice changes nothing
+  'music-shuffle': on => { if (on !== modes().shuffle) KEY_ACTIONS['music-shuffle'](); return true },
+  'music-repeat': r => { if (r !== modes().repeat) { putRepeat(r); toast('Repeat ' + r) } return true },
   click: () => padPress(),
   back: () => {
     const to = padBack({ depth: NAV.depth, view: pageRoute().view })
@@ -5962,8 +5965,8 @@ function setShuffle (on) {
   if (now) setOrder(PO.reshuffle(now.order, newSeed(), now))
   drawModes()
 }
-function setRepeat () {
-  const r = PO.cycleRepeat(modes().repeat)
+const setRepeat = () => putRepeat(PO.cycleRepeat(modes().repeat))
+function putRepeat (r) {
   lib.setPref('repeat', r === 'off' ? null : r)
   drawModes()
 }
@@ -9971,7 +9974,7 @@ function padMedia () { return !theater.hidden ? tv?.video : S.play ? audio : nul
 function padSound () { return !theater.hidden ? tv?.video : S.play ? decks : null }
 function padVolume (k) { const m = padSound(); if (!m) return false; m.muted = false; m.volume = nextVolume(m.volume, k); return true }
 
-function padKey (k) {
+function padKey (k, to) {
   PAD.land = '' // a press after a search or home: focus on its start is no longer wanted (they ask again)
   if (PV.on && stirView() && padOnlyWakes(k)) return true
   const act = padAction(k, padCtx())
@@ -9984,7 +9987,7 @@ function padKey (k) {
     try { const at = Math.max(0, (el.selectionStart ?? 0) + (arg === 'left' ? -1 : 1)); el.setSelectionRange(at, at) } catch { /* already gone */ }
     return true
   }
-  if (PAD_ACTIONS[act]) return PAD_ACTIONS[act]()
+  if (PAD_ACTIONS[act]) return PAD_ACTIONS[act](to)
   if (KEY_ACTIONS[act]) { KEY_ACTIONS[act](); return true }
   return false
 }
@@ -10007,7 +10010,7 @@ function padDo (s, m) {
   PAD.acks.set(s.id, Math.max(PAD.acks.get(s.id) || 0, m.s ?? 0))
   let ok = true // true, NOPE_EDGE, or anything else for refused (padNope)
   if (RM.at.open() && !padPastLayer(m)) ok = false
-  else if (m.t === 'key') ok = padKey(m.k)
+  else if (m.t === 'key') ok = padKey(m.k, m.to)
   else if (m.t === 'text') ok = padText(m.v)
   else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(pageRoute().view)) KEY_ACTIONS['focus-search']() }
   else if (m.t === 'submit') ok = PAD_ACTIONS.submit()

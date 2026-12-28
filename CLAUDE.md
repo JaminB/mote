@@ -1639,7 +1639,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a menu, a dialog or the player open, `padGo`), `sub` (a track by its place in the list sent, or -1), `rate` (only a speed the
   page offered, `phoneRates`: 8 at most, the playing one always among them) and the keys `chap-prev` / `chap-next`; page to
   phone, `pivot`, `layer` and `offer` in state and the picture's id, shape, prev / next, fill, loading, chapter, subtitles (8 at
-  most) and speeds in play; level 4 the keys `shuffle` and `repeat` and a song's two in play (`songModes`; '' for a book, a film and
+  most) and speeds in play; level 4 the keys `shuffle` and `repeat` (`to`: what it is to be) and a song's two in play (`songModes`; '' for a book, a film and
   an older page, and then the phone has no chips: `modesOf`; the wire carries no queue), and **pictures**: only a `data:` URL the page already holds, JPEG, PNG or WebP whose first bytes
   are what it says, 64 KB at most (`artOk`; never SVG, never an address), in parts of 3500 characters (`artParts`), once per
   picture per remote, joined on the phone for the playing item only and checked whole again (`artJoin`), at most 4 held in

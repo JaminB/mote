@@ -203,6 +203,8 @@
 .rmt .r-chip { display: inline-flex; align-items: center; gap: var(--s2); min-height: 40px; padding: 0 var(--s3); border: 1px solid var(--line); border-radius: 20px; background: none; color: var(--dim); grid-auto-flow: column; }
 .rmt .r-chip svg { width: 18px; height: 18px; }
 .rmt .r-chip .w { font-size: var(--t-small); color: inherit; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a song's two: as wide whatever they say, so that neither moves */
+.rmt .r-chip:is([data-k="shuffle"], [data-k="repeat"]) { width: 8.5rem; justify-content: center; }
 .rmt .r-chip.on { border-color: var(--accent); color: var(--accent-hi); }
 .rmt .volrow { display: flex; align-items: center; gap: var(--s2); }
 .rmt .volrow .key.mute { min-height: 44px; border: 0; background: none; color: var(--dim); }
