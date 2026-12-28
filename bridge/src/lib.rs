@@ -22,6 +22,8 @@ mod licenses;
 mod meet;
 mod nearby;
 mod netguard;
+#[allow(dead_code)] // until the listener that asks it (issue 173)
+mod owner;
 mod pairing;
 mod paths;
 mod peers;
