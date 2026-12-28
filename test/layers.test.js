@@ -1,22 +1,27 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createLayers } from '../js/layers.js'
 
-// a browser's history: go() works later, and tells popstate
+// a browser's history: go() lands later than any timer that runs at once, and tells popstate
 function browser () {
-  const entries = [{ page: 'a' }]; let n = 0; let jobs = []; let layers = null
+  const entries = [{ page: 'a' }]; let n = 0; let jobs = []; let moves = []; let slow = []; let layers = null
   const history = {
     get state () { return entries[n] },
     pushState (s) { entries.splice(n + 1, Infinity, s); n++ },
-    go (d) { jobs.push(() => { if (entries[n + d]) { n += d; layers?.popped() } }) },
+    go (d) { moves.push(() => { if (entries[n + d]) { n += d; layers?.popped() } }) },
     back () { history.go(-1) }
   }
   return {
     history,
     entries,
-    start () { layers = createLayers(history, fn => jobs.push(fn)); return layers },
+    start () { layers = createLayers(history, (fn, ms) => (ms ? slow : jobs).push(fn)); return layers },
     step () { const now = jobs; jobs = []; now.forEach(f => f()) }, // only what is waiting now
     quick (d) { n += d; layers.popped() }, // the user's own Back, done before anything that waits
-    settle () { while (jobs.length) { const now = jobs; jobs = []; now.forEach(f => f()) } },
+    settle () {
+      while (jobs.length || moves.length || slow.length) {
+        if (jobs.length) this.step(); else if (moves.length) moves.shift()(); else slow.shift()()
+      }
+    },
+    first () { entries.shift(); n-- }, // the entry below is not there
     navigate (page) { history.pushState({ page }); layers.popped() }, // an address opened
     get at () { return n }
   }
@@ -88,6 +93,30 @@ describe('what Back closes', () => {
   it('an address opened from a menu over the view closes both', () => {
     view.open(); menu.open(); menu.close(); b.navigate('b'); b.settle()
     expect([shown.size, b.history.state.page]).toEqual([0, 'b'])
+  })
+  it('the view closed while the step back from its sheet is under way: two steps for two', () => {
+    b.navigate('b'); view.open(); queue.open()
+    queue.close(); b.step() // go(-1) is asked for and has not landed
+    view.close(); b.step(); b.settle()
+    expect([shown.size, b.history.state]).toEqual([0, { page: 'b' }])
+  })
+  it('closed, opened and closed in one breath: one step', () => {
+    b.navigate('b'); menu.open()
+    menu.close(); menu.open(); menu.close(); b.settle()
+    expect([shown.size, b.history.state]).toEqual([0, { page: 'b' }])
+  })
+  it('a step back with nowhere to go does not hold up the next', () => {
+    view.open(); b.first(); view.close(); b.settle()
+    expect(b.at).toBe(0)
+    menu.open(); expect(b.at).toBe(1)
+    menu.close(); b.settle()
+    expect(b.at).toBe(0)
+  })
+  it('one that has nothing to do with the view stays when the view closes', () => {
+    view.open(); queue.open(); menu.open()
+    shown.delete('view'); layers.shut(view.close, c => c === menu.close); b.settle()
+    expect([[...shown], b.at]).toEqual([['menu'], 1])
+    back(); expect([shown.size, b.at]).toEqual([0, 0])
   })
   it('a reload with one open goes back to the page', () => {
     view.open(); queue.open()

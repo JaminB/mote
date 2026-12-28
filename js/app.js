@@ -5269,7 +5269,7 @@ function dressFull () {
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
       PV.guard = false
-      LAYERS.shut(leaveView)
+      LAYERS.shut(leaveView, close => close === shutModal) // a dialog may be about something else
     }
   }
   if (on) drawView()
@@ -5363,7 +5363,7 @@ function stirView () {
   return was
 }
 function quietly (fn) { PV.quiet = true; try { fn() } finally { PV.quiet = false } }
-for (const type of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'click', 'wheel', 'focusin', 'keydown']) {
+for (const type of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'click', 'pointercancel', 'contextmenu', 'wheel', 'focusin', 'keydown']) {
   addEventListener(type, ev => {
     if (type === 'pointermove') {
       const at = ev.screenX + ',' + ev.screenY
@@ -5373,7 +5373,7 @@ for (const type of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'click
     if (!PV.on) return
     const to = onInput(ev, PV)
     PV.guard = to.guard
-    PV.input = Date.now()
+    if (type === 'pointermove') PV.input = Date.now()
     const woke = to.stir && stirView()
     if (!to.swallow && !(type === 'keydown' && woke && onlyWakes(ev, keyAction(ev, { music: true, onControl: !!ev.target?.closest?.('button, a[href], summary') })))) return
     ev.preventDefault(); ev.stopImmediatePropagation()
