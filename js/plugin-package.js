@@ -5,6 +5,7 @@ import { readZip, writeZip, ZIP_LIMITS } from './plugin-zip.js'
 import { validateManifest, MANIFEST_MAX } from './plugin-manifest.js'
 import { runtimeSource } from './plugin-runtime.js'
 import { validateDefinition, SOURCE_LIMITS } from './source-def.js'
+import { parseScene, SCENE_LIMITS } from './visual-def.js'
 
 const td = new TextDecoder('utf-8', { fatal: true })
 const te = new TextEncoder()
@@ -53,7 +54,8 @@ export function checkPackage (entries) {
     }
   }
   const sources = errors.length ? null : checkSources(manifest, entries, errors)
-  return errors.length ? { manifest: null, errors } : { manifest, errors, sources }
+  const visuals = errors.length ? null : checkVisuals(manifest, entries, errors)
+  return errors.length ? { manifest: null, errors } : { manifest, errors, sources, visuals }
 }
 
 /**
@@ -87,10 +89,24 @@ function checkSources (manifest, entries, errors) {
   return out
 }
 
+// The plugin's pictures (visual-def.js), in the manifest's order. -> [{ id, name, layers }]
+function checkVisuals (manifest, entries, errors) {
+  const out = []
+  for (const name of manifest.contributes.visuals) {
+    const data = entries.get(name)
+    if (data.length > SCENE_LIMITS.bytes) { errors.push(`"${name}" is larger than ${SCENE_LIMITS.bytes / 1024} KiB`); continue }
+    const { def, errors: e } = parseScene(JSON.parse(td.decode(data)))
+    if (!def) { for (const x of e) errors.push(`${name}: ${x}`); continue }
+    if (out.some(v => v.id === def.id)) errors.push(`${name}: another picture already has the id "${def.id}"`)
+    out.push(def)
+  }
+  return out
+}
+
 async function finish (entries, zip) {
-  const { manifest, errors, sources } = checkPackage(entries)
+  const { manifest, errors, sources, visuals } = checkPackage(entries)
   if (!manifest) return { ok: false, errors, pkg: null }
-  return { ok: true, errors: [], pkg: { manifest, files: entries, zip, sha256: await sha256hex(zip), bytes: zip.length, sources } }
+  return { ok: true, errors: [], pkg: { manifest, files: entries, zip, sha256: await sha256hex(zip), bytes: zip.length, sources, visuals } }
 }
 
 /** A zip as uploaded, synced or stored. -> { ok, errors, pkg: { manifest, files, zip, sha256, bytes } } */

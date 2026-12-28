@@ -16,6 +16,7 @@ import * as DO from './docksong.js'
 import { createLayers } from './layers.js'
 import { fullPlan, samePicture, wantsFull, ALIKE, RETRY } from './fullcover.js'
 import { COVER, VISUALS, artSize, createStage, pictureOf } from './visuals.js'
+import { sceneDraw } from './visual-scene.js'
 import { canCapture, createTap } from './soundtap.js'
 import { paletteOf } from './palette.js'
 import { playingModel, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
@@ -5445,7 +5446,8 @@ DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('fu
    takes the focus nor clears the stage; the dock's own parts are its foot */
 const PV = { on: false, rest: false, guard: false, quiet: false, input: 0, timer: 0, at: '', song: '', cover: null, img: null }
 PV.src = h('p', { class: 'pvsrc', dir: 'auto' })
-PV.picks = [{ id: COVER, name: 'cover' }, ...VISUALS].map(({ id, name }) => h('button', { type: 'button', 'aria-pressed': 'false', data: { pic: id }, onclick: () => choosePicture(id) }, name))
+const pickButton = ({ id, name, from }) => h('button', { type: 'button', 'aria-pressed': 'false', class: from ? 'plug' : null, title: from ? 'From the plugin ' + from : null, data: { pic: id }, onclick: () => choosePicture(id) }, name)
+PV.picks = [{ id: COVER, name: 'cover' }, ...VISUALS].map(pickButton)
 PV.vis = h('div', { class: 'pvvis', role: 'group', 'aria-label': 'Picture' }, PV.picks)
 PV.q = ib('queue', 'Queue', () => showQueue(), { 'aria-expanded': 'false' })
 PV.head = h('div', { class: 'pvhead' }, h('h2', { class: 'sr' }, 'Now playing'), PV.vis, PV.q, ib('collapse', 'Leave full screen', () => setFull(false), { tip: 'Leave full screen (f)' }))
@@ -5604,7 +5606,7 @@ function dressFull () {
   if (on !== PV.on) {
     PV.on = on
     dock.classList.toggle('pv', on)
-    if (on) { PV.input = Date.now(); LAYERS.open(leaveView) } else {
+    if (on) { PV.input = Date.now(); LAYERS.open(leaveView); takeScenes() } else {
       shutQueue(false)
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
@@ -5712,11 +5714,12 @@ audio.addEventListener('timeupdate', wantFull)
 /* a picture that moves with the music, in the cover's place (visuals.js). While the cover is chosen there is no canvas, no
    drawing and no listening. Only what is on the stage is drawn: not in a hidden page, behind the queue or under the theater */
 // now: the song's words; art: its cover as a bitmap, no larger than the window, turn: which one was asked for last, from: what it was made of; pal: its colours;
-// off: { id, song } a picture given up for that song; told: those the user heard of; conv: the converter listened to
-const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null, turn: 0 }
+// off: { id, song } a picture given up for that song; told: those the user heard of; extra: the pictures of plugins, key: of which plugins; conv: the converter listened to
+const VZ = { stage: null, tap: null, now: {}, art: null, from: null, pal: null, off: null, told: new Set(), conv: null, turn: 0, extra: [], key: '' }
 const CONTRAST = matchMedia('(prefers-contrast: more)')
 const hearOn = () => lib.pref('hear') !== 0
-const pictureNow = () => pictureOf(lib.pref('picture'), { off: VZ.off?.song === PV.song ? VZ.off.id : null })
+const pictures = () => [...VISUALS, ...VZ.extra]
+const pictureNow = () => pictureOf(lib.pref('picture'), { list: pictures(), off: VZ.off?.song === PV.song ? VZ.off.id : null })
 const stageOn = () => PV.on && pictureNow() !== COVER
 const stageSeen = () => stageOn() && theater.hidden && PV.stage.clientWidth > 0
 function choosePicture (id) {
@@ -5755,12 +5758,35 @@ function layStage () {
   hearStage()
   VZ.stage.show(id)
 }
+// The pictures of plugins (visual-def.js), read once the view is open. A plugin that went takes its own along at once; the
+// choice stays, for when it is back, and until then there is the cover.
+async function takeScenes () {
+  const have = PL.host ? PL.contrib.visuals : []
+  const kept = VZ.extra.filter(v => have.some(p => p.pid === v.pid && p.sha === v.sha))
+  if (kept.length !== VZ.extra.length) putScenes(kept)
+  const key = JSON.stringify([have, PL.host?.held()])
+  if (!PV.on || key === VZ.key) return
+  VZ.key = key
+  const found = await Promise.all(have.map(async ({ pid, name, sha }) => (await PL.host.visuals(pid).catch(() => [])).map(def => ({ id: pid + '/' + def.id, name: def.name, from: name, pid, sha, draw: sceneDraw(def) }))))
+  if (VZ.key === key) putScenes(found.flat())
+}
+function putScenes (list) {
+  if (!list.length && !VZ.extra.length) return
+  VZ.extra = list
+  const at = document.activeElement?.dataset.pic
+  for (const b of PV.picks.splice(1 + VISUALS.length)) b.remove()
+  const more = list.map(pickButton)
+  PV.picks.push(...more); PV.vis.append(...more)
+  if (at && PV.on && document.activeElement === document.body) (PV.picks.find(b => b.dataset.pic === at) || PV.picks[0]).focus()
+  dressStage()
+}
 function makeStage () {
   const canvas = h('canvas', { class: 'pvdraw' })
   PV.stage.prepend(canvas)
   VZ.tap = createTap({ el: audio, converter: () => dc?.player || null, AudioContext: window.AudioContext })
   VZ.stage = createStage({
     canvas,
+    visuals: pictures,
     song: () => ({ ...VZ.now, art: VZ.art, pal: VZ.pal }),
     state: () => ({ shown: stageSeen() && !document.hidden, playing: dockOn(), at: audio.currentTime, dur: audio.duration }),
     read: () => { if ((dc?.player || null) !== VZ.conv) hearStage(); return VZ.tap.read() },
@@ -5768,7 +5794,7 @@ function makeStage () {
     strong: () => CONTRAST.matches || FORCED.matches,
     failed: (id, slow) => {
       VZ.off = { id, song: PV.song }
-      if (!VZ.told.has(id)) { VZ.told.add(id); toast(`The picture “${id}” ${slow ? 'is too slow on this device' : 'does not work here'}. This song shows its cover.`) }
+      if (!VZ.told.has(id)) { VZ.told.add(id); toast(`The picture “${pictures().find(v => v.id === id)?.name}” ${slow ? 'is too slow on this device' : 'does not work here'}. This song shows its cover.`) }
       dressStage()
     },
     frame: fn => requestAnimationFrame(fn),
@@ -6790,7 +6816,7 @@ const PL = {
   host: null,
   store: null,
   rev: 0, // bumps when what plugins contribute changes (the catalog depends on claims)
-  contrib: { tabs: [], search: [], media: [], actions: [] },
+  contrib: { tabs: [], search: [], media: [], actions: [], visuals: [] },
   repos: [], // [{ address, repo, list, error, loading, commit }]
   offers: [], // packages on the bridge's disk not installed here
   looking: null, // the id a review of a hint is looking for
@@ -7341,6 +7367,7 @@ function pluginsChanged () {
   const next = contributions(PL.host.list())
   if (JSON.stringify(next) !== JSON.stringify(PL.contrib)) { PL.contrib = next; PL.rev++; if (tv) drawPlayerActions(tv) }
   tv?.tracks.prune(subtitlePlugins(PL.host.list()))
+  takeScenes()
   if (PL.panel && !next.actions.some(a => a.pid === PL.panel.pid && a.id === PL.panel.id)) closePanel()
   clearTimeout(pluginsTimer)
   pluginsTimer = setTimeout(() => {

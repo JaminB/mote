@@ -56,7 +56,7 @@ export function gridCanvas (w, h) {
       const to = hex(this.fillStyle); const k = this.globalAlpha
       box(x, y, dx, dy, (r, c) => put(r, c, to, k))
     },
-    size () { return +/(\d+)px/.exec(this.font)[1] },
+    size () { return +/([\d.]+)px/.exec(this.font)[1] },
     measureText (text) { return { width: text.length * this.size() * 0.5 } },
     words: null, // []: each line of words, its colour and every colour it is written over
     fillText (text, x, y) {

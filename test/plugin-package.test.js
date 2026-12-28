@@ -16,6 +16,14 @@ describe('plugin-package: checks', () => {
     expect(r.errors).toEqual([])
     expect(r.manifest.id).toBe('org.example.p')
   })
+  it('checks each picture, and refuses the package for one mistake in it', () => {
+    const scene = { mote: 'visual', id: 'one', name: 'One', layers: [{ shape: 'disc', color: 'a', x: 0.5, y: 0.5, r: 0.1 }] }
+    const pack = (a, b) => checkPackage(entries({ 'plugin.json': manifest(['a.json', 'b.json'], { main: undefined, api: 8, permissions: ['visuals'], contributes: { visuals: ['a.json', 'b.json'] } }), 'a.json': a, 'b.json': b }))
+    expect(pack(scene, { ...scene, id: 'two' }).visuals.map(v => v.id)).toEqual(['one', 'two'])
+    expect(pack(scene, scene).errors).toEqual(['b.json: another picture already has the id "one"'])
+    expect(pack(scene, { ...scene, id: 'two', layers: [{ shape: 'star' }] }).errors.join()).toMatch('b.json: layer 1: "shape" must be one of')
+    expect(pack(scene, JSON.stringify(scene) + ' '.repeat(17000)).errors).toEqual(['"b.json" is larger than 16 KiB'])
+  })
   it('names every problem', () => {
     expect(checkPackage(new Map()).errors).toEqual(['the package has no plugin.json at its root'])
     expect(checkPackage(entries({ 'plugin.json': 'x'.repeat(70000) })).errors[0]).toMatch('larger than 64 KiB')

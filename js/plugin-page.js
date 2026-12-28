@@ -242,6 +242,15 @@ export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice
 /** n keys that were typed in once and did not come along: left out of a file, or left behind by an update. */
 export const againWords = n => n === 1 ? 'needs its key again' : 'needs its keys again'
 
+// What a plugin without code is, for the dialog.
+function dataNote ({ contributes, permissions }) {
+  const sites = contributes.sources.length
+  return 'This plugin contains no code: ' + [
+    sites && 'it is a description of ' + (sites === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer' + (permissions.includes('health') ? ', and have Mote ask public trackers how many people share a title.' : '.'),
+    contributes.visuals?.length > 0 && (sites ? 'Its pictures for the music player are descriptions too, which Mote draws.' : 'it describes pictures that Mote draws itself. It contacts no site and learns nothing.')
+  ].filter(Boolean).join(' ')
+}
+
 /**
  * The consent dialog: what is being installed and everything it may do, in plain words.
  * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
@@ -288,7 +297,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
     nothing: !permissions.length,
     note: manifest.main
       ? 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.'
-      : 'This plugin contains no code: it is a description of ' + (manifest.contributes.sources.length === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer' + (manifest.permissions.includes('health') ? ', and have Mote ask public trackers how many people share a title.' : '.'),
+      : dataNote(manifest),
     dataOnly: !manifest.main,
     // a plugin from a library file can bring the settings it had there: applied after a new install, while the
     // user's own stay unless they choose otherwise

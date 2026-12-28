@@ -438,6 +438,8 @@ js/spectrum.js  what a picture knows of the sound: bands, wave, beat, the clock 
 js/palette.js   a picture's four colours from a cover's pixels (tested)
 js/soundtap.js  listening beside the sound for the pictures: which source, when to open and close (tested)
 js/visuals.js   the stage that draws a picture frame by frame, its budget, and the pictures: words, tiles, bars, disc, ridge (tested)
+js/visual-def.js   a plugin's picture, a scene in JSON: the check, the caps, the sentences for its author (tested)
+js/visual-scene.js draws a scene, and decides for each layer how fast it may follow the sound (tested)
 js/adding.js    "add to playlist": an album's or artist's songs, the chooser, a song already there, undo (tested)
 js/playlist-store.js where playlists are kept: a key each, written after the library, giving way to it (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
@@ -769,6 +771,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a picture gets its values from there, never from `f.bands`. `test/flash.js` counts flashes per pixel on a stand-in canvas:
   every picture gets a test with it. The sound never goes through the analysis (`captureStream` into a context without an output, once for each element and never stopped: of several captures of one element Chromium lets only one hear; a converted file gives a branch beside its way out).
   The record's cover does not turn and the hills are slow: a turning fine pattern flickers, and hills stand in front of other colours.
+  A plugin's scene (`contributes.visuals`, API level 8) never says how fast: `visual-scene.js` gives fast values to the first layers in `a` or `bg` and to thin ones by `quick()`,
+  and holds all others together to `SWEPT` px² of moved edges and `FADE` of strength a second (the sum that proves it is in its header; the slow values alone let stripes flicker).
+  A new shape needs its line in `sweeps` and `reach`, no upper bound guessed, and a hostile scene in `test/visual-scene.test.js`. The plugin gets nothing back, and no error text but Mote's.
   In the playing view (`VZ` in app.js) the cover is the default (preference `picture`); nothing is captured until another is chosen, and back on it the canvas is 1 × 1, the context and the bitmap are closed (the captured stream stays: once for each element). The preference `hear` 0 turns the listening off.
   The three small bars (`body.sounding`) are CSS and say that a song plays, not what is heard. No browser or phone has run any of this yet: whether `captureStream` leaves the sound alone on a phone least of all.
 * The queue (`S.queue`, `playorder.js`) is apart from `S.order`: a press makes a new order, the queue stays. A song leaves it at the

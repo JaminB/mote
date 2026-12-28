@@ -1,0 +1,32 @@
+{
+  "mote": "visual",
+  "id": "lanterns",
+  "name": "lanterns",
+  "layers": [
+    {
+      "shape": "disc", "repeat": 12, "color": "a",
+      "x": { "base": 0.045, "step": 0.083 },
+      "y": { "base": 0.2, "from": "time", "by": 0.05 },
+      "r": { "base": 0.03, "from": "band", "by": 0.12 }
+    },
+    {
+      "shape": "disc", "repeat": 12, "color": "a",
+      "x": { "base": 0.045, "step": 0.083 },
+      "y": { "base": 0.8, "from": "time", "by": -0.05 },
+      "r": { "base": 0.03, "from": "band", "by": 0.12 }
+    },
+    {
+      "shape": "line", "color": "b", "width": 0.004,
+      "x": { "base": 0.4, "from": "level", "by": -0.35 }, "y": 0.5,
+      "x2": { "base": 0.6, "from": "level", "by": 0.35 }, "y2": 0.5
+    },
+    {
+      "shape": "cover",
+      "x": 0.5, "y": 0.5, "size": 0.42
+    },
+    {
+      "shape": "text", "field": "title", "color": "ink",
+      "x": 0.04, "y": 0.96, "size": 0.07
+    }
+  ]
+}

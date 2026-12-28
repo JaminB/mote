@@ -11,9 +11,9 @@ const FONT = '"Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system,
 const clamp = v => v > 0 ? Math.min(1, v) : 0
 const LETTERS = 120 // of a title: it goes round on the stage, and names from files have no end
 
-const RTL = /^[^\p{L}]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u // it begins from right to left
+export const RTL = /^[^\p{L}]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u // it begins from right to left
 
-function ground (c, w, h, pal) {
+export function ground (c, w, h, pal) {
   c.globalAlpha = 1; c.fillStyle = pal.bg
   c.fillRect(0, 0, w, h)
 }
@@ -99,7 +99,7 @@ const bars = picture({
 
 // What of a cover fills w × h: { size: px on the stage for one of its own, x, y: where the picture begins in it }.
 // null while there is none, or it has not loaded.
-function covering (art, w, h) {
+export function covering (art, w, h) {
   // an image's width is that of its box, there before the picture is
   const [aw, ah] = !art ? [] : 'naturalWidth' in art ? [art.naturalWidth, art.naturalHeight] : [art.width, art.height]
   if (!(aw > 0 && ah > 0)) return null
@@ -143,16 +143,17 @@ function record (w, h) {
 }
 const TURN = Math.PI * 2
 const RIM = 128
-function round (c, x, y, r) { c.beginPath(); c.arc(x, y, r, 0, TURN) }
-// As much of a line as fits, smaller first down to `least` of its size, then cut off.
-function fitted (c, s, { text, weight, size, wide, least = 0.45 }) {
+export function round (c, x, y, r) { c.beginPath(); c.arc(x, y, r, 0, TURN) }
+// As much of a line as fits, smaller first down to `least` of its size, then cut off. s: its own memory. -> { say, font, long: px }
+export function fitted (c, s, { text, weight, size, wide, least = 0.45 }) {
   let say = [...String(text || '')].slice(0, LETTERS).join('').toLowerCase().trim()
   const key = [say, weight, size, wide].join('|')
   if (s[weight]?.key === key) return s[weight]
   const long = () => { c.font = `${weight} ${Math.round(size)}px ${FONT}`; return c.measureText(say).width }
   size *= Math.max(least, Math.min(1, wide / (long() || 1)))
-  for (let n = long(); n > wide && say.length > 2; n = long()) say = [...say].slice(0, Math.max(1, Math.min([...say].length - 2, Math.floor([...say].length * wide / n) - 1))).join('').trimEnd() + '…'
-  return (s[weight] = { key, say, font: c.font })
+  let n
+  for (n = long(); n > wide && say.length > 2; n = long()) say = [...say].slice(0, Math.max(1, Math.min([...say].length - 2, Math.floor([...say].length * wide / n) - 1))).join('').trimEnd() + '…'
+  return (s[weight] = { key, say, font: c.font, long: n })
 }
 const disc = picture({
   low (c, w, h, f, t, s, { a }) {

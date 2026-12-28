@@ -14,6 +14,7 @@
         { "file": "playing.md", "title": "Playing" },
         { "file": "remotes.md", "title": "Remotes" },
         { "file": "plugins.md", "title": "Plugins and sources" },
+        { "file": "pictures.md", "title": "Pictures for the music player" },
         { "file": "files.md", "title": "Backups, keeping files and offline use" }
       ]
     },
