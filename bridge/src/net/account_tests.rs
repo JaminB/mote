@@ -821,3 +821,25 @@ async fn a_marked_login_is_not_taken_from_a_file_that_is_read_late() {
     assert!(!on_disk(&k).contains(PASS));
     assert!(!k.dir.join("data/net-example.forget").exists());
 }
+
+#[tokio::test]
+async fn off_is_written_once_the_file_can_be_read() {
+    let mut k = kit().await;
+    let account = json!({ "kind": "own", "share": false, "user": "example-name", "pass": PASS });
+    let was = json!({ "v": 1, "on": true, "account": account, "next": [], "made": [] });
+    super::settings::save(&k.dir.join("data"), "example", &was).unwrap();
+    let held = unreadable(&k.dir.join("data/net-example.json"));
+    restart(&mut k);
+    k.net.turn(0, false);
+    k.later(10_000);
+    some().await;
+    drop(held);
+    assert_eq!(file(&k), was, "nothing is written over it");
+    k.later(10_000);
+    until("written", || file(&k)["on"] == false).await;
+    assert_eq!(file(&k)["account"], account, "the login stays");
+    until("said", || now(&k)["share"]["saved"] == true).await;
+    restart(&mut k);
+    some().await;
+    assert!(now(&k)["state"] == "off" && hellos(&k).is_empty());
+}

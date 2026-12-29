@@ -62,6 +62,8 @@ const UNASKED: u64 = 50_000;
 /// A sign-in that is not answered for so long is given up, and after so many nobody tries it again by himself.
 const NO_ANSWER: u64 = 30_000;
 const SILENCES: u32 = 3;
+/// Until "off" that could not be saved is tried again.
+const OWED: u64 = 10_000;
 const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
 /// Then hourly, for a day.
 const RETRIES: u32 = 4 + 24;
@@ -201,6 +203,8 @@ struct Now {
     who: Who,
     /// Its file could not be read (`settings::Loaded::unread`).
     unread: bool,
+    /// "Off" is not in the file yet, and is written at this time of this run.
+    owed: Option<u64>,
     /// The account is being written down: no sign-in begins before.
     hold: bool,
     /// So many sign-ins in a row were not answered.
@@ -611,7 +615,12 @@ impl Net {
                 st.nets[n].who.signed_out();
             }
         }
-        on_disk(|| self.save_settings(n));
+        let saved = on_disk(|| self.save_settings(n));
+        if self.places.data.is_some() {
+            // or the next start would sign in again
+            let again = self.ms() + OWED;
+            self.st().nets[n].owed = (!on && !saved).then_some(again);
+        }
         self.poke.notify_one();
     }
 
@@ -627,7 +636,9 @@ impl Net {
         };
         let (id, to) = (self.facts(n).id, self.places.data.as_ref());
         let saved = to.is_some_and(|d| super::settings::save(d, id, &what).is_ok());
-        self.st().nets[n].saved = saved;
+        let x = &mut self.st().nets[n];
+        x.saved = saved;
+        x.owed = x.owed.filter(|_| !saved);
         saved
     }
 
@@ -838,7 +849,8 @@ impl Net {
                 who.file(false)
             };
             let gone = super::settings::forget(d, me.facts(n).id, &what);
-            me.st().nets[n].saved = gone;
+            let x = &mut me.st().nets[n];
+            (x.saved, x.owed) = (gone, None);
             gone
         });
         match gone.await.unwrap_or(false) {
@@ -1072,6 +1084,11 @@ impl Net {
         // under the lock: nothing in there is younger than this
         let (now, past, t) = (self.ms(), self.past(), unix());
         for n in 0..self.count() {
+            if st.nets[n].owed.is_some_and(|at| at <= now) {
+                st.nets[n].owed = Some(now + OWED);
+                let me = self.clone();
+                tokio::task::spawn_blocking(move || me.save_settings(n));
+            }
             let x = &st.nets[n];
             let (word, _) = self.state_word(n, x, open);
             // one that was refused is not tried again because the gate opens
