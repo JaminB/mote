@@ -1606,6 +1606,10 @@ mod tests {
             have(s, h).iter().filter(|b| **b).count()
         }
 
+        /// Against hanging only. (b) and (g) check what comes after what and print how long it took: a single write to
+        /// a nearly full disk was seen to block for 29 s.
+        const HANG: Duration = Duration::from_secs(180);
+
         async fn until(what: &str, limit: Duration, want: impl Fn() -> bool) -> Duration {
             let t = Clock::now();
             while !want() {
@@ -1673,30 +1677,30 @@ mod tests {
             let get = getter(&d).await;
             let h = add(&get, &d, &t, vec![], false, None).await;
             h.set_local_peer(Some(l.clone())).unwrap();
-            until("the one piece", Duration::from_secs(20), || {
-                count(&get, &h) == 1
-            })
-            .await;
+            until("the one piece", HANG, || count(&get, &h) == 1).await;
             tokio::time::sleep(Duration::from_millis(32_500)).await;
             assert_eq!(joined(&l), 1, "no reconnects in 32.5 s");
             assert!(l.is_open());
             fake.set([0, 3, 5]);
-            let haves = until("haves", Duration::from_secs(20), || {
+            let haves = until("haves", HANG, || {
                 let v = have(&get, &h);
                 v[0] && v[3] && v[5]
             })
             .await;
+            let mut fetched = fake.fetched();
+            fetched.sort();
+            assert_eq!(
+                fetched,
+                [0, 1, 3, 5],
+                "each once, and nothing before it was told"
+            );
             fake.set(0..t.g.pieces());
-            let rest = until("rest", Duration::from_secs(30), || {
-                count(&get, &h) == t.g.pieces() as usize
-            })
-            .await;
+            let rest = until("rest", HANG, || count(&get, &h) == t.g.pieces() as usize).await;
             eprintln!(
                 "relay_proof b: 3 pieces told by Have fetched {haves:?} after; the others, told by \
                  Bitfield, all in {rest:?}"
             );
-            assert!(haves < Duration::from_secs(7), "{haves:?}");
-            assert_eq!(joined(&l), 1);
+            assert_eq!(joined(&l), 1, "all on the one connection");
             get.stop().await;
             let _ = std::fs::remove_dir_all(&d);
         }
@@ -1718,28 +1722,31 @@ mod tests {
             let t0 = Clock::now();
             let mut stream = open_stream(h.clone(), 0).await.unwrap();
             let mut b = vec![0u8; 4 * 16384];
-            stream.read_exact(&mut b).await.unwrap();
+            timeout(HANG, stream.read_exact(&mut b))
+                .await
+                .expect("a stream gets its bytes")
+                .unwrap();
             let by_stream = t0.elapsed();
             let after_stream = joined(&l);
+            assert!(after_stream > 0, "connected for the stream");
             drop(stream);
-            let let_go = until("let go", Duration::from_secs(60), || !l.is_open()).await;
+            let let_go = until("let go", HANG, || !l.is_open()).await;
             tokio::time::sleep(Duration::from_secs(10)).await;
             assert_eq!(joined(&l), after_stream, "not connected while not needed");
             let t1 = Clock::now();
             get.update_only_files(&h, &HashSet::from([0]))
                 .await
                 .unwrap();
-            until("joined for a selection", Duration::from_secs(30), || {
+            until("joined for a selection", HANG, || {
                 joined(&l) == after_stream + 1
             })
             .await;
             let by_select = t1.elapsed();
-            until("whole", Duration::from_secs(60), || count(&get, &h) == 64).await;
+            until("whole", HANG, || count(&get, &h) == 64).await;
             eprintln!(
                 "relay_proof g: a stream had 64 KiB in {by_stream:?}; let go {let_go:?} after it \
                  closed; joined again for a selection in {by_select:?}"
             );
-            assert!(by_stream < Duration::from_secs(3), "{by_stream:?}");
             get.stop().await;
             let _ = std::fs::remove_dir_all(&d);
         }
