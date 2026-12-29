@@ -59,6 +59,7 @@ export const WARN = {
 const clamp = x => Math.max(0, Math.min(1, x))
 const secs = x => (Math.floor(x * 10) / 10).toFixed(1)
 
+const FETCHES = new Set(['peers', 'meta', 'buffer', 'load']) // the steps that wait for data
 const attachedOf = m => m !== null && typeof m === 'object' && m.attached === true && Number.isSafeInteger(m.pieces) && m.pieces >= 0
 
 /**
@@ -267,6 +268,8 @@ function fixStep (fix, label) {
  *   source    null, or where the bridge served the latest bytes: 'disk' | 'peers' | 'waiting'
  *   pieceWait s the bridge's read of this file has waited on one missing piece (its `serving` `waited`), 0 when none
  *   offline   the browser reports no network (navigator.onLine false); ignored through the bridge
+ *   closed    null, or why the bridge lets no torrent out ({ word, text }, gate.js closedNow): said in the place of any
+ *             word about peers or data, since those are not what is missing
  * }
  */
 export function pipeline (s) {
@@ -286,6 +289,7 @@ export function pipeline (s) {
   const steps = raw.map(st => {
     let state = st.failed ? 'failed' : st.done ? 'done' : 'pending'
     if (state === 'pending' && !active) { state = 'active'; active = st }
+    if (st === active && f.closed && !f.local && FETCHES.has(st.id) && f.source !== 'disk') return { id: st.id, label: f.closed.word, state, detail: f.closed.text, warn: true, fraction: null, hint: null }
     return { id: st.id, label: st.label, state, detail: st.detail || '', warn: !!st.warn, fraction: st.fraction ?? null, hint: st.hint || null }
   })
   const act = active && steps.find(x => x.id === active.id)
@@ -317,13 +321,14 @@ export function pipeline (s) {
  *          offline: the browser reports no network; only in-page WebTorrent is held back by that }
  * -> { tone: 'live' | 'wait' | 'off', text, notice: null | { text, hint } }
  */
-export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, mote = null, received = 0, waited = 0, mode = 'webrtc', state = null, offline = false, held = false } = {}) {
+export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, mote = null, received = 0, waited = 0, mode = 'webrtc', state = null, offline = false, held = false, closed = null } = {}) {
   // the user paused it under bridge: not a stall, nothing to warn about
   if (held && torrent) return { tone: 'off', text: LABEL.held, notice: null }
   if (!torrent) return connecting ? { tone: 'wait', text: LABEL.starting, notice: null } : { tone: 'off', text: LABEL.offline, notice: null }
   // the bridge pauses a torrent with nothing to fetch: that is not "looking for peers", and no warning
   if (metadata && (state === 'paused' || state === 'unloaded')) return { tone: 'off', text: LABEL.idle, notice: null }
   if (metadata && state === 'checking') return { tone: 'wait', text: LABEL.checking, notice: null }
+  if (closed) return { tone: 'off', text: closed.word, notice: { text: closed.text, hint: null } }
   const fed = peers > 0 || mote != null
   const live = fed || received > 0
   if (offline && mode !== 'bridge' && !live) return { tone: 'off', text: LABEL.noNetwork, notice: { text: WARN.offline, hint: null } }
@@ -385,6 +390,8 @@ export function dockState (s = {}) {
       if (!st.done) return out('buffer', st.label, st.detail)
     }
   }
+  const shut = f.closed && !f.local && f.source !== 'disk' // the bridge lets no torrent out: that, and not a want of peers
+  if (shut && f.opening) return out('connect', f.closed.word, f.closed.text, true)
   if (f.opening && !f.metadata) {
     if (f.local) return out('connect', DOCK.connect, f.local === 'kept' ? LABEL.kept : LABEL.cache)
     const fed = f.peers > 0 || f.mote != null
@@ -396,6 +403,7 @@ export function dockState (s = {}) {
   if (f.opening) return out('buffer', DOCK.buffer, via(f))
   if (!f.loaded || f.paused) return out('pause', '')
   if (f.ready && !f.waiting && !f.seeking) return out('play', '')
+  if (shut) return out('buffer', f.closed.word, f.closed.text, true)
   const disk = !!f.local || f.source === 'disk'
   if (f.idle >= STALL_AFTER && !disk) return out('buffer', f.seeking ? DOCK.seek : DOCK.buffer, WARN.stall, true)
   return out('buffer', f.seeking ? DOCK.seek : DOCK.buffer, via(f))

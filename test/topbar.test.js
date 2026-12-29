@@ -9,6 +9,25 @@ const shown = items => ids(items.filter(x => x.shown))
 const item = (m, id) => Object.values(m.groups).flat().find(x => x.id === id)
 const ALL_ON = { bridge: true, fetching: 'fetching 2', remotes: ['Phone'], update: true, install: true }
 
+describe('the mark for what the bridge holds back', () => {
+  const STOPPED = { word: 'stopped', stopped: true, text: 'You stopped it.', acts: [] }; const VPN = { word: 'VPN', stopped: false, text: 'Through a VPN.', acts: [] }
+  it('is not there without a gate', () => {
+    for (const narrow of [true, false]) for (const facts of [{}, { bridge: true }, { bridge: true, gate: null }]) expect(item(headerModel({ ...facts, narrow }), 'gate-mark')).toMatchObject({ shown: false, text: '', title: '' })
+  })
+  it('stands with its word, before the bridge’s mark; on a narrow screen in the second line, first', () => {
+    const wide = headerModel({ ...ALL_ON, gate: VPN }); expect(shown(wide.groups.status)).toEqual(['update', 'fetching', 'gate-mark', 'mode', 'remote-mark'])
+    expect(item(wide, 'gate-mark')).toMatchObject({ text: 'VPN', title: 'Through a VPN.', is: '' })
+    const narrow = headerModel({ ...ALL_ON, gate: STOPPED, narrow: true }); expect(narrow.groups.late[0]).toMatchObject({ id: 'gate-mark', text: 'stopped', is: 'stopped' }); expect(ids(narrow.groups.status)).toEqual(['mode', 'remote-mark'])
+  })
+  it('while it is stopped the header does not say that something is fetched', () => {
+    for (const narrow of [true, false]) { expect(item(headerModel({ ...ALL_ON, gate: STOPPED, narrow }), 'fetching').shown).toBe(false); expect(item(headerModel({ ...ALL_ON, gate: VPN, narrow }), 'fetching').shown).toBe(true) }
+  })
+  it('no phone presses it, and its glyph is read by nobody', () => {
+    const el = selectAll(parseDocument(read('index.html')), '#gate-mark')[0]
+    expect(el.attrs).toMatchObject({ 'data-pad': 'no', type: 'button', 'aria-haspopup': 'dialog' }); expect(el.attrs).toHaveProperty('hidden')
+    expect(selectAll(el, '.gglyph')[0].attrs).toMatchObject({ 'aria-hidden': 'true' })
+  })
+})
 describe('headerModel', () => {
   it('with nothing connected: search, the webrtc mark, the words', () => {
     const m = headerModel({ bridge: false })
