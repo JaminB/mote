@@ -4,5 +4,6 @@
 # Raise a number only in the pull request that needs it, with the reason in that pull request's text.
 # First numbers: main of 28 December 2026 (0c6c043) plus 1 %. Half of it is the page's vendor folder, nearly all of that ffmpeg.
 # Both raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; the first run of each that was over, plus 1 %.
+# Both raised with the networks page (#377): the page itself grew by what came into main since then, most of it js; its run was the first that was over, plus 1 %.
 mote-github.apk 20154153
-mote-play.apk 20086967
+mote-play.apk 20292742
