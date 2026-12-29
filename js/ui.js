@@ -1,4 +1,4 @@
-import { afterModalFocus, backdropCloses, onBackdrop, pressHeld, pressStarts, trapMove } from './keys.js'
+import { afterModalFocus, backdropCloses, backdropSlip, onBackdrop, pressHeld, pressStarts, trapMove } from './keys.js'
 // Small DOM helpers. Everything user/torrent-supplied goes through textContent (never innerHTML).
 
 export const $ = (s, r = document) => r.querySelector(s)
@@ -147,6 +147,7 @@ export function modal (...content) {
   }
   // pointerdown/pointerup bubble here from the dialog too (only its clicks are stopped); keys.js decides
   let down = null; let up = null
+  const born = performance.now() // 'slip' on the dialog: it guards itself against the click that opened it (keys.js)
   const at = e => ({
     id: e.pointerId,
     type: e.pointerType,
@@ -159,7 +160,8 @@ export function modal (...content) {
   m.onpointerup = e => { if (e.isPrimary && e.pointerId === down?.id) up = at(e) }
   m.onpointercancel = e => { if (e.pointerId === down?.id) down = up = null }
   m.onclick = e => {
-    const shut = backdropCloses({ down, up, pointer: e.detail > 0 })
+    const slip = dlg.classList.contains('slip') && backdropSlip(e.detail, e.timeStamp - born)
+    const shut = !slip && backdropCloses({ down, up, pointer: e.detail > 0 })
     if (!pressHeld(down, up)) down = up = null
     if (shut) close()
   }

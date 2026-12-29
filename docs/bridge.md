@@ -187,6 +187,22 @@ From bridge 0.11 on (not released yet), **stop all torrent traffic** is on the *
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
 
+### Before the first torrent
+
+A new installation of a bridge that asks this loads nothing from peers until you have said how torrents connect; no released bridge does yet. Peers and trackers can see the address of whoever loads a torrent. An installation that was there before is not asked.
+
+The choice comes when you start a torrent (play, open, warm, keep or add), or in the [first run](getting-started.md#open-mote) under **How torrents connect**, where nothing is picked for you:
+
+- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If none is running, Mote says so and looks again every few seconds. On Android, Mote cannot hold to one and says how Android does it itself.
+- **use a proxy**: the form of [Torrents through a proxy](#torrents-through-a-proxy).
+- **go on without**: torrents use this computer's normal connection.
+
+The torrent you started goes on by itself once you have chosen, if you are still on the page where you started it; going to another page forgets it, and so does a proxy that fails with its form closed. Only the newest press waits, also one made while a proxy is checked. The two minutes it waits do not count while the choice or one of its forms is open or a proxy is being tried; ten minutes is the most. Closing the choice sends nothing and loads nothing, and the next torrent asks again; the torrent's page says that it waits, with **choose**. Meanwhile the header says **not chosen**, with the same choice behind it, and so does the **network** tab. The bridge keeps the answer for every browser paired with it. A torrent started by a plugin or another page does not wait: it is refused until somebody has chosen. Plugin searches are not held back.
+
+Only a browser on the bridge's own computer can choose. Another device, or a remote's press, is told that it has to be done on the computer. A browser without a bridge is not asked.
+
+While the choice is open, a browser that has heard of it starts no torrent and sends no plugin request itself when the bridge is away, as after a stop.
+
 ### Torrents only through a VPN
 
 On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.

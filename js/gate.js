@@ -9,7 +9,7 @@ import { ID as PLUGIN_ID } from './plugin-manifest.js'
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const WAYS = ['direct', 'vpn', 'proxy', 'closed']
-const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'vpn-turned', 'vpn-twice', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
+const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'vpn-turned', 'vpn-twice', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered', 'choose']
 const MAX_NAME = 80
 // a name comes from the system (an adapter) or the owner (a proxy): shown as text, on one line, without marks that turn it around
 const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, MAX_NAME) : ''
@@ -28,6 +28,8 @@ const portOk = v => Number.isInteger(v) && v >= 1 && v <= 65535
  */
 export function holdSeen (raw) {
   if (!isObj(raw)) return 'keep'
+  // nothing is chosen on a new installation: this browser holds back too, though nothing was ever set
+  if (raw.way === 'closed' && raw.why === 'choose') return 'set'
   if (raw.stop === true || raw.hold != null || raw.proxy != null || ['vpn', 'proxy'].includes(raw.way)) return 'set'
   if (raw.way === 'closed') return raw.set === false && raw.why !== 'stopped' ? 'keep' : 'set'
   const whole = raw.way === 'direct' && raw.why === null && count(raw.n) !== null && (raw.v === undefined ? raw.stop === undefined || raw.stop === false : raw.v === 1 && raw.stop === false)
@@ -170,8 +172,10 @@ export function gateOf (info) {
   if (!isObj(g) || g.v !== 1 || !WAYS.includes(g.way) || !isObj(g.can)) return null
   const can = k => g.can[k] === true
   const offer = Array.isArray(g.offer) ? g.offer.filter(o => isObj(o) && idOk(o.id) && nameOf(o.name)).slice(0, 16).map(o => ({ id: o.id, name: nameOf(o.name), kind: typeof o.kind === 'string' ? o.kind : '', usable: o.usable !== false })) : null // only /gate looks which connections there are
+  const r = g.remind
   return {
-    can: { stop: can('stop'), vpn: can('vpn'), proxy: can('proxy'), android: g.can.why === 'android' },
+    can: { stop: can('stop'), vpn: can('vpn'), proxy: can('proxy'), android: g.can.why === 'android', ...(g.can.look === false && { look: false }) },
+    ...(isObj(r) && { remind: { age: count(r.age), n: count(r.n), never: typeof r.never === 'boolean' ? r.never : null } }),
     editable: g.editable === true,
     rev: count(g.rev),
     way: g.way,
@@ -194,6 +198,8 @@ export const shownGate = (g, answers = true) => !g?.can.stop ? null : answers ? 
 
 export const GATE_TEXT = {
   hold: 'only use torrents through my VPN',
+  howHead: 'How torrents connect',
+  chooseHow: 'choose',
   holdOff: 'Torrents use this computer’s normal connection.',
   holdProxy: 'A proxy is set: torrents go only through that. To change without a gap: stop all torrent traffic, turn the proxy off, turn this on, then go on.',
   holdFirst: 'Connect your VPN first, then turn this on.',
@@ -275,7 +281,7 @@ export const GATE_TEXT = {
   adviceMore: 'what can be done',
   adviceNo: 'not now',
   // a page whose bridge does not answer
-  silent: 'The bridge is not answering. Torrents and plugin requests are stopped because a VPN or proxy is set, or you stopped them.',
+  silent: 'The bridge is not answering. Torrents and plugin requests are stopped because a VPN or proxy is set, you stopped them, or how torrents connect is not chosen yet.',
   notKnown: 'The bridge is not answering, so it is not known whether torrents are stopped or held to a VPN or proxy.',
   tryAgain: 'try again',
   ended: 'The bridge holds torrents to a VPN or proxy, or you stopped them. What this browser fetched by itself was ended.',
@@ -320,7 +326,8 @@ const CLOSED = {
   'proxy-refused': () => 'Stopped: the proxy did not take the login.',
   // a company's network or a program that opens such connections looks the same: the proxy is not called a tamperer
   'proxy-tampered': g => g.proxy?.caught === 'suspect' ? 'Stopped: the check of this proxy failed at one site. Mote stopped using it for now.' : 'Stopped: https connections through this proxy did not reach the real sites. The proxy, or a network or program on the way, opens them. Mote stopped using it.',
-  other: () => 'Stopped, for a reason this page does not know. Reload the page.'
+  other: () => 'Stopped, for a reason this page does not know. Reload the page.',
+  choose: g => g.editable ? 'Nothing is loaded yet. Choose how torrents connect.' : 'This has to be chosen on the computer Mote runs on.'
 }
 /** Why nothing is fetched, for the player, "fetching now" and the sheet; '' while the gate is open. */
 export const whyWords = g => g?.way === 'closed' ? CLOSED[g.why](g) : ''
@@ -337,6 +344,7 @@ function closedActs (g) {
   if (g.why === 'stopped') return g.can.stop ? [act('go', GATE_TEXT.go)] : []
   const without = act('off', GATE_TEXT.without)
   if (g.why === 'starting') return []
+  if (g.why === 'choose') return [act('choose', GATE_TEXT.chooseHow)]
   if (g.why.startsWith('proxy-')) return [g.can.proxy && mayCheck(g) && act('check', GATE_TEXT.check), g.can.proxy && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)].filter(Boolean)
   if (g.why === 'other') return [act('off', GATE_TEXT.off)]
   if (g.why === 'vpn-turned') return [g.can.stop && act('useAgain', GATE_TEXT.useAgain), g.can.vpn && act('set', GATE_TEXT.other), act('off', GATE_TEXT.off)].filter(Boolean)
@@ -353,6 +361,7 @@ export function markOf (g) {
   const acts = list => g.editable ? list : []
   if (g.silent) return markOf({ ...g, silent: false }) && { word: 'not known', stopped: false, text: GATE_TEXT.notKnown, acts: [] }
   if (g.why === 'stopped' && g.saved === false) return { word: 'stopped', stopped: true, text: GATE_TEXT.stoppedOnce, acts: acts(closedActs(g)) }
+  if (g.why === 'choose') return { word: 'not chosen', stopped: false, text: whyWords(g), acts: acts(closedActs(g)) }
   if (g.way === 'closed') return { word: g.why === 'starting' ? 'checking' : 'stopped', stopped: g.why !== 'starting', text: whyWords(g), acts: acts(closedActs(g)) }
   if (g.way === 'proxy') return { word: 'proxy', stopped: false, text: `Torrents and plugin requests go through the proxy${g.proxy ? ' at ' + g.proxy.host : ''}. ${checkWords(g.proxy || { check: 'never', checkedAgo: null })}`, acts: [] }
   if (g.way === 'vpn') return { word: 'VPN', stopped: false, text: `Torrents connect only through ${vpnName(g)}. Mote cannot check what the VPN does with them.${heldWords(g) && ' ' + heldWords(g)}${g.noNames ? ' ' + noNames(vpnName(g)) : ''}${g.hold && !g.hold.v6 ? ' ' + GATE_TEXT.noV6 : ''}`, acts: [] }
@@ -403,12 +412,13 @@ export function gateModel (g) {
   const rows = []
   const row = (k, label, text, more = {}) => rows.push({ k, label, text: Array.isArray(text) ? text.filter(Boolean).join(' ') : text, locked: !g.editable, ...more, acts: g.editable ? (more.acts || []).filter(Boolean) : [] })
   const toVpn = !!g.hold || g.way === 'vpn'; const turned = g.why === 'vpn-turned' && g.can.stop && act('useAgain', GATE_TEXT.useAgain)
+  if (g.why === 'choose') row('choose', GATE_TEXT.howHead, whyWords(g), { acts: [act('choose', GATE_TEXT.chooseHow)] })
   if (g.can.vpn) {
     const on = held(g) && !viaProxy(g); const press = holdPress(g)
     const text = viaProxy(g) ? GATE_TEXT.holdProxy
       : toVpn ? [g.way === 'closed' && g.why !== 'stopped' ? whyWords(g) : `Torrents connect only through ${vpnName(g)}. When it is off, they stop.`, heldWords(g), g.noNames && noNames(vpnName(g)), g.hold && !g.hold.v6 && GATE_TEXT.noV6, offWords(g)]
         : on ? [whyWords(g), offWords(g)]
-          : [GATE_TEXT.holdOff, press?.act === 'vpn' ? `Turned on, they connect only through ${press.name}, and stop when it is off.` : g.offer && !usable(g).length && (g.offer.length ? GATE_TEXT.noV4 : GATE_TEXT.holdFirst)]
+          : [g.why === 'choose' ? '' : GATE_TEXT.holdOff, press?.act === 'vpn' ? `Turned on, they connect only through ${press.name}, and stop when it is off.` : g.offer && !usable(g).length && (g.offer.length ? GATE_TEXT.noV4 : GATE_TEXT.holdFirst)]
     row('hold', GATE_TEXT.hold, text, { on, locked: !press, acts: [turned, toVpn && !viaProxy(g) && (turned || usable(g).length > 1) && act('set', GATE_TEXT.other)] })
   } else if (g.can.android) row('android', GATE_TEXT.hold, GATE_TEXT.android, { locked: true })
   if (g.can.proxy) {
@@ -423,7 +433,7 @@ export function gateModel (g) {
 }
 
 /** Why nothing is fetched while the gate is closed, in one word and a sentence, own: the owner stopped it, known: false while the bridge does not answer. -> { word, text, own, known } or null. */
-export const closedNow = g => g?.way !== 'closed' ? null : g.silent ? { word: 'not known', text: GATE_TEXT.notKnown, own: false, known: false } : { word: g.why === 'starting' ? 'checking' : 'stopped', text: whyWords(g), own: g.why === 'stopped', known: true }
+export const closedNow = g => g?.way !== 'closed' ? null : g.silent ? { word: 'not known', text: GATE_TEXT.notKnown, own: false, known: false } : { word: g.why === 'starting' ? 'checking' : g.why === 'choose' ? 'waiting' : 'stopped', text: whyWords(g), own: g.why === 'stopped', known: true }
 
 /* ---- PUT /gate: the bodies, and what is said when it did not work ---- */
 
@@ -451,8 +461,10 @@ export const codeWords = code => CODES.has(code) ? GATE_TEXT[CODES.get(code)] : 
 export const wasDone = (kind, g, { name, host, port, user } = {}) => !!g && (({
   stop: () => g.stop,
   go: () => !g.stop && g.why !== 'vpn-turned', // it also lets the VPN be used again
-  off: () => !held(g),
+  off: () => !held(g) && g.why !== 'choose', // nothing is held while the choice is open: it must be gone too
   hint: () => !g.hint,
+  never: () => g.remind?.never === true,
+  again: () => g.remind?.never === false,
   check: () => !!g.proxy,
   vpn: () => !!g.hold && g.hold.name === nameOf(name),
   proxy: () => !!g.proxy && g.proxy.host.toLowerCase() === String(host).trim().toLowerCase() && g.proxy.port === +port && g.proxy.auth === !!user
@@ -488,7 +500,7 @@ export function proxyHostOk (host) {
 }
 const loginOk = s => bytes(s) <= 255 && !/\p{Cc}/u.test(s)
 /**
- * What the page sends. kind: 'stop', 'go', 'off', 'hint', 'check' (the proxy again), 'vpn' ({ id }: one the bridge offered) or 'proxy' ({ host, port, user, pass }).
+ * What the page sends. kind: 'stop', 'go', 'off', 'hint', 'never' and 'again' (the reminder), 'check' (the proxy again), 'vpn' ({ id }: one the bridge offered) or 'proxy' ({ host, port, user, pass }).
  * -> { body } or { error }: words for the person who typed it. Neither the error nor anything else repeats a login.
  */
 export function askBody (kind, { id, host, port, user = '', pass = '' } = {}) {
@@ -497,6 +509,7 @@ export function askBody (kind, { id, host, port, user = '', pass = '' } = {}) {
   if (kind === 'off') return { body: { off: true } }
   if (kind === 'check') return { body: { again: true } }
   if (kind === 'hint') return { body: { hint: false } }
+  if (kind === 'never' || kind === 'again') return { body: { hint: kind } } // of the reminder
   if (kind === 'vpn') return idOk(id) ? { body: { vpn: { id } } } : { error: 'Choose the connection again.' }
   if (kind !== 'proxy') return { error: 'Mote does not know this request.' }
   const at = String(host ?? '').trim()
