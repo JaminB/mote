@@ -249,7 +249,7 @@ export function answer ({ name, takes, gives, reached = '' }) {
     if (gives === 'allowed') { lines.push(`${name} cannot play from this Mote: 16 devices are connected here already.`); worse('missing') }
     if (gives === 'full') { lines.push(`${name} cannot play from this Mote: it remembers 8 others already.`); worse('missing') }
   }
-  const away = isPrivate(reached) && isTailscale(reached) ? 'They are connected over Tailscale, so it works away from home too.' : 'Away from home: not tried yet.'
+  const away = isPrivate(reached) && isTailscale(reached) ? 'They are connected over Tailscale, so it works away from home too.' : 'Away from home: not known.'
   return { state, title: { works: TEXT.works, waits: gives === 'quiet' ? 'connected' : gives === 'card' ? 'connected. one step is left' : TEXT.waits, missing: TEXT.missing }[state], lines, away }
 }
 

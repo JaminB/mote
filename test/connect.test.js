@@ -170,8 +170,8 @@ describe('the answer', () => {
     for (const takes of ['off', 'offline']) expect(say(takes, 'mine').state).toBe('missing')
   })
   it('claims nothing about being away before it was seen', () => {
-    expect(say('plays', 'plays').away).toBe('Away from home: not tried yet.')
-    expect(say('plays', 'plays', '192.168.1.20').away).toContain('not tried')
+    expect(say('plays', 'plays').away).toBe('Away from home: not known.')
+    expect(say('plays', 'plays', '192.168.1.20').away).toContain('not known')
     expect(say('plays', 'plays', '100.101.102.103').away).toContain('over Tailscale')
   })
   it('reads both directions from what the bridge says', () => {
