@@ -5,7 +5,7 @@ import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore, pluginMemory } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
-import { API_LEVEL, validateManifest, newNameProblems } from '../js/plugin-manifest.js'
+import { API_LEVEL, grantOf, validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
 import { rowModel } from '../js/plugin-page.js'
 import { SUB_LIMITS } from '../js/subtitles.js'
@@ -430,6 +430,20 @@ describe('plugin host: lifecycle', () => {
     await expect(host.start(id)).rejects.toThrow('no such plugin')
   })
 
+  it('a network, and each new use of one, needs consent of its own, and is kept with what was agreed to', async () => {
+    const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    const of = (version, use) => packageOf(files({ version, api: 10, permissions: ['networks'], hosts: [], contributes: undefined, networks: [{ id: 'example', name: 'Example', about: 'What it is.', use }] }), { level: 10 })
+    const one = await of('1.0.0', ['search'])
+    await expect(host.install(one, { source: {}, granted: { permissions: ['networks'], hosts: [] } })).rejects.toThrow('did not agree')
+    const rec = await host.install(one, { source: {}, granted: grantOf(one.manifest) })
+    expect(rec.granted).toEqual(grantOf(one.manifest))
+    const two = await of('1.1.0', ['search', 'fetch'])
+    await expect(host.update(two, { source: {} })).rejects.toThrow('more than was agreed')
+    await expect(host.update(two, { source: {}, granted: grantOf(one.manifest) })).rejects.toThrow('more than was agreed')
+    await host.update(two, { source: {}, granted: grantOf(two.manifest) })
+    expect(host.list()[0].rec.granted.networks[0].use).toEqual(['search', 'fetch'])
+    await host.update(await of('1.2.0', ['fetch']), { source: {} }) // less needs none
+  })
   it('needs full consent to install, and refuses a second copy', async () => {
     const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())

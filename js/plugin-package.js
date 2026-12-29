@@ -25,15 +25,15 @@ const extOf = name => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase()
 
 /**
  * entries: Map(name -> Uint8Array), as read from a zip or fetched from a repository.
- * -> { manifest, errors: [plain sentences] }; manifest is null when there are errors.
+ * -> { manifest, errors: [plain sentences] }; manifest is null when there are errors. opts: validateManifest's, here and below.
  */
-export function checkPackage (entries) {
+export function checkPackage (entries, opts) {
   const raw = entries.get('plugin.json')
   if (!raw) return { manifest: null, errors: ['the package has no plugin.json at its root'] }
   if (raw.length > MANIFEST_MAX) return { manifest: null, errors: ['plugin.json is larger than 64 KiB'] }
   let json
   try { json = JSON.parse(td.decode(raw)) } catch { return { manifest: null, errors: ['plugin.json is not valid JSON'] } }
-  const { manifest, errors } = validateManifest(json)
+  const { manifest, errors } = validateManifest(json, opts)
   if (!manifest) return { manifest: null, errors }
   const listed = new Set(manifest.files)
   for (const name of entries.keys()) {
@@ -128,37 +128,37 @@ function checkVisuals (manifest, entries, errors) {
   return out
 }
 
-async function finish (entries, zip) {
-  const { manifest, errors, sources, visuals } = checkPackage(entries)
+async function finish (entries, zip, opts) {
+  const { manifest, errors, sources, visuals } = checkPackage(entries, opts)
   if (!manifest) return { ok: false, errors, pkg: null }
   return { ok: true, errors: [], pkg: { manifest, files: entries, zip, sha256: await sha256hex(zip), bytes: zip.length, sources, visuals } }
 }
 
 /** A zip as uploaded, synced or stored. -> { ok, errors, pkg: { manifest, files, zip, sha256, bytes } } */
-export async function fromZip (bytes) {
+export async function fromZip (bytes, opts) {
   let entries
   try { ({ entries } = await readZip(bytes)) } catch (err) { return { ok: false, errors: [err.message], pkg: null } }
-  return finish(entries, bytes)
+  return finish(entries, bytes, opts)
 }
 
 /**
  * Files fetched one by one (a repository, a directory on disk): the same checks, the same limits,
  * then packed into the deterministic zip that is stored and synced.
  */
-export async function fromFiles (files) {
+export async function fromFiles (files, opts) {
   const entries = files instanceof Map ? files : new Map(files)
   if (entries.size > ZIP_LIMITS.entries) return { ok: false, errors: [`the package has more than ${ZIP_LIMITS.entries} files`], pkg: null }
   let total = 0
   for (const v of entries.values()) total += v.length
   if (total > ZIP_LIMITS.unpacked) return { ok: false, errors: [`the package is larger than ${ZIP_LIMITS.unpacked / 1048576} MiB unpacked`], pkg: null }
-  const pre = checkPackage(entries)
+  const pre = checkPackage(entries, opts)
   if (!pre.manifest) return { ok: false, errors: pre.errors, pkg: null }
   const zip = await writeZip(entries)
   if (zip.length > ZIP_LIMITS.bytes) return { ok: false, errors: [`the package is larger than ${ZIP_LIMITS.bytes / 1048576} MiB packed`], pkg: null }
   // the stored zip is what every later start reads (fromZip): refuse what that reader refuses (names
   // differing only in case, a file that is also a folder) now, not after it is saved
   try { await readZip(zip) } catch (err) { return { ok: false, errors: [err.message], pkg: null } }
-  return finish(entries, zip)
+  return finish(entries, zip, opts)
 }
 
 /** A package file as a data: URL, for `asset:` images in view trees. Images only; null otherwise. */
