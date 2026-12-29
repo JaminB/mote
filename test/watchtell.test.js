@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { watchTeller, addRange, sumOf, MAX_FILES, MAX_KEPT, MAX_BRIDGES, AGAIN_MS } from '../js/watchtell.js'
+import { watchTeller, addRange, sumOf, MAX_FILES, MAX_KEPT, MAX_BRIDGES, AGAIN_MS, tookIt } from '../js/watchtell.js'
 import { MemStorage } from './storage.js'
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -15,6 +15,7 @@ const make = () => watchTeller({
   storage,
   bridge: {
     of: () => on.of,
+    alive: () => !on.gone,
     now: () => on.known ? on.id : undefined,
     ask: async () => { if (on.fails) return false; on.known = on.id !== undefined; return on.id },
     tell: (id, ...a) => { if (id !== on.id) return false; sent.push(a); return answer(...a) }
@@ -95,6 +96,31 @@ describe('watchtell: a "not watched" that was not taken', () => {
     on.fails = true; on.known = false
     tell.marked(A, 2, false); await settle(); await tell.again()
     expect([timers.length, kept()]).toEqual([2, { [A]: [2] }])
+  })
+  it('is not tried again while the bridge is gone: the next connection says it', async () => {
+    answer = async () => false
+    const tell = make()
+    tell.marked(A, 0, false); await settle(); sent = []
+    on.gone = true; timers[0][0](); await settle()
+    expect([sent, timers.length, kept()]).toEqual([[], 1, { [A]: [0] }])
+  })
+  it('a 404 takes it only in the words of the bridge\'s own store', () => {
+    expect([[204, ''], [404, 'unknown torrent'], [404, 'no such file\n']].map(a => tookIt(...a))).toEqual([true, true, true])
+    // a token that is not this bridge's: a bare 404
+    for (const a of [[404, ''], [404, '{}'], [404, 'not found'], [400, 'unknown torrent'], [503, '']]) expect(tookIt(...a), a.join()).toBe(false)
+  })
+  it('a full storage in one tab does not undo the word of another', async () => {
+    answer = async () => false
+    const one = make(); const other = make()
+    const { setItem } = storage
+    storage.setItem = () => { throw new Error('full') }
+    one.marked(A, 0, false); await settle()
+    storage.setItem = setItem
+    other.marked(A, 1, false); await settle()
+    one.marked(A, 2, false); await settle()
+    expect(kept()[A].sort()).toEqual([0, 1, 2])
+    one.marked(A, 1, true); await settle()
+    expect(kept()[A].sort(), 'and written again it is one list').toEqual([0, 2])
   })
   it('a later "watched" for the same file replaces it', async () => {
     answer = async () => false

@@ -10,7 +10,7 @@ import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 import { HOST, HOST_TEXT } from './host.js'
 import { refuses as refusesPage } from './oldbridge.js'
 import { isPairing } from './pairlink.js'
-import { sumOf } from './watchtell.js'
+import { sumOf, tookIt } from './watchtell.js'
 import { gateMemory, gateWatch, gateOf, holdSeen, askBody, askFailed, wasDone, triedWords, codeWords, GATE_KEY } from './gate.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
@@ -511,13 +511,15 @@ export const marks = {
     if (v !== false) c.marks = v
     return v
   },
+  /** Is a bridge there? */
+  alive,
   /** To the bridge whose marks are `id`, and to no other. -> has it taken them, or no such file? */
   async tell (id, hash, files, watched) {
     const c = cfg
     if (!id || c?.marks !== id) return false
     // "not watched" must outlive the page
     const r = await fetch(`${c.base}/t/${hash}/watched`, { ...json({ files, watched }), keepalive: !watched, signal: AbortSignal.timeout(10000) }).catch(() => null)
-    return !!r && (r.ok || r.status === 404)
+    return !!r && tookIt(r.status, r.status === 404 ? await r.text().catch(() => '') : '')
   }
 }
 // On pagehide: the request must outlive the page.

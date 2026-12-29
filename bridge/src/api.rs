@@ -798,6 +798,7 @@ async fn serve(
         app.store.touch(&hx);
     }
     let act = app.store.activity(id, idx);
+    let tv_read = renderer.then(|| store::RendererRead::new(&act));
     // Held until the reader is registered (or this request ends): a tracker refresh must not
     // take away the handle this request is about to read from.
     let opening = store::Opening::new(&act);
@@ -910,6 +911,7 @@ async fn serve(
     let mut res = if renderer {
         let a = app.clone();
         Response::new(Body::from_stream(chunks.map(move |c| {
+            let _open = &tv_read;
             a.seen.store(now(), Ordering::Relaxed);
             c
         })))

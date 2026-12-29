@@ -259,6 +259,8 @@ pub struct Activity {
     /// Requests that have the torrent's handle but have not registered their reader yet
     /// (`Opening`): a handle they hold must not be taken away meanwhile.
     pub opening: AtomicUsize,
+    /// Of the reads in flight, a TV's (`RendererRead`).
+    pub renderers: AtomicUsize,
     /// Open peek reads (`?peek=1`): reading inside a file for tags and covers. They keep the
     /// torrent connected while open but never make the file count as looked at.
     pub peekers: AtomicUsize,
@@ -294,6 +296,22 @@ impl Opening {
 impl Drop for Opening {
     fn drop(&mut self) {
         self.0.opening.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Counts a TV's request in `Activity::renderers` until its answer has ended.
+pub struct RendererRead(Arc<Activity>);
+
+impl RendererRead {
+    pub fn new(act: &Arc<Activity>) -> Self {
+        act.renderers.fetch_add(1, Ordering::SeqCst);
+        RendererRead(act.clone())
+    }
+}
+
+impl Drop for RendererRead {
+    fn drop(&mut self) {
+        self.0.renderers.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

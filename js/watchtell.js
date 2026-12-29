@@ -23,6 +23,12 @@ export function sumOf (text) {
   return (h >>> 0).toString(16).padStart(8, '0')
 }
 
+/**
+ * Has the bridge taken the word, or has it no such file? A 404 counts only in its store's own words: one without them
+ * may be another bridge on that port, or this one refusing a token that is no longer its own.
+ */
+export const tookIt = (status, body) => (status >= 200 && status < 300) || (status === 404 && /^(unknown torrent|no such file)$/.test(body.trim()))
+
 /** What was played of one file, as [from, to] in seconds, in order and never overlapping. */
 export function addRange (list, a, b) {
   const out = []
@@ -40,15 +46,29 @@ const count = b => Object.values(b.files).reduce((n, f) => n + f.length, 0)
 /**
  * The `false` words no bridge has taken yet, in this browser's storage, read anew each time, for other tabs write it too:
  * { id: { of, seen, files: { hash: [idx, …] } } }. id: the bridge's marks; '?' + of: the bridge of that pairing, whose id
- * nobody knew yet. What the storage does not take is kept in this page.
+ * nobody knew yet. What the storage does not take is kept in this page, and put together with what other tabs wrote since:
+ * one `false` too many is harmless, one that is lost is not.
  */
 function waiting (storage, now) {
   let here = null
+  let was = null // what the storage held when it did not take `here`
+  const text = () => { try { return storage.getItem(KEY) || '{}' } catch { return '{}' } }
   const read = () => {
-    if (here) return here
+    const raw = text()
+    if (!here) return parse(raw)
+    if (raw === was) return here
+    was = raw
+    for (const [id, b] of Object.entries(parse(raw))) {
+      const mine = here[id] ||= { of: b.of, seen: 0, files: {} }
+      if (b.seen >= mine.seen) Object.assign(mine, { of: b.of, seen: b.seen })
+      for (const [h, list] of Object.entries(b.files)) mine.files[h] = [...new Set([...(mine.files[h] || []), ...list])]
+    }
+    return here
+  }
+  const parse = raw => {
     const out = {}
     try {
-      for (const [id, b] of Object.entries(JSON.parse(storage.getItem(KEY) || '{}'))) {
+      for (const [id, b] of Object.entries(JSON.parse(raw))) {
         if (!/^([0-9a-f]{32}|\?\w+)$/.test(id) || typeof b?.of !== 'string') continue
         const files = {}
         for (const [h, list] of Object.entries(b.files || {})) {
@@ -64,7 +84,7 @@ function waiting (storage, now) {
     try {
       if (Object.keys(all).length) storage.setItem(KEY, JSON.stringify(all)); else storage.removeItem(KEY)
       here = null
-    } catch { here = all }
+    } catch { here = all; was = text() }
   }
   const oldest = (all, but) => Object.keys(all).filter(id => id !== but).sort((a, b) => all[a].seen - all[b].seen)[0]
   const put = (all, id, of) => {
@@ -129,7 +149,8 @@ export function watchTeller ({ bridge, storage, rate = () => 1, now = Date.now, 
     if (!due.has(hash)) due.set(hash, new Map())
     due.get(hash).set(idx, { on, id })
   }
-  const retry = () => { timer ??= later(() => { timer = null; again() }, AGAIN_MS) }
+  // while it is gone nothing is asked: the next connection says it
+  const retry = () => { timer ??= later(() => { timer = null; if (bridge.alive()) again() }, AGAIN_MS) }
   async function send (id, of, all) {
     const mine = w => w.id === id || w.id === '?' + of
     for (const [hash, files] of all) {

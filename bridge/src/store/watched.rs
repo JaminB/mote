@@ -84,7 +84,7 @@ pub enum Open {
     Nobody,
     /// Only pages that say what they show.
     Pages,
-    /// A reader no page answers for (a TV, another player): it may be anywhere in the file.
+    /// A TV, or a reader no page answers for (another player): it may be anywhere in the file.
     Reader,
 }
 
@@ -178,6 +178,9 @@ impl Store {
             let mut idx = self.index.lock().unwrap();
             if idx.marks_id.is_none() {
                 idx.marks_id = crate::tickets::new_id().ok();
+                // "not watched" may wait in a browser for the id that is lost, and would never arrive
+                let files = idx.torrents.values_mut().flat_map(|e| &mut e.files);
+                files.for_each(|f| f.watched = None);
                 self.mark_dirty();
             }
             if idx.marks.is_some() {
@@ -216,18 +219,22 @@ impl Store {
     }
 }
 
-/// Who has the file open: more readers than pages that show it means that one is nobody's page.
+/// Who has the file open: more readers than pages that show it means that one is nobody's page. A TV's read says so
+/// by itself: a page that read the file to its end has no read open any more.
 pub fn held_open(app: &App, id: Id20, i: usize) -> Open {
     let pages = app.viewers.lock().unwrap().showing(now(), &hex(id), i);
     let act = app.store.activity.lock().unwrap().get(&(id, i)).cloned();
-    let readers = act.map_or(0, |a| {
-        a.opening.load(Ordering::SeqCst) + a.readers.load(Ordering::SeqCst)
+    let (tvs, readers) = act.map_or((0, 0), |a| {
+        let n = |c: &AtomicUsize| c.load(Ordering::SeqCst);
+        (n(&a.renderers), n(&a.opening) + n(&a.readers))
     });
-    open_as(pages, readers)
+    open_as(pages, readers, tvs)
 }
 
-fn open_as(pages: usize, readers: usize) -> Open {
+/// `tvs`: those of the readers that are a TV's.
+fn open_as(pages: usize, readers: usize, tvs: usize) -> Open {
     match (pages, readers) {
+        _ if tvs > 0 => Open::Reader,
         (0, 0) => Open::Nobody,
         (p, r) if r > p => Open::Reader,
         _ => Open::Pages,
@@ -459,11 +466,36 @@ mod tests {
         mark(Open::Nobody);
         mark(Open::Reader);
         assert_eq!(marks(&s), [None], "nor does an older mark stay");
-        assert_eq!(open_as(0, 0), Open::Nobody);
-        assert_eq!(open_as(1, 0), Open::Pages, "read to its end");
-        assert_eq!(open_as(2, 2), Open::Pages);
-        assert_eq!(open_as(1, 2), Open::Reader, "a TV beside a page");
-        assert_eq!(open_as(0, 1), Open::Reader);
+        assert_eq!(open_as(0, 0, 0), Open::Nobody);
+        assert_eq!(open_as(1, 0, 0), Open::Pages, "read to its end");
+        assert_eq!(open_as(2, 2, 0), Open::Pages);
+        assert_eq!(open_as(1, 2, 0), Open::Reader, "another player");
+        assert_eq!(open_as(0, 1, 0), Open::Reader);
+        let act = Arc::new(Activity::default());
+        let tv = RendererRead::new(&act);
+        let n = act.renderers.load(Ordering::SeqCst);
+        assert_eq!(
+            open_as(1, 1, n),
+            Open::Reader,
+            "a TV, and a page that read to the end"
+        );
+        drop(tv);
+        assert_eq!(act.renderers.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_new_id_ends_the_marks_of_the_old_one() {
+        let s = with("newid", 2);
+        s.tell_watched(id(), &told(&[0], true), 50, |_| Open::Nobody)
+            .unwrap();
+        s.index.lock().unwrap().marks = Some(1);
+        s.take_old_marks(60, |_| None);
+        assert_eq!(marks(&s), [None, None]);
+        let first = s.marks_id();
+        s.tell_watched(id(), &told(&[0], true), 70, |_| Open::Nobody)
+            .unwrap();
+        s.take_old_marks(80, |_| None);
+        assert_eq!((marks(&s), s.marks_id()), (vec![Some(70), None], first));
     }
 
     #[test]
@@ -497,6 +529,13 @@ mod tests {
         assert!(body(api, "async fn serve(").contains(
             "if how != Reader::Peek {\n        app.store.read_by_player(id, idx, start);"
         ));
+        // from before the file is opened until the answer's body ends
+        let serve = body(api, "async fn serve(");
+        let tv = serve
+            .find("let tv_read = renderer.then(|| store::RendererRead::new(&act));")
+            .unwrap();
+        assert!(tv < serve.find("store::Opening::new(&act)").unwrap());
+        assert!(serve.contains("let _open = &tv_read;"));
     }
 
     #[test]
