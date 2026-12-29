@@ -59,17 +59,31 @@ The dialog names the plugin, who made it, its version, its license and where it 
   Torrents from it keep up to 4 of its own trackers, on those sites.
 - "Sort library items into a new kind, which then moves out of its usual section."
 - "Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play."
+- "Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are."
+  See [Plugins that name a network](#plugins-that-name-a-network).
 
 A plugin that may check how well torrents would stream (the **health** permission) asks only about torrents it showed you itself, or about your library's items when it may also see your library, at most 50 torrents a request, 6 requests a minute and 200 requests a day (counted from when the page was loaded). It gets the score and how many people share each torrent, never how fast your own connection is. [Privacy](privacy.md#plugins) has the details.
 
 At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here." A plugin made only of sources (below) or pictures says instead that it contains no code.
+
+## Plugins that name a network
+
+**Not offered yet.** A plugin will be able to name a network: a way to get files that is not a torrent, which the bridge has to speak. No released bridge speaks one, and this page refuses such a plugin with "needs a newer Mote". This is how it will be.
+
+The dialog has a part for each network. What the plugin says about it stands in quotation marks. Below that is what the plugin may do there: search, look through what others offer, or fetch files after you press something. What there is to know about risk comes from your bridge and never from the plugin, such as whether your password travels unencrypted, what others there can see, and whether signing in shares your music. Without a bridge that speaks the network the dialog says "This bridge cannot speak to" it, or that it needs the bridge.
+
+- An update that names another network, or wants to do more on one, is marked **new**. Other words about a network are marked **changed**.
+- When you remove or turn off the last plugin that names a network, and the network is on, Mote says so and turns it off at the bridge first. An update that no longer names it does the same, and its dialog says so.
+- When the bridge does not answer, does not do it, or answers what this page cannot read, the dialog says what stays on there. You can still press **remove anyway** or **turn off anyway**. This browser then remembers the network, and turns it off when that bridge answers it again, unless a plugin that is on names it by then.
+
+This has been run in headless Chrome against a stand-in for the bridge only.
 
 ## Updating, turning off, removing
 
 Each installed plugin has a row under **installed**:
 
 - **on** turns it on or off. Turned off, it does not run, and its tabs and results are gone until you turn it on again.
-- **access** lists what it may do. **settings** holds its own settings, with **save**. A key that the plugin marks as secret is hidden while you type it, and stays out of library files unless you tick **with keys** for one. A setting holds at most 200 characters, a key marked as secret 1,000; a longer one is refused, not cut. An update keeps the key only when it comes from the same repository and still marks the key as secret. Any other copy does not get it (a new zip, the bridge's copy, which any browser paired with that bridge may have replaced, or an older version that does not mark the key yet), and the plugin's line says **needs its key again**. For other plugins, a text setting that reads like a key (a word such as key, token, password or PIN) is treated the same when the source differs. When an update that keeps your key adds a site, the dialog says it may send the key there.
+- **access** lists what it may do, its sites and its networks. **settings** holds its own settings, with **save**. A key that the plugin marks as secret is hidden while you type it, and stays out of library files unless you tick **with keys** for one. A setting holds at most 200 characters, a key marked as secret 1,000; a longer one is refused, not cut. An update keeps the key only when it comes from the same repository and still marks the key as secret. Any other copy does not get it (a new zip, the bridge's copy, which any browser paired with that bridge may have replaced, or an older version that does not mark the key yet), and the plugin's line says **needs its key again**. For other plugins, a text setting that reads like a key (a word such as key, token, password or PIN) is treated the same when the source differs. When an update that keeps your key adds a site, the dialog says it may send the key there.
 - What a plugin stored for itself stays with it when an update comes from the same repository. For a copy from anywhere else, a zip file or the bridge's copy included, the dialog has a choice, **hand over what the old one stored**, with the size. It is off, and the button then says **update and delete its data**. Without the tick that data is deleted and cannot be brought back, also when you return to the old copy. Cancelling the dialog changes nothing, and the update happens whole or not at all, also when the tab closes half way. Its notes on your library's items stay either way. When a plugin is removed in one tab, or replaced without handing over its data, its copy in every other tab stops as soon as it stores or reads something there, or you change it there; its row then says so, with **reload**. After an update that keeps the data, the old copy in another tab goes on with that data until you reload the tab or change the plugin there. A tab that was open since before Mote checked this does not stop: reload it once.
 - A plugin that came from a library file gets no updates until you add its repository. When the file named one, the plugin's row shows the address with **add that repository**. That address is only what the file says: check it first. It is always the project itself: a branch, commit or pull request the file named is left out.
 - **update to** a newer version appears when one of your repositories has one. Nothing updates by itself. An update shows the dialog again, and anything it asks for that the old version did not is marked **new**.

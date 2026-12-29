@@ -113,6 +113,19 @@ Open **settings**, then **bridge** (or select the `bridge` dot in the header). I
 
 How the bridge connects is on the next tab, **network**. Settings waiting for a restart are listed at the top of both tabs.
 
+## What this Mote is for
+
+Open **settings**, then **this mote**. Each row is something you can use Mote for:
+
+- **My Motes share with each other**: see [Streaming between your Motes](motes.md).
+- **Reach this Mote when I’m away from home**: the same over Tailscale. Ticking it also turns on the row above, at home too.
+- **Use my phone as the remote**: see [Remotes](remotes.md).
+- **Play on a TV or speaker at home**: needs a plugin, and a restart of the bridge.
+
+A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, or **one thing is missing** with what it is and, where Mote can do it, a button. A row that is not ticked says what ticking it opens. Mote asks only before you untick one that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
+
+**your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** leads to the place under **devices** where you connect another Mote or a phone.
+
 ## Settings
 
 Settings are saved by the bridge in its own folder, so they apply to every browser paired with it. Some apply at once; the others say "applies at restart" and wait for **restart the bridge**, which pauses playback for a few seconds and keeps the page paired.

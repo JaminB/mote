@@ -4,7 +4,7 @@
 import { buildMagnet } from './codec.js'
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
-const NET_ID = /^[a-z][a-z0-9]{1,15}$/
+export const NET_ID = /^[a-z][a-z0-9]{1,15}$/
 export const UNREAD = '?' // `nw` is there, but this page cannot read which network: still no torrent
 export const NW_MAX = 8 * 1024 // characters of `nw` as JSON that a library file may bring
 
