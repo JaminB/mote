@@ -3,7 +3,7 @@
 
 use super::record::{addr_allowed, Hold, Host, Loaded, Login, Proxy};
 use super::rules;
-use super::watch::{Adapter, AdapterId, Look, Verdict};
+use super::watch::{Adapter, AdapterId, Look, Turned, Verdict};
 use crate::settings::Settings;
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -29,6 +29,11 @@ pub enum Why {
     VpnGone,
     /// It is there, but the system sends another way.
     VpnAside,
+    /// Another program sent one of Mote's connections past it. It stays closed until it was gone, or the owner goes on; from
+    /// the second time on until the owner does.
+    VpnTurned,
+    /// Another connection has the same address.
+    VpnTwice,
     /// It is back in a form the live sockets cannot take; a restart is due.
     Retie,
     /// A VPN hold on a system that cannot tie a socket.
@@ -47,6 +52,8 @@ impl Why {
             Why::Starting => "starting",
             Why::VpnGone => "vpn-gone",
             Why::VpnAside => "vpn-aside",
+            Why::VpnTurned => "vpn-turned",
+            Why::VpnTwice => "vpn-twice",
             Why::Retie => "retie",
             Why::Unsupported => "unsupported",
             Why::ProxyDown => "proxy-down",
@@ -73,7 +80,7 @@ pub struct ProxyUse {
 // ---- the decision ----
 
 /// What this system and this build can do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Can {
     /// Tie a socket to an adapter.
     pub tie: bool,
@@ -156,10 +163,17 @@ fn through<'a>(id: &AdapterId, f: &Facts<'a>) -> Result<&'a Adapter, Why> {
     if f.asked == Asked::NotConnected {
         return Err(Why::VpnGone);
     }
+    // also while it is gone: nobody may think that it goes on by itself when it is back
+    if look.turned == Some(Turned::Again) {
+        return Err(Why::VpnTurned);
+    }
     let a = match look.verdict {
-        Verdict::Through(a) => a,
         Verdict::Gone => return Err(Why::VpnGone),
+        // before all that a look can say: it sees none of that
+        _ if look.turned.is_some() => return Err(Why::VpnTurned),
+        Verdict::Through(a) => a,
         Verdict::Aside { .. } => return Err(Why::VpnAside),
+        Verdict::Twice => return Err(Why::VpnTwice),
         Verdict::Unclear => return Err(Why::Starting),
     };
     if !f.fits {
@@ -291,7 +305,7 @@ pub enum Tie {
 }
 
 impl Tie {
-    fn to(a: &Adapter) -> Tie {
+    pub fn to(a: &Adapter) -> Tie {
         Tie::Device {
             name: a.id.name.clone(),
             v4: a.v4,
@@ -504,6 +518,7 @@ mod tests {
             verdict: v,
             age_ms,
             good_ms,
+            turned: None,
         })
     }
 
@@ -605,6 +620,7 @@ mod tests {
                 },
                 VpnAside,
             ),
+            (Verdict::Twice, VpnTwice),
             (Verdict::Unclear, Starting),
         ] {
             closed(
@@ -711,6 +727,7 @@ mod tests {
             Verdict::Through(a()),
             Verdict::Gone,
             Verdict::Aside { by: None },
+            Verdict::Twice,
             Verdict::Unclear,
         ];
         verdicts.extend(others().map(Verdict::Through));
@@ -721,6 +738,12 @@ mod tests {
                     let look = through_look(v, age, good);
                     let chosen = &*OTHER;
                     looks.extend([look, look.map(|l| Look { chosen, ..l })]);
+                    for t in [Turned::Once, Turned::Again] {
+                        looks.push(look.map(|l| Look {
+                            turned: Some(t),
+                            ..l
+                        }));
+                    }
                 }
             }
         }
@@ -781,7 +804,7 @@ mod tests {
                     assert!(l.chosen == id);
                     assert!(matches!(l.verdict, Verdict::Through(x) if x == b));
                     assert!(f.can.tie && f.fits && f.asked != Asked::NotConnected);
-                    assert!(l.age_ms <= FRESH);
+                    assert!(l.age_ms <= FRESH && l.turned.is_none());
                     assert!(f.first || l.good_ms >= SETTLE || *f.was == got);
                     open[1] += 1;
                 }

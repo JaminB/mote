@@ -287,6 +287,7 @@ impl AsyncWrite for Stream {
 
 #[cfg(test)]
 mod tests {
+    use super::super::gate::Place;
     use super::super::record::{host_ok, By, Hold, Loaded, Proxy, Record};
     use super::super::way::{ProxyUse, Why};
     use super::*;
@@ -367,6 +368,25 @@ mod tests {
             Err(NoStream::Gate(GateErr::NoWay))
         );
         assert_eq!(may(Purpose::Net, &Way::Direct), Ok(()));
+    }
+
+    /// Open for torrents, which are tied to it; a stream here is not yet, so there is none.
+    #[tokio::test]
+    async fn an_open_vpn_hold_is_refused_and_never_direct() {
+        let (l, to) = here().await;
+        let g = Gate::vpn_set(Place {
+            dir: None,
+            mine: false,
+        });
+        assert_eq!(g.streams(Purpose::Net), (false, "closed"));
+        g.vpn_there(true);
+        assert!(!g.closed());
+        assert_eq!(g.streams(Purpose::Net), (false, "vpn"));
+        let e = go(&g, &to).await.err();
+        assert_eq!(e, Some(NoStream::Gate(GateErr::NoWay)));
+        g.vpn_there(false);
+        assert!(matches!(go(&g, &to).await, Err(NoStream::Gate(_))));
+        nobody(&l).await;
     }
 
     #[tokio::test]

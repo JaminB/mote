@@ -59,6 +59,25 @@ pub fn ifaces(kind: impl Fn(&str, &[Ipv4Addr]) -> Kind) -> Option<Vec<IfaceNow>>
     Some(all)
 }
 
+/// The name servers the system's programs are told of. They do not say to which adapter they belong.
+pub fn name_servers() -> Vec<Ipv4Addr> {
+    let read = |p| servers(&std::fs::read_to_string(p).unwrap_or_default());
+    let all = read("/etc/resolv.conf");
+    if all.iter().any(|a| !a.is_loopback()) {
+        return all;
+    }
+    // where the file names systemd's own lookup alone, those that it asks stand here
+    read("/run/systemd/resolve/resolv.conf")
+}
+
+fn servers(file: &str) -> Vec<Ipv4Addr> {
+    let one = |l: &str| {
+        let mut words = l.split_whitespace();
+        (words.next()? == "nameserver").then(|| words.next()?.parse().ok())?
+    };
+    file.lines().filter_map(one).collect()
+}
+
 /// SAFETY: null, or an address of the family it names.
 unsafe fn address(p: *const libc::sockaddr) -> Option<IpAddr> {
     if p.is_null() {
@@ -155,6 +174,15 @@ fn hear(s: &OwnedFd, counts: fn(&[u8]) -> bool) -> Heard {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixDatagram;
+
+    #[test]
+    fn name_servers_are_read_from_the_systems_file() {
+        let f = "# nameserver 192.0.2.9\nsearch a.example\nnameserver 192.0.2.1\n\
+                 nameserver\t127.0.0.53 # x\nnameserver 2001:db8::1\nnameserver\noptions edns0\n";
+        let want = [Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(127, 0, 0, 53)];
+        assert_eq!(servers(f), want);
+        assert!(servers("").is_empty());
+    }
 
     fn pair() -> (UnixDatagram, OwnedFd) {
         let (a, b) = UnixDatagram::pair().unwrap();

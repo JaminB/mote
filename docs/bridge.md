@@ -120,9 +120,11 @@ Open **settings**, then **this mote**. Each row is something you can use Mote fo
 - **My Motes share with each other**: see [Streaming between your Motes](motes.md).
 - **Reach this Mote when I’m away from home**: the same over Tailscale. Ticking it also turns on the row above, at home too. It says **works** while the latest request of a connected Mote, or of one with your link, came over Tailscale; otherwise **what to do** shows [the steps](troubleshooting.md#reaching-this-mote-from-away). Mote takes any address from 100.64.0.0 to 100.127.255.255 for one of Tailscale's, though some internet providers and other VPNs [use them too](https://tailscale.com/docs/reference/faq/other-vpns).
 - **Use my phone as the remote**: see [Remotes](remotes.md).
+- **Keep my address from strangers** (bridge 0.11): ticking it opens the choice of a VPN or a proxy, or the proxy's form where the bridge can use only that. The tick shows what the bridge does now, wherever it was set. Unticking it sends torrents over your normal connection again, and Mote forgets the proxy's login. If you stopped torrents by hand, they stay stopped until you press **go on**, whatever you choose here. The rest is under [Torrents only through a VPN](#torrents-only-through-a-vpn) and [Torrents through a proxy](#torrents-through-a-proxy).
+- **Let my other Motes download on this computer** (bridge 0.11): with one device connected, ticking it allows that one. With several, it allows none by itself: a button allows the first, and the others are under **devices**, **sharing**. Unticking it takes the permission from all of them. See [Download for another Mote](#download-for-another-mote).
 - **Play on a TV or speaker at home**: needs a plugin, and a restart of the bridge.
 
-A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, or **one thing is missing** with what it is and, where Mote can do it, a button. A row that is not ticked says what ticking it opens. Mote asks only before you untick one that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
+A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, **stopped** when all torrent traffic is, or **one thing is missing** with what it is and, where Mote can do it, a button. A row that is not ticked says what ticking it opens. Mote asks only before you untick one that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
 
 **your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** shows a code for another Mote or a phone (bridge 0.11; with an older one it leads to the places under **devices**; see [Connect a device](devices.md#connect-a-device)).
 
@@ -224,7 +226,7 @@ On the **network** tab under **torrent traffic**. It is there only beside a brid
 - Mote uses IPv4 only while it holds to a VPN. A VPN that carries IPv6 only cannot be chosen.
 - If Mote finds no name server through the VPN, it says so: trackers with names are then not asked, so fewer torrents start.
 - **start again now** appears when the bridge has to start again to hold to the VPN. It does so by itself after a while too.
-- Some VPN programs let chosen programs skip the VPN. If yours does that with Mote, torrents stop, and others may have seen this computer's own address. It does not go on by itself while the VPN stays on: take Mote off that list in the VPN program, then press **use the VPN again**.
+- Some VPN programs let chosen programs skip the VPN. If yours does that with Mote, torrents stop, and others may have seen this computer's own address. It does not go on by itself while the VPN stays on, and from the second time on not at all: take Mote off that list in the VPN program, then press **use the VPN again**.
 - If two connections have the same address, Mote cannot tell them apart and stops. Turn one of them off.
 - If the bridge stops for a reason the page does not know, reload the page. **turn off** is there too; torrents then use your normal connection.
 - Mote cannot check what the VPN does with your traffic.
@@ -253,6 +255,24 @@ Only a browser on the bridge's own computer can change either. Another device se
 - **stream health**: on by default; applies at once. To judge how well a torrent would stream, the bridge asks up to 7 public trackers from its own list, plus up to 2 of the torrent's own, how many people share it. Those trackers see your computer's address and which torrents were asked about, including torrents you only looked at and never played. A private torrent the bridge holds is never asked about (one it does not hold cannot be known to be private). **check again** on an item's page also asks the DHT for its peers for 2 seconds, without announcing you; the DHT nodes it asks still see your computer's address and which torrent it is, as for any lookup. Off: nothing is asked, and no health is shown. See [Privacy](privacy.md#the-bridge).
 - **local peer discovery**: finds peers on your network. With incoming connections on, it also announces your running torrents to it. Applies at restart.
 - **peers per torrent**: 5 to 500. Empty is the default, 250 (on macOS, Linux and Android it may be held lower by the system's open-file limit; the field then shows the number in effect). Applies at restart.
+
+### Holding to a VPN
+
+From bridge 0.11 (not released yet, and switched off until it was tried with a real VPN) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off, or choosing another VPN, starts the bridge again by itself.
+
+What to know:
+
+- It reaches IPv4 peers only, and nobody can connect in. A VPN with IPv6 only cannot be chosen.
+- Names of trackers are asked through the VPN only. If no name server answers there, those trackers are not asked, and fewer torrents start.
+- A VPN that is connected but carries nothing looks like one that works. A VPN on your router cannot be seen, so it cannot be held to.
+- On Linux another VPN whose connection has the same name and kind counts as the same one. On macOS a single tunnel that carries everything counts as the chosen one, since the system gives it a new name each time.
+- If your VPN program sends some programs past its tunnel ("split tunnelling"), keep Mote out of that list. Mote notices it when a connection to a peer or a plugin's site has gone out that way, and stops, so your own address may have been seen a few times. It does not notice it for trackers whose address starts with `http`. It then stays stopped until the VPN has been off and on again or you press **use the VPN again**; from the second time on, only until you do. When the bridge starts again (after an update or a reboot), it tries once more by itself.
+- For some connections Mote cannot tell whether they are a VPN: Windows' own VPNs look the same as an internet connection that this computer dials. You choose those yourself.
+- With two VPNs on at once that gave this computer the same address, all stays stopped until one of them is off.
+- It is not on Android, where the system has its own setting ("block connections without VPN"), and not on a Linux older than 5.7.
+- Updates, the public tracker list, your other Motes and devices at home go on over your normal connection.
+
+It has been run only in tests, with adapters made for them: never with a real VPN program.
 
 ### Sending and incoming
 
