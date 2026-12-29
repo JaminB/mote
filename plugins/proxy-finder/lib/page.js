@@ -22,7 +22,7 @@ function said (word, s, m) {
     case 'today': return `Every address on the lists was tried today already. The lists change through the day: try again later, or tomorrow.`
     case 'no-lists': return 'The lists could not be read, so no address is known. Try again in a while.'
     case 'stopped': return 'Stopped.'
-    case 'held': return 'No proxy can be tried now: torrents are stopped, or go through a VPN or a proxy.'
+    case 'held': return 'No proxy can be tried now: torrents are stopped, wait for your choice of how they connect, or go through a VPN or a proxy. If Mote still asks for that choice, go on without for now, search here, then set the proxy you choose.'
     case 'not-now': return 'No proxy can be tried now: this computer has no connection, or Mote cannot tell which addresses are its own.'
     case 'unavailable': return 'This needs Mote’s bridge, one that can try proxies, and works only in a browser on the computer it runs on.'
     case 'activation': return 'Press the button once more.'

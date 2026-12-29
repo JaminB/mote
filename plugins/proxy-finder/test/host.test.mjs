@@ -95,7 +95,7 @@ test('a gate that is held ends the round, and what it cut short is no miss', asy
   w.says = () => ({ is: 'held' }); const n = w.calls.length
   await pass(35 * MIN)
   expect(w.calls.length - n).toBeLessThanOrEqual(4) // it does not go on asking every minute
-  const t = await w.text(); expect(t).toContain('torrents are stopped, or go through a VPN or a proxy'); expect(t).toContain('answered 2 of 2 tests'); expect(t).toContain('use this')
+  const t = await w.text(); expect(t).toContain('torrents are stopped, wait for your choice'); expect(t).toContain('answered 2 of 2 tests'); expect(t).toContain('use this')
   w.close()
 })
 

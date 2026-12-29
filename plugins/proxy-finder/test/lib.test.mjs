@@ -140,5 +140,6 @@ test('the page about the method says the numbers of method.json, whatever they a
 test('words for what is no error are no errors', () => {
   const s = { counts: { passed: 0 } }
   expect(page.said('today', s, M)).toMatch('tried today already'); expect(page.said('done', s, M)).toMatch('None found this time')
+  expect(page.said('held', s, M)).toMatch(/go on without for now, search here, then set/) // js/protect.js names that choice so
   for (const w of ['done', 'today', 'held', 'stopped']) expect(page.said(w, s, M)).not.toMatch(/error|fail|wrong/i)
 })

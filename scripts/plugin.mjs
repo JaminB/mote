@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join, resolve, basename, relative, sep } from 'node:path'
 import { readZip } from '../js/plugin-zip.js'
 import { fromZip } from '../js/plugin-package.js'
-import { newNameProblems, unmarkedKeys } from '../js/plugin-manifest.js'
+import { API_LEVEL, newNameProblems, unmarkedKeys } from '../js/plugin-manifest.js'
 import { pacesOf } from '../js/visual-scene.js'
 import { listRepo, assemble, INDEX_FILE } from '../js/plugin-repo.js'
 import { checkFixture, runFixture } from '../js/source-fixture.js'
@@ -144,7 +144,12 @@ async function validateRepo () {
   // every plugin directory is listed, so the repository offers what it holds
   for (const d of await readdir(join(repoRoot, 'plugins'))) {
     if (!(await stat(join(repoRoot, 'plugins', d))).isDirectory()) continue
-    if (!listed.has('plugins/' + d)) problems.push(`plugins/${d} is not listed in ${INDEX_FILE}`)
+    if (listed.has('plugins/' + d)) continue
+    // one for a newer page than this waits outside the index; from the day the page offers its level it must be in it
+    const dir = join(repoRoot, 'plugins', d)
+    const api = await readPlain(dir, join(dir, 'plugin.json')).then(b => JSON.parse(b.toString('utf8')).api).catch(() => 0)
+    if (Number.isInteger(api) && api > API_LEVEL) console.log(`waits  plugins/${d}  needs API level ${api}, this page offers ${API_LEVEL}: not listed yet`)
+    else problems.push(`plugins/${d} is not listed in ${INDEX_FILE}`)
   }
   return problems
 }
