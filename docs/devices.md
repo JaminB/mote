@@ -109,6 +109,21 @@ A bridge can also give another of your bridges the parts of a torrent it has alr
 
 While pieces come from your other Mote, the player says so where it names peers: "from Desk", or "from Desk and 3 peers". This works with a bridge 0.9 or newer; with 0.9 on Windows and Linux only, where on macOS and Android a line says it is not available on that computer. It is never used for a private torrent. [Streaming between your Motes](motes.md) says exactly what happens, and when it falls back to the swarm.
 
+## Download on this Mote from another one
+
+With bridge 0.11, a device you connected can be allowed to download on this computer: its owner picks something there, and it is downloaded here. It is off for every device until you allow it, once, on the computer Mote runs on. **Mote does not offer the asking yet**: this part is only the permission and the list.
+
+1. Open **devices**, then **sharing**. Under **allowed**, tick **can download on this Mote** beside the device. The text under the box says what that means, before you tick it and after.
+2. From then on, what that device asks for starts here at once, without asking you. There is no limit unless you set one.
+
+Two choices appear once it is ticked, both off: **ask me each time**, and **space it may use**. With the first, a card on this computer asks you about each one: **no** or **allow**. It never lies over a film in full screen, and can be answered only on the computer Mote runs on.
+
+What a device asks for uses free room in this Mote's cache. It never pushes out anything you keep, are watching or have not watched yet. Old things you have watched to the end may go to make room, and what was asked for goes first when you need room yourself. While you watch something that is not whole yet, or a download of your own is running, it waits. A private torrent is never downloaded for another device. See [Keep files on disk](files.md#keep-files-on-disk) for the cache.
+
+**Asked of this Mote**, in the same place, lists everything: who asked, when, and what came of it, also what the device took back (for a day). **remove** ends a request and deletes what it brought, after saying how much. **keep** makes it yours, and **play** opens it. A note on every page says when something was downloaded since you last looked at the list. **fetching now** on the bridge page says for whom a download is.
+
+Take the tick away and the device can no longer ask; what still ran for it stops. After going back to an older bridge the permission is off, and what was downloaded for others counts as yours.
+
 ## What each side learns
 
 - A computer with a link, or one you allowed: the names, file lists and magnet links of every torrent this bridge knows, this computer's name and addresses, and when it asks.
@@ -117,6 +132,7 @@ While pieces come from your other Mote, the player says so where it names peers:
 - Anyone on the home network: that a computer shares, and its name, while it is visible there.
 - The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.
 - The computer that plays from it: which torrents of that list the other has downloaded, and how much of each.
+- The computer that downloads for another: what that device asked for, and when. The device learns how far it is, or why it did not start, and nothing about what else is there.
 
 The list goes over plain HTTP, only to private addresses: your home network or Tailscale. A list read with a link is not sealed: someone who can watch your home network or your Tailscale network could read it. Between bridges nearby that you allowed, the list and the pieces are sealed with the pair's own key: someone watching sees that two computers exchange data, how much and when, not which torrent. [Privacy](privacy.md#the-bridge) has the rest.
 

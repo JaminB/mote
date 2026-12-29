@@ -30,6 +30,7 @@ const libListeners = new Set()
 const dlListeners = new Set()
 const askListeners = new Set()
 const newListeners = new Set()
+const wantsListeners = new Set()
 let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
 export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
@@ -39,6 +40,8 @@ export const onDownloads = fn => { dlListeners.add(fn); return () => dlListeners
 export const onAsk = fn => { askListeners.add(fn); return () => askListeners.delete(fn) }
 // How many devices came in with a play link and were not acknowledged (`_new`, bridge 0.10); an older bridge never says.
 export const onNew = fn => { newListeners.add(fn); return () => newListeners.delete(fn) }
+// What other Motes asked for (`_wants`, 0.11), once a message: undefined beside a bridge that cannot be asked. js/wants.js reads it.
+export const onWants = fn => { wantsListeners.add(fn); return () => wantsListeners.delete(fn) }
 export const downloads = () => (cfg?.alive && dl) || null
 
 // The stream is open only while this page needs it. Resting is not losing the bridge: `alive` stays as it was, and the
@@ -234,6 +237,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         cfg.alive = false
         if (watch.now()) gateMoved()
         for (const fn of askListeners) fn(0)
+        for (const fn of wantsListeners) fn(undefined)
         for (const t of torrents.values()) t.emit('bridge-lost')
         // The browser retries a dropped stream by itself, but not one that answered with an error (a
         // bridge starting again can): then nothing would update a torrent until the page is reloaded.
@@ -252,6 +256,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
           if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
+          if (hash === '_wants') continue
           if (hash === '_gate' || hash === 'gate') { hearGate(s); watch.short(s); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
@@ -259,6 +264,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (s.err && s.err !== t._err) t.emit('error', new Error(s.err))
           t._err = s.err
         }
+        for (const fn of wantsListeners) fn(all._wants)
         settle() // opened in a tab out of sight: it has what it needs
       }
     }
@@ -620,6 +626,14 @@ export const networks = {
   off: id => pcall(`/net/${id}`, jbody('PUT', { on: false })),
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' })
 }
+// What other Motes asked this one to download (0.11): js/wants.js reads the answers. Asked only where `_wants` was heard.
+export const wants = {
+  get: () => pcall('/wants'),
+  seen: () => pcall('/wants/seen', { method: 'POST' }),
+  answer: (rid, allow) => pcall('/wants/' + encodeURIComponent(rid), jbody('POST', { allow: !!allow })),
+  // id: a request's, or the hash of what is left of one; data: what it fetched goes too
+  remove: (id, data = false) => pcall('/wants/' + encodeURIComponent(id) + (data ? '?data=1' : ''), { method: 'DELETE' })
+}
 export const nearby = {
   get: () => pcall('/nearby'),
   set: change => pcall('/nearby', jbody('PUT', change)),
@@ -631,6 +645,8 @@ export const nearby = {
   stream: (pid, on) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { stream: !!on })),
   // back (0.11): this bridge asks that device too, where its claim offered it
   seen: (pid, back = false) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { seen: true, ...(back && { back: true }) })),
+  // change (0.11): exactly one of { fetch }, { fetchAsk } and { fetchRoom }; only from the bridge's own computer
+  may: (pid, change) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', change)),
   // both (0.11): what this bridge has of that one goes with it
   unpair: (pid, both = false) => call('/nearby/pairs/' + encodeURIComponent(pid) + (both ? '?both=1' : ''), { method: 'DELETE' }),
   unblock: bid => call('/nearby/blocked/' + encodeURIComponent(bid), { method: 'DELETE' })

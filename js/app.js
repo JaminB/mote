@@ -74,6 +74,7 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
+import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, pairFetchRow, forWhom, changeError, TEXT as WANT_TEXT } from './wants.js'
 import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
@@ -550,7 +551,7 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed() })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked) })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
@@ -10274,7 +10275,7 @@ function sharingPane () {
       h('div', { class: 'actions' },
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: askNewLink }, 'new link'),
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, 'stop sharing'))
-    ])]
+    ]), askedPart()]
 }
 
 function linkRow (s, l, i) {
@@ -10538,10 +10539,10 @@ const nearbyModel = () => nearbyRows({
   revoked: new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
 })
 // what the view shows of it: redrawn only when that changes, so a press never lands on a replaced button
-const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew]), N.data.lends, N.data.blocked]])
+const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew, W.can && fetchRow(p)]), N.data.lends, N.data.blocked]])
 function drawNearby () {
   drawAsk()
-  const typing = view.contains(document.activeElement) && document.activeElement.matches('input')
+  const typing = view.contains(document.activeElement) && document.activeElement.matches('input, select')
   if (pageRoute().view === 'bridges' && $('#modal').hidden && !typing && C.state && N.sig !== nearbySig()) showBridges({ quiet: true })
 }
 
@@ -10577,6 +10578,7 @@ document.addEventListener('fullscreenchange', () => drawAsk())
 
 setInterval(() => {
   if (engine.mode !== 'bridge') return
+  if (document.getElementById('asked-list') && !document.hidden && Date.now() - W.at >= 3000) loadWants()
   const r = pageRoute()
   // searching only while the nearby pane is open; the sharing pane still reads who was let in (allowParts)
   const here = r.view === 'bridges' && r.tab === 'nearby'
@@ -10663,9 +10665,9 @@ const stopAsksLine = () => h('p', { class: 'small' }, NTEXT.held, ' ', h('button
 // The owner's side: can this computer be found here, and who was let in.
 function allowParts (n) {
   const line = nearbyLine(n)
-  const person = (name, words, k, label, run, aria, extra, tag) => h('div', { class: 'row' },
+  const person = (name, words, k, label, run, aria, extra, tag, below) => h('div', { class: 'row' },
     h('div', { class: 'ficon' }, h('span', { class: 'dot', 'aria-hidden': 'true' })),
-    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), tag && h('span', { class: 'tag new' }, LTEXT.isNew), h('div', { class: 'rs' }, h('span', {}, words))),
+    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), tag && h('span', { class: 'tag new' }, LTEXT.isNew), h('div', { class: 'rs' }, h('span', {}, words)), below),
     h('div', { class: 'ract' }, extra, h('button', { class: 'link' + (label === 'remove' ? ' danger' : ''), type: 'button', data: { k }, 'aria-label': aria, onclick: run }, label)))
   // 0.9: whether this allowed bridge may play what this computer has downloaded (data-pad="no": the owner's own press)
   const streams = p => n.lends && h('label', { class: 'opt pstream', data: { pad: 'no' } },
@@ -10677,7 +10679,7 @@ function allowParts (n) {
     n.held > 0 && stopAsksLine(),
     h('h3', {}, NTEXT.allowed),
     n.pairs.length
-      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000) + (p.isNew && p.back ? ' · ' + backLine(p) : ''), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, [streams(p), p.isNew && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pn:' + p.pid, pad: 'no' }, 'aria-label': `${p.name} is mine`, onclick: () => sawPair(p) }, LTEXT.mine)], p.isNew)))
+      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000) + (p.isNew && p.back ? ' · ' + backLine(p) : ''), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, [streams(p), p.isNew && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pn:' + p.pid, pad: 'no' }, 'aria-label': `${p.name} is mine`, onclick: () => sawPair(p) }, LTEXT.mine)], p.isNew, W.can && fetchPart(p))))
       : h('p', { class: 'quietline' }, NTEXT.noOne),
     n.blocked.length > 0 && [h('h3', {}, NTEXT.blocked),
       h('div', { class: 'list' }, n.blocked.map(b => person(b.name, blockedLine(b), 'bl:' + b.bid, 'unblock', () => afterNearby(engine.nearby.unblock(b.bid)), 'Unblock ' + b.name)))]
@@ -10686,20 +10688,23 @@ function allowParts (n) {
 const afterNearby = p => N.reads.after(p).catch(e => toast(e.message, 'bad')).then(loadNearby)
 // The notice of a device that used a code, in the asking card's place.
 function drawNewPair (n) {
-  const sig = 'new' + JSON.stringify(n)
-  if (sig === N.prompt) return
-  N.prompt = sig
-  if (n.pid !== N.rid) { N.rid = n.pid; N.shownAt = performance.now(); $('#asksay').textContent = `${n.title}. ${n.text}` }
-  const had = askbar.querySelector('.askcard')
-  const fk = had?.contains(document.activeElement) ? document.activeElement.dataset.k : null
-  had?.remove()
-  const press = f => () => { if (pressOk(N.shownAt, performance.now())) f() }
-  askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': LTEXT.region, data: { pad: 'no' } },
+  askCard('new' + JSON.stringify(n), n.pid, `${n.title}. ${n.text}`, LTEXT.region, press => [
     h('p', { class: 'askt' }, n.title, n.count && h('span', { class: 'askn' }, n.count)),
     h('p', { class: 'askc' }, h('span', {}, h('span', { class: 'mono addr' }, n.ip), h('br'), n.text)),
     h('div', { class: 'askacts' },
       h('button', { class: 'btn', type: 'button', data: { k: 'new-mine' }, 'aria-label': `${n.name} is mine`, onclick: press(() => sawPair(n)) }, LTEXT.mine),
-      h('button', { class: 'btn sec', type: 'button', data: { k: 'new-remove' }, 'aria-label': 'Remove ' + n.name, onclick: press(() => askUnpair(n)) }, LTEXT.remove))))
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'new-remove' }, 'aria-label': 'Remove ' + n.name, onclick: press(() => askUnpair(n)) }, LTEXT.remove))])
+}
+/** Another card in that place. id: a new one says `said` to a screen reader, and a press counts only once it has stood a moment; pad: a remote may press it. */
+function askCard (sig, id, said, label, nodes, pad = false) {
+  if (sig === N.prompt) return
+  N.prompt = sig
+  if (id !== N.rid) { N.rid = id; N.shownAt = performance.now(); $('#asksay').textContent = said }
+  const had = askbar.querySelector('.askcard')
+  const fk = had?.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  had?.remove()
+  const press = f => () => { if (pressOk(N.shownAt, performance.now())) f() }
+  askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': label, data: pad ? null : { pad: 'no' } }, nodes(press)))
   if (fk) { const b = askbar.querySelector(`[data-k="${fk}"]`); if (b) b.focus({ preventScroll: true }); else askedFocus() }
 }
 // "it is mine": from here on this Mote asks that device too, where its claim offered that (connect.js)
@@ -10721,6 +10726,140 @@ function askUnpair (p) {
   confirmBox(NTEXT.removeAsk(p.name), [h('p', {}, both ? NTEXT.removeBoth : NTEXT.removeBody)], [{ label: 'remove', danger: true, run: () => afterNearby(engine.nearby.unpair(p.pid, both)).then(() => both && loadRemotes()) }])
 }
 
+/* ---- what other Motes ask this one to download (js/wants.js decides and words) ---- */
+// can: the bridge says that it can be asked (_wants); wait, fresh: as it said last; seen: how many of the fresh ones were
+// shown here, for a page that may not tell the bridge; goTo: "see" was pressed, and the list is not drawn yet
+const W = { can: false, wait: 0, fresh: 0, data: null, at: 0, loading: null, seen: 0, goTo: false, reads: newest(() => engine.wants.get()) }
+const ownPage = () => gateHere()?.editable === true
+const fetchRow = p => pairFetchRow(p, { own: ownPage(), way: wayOf(gateHere()) })
+const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
+
+engine.onWants(v => {
+  const c = countsOf(v)
+  if (W.can === !!c && (!c || (c.wait === W.wait && c.new === W.fresh))) return
+  W.can = !!c; W.wait = c?.wait || 0; W.fresh = c?.new || 0
+  if (W.fresh < W.seen) W.seen = 0
+  W.reads.changed()
+  if (c && (W.wait || W.fresh || W.data)) return loadWants()
+  if (!c) W.data = null
+  drawNearby()
+})
+function loadWants () {
+  W.at = Date.now()
+  W.loading ||= W.reads.load().then(j => { W.data = checkWants(j) }, () => {}).finally(() => { W.loading = null; drawWants() })
+  return W.loading
+}
+function drawWants () {
+  drawAsk()
+  if (!onSharing() || !C.state || !$('#modal').hidden) return
+  const box = document.getElementById('asked-list')
+  if (!box) { if (askedPart()) showBridges({ quiet: true }); return }
+  const fk = box.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  box.replaceChildren(...askedRows())
+  if (fk) box.querySelector(`[data-k="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true })
+  lookedAt()
+}
+// The list is on the screen: its notice goes, everywhere if this page may say so to the bridge.
+function lookedAt () {
+  const n = W.data?.new || 0
+  if (document.hidden || n <= W.seen) return
+  W.seen = n
+  if (ownPage()) changeWants(engine.wants.seen()); else drawAsk()
+}
+async function changeWants (p, said = '') {
+  try { W.data = checkWants(await W.reads.after(p)); if (said) toast(said) } catch (e) { toast(changeError(e.status ?? 0, e.message), 'bad'); await loadWants() }
+  drawWants()
+}
+
+// Under a connected device: may it ask this Mote to download, and what that means.
+function fetchPart (p) {
+  const m = fetchRow(p)
+  if (!m) return null
+  const no = !!m.locked
+  const tick = (k, box, change) => h('label', { class: 'opt' },
+    h('input', { type: 'checkbox', checked: box.on || null, disabled: no || null, data: { k: k + p.pid }, 'aria-label': `${box.label}: ${p.name}`, onchange: ev => setMay(p, change(ev.target.checked)) }), box.label)
+  return h('div', { class: 'pfetch', data: { pad: 'no' } },
+    tick('pf:', m.box, fetch => ({ fetch })),
+    h('p', { class: 'small' }, m.sentence),
+    m.more && h('div', { class: 'pmore' },
+      tick('pa:', m.more.ask, fetchAsk => ({ fetchAsk })),
+      h('label', { class: 'field proom' }, h('span', {}, m.more.room.label),
+        h('select', { data: { k: 'pq:' + p.pid }, disabled: no || null, 'aria-label': `${m.more.room.label}: ${p.name}`, onchange: ev => setMay(p, { fetchRoom: ev.target.value ? Number(ev.target.value) : null }) },
+          m.more.room.choices.map(c => h('option', { value: c.value, selected: c.value === m.more.room.value || null }, c.label))))),
+    no && h('p', { class: 'small' }, m.locked))
+}
+async function setMay (p, change) {
+  try {
+    N.data = checkNearby(await N.reads.after(engine.nearby.may(p.pid, change)))
+    if ('fetch' in change) { toast((change.fetch ? WANT_TEXT.allowed : WANT_TEXT.stopped)(p.name)); W.reads.changed(); loadWants() }
+  } catch (e) { toast(changeError(e.status ?? 0, e.message), 'bad'); await loadNearby() }
+  if (onSharing() && $('#modal').hidden) showBridges({ quiet: true })
+}
+
+function askedPart () {
+  if (!W.can) return null
+  if (!W.data && Date.now() - W.at >= 3000) loadWants()
+  if (!W.data?.rows.length && !W.data?.left.length && !N.data?.pairs.some(p => p.fetch)) return null
+  requestAnimationFrame(() => {
+    lookedAt()
+    const at = W.goTo && document.getElementById('asked')
+    if (at) { W.goTo = false; at.scrollIntoView({ block: 'start' }); at.focus({ preventScroll: true }) }
+  })
+  return h('section', { class: 'dsec', id: 'asked', tabindex: '-1', 'aria-label': WANT_TEXT.title }, h('h2', {}, WANT_TEXT.title), h('div', { id: 'asked-list' }, askedRows()))
+}
+function askedRows () {
+  const { rows = [], left = [] } = W.data || {}
+  const own = ownPage()
+  if (!rows.length && !left.length) return [h('p', { class: 'quietline' }, WANT_TEXT.none)]
+  const row = (id, name, line, fraction, acts) => h('div', { class: 'row want' },
+    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), h('div', { class: 'rs' }, h('span', {}, line)),
+      fraction != null && h('div', { class: 'meter nowmeter', role: 'presentation' }, h('i', { style: { width: (fraction * 100).toFixed(1) + '%' } }))),
+    acts.length > 0 && h('div', { class: 'ract', data: { pad: 'no' } }, acts.map(([k, label, run]) => h('button', { class: k === 'remove' ? 'link danger' : 'btn sm' + (k === 'allow' ? '' : ' sec'), type: 'button', data: { k: `w-${k}:${id}` }, 'aria-label': `${label}: ${name}`, onclick: run }, label))))
+  return [
+    !own && h('p', { class: 'small' }, WANT_TEXT.elsewhere),
+    h('div', { class: 'list' },
+      rows.map(l => {
+        const { words, press } = wantWords(l, { closed: gateClosed() })
+        const may = press.filter(k => own || k === 'play' || k === 'keep')
+        return row(l.rid, nameWords(l), whenLine(l, words), l.state === 'fetching' && l.total ? l.done / l.total : null, may.map(k => [k, k, () => wantAct(l, k)]))
+      }),
+      left.map(x => row(x.hash, x.name, `${WANT_TEXT.left} · ${fmtBytes(x.bytes)}`, null, own ? [['remove', 'remove', () => removeWant(x.hash, x.name, x.bytes)]] : [])))
+  ].filter(Boolean)
+}
+const removeWant = (id, name, bytes) => !bytes ? changeWants(engine.wants.remove(id), WANT_TEXT.removed)
+  : confirmBox(`remove ${name}?`, [h('p', {}, `${fmtBytes(bytes)} go from this Mote’s cache.`)], [{ label: 'remove', danger: true, padNo: true, run: () => changeWants(engine.wants.remove(id, true), WANT_TEXT.removed) }])
+async function wantAct (l, k) {
+  if (k === 'remove') return removeWant(l.rid, nameWords(l), goesWith(l))
+  if (k === 'no' || k === 'allow') return changeWants(engine.wants.answer(l.rid, k === 'allow'))
+  // kept or played it is the owner's: it goes into the library, as anything he opens
+  if (!lib.has(l.hash)) lib.upsert(l.hash, { n: l.name || l.said })
+  if (k === 'play') { location.hash = href.torrent(l.hash); return }
+  const files = cacheTorrent(l.hash)?.files || []
+  const idxs = files.flatMap((f, i) => f.asked === true ? [i] : [])
+  await (idxs.length ? setModes(l.hash, idxs, 'keep') : setMode(l.hash, null, 'keep'))
+  W.reads.changed(); loadWants()
+}
+
+// The question of a device whose owner wants to be asked each time, and the notice that something began.
+function drawWant (q) {
+  askCard('want' + JSON.stringify(q), 'w' + q.rid, `${q.title}. ${q.said}. ${q.size}`, WANT_TEXT.region, press => [
+    h('p', { class: 'askt' }, q.title, q.more && h('span', { class: 'askn' }, q.more)),
+    h('p', { class: 'askc' }, h('span', {}, [q.said, q.size].filter(Boolean).join(' · '), q.later && [h('br'), q.later], !q.buttons.length && [h('br'), WANT_TEXT.answerThere])),
+    h('div', { class: 'askacts' },
+      q.buttons.map(k => h('button', { class: 'btn' + (k === 'no' ? ' sec' : ''), type: 'button', data: { k: 'want-' + k }, 'aria-label': `${k}: ${q.said}`, onclick: press(() => changeWants(engine.wants.answer(q.rid, k === 'allow'))) }, k)),
+      q.more && h('button', { class: 'link', type: 'button', data: { k: 'want-see' }, onclick: seeWants }, WANT_TEXT.see))])
+}
+function drawBegan (n) {
+  askCard('began' + JSON.stringify(n), 'began', `${n.title}. ${n.text}`, WANT_TEXT.region, () => [
+    h('p', { class: 'askt' }, n.title),
+    h('div', { class: 'askacts' }, h('span', { class: 'small' }, n.text), h('button', { class: 'btn sec sm', type: 'button', data: { k: 'want-see' }, onclick: seeWants }, WANT_TEXT.see))], true)
+}
+function seeWants () {
+  W.goTo = true
+  if (onSharing()) return showBridges({ quiet: true })
+  location.hash = href.devices('sharing')
+}
+
 // The question itself, over any view, the theater and any dialog: a child of the body, since inside the
 // theater it would lie under a dialog. It never takes the focus and never pauses anything; Tab reaches
 // it from a dialog and from the theater (ui.js trapFocus).
@@ -10731,9 +10870,14 @@ function askedFocus () {
 }
 function drawAsk () {
   const p = promptOf(N.data, { fullscreen: !!document.fullscreenElement })
+  const film = !theater.hidden; const fullscreen = !!document.fullscreenElement
+  const q = !p && W.can && questionOf(W.data, { fullscreen, own: ownPage(), closed: !!gateClosed() })
+  if (q) return drawWant(q)
   // a new device's notice waits for a question, and for a film: it stays until it is answered, so it must not lie over one
   // what this page is about to say itself needs no notice
   if (!p && theater.hidden) { const n = newPairNotice(N.data && { pairs: N.data.pairs.filter(x => x.via || !(CN.claiming || CN.shown === x.pid)) }); if (n) return drawNewPair(n) }
+  const began = !p && W.can && noticeOf(W.data, { fullscreen, film, seen: W.seen })
+  if (began) return drawBegan(began)
   const sig = JSON.stringify(p)
   if (sig === N.prompt) return
   N.prompt = sig

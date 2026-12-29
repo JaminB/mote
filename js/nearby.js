@@ -4,6 +4,7 @@
 // Names come from other computers on the network: they are read strictly, cleaned, and always drawn as
 // text. The page never gives the bridge an address: it asks by the id a search returned.
 import { cleanName, isPrivate, day, ago } from './remotes.js'
+import { ROOMS } from './wants.js'
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined
 const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -29,6 +30,9 @@ function each (json, key, max, read) {
 // a name that has nothing to show is replaced by the address
 const named = (get, at) => cleanName(typeof get('name') === 'string' ? get('name').slice(0, 256) : '') || at
 
+// what it may ask this Mote to download (0.11, wants.js): off, with no question and no limit where nothing is said
+const asks = get => ({ fetch: get('fetch') === true, fetchAsk: get('fetchAsk') === true, fetchRoom: ROOMS.includes(get('fetchRoom')) ? get('fetchRoom') : null })
+
 /** GET /nearby -> the model, or null when this bridge does not do this (before 0.7, or no data directory). */
 export function checkNearby (json) {
   if (!plain(json) || own(json, 'available') !== true) return null
@@ -47,7 +51,7 @@ export function checkNearby (json) {
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
-      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true }
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get) }
     }),
     blocked: each(json, 'blocked', 32, get => {
       const bid = BID(get('bid'))
