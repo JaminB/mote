@@ -90,6 +90,7 @@ struct Inner {
     /// A plugin wanted to use it since this was last asked.
     used: AtomicBool,
     again: Arc<tokio::sync::Notify>,
+    doubt: Arc<tokio::sync::Notify>,
     /// When a proxy was tried out last.
     tries: tokio::sync::Mutex<Vec<super::clock::Moment>>,
 }
@@ -105,6 +106,13 @@ pub struct Watched {
     /// The owner set it just now: if it was caught before, it is asked again without a press. It goes with the proxy and
     /// not through `again`, which the watch before this one could still take for itself.
     pub ask: bool,
+}
+
+impl Watched {
+    /// Is it the one that the session was made for? Only then is the session's address its own.
+    pub fn at_start(&self) -> bool {
+        self.n == 1
+    }
 }
 
 struct Now {
@@ -213,14 +221,16 @@ fn marked(now: &Now) -> Option<Record> {
     let Loaded::Set(r) = &now.record else {
         return None;
     };
-    let (Hold::Proxy(p), Some(told)) = (&r.hold, now.proxy) else {
+    let Hold::Proxy(p) = &r.hold else {
         return None;
     };
+    // the watch may have begun anew since it was found: what is still to be written stands in the record here
+    let told = now.proxy.unwrap_or(Told::NOTHING);
     let (tampered, suspect) = match told.now {
         ProxyNow::Tampered => (p.tampered.or_else(|| Some(crate::api::now())), None),
         ProxyNow::Suspect => (None, told.suspect),
         ProxyNow::Ok(_) => (None, None),
-        _ => return None,
+        _ => (p.tampered, p.suspect),
     };
     let same = (tampered, suspect) == (p.tampered, p.suspect);
     (!same || !now.saved).then(|| Record {
@@ -279,6 +289,7 @@ impl Gate {
                 ask: false,
             })),
             tries: Default::default(),
+            doubt: Default::default(),
             proxies: AtomicU64::new(1),
             used: AtomicBool::new(false),
             again: Default::default(),
@@ -343,6 +354,11 @@ impl Gate {
         if self.0.proxy.borrow().as_ref().is_some_and(|p| p.n == w.n) {
             self.show(&mut now, |now| {
                 now.proxy = Some(told);
+                // at once, and written later (`mark`): whoever has the file first takes the record from here
+                if let (Some(r), true) = (marked(now), self.own().is_some()) {
+                    now.record = Loaded::Set(r);
+                    now.saved = false;
+                }
                 self.turn(now);
             });
         }
@@ -374,7 +390,24 @@ impl Gate {
             return None;
         }
         last.push(now);
-        Some(proxied::try_out(&Here::TRY, p, own_ports).await)
+        let t = proxied::try_out(&Here::TRY, p, own_ports).await;
+        self.tried(p, &t);
+        Some(t)
+    }
+
+    /// A try that caught the proxy in use: its watch asks both sites now, and not when the next check is due. The try
+    /// alone closes nothing, since a wrong login or the owner's own test is no word about what runs.
+    fn tried(&self, p: &Proxy, t: &Tried) {
+        let now = self.0.now.lock().unwrap();
+        let used = watched(&now.record).is_some_and(|o| (&o.host, o.port) == (&p.host, p.port));
+        if used && t.caught() {
+            self.0.doubt.notify_one();
+        }
+    }
+
+    /// Something else than the watch caught the proxy in use.
+    pub fn doubt(&self) -> Arc<tokio::sync::Notify> {
+        self.0.doubt.clone()
     }
 
     /// From before `prove` until it is stored or refused.
@@ -640,11 +673,17 @@ impl Gate {
             now.saved = false;
             return Err(No::Overtaken);
         }
+        // the watch may have found something while it was written, which the file does not say
+        let mut counts = new.clone();
+        if let Hold::Proxy(p) = &new.hold {
+            counts.hold = Hold::Proxy(with_marks_of(p, &now.record));
+        }
+        let saved = saved && counts == new;
         self.show(&mut now, |now| now.saved = saved);
         if !closes {
             self.0.pressed.store(true, Ordering::SeqCst);
             now.owed = false;
-            self.set(&mut now, Loaded::Set(new));
+            self.set(&mut now, Loaded::Set(counts));
         }
         Ok(())
     }
@@ -2293,6 +2332,97 @@ mod tests {
         let g = Gate::with(set(false, proxy()), &Settings::default());
         g.told(ProxyNow::Suspect);
         assert_eq!(g.full(true)["proxy"]["check"], "caught", "not written yet");
+    }
+
+    #[test]
+    fn a_finding_not_written_yet_survives_a_new_set_and_a_stop() {
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let caught = Told {
+            suspect: Some(1),
+            ..Told::now(ProxyNow::Suspect)
+        };
+        let marks = |d: &Tmp| match record::read(&d.0) {
+            Loaded::Set(Record {
+                hold: Hold::Proxy(p),
+                ..
+            }) => p.suspect,
+            _ => panic!(),
+        };
+        for stop in [false, true] {
+            let d = Tmp::new(&format!("late-mark-{stop}"));
+            let g = at(&d);
+            g.change(&Ask::Proxy(p.clone())).unwrap();
+            let w = g.proxy().borrow().clone().unwrap();
+            g.learned(&w, caught);
+            // this one gets the file before `mark`
+            if stop {
+                g.change(&Ask::Stop(true)).unwrap();
+            } else {
+                g.change(&Ask::Proxy(p.clone())).unwrap();
+            }
+            g.mark();
+            if stop {
+                g.change(&Ask::Stop(false)).unwrap();
+            }
+            assert_eq!(marks(&d), Some(1), "stop: {stop}");
+        }
+        // found while a record without it was being written, by a stop as by a new set
+        for closes in [false, true] {
+            let d = Tmp::new(&format!("mark-under-{closes}"));
+            let g = at(&d);
+            g.change(&Ask::Proxy(p.clone())).unwrap();
+            let before = Record {
+                stop: false,
+                hold: Hold::Proxy(p.clone()),
+            };
+            let w = g.proxy().borrow().clone().unwrap();
+            if closes {
+                // as in `keep`: it counts, is written, and then this comes
+                record::save(&d.0, &before).unwrap();
+                g.learned(&w, caught);
+            } else {
+                g.learned(&w, caught);
+                g.keep(&d.0, before, false, u64::MAX).unwrap();
+                g.anew(&mut g.0.now.lock().unwrap(), true);
+            }
+            assert!(marks(&d).is_none() && g.full(true)["saved"] == false);
+            assert!(g.unmarked() && g.closed());
+            g.mark();
+            assert!(marks(&d) == Some(1) && g.full(true)["saved"] == true && !g.unmarked());
+        }
+    }
+
+    /// The watch is asked, not told: it closes by what it finds itself.
+    #[tokio::test]
+    async fn a_try_that_catches_the_proxy_in_use_makes_its_watch_look() {
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let g = Gate::with(set(false, proxy()), &Settings::default());
+        let tried = |check| Tried {
+            answers: "yes",
+            login: "ok",
+            check,
+            at: None,
+        };
+        let other_login = Proxy {
+            login: None,
+            ..p.clone()
+        };
+        let other = Proxy {
+            port: p.port + 1,
+            ..p.clone()
+        };
+        for (of, check, asked) in [
+            (&p, "failed", true),
+            (&other_login, "one-failed", true),
+            (&p, "pass", false),
+            (&p, "unknown", false),
+            (&other, "failed", false),
+        ] {
+            g.tried(of, &tried(check));
+            let doubt = g.doubt();
+            let got = tokio::time::timeout(Duration::ZERO, doubt.notified()).await;
+            assert_eq!(got.is_ok(), asked, "{check}");
+        }
     }
 
     #[test]

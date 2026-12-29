@@ -1512,7 +1512,7 @@ that cannot be read; one that only failed to be read for a moment is read again 
 was done), `not-yet` (a VPN), `no-proxy` (nothing to check again: none is set, or all is stopped by hand), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped all the same (`saved` is `false`; the same body again tries to write it).
 The next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
-the empty `gate.held` could be written: then the stop ends with this run. Over a proxy `gate.held` stands already, so there the stop goes
+the empty `gate.held` could be written (over a proxy: the empty `gate.stop`): then the stop ends with this run. Over a proxy `gate.held` stands already, so there the stop goes
 into an empty `gate.stop`: that is as good as written (`200`, `saved` is `true`, the next start says `stopped`). After any other body nothing was opened. Going on needs no
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
 if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
@@ -1536,12 +1536,15 @@ When it is stored the way closes (`starting`), the watch proves the proxy, and t
 `POST /{token}/gate/test` with the same body does only that try, stores nothing and answers `200` with those four fields. For both: `403` as above, and `429` `busy`
 while another try runs or after six in a minute.
 
-**Behind a proxy** torrents and plugin requests go through it and nowhere else, over TCP: no DHT, no local discovery, no incoming connections, no `udp:` trackers.
+**Behind a proxy** torrents and plugin requests go through it and nowhere else, over TCP: no DHT, no local discovery, no incoming connections, no `udp:` trackers,
+and none whose name is one of a home network (`.lan`, `.local` and the like).
 Trackers are the torrent's own `http` and `https` ones and, unless it is private, five built-in ones and up to eight of the maintained list. `POST /health` answers
 `503`. When the proxy is gone, everything stops; nothing ever goes direct until `{"off": true}`. It is greeted every 30 s while something runs (three misses close, one
 answer opens) and checked at the start and every 15 to 30 minutes. One failed check closes; two sites that fail are written into the record, and so is one,
 and after a restart too only a check that passes opens again. Setting the same host and port once more keeps that mark
-(also with another login) and has it checked at once; `off` forgets it with the proxy. The proxy's own name, updates, the tracker list, other Motes and devices at home do not go through it.
+(also with another login) and has it checked at once; `off` forgets it with the proxy. Marks go by the host as it was typed: the same proxy as a number
+in place of its name is another one, and comes in without them. A try (`PUT` or `/gate/test`) that catches the proxy in use closes nothing itself, but has both
+sites asked at once by the check that does. **check again** looks the proxy's name up anew. The proxy's own name, updates, the tracker list, other Motes and devices at home do not go through it.
 The first direct run after one behind a proxy loads running torrents again so that they get their own `udp:` trackers back. If the index is lost during
 a run behind a proxy, a torrent's own `udp:` trackers are lost with it, since the engine never had them.
 

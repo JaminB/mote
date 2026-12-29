@@ -496,7 +496,8 @@ pub fn decide_trackers_by_form(
         _ if tracker_is_udp(t) => Some(false),
         Err(_) => Some(false),
         Ok(TrackerTarget::Addr(a)) => Some(tracker_addrs_ok(Some(&[a]), is_self)),
-        Ok(TrackerTarget::Name(..)) => Some(true),
+        // as a plugin's request: one of a home network would be answered by a proxy that is at home
+        Ok(TrackerTarget::Name(n, ..)) => Some(public_name(&n)),
     })
 }
 
@@ -859,6 +860,26 @@ mod tests {
     }
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn behind_a_proxy_a_trackers_name_has_to_look_public() {
+        let judge = |l: &[&str]| {
+            let l: Vec<String> = l.iter().map(|s| s.to_string()).collect();
+            decide_trackers_by_form(&l, &|_| false)
+        };
+        let home = [
+            "http://nas.local/announce",
+            "http://x.lan:8080/announce",
+            "https://router.home.arpa/announce",
+            "http://a.internal./announce",
+        ];
+        for t in home {
+            let d = judge(&[t]);
+            assert!(d.usable.is_empty() && d.refused == 1, "{t}");
+        }
+        let public = ["http://tracker.example.org/announce"];
+        assert_eq!(judge(&public).usable, public);
     }
 
     #[test]
