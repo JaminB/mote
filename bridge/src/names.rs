@@ -140,7 +140,7 @@ pub mod tests {
                     *seen += 1;
                     for l in std::fs::read_to_string(&p).unwrap().lines() {
                         let code = l.split("//").next().unwrap();
-                        for bad in ["lookup_host", "to_socket_addrs", "ToSocketAddrs"] {
+                        for bad in ["lookup_host", "socket_addrs", "ToSocketAddrs"] {
                             assert!(!code.contains(bad), "{}: {l}", p.display());
                         }
                     }

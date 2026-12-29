@@ -2530,11 +2530,13 @@ mod tests {
     /// `sources`, of the source directory `src`.
     fn sources_in(src: &Path) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
-        for f in std::fs::read_dir(src).unwrap() {
+        let gate = std::fs::read_dir(src.join("egress")).into_iter().flatten();
+        for f in std::fs::read_dir(src).unwrap().chain(gate) {
             let p = f.unwrap().path();
             if p.is_dir() {
-                // a module directory would be skipped: `store/` is read below, nothing else is
-                assert_eq!(p.file_name().unwrap(), "store", "{}", p.display());
+                // a module directory would be skipped: `store/` is read below, `egress/` here, nothing else is
+                let known = p == src.join("store") || p == src.join("egress");
+                assert!(known, "{}", p.display());
                 continue;
             }
             if p.extension() != Some(std::ffi::OsStr::new("rs")) {
@@ -2545,8 +2547,8 @@ mod tests {
             if let Some(t) = code.find("#[cfg(test)]modtests{") {
                 code.truncate(t);
             }
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            out.push((name, whole, code));
+            let name = p.strip_prefix(src).unwrap().to_str().unwrap();
+            out.push((name.replace('\\', "/"), whole, code));
         }
         let mut files: Vec<PathBuf> = std::fs::read_dir(src.join("store"))
             .unwrap()
@@ -2619,6 +2621,10 @@ mod tests {
         std::fs::write(d.join("a.rs"), "fn a() {}").unwrap();
         std::fs::write(d.join("store").join("mod.rs"), "async fn take_out() {}").unwrap();
         assert_eq!(sources_in(&d).len(), 2);
+        std::fs::create_dir_all(d.join("egress")).unwrap();
+        std::fs::write(d.join("egress").join("a.rs"), "fn b() {}").unwrap();
+        let names: Vec<_> = sources_in(&d).into_iter().map(|s| s.0).collect();
+        assert_eq!(names, ["a.rs", "egress/a.rs", "store"]);
         std::fs::write(d.join("store").join("mod.rs"), "fn other() {}").unwrap();
         assert!(
             std::panic::catch_unwind(|| sources_in(&d)).is_err(),
@@ -2681,7 +2687,7 @@ mod tests {
         assert_eq!(after_tests(&then), ["const X: u8 = 1;"], "not one after it");
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = 0;
-        for dir in [src.clone(), src.join("store")] {
+        for dir in [src.clone(), src.join("store"), src.join("egress")] {
             for f in std::fs::read_dir(dir).unwrap() {
                 let p = f.unwrap().path();
                 if p.extension() != Some(std::ffi::OsStr::new("rs")) {

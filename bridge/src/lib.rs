@@ -14,6 +14,7 @@ mod cache;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
 mod door;
 mod downloads;
+mod egress;
 // Here and below: parts that only the bridge's own updater uses.
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod fetch;
