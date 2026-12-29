@@ -25,8 +25,9 @@
 # All raised with the layer for networks beside BitTorrent (#293, step 1): its routes, limits and transfers; that run, plus 1 %.
 # All lowered with what only a network's driver needs left out for as long as there is none (#390); that run, plus 1 %. The first driver brings most of it back.
 # All raised with holding to a VPN (#376): the watch, the names asked through it, reading the adapters; that run, plus 1 %.
-mote-bridge-windows-x64.exe 6465034
-mote-bridge-macos.tar.gz 6386123
-mote-bridge-linux-x64.tar.gz 3772764
-mote-bridge-linux-arm64.tar.gz 3453581
-mote-bridge-android-arm64.tar.gz 4209294
+# All set anew with the login for networks (#293, step 6): its routes, the made-up names, the time limits for a silent server; that run, plus 1 %.
+mote-bridge-windows-x64.exe 6492959
+mote-bridge-macos.tar.gz 6422260
+mote-bridge-linux-x64.tar.gz 3788331
+mote-bridge-linux-arm64.tar.gz 3474527
+mote-bridge-android-arm64.tar.gz 4203639
