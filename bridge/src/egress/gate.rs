@@ -1460,8 +1460,7 @@ impl Gate {
     }
 }
 
-/// For the tests that need a session.
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 impl Gate {
     /// By a record of a VPN, where one can be held to. No look has found it yet.
     pub fn vpn_set(place: Place) -> Gate {
@@ -1506,7 +1505,11 @@ impl Gate {
         }
         assert_eq!(self.closed(), !there);
     }
+}
 
+/// For the tests that need a session.
+#[cfg(all(test, not(windows)))]
+impl Gate {
     /// The watch finds the proxy of `behind` good, or gone.
     pub fn proxy_says(&self, good: bool) {
         let at = self.0.made.opts.proxy.as_ref().unwrap().addr;

@@ -1,0 +1,234 @@
+// What a network is, as its driver states it: the only source of every sentence about risk (`GET /net/drivers`). Fixed in the
+// driver's code, the same for every owner. And the one table of what may be fetched.
+
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Can {
+    Search,
+    Browse,
+    Share,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Music,
+    Film,
+    Book,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sources {
+    Persons,
+    Servers,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(dead_code)] // all the page knows; the drivers here need not say each
+pub enum AccountKind {
+    None,
+    UserPass,
+    UrlUserPass,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum MadeUp {
+    Allowed,
+    Unsaid,
+    Against,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Chars {
+    /// Printable ASCII.
+    Ascii,
+    /// Letters, digits, `_`, `-`, `.`.
+    Word,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct NameForm {
+    pub min: usize,
+    pub max: usize,
+    pub chars: Chars,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Seen {
+    pub operator: &'static [&'static str],
+    pub others: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    pub searches_a_minute: Option<u32>,
+    /// Seconds a search waits for answers.
+    pub collect: Option<u32>,
+    pub sign_ins_a_day: Option<u32>,
+    pub same_address: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct TalkFacts {
+    pub direct: bool,
+    pub rooms: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Facts {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub rules: Option<&'static str>,
+    pub foreign: bool,
+    pub can: &'static [Can],
+    pub kinds: &'static [Kind],
+    pub shares: &'static [Kind],
+    pub sources: Sources,
+    pub account: AccountKind,
+    pub first_sign_in_makes_account: bool,
+    pub password_reset: bool,
+    pub one_place: bool,
+    pub one_answer: bool,
+    pub lists: bool,
+    pub name_form: Option<NameForm>,
+    pub unused_name_days: Option<u32>,
+    pub made_up_names: MadeUp,
+    pub clear_login: bool,
+    pub clear_data: bool,
+    pub checks: bool,
+    pub line: bool,
+    /// A file arrives from its start to its end only.
+    pub ordered: bool,
+    pub list_seen: bool,
+    pub sharers_first: bool,
+    pub seen: Seen,
+    pub limits: Limits,
+    /// The only names the driver dials by itself.
+    pub hosts: &'static [&'static str],
+    pub talk: TalkFacts,
+}
+
+impl Facts {
+    pub fn can(&self, c: Can) -> bool {
+        self.can.contains(&c)
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+const PICTURES: (&[&str], u64) = (&["jpg", "jpeg", "png", "webp"], 20 * MIB);
+/// The largest file of any kind: also for a row whose ending is of no kind, which is shown and never fetched.
+pub const LARGEST: u64 = 64 * GIB;
+
+/// A kind's endings, and how large a file with one may be.
+fn table(k: Kind) -> &'static [(&'static [&'static str], u64)] {
+    match k {
+        Kind::Music => &[
+            (
+                &[
+                    "mp3", "flac", "ogg", "opus", "m4a", "aac", "wav", "aiff", "aif", "ape", "wv",
+                    "alac", "wma", "mpc",
+                ],
+                2 * GIB,
+            ),
+            PICTURES,
+        ],
+        Kind::Film => &[
+            (&["mp4", "m4v", "mkv", "webm", "avi", "mov"], LARGEST),
+            (&["srt", "vtt", "ass"], 4 * MIB),
+            PICTURES,
+        ],
+        Kind::Book => &[
+            (&["m4b", "mp3", "m4a", "flac", "ogg", "opus"], 4 * GIB),
+            (&["epub", "pdf"], 512 * MIB),
+            PICTURES,
+        ],
+    }
+}
+
+/// The ending of a name: lower case, at most 8 letters and digits, else empty.
+pub fn ending(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, e))
+            if !stem.is_empty()
+                && (1..=8).contains(&e.len())
+                && e.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            e.to_ascii_lowercase()
+        }
+        _ => String::new(),
+    }
+}
+
+/// How large may a file with this name be on a network of these kinds? `None`: it is not fetched at all.
+pub fn largest(kinds: &[Kind], name: &str) -> Option<u64> {
+    let e = ending(name);
+    kinds
+        .iter()
+        .flat_map(|k| table(*k))
+        .filter(|(all, _)| all.contains(&e.as_str()))
+        .map(|(_, most)| *most)
+        .max()
+}
+
+/// A sound file by its ending, of whatever kind.
+pub fn sound(name: &str) -> bool {
+    let e = ending(name);
+    table(Kind::Music)[0].0.contains(&e.as_str()) || table(Kind::Book)[0].0.contains(&e.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ending_is_plain_and_short() {
+        for (n, e) in [
+            ("a.FLAC", "flac"),
+            ("a.b.mp3", "mp3"),
+            ("a", ""),
+            (".mp3", ""),
+            ("a.", ""),
+            ("a.toolongext", ""),
+            ("a.m p", ""),
+            ("a.é", ""),
+        ] {
+            assert_eq!(ending(n), e, "{n}");
+        }
+    }
+
+    #[test]
+    fn each_kind_has_its_endings_and_sizes() {
+        use Kind::*;
+        for (k, n, most) in [
+            (Music, "a.flac", Some(2 * GIB)),
+            (Music, "a.jpg", Some(20 * MIB)),
+            (Music, "a.m4b", None),
+            (Music, "a.mkv", None),
+            (Film, "a.mkv", Some(64 * GIB)),
+            (Film, "a.srt", Some(4 * MIB)),
+            (Film, "a.mp3", None),
+            (Book, "a.m4b", Some(4 * GIB)),
+            (Book, "a.epub", Some(512 * MIB)),
+            (Book, "a.srt", None),
+        ] {
+            assert_eq!(largest(&[k], n), most, "{k:?} {n}");
+            for bad in ["a.exe", "a.zip", "a", "a.html", "a.svg", "a.lnk"] {
+                assert_eq!(largest(&[k], bad), None, "{bad}");
+            }
+        }
+        // of several kinds the largest
+        assert_eq!(largest(&[Music, Book], "a.mp3"), Some(4 * GIB));
+        assert!(sound("a.m4b") && sound("a.wv") && !sound("a.jpg") && !sound("a.mp4"));
+    }
+}

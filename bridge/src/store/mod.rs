@@ -1008,6 +1008,17 @@ async fn register(
     Ok(h)
 }
 
+/// Is this the id of something from a network beside BitTorrent? By the index, or by the library's mirror when no torrent of that
+/// id is known here. Asked in every build: a library may come from a Mote that has networks.
+pub fn not_a_torrent(app: &App, h: &str) -> bool {
+    #[cfg(feature = "networks")]
+    if app.net.is_item(h) {
+        return true;
+    }
+    let known = app.store.entry(h).is_some();
+    !known && app.library.as_ref().is_some_and(|l| l.net_item(h))
+}
+
 /// The trackers for file details of a torrent that has none of its own: the usable ones of the public list, checked
 /// first only while none of them is known usable.
 async fn public_trackers(app: &App) -> Vec<String> {
@@ -1050,6 +1061,14 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 .as_id20()
                 .ok_or_else(|| Fail::BadRequest("magnet has no v1 info-hash".into()))?;
             let h = hex(id);
+            #[cfg(feature = "networks")]
+            if let Some(answer) = crate::net::api::instead(app, &h) {
+                return answer;
+            }
+            #[cfg(not(feature = "networks"))]
+            if not_a_torrent(app, &h) {
+                return Err(Fail::Conflict("net-item".into()));
+            }
             // Checked before librqbit sees any of them: it announces to a magnet's trackers
             // while it fetches metadata.
             let checked = checked_trackers(app, &h, &m.trackers).await;
@@ -1765,6 +1784,12 @@ pub fn state_json(app: &App) -> Value {
         used += cached_of(&p.0, &e);
         torrents.push(torrent_json_of(app, &hx, &e, h.as_ref(), p));
     }
+    #[cfg(feature = "networks")]
+    {
+        let (items, bytes) = app.net.state();
+        torrents.extend(items);
+        used += bytes;
+    }
     json!({
         "cache": {
             "dir": app.store.dirs.cache.display().to_string(),
@@ -1928,6 +1953,8 @@ pub async fn tick(app: &App) {
             app.store.forget_runtime(id, Gone::Torrent);
         }
         app.store.activity.lock().unwrap().clear();
+        #[cfg(feature = "networks")]
+        app.net.forget_all();
         return;
     }
     app.pull
@@ -1954,6 +1981,16 @@ pub async fn tick(app: &App) {
                 asked::clear_part(app, &hx).await;
                 continue;
             }
+            #[cfg(feature = "networks")]
+            if app.net.is_item(&hx) {
+                if app
+                    .net
+                    .evict(&hx, &|h, i| crate::net::api::watched(app, h, i))
+                {
+                    logln!("Cache over its limit: evicting {hx}");
+                }
+                continue;
+            }
             logln!("Cache over its limit: evicting {hx}");
             if let Err(e) = drop_cache_locked(app, &hx).await {
                 elogln!("cache: evicting {hx}: {}", e.logged());
@@ -1977,7 +2014,7 @@ pub(super) struct Row {
     pub watched: bool,
 }
 
-/// Every loaded torrent. What a request made warm pins nothing (`cache::unasked`).
+/// Every loaded torrent, and every item of a network. What a request made warm pins nothing (`cache::unasked`).
 pub(super) fn cache_rows(app: &App) -> Vec<Row> {
     let alive = page_alive(app);
     let asked = asked::now_asked(app);
@@ -2011,7 +2048,31 @@ pub(super) fn cache_rows(app: &App) -> Vec<Row> {
             hx,
         })
     };
-    all.into_iter().filter_map(row).collect()
+    #[allow(unused_mut)]
+    let mut rows: Vec<Row> = all.into_iter().filter_map(row).collect();
+    // The owner's, all of them: no request is for one, and the bridge keeps no mark of what was watched of it. So it counts,
+    // and never goes for what another Mote asked for.
+    #[cfg(feature = "networks")]
+    {
+        let sizes = app.net.sizes(&|h, i| crate::net::api::watched(app, h, i));
+        rows.extend(
+            sizes
+                .into_iter()
+                .filter_map(|(hx, bytes, last_used, pinned)| {
+                    Some(Row {
+                        id: Id20::from_str(&hx).ok()?,
+                        bytes,
+                        last_used,
+                        pinned,
+                        saving: false,
+                        asked: crate::cache::Asked::No,
+                        watched: false,
+                        hx,
+                    })
+                }),
+        );
+    }
+    rows
 }
 
 pub(super) fn items_of(rows: &[Row]) -> Vec<CacheItem<'_>> {
@@ -2657,19 +2718,33 @@ mod tests {
         assert_eq!(n, 2, "info_json and housekeeping only");
     }
 
+    /// The source directories but `store/`: each module's, and one for each network driver.
+    fn source_dirs(src: &Path) -> Vec<PathBuf> {
+        let drivers = src.join("net").join("drivers");
+        let of_driver = std::fs::read_dir(&drivers).into_iter().flatten().flatten();
+        let mut out = vec![src.into(), src.join("egress"), src.join("net")];
+        out.extend(of_driver.map(|f| f.path()).filter(|p| p.is_dir()));
+        out.push(drivers);
+        out.retain(|d| d.is_dir());
+        out
+    }
+
     /// `sources`, of the source directory `src`.
     fn sources_in(src: &Path) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
-        let gate = std::fs::read_dir(src.join("egress")).into_iter().flatten();
-        for f in std::fs::read_dir(src).unwrap().chain(gate) {
+        let dirs = source_dirs(src);
+        for f in dirs.iter().flat_map(|d| std::fs::read_dir(d).unwrap()) {
             let p = f.unwrap().path();
             if p.is_dir() {
-                // a module directory would be skipped: `store/` is read below, `egress/` here, nothing else is
-                let known = p == src.join("store") || p == src.join("egress");
+                // a module directory would be skipped: `store/` is read below, those of `source_dirs` here, nothing else is
+                let known = p == src.join("store") || dirs.contains(&p);
                 assert!(known, "{}", p.display());
                 continue;
             }
-            if p.extension() != Some(std::ffi::OsStr::new("rs")) {
+            // the networks' tests stand in files of their own
+            let name = p.file_name().unwrap().to_str().unwrap();
+            let tests = p.starts_with(src.join("net")) && name.ends_with("tests.rs");
+            if tests || p.extension() != Some(std::ffi::OsStr::new("rs")) {
                 continue;
             }
             let whole = squeeze(&std::fs::read_to_string(&p).unwrap());
@@ -2755,17 +2830,27 @@ mod tests {
         std::fs::write(d.join("egress").join("a.rs"), "fn b() {}").unwrap();
         let names: Vec<_> = sources_in(&d).into_iter().map(|s| s.0).collect();
         assert_eq!(names, ["a.rs", "egress/a.rs", "store"]);
+        let driver = d.join("net").join("drivers").join("x");
+        std::fs::create_dir_all(&driver).unwrap();
+        std::fs::write(driver.join("mod.rs"), "fn c() {}").unwrap();
+        std::fs::write(d.join("net").join("some_tests.rs"), "fn t() {}").unwrap();
+        let names: Vec<_> = sources_in(&d).into_iter().map(|s| s.0).collect();
+        let all = ["a.rs", "egress/a.rs", "net/drivers/x/mod.rs", "store"];
+        assert_eq!(names, all);
         std::fs::write(d.join("store").join("mod.rs"), "fn other() {}").unwrap();
         assert!(
             std::panic::catch_unwind(|| sources_in(&d)).is_err(),
             "no take_out"
         );
         std::fs::write(d.join("store").join("mod.rs"), "async fn take_out() {}").unwrap();
-        std::fs::create_dir_all(d.join("net")).unwrap();
-        assert!(
-            std::panic::catch_unwind(|| sources_in(&d)).is_err(),
-            "net/ skipped"
-        );
+        for other in ["other", "net/other", "net/drivers/x/other"] {
+            std::fs::create_dir_all(d.join(other)).unwrap();
+            assert!(
+                std::panic::catch_unwind(|| sources_in(&d)).is_err(),
+                "{other}/ skipped"
+            );
+            std::fs::remove_dir(d.join(other)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2817,7 +2902,7 @@ mod tests {
         assert_eq!(after_tests(&then), ["const X: u8 = 1;"], "not one after it");
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = 0;
-        for dir in [src.clone(), src.join("store"), src.join("egress")] {
+        for dir in source_dirs(&src).into_iter().chain([src.join("store")]) {
             for f in std::fs::read_dir(dir).unwrap() {
                 let p = f.unwrap().path();
                 if p.extension() != Some(std::ffi::OsStr::new("rs")) {

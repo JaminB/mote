@@ -33,7 +33,7 @@ describe('scripts/no-updater.mjs', () => {
     for (const m of all) expect(missing(Buffer.from(all.filter(x => x !== m).join('\0')))).toHaveLength(1)
   })
   it('the desktop bridges are built with it, and the release looks before it hands them on', () => {
-    expect(read('bridge/Cargo.toml')).toMatch(/^default = \["self-update"\]$/m)
+    expect(read('bridge/Cargo.toml')).toMatch(/^default = \["self-update", "networks"\]$/m)
     const w = read('.github/workflows/bridge-release.yml')
     const builds = w.match(/^ +cargo (?:ndk .*)?build .*$/gm)
     expect(builds.length).toBeGreaterThanOrEqual(5)
