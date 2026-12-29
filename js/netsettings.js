@@ -6,6 +6,7 @@
 import { appearing, saidAt } from './networks.js'
 import { NET_ID } from './netitem.js'
 import { GATE_TEXT, whyWords } from './gate.js'
+import { isolate } from './format.js'
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const STATES = ['off', 'signed-out', 'connecting', 'ready', 'refused', 'stopped']
@@ -26,7 +27,7 @@ export function readNets (answer) {
     whyUser: nameOf(n.whyUser),
     since: secs(n.since),
     retryAt: secs(n.retryAt),
-    account: isObj(n.account) ? { kind: KINDS.includes(n.account.kind) ? n.account.kind : null, user: nameOf(n.account.user) } : null,
+    account: isObj(n.account) ? { kind: KINDS.includes(n.account.kind) ? n.account.kind : null, user: nameOf(n.account.user), waits: n.account.accepted === false } : null,
     saved: n.share?.saved !== false,
     shares: n.on && n.share?.on === true
   }))
@@ -86,6 +87,11 @@ export const NETSET_TEXT = {
   more: name => `what ${name} and the others there can see`,
   keeps: 'The bridge keeps the login on this computer, as plain text. This page forgets the password as soon as it is sent.',
   asking: 'Asking the bridge…',
+  cancel: 'cancel',
+  cancelling: 'Stopping it…',
+  cancelled: name => `Mote stopped. ${name} may have got the login before that. You are signed out there now.`,
+  cancelledOn: name => `Mote stopped. ${name} is off.`,
+  notCancelled: name => `The bridge did not say that it stopped, so it may still sign in. The row of ${name} says how it stands.`,
   typeName: 'Type a name.',
   typePass: 'Type the password.',
   badPass: 'A password has at most 128 characters, fewer with accents or signs, and no line breaks.',
@@ -103,6 +109,7 @@ export const NETSET_TEXT = {
   fresh: 'A new name each time Mote starts. There is no password to show.',
   own: 'An account of your own. Mote does not show its password.',
   forgot: 'Forgotten on this computer.',
+  deleted: 'Deleted on this computer.',
   notForgotten: 'You are signed out and the bridge no longer uses this account, but it could not delete it: it is still in a file on this computer. The bridge tries again at its next start.',
   out: name => `Signed out of ${name}. Its account stays on this computer.`
 }
@@ -119,8 +126,8 @@ const formWords = f => f?.nameForm ? `A name there has ${f.nameForm.min} to ${f.
 /** The refusal of a sign-in. own: may names be said here? */
 function refusedWords (n, { own, left }) {
   const { why, whyUser, account } = n.now
-  const who = (own && whyUser) || 'this name'
-  const before = own && whyUser && account?.user && account.user !== whyUser ? ` The account before, ${account.user}, is still kept.` : ''
+  const who = (own && whyUser && isolate(whyUser)) || 'this name'
+  const before = own && whyUser && account?.user && account.user !== whyUser ? ` The account before, ${isolate(account.user)}, is still kept.` : ''
   const say = {
     'wrong-password': () => (n.facts.oneAnswer ? `${n.name} did not take ${who} with this password, and does not say which of the two is wrong.` : `${n.name} did not take the password for ${who}.`) + (n.facts.firstSignInMakesAccount ? ' If the name is new, somebody else has it.' : ''),
     'bad-name': () => `${n.name} does not take a name such as ${who}. ${formWords(n.facts)}`,
@@ -157,20 +164,20 @@ export function netRow (n, at) {
   const saved = s.saved ? '' : s.on ? T.notSavedOn : T.notSavedOff
   const left = s.retryAt === null ? 0 : s.retryAt - now
   if (login && !s.account && ['off', 'signed-out'].includes(s.state)) {
-    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind], [sheet, !s.saved && own && act('forget', T.deleteIt)])
+    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind], [sheet, !s.saved && own && act('delete', T.deleteIt)])
   }
   if (s.state === 'off') return row('off', [login ? T.signedOut : T.isOff, saved], [login ? act('on', T.signIn) : act('signin', T.turnOn), account])
   if (s.state === 'stopped') return row('stopped', [beside(stoppedWords(gate)), saved], [gate && (gate.why === 'choose' && gate.editable ? act('choose', GATE_TEXT.chooseHow) : act('gate', T.traffic)), out, account])
   if (s.state === 'connecting') {
     if (s.why) return row('missing', [`${n.name} ${s.why === 'full' ? 'is full' : 'does not answer'}. Mote tries again ${dueWords(left)}.`, saved], [act('again', T.again), out, account])
-    return row('checking', [!login ? 'Connecting.' : s.account?.kind === 'fresh' && !s.account.user ? 'Signing in with a new name.' : own && s.account?.user ? `Signing in as ${s.account.user}.` : 'Signing in.', saved], [out, account])
+    return row('checking', [!login ? 'Connecting.' : s.account?.kind === 'fresh' && !s.account.user ? 'Signing in with a new name.' : own && s.account?.user ? `Signing in as ${isolate(s.account.user)}.` : 'Signing in.', saved], [out, account])
   }
   if (s.state === 'ready') {
-    const as = own && s.account?.user ? `Signed in as ${s.account.user}${s.account.kind === 'fresh' ? ', a new name since the bridge started' : ''}.` : 'Signed in.'
+    const as = own && s.account?.user ? `Signed in as ${isolate(s.account.user)}${s.account.kind === 'fresh' ? ', a new name since the bridge started' : ''}.` : 'Signed in.'
     return row('works', [login ? as : T.noAccount, saved], [out, account])
   }
   if (s.state === 'refused') {
-    const mayTry = s.account && s.why !== 'too-many-names'
+    const mayTry = (s.account || !login) && s.why !== 'too-many-names'
     return row('missing', [refusedWords(n, { own, left }), own === false && !s.account && T.elsewhere, saved], [mayTry && act('again', T.again), sheet && { ...sheet, label: T.other }, out, account])
   }
   return row('missing', T.unread)
@@ -230,11 +237,14 @@ export function loginBody (kind, typed, f) {
   return { body: { kind, share: false, user, pass } }
 }
 /**
- * How the sign-in that was just sent stands. floor: `since` of the first answer after it was taken: what says less is from before.
- * -> { is: 'wait' | 'ready' | 'later' | 'no', text }
+ * How the sign-in that was just sent stands. floor: `since` of the first answer after it was taken: what says less is from before, and
+ * without one (null) nothing is known yet. as: the login that was sent, { kind, user }, null for a network without one.
+ * -> { is: 'wait' | 'ready' | 'later' | 'no' | 'other': the bridge is at another login by now, text }
  */
-export function outcomeOf (n, floor, at) {
-  if (!n?.now || (floor !== null && n.now.since !== null && n.now.since < floor)) return { is: 'wait', text: T.asking }
+export function outcomeOf (n, floor, at, as = null) {
+  if (!n?.now || floor === null || (n.now.since !== null && n.now.since < floor)) return { is: 'wait', text: T.asking }
+  const { state, account, whyUser } = n.now
+  if (as && ((state === 'ready' && (account?.kind !== as.kind || (as.user && account.user !== as.user))) || (state === 'refused' && as.user && whyUser && whyUser !== as.user))) return { is: 'other', text: '' }
   const r = netRow(n, { ...at, own: true })
   return { is: { works: 'ready', checking: 'wait' }[r.state] || (n.now.state === 'connecting' || n.now.state === 'stopped' ? 'later' : 'no'), text: r.words }
 }
@@ -250,7 +260,10 @@ export function netError (err, n, { what = 'signin', gate = null } = {}) {
   if (!status) return say(what === 'signin' ? 'The bridge did not answer, so this page does not know whether it signs in. Its row says so once the bridge answers.' : 'The bridge did not answer. Try again.')
   if (status === 403) return say(T.elsewhere)
   if (status === 429) return say(`That was pressed too often. Try again ${dueWords(retry || 60)}.`)
-  if (message === 'too-many-waiting') return say(`Eight names that Mote made still wait for an answer from ${n.name}, and it makes no more until one is answered. Try the last one again, sign in with an account you have, or forget them all.`, act('again', T.again), act('forget', T.forgetAll))
+  if (message === 'too-many-waiting') {
+    const last = n.now?.account?.kind === 'kept' && n.now.account.waits
+    return say(`Eight names that Mote made still wait for an answer from ${n.name}, and it makes no more until one is answered. ${last ? 'Try the last one again, sign' : 'Sign'} in with an account you have, or forget them all.`, ...(last ? [act('again', T.again)] : []), act('forget', T.forgetAll))
+  }
   if (message === 'not-saved') return what === 'forget' ? say(T.notForgotten, act('forget', T.again)) : say(`The bridge could not write to its folder, or not read what is saved there, so it sent nothing to ${n.name}. Look whether the disk is full, then try again.`)
   if (message === 'stopped') return say(`${stoppedWords(gate)} Nothing was sent to ${n.name}.`)
   if (message === 'cache-off') return say('This bridge keeps nothing in this run, so it cannot keep a password it makes. Choose another way to sign in.')
@@ -270,8 +283,9 @@ export function accountModel (n) {
   if (!a || !n.facts) return null
   return { title: n.name, user: a.user, text: T[a.kind] || '', mayShow: a.kind === 'kept' }
 }
-/** What is said before a login is forgotten. all: also those that wait for an answer. */
+/** What is said before a login is forgotten. all: also those that wait for an answer; 'left': only what may still lie in the file, with nobody signed in. */
 export function forgetModel (n, all = false) {
+  if (all === 'left') return { title: 'delete what is saved?', lines: [`The bridge deletes every login for ${n.name} that is still in its file on this computer. The accounts themselves stay at ${n.name}.`], yes: 'delete', done: T.deleted }
   const kept = all || n.now?.account?.kind === 'kept'
   return {
     title: all ? 'forget all these names?' : 'forget this account?',
@@ -280,7 +294,8 @@ export function forgetModel (n, all = false) {
       kept && !n.facts?.passwordReset && 'Nobody can bring back a password that Mote made. If you want to keep the name, show the password first and write it down.',
       n.now?.account?.kind !== 'fresh' && `The account itself stays at ${n.name}: Mote cannot delete it there.`
     ].filter(Boolean),
-    yes: 'forget'
+    yes: 'forget',
+    done: T.forgot
   }
 }
 

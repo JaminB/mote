@@ -144,6 +144,7 @@ Only the ways that network allows are there. Nothing is sent before you press **
 
 - **sign out** or **turn off** ends it at once. The account stays, and **sign in** in the row brings it back.
 - **account** shows the name. **show the password** is there for a name that Mote made the password for; it hides again after half a minute, and when you close the screen or go to another tab. **use another account** opens the sign-in again. **forget this account** deletes the login from this computer. The account itself stays at the network.
+- While a sign-in waits for its answer, **cancel** ends it. The network may have got the login before that.
 - When a sign-in is refused, the row says why. The account you used before is kept until the network takes the new one.
 - When a network does not answer, Mote tries again by itself, and the row says when. **try again** does it at once.
 - While [all torrent traffic is stopped](#stopping-all-torrent-traffic), or your VPN or proxy is not there, networks are stopped too, and the row says why. A network cannot go through a proxy or be held to a VPN yet: with either one set, it stays stopped.
