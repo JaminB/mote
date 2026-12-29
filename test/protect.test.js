@@ -7,6 +7,7 @@ const CAN = { stop: true, vpn: true, proxy: true, why: null }
 const ONE = { id: 'a1', name: 'Tunnel One', kind: 'tunnel' }
 const TWO = { id: 'a2', name: 'Tunnel Two', kind: 'tunnel' }
 const V6 = { id: 'a3', name: 'Six Only', kind: 'tunnel', usable: false }
+const WIFI = { id: 'a4', name: 'Home', kind: 'wifi' }; const CABLE = { id: 'a5', name: 'Cable', kind: 'wired' }
 const raw = (more = {}) => ({ v: 1, can: CAN, editable: true, way: 'direct', why: null, n: 1, rev: 1, set: false, stop: false, hold: null, proxy: null, offer: [ONE], ...more })
 const gate = (more, after) => ({ ...gateOf({ gate: raw(more) }), ...after })
 const choose = (more, after) => gate({ way: 'closed', why: 'choose', ...more }, after)
@@ -36,7 +37,12 @@ describe('the choice', () => {
   it.each([
     ['one tunnel is held to at once', { offer: [ONE] }, 'ready', /only through Tunnel One/],
     ['one unusable beside it changes nothing', { offer: [ONE, V6] }, 'ready', /Tunnel One/],
-    ['one that looks like no tunnel is chosen', { offer: [{ ...ONE, kind: 'ethernet' }] }, 'choose', GATE_TEXT.choose],
+    ['a tunnel and Wi-Fi are chosen from', { offer: [ONE, WIFI] }, 'choose', GATE_TEXT.choose],
+    ['Wi-Fi alone is no VPN', { offer: [WIFI] }, 'waiting', PROTECT_TEXT.noVpn],
+    ['Wi-Fi and a cable are none', { offer: [WIFI, CABLE] }, 'waiting', PROTECT_TEXT.noVpn],
+    ['nor is what the bridge cannot tell, a mesh, or a kind of a later bridge', { offer: ['other', 'mesh', 'of-later'].map((kind, i) => ({ ...WIFI, id: 'b' + i, kind })) }, 'waiting', PROTECT_TEXT.noVpn],
+    ['but chosen from where a VPN probably runs', { offer: [{ ...WIFI, kind: 'mesh' }], vpn: 'likely' }, 'choose', GATE_TEXT.choose],
+    ['a tunnel that cannot be used, beside Wi-Fi', { offer: [V6, WIFI] }, 'waiting', GATE_TEXT.noV4],
     ['two are chosen from', { offer: [ONE, TWO] }, 'choose', GATE_TEXT.choose],
     ['none', { offer: [] }, 'waiting', 'Mote sees no VPN on this computer. Turn it on, Mote looks again.'],
     ['IPv6 only', { offer: [V6] }, 'waiting', GATE_TEXT.noV4],
@@ -46,6 +52,8 @@ describe('the choice', () => {
     expect(r.state).toBe(state)
     if (follows instanceof RegExp) expect(r.follows).toMatch(follows); else expect(r.follows).toBe(follows)
     expect(r.press?.id).toBe(state === 'ready' ? 'a1' : undefined)
+    // the second way, to the list: only where there is a connection to hold to and the row does not lead there itself
+    expect(r.also).toBe(state === 'waiting' && more.offer.some(o => o.usable !== false) ? 'choose a connection yourself' : undefined)
   })
   it('without can.vpn no VPN row; on Android a sentence in its place; without can.proxy no proxy row', () => {
     const ids = g => choiceModel(g).rows.map(r => r.id)

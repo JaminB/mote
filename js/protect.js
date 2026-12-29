@@ -19,6 +19,7 @@ export const PROTECT_TEXT = {
   proxyFollows: 'A proxy is another computer that passes torrents on. Fewer torrents start this way. Its owner can see what passes, and the way there is not encrypted.',
   offFollows: 'They see this computer’s own address.',
   looking: 'Looking…',
+  own: 'choose a connection yourself', // beside noVpn: a VPN that looks like an ordinary connection, or one in the router
   still: 'Still no VPN on this computer. Connect it in its own program; Mote looks again.', // after a press that found none
   waiting: 'Waiting: choose first how torrents connect.',
   android: 'Mote cannot see on Android whether a VPN is on.',
@@ -41,17 +42,22 @@ function vpnRow (g, asked) {
   if (!g.can.vpn) return g.can.android ? row('say', GATE_TEXT.android) : null
   const press = holdPress(g)
   if (press.act === 'vpn') return row('ready', `${PROTECT_TEXT.vpnShows} Torrents connect only through ${press.name}, and stop when it is off. Mote cannot check what the VPN does with them.`, press)
-  if (g.offer?.some(o => o.usable)) return row('choose', GATE_TEXT.choose, press)
   const looking = asked === 'looking' && PROTECT_TEXT.looking
   if (!g.offer) return row('looking', looking || '') // only GET /gate looks which connections there are
-  return row('waiting', looking || (g.offer.length ? GATE_TEXT.noV4 : asked === 'looked' ? PROTECT_TEXT.still : PROTECT_TEXT.noVpn))
+  const open = g.offer.filter(o => o.usable)
+  // only a tunnel is taken for a VPN, or what the bridge says is probably one; Wi-Fi, a cable and the rest are asked for by name
+  if (open.length && (g.likely || open.some(o => o.kind === 'tunnel'))) return row('choose', GATE_TEXT.choose, press)
+  const v6 = g.offer.some(o => !o.usable && (o.kind === 'tunnel' || !open.length))
+  const r = row('waiting', looking || (v6 ? GATE_TEXT.noV4 : asked === 'looked' ? PROTECT_TEXT.still : PROTECT_TEXT.noVpn))
+  return open.length ? { ...r, also: PROTECT_TEXT.own } : r
 }
 
 /**
  * The choice, for the sheet, or with first for the block in the first run; null where there is nothing to choose here.
  * -> { line, head (first only), rows: [{ id: 'vpn'|'proxy'|'off', label, follows, state, press? }], canClose: true }
- * state: 'ready' (a press does it; press is holdPress's), 'choose' (several connections, or one that looks like no tunnel),
+ * state: 'ready' (a press does it; press is holdPress's), 'choose' (a tunnel, or a probable VPN, and more than one usable connection or not a plain tunnel),
  * 'waiting' (no VPN to hold to: look again), 'looking' (not asked yet), 'say' (words only), 'form' (the proxy form).
+ * A waiting row may have `also`: the words of a second way, to the list of connections.
  * Nothing is preselected, and closing sends nothing. asked: what came of a press on the VPN row, 'looking' | 'looked'.
  * remind: the same three, opened from the reminder, where torrents go out directly; 'row': from "this mote", also while stopped by hand.
  */
