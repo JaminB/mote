@@ -170,6 +170,13 @@ export function waitingPress () {
   }
 }
 
+export const DAY = 86400000
+/**
+ * A line nobody answers is drawn at most once a day. last: when it was last drawn, as kept (ms, a string or null); now: ms.
+ * A clock set back far counts as long ago, so that it never ends the reminder for good.
+ */
+export const shownLately = (last, now) => Math.abs(now - Number(last ?? NaN)) < DAY
+
 /**
  * Is the reminder due at this press? Draw it only after the start was sent. gate.remind: { age (s), n, never }.
  * -> null | { kind: 'remind', android } (android: the bridge cannot see a VPN there). A VPN that runs unheld is markOf's line.

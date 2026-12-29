@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { gateOf, GATE_TEXT } from '../js/gate.js'
-import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, checkingWords, beingProved, UNHEARD_MS, reminderOf, remindWords, remindRow } from '../js/protect.js'
+import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, checkingWords, beingProved, UNHEARD_MS, reminderOf, remindWords, remindRow, DAY, shownLately } from '../js/protect.js'
 
 const CAN = { stop: true, vpn: true, proxy: true, why: null }
 const ONE = { id: 'a1', name: 'Tunnel One', kind: 'tunnel' }
@@ -335,6 +336,46 @@ describe('the reminder', () => {
   it('the settings row undoes never, and only never', () => {
     expect(remindRow(aged(0, 0, true))).toMatchObject({ label: 'remind me about a VPN or proxy', acts: [{ id: 'again' }] })
     for (const g of [null, aged(0), gate(), direct({ editable: false }, { remind: remind({ never: true }) })]) expect(remindRow(g)).toBeNull()
+  })
+})
+
+describe('a line nobody answers: once a day', () => {
+  const now = 1800000000000
+  it.each([
+    ['never drawn here', null],
+    ['nothing said', undefined],
+    ['what is kept is no number', 'yesterday'],
+    ['a day ago', String(now - DAY)],
+    ['long ago', String(now - 40 * DAY)],
+    ['the clock was set back a day', String(now + DAY)],
+    ['the clock was set back years', String(now + 1000 * DAY)],
+    ['without an end', 'Infinity']
+  ])('it may come: %s', (_, last) => { expect(shownLately(last, now)).toBe(false) })
+  it.each([
+    ['just now', String(now)],
+    ['an hour ago', String(now - 3600000)],
+    ['a millisecond short of a day', String(now - DAY + 1)],
+    ['the clock was corrected a little', String(now + 5000)]
+  ])('not yet: %s', (_, last) => { expect(shownLately(last, now)).toBe(true) })
+  it('a day is a day', () => { expect(DAY).toBe(86400000) })
+})
+
+describe('the reminder in the page', () => {
+  const app = readFileSync('js/app.js', 'utf8')
+  it('opening "what can be done" answers it, and a choice in the sheet is sent after that answer', () => {
+    expect(app).toMatch("if (id === 'ways') { PT.answered = engine.askGate('hint'); return openHow(true) }")
+    expect(app).toMatch(/await PT\.answered\n {2}const r = await engine\.askGate\(kind, more\)/)
+  })
+  it('the time it was drawn is kept in this browser alone, and asked before it comes again', () => {
+    expect(app).toMatch("if (show === 'advice') keepReminded()")
+    expect(app).toMatch('shownLately(reminded(), Date.now())) return')
+    expect(app).toMatch("const REMINDED = 'mote:reminded'")
+    expect(app).not.toMatch(/setPref\(REMINDED/)
+  })
+  it('it is not drawn while a film is open, and is looked at again when the player opens and closes', () => {
+    expect(app).toMatch('reminderOf({ gate: gateHere(), byHand: true, playing: !theater.hidden })')
+    expect(app).toMatch(/theater\.hidden = false\n {2}drawGateNote\(\)/)
+    expect(app).toMatch(/S\.video = null; moteSaid = null\n {2}drawGateNote\(\)/)
   })
 })
 

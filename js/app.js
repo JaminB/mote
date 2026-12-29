@@ -111,7 +111,7 @@ import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins 
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
 import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
-import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, WAIT_MS } from './protect.js'
+import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
@@ -2287,13 +2287,14 @@ function headSize () {
 // says so. Also beside a bridge from before that setting, where nothing else would say why plugins get no answer.
 const gateBox = $('#gate-note')
 function drawGateNote () {
-  const remind = PT.remind ? reminderOf({ gate: gateHere(), byHand: true }) : null
+  const remind = PT.remind ? reminderOf({ gate: gateHere(), byHand: true, playing: !theater.hidden }) : null // not while a film is open
   const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate(), unset: engine.neverSet() }) || (remind ? 'advice' : null)
   const stop = show === 'unset' && gateRow('stop')?.acts
   const is = show && show + (stop?.length ? ' stop' : '')
   if (show) headSize()
   if ((gateBox.dataset.is || null) === is) return
   if (is) gateBox.dataset.is = is; else delete gateBox.dataset.is
+  if (show === 'advice') keepReminded()
   const inIt = gateBox.contains(document.activeElement)
   gateBox.hidden = !show
   const msg = h('p', {}) // the box itself is what is read out
@@ -2339,7 +2340,8 @@ function gateAct (id, ev) {
   if (id === 'choose') return openHow()
   // one press ends the reminder
   if (['ways', 'hint', 'never'].includes(id)) { PT.remind = false; drawGateNote() }
-  if (id === 'ways') return openHow(true)
+  // opening it is an answer too; a choice made in the sheet is sent after it (askGate), so that the choice counts
+  if (id === 'ways') { PT.answered = engine.askGate('hint'); return openHow(true) }
   if (id === 'more') {
     BR.focus = 'gate-group'
     if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
@@ -2368,6 +2370,7 @@ async function askGate (kind, more, quiet = false) {
   if (kind === 'stop') GT.stopping = true
   GT.said = null; drawGate()
   const tried = !!gateHere()?.trying
+  await PT.answered
   const r = await engine.askGate(kind, more)
   if (kind === 'off' && tried && !r.text) GT.calledOff = true
   if (long) GT.trying = false; else GT.busy--
@@ -2461,7 +2464,7 @@ function proxyForm () {
 // wait: the press that met it; pick: the first run's radio; block: what that block was last drawn from
 // early: a torrent's page that was arrived at before the gate was heard (the address the page began with)
 // shut: closes the choice's dialog; asked: what came of a press on its VPN row; refused: the torrent's page that asked while the choice was being proved
-const PT = { wait: waitingPress(), pick: null, block: 'null', arrived: false, early: null, timer: null, looked: false, shut: null, asked: null, refused: null, remind: false, reminding: false }
+const PT = { wait: waitingPress(), pick: null, block: 'null', arrived: false, early: null, timer: null, looked: false, shut: null, asked: null, refused: null, remind: false, reminding: false, answered: null }
 /**
  * A press that would start a torrent. byHand false: it starts nothing and says nothing. at: the address the press stands
  * on. -> true: nothing starts now
@@ -2484,7 +2487,7 @@ function meetsChoice (again, byHand = true, at = pageHash()) {
 // The reminder, at a start by hand: drawn only after the start was sent, never beside something that plays.
 function remindLater () {
   const g = gateHere()
-  if (PT.remind || !g || g.way !== 'direct' || !(g.editable || g.brief)) return
+  if (PT.remind || !g || g.way !== 'direct' || !(g.editable || g.brief) || shownLately(reminded(), Date.now())) return
   const playing = !!S.video || (!!S.play && !audio.paused); const remote = !!PAD.byRemote
   const byHand = navigator.userActivation?.isActive !== false // the next song by itself is nobody's press
   setTimeout(async () => {
@@ -2493,6 +2496,10 @@ function remindLater () {
     PT.remind = true; drawGateNote()
   })
 }
+// When the line was last drawn here. Of this browser alone: not in the library, so never synced or exported.
+const REMINDED = 'mote:reminded'
+function reminded () { try { return localStorage.getItem(REMINDED) } catch { return null } }
+function keepReminded () { try { localStorage.setItem(REMINDED, String(Date.now())) } catch { /* it comes again, no worse */ } }
 const comingNow = g => PT.wait.coming(g, Date.now(), engine.knowsNoGate())
 // An add starts nothing: while the choice is being proved it leaves the waiting press alone.
 const meetsAdd = () => { if (!comingNow(gateHere())) meetsChoice(() => {}) }
@@ -5119,6 +5126,7 @@ function openTheater (hash, idx) {
     untrapTheater = trapFocus(theater)
   }
   theater.hidden = false
+  drawGateNote() // the reminder's line waits until the film is closed
   placeAsk()
   document.body.style.overflow = 'hidden'
   // not while a dialog is open above us: its close handler hands focus over (ui.js modal).
@@ -6087,6 +6095,7 @@ function closeTheater (navigate) {
   placeAsk()
   document.body.style.overflow = ''
   S.video = null; moteSaid = null
+  drawGateNote()
   updateViewing()
   untrapTheater?.(); untrapTheater = null
   if (had) {
