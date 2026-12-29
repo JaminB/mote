@@ -49,8 +49,21 @@ fn load(dir: &Path) -> Sharing {
     Sharing::load(Some(&dir.join("data")))
 }
 
+/// A torrent of two files, by its id alone.
+fn nothing(h: &str) -> Holding {
+    Holding {
+        h: h.into(),
+        from: From::Torrent,
+        private: false,
+        tracker: false,
+        untold: false,
+        files: vec![song("one.flac"), song("two.flac")],
+    }
+}
+
 fn name(s: &Sharing, v: Value) -> Result<(usize, bool), &'static str> {
-    s.name(parse_names(v.as_object().unwrap())?, |_| true)
+    let may = |h: &str| Some((nothing(h), Own::of([])));
+    s.name(parse_names(v.as_object().unwrap())?, may, |_| true)
 }
 
 fn album(artist: &str, files: Value) -> Value {
@@ -100,6 +113,13 @@ fn a_file_is_shared_only_when_everything_holds() {
                 ..good
             },
             Why::Tracker,
+        ),
+        (
+            Is {
+                untold: true,
+                ..good
+            },
+            Why::Untold,
         ),
         (
             Is {
@@ -493,7 +513,14 @@ fn names_are_kept_over_a_restart_and_only_of_what_is_here() {
     // the other one is gone from this bridge, and one that may not be named is not taken
     let v = json!({ A: album("Example Artist", json!({ "0": "01 One", "1": "02 Two" })), "20112233445566778899aabbccddeeff00112233": album("x", json!({})) });
     let v = parse_names(v.as_object().unwrap()).unwrap();
-    assert_eq!(s.name(v, |h| h == A), Ok((1, true)));
+    assert_eq!(
+        s.name(
+            v,
+            |h| (h == A).then(|| (nothing(h), Own::of([]))),
+            |h| h == A
+        ),
+        Ok((1, true))
+    );
     let s = load(&d);
     assert_eq!(s.named().into_iter().collect::<Vec<_>>(), [A]);
     assert_eq!(names(&s, &all), was);
@@ -546,4 +573,195 @@ fn a_networks_id_is_no_word_of_the_layers_own() {
     ] {
         assert!(!src.contains(&format!("drivers::{id}::")), "{id}");
     }
+}
+
+#[test]
+fn an_artist_who_was_left_out_stays_out_under_a_corrected_name() {
+    let d = folder();
+    let s = load(&d);
+    let two = ["one.flac", "two.flac"];
+    let all = [torrent(&d, A, &two), torrent(&d, B, &two)];
+    let titles = || json!({ "0": "01 One", "1": "02 Two" });
+    let says = |s: &Sharing, a: &str| name(s, json!({ A: album(a, titles()) })).unwrap();
+    both(&s);
+    says(&s, "Bj\u{f6}rk  Example");
+    s.set_artist("bjo\u{308}rk example", false).unwrap();
+    let left = ["left", "left", "shared", "shared"];
+    assert_eq!(states(&s, &all), left, "one form of the letter, one space");
+    says(&s, "Bjo\u{308}rk Example");
+    assert_eq!(s.summary(&s.list(all.to_vec()))["left"], 2);
+    says(&s, "The Bjork Example");
+    assert_eq!(states(&s, &all), left);
+    // it is on the disk before the new name is, and only the owner takes it back
+    let s = load(&d);
+    assert_eq!(states(&s, &all), left);
+    s.set_artist("Bj\u{f6}rk Example", true).unwrap();
+    assert_eq!(states(&s, &all), left);
+    s.set(&all[0], None, true).unwrap();
+    assert_eq!(states(&s, &all), ["shared"; 4]);
+
+    // no artist any more, or no name for a while
+    for gone in [
+        json!({ "kind": "music", "files": titles() }),
+        json!({ "kind": null }),
+    ] {
+        says(&s, "Example Artist");
+        s.set(&all[0], None, true).unwrap();
+        s.set_artist("Example Artist", false).unwrap();
+        name(&s, json!({ A: gone })).unwrap();
+        says(&s, "The Example");
+        assert_eq!(states(&s, &all), left);
+        s.set_artist("Example Artist", true).unwrap();
+        s.set(&all[0], None, true).unwrap();
+    }
+    // the item was forgotten meanwhile, and its names with it
+    says(&s, "Example Artist");
+    s.set_artist("Example Artist", false).unwrap();
+    s.tidy(|h| h == B);
+    assert_eq!(s.named().into_iter().collect::<Vec<_>>(), [B]);
+    says(&s, "The Example");
+    assert_eq!(states(&s, &all), left);
+
+    // a folder of a network by its mark
+    s.set_artist("Example Artist", true).unwrap();
+    s.set(&all[0], None, true).unwrap();
+    let net = |h: &str| fetched(&d, h, "Folder");
+    let tell = |a: &str| {
+        let v = json!({ A: album(a, titles()) });
+        let v = parse_names(v.as_object().unwrap()).unwrap();
+        s.name(v, |h| Some((net(h), Own::of([]))), |_| true)
+            .unwrap();
+    };
+    tell("Example Artist");
+    s.set_artist("Example Artist", false).unwrap();
+    tell("The Example");
+    assert_eq!(states(&s, &[net(A)]), ["left", "left"]);
+    assert_eq!(states(&s, &[net(B)]), ["left", "left"], "under another id");
+}
+
+#[test]
+fn a_new_name_waits_while_nobody_can_say_who_is_left_out() {
+    let d = folder();
+    both(&load(&d));
+    let at = d.join("data/net-left.json");
+    block(&at);
+    let s = load(&d);
+    let v = || json!({ A: album("The Example", json!({ "0": "01 One" })) });
+    assert_eq!(name(&s, v()), Err("not-saved"));
+    std::fs::remove_dir_all(at).unwrap();
+    assert_eq!(name(&s, v()), Ok((1, true)));
+}
+
+#[test]
+fn no_name_of_the_torrent_or_a_path_in_it_is_handed_on() {
+    let d = folder();
+    let s = load(&d);
+    let own = || {
+        Own::of([
+            "Some.Group-Album.2001",
+            "Some.Group-Album.2001/CD1/s01.flac",
+            "Some.Group-Album.2001/CD1/s02.flac",
+        ])
+    };
+    let mut v = json!({ A: album("Example Artist", json!({ "0": "S01.flac", "1": "Some.Group-Album.2001/CD1/s02", "2": "s03", "3": "03 Three" })) });
+    v[A]["album"] = json!("some.group-album.2001");
+    let v = parse_names(v.as_object().unwrap()).unwrap();
+    s.name(v, |h| Some((nothing(h), own())), |_| true).unwrap();
+    let all = [torrent(&d, A, &["a.flac", "b.flac", "c.flac", "d.flac"])];
+    let folder = "Music\\Example Artist\\Unknown Album (2001)\\";
+    let want = ["Track 1", "Track 2", "s03", "03 Three"];
+    assert_eq!(names(&s, &all), want.map(|n| format!("{folder}{n}.flac")));
+}
+
+#[test]
+fn an_id_does_not_get_through_and_everybody_can_store_a_name() {
+    let dashed = format!("{}-{}", &A[..20], &A[20..]);
+    let spaced = A
+        .as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).unwrap());
+    let spaced = spaced.collect::<Vec<_>>().join(" ");
+    let letters = "abcdefghijklmnopqrstuvwxyz234567";
+    let d = folder();
+    let s = load(&d);
+    let all = [torrent(&d, A, &["one.flac"])];
+    let one = |a: &str| {
+        let v = json!({ A: { "kind": "music", "album": a, "files": { "0": "x" } } });
+        name(&s, v).unwrap();
+        let n = names(&s, &all)[0].as_str().unwrap().to_string();
+        n.split('\\').nth(2).unwrap().to_string()
+    };
+    for no in [
+        A,
+        &dashed,
+        &spaced,
+        letters,
+        &letters.to_uppercase(),
+        "abcdefghijklmnop-qrstuvwxyz234567",
+    ] {
+        assert_eq!(one(&format!("x {no}")), "Unknown Album", "{no}");
+    }
+    for (is, want) in [
+        ("CON", "CON-"),
+        ("nul.txt", "nul-.txt"),
+        ("Com1 ", "Com1-"),
+        ("lpt\u{b2}.a.b", "lpt\u{b2}-.a.b"),
+        ("Concert", "Concert"),
+        ("com10", "com10"),
+        ("What? <Live> | \"A*\"", "What- -Live- - -A--"),
+        (
+            "An album with a long name of many words that are all letters",
+            "An album with a long name of many words that are all letters",
+        ),
+    ] {
+        assert_eq!(one(is), want);
+        assert_eq!(one(want), want, "a second time changes nothing");
+    }
+}
+
+#[test]
+fn who_has_no_name_cannot_be_left_out() {
+    let d = folder();
+    let s = load(&d);
+    let v = json!({ A: album("unknown  ARTIST", json!({ "0": "x" })) });
+    name(&s, v).unwrap();
+    let all = [torrent(&d, A, &["one.flac"])];
+    assert_eq!(
+        names(&s, &all)[0],
+        "Music\\Unknown Artist\\Example Album (2001)\\x.flac"
+    );
+    assert_eq!(s.set_artist("Unknown Artist", false), Err("no-artist"));
+}
+
+/// `GET /net` asks this while it holds the lock of all the work.
+#[test]
+fn a_large_library_is_written_beside_those_who_only_ask() {
+    let d = folder();
+    let s = load(&d);
+    let files: serde_json::Map<String, Value> =
+        (0..12).map(|i| (i.to_string(), json!("A title"))).collect();
+    let all = |a: &str| {
+        let one = |i: usize| (format!("{i:040x}"), album(a, json!(files)));
+        let v: serde_json::Map<String, Value> = (0..20_000).map(one).collect();
+        parse_names(&v).unwrap()
+    };
+    let (first, second) = (all("Example"), all("The Example"));
+    let may = |h: &str| Some((nothing(h), Own::of([])));
+    s.name(first, may, |_| true).unwrap();
+    std::thread::scope(|t| {
+        let one = t.spawn(|| s.name(second, may, |_| true).unwrap());
+        let (mut n, mut most) = (0, std::time::Duration::ZERO);
+        let all = std::time::Instant::now();
+        while !one.is_finished() {
+            let at = std::time::Instant::now();
+            s.shown();
+            (n, most) = (n + 1, most.max(at.elapsed()));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        println!(
+            "{n} asked, at most {most:?}, while names took {:?}",
+            all.elapsed()
+        );
+        assert!(n > 10 && most < all.elapsed() / 4, "{most:?}");
+    });
 }

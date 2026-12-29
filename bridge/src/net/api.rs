@@ -28,6 +28,8 @@ use tokio::io::AsyncReadExt;
 
 pub(super) type S = State<Arc<App>>;
 
+/// How often the names of what is gone are looked for.
+const TIDY: Duration = Duration::from_secs(60);
 const SMALL: usize = 4096;
 const ITEMS_BODY: usize = 128 * 1024;
 const ITEM_FILES: usize = 200;
@@ -84,6 +86,7 @@ pub async fn run(app: Arc<App>) {
         return;
     }
     let mut gate = app.gate.state();
+    let mut tidied = std::time::Instant::now();
     loop {
         tokio::select! {
             _ = app.net.poked() => {}
@@ -93,7 +96,12 @@ pub async fn run(app: Arc<App>) {
         if app.store.exiting() {
             return;
         }
-        app.net.tend_share();
+        let here = |h: &str| super::shared::is_here(&app, h);
+        let tidy = tidied.elapsed() >= TIDY;
+        if tidy {
+            tidied = std::time::Instant::now();
+        }
+        app.net.tend_share(tidy.then_some(&here));
         app.net.tick(&Around {
             starved: app.level.borrow().starved,
             watched: &|h, i| watched(&app, h, i),

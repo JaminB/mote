@@ -3,7 +3,7 @@
 use super::api::{body, no, text, S};
 use super::facts::{music, Can};
 use super::layer::No;
-use super::share::{From, Holding, Its, List, Saved};
+use super::share::{From, Holding, Its, List, Own as Called, Saved};
 use crate::api::Own;
 use crate::cache::TorrentEntry;
 use crate::App;
@@ -78,6 +78,10 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
         untold,
         files: e.files.iter().zip(at).enumerate().map(one).collect(),
     })
+}
+
+pub fn is_here(app: &App, h: &str) -> bool {
+    app.store.has(h) || app.net.is_item(h)
 }
 
 fn holding(app: &App, h: &str) -> Option<Holding> {
@@ -161,12 +165,23 @@ async fn set_names(State(app): S, b: Bytes) -> Response {
         };
         let all = super::share::parse_names(&o).map_err(no)?;
         let may = |h: &str| {
-            app.net.is_item(h)
-                || Id20::from_str(h).is_ok_and(|id| {
-                    app.store.entry(h).is_some() && !crate::store::shared::private(&app, id)
-                })
+            if let Some(t) = app.net.holding(h) {
+                let own = match &t.from {
+                    From::Net(_, source, folder) => {
+                        let files = t.files.iter().map(|f| &f.name[..]);
+                        Called::of([&source[..], folder].into_iter().chain(files))
+                    }
+                    From::Torrent => Called::of([]),
+                };
+                return Some((t, own));
+            }
+            let e = app.store.entry(h)?;
+            let t = torrent(&app, h, &e, false).filter(|t| !t.private)?;
+            let files = e.files.iter().map(|f| &f.path[..]);
+            Some((t, Called::of([&e.name[..]].into_iter().chain(files))))
         };
-        let (taken, saved) = app.net.share.name(all, may).map_err(refused)?;
+        let here = |h: &str| is_here(&app, h);
+        let (taken, saved) = app.net.share.name(all, may, here).map_err(refused)?;
         app.net.look_again();
         Ok(json!({ "taken": taken, "saved": saved }))
     });

@@ -828,7 +828,8 @@ async fn what_a_network_brought_is_shared_like_the_rest_once_it_is_whole() {
     until("begun", || k.file(&h, 0)["have"] == 100_000).await;
     let named = json!({ &h: { "kind": "music", "files": { "0": "01 One" } } });
     let named = super::share::parse_names(named.as_object().unwrap()).unwrap();
-    k.net.share.name(named, |h| k.net.is_item(h)).unwrap();
+    let may = |h: &str| Some((k.net.holding(h)?, super::share::Own::of([])));
+    k.net.share.name(named, may, |_| true).unwrap();
     let state = || {
         let l = k.net.share.list(k.net.holdings());
         l.page(None, 1).unwrap()["items"][0].clone()

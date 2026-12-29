@@ -113,21 +113,42 @@ pub struct Named {
 
 type Names = BTreeMap<String, Named>;
 
-/// One part of a name that others see: it cannot add a level, hides nothing, and holds no id. `None`: nothing is left of it.
+/// Is there an id in it, as 40 digits or 32 letters, also with signs between them?
+fn has_id(s: &str) -> bool {
+    let run = |s: &str, most: usize, of: fn(&char) -> bool| {
+        let mut n = 0;
+        s.chars().filter(|c| c.is_alphanumeric()).any(|c| {
+            n = if of(&c) { n + 1 } else { 0 };
+            n >= most
+        })
+    };
+    // letters alone are in every sentence, so these must be one word
+    let letters = |c: &char| matches!(c, 'a'..='z' | 'A'..='Z' | '2'..='7');
+    run(s, 40, char::is_ascii_hexdigit) || s.split_whitespace().any(|w| run(w, 32, letters))
+}
+
+/// Names that Windows keeps for devices, also before an ending: nobody there could store such a file.
+fn is_device(s: &str) -> bool {
+    let s = s.trim().to_ascii_uppercase();
+    let port = |p| {
+        let n = s.strip_prefix(p).map(|n| n.chars().collect::<Vec<_>>());
+        n.is_some_and(|n| matches!(n[..], ['1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}']))
+    };
+    ["CON", "PRN", "AUX", "NUL"].contains(&&s[..]) || port("COM") || port("LPT")
+}
+
+/// One part of a name that others see: it cannot add a level, hides nothing, holds no id, and everybody can store it. `None`: nothing
+/// is left of it.
 fn part(s: &str, most: usize) -> Option<String> {
     let one = |c: char| match c {
-        '\\' | '/' | ':' => Some('-'),
+        '\\' | '/' | ':' | '<' | '>' | '|' | '?' | '*' | '"' => Some('-'),
         c if c.is_control() => Some('-'),
         c if hidden(c) => None,
         c => Some(c),
     };
     let s: String = s.chars().filter_map(one).collect();
-    let mut run = 0;
-    for b in s.bytes() {
-        run = if b.is_ascii_hexdigit() { run + 1 } else { 0 };
-        if run >= 40 {
-            return None;
-        }
+    if has_id(&s) {
+        return None;
     }
     let s = s.trim();
     let mut end = s.len().min(most);
@@ -135,7 +156,54 @@ fn part(s: &str, most: usize) -> Option<String> {
         end -= 1;
     }
     let s = s[..end].trim_end_matches(|c: char| c == '.' || c.is_whitespace());
-    (!s.is_empty()).then(|| s.to_string())
+    let stem = s.split('.').next().unwrap_or("");
+    let s = match is_device(stem) {
+        true => part(&format!("{}-{}", stem.trim(), &s[stem.len()..]), most)?,
+        false => s.to_string(),
+    };
+    (!s.is_empty()).then_some(s)
+}
+
+/// As names are compared: one form of each letter, no capitals, single spaces.
+fn same_form(s: &str) -> String {
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let s = nfc.normalize(&nfc.normalize(s).to_lowercase()).into_owned();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const NO_ARTIST: &str = "Unknown Artist";
+
+/// What a torrent or a folder is called where it came from (`says`): the whole name, a whole path in it, a file with its ending. The
+/// page may not hand one of these on as an album or a title.
+pub struct Own(BTreeSet<String>);
+
+impl Own {
+    pub fn of<'a>(says: impl IntoIterator<Item = &'a str>) -> Own {
+        let mut all = BTreeSet::new();
+        for s in says {
+            let clean = |s: &str| part(s, NAME_BYTES).map(|s| same_form(&s));
+            all.extend(clean(s));
+            let level = |c| c == '/' || c == '\\';
+            if let Some((stem, _)) = s.rsplit_once('.').filter(|s| s.0.contains(level)) {
+                all.extend(clean(stem));
+            }
+            all.extend(s.rsplit(level).next().and_then(clean));
+        }
+        Own(all)
+    }
+}
+
+impl Named {
+    /// `false`: that is no name for others, and it is dropped.
+    fn without(mut self, own: &Own) -> Named {
+        let is = |s: &str| own.0.contains(&same_form(s));
+        self.album = self.album.filter(|a| !is(a));
+        self.files
+            .values_mut()
+            .filter(|t| is(t))
+            .for_each(String::clear);
+        self
+    }
 }
 
 /// The body of `PUT /net/shared/names`. `None` for an item: it is no music (any more).
@@ -177,7 +245,10 @@ pub fn parse_names(o: &Map<String, Value>) -> Result<Vec<(String, Option<Named>)
             };
             files.insert(i, part(name, NAME_BYTES).unwrap_or_default());
         }
-        let (artist, album) = (text("artist")?, text("album")?);
+        // that is the name of none
+        let none = |a: &String| same_form(a) == same_form(NO_ARTIST);
+        let artist = text("artist")?.filter(|a| !none(a));
+        let album = text("album")?;
         let named = Named {
             artist,
             album,
@@ -198,6 +269,10 @@ fn names_json(all: &Names) -> Value {
     };
     let all: Map<String, Value> = all.iter().map(one).collect();
     json!({ "v": 1, "items": all })
+}
+
+fn names_of_file(b: &[u8]) -> Option<Arc<Names>> {
+    names_of(b).map(Arc::new)
 }
 
 fn names_of(b: &[u8]) -> Option<Names> {
@@ -236,10 +311,6 @@ pub enum From {
     Net(String, String, String),
 }
 
-fn artist_key(a: &str) -> String {
-    a.to_lowercase()
-}
-
 impl Left {
     /// The entry for an item, or for its file `i` with this name of its own. `None`: a mark, and no key yet.
     fn entry(&self, t: &Holding, file: Option<u32>) -> Option<Entry> {
@@ -267,7 +338,7 @@ impl Left {
     }
 
     fn artist(&self, artist: Option<&str>) -> bool {
-        artist.is_some_and(|a| self.all.contains(&Entry::Artist(artist_key(a))))
+        artist.is_some_and(|a| self.all.contains(&Entry::Artist(same_form(a))))
     }
 
     /// Leaves an item or its file out, or puts it back.
@@ -444,7 +515,7 @@ impl List {
                     if let Some(y) = n.year {
                         album = format!("{} ({y})", cut(&album, NAME_BYTES - 7));
                     }
-                    let folder = format!("Music\\{}\\{album}", or(&n.artist, "Unknown Artist"));
+                    let folder = format!("Music\\{}\\{album}", or(&n.artist, NO_ARTIST));
                     let e = ending(&f.name);
                     let title = match &title[..] {
                         "" => format!("Track {}", i + 1),
@@ -546,7 +617,8 @@ fn read<T: Default>(at: &Path, parse: impl Fn(&[u8]) -> Option<T>) -> Kept<T> {
 }
 
 struct Files {
-    names: Kept<Names>,
+    /// Shared, so that nobody copies or writes it under the lock.
+    names: Kept<Arc<Names>>,
     left: Kept<Left>,
     tried: Instant,
 }
@@ -562,6 +634,8 @@ pub struct Sharing {
     files: Mutex<Files>,
     /// One writes at a time, and nobody who only asks waits for it.
     saving: Mutex<()>,
+    /// One changes the names at a time.
+    naming: Mutex<()>,
     changes: AtomicU64,
     last: Mutex<Last>,
     began: Mutex<Began>,
@@ -574,9 +648,9 @@ pub type Saved = Result<bool, &'static str>;
 
 impl Sharing {
     pub fn load(data: Option<&Path>) -> Sharing {
-        let known = || Kept::Known(Names::new(), Disk::Same);
+        let known = || Kept::Known(Arc::default(), Disk::Same);
         let files = Files {
-            names: data.map_or_else(known, |d| read(&d.join(NAMES), names_of)),
+            names: data.map_or_else(known, |d| read(&d.join(NAMES), names_of_file)),
             left: data.map_or(Kept::Known(Left::default(), Disk::Same), |d| {
                 read(&d.join(LEFT), Left::parse)
             }),
@@ -586,6 +660,7 @@ impl Sharing {
             data: data.map(Path::to_path_buf),
             files: Mutex::new(files),
             saving: Mutex::default(),
+            naming: Mutex::default(),
             changes: AtomicU64::new(0),
             last: Mutex::default(),
             began: Mutex::default(),
@@ -595,15 +670,25 @@ impl Sharing {
 
     /// The files, read again where that did not work before.
     fn files(&self) -> MutexGuard<'_, Files> {
+        let f = self.files.lock().unwrap();
+        let (names, left) = (
+            matches!(f.names, Kept::Unread),
+            matches!(f.left, Kept::Unread),
+        );
+        let Some(d) = self.data.as_ref().filter(|_| names || left) else {
+            return f;
+        };
+        // not under the lock: a screen that only asks would wait for the disk
+        drop(f);
+        let names = names.then(|| read(&d.join(NAMES), names_of_file));
+        let left = left.then(|| read(&d.join(LEFT), Left::parse));
         let mut f = self.files.lock().unwrap();
-        if let Some(d) = &self.data {
-            if matches!(f.names, Kept::Unread) {
-                f.names = read(&d.join(NAMES), names_of);
-            }
-            if matches!(f.left, Kept::Unread) {
-                f.left = read(&d.join(LEFT), Left::parse);
-                self.changed();
-            }
+        if let (Kept::Unread, Some(n)) = (&f.names, names) {
+            f.names = n;
+        }
+        if let (Kept::Unread, Some(l)) = (&f.left, left) {
+            f.left = l;
+            self.changed();
         }
         f
     }
@@ -620,11 +705,11 @@ impl Sharing {
     }
 
     fn save(&self) {
-        fn take<T>(k: &mut Kept<T>, json: impl Fn(&T) -> Value) -> Option<Value> {
+        fn take<T: Clone>(k: &mut Kept<T>) -> Option<T> {
             match k {
                 Kept::Known(t, on @ Disk::Behind) => {
                     *on = Disk::Writing;
-                    Some(json(t))
+                    Some(t.clone())
                 }
                 _ => None,
             }
@@ -637,14 +722,11 @@ impl Sharing {
         let _one = self.saving.lock().unwrap();
         let (names, left) = {
             let mut f = self.files.lock().unwrap();
-            (
-                take(&mut f.names, names_json),
-                take(&mut f.left, Left::json),
-            )
+            (take(&mut f.names), take(&mut f.left))
         };
         // first what the owner does not want seen
-        let left = left.map(|v| self.write(LEFT, &v));
-        let names = names.map(|v| self.write(NAMES, &v));
+        let left = left.map(|l| self.write(LEFT, &l.json()));
+        let names = names.map(|n| self.write(NAMES, &names_json(&n)));
         let mut f = self.files.lock().unwrap();
         if let Some(well) = left {
             done(&mut f.left, well);
@@ -689,47 +771,114 @@ impl Sharing {
         matches!(f.left, Kept::Known(_, Disk::Same))
     }
 
-    /// The page says what is music. `may`: is this item here, and may it be named? -> how many were taken
+    /// The page says what is music. `may`: may this item be named, and what is it (`None`: it is not here, or not for others)?
+    /// `here`: the ids of all that is here. -> how many were taken
     pub fn name(
         &self,
         all: Vec<(String, Option<Named>)>,
-        may: impl Fn(&str) -> bool,
+        may: impl Fn(&str) -> Option<(Holding, Own)>,
+        here: impl Fn(&str) -> bool,
     ) -> Result<(usize, bool), &'static str> {
-        // asked before the lock: it may read a torrent's own data
-        let mut here: BTreeSet<String> = self.named();
-        here.extend(all.iter().map(|(h, _)| h.clone()));
-        here.retain(|h| may(h));
-        let mut f = self.files();
-        let mut now = match &f.names {
-            Kept::Known(n, _) => n.clone(),
-            // the page tells all of it again
-            Kept::Broken => Names::new(),
-            Kept::Unread => return Err("not-saved"),
+        let _one = self.naming.lock().unwrap();
+        let (was, unread) = {
+            let f = self.files();
+            let was = match &f.names {
+                Kept::Known(n, _) => n.clone(),
+                // the page tells all of it again
+                Kept::Broken => Arc::default(),
+                Kept::Unread => return Err("not-saved"),
+            };
+            (was, matches!(f.left, Kept::Unread))
         };
+        // who was left out under his old name could not be written down
+        if unread {
+            return Err("not-saved");
+        }
+        let mut now = (*was).clone();
+        // it may read a torrent's own data, so only what the page names now is asked
+        let mut things = HashMap::new();
         let mut n = 0;
         for (h, named) in all {
-            match named.filter(|_| here.contains(&h)) {
-                Some(x) => {
-                    now.insert(h, x);
+            let t = may(&h);
+            match (named, &t) {
+                (Some(x), Some((_, own))) => {
+                    now.insert(h.clone(), x.without(own));
                     n += 1;
                 }
-                None => {
+                _ => {
                     now.remove(&h);
                 }
             }
+            things.insert(h, t.map(|t| t.0));
         }
-        now.retain(|h, _| here.contains(h));
-        if !matches!(&f.names, Kept::Known(was, _) if *was == now) {
-            if now.len() > NAMED_MOST || names_json(&now).to_string().len() > NAMES_BYTES {
-                return Err("names-full");
-            }
-            f.names = Kept::Known(now, Disk::Behind);
-            self.changed();
-        }
-        drop(f);
-        self.save();
+        now.retain(|h, _| things.contains_key(h) || here(h));
+        self.renamed(&was, now, |h| things.get(h).cloned().flatten())?;
         let f = self.files.lock().unwrap();
         Ok((n, matches!(f.names, Kept::Known(_, Disk::Same))))
+    }
+
+    /// Takes the names of what is gone out of the file.
+    pub fn tidy(&self, here: impl Fn(&str) -> bool) {
+        let _one = self.naming.lock().unwrap();
+        let was = match &self.files.lock().unwrap().names {
+            Kept::Known(n, _) => n.clone(),
+            _ => return,
+        };
+        if was.keys().all(|h| here(h)) {
+            return;
+        }
+        let mut now = (*was).clone();
+        now.retain(|h, _| here(h));
+        // cannot be done now: later
+        let _ = self.renamed(&was, now, |_| None);
+    }
+
+    /// Under `naming`. The names are `now` from here on. An item whose artist was left out stays left out by itself when it loses that
+    /// artist: a corrected name must not share what the owner took out. `of`: the item, where it is here.
+    fn renamed(
+        &self,
+        was: &Arc<Names>,
+        now: Names,
+        of: impl Fn(&str) -> Option<Holding>,
+    ) -> Result<(), &'static str> {
+        let full =
+            |now: &Names| now.len() > NAMED_MOST || names_json(now).to_string().len() > NAMES_BYTES;
+        if **was == now && matches!(self.files.lock().unwrap().names, Kept::Known(..)) {
+            return Ok(());
+        }
+        if full(&now) {
+            return Err("names-full");
+        }
+        let moved: Vec<(&String, &Named)> = was
+            .iter()
+            .filter(|(h, x)| x.artist.is_some() && now.get(*h).is_none_or(|y| y.artist != x.artist))
+            .collect();
+        let mut f = self.files.lock().unwrap();
+        if let Kept::Known(l, on) = &mut f.left {
+            let mut next = l.clone();
+            for (h, x) in moved {
+                let to = now.get(h).and_then(|y| y.artist.as_deref());
+                if !l.artist(x.artist.as_deref()) || l.artist(to) {
+                    continue;
+                }
+                match of(h) {
+                    Some(t) => next.change(&t, None, false)?,
+                    // gone: for when it comes back
+                    None => drop(next.all.insert(Entry::Item(h.clone()))),
+                }
+            }
+            if next != *l {
+                if next.all.len() > LEFT_MOST {
+                    return Err("left-full");
+                }
+                (*l, *on) = (next, Disk::Behind);
+            }
+        }
+        f.names = Kept::Known(Arc::new(now), Disk::Behind);
+        self.changed();
+        drop(f);
+        self.save();
+        Ok(())
     }
 
     fn leave(&self, with: impl FnOnce(&mut Left) -> Result<(), &'static str>) -> Saved {
@@ -777,8 +926,12 @@ impl Sharing {
     /// The same with everything by an artist, now and later.
     pub fn set_artist(&self, artist: &str, share: bool) -> Saved {
         let artist = part(artist, NAME_BYTES).ok_or("artist")?;
+        // what has no artist is shown under this name, and is no one's
+        if same_form(&artist) == same_form(NO_ARTIST) {
+            return Err("no-artist");
+        }
         self.leave(|l| {
-            let e = Entry::Artist(artist_key(&artist));
+            let e = Entry::Artist(same_form(&artist));
             match share {
                 true => l.all.remove(&e),
                 false => l.all.insert(e),
@@ -831,7 +984,7 @@ impl Sharing {
             let f = self.files();
             let names = match &f.names {
                 Kept::Known(n, _) => n.clone(),
-                _ => Names::new(),
+                _ => Arc::default(),
             };
             let left = match &f.left {
                 Kept::Known(l, _) => Some(l.clone()),
@@ -863,15 +1016,35 @@ impl Sharing {
     }
 
     /// For `GET /net`, by the last list.
-    pub fn json(&self, on: bool, saved: bool) -> Value {
+    pub fn shown(&self) -> Shown {
         let last = self.last.lock().unwrap().as_ref().map(|l| l.2.clone());
-        let l = last.unwrap_or_default();
-        json!({ "on": on, "why": self.why().filter(|_| on), "saved": saved && self.saved(), "files": l.names.len(),
-                "folders": l.folders, "bytes": l.bytes, "left": l.left })
+        let why = self.why();
+        // nothing is shared then, whatever the last list says
+        let none = why.is_some_and(|w| w != "unnamed");
+        Shown {
+            why,
+            saved: self.saved(),
+            list: last.filter(|_| !none).unwrap_or_default(),
+        }
     }
 
     pub fn summary(&self, l: &List) -> Value {
         json!({ "albums": l.folders, "songs": l.names.len(), "bytes": l.bytes, "left": l.left, "why": self.why() })
+    }
+}
+
+/// What `GET /net` says of sharing, the same for all networks but for whether it is on.
+pub struct Shown {
+    why: Option<&'static str>,
+    saved: bool,
+    list: Arc<List>,
+}
+
+impl Shown {
+    pub fn json(&self, on: bool, saved: bool) -> Value {
+        let l = &self.list;
+        json!({ "on": on, "why": self.why.filter(|_| on), "saved": saved && self.saved, "files": l.names.len(),
+                "folders": l.folders, "bytes": l.bytes, "left": l.left })
     }
 }
 

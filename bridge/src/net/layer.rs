@@ -559,6 +559,8 @@ impl Net {
 
     pub fn json(&self) -> Value {
         let (open, via) = self.gate.streams(Purpose::Net);
+        // before the lock that all the work here needs
+        let shown = self.share.shown();
         let st = self.st();
         let nets: Vec<Value> = (0..self.count())
             .map(|n| {
@@ -568,7 +570,7 @@ impl Net {
                 json!({
                     "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "whyUser": of, "since": x.since,
                     "retryAt": x.retry_at.map(|d| self.due_at(d)), "account": x.who.json(), "via": via,
-                    "share": self.share.json(x.who.shares(), x.saved),
+                    "share": shown.json(x.who.shares(), x.saved),
                     "uploads": { "now": 0, "waiting": 0, "slots": 2, "limit": 0 },
                     "listen": { "on": false, "port": null, "open": false },
                 })
@@ -656,8 +658,14 @@ impl Net {
     }
 
     /// What of sharing could not be read or written is tried again now and then.
-    pub fn tend_share(&self) {
-        on_disk(|| self.share.tend());
+    /// `tidy`: is an item here? Asked now and then, to forget the names of what is gone.
+    pub fn tend_share(&self, tidy: Option<&dyn Fn(&str) -> bool>) {
+        on_disk(|| {
+            if let Some(here) = tidy {
+                self.share.tidy(here);
+            }
+            self.share.tend();
+        });
     }
 
     fn holding_of(&self, h: &str, i: &Item) -> Option<Holding> {
