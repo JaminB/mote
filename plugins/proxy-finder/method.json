@@ -1,0 +1,20 @@
+{
+  "sources": [
+    { "id": "monosans", "name": "monosans/proxy-list", "gives": "candidates", "url": "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt" },
+    { "id": "proxyscrape", "name": "ProxyScrape", "gives": "candidates", "url": "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks5&proxy_format=protocolipport&format=text" },
+    { "id": "iplocate", "name": "iplocate/free-proxy-list", "gives": "confirms", "url": "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt" },
+    { "id": "proxifly", "name": "proxifly/free-proxy-list", "gives": "confirms", "url": "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt" }
+  ],
+  "lists": { "everyMinutes": 60 },
+  "round": { "size": 200, "onLists": 2 },
+  "steps": ["greet", "check", "rate"],
+  "check": { "sites": 2 },
+  "offer": { "passes": 2, "minutesApart": 10, "kbit": 500 },
+  "again": { "minutes": 10, "rateMinutes": 60 },
+  "score": {
+    "weights": { "answered": 0.5, "speed": 0.2, "delay": 0.15, "age": 0.15 },
+    "full": { "kbit": 4000, "ms": 3000, "days": 7 }
+  },
+  "steady": { "share": 0.8, "tests": 4, "kbit": 2500 },
+  "drop": { "misses": 2, "restHours": 24, "caughtDays": 30, "forgetDays": 7 }
+}

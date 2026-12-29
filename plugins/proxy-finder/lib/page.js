@@ -1,0 +1,108 @@
+'use strict'
+// The plugin's two screens. Every number in them comes from method.json (`m`), so what they say is what the code does.
+
+const { ranked, offered, steady, score, share, MIN } = require('./book.js')
+
+const BY = { answered: 'how often it answered', speed: 'how fast it is', delay: 'how soon it answers', age: 'how long it has been known here' }
+const DOES = {
+  greet: 'greet: does a SOCKS5 proxy without a login answer there?',
+  check: 'check: does it lead to mote.watch and one.one.one.one, and are their certificates their own? A proxy that opens https connections is caught here.',
+  rate: 'speed: how fast does a file of 256 KiB from mote.watch come through it, and is it that file?'
+}
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
+const rate = kbit => kbit >= 1000 ? `${kbit / 1000} Mbit/s` : `${kbit} kbit/s`
+const speed = kbit => kbit == null ? 'speed not measured yet' : kbit === 0 ? 'very slow' : `at least ${rate(kbit)}`
+const text = (t, more) => ({ type: 'text', text: t, ...more })
+const dim = t => text(t, { tone: 'dim', size: 'small' })
+
+/** Why nothing more is done now, or what came of a round. These are answers, not errors. */
+function said (word, s, m) {
+  switch (word) {
+    case 'done': return s.counts.passed ? `Done. ${plural(s.counts.passed, 'proxy', 'proxies')} passed.` : 'None found this time. That is usual: few of the listed addresses work. Press again to try others.'
+    case 'today': return `Every address on the lists was tried today already. The lists change through the day: try again later, or tomorrow.`
+    case 'no-lists': return 'The lists could not be read, so no address is known. Try again in a while.'
+    case 'stopped': return 'Stopped.'
+    case 'held': return 'No proxy can be tried now: torrents are stopped, or go through a VPN or a proxy.'
+    case 'not-now': return 'No proxy can be tried now: this computer has no connection, or Mote cannot tell which addresses are its own.'
+    case 'unavailable': return 'This needs Mote’s bridge, one that can try proxies, and works only in a browser on the computer it runs on.'
+    case 'activation': return 'Press the button once more.'
+    case 'set': return 'Mote uses that proxy now. While it does, no others are tried.'
+    case 'refused': return 'Mote does not use that proxy. Try another one.'
+    case 'open': return 'Mote is asking something else already. Answer that first.'
+    case 'failed': return 'The bridge did not answer. Try again in a moment.'
+    default: return m && word ? String(word) : ''
+  }
+}
+
+function row (p, m, now) {
+  const good = p.tests.filter(Boolean).length
+  const can = offered(p, m)
+  const left = Math.max(1, Math.ceil((p.counted + m.offer.minutesApart * MIN - now) / MIN))
+  const why = p.misses ? 'did not answer the last time'
+    : p.passes < m.offer.passes ? `passed ${p.passes === 1 ? 'once' : plural(p.passes, 'time')}; tried again in about ${plural(left, 'minute')}`
+      : p.kbit != null && p.kbit < m.offer.kbit ? 'too slow to be of use' : null
+  return {
+    type: 'item',
+    title: `${p.host}:${p.port}`,
+    subtitle: [`answered ${good} of ${plural(p.tests.length, 'test')}`, speed(p.kbit), `${p.ms} ms`].join(' · '),
+    meta: [can ? (steady(p, m) ? 'steady' : 'slow') : why].filter(Boolean),
+    progress: Math.round(score(p, m, now) * 100) / 100,
+    actions: can ? [{ type: 'button', label: 'use this', small: true, action: { event: 'use', value: p.host } }] : []
+  }
+}
+
+/** s: { book, run: { at, of } | null, word, counts: { tried, answered, caught, passed, today }, lists: names not read } */
+function main (s, m, now) {
+  const list = ranked(s.book, m, now)
+  const c = s.counts
+  const gives = m.sources.filter(x => x.gives === 'candidates').map(x => x.name).join(' and ')
+  const kids = [
+    { type: 'heading', level: 1, text: 'free proxies' },
+    text(`A press reads the lists of ${gives} and has your bridge try up to ${m.round.size} of the addresses on them. Each of those strangers’ computers then sees your address. Nothing is sent before you press.`),
+    text(`Those that pass are tried again every ${m.again.minutes} minutes while Mote is open. Mote uses none of them until you choose one and agree.`),
+    { type: 'row', children: s.run
+      ? [text(s.run.of ? `Trying addresses: ${s.run.at} of ${s.run.of}.` : 'Reading the lists…'), { type: 'button', label: 'stop', style: 'secondary', small: true, action: 'stop' }]
+      : [{ type: 'button', label: 'find proxies', action: 'find' }] }
+  ]
+  if (s.run && s.run.of) kids.push({ type: 'meter', value: s.run.at / s.run.of, label: 'addresses tried' })
+  if (s.word) kids.push(text(said(s.word, s, m)))
+  if (s.lists.length) kids.push(dim(`Not read this time: ${s.lists.join(', ')}.`))
+  if (c.tried || c.today) {
+    const n = list.filter(p => offered(p, m)).length
+    kids.push({ type: 'chips', items: [`${c.tried} tried`, `${c.answered} answered`, `${c.caught} caught tampering`, `${c.passed} passed`, `${n} to choose from`, ...(c.today ? [`${c.today} tried today already`] : [])] })
+  }
+  if (list.length) {
+    kids.push({ type: 'list', title: 'passed', children: list.slice(0, 300).map(p => row(p, m, now)) })
+    kids.push({ type: 'notice', text: 'Not caught tampering. A test cannot see whether the operator keeps a record or behaves otherwise later. Other ports were not tested.' })
+  }
+  kids.push({ type: 'link', label: 'how these are chosen', action: { route: 'method' } })
+  return { type: 'stack', children: kids }
+}
+
+function method (m) {
+  const w = m.score.weights
+  const sum = Object.values(w).reduce((a, b) => a + b, 0)
+  const items = (title, all) => ({ type: 'list', title, children: all.map(t => ({ type: 'item', title: t })) })
+  const from = gives => m.sources.filter(x => x.gives === gives).map(x => x.name).join(', ')
+  return { type: 'stack', children: [
+    { type: 'back', label: 'free proxies', action: { route: '' } },
+    { type: 'heading', level: 1, text: 'how these are chosen' },
+    items('the lists', [`addresses come from: ${from('candidates')}`, `these only confirm them: ${from('confirms')}`, `each is read at most every ${m.lists.everyMinutes} minutes, and only after a press`]),
+    items('one press', [`up to ${m.round.size} addresses: first those that passed before, then those on ${m.round.onLists} lists or more, then others at random`, ...m.steps.map(s => DOES[s] || s)]),
+    items('what you can choose', [
+      `it passed ${plural(m.offer.passes, 'time')}, at least ${m.offer.minutesApart} minutes apart, reaching ${plural(m.check.sites, 'site')} of 2 each time`,
+      ...(m.steps.includes('rate') ? [`it carries at least ${rate(m.offer.kbit)}`] : []),
+      `it is tried again every ${m.again.minutes} minutes, its speed every ${m.again.rateMinutes}`,
+      `“steady”: it passed ${Math.round(m.steady.share * 100)} % of ${m.steady.tests} tests or more and carries at least ${rate(m.steady.kbit)}. Any other is “slow”`
+    ]),
+    items('the bar', Object.keys(w).map(k => `${Math.round(100 * w[k] / sum)} %: ${BY[k] || k}`)),
+    items('left out', [
+      `after ${plural(m.drop.misses, 'miss', 'misses')} in a row`,
+      `for ${m.drop.restHours} hours: an address where no proxy answered`,
+      `for ${m.drop.caughtDays} days: one that was caught tampering`,
+      `after ${m.drop.forgetDays} days without passing`
+    ])
+  ] }
+}
+
+module.exports = { main, method, said, share }
