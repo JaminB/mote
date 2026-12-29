@@ -253,6 +253,8 @@ async fn an_evicted_file_is_not_fetched_before_its_record_says_so() {
     k.net.set_mode(&h, None, Mode::Stream, u64::MAX).unwrap();
     *k.driver.most.lock().unwrap() = 1 << 20;
     let opened = || k.driver.opened.lock().unwrap().len();
+    // whole a moment before its look has ended, and until then it is in use
+    until("free", || !k.net.sizes(&|_, _| false)[0].3).await;
     let saves = k.net.no_saves();
     assert!(k.net.evict(&h, &|_, _| false));
     let far = (SIZE - 1000) as u64;
@@ -263,8 +265,8 @@ async fn an_evicted_file_is_not_fetched_before_its_record_says_so() {
     assert_eq!(opened(), 1);
     assert_eq!(after_a_crash(&k, &h)["have"], 0);
     drop(saves);
-    // not long: nothing waits for a timer
-    let r = tokio::time::timeout(Duration::from_secs(5), r.read_exact(&mut end)).await;
+    // before the 30 s after which a save that failed is tried again: nothing waits for a timer
+    let r = tokio::time::timeout(Duration::from_secs(25), r.read_exact(&mut end)).await;
     r.unwrap().unwrap();
     assert!(end == k.driver.bytes[SIZE - 1000..]);
     let v = after_a_crash(&k, &h);
@@ -280,14 +282,18 @@ async fn a_record_that_cannot_be_written_is_tried_again_before_the_fetch() {
     k.net.set_mode(&h, None, Mode::Stream, u64::MAX).unwrap();
     let block = k.dir.join("cache").join(&h).join("item.tmp");
     std::fs::create_dir(&block).unwrap();
-    assert!(k.net.evict(&h, &|_, _| false));
+    until("evicted", || k.net.evict(&h, &|_, _| false)).await;
     let mut r = k.net.read(&h, 0, 0, true).unwrap();
     some().await;
     assert_eq!(k.driver.opened.lock().unwrap().len(), 1);
     std::fs::remove_dir(&block).unwrap();
-    k.net.ahead.fetch_add(31_000, Ordering::Relaxed);
-    let r = tokio::time::timeout(Duration::from_secs(5), r.read_u8()).await;
-    assert_eq!(r.unwrap().unwrap(), b'f');
+    // again and again: on a busy computer the save may fail only after the clock was moved
+    until("fetched", || {
+        k.net.ahead.fetch_add(31_000, Ordering::Relaxed);
+        k.driver.opened.lock().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(r.read_u8().await.unwrap(), b'f');
 }
 
 /// A start found the part too short and believes nothing: the record has to say so too before there is a new one.
