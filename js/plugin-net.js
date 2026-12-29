@@ -122,6 +122,7 @@ export const RETRY_429 = [300, 1000, 3000] // ms between tries after a 429
 // What a plugin is told when the bridge refuses: fixed sentences only. The bridge's own text is never
 // passed on (it can name a resolved address or a redirect target the plugin must not learn).
 export const BRIDGE_SILENT = 'the bridge did not answer' // it was closed, is starting again or cannot be reached
+export const HELD_BACK = 'Mote is holding back requests right now' // the bridge holds them back, or is away and did (gate.js)
 export const REDIRECT_REFUSED = 'the site redirected outside the plugin\'s declared hosts'
 const BRIDGE_ERRORS = {
   400: 'the bridge refused the request',
@@ -130,6 +131,32 @@ const BRIDGE_ERRORS = {
   429: 'the bridge is busy with other requests; try again shortly',
   502: 'the site could not be reached',
   504: 'the site did not answer in time'
+}
+
+// A signal that ends with either. `any` leaves nothing behind on `mine`, which lives as long as the page; browsers without it keep a listener per request.
+function either (mine, outer) {
+  if (AbortSignal.any) return AbortSignal.any(outer ? [mine, outer] : [mine])
+  const ctl = new AbortController()
+  for (const s of [mine, outer]) if (s?.aborted) ctl.abort(s.reason); else s?.addEventListener('abort', () => ctl.abort(s.reason), { once: true })
+  return ctl.signal
+}
+/**
+ * What this browser asks by itself for plugins (their requests, their pictures, repositories): never past a hold (gate.js).
+ * known(): waits until the bridge has said whether it has one, if it can; may(): asked right before the request.
+ * -> { send(url, init), end() }: end() ends all of it that is under way, also a body that is still being read.
+ */
+export function directSender ({ known = async () => {}, may, fetch }) {
+  const heldBack = () => Object.assign(new Error(HELD_BACK), { held: true })
+  let now = new AbortController()
+  return {
+    async send (url, init = {}) {
+      await known()
+      if (!may()) throw heldBack()
+      const mine = now.signal
+      return fetch(url, { ...init, signal: either(mine, init.signal) }).catch(e => { throw mine.aborted ? mine.reason : e })
+    },
+    end () { const was = now; now = new AbortController(); was.abort(heldBack()) }
+  }
 }
 
 /**
@@ -198,12 +225,13 @@ export async function send (req, hosts, senders) {
         signal: ctl.signal
       })
     } catch (err) {
+      if (err?.held) throw new PluginError('failed', HELD_BACK)
       throw new PluginError('failed', err?.name === 'AbortError' ? 'the site did not answer in time' : 'the site could not be reached (without the bridge the site must allow cross-origin requests, and redirects are not followed)')
     }
     let final
     try { final = new URL(res.url || req.url) } catch { final = new URL(req.url) }
     if (!hostAllowed(final.hostname, hosts)) throw new PluginError('host', REDIRECT_REFUSED)
-    const { bytes, truncated } = await readCapped(res.body, req.maxBytes)
+    const { bytes, truncated } = await readCapped(res.body, req.maxBytes).catch(err => { throw err?.held ? new PluginError('failed', HELD_BACK) : err })
     return shape({ status: res.status, url: final.href, type: res.headers.get('content-type') || '', bytes, truncated, dropped }, req.as)
   } finally { clearTimeout(timer) }
 }
