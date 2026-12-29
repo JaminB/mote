@@ -49,6 +49,8 @@ function read (row, net, lines) {
     net,
     lines,
     who,
+    // whose it is, as the network wrote it: two names that are shown alike are still two people
+    id: typeof row.fromName === 'string' && row.fromName ? row.fromName.slice(0, COPY_LIMITS.name * 4) : who,
     path,
     name,
     ext,
@@ -66,16 +68,29 @@ function read (row, net, lines) {
     checked: row.checked === true
   }
 }
-const rowKey = r => [r.net, r.who, r.path.join('/'), r.name, r.size, r.file].join('\n')
+// everything a row says is in its key, so that two rows that differ never keep the order they came in
+const rowKey = r => [r.net, r.who, r.path.join('/'), r.name, r.size, r.file, JSON.stringify(r)].join('\n')
 
 /** What the folders say: the album's name and artist, the disc, and the folders that are one copy. */
 function folders (r) {
   const dirs = [...r.path]
+  const kept = []
   let disc = null
-  while (dirs.length && discNo(dirs[dirs.length - 1]) != null) disc = discNo(dirs.pop())
-  const copy = dirs.join('/')
-  while (dirs.length && !says(dirs[dirs.length - 1])) dirs.pop()
-  return { disc, copy, dir: dirs[dirs.length - 1] || '', above: dirs.length > 1 && says(dirs[dirs.length - 2]) ? dirs[dirs.length - 2] : '' }
+  // disc folders and folders that say nothing, in either order: "Album/CD1/FLAC". The second kind still tells copies apart
+  while (dirs.length) {
+    const last = dirs[dirs.length - 1]
+    const n = discNo(last)
+    if (n != null) disc ??= n
+    else if (says(last)) break
+    else kept.unshift(last)
+    dirs.pop()
+  }
+  const copy = [...dirs, ...kept].join('/')
+  const dir = dirs.pop() || ''
+  // "Artist/Albums/Title": the artist is above it
+  while (dirs.length && isWrapper(dirs[dirs.length - 1], true)) dirs.pop()
+  const above = dirs[dirs.length - 1] || ''
+  return { disc, copy, dir, above: says(above) ? above : '' }
 }
 
 /** A file name's number, artist and title: "03 - Ada Wren - Tide", "03-ada_wren-tide", "Tide". */
@@ -88,16 +103,16 @@ function fileName (name) {
   if (lead) { no = +lead[1]; s = s.slice(lead[0].length) } else if (/^\d{1,3}$/.test(s)) no = +s
   const parts = s.split(/\s+[-–]\s+/).filter(Boolean)
   const n = parts.findIndex((p, i) => i < parts.length - 1 && /^\d{1,3}$/.test(p))
-  if (n >= 0) no ??= +parts.splice(n, 1)[0]
+  if (n >= 0 && no == null) no = +parts.splice(n, 1)[0]
   return { no, parts: parts.length ? parts : [s || name] }
 }
 
 /** A row with what it is a copy of: { album, albumKey, artist, title, no, disc, copy, year }. */
-function place (r, seen) {
+function place (r) {
   const f = folders(r)
   const own = fileName(r.name)
-  let found = seen.get(f.dir)
-  if (!found) { found = albumFolder(f.dir); seen.set(f.dir, found) }
+  // the file's name tells where the artist ends in "Abc-123-Salt_Roads-WEB-2019-GRP"
+  const found = albumFolder(f.dir, r.name)
   let album = found.album || ''
   let artist = found.artist || ''
   if (f.above) {
@@ -106,12 +121,14 @@ function place (r, seen) {
     else if (slug(artist) !== up && own.parts.length > 1 && slug(own.parts[0]) === up) { artist = clean(f.above); album = found.whole }
   }
   const parts = [...own.parts]
-  if (parts.length > 1 && (!artist || slug(parts[0]) === slug(artist))) {
-    const first = parts.shift()
+  // the artist's name in front of the title, in as many pieces as its own dashes made of it
+  const k = artist ? parts.findIndex((_, i) => i > 0 && slug(parts.slice(0, i).join(' ')) === slug(artist)) : parts.length > 1 ? 1 : -1
+  if (k > 0) {
+    const first = parts.splice(0, k).join(' - ')
     artist ||= first
   }
   const mark = EDITION.exec(f.dir)?.[1].toLowerCase().replace(/(?:es|ed|s)$/, '')
-  if (album && mark && !slug(album).includes(mark)) album += ` (${mark})`
+  if (album && mark && !EDITION.test(album)) album += ` (${mark})`
   return {
     ...r,
     album: f.dir ? album : '',
@@ -119,7 +136,7 @@ function place (r, seen) {
     title: parts.join(' - '),
     no: own.no,
     disc: f.disc,
-    copy: [r.net, r.who, f.copy || r.folder].join('\n'),
+    copy: [r.net, r.id, f.copy || r.folder].join('\n'),
     year: found.year ?? null
   }
 }
@@ -134,8 +151,9 @@ function copyOf (rows) {
   for (const r of rows) {
     const t = slug(r.title) || `no-${r.no ?? r.name}`
     let key = t
-    // the same title under another number is another song
-    for (let i = 2; songs.has(key) && songs.get(key).no != null && r.no != null && (songs.get(key).no !== r.no || songs.get(key).disc !== r.disc); i++) key = `${t}#${i}`
+    // the same title under another number, or on another disc, is another song
+    const other = had => (had.no != null && r.no != null && had.no !== r.no) || (had.disc != null && r.disc != null && had.disc !== r.disc)
+    for (let i = 2; i <= COPY_LIMITS.files && songs.has(key) && other(songs.get(key)); i++) key = `${t}#${i}`
     const had = songs.get(key)
     if (!had || better(had, r) > 0) songs.set(key, { ...r, song: key })
   }
@@ -213,7 +231,7 @@ function usual (values) {
   return best
 }
 
-const peopleOf = copies => new Set(copies.map(c => `${c.net}\n${c.fromName}`)).size
+const peopleOf = copies => new Set(copies.map(c => `${c.net}\n${c.from || c.fromName}`)).size
 const shown = (a, b) => b.people - a.people || RANK[b.pick.quality] - RANK[a.pick.quality] || order(a.key, b.key)
 
 /**
@@ -236,8 +254,7 @@ export function groupCopies (answers, { want = 'best' } = {}) {
   }
   kept.sort((a, b) => order(a.key, b.key))
   const cut = Math.max(0, kept.length - COPY_LIMITS.rows)
-  const seen = new Map()
-  const rows = kept.slice(0, COPY_LIMITS.rows).map(x => place(x.r, seen))
+  const rows = kept.slice(0, COPY_LIMITS.rows).map(x => place(x.r))
   const sorted = list => [...groupBy(list, r => r.copy).values()].map(copyOf).sort(copyOrder(want))
 
   const albums = []
@@ -283,6 +300,7 @@ export function formatWords (c) {
   if (!ext) return ''
   const name = ext.toUpperCase()
   if (!LOSSLESS.has(ext)) return same('bitrate') ? `${name}, ${same('bitrate')} kbit/s` : name
-  if (c.files.every(f => f.rate > 44100 || f.depth > 16)) return `${name}, finer than a CD`
+  // finer: at least a CD's in both, and more in one
+  if (c.files.every(f => f.rate >= 44100 && f.depth >= 16 && (f.rate > 44100 || f.depth > 16))) return `${name}, finer than a CD`
   return same('rate') === 44100 && same('depth') === 16 ? `${name}, as on a CD` : name
 }

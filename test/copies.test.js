@@ -147,6 +147,49 @@ describe('albums and songs', () => {
   })
 })
 
+describe('folders and names that could mislead', () => {
+  const files = (path, names, who = 'aa') => names.map(x => row(who, path, x))
+  it('knows disc folders under format folders', () => {
+    const got = group([...files(['Ada Wren', 'Salt Roads', 'CD1', 'FLAC'], ['01 - Near.flac']), ...files(['Ada Wren', 'Salt Roads', 'CD2', 'FLAC'], ['01 - Far.flac'])])
+    expect(got.albums[0]).toMatchObject({ artist: 'Ada Wren', title: 'Salt Roads', of: 2 })
+  })
+  it('finds the artist above a folder of albums', () => {
+    const got = group([...folder('aa', { path: ['Ada Wren', 'Albums', 'Paper Lanterns'] }), ...folder('bb', { path: ['Cobb Lane', 'Albums', 'Paper Lanterns'] })])
+    expect(got.albums.map(a => a.artist)).toEqual(['Ada Wren', 'Cobb Lane'])
+  })
+  it('reads a release folder with the help of the file name', () => {
+    const got = group(files(['Abc-123-Salt_Roads-WEB-2019-GRP'], ['01-abc-123-near.flac', '02-abc-123-far.flac']))
+    expect(got.albums[0]).toMatchObject({ artist: 'Abc-123', title: 'Salt Roads' })
+    expect(got.albums[0].pick.files.map(f => f.title)).toEqual(['near', 'far'])
+  })
+  it('takes an artist with a dash in the name off the title', () => {
+    const got = group(files(['Abc-123', 'Salt Roads'], ['01-abc-123-near.flac', '02-abc-123-far.flac']))
+    expect(got.albums[0].pick.files.map(f => f.title)).toEqual(['near', 'far'])
+  })
+  it('keeps a live recording apart when the name has the word too', () => {
+    const got = group([...folder('aa', { path: ['Ada Wren', 'Live Wire'] }), ...folder('bb', { path: ['Ada Wren', 'Live Wire (Live)'] })])
+    expect(got.albums.map(a => a.title).sort()).toEqual(['Live Wire', 'Live Wire (live)'])
+  })
+  it('two names that are shown alike are two people', () => {
+    const [album] = group([...folder('a  b', { count: 2, from: 'np_1' }), ...folder('a b', { count: 2, from: 'np_2' })]).albums
+    expect(album.people).toBe(2)
+    expect(album.copies).toHaveLength(2)
+  })
+  it('the same title on two discs is two songs, also without numbers', () => {
+    const items = [...files(['Ada Wren', 'Salt Roads', 'CD1'], ['Door.flac']), ...files(['Ada Wren', 'Salt Roads', 'CD2'], ['Door.flac', 'Other.flac'])]
+    expect(group(items).albums[0].of).toBe(3)
+  })
+  it('does not call a low sample rate finer than a CD', () => {
+    const got = group(folder('aa').map(r => ({ ...r, audio: { rate: 22050, depth: 24 } })))
+    expect(formatWords(got.albums[0].pick)).toBe('FLAC')
+  })
+  it('rows that differ only in what they say of the person keep one order', () => {
+    const [one] = folder('aa', { count: 1 })
+    const items = [{ ...one, speed: 1 }, { ...one, speed: 9 }]
+    expect(group([...items].reverse())).toEqual(group(items))
+  })
+})
+
 describe('what strangers send', () => {
   it('takes nothing that is no song, and nothing broken', () => {
     const good = row('aa', ['x'], 'a.mp3')
