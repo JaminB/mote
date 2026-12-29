@@ -684,8 +684,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks
                 it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
                 handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, settings.rs, registry.rs (one line each); drivers/ one
-                directory each, `example` for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
-                testnet.rs the scripted server behind `example`, in tests and with the feature `test-drivers` only
+                directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
+                testnet.rs the scripted servers behind `example` and `shelf`, in tests and with the feature `test-drivers` only; testnet_bridge.rs a whole bridge
+                around a driver, asked over its routes (tests off Windows)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 egress/names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
@@ -781,6 +782,7 @@ scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
+scripts/driver-alone.mjs fails a pull request that brings a network's driver and changes more in bridge/src/net/ than that driver and its own lines in the two lists (tested; CI)
 scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
 scripts/play-clean.mjs   the app's own updater is not in the built Google Play version, and is in the one from GitHub (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)

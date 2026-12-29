@@ -42,6 +42,8 @@ mod playlink;
 mod plugins;
 #[cfg(all(feature = "networks", any(test, feature = "test-drivers")))]
 mod testnet;
+#[cfg(all(test, not(windows), feature = "networks"))]
+mod testnet_bridge;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
 mod relay;
 mod relay_host;
