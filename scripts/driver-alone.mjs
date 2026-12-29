@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 const NET = 'bridge/src/net/'
 export const LISTS = [NET + 'registry.rs', NET + 'drivers/mod.rs']
-const driverOf = path => path.match(/^bridge\/src\/net\/drivers\/([^/]+)\//)?.[1]
+const driverOf = path => path.match(/^bridge\/src\/net\/drivers\/(?!mod\.rs$)([^/]+?)(?:\/|\.rs$)/)?.[1] // a directory, or a single file
 
 // The lines that a driver may add to each list, once each: how it is made, and its module under the feature that builds it.
 const own = id => {
@@ -46,7 +46,7 @@ function main ([base, ...more]) {
   if (!base || base.startsWith('-') || more.length) { console.error('usage: node scripts/driver-alone.mjs <base commit>'); return 2 }
   const root = fileURLToPath(new URL('..', import.meta.url))
   const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
-  const had = git('ls-tree', '-d', '--name-only', base, NET + 'drivers/').split('\n').filter(Boolean).map(p => p.split('/').pop())
+  const had = git('ls-tree', '-r', '--name-only', base, NET + 'drivers/').split('\n').map(driverOf).filter(Boolean)
   const paths = git('diff', '--name-only', '-z', '--no-renames', base, 'HEAD').split('\0').filter(Boolean)
   const lists = Object.fromEntries(LISTS.map(f => [f, changed(git('diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', base, 'HEAD', '--', f))]))
   const p = problems(paths, lists, had)

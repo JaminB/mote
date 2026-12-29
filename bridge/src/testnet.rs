@@ -57,8 +57,8 @@ pub struct Shelves {
     pub asked: Mutex<Vec<Vec<String>>>,
     /// So many reads are sent with their last byte changed.
     pub spoil: Mutex<u32>,
-    /// Of each read only so much, then it waits.
-    pub most: Mutex<usize>,
+    /// Of each read only so much; it goes on when this grows.
+    pub most: watch::Sender<usize>,
 }
 
 pub const FILMS: (&str, &str) = ("films.example.org", "/films/Example Film");
@@ -72,7 +72,7 @@ impl Shelves {
             files: Mutex::default(),
             asked: Mutex::default(),
             spoil: Mutex::default(),
-            most: Mutex::new(usize::MAX),
+            most: watch::Sender::new(usize::MAX),
         });
         let me = all.clone();
         tokio::spawn(async move {
@@ -172,11 +172,19 @@ impl Shelves {
                 }
                 let from = at.parse().unwrap_or(0).min(f.bytes.len());
                 let part = &f.bytes[from..];
-                let most = (*self.most.lock().unwrap()).min(part.len());
-                s.write_all(&part[..most]).await?;
-                if most < part.len() {
-                    // until the other side goes
-                    let _ = tokio::io::AsyncReadExt::read_u8(s).await;
+                let (mut most, mut sent) = (self.most.subscribe(), 0);
+                while sent < part.len() {
+                    let to = (*most.borrow_and_update()).min(part.len());
+                    if to > sent {
+                        s.write_all(&part[sent..to]).await?;
+                        sent = to;
+                        continue;
+                    }
+                    tokio::select! {
+                        _ = most.changed() => {}
+                        // the other side went
+                        _ = tokio::io::AsyncReadExt::read_u8(s) => break,
+                    }
                 }
                 Ok(())
             }

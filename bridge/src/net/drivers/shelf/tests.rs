@@ -9,6 +9,7 @@ use crate::net::tests::{beating, folder, some, until};
 use crate::testnet::{gate_behind, open_gate, Fake, Shelves, FILMS};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::time::Duration;
 
 const SIZE: usize = 12 << 20;
 const FILM: &str = "Example Film.mkv";
@@ -121,19 +122,26 @@ async fn from_the_list_of_servers_to_a_kept_film_and_away() {
 #[tokio::test]
 async fn a_seek_opens_a_second_stream_at_its_place() {
     let k = Kit::new(SIZE).await;
-    *k.servers.most.lock().unwrap() = 1 << 20;
+    k.servers.most.send_replace(1 << 20);
     let h = k.film(Mode::Stream).await;
     let mut first = k.net.read(&h, 0, 0, true).unwrap();
     assert_eq!(first.read_u8().await.unwrap(), b'f');
     let far = SIZE - 1000;
     assert!(k.bytes(&h, far as u64).await == k.servers.bytes(FILM)[far..]);
-    // the first one still runs, and never waited in a line
     assert_eq!(k.servers.reads(), [0, far as u64]);
     until("both parts", || k.file(&h)["have"] == (1 << 20) + 1000).await;
     let v = k.net.have(&h, 0).unwrap();
     assert_eq!(v["ranges"], json!([[0, 1 << 20], [far, SIZE]]));
     let (rows, _, _) = k.net.downloads();
     assert_eq!(rows[0]["files"][0]["place"], Value::Null);
+
+    // the first stream was there all the time: it goes on to the second one's place, and nothing is asked for again
+    k.servers.most.send_replace(usize::MAX);
+    let mut rest = Vec::new();
+    first.read_to_end(&mut rest).await.unwrap();
+    assert!(rest == k.servers.bytes(FILM)[1..]);
+    until("whole", || k.file(&h)["complete"] == true).await;
+    assert_eq!(k.servers.reads(), [0, far as u64]);
 }
 
 #[tokio::test]
@@ -161,14 +169,21 @@ async fn a_file_that_does_not_fit_its_check_value_is_fetched_once_more() {
 /// As every network, whoever found the proxy: until there is a way through one, nothing goes out, and never past it.
 #[tokio::test]
 async fn behind_a_proxy_it_is_stopped_and_nobody_is_dialled() {
-    let (servers, proxy) = (Shelves::start().await, Shelves::start().await);
+    // bare listeners: a connection counts, also one that says nothing
+    let one = || tokio::net::TcpListener::bind("127.0.0.1:0");
+    let (servers, proxy) = (one().await.unwrap(), one().await.unwrap());
+    let there = Slot {
+        driver: Shelf::new(servers.local_addr().unwrap()),
+        login: None,
+    };
+    let gate = gate_behind(proxy.local_addr().unwrap());
     let dir = folder();
     let places = Places {
         cache: dir.join("cache"),
         keep: dir.join("keep"),
         data: Some(dir.join("data")),
     };
-    let net = Net::new(vec![slot(&servers)], gate_behind(proxy.addr), places);
+    let net = Net::new(vec![there], gate, places);
     let beat = beating(&net, &Arc::default());
     net.turn(0, true);
     some().await;
@@ -177,8 +192,9 @@ async fn behind_a_proxy_it_is_stopped_and_nobody_is_dialled() {
     assert_eq!((&v["why"], &v["via"]), (&json!("gate"), &json!("proxy")));
     let no = net.browse(Asker::default(), Err(0), None).await;
     assert_eq!(no.unwrap_err().1, "stopped");
-    for s in [&servers, &proxy] {
-        assert!(s.asked.lock().unwrap().is_empty());
+    for l in [&servers, &proxy] {
+        let came = tokio::time::timeout(Duration::from_millis(500), l.accept()).await;
+        assert!(came.is_err(), "somebody was dialled");
     }
     beat.abort();
 }
@@ -260,7 +276,7 @@ async fn the_whole_way_over_the_routes() {
     use crate::testnet_bridge::Bridge;
     let (servers, dir) = (Shelves::start().await, folder());
     servers.fill(SIZE);
-    *servers.most.lock().unwrap() = 1 << 20;
+    servers.most.send_replace(1 << 20);
     let there = vec![slot(&servers)];
     let b = Bridge::new(&dir, open_gate(), |gate, dirs| {
         crate::net::start(there, gate, dirs, true)
@@ -301,7 +317,7 @@ async fn the_whole_way_over_the_routes() {
     let v = b.ask("GET", &format!("{path}/have"), "").await.json();
     assert_eq!(v["ranges"], json!([[far, SIZE]]));
 
-    *servers.most.lock().unwrap() = usize::MAX;
+    servers.most.send_replace(usize::MAX);
     let keep = r#"{"mode":"keep"}"#;
     let r = b.ask("PUT", &format!("{path}/mode"), keep).await;
     assert_eq!(r.code, 200, "{:?}", r.no());
