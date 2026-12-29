@@ -174,6 +174,7 @@ export const GATE_TEXT = {
   notHere: 'This bridge keeps nothing in this run, so this cannot be changed.',
   notYet: 'This bridge cannot do that yet.',
   unreadable: 'Torrents are stopped already: Mote could not read its setting for the VPN or proxy. To go on, use Mote without it.',
+  pairing: 'The bridge is taking a new pairing and starts again. Try once more when it is back.',
   notSaved: 'The bridge could not save it, so nothing has changed.',
   notDone: 'The bridge did not do it, so nothing has changed.',
   notStopped: 'The bridge did not do it: torrents are not stopped.',
@@ -300,7 +301,7 @@ export const closedNow = g => g?.way === 'closed' ? { word: g.why === 'starting'
 
 /* ---- PUT /gate: the bodies, and what is said when it did not work ---- */
 
-const CODES = new Map([['not-this-computer', 'elsewhere'], ['not-here', 'notHere'], ['not-yet', 'notYet'], ['unreadable', 'unreadable'], ['not-saved', 'notSaved']])
+const CODES = new Map([['not-this-computer', 'elsewhere'], ['not-here', 'notHere'], ['not-yet', 'notYet'], ['unreadable', 'unreadable'], ['not-saved', 'notSaved'], ['pairing', 'pairing']])
 /**
  * kind: as in askBody. code: the word of the bridge's error, status: its number (0: no answer), gate: the gate as it was read
  * afterwards, or null. -> { text ('' when it was done after all), unsaved: stopped, but only for this run }

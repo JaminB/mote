@@ -213,7 +213,7 @@ describe('the stop by hand, as the page shows it', () => {
     expect(askFailed('stop', { gate: stopped })).toEqual({ text: '', unsaved: false }) // the answer was lost, the stop was not
     expect(askFailed('go', { code: 'not-saved', status: 500, gate: stopped }).text).toBe(GATE_TEXT.notSaved); expect(askFailed('go', { gate: open }).text).toBe('')
     expect(askFailed('off', { status: 500, gate: closed('vpn-gone') }).text).toBe(GATE_TEXT.notDone); expect(askFailed('off', { gate: open }).text).toBe('')
-    for (const [code, k] of [['not-this-computer', 'elsewhere'], ['not-here', 'notHere'], ['not-yet', 'notYet'], ['unreadable', 'unreadable']]) expect(askFailed('stop', { code, status: 409, gate: open }).text).toBe(GATE_TEXT[k])
+    for (const [code, k] of [['not-this-computer', 'elsewhere'], ['not-here', 'notHere'], ['not-yet', 'notYet'], ['unreadable', 'unreadable'], ['pairing', 'pairing']]) expect(askFailed('stop', { code, status: 409, gate: open }).text).toBe(GATE_TEXT[k])
     expect(askFailed('stop', { code: 'constructor', status: 400, gate: open }).text).toBe(GATE_TEXT.notStopped)
   })
 })
