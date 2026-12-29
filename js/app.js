@@ -74,7 +74,7 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
-import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, pairFetchRow, forWhom, changeError, TEXT as WANT_TEXT } from './wants.js'
+import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, TEXT as WANT_TEXT } from './wants.js'
 import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
@@ -10678,8 +10678,9 @@ function allowParts (n) {
       line.more && [' · ', h('button', { class: 'link', type: 'button', data: { k: 'nb-more' }, onclick: () => changeNearby(line.more.change) }, line.more.label)]),
     n.held > 0 && stopAsksLine(),
     h('h3', {}, NTEXT.allowed),
+    W.can && n.pairs.some(p => fetchRow(p)) && h('p', { class: 'small mayintro' }, introOf({ own: ownPage(), way: wayOf(gateHere()) }), ' ', docsLink('more', 'bridge', 'download-for-another-mote', 'want-more')),
     n.pairs.length
-      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000) + (p.isNew && p.back ? ' · ' + backLine(p) : ''), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, [streams(p), p.isNew && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pn:' + p.pid, pad: 'no' }, 'aria-label': `${p.name} is mine`, onclick: () => sawPair(p) }, LTEXT.mine)], p.isNew, W.can && fetchPart(p))))
+      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000) + (p.isNew && p.back ? ' · ' + backLine(p) : ''), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, [p.isNew && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pn:' + p.pid, pad: 'no' }, 'aria-label': `${p.name} is mine`, onclick: () => sawPair(p) }, LTEXT.mine)], p.isNew, mayPart(p, streams(p)))))
       : h('p', { class: 'quietline' }, NTEXT.noOne),
     n.blocked.length > 0 && [h('h3', {}, NTEXT.blocked),
       h('div', { class: 'list' }, n.blocked.map(b => person(b.name, blockedLine(b), 'bl:' + b.bid, 'unblock', () => afterNearby(engine.nearby.unblock(b.bid)), 'Unblock ' + b.name)))]
@@ -10731,7 +10732,7 @@ function askUnpair (p) {
 // shown here, for a page that may not tell the bridge; goTo: "see" was pressed, and the list is not drawn yet
 const W = { can: false, wait: 0, fresh: 0, data: null, at: 0, loading: null, seen: 0, goTo: false, reads: newest(() => engine.wants.get()) }
 const ownPage = () => gateHere()?.editable === true
-const fetchRow = p => pairFetchRow(p, { own: ownPage(), way: wayOf(gateHere()) })
+const fetchRow = p => pairFetchRow(p, { own: ownPage() })
 const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
 
 engine.onWants(v => {
@@ -10772,21 +10773,20 @@ async function changeWants (p, said = '') {
 }
 
 // Under a connected device: may it ask this Mote to download, and what that means.
-function fetchPart (p) {
-  const m = fetchRow(p)
-  if (!m) return null
-  const no = !!m.locked
+function mayPart (p, streams) {
+  const m = W.can ? fetchRow(p) : null
+  if (!m && !streams) return null
   const tick = (k, box, change) => h('label', { class: 'opt' },
-    h('input', { type: 'checkbox', checked: box.on || null, disabled: no || null, data: { k: k + p.pid }, 'aria-label': `${box.label}: ${p.name}`, onchange: ev => setMay(p, change(ev.target.checked)) }), box.label)
+    h('input', { type: 'checkbox', checked: box.on || null, disabled: m.locked || null, data: { k: k + p.pid }, 'aria-label': `${box.label}: ${p.name}`, onchange: ev => setMay(p, change(ev.target.checked)) }), box.label)
   return h('div', { class: 'pfetch', data: { pad: 'no' } },
-    tick('pf:', m.box, fetch => ({ fetch })),
-    h('p', { class: 'small' }, m.sentence),
-    m.more && h('div', { class: 'pmore' },
+    streams,
+    m && tick('pf:', m.box, fetch => ({ fetch })),
+    m?.more && h('div', { class: 'pmore' },
+      h('p', { class: 'small' }, m.line),
       tick('pa:', m.more.ask, fetchAsk => ({ fetchAsk })),
       h('label', { class: 'field proom' }, h('span', {}, m.more.room.label),
-        h('select', { data: { k: 'pq:' + p.pid }, disabled: no || null, 'aria-label': `${m.more.room.label}: ${p.name}`, onchange: ev => setMay(p, { fetchRoom: ev.target.value ? Number(ev.target.value) : null }) },
-          m.more.room.choices.map(c => h('option', { value: c.value, selected: c.value === m.more.room.value || null }, c.label))))),
-    no && h('p', { class: 'small' }, m.locked))
+        h('select', { data: { k: 'pq:' + p.pid }, disabled: m.locked || null, 'aria-label': `${m.more.room.label}: ${p.name}`, onchange: ev => setMay(p, { fetchRoom: ev.target.value ? Number(ev.target.value) : null }) },
+          m.more.room.choices.map(c => h('option', { value: c.value, selected: c.value === m.more.room.value || null }, c.label))))))
 }
 async function setMay (p, change) {
   try {

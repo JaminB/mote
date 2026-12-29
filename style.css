@@ -902,12 +902,12 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askcard .notice { margin: 0 0 var(--s4); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
-.ract .pstream { margin-right: var(--s3); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
-/* what a connected device may ask this Mote to download, and what it asked for */
-.pfetch { margin: var(--s2) 0; max-width: 68ch; }
+/* what a connected device may do here, and what it asked for */
+p.small.mayintro { margin-bottom: var(--s3); }
+.pfetch { margin: var(--s2) 0 0; }
 .pfetch .opt { padding: var(--s1) 0; }
-.pfetch > .small { margin: 0 0 var(--s1); padding-left: calc(16px + var(--s2)); line-height: 1.45; }
 .pmore { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s5); padding-left: calc(16px + var(--s2)); }
+.pmore .small { flex-basis: 100%; margin: 0; }
 .proom { display: flex; align-items: center; gap: var(--s2); margin: 0; }
 .proom select { width: auto; }
 #asked { scroll-margin-top: 160px; outline: none; }

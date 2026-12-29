@@ -57,6 +57,8 @@ export const TEXT = {
   region: 'Downloads for another Mote',
   box: 'can download on this Mote',
   each: 'ask me each time',
+  atOnce: 'starts at once, without asking you',
+  asks: 'asks you each time',
   room: 'space it may use',
   noLimit: 'no limit',
   elsewhere: 'This can be changed only on the computer Mote runs on.',
@@ -147,24 +149,27 @@ export function questionOf (view, { fullscreen = false, own = false, closed = fa
 
 /** How torrents leave this Mote now, by its gate (gate.js), for the sentence below. */
 export const wayOf = g => !g ? 'direct' : g.proxy || g.way === 'proxy' ? 'proxy' : g.hold || g.way === 'vpn' ? 'vpn' : 'direct'
-const UNDER = { direct: 'under its own address', vpn: 'through your VPN', proxy: 'through your proxy' }
+const UNDER = { direct: 'under this computer’s address', vpn: 'through your VPN', proxy: 'through your proxy' }
 
 /** What a limit for one device can be; the bridge takes nothing else. */
 export const ROOMS = [5, 10, 20, 50, 100, 200].map(n => n * GIB)
 export const roomChoices = () => [{ value: '', label: TEXT.noLimit }, ...ROOMS.map(n => ({ value: String(n), label: fmtBytes(n) }))]
 
+/** What the permission means, once above the devices, readable before any press. way: wayOf; own: as below. */
+export const introOf = ({ own = false, way = 'direct' } = {}) =>
+  `What a device with “${TEXT.box}” picks starts here at once, ${UNDER[way]}. Only things you have watched to the end may go to make room.${own ? '' : ' ' + TEXT.elsewhere}`
+
 /**
  * What a connected device may ask this Mote for, under its row, or null for one that came with a code and was not
- * acknowledged yet. pair: a pair of checkNearby; own: this page is on the computer Mote runs on; way: wayOf.
- * -> { box: { on, label }, sentence, locked, more: null or { ask: { on, label }, room: { value, label, choices } } }
+ * acknowledged yet. pair: a pair of checkNearby; own: this page is on the computer Mote runs on.
+ * -> { box: { on, label }, line, locked, more: null or { ask: { on, label }, room: { value, label, choices } } }
  */
-export function pairFetchRow (pair, { own = false, way = 'direct' } = {}) {
+export function pairFetchRow (pair, { own = false } = {}) {
   if (pair.isNew) return null
-  const each = pair.fetch && pair.fetchAsk
   return {
     box: { on: pair.fetch, label: TEXT.box },
-    sentence: `${each ? `Whatever torrent ${pair.name} chooses waits for your yes.` : `Whatever torrent ${pair.name} chooses then starts here at once, without asking you.`} This Mote joins those torrents ${UNDER[way]} and uploads while it downloads. They use free room in this Mote’s cache. They never push out anything you keep, are watching or have not watched yet. Old things you have watched may go to make room. Everything it asks for is listed under “${TEXT.title}”.`,
-    locked: own ? '' : TEXT.elsewhere,
+line: pair.fetch ? (pair.fetchAsk ? TEXT.asks : TEXT.atOnce) : '',
+    locked: !own,
     more: pair.fetch ? { ask: { on: pair.fetchAsk, label: TEXT.each }, room: { value: pair.fetchRoom ? String(pair.fetchRoom) : '', label: TEXT.room, choices: roomChoices() } } : null
   }
 }

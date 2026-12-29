@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import './intl.js'
 import {
-  checkWants, countsOf, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, pairFetchRow, roomChoices, ROOMS, forWhom,
+  checkWants, countsOf, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, roomChoices, ROOMS, forWhom,
   changeError, LIMITS, TEXT
 } from '../js/wants.js'
 import { checkNearby } from '../js/nearby.js'
@@ -127,21 +127,20 @@ describe('what a device may', () => {
   it('is off, with no question and no limit, until the owner says more', () => {
     expect(pair()).toMatchObject({ fetch: false, fetchAsk: false, fetchRoom: null })
     expect(pair({ fetch: 1, fetchAsk: 'true', fetchRoom: 7 })).toMatchObject({ fetch: false, fetchAsk: false, fetchRoom: null })
-    expect(pairFetchRow(pair(), on)).toMatchObject({ box: { on: false }, more: null, locked: '' })
+    expect(pairFetchRow(pair(), on)).toMatchObject({ box: { on: false }, more: null, locked: false })
     const m = pairFetchRow(pair({ fetch: true }), on)
     expect(m).toMatchObject({ box: { on: true }, more: { ask: { on: false }, room: { value: '' } } })
     expect(m.more.room.choices[0]).toEqual({ value: '', label: 'no limit' })
   })
-  it('says what the press means, before it and after', () => {
-    const before = pairFetchRow(pair(), on).sentence
-    expect(before).toBe(pairFetchRow(pair({ fetch: true }), on).sentence)
-    expect(before).toBe('Whatever torrent Pocket phone chooses then starts here at once, without asking you. This Mote joins those torrents under its own address and uploads while it downloads. They use free room in this Mote’s cache. They never push out anything you keep, are watching or have not watched yet. Old things you have watched may go to make room. Everything it asks for is listed under “asked of this Mote”.')
+  it('says once, before any press, what it means', () => {
+    expect(introOf(on)).toBe('What a device with “can download on this Mote” picks starts here at once, under this computer’s address. Only things you have watched to the end may go to make room.')
+    expect(introOf()).toBe(`${introOf(on)} ${TEXT.elsewhere}`)
   })
-  it('says that it waits for a yes where that is set', () => {
-    const { sentence } = pairFetchRow(pair({ fetch: true, fetchAsk: true }), on)
-    expect(sentence).toMatch(/^Whatever torrent Pocket phone chooses waits for your yes\. /)
-    expect(sentence).not.toMatch(/without asking/)
-    expect(pairFetchRow(pair({ fetchAsk: true }), on).sentence).toMatch(/without asking/) // off: what the press would do
+  it('has one line under a tick, and none without', () => {
+    expect(pairFetchRow(pair(), on).line).toBe('')
+    expect(pairFetchRow(pair({ fetchAsk: true }), on).line).toBe('')
+    expect(pairFetchRow(pair({ fetch: true }), on).line).toBe('starts at once, without asking you')
+    expect(pairFetchRow(pair({ fetch: true, fetchAsk: true }), on).line).toBe('asks you each time')
   })
   it('names the way torrents leave this Mote', () => {
     const gate = over => gateOf({ gate: { v: 1, way: 'direct', can: { stop: true }, editable: true, ...over } })
@@ -149,11 +148,11 @@ describe('what a device may', () => {
     expect(wayOf(gate())).toBe('direct')
     expect(wayOf(gate({ way: 'vpn' }))).toBe('vpn')
     expect(wayOf(gate({ way: 'proxy' }))).toBe('proxy')
-    expect(pairFetchRow(pair(), { ...on, way: 'vpn' }).sentence).toContain('joins those torrents through your VPN')
-    expect(pairFetchRow(pair(), { ...on, way: 'proxy' }).sentence).toContain('joins those torrents through your proxy')
+    expect(introOf({ ...on, way: 'vpn' })).toContain('at once, through your VPN.')
+    expect(introOf({ ...on, way: 'proxy' })).toContain('at once, through your proxy.')
   })
   it('is not offered to a device that was not acknowledged', () => expect(pairFetchRow(pair({ new: true }), on)).toBe(null))
-  it('is locked away from the computer Mote runs on', () => expect(pairFetchRow(pair()).locked).toBe(TEXT.elsewhere))
+  it('is locked away from the computer Mote runs on', () => expect(pairFetchRow(pair()).locked).toBe(true))
   it('has the limits the bridge takes', () => {
     const rust = /const ROOMS: \[u64; 6\] = \[([\s\S]*?)\]/.exec(readFileSync(new URL('../bridge/src/nearby.rs', import.meta.url), 'utf8'))[1]
     expect(rust.match(/\d+/g).filter(n => n !== '30').map(Number)).toEqual(ROOMS.map(n => n / 2 ** 30))
