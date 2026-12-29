@@ -1,11 +1,12 @@
 // The gate: the one way that holds at a moment, its number, and what is given out under it.
 
-use super::ask::{self, Ask, No};
+use super::ask::{self, Ask, Hint, No};
 use super::bound::{self, First, Said};
 use super::clock::{self, Moment};
 use super::dns::{Dns, Resolver};
 use super::proxied::{self, Here, Told, Tried};
 use super::record::{self, Bad, Hold, Loaded, Proxy, Record};
+use super::remind::{self, Times};
 use super::watch::{self, Adapter, AdapterId, Looks, Sample, Verdict};
 use super::way::{
     self, Asked, Can, EngineOpts, Facts, Pass, ProxyNow, ProxyUse, Purpose, Route, Tie, Way, Why,
@@ -82,8 +83,8 @@ struct Inner {
     now: Mutex<Now>,
     /// Held over the file and what follows from it: neither two changes nor one and a reading may cross.
     file: Mutex<()>,
-    /// The advice was answered.
-    told: AtomicBool,
+    /// When the page may remind of a VPN or a proxy.
+    times: Mutex<ask::Kept>,
     /// The owner asked for a way that this session cannot take: the restart for it does not wait.
     pressed: AtomicBool,
     /// The record is being written: no restart now.
@@ -185,6 +186,7 @@ impl Now {
                     Loaded::Set(r) => r.hold.clone(),
                     _ => Hold::Off,
                 },
+                ask: matches!(r, Loaded::Set(r) if r.ask),
             }),
         }
     }
@@ -267,6 +269,7 @@ fn marked(now: &Now) -> Option<Record> {
             ..p.clone()
         }),
         stop: r.stop,
+        ask: r.ask,
     })
 }
 
@@ -321,7 +324,11 @@ impl Gate {
         let resolver = (opts.tie != Tie::None).then(|| {
             Arc::new(Resolver::new(says.subscribe(), dns.clone())) as Arc<dyn librqbit::Resolve>
         });
-        let told = place.mine && place.dir.as_deref().is_some_and(ask::told);
+        let now = crate::api::now();
+        let times = match &place.dir {
+            Some(d) if place.mine => ask::times(d, now),
+            _ => ask::Kept::none(now),
+        };
         Gate(Arc::new(Inner {
             place,
             can,
@@ -360,7 +367,7 @@ impl Gate {
                 owed: false,
             }),
             file: Mutex::new(()),
-            told: AtomicBool::new(told),
+            times: Mutex::new(times),
             pressed: AtomicBool::new(false),
             writing: AtomicBool::new(false),
             naming: AtomicUsize::new(0),
@@ -683,44 +690,97 @@ impl Gate {
                 self.0.again.notify_one();
                 return Ok(());
             }
-            (Ask::Told, _) => {
-                ask::tell(dir).map_err(|e| not_saved(&e.kind().to_string()))?;
-                self.0.told.store(true, Ordering::SeqCst);
-                return Ok(());
+            (Ask::Hint(h), _) => {
+                let to = match h {
+                    Hint::Later => remind::answered,
+                    Hint::Never => remind::never,
+                    Hint::Again => remind::again,
+                };
+                let kept = self.keep_times(dir, to);
+                return kept.map_err(|e| not_saved(&e.kind().to_string()));
             }
             (Ask::Proxy(_), l) if chosen(l).is_some() => return Err(No::HoldAndProxy),
             (Ask::Stop(_) | Ask::Proxy(_), Loaded::Unreadable(_)) => return Err(No::Unreadable),
             // what is off already needs no file
-            (Ask::Stop(false) | Ask::Off, Loaded::None) if !witness => return Ok(()),
+            (Ask::Stop(false), Loaded::None) if !witness => return Ok(()),
+            (Ask::Off, Loaded::None) if !witness => {
+                self.chosen_now(dir);
+                return Ok(());
+            }
             (Ask::Stop(stop), Loaded::None) => Record {
                 stop: *stop,
                 hold: Hold::Off,
+                ask: false,
             },
             (Ask::Stop(stop), Loaded::Set(r)) => Record {
                 stop: *stop,
                 hold: r.hold.clone(),
+                ask: r.ask,
             },
             (Ask::Off, l) => Record {
                 stop: matches!(l, Loaded::Set(r) if r.stop),
                 hold: Hold::Off,
+                ask: false,
             },
             // whoever sets it has tried it out (`prove`)
             (Ask::Proxy(p), l) => Record {
                 stop: matches!(l, Loaded::Set(r) if r.stop),
                 hold: Hold::Proxy(with_marks_of(p, l)),
+                ask: false,
             },
         };
         if !matches!(ask, Ask::Proxy(_)) {
-            return self.keep(dir, new, *ask == Ask::Stop(true), n);
+            self.keep(dir, new, *ask == Ask::Stop(true), n)?;
+            if *ask == Ask::Off {
+                self.chosen_now(dir);
+            }
+            return Ok(());
         }
         // a stop pressed after a proxy keeps it closed and takes nothing from it
         self.keep(dir, new, false, u64::MAX)?;
+        self.chosen_now(dir);
         let mut now = self.0.now.lock().unwrap();
         now.choices.retain(|c| *c >= n);
         now.choices.insert(n);
         // it proves itself from the start; one that was caught before is asked again without a press
         self.show(&mut now, |now| self.anew(now, true));
         Ok(())
+    }
+
+    /// The owner has chosen a way: no reminder for a while.
+    fn chosen_now(&self, dir: &std::path::Path) {
+        // one that cannot be written counts for this run
+        let _ = self.keep_times(dir, remind::chose);
+    }
+
+    /// With `file` held.
+    fn keep_times(
+        &self,
+        dir: &std::path::Path,
+        to: impl FnOnce(Times, u64) -> Times,
+    ) -> io::Result<()> {
+        // only under `file` does anything change it
+        let was = *self.0.times.lock().unwrap();
+        let (new, done) = ask::change_times(dir, was, crate::api::now(), to);
+        *self.0.times.lock().unwrap() = new;
+        done
+    }
+
+    /// The clock was set back, or was not set at the start: the wait begins now, also for the next run.
+    async fn mend_times(&self) {
+        let t = self.0.times.lock().unwrap().t;
+        let wrong = remind::mend(t, crate::api::now()).1;
+        if !wrong || self.own().is_none() {
+            return;
+        }
+        let gate = self.clone();
+        let work = move || {
+            let _file = gate.file();
+            if let Some(dir) = gate.own() {
+                let _ = gate.keep_times(dir, |t, now| remind::mend(t, now).0);
+            }
+        };
+        let _ = tokio::task::spawn_blocking(work).await;
     }
 
     /// With `file` held. `closes`: it counts before it is written, and still does if that fails. Anything else
@@ -823,6 +883,7 @@ impl Gate {
             _ => Record {
                 stop: false,
                 hold: Hold::Off,
+                ask: false,
             },
         };
         let what = record::to_json(&r);
@@ -843,7 +904,7 @@ impl Gate {
             false => Some("unsupported"),
         };
         v["v"] = json!(1);
-        v["can"] = json!({ "stop": true, "vpn": vpn, "proxy": true, "ask": false, "why": why });
+        v["can"] = json!({ "stop": true, "vpn": vpn, "proxy": true, "ask": false, "look": bound::CAN_LOOK, "why": why });
         v["editable"] = json!(own && keeps);
         v["saved"] = json!(now.safe());
         v["names"] = match r.hold {
@@ -864,7 +925,13 @@ impl Gate {
             true => "likely",
             false => "unknown",
         });
-        v["hint"] = json!(keeps && !self.0.told.load(Ordering::SeqCst));
+        let t = self.0.times.lock().unwrap().t;
+        v["remind"] = match own && keeps {
+            true => remind::to_json(&t, crate::api::now()),
+            false => Value::Null,
+        };
+        // for a page from before the reminder
+        v["hint"] = json!(keeps && t.n == 0 && !t.never);
         v
     }
 
@@ -971,6 +1038,7 @@ impl Gate {
             let vpn = watch::likely(s).is_some();
             self.0.vpn.store(vpn, Ordering::SeqCst);
         }
+        self.mend_times().await;
         let mut v = self.full(own);
         if let (true, true, Some(s)) = (v["editable"] == true, self.0.can.tie, got) {
             v["offer"] = watch::offer(&s).iter().map(|o| self.offer(o)).collect();
@@ -1068,11 +1136,13 @@ impl Gate {
         let dir = self.own().ok_or(No::NotHere)?;
         // It may be readable again by now, and says of a stop or a proxy what this run does not know yet. Only looked
         // at: taken in, a record without a hold would open the direct way until the VPN is held to.
-        let failed = self.0.now.lock().unwrap().record == Loaded::Unreadable(Bad::ReadFailed);
-        let there = failed.then(|| record::read(dir));
+        let bad = matches!(self.0.now.lock().unwrap().record, Loaded::Unreadable(_));
+        let there = bad.then(|| record::read(dir));
         if there.as_ref().and_then(proxy_of).is_some() {
             return Err(No::HoldAndProxy);
         }
+        // only "off" gives up a stop, also one of which nothing but `gate.stop` or `gate.held` is left
+        let left = there.is_some_and(|l| record::may_be_stopped(dir, &l));
         let stop = {
             let mut now = self.0.now.lock().unwrap();
             if now.chosen_after(n) {
@@ -1084,12 +1154,18 @@ impl Gate {
             bound::add(&mut now.looks, &id, got, clock::now());
             // one that is still to be written too
             let owed = std::mem::take(&mut now.owed);
-            let stops = |l: &Loaded| matches!(l, Loaded::Set(r) if r.stop);
-            owed || stops(&now.counts()) || there.as_ref().is_some_and(stops)
+            owed || left || matches!(now.counts(), Loaded::Set(r) if r.stop)
         };
         let hold = Hold::Vpn(id);
         // it opens nothing, so a later stop does not call it off: both stand then
-        self.keep(dir, Record { stop, hold }, true, 0)
+        let new = Record {
+            stop,
+            hold,
+            ask: false,
+        };
+        self.keep(dir, new, true, 0)?;
+        self.chosen_now(dir);
+        Ok(())
     }
 }
 
@@ -1152,7 +1228,8 @@ impl Gate {
         matches!(self.pass(who), Ok((_, By::Proxy(_))))
     }
 
-    /// `work`, which ends at the next change of the way unless the gate does not hold such traffic.
+    /// `work`, which ends at the next change of the way unless the gate does not hold such traffic. Only a choice to go
+    /// on without a hold leaves a plugin's request alone.
     pub async fn run<T>(&self, who: Purpose, work: impl Future<Output = T>) -> Result<T, GateErr> {
         self.run_as(who, |w| by(who, w).map(|_| ()), work).await
     }
@@ -1167,17 +1244,23 @@ impl Gate {
             self.0.used.store(true, Ordering::Relaxed);
         }
         let mut state = self.state();
-        may(&state.borrow_and_update().way)?;
+        let mut was = state.borrow_and_update().clone();
+        may(&was.way)?;
         let free = way::policy(who, &Way::Closed(Why::Starting)) == Route::Plain;
         let ended = async {
             // the other end is in `self`
             while state.changed().await.is_ok() {
-                if !free {
+                let now = state.borrow_and_update().clone();
+                // "go on without": it was under way before the choice, and may go on just so. With nothing in between:
+                // what a stop ended stays ended
+                let went_on = was.way == Way::Closed(Why::Choose) && now.way == Way::Direct;
+                if !free && !(went_on && now.n == was.n + 1) {
                     return GateErr::Changed;
                 }
-                if let Err(e) = may(&state.borrow_and_update().way) {
+                if let Err(e) = may(&now.way) {
                     return e;
                 }
+                was = now;
             }
             std::future::pending().await
         };
@@ -1340,6 +1423,7 @@ pub fn said(way: &Way) -> &'static str {
         Way::Closed(why) => match why {
             Why::Stopped => "Torrent traffic: stopped by the owner",
             Why::Unreadable => "Torrent traffic: stopped, what was set cannot be read",
+            Why::Choose => "Torrent traffic: stopped until it is chosen how torrents connect",
             Why::Starting => "Torrent traffic: stopped until the way out is certain",
             Why::VpnGone => "Torrent traffic: stopped, the chosen connection is not there",
             Why::VpnAside => {
@@ -1433,7 +1517,14 @@ impl Gate {
             suspect: None,
         };
         let hold = Hold::Proxy(p);
-        let g = Gate::with(Loaded::Set(record::Record { stop: false, hold }), s);
+        let g = Gate::with(
+            Loaded::Set(record::Record {
+                stop: false,
+                hold,
+                ask: false,
+            }),
+            s,
+        );
         g.told(ProxyNow::Ok(at));
         g
     }
@@ -1474,7 +1565,11 @@ impl Gate {
     /// The owner's stop, set or lifted.
     pub fn stop(&self, stop: bool) {
         let hold = Hold::Off;
-        let r = Loaded::Set(record::Record { stop, hold });
+        let r = Loaded::Set(record::Record {
+            stop,
+            hold,
+            ask: false,
+        });
         self.set(&mut self.0.now.lock().unwrap(), r);
     }
 }
@@ -1486,12 +1581,23 @@ impl Gate {
         let r = Record {
             stop: false,
             hold: Hold::Vpn(Gate::a_vpn()),
+            ask: false,
         };
         let first = First {
             can: Can { tie: true },
             ..First::default()
         };
         Gate::start(Loaded::Set(r), place, first, None, &Settings::default())
+    }
+
+    /// A new installation, whose owner has not chosen yet. `stop(false)` is as good as "go on without" here.
+    pub fn unasked() -> Gate {
+        let r = Record {
+            stop: false,
+            hold: Hold::Off,
+            ask: true,
+        };
+        Gate::with(Loaded::Set(r), &Settings::default())
     }
 
     fn a_vpn() -> AdapterId {
@@ -1548,7 +1654,11 @@ mod tests {
     use std::net::Ipv4Addr;
 
     fn set(stop: bool, hold: Hold) -> Loaded {
-        Loaded::Set(Record { stop, hold })
+        Loaded::Set(Record {
+            stop,
+            hold,
+            ask: false,
+        })
     }
 
     fn vpn() -> AdapterId {
@@ -1910,7 +2020,7 @@ mod tests {
         // one that a later stop overtook, and the advice: neither is a word about it
         let r = Run::turned(hold(), Some(&d));
         let n = r.g.press(&Ask::Stop(false));
-        r.g.change(&Ask::Told).unwrap();
+        r.g.change(&Ask::Hint(Hint::Later)).unwrap();
         assert_eq!(why(&r.g), Some(Why::VpnTurned));
         r.g.press(&Ask::Stop(true));
         assert_eq!(r.g.carry_out(&Ask::Stop(false), n), Err(No::Overtaken));
@@ -2177,6 +2287,7 @@ mod tests {
         let r = Record {
             stop: false,
             hold: proxy(),
+            ask: false,
         };
         record::save(&d.0, &r).unwrap();
         let g = own(&d, true);
@@ -2285,7 +2396,7 @@ mod tests {
         for ask in [
             Ask::Stop(true),
             Ask::Stop(false),
-            Ask::Told,
+            Ask::Hint(Hint::Later),
             Ask::Stop(true),
         ] {
             g.change(&ask).unwrap();
@@ -2316,6 +2427,232 @@ mod tests {
         assert_eq!(g.take_hold(vpn(), None, old), Err(No::Overtaken));
         assert!(record::read(&d.0) == set(false, Hold::Off));
         assert_eq!(g.0.now.lock().unwrap().choices.len(), 1);
+    }
+
+    /// The gate of a new installation, and what stands on its disk.
+    fn new_one(d: &Tmp) -> Gate {
+        record::ask_first(&d.0);
+        own(d, true)
+    }
+
+    fn asks(d: &Tmp) -> bool {
+        matches!(record::read(&d.0), Loaded::Set(r) if r.ask)
+    }
+
+    #[tokio::test]
+    async fn off_and_a_vpn_each_end_the_question_and_a_stop_does_not() {
+        let d = Tmp::new("choose");
+        let g = new_one(&d);
+        assert_eq!(why(&g), Some(Why::Choose));
+        let v = g.full(true);
+        assert_eq!((&v["why"], &v["set"]), (&json!("choose"), &json!(true)));
+        // plugins may ask, torrents not
+        let done = async |who| g.run(who, async {}).await;
+        assert_eq!(done(Purpose::Plugin).await, Ok(()));
+        let no = Err(GateErr::Closed(Why::Choose));
+        assert_eq!(done(Purpose::Torrent).await, no);
+        for (ask, now) in [
+            (Ask::Stop(true), Why::Stopped),
+            (Ask::Stop(false), Why::Choose),
+            (Ask::Hint(Hint::Never), Why::Choose),
+        ] {
+            g.change(&ask).unwrap();
+            assert!(asks(&d) && why(&g) == Some(now), "{now:?}");
+        }
+        // what comes to nothing is no choice
+        assert_eq!(g.hold("a9", g.press(&Ask::Off)).await, Err(No::NotOffered));
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let by_proxy = Ask::Proxy(p);
+        let blocks = d.0.join("gate.json.tmp");
+        std::fs::create_dir(&blocks).unwrap();
+        assert_eq!(g.change(&by_proxy), Err(No::NotSaved));
+        std::fs::remove_dir(&blocks).unwrap();
+        assert!(asks(&d) && why(&g) == Some(Why::Choose) && !g.proxied());
+        // nor is one that is still tried out
+        let trying = g.trying();
+        g.press(&by_proxy);
+        assert!(asks(&d) && why(&g) == Some(Why::Choose));
+        drop(trying);
+
+        g.change(&Ask::Off).unwrap();
+        assert!(!g.closed() && record::read(&d.0) == set(false, Hold::Off));
+        assert!(own(&d, true).now().way == Way::Direct, "never asked again");
+
+        let d = Tmp::new("choose-vpn");
+        let g = new_one(&d);
+        take(&g, vpn()).unwrap();
+        assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())));
+        assert!(g.closed());
+
+        let d = Tmp::new("choose-proxy");
+        let g = new_one(&d);
+        g.change(&by_proxy).unwrap();
+        assert!(record::read(&d.0) == set(false, proxy()));
+        for g in [&g, &own(&d, true)] {
+            assert_eq!(why(g), Some(Why::Starting), "it has to prove itself");
+        }
+        g.change(&Ask::Off).unwrap();
+        assert!(!asks(&d), "not asked again without it");
+    }
+
+    #[tokio::test]
+    async fn a_plugins_request_goes_on_over_go_on_without_alone() {
+        let ends = async |asks: &[Ask], vpn_too: bool| {
+            let d = Tmp::new("choose-running");
+            let g = new_one(&d);
+            let (go, wait) = tokio::sync::oneshot::channel::<()>();
+            let gate = g.clone();
+            let (up, begun) = tokio::sync::oneshot::channel();
+            let run = tokio::spawn(async move {
+                let work = async {
+                    let _ = up.send(());
+                    let _ = wait.await;
+                };
+                gate.run(Purpose::Plugin, work).await
+            });
+            begun.await.unwrap();
+            for ask in asks {
+                g.change(ask).unwrap();
+                // each change is seen by itself, or two at once
+                if !vpn_too {
+                    tokio::task::yield_now().await;
+                }
+            }
+            if vpn_too {
+                take(&g, vpn()).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = go.send(());
+            run.await.unwrap()
+        };
+        assert_eq!(ends(&[Ask::Off], false).await, Ok(()));
+        assert!(ends(&[], true).await.is_err(), "a VPN");
+        assert!(ends(&[Ask::Off], true).await.is_err());
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        assert!(ends(&[Ask::Proxy(p)], false).await.is_err());
+        assert!(ends(&[Ask::Stop(true)], false).await.is_err());
+        assert!(ends(&[Ask::Off, Ask::Stop(true)], false).await.is_err());
+        let stopped = [Ask::Stop(true), Ask::Off, Ask::Stop(false)];
+        assert!(ends(&stopped, false).await.is_err());
+    }
+
+    /// Off beside a stop: it is chosen, and stays stopped.
+    #[test]
+    fn a_choice_under_a_stop_is_kept() {
+        let d = Tmp::new("choose-stop");
+        let g = new_one(&d);
+        g.change(&Ask::Stop(true)).unwrap();
+        g.change(&Ask::Off).unwrap();
+        assert_eq!(why(&g), Some(Why::Stopped));
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!g.closed() && !asks(&d));
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_saved_opens_nothing() {
+        let d = Tmp::new("choose-full");
+        let g = new_one(&d);
+        // in the way of its temp file
+        std::fs::create_dir(d.0.join("gate.json.tmp")).unwrap();
+        assert_eq!(g.change(&Ask::Off), Err(No::NotSaved));
+        assert_eq!(why(&g), Some(Why::Choose));
+        // a stop that cannot be saved either, and its end
+        assert_eq!(g.change(&Ask::Stop(true)), Err(No::NotSaved));
+        assert_eq!(why(&g), Some(Why::Stopped));
+        g.change(&Ask::Stop(false)).unwrap();
+        assert_eq!(why(&g), Some(Why::Choose));
+        std::fs::remove_dir(d.0.join("gate.json.tmp")).unwrap();
+        g.change(&Ask::Off).unwrap();
+        assert!(!g.closed());
+    }
+
+    /// It waits with the one whose directory it is, and cannot answer for it.
+    #[test]
+    fn a_second_bridge_waits_for_the_choice_too() {
+        let d = Tmp::new("choose-second");
+        let first = new_one(&d);
+        let place = Place {
+            dir: Some(d.0.clone()),
+            mine: false,
+        };
+        let second = Gate::at(place);
+        assert_eq!(why(&second), Some(Why::Choose));
+        assert_eq!(second.full(true)["editable"], false);
+        assert_eq!(second.change(&Ask::Off), Err(No::NotHere));
+        first.change(&Ask::Off).unwrap();
+        second.look_again();
+        assert!(!second.closed());
+    }
+
+    #[tokio::test]
+    async fn the_page_learns_how_long_ago_the_owner_was_asked() {
+        let d = Tmp::new("remind");
+        let g = own(&d, true);
+        let remind = |g: &Gate| g.full(true)["remind"].clone();
+        let of = |g: &Gate| (remind(g)["n"].clone(), remind(g)["never"].clone());
+        let old = |g: &Gate, by: i64| {
+            let mut k = g.0.times.lock().unwrap();
+            k.t.at = crate::api::now().saturating_add_signed(by);
+        };
+        assert_eq!(of(&g), (json!(0), json!(false)));
+        old(&g, -700_000);
+        assert!(remind(&g)["age"].as_u64().unwrap() >= 700_000);
+        // answered, never, again, and a choice; each begins anew and is there after a restart
+        for (ask, n, never) in [
+            (Ask::Hint(Hint::Later), 1, false),
+            (Ask::Hint(Hint::Never), 2, true),
+            (Ask::Off, 0, true),
+            (Ask::Hint(Hint::Later), 1, true),
+            (Ask::Hint(Hint::Again), 1, false),
+            (Ask::Off, 0, false),
+        ] {
+            old(&g, -700_000);
+            g.change(&ask).unwrap();
+            for g in [&g, &own(&d, true)] {
+                assert_eq!(of(g), (json!(n), json!(never)));
+                assert!(remind(g)["age"].as_u64().unwrap() < 600);
+                assert_eq!(g.full(true)["hint"], n == 0 && !never);
+            }
+        }
+        old(&g, -700_000);
+        take(&g, vpn()).unwrap();
+        assert!(remind(&g)["age"].as_u64().unwrap() < 600);
+        // a proxy too, once it is stored
+        let d = Tmp::new("remind-proxy");
+        let g = own(&d, true);
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let ask = Ask::Proxy(p);
+        g.change(&Ask::Hint(Hint::Later)).unwrap();
+        old(&g, -700_000);
+        let blocks = d.0.join("gate.json.tmp");
+        std::fs::create_dir(&blocks).unwrap();
+        assert_eq!(g.change(&ask), Err(No::NotSaved));
+        std::fs::remove_dir(&blocks).unwrap();
+        let early = g.press(&ask);
+        assert_eq!(of(&g), (json!(1), json!(false)));
+        assert!(remind(&g)["age"].as_u64().unwrap() >= 700_000);
+        g.carry_out(&ask, early).unwrap();
+        for g in [&g, &own(&d, true)] {
+            assert_eq!(of(g), (json!(0), json!(false)));
+            assert!(remind(g)["age"].as_u64().unwrap() < 600);
+        }
+        // what its watch finds is no choice
+        old(&g, -700_000);
+        g.told(ProxyNow::Tampered);
+        g.mark();
+        assert!(remind(&g)["age"].as_u64().unwrap() >= 700_000);
+        // the clock was set back: written, so that the wait does not begin at each start
+        old(&g, 700_000);
+        assert_eq!(remind(&g)["age"], 0);
+        g.mend_times().await;
+        assert!(g.0.times.lock().unwrap().t.at <= crate::api::now());
+        let file = std::fs::read(d.0.join("gate.hint")).unwrap();
+        let file: Value = serde_json::from_slice(&file).unwrap();
+        assert!(file["at"].as_u64().unwrap() <= crate::api::now());
+        // only for a page that may answer
+        assert_eq!(g.full(false)["remind"], Value::Null);
+        assert_eq!(direct().full(true)["remind"], Value::Null);
+        assert_eq!(g.full(true)["can"]["look"], !cfg!(target_os = "android"));
     }
 
     /// The restart for the hold would cut off the answer that says whether names are found.
@@ -2395,6 +2732,67 @@ mod tests {
             g.look_again();
             assert!(why(&g) == Some(Why::Stopped));
         }
+    }
+
+    /// Only the way out, "off", gives it up.
+    #[test]
+    fn a_vpn_chosen_over_what_is_left_of_a_stop_stays_stopped() {
+        let of = |stop, hold, ask| Record { stop, hold, ask };
+        let lost = |name: &str, r: Option<Record>, files: &[&str]| {
+            let d = Tmp::new(name);
+            if let Some(r) = r {
+                record::save(&d.0, &r).unwrap();
+            }
+            for f in files {
+                std::fs::write(d.0.join(f), b"").unwrap();
+            }
+            (own(&d, true), d)
+        };
+        let off = || Some(of(false, Hold::Off, false));
+        for (n, (r, files)) in [
+            (None, &["gate.stop"][..]),
+            (None, &["gate.held"][..]),
+            (off(), &["gate.stop"][..]),
+            (off(), &["gate.held"][..]),
+            (None, &["gate.stop", "gate.held"][..]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (g, d) = lost(&format!("left-{n}"), r, files);
+            assert!(why(&g) == Some(Why::Unreadable), "{n}");
+            take(&g, vpn()).unwrap();
+            assert!(why(&g) == Some(Why::Stopped), "{n}");
+            assert!(record::read(&d.0) == set(true, Hold::Vpn(vpn())), "{n}");
+            assert!(why(&own(&d, true)) == Some(Why::Stopped), "{n}");
+            // "go on" lifts it, for the next start too
+            g.change(&Ask::Stop(false)).unwrap();
+            assert!(g.closed() && why(&g) != Some(Why::Stopped), "{n}");
+            assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())), "{n}");
+        }
+        // a record that is none, with a stop beside it and without
+        for (files, stop) in [(&["gate.stop"][..], true), (&[][..], false)] {
+            let d = Tmp::new(&format!("left-broken-{stop}"));
+            std::fs::write(d.0.join("gate.json"), b"no record").unwrap();
+            for f in files {
+                std::fs::write(d.0.join(f), b"").unwrap();
+            }
+            let g = own(&d, true);
+            assert!(why(&g) == Some(Why::Unreadable));
+            take(&g, vpn()).unwrap();
+            assert!(record::read(&d.0) == set(stop, Hold::Vpn(vpn())));
+        }
+        // "off" gives it up
+        let (g, d) = lost("left-off", None, &["gate.stop"]);
+        g.change(&Ask::Off).unwrap();
+        // the engine was made shut, and only a start makes it anew
+        assert!(why(&g) == Some(Why::Retie));
+        assert!(record::read(&d.0) == set(false, Hold::Off) && !own(&d, true).closed());
+        // a first start that waits for the choice leaves neither file: a VPN chosen there is not stopped
+        let (g, d) = lost("left-ask", Some(of(false, Hold::Off, true)), &[]);
+        assert!(g.closed() && why(&g) != Some(Why::Unreadable));
+        take(&g, vpn()).unwrap();
+        assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())));
     }
 
     #[test]
@@ -2696,7 +3094,11 @@ mod tests {
                 "only another bridge's record can still come"
             );
         }
-        assert_eq!(d.files(), 0);
+        assert!(
+            d.0.join("gate.hint").exists(),
+            "when the owner was last asked"
+        );
+        assert_eq!(d.files(), 1, "and nothing of the gate");
     }
 
     #[test]
@@ -2705,6 +3107,7 @@ mod tests {
         let stopped = |stop| Record {
             stop,
             hold: Hold::Off,
+            ask: false,
         };
         let g = d.gate(false);
         let again = || g.reread(record::read(&d.0));
@@ -2802,6 +3205,37 @@ mod tests {
         settle().await;
         assert!(!hears(3).await);
         session.stop().await;
+        drop(session);
+
+        // `a_new_installation_sends_nothing_for_torrents`: neither for one that is there, nor for one added by whomever
+        let c = Tmp::new("session-choose");
+        record::ask_first(&c.0);
+        let g = own(&c, false);
+        let session = start(&g).await;
+        assert_eq!(session.with_torrents(|it| it.count()), 1);
+        let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let info = crate::store::test_support::test_torrent(&made, &[("other", vec![4; 50_000])]);
+        std::fs::remove_file(made.join("other")).unwrap();
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            output_folder: Some(made.to_str().unwrap().into()),
+            trackers: Some(vec![url.clone()]),
+            initial_peers: Some(vec![peer.local_addr().unwrap()]),
+            ..Default::default()
+        };
+        let file = [b"d4:info", info.as_slice(), b"e"].concat();
+        let add = AddTorrent::TorrentFileBytes(file.into());
+        session.add_torrent(add, Some(opts)).await.unwrap();
+        assert!(!hears(5).await, "no tracker");
+        let calls = async |secs| {
+            let call = tokio::time::timeout(Duration::from_secs(secs), peer.accept());
+            call.await.is_ok()
+        };
+        assert!(!calls(1).await, "no peer");
+        // `go_on_without_opens_in_place`
+        g.change(&Ask::Off).unwrap();
+        assert!(hears(20).await && calls(20).await);
+        session.stop().await;
     }
 
     /// The whole of it with real adapters, as `scripts/gate-adapters.sh` sets them up on a runner of GitHub's, which
@@ -2844,6 +3278,7 @@ mod tests {
         let r = Record {
             stop: false,
             hold: Hold::Vpn(id),
+            ask: false,
         };
         record::save(&d.0, &r).unwrap();
         let s = Settings {
@@ -3081,7 +3516,7 @@ mod tests {
         // nothing was held: no file for it
         g.change(&Ask::Stop(false)).unwrap();
         g.change(&Ask::Off).unwrap();
-        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
+        assert!(record::read(&d.0) == Loaded::None);
 
         g.change(&Ask::Stop(true)).unwrap();
         assert!(g.closed() && !g.made().way_out.is_open());
@@ -3113,6 +3548,7 @@ mod tests {
             &Record {
                 stop: true,
                 hold: proxy(),
+                ask: false,
             },
         )
         .unwrap();
@@ -3124,6 +3560,7 @@ mod tests {
         let kept = Loaded::Set(Record {
             stop: false,
             hold: proxy(),
+            ask: false,
         });
         assert!(record::read(&d.0) == kept);
         // and what the session was not made for needs the restart
@@ -3208,6 +3645,7 @@ mod tests {
         let off = Record {
             stop: false,
             hold: Hold::Off,
+            ask: false,
         };
         record::save(&d.0, &off).unwrap();
         let g = at(&d);
@@ -3220,6 +3658,7 @@ mod tests {
         let r = Record {
             stop: false,
             hold: proxy(),
+            ask: false,
         };
         record::save(&d.0, &r).unwrap();
         let g = at(&d);
@@ -3235,6 +3674,7 @@ mod tests {
         let off = Record {
             stop: false,
             hold: Hold::Off,
+            ask: false,
         };
         for before in [None, Some(off)] {
             if let Some(r) = &before {
@@ -3294,6 +3734,7 @@ mod tests {
         let r = Record {
             stop: false,
             hold: Hold::Off,
+            ask: false,
         };
         assert_eq!(g.keep(&d.0, r, false, begun), Err(No::Overtaken));
         assert!(g.closed() && !g.made().way_out.is_open());
@@ -3399,6 +3840,7 @@ mod tests {
         let r = Record {
             stop: true,
             hold: Hold::Off,
+            ask: false,
         };
         record::save(&d.0, &r).unwrap();
         g.look_again();
@@ -3431,7 +3873,12 @@ mod tests {
             &Default::default(),
         );
         for g in [second, direct()] {
-            for ask in [Ask::Stop(true), Ask::Stop(false), Ask::Off, Ask::Told] {
+            for ask in [
+                Ask::Stop(true),
+                Ask::Stop(false),
+                Ask::Off,
+                Ask::Hint(Hint::Later),
+            ] {
                 assert_eq!(g.change(&ask), Err(No::NotHere));
             }
             let v = g.full(true);
@@ -3449,6 +3896,7 @@ mod tests {
             &Record {
                 stop: false,
                 hold: proxy(),
+                ask: false,
             },
         )
         .unwrap();
@@ -3481,7 +3929,7 @@ mod tests {
         assert!(short.as_object().unwrap().iter().all(|(k, s)| v[k] == *s));
         // the advice
         assert_eq!(v["hint"], true);
-        g.change(&Ask::Told).unwrap();
+        g.change(&Ask::Hint(Hint::Later)).unwrap();
         assert_eq!(
             (&g.full(true)["hint"], &at(&d).full(true)["hint"]),
             (&json!(false), &json!(false))
@@ -3498,7 +3946,7 @@ mod tests {
             (v["n"].as_u64().unwrap(), v["rev"].as_u64().unwrap())
         };
         let first = now();
-        g.change(&Ask::Told).unwrap();
+        g.change(&Ask::Hint(Hint::Later)).unwrap();
         g.change(&Ask::Off).unwrap();
         assert_eq!(now(), first);
         g.change(&Ask::Stop(true)).unwrap();
@@ -3509,6 +3957,7 @@ mod tests {
         let r = Record {
             stop: true,
             hold: proxy(),
+            ask: false,
         };
         g.set(&mut g.0.now.lock().unwrap(), Loaded::Set(r));
         assert_eq!(now(), (first.0 + 1, first.1 + 3));
@@ -3540,6 +3989,13 @@ mod tests {
         let f = fake().await;
         let d = Tmp::new("try");
         let g = at(&d);
+        // `gate.hint` is there from the first start on
+        let files = || {
+            let all = std::fs::read_dir(&d.0).unwrap();
+            all.map(|f| f.unwrap().file_name()).collect::<Vec<_>>()
+        };
+        let before = files();
+        assert!(!before.contains(&record::FILE.into()));
         let t = g.prove(&at_fake(&f, "Tt-pass-7"), &[]).await.unwrap();
         // it leads nowhere, so the check says nothing
         assert_eq!(
@@ -3565,7 +4021,7 @@ mod tests {
             let t = g.prove(&theirs, &[]).await;
             assert_eq!(t.is_some(), n <= TRIES, "{n}");
         }
-        assert!(!g.closed() && std::fs::read_dir(&d.0).unwrap().count() == 0);
+        assert!(!g.closed() && files() == before);
     }
 
     #[tokio::test]
@@ -3686,7 +4142,15 @@ mod tests {
         for hold in [Some(Hold::Off), None] {
             let d = Tmp::new("stop-alone");
             if let Some(hold) = hold {
-                record::save(&d.0, &Record { stop: false, hold }).unwrap();
+                record::save(
+                    &d.0,
+                    &Record {
+                        stop: false,
+                        hold,
+                        ask: false,
+                    },
+                )
+                .unwrap();
             }
             std::fs::write(d.0.join(record::STOP), b"").unwrap();
             let g = at(&d);
@@ -3806,6 +4270,7 @@ mod tests {
             let before = Record {
                 stop: false,
                 hold: Hold::Proxy(p.clone()),
+                ask: false,
             };
             let w = g.proxy().borrow().clone().unwrap();
             if closes {
@@ -3845,6 +4310,7 @@ mod tests {
             let stop = Record {
                 stop: true,
                 hold: Hold::Proxy(p.clone()),
+                ask: false,
             };
             g.learned(&w, caught);
             g.keep(&d.0, stop, true, 1).unwrap();

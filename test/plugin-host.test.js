@@ -5,7 +5,7 @@ import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore, pluginMemory } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
-import { API_LEVEL, grantOf, validateManifest, newNameProblems } from '../js/plugin-manifest.js'
+import { API_LEVEL, PERMISSIONS, grantOf, validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
 import { rowModel } from '../js/plugin-page.js'
 import { SUB_LIMITS } from '../js/subtitles.js'
@@ -209,6 +209,15 @@ describe('plugin host: a plugin end to end', () => {
     answer = async () => true
     run.press()
     expect(await run.call('open', 'magnet:?xt=urn:btih:' + H)).toBe(true)
+  })
+
+  it('has nothing for the gate, whatever it was granted: how torrents connect is chosen by the owner alone', async () => {
+    const all = Object.keys(PERMISSIONS)
+    const api = buildApi({ id: 'org.example.t', name: 'T', manifest: { hosts: ['example.org'], contributes: {} }, granted: new Set(all) }, { ...fakeDeps(), store: createPluginStore(null) })
+    expect(Object.keys(api).length).toBeGreaterThan(10)
+    expect(Object.keys(api).filter(k => /\bgate|vpn|prox|bridge|token|setting.*set/i.test(k))).toEqual([])
+    // and its own requests cannot name the bridge, with or without its token
+    for (const url of ['http://127.0.0.1:6683/token/gate', 'https://127.0.0.1/token/gate', 'https://localhost/token/gate']) await expect((async () => api['net.fetch'].fn({ url }))(), url).rejects.toThrow()
   })
 
   it('opens, plays, navigates and warms only right after a press in the plugin, once per press', async () => {
