@@ -3,6 +3,8 @@
 
 mod ask;
 mod bound;
+#[allow(dead_code)]
+// until the gate asks how old a look is (G8)
 mod clock;
 mod gate;
 mod http;
@@ -37,4 +39,6 @@ mod tie;
 #[allow(dead_code)]
 // until the gate looks at the connections (G8)
 mod watch;
+#[allow(dead_code)]
+// until the gate decides by it (G8)
 mod way;
