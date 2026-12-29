@@ -195,6 +195,17 @@ describe('the requests', () => {
     es.onmessage({ data: '{"_new":1}' }); off(); es.onmessage({ data: '{"_new":2}' })
     expect(heard).toEqual([1])
   })
+  it('hears what other Motes asked for, and of a bridge that cannot be asked (wants.js)', async () => {
+    const { bridge, es, calls } = await open(() => new Response('{}'))
+    const heard = []
+    const off = bridge.onWants(v => heard.push(v))
+    es.onmessage({ data: '{"_wants":{"wait":1,"new":2}}' }); es.onmessage({ data: '{"_new":0}' }); off()
+    expect(heard).toEqual([{ wait: 1, new: 2 }, undefined])
+    const sent = async p => { await p; return calls.at(-1) }
+    expect(await sent(bridge.wants.answer('0a', 1))).toEqual(['POST', 'wants/0a', '{"allow":true}'])
+    expect(await sent(bridge.wants.remove('0a'))).toEqual(['DELETE', 'wants/0a', null])
+    expect(await sent(bridge.nearby.may('p1', { fetchRoom: null }))).toEqual(['PUT', 'nearby/pairs/p1', '{"fetchRoom":null}'])
+  })
 })
 
 describe('answers that do not come', () => {

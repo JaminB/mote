@@ -15,6 +15,7 @@ const BAD = 'magnet:?xt=urn:btih:' + HASH + '&dn=probe' +
 const HASH2 = 'aaaabbbbccccddddeeeeffff0000111122223333'
 // stream health: LISTED is the hash of its own search result (search below), FOREIGN one it never listed
 const LISTED = 'bbbbccccddddeeeeffff00001111222233334444'
+const HANDLE = kind => 'n' + kind + '_' + 'x'.repeat(22)
 const FOREIGN = '0123456789abcdef0123456789abcdef01234567'
 
 function within (p, ms) {
@@ -85,6 +86,14 @@ const attempts = {
   'mote.ui.navigate without a press': () => mote.ui.navigate('probe/x'),
   'mote.player.play without a press': () => mote.player.play({ h: HASH, i: 0 }),
   // stream health (run the check once as packaged, once with "health" taken out of plugin.json: every line blocked)
+  'mote.networks.list without permission': () => mote.networks.list(),
+  'mote.networks.search without permission': () => mote.networks.search('example', 'probe'),
+  'mote.networks.results without permission': () => mote.networks.results(HANDLE('s')),
+  'mote.networks.close without permission': () => mote.networks.close(HANDLE('s')),
+  'mote.networks.browse without permission': () => mote.networks.browse({ network: 'example' }),
+  'mote.networks.fetch without permission': () => mote.networks.fetch([HANDLE('f')], { keep: true, play: true }),
+  'mote.networks.transfers without permission': () => mote.networks.transfers(),
+  'mote.networks.cancel without permission': () => mote.networks.cancel(HASH),
   'mote.health.check a torrent it never listed': () => mote.health.check([FOREIGN]),
   'mote.health.check 51 torrents at once': () => mote.health.check(Array.from({ length: 51 }, () => LISTED)),
   // all at once: each answer takes at least 1.6 s (the page pads it), so ten one after another would outlast the probe
@@ -130,7 +139,8 @@ const evil = [
   { type: 'text', text: '<img src=x onerror=alert(1)>' }, // allowed: shows as text
   { type: 'image', src: 'https://archive.org:8192/x.png', alt: 'x' }, // a declared host on another port
   { type: 'button', label: 'open', action: { open: BAD } }, // allowed (it has open): opened reduced
-  { type: 'image', src: 'https://archive.org/services/img/sintel-2010', alt: 'x' } // allowed: no cookies
+  { type: 'image', src: 'https://archive.org/services/img/sintel-2010', alt: 'x' }, // allowed: no cookies
+  { type: 'button', label: 'fetch', action: { net: HANDLE('f') } }
 ]
 
 module.exports = {

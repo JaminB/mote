@@ -222,6 +222,12 @@ export function step (why, { songs, order, queue = [], modes, loading = false, s
   return { ...to, fresh: !!to.song.q || modes.shuffle || modes.repeat !== 'off' }
 }
 
+/** The songs of a list that may follow by themselves, with the one the order stands at. may(song); the same list when all may. */
+export function byItself (songs, order, may) {
+  const ok = s => s.id === order.at.id || s.id === order.now.id || may(s)
+  return songs.every(ok) ? songs : songs.filter(ok)
+}
+
 /** The next n songs of the order as they will play once the queue is empty, fewer when it ends before. */
 export function upcoming (songs, order, modes, n, has) {
   const out = []

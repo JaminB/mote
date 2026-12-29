@@ -2,6 +2,7 @@
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
 import { sharedResolve } from './peek.js'
+import { NET_TEXT } from './netitem.js'
 import { isPlayKey } from './playlink.js'
 import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
@@ -30,6 +31,8 @@ const libListeners = new Set()
 const dlListeners = new Set()
 const askListeners = new Set()
 const newListeners = new Set()
+const wantsListeners = new Set()
+const netListeners = new Set()
 let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
 export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
@@ -39,6 +42,11 @@ export const onDownloads = fn => { dlListeners.add(fn); return () => dlListeners
 export const onAsk = fn => { askListeners.add(fn); return () => askListeners.delete(fn) }
 // How many devices came in with a play link and were not acknowledged (`_new`, bridge 0.10); an older bridge never says.
 export const onNew = fn => { newListeners.add(fn); return () => newListeners.delete(fn) }
+// What other Motes asked for (`_wants`, 0.11), once a message: undefined beside a bridge that cannot be asked. js/wants.js reads it.
+export const onWants = fn => { wantsListeners.add(fn); return () => wantsListeners.delete(fn) }
+// The networks' states (`_net`), as GET /net answers them; null when the bridge stops answering and when it is back.
+export const onNet = fn => { netListeners.add(fn); return () => netListeners.delete(fn) }
+const tellNet = v => { for (const fn of netListeners) fn(v) }
 export const downloads = () => (cfg?.alive && dl) || null
 
 // The stream is open only while this page needs it. Resting is not losing the bridge: `alive` stays as it was, and the
@@ -223,6 +231,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         resting = false
         reopen = () => open(false)
         cfg = { base, alive: true }
+        tellNet(null)
         connected()
         if (watch.now()) gateMoved()
         resolve(true)
@@ -234,6 +243,8 @@ export function probe (ms = FIRST_MS, may = () => true) {
         cfg.alive = false
         if (watch.now()) gateMoved()
         for (const fn of askListeners) fn(0)
+        for (const fn of wantsListeners) fn(undefined)
+        tellNet(null)
         for (const t of torrents.values()) t.emit('bridge-lost')
         // The browser retries a dropped stream by itself, but not one that answered with an error (a
         // bridge starting again can): then nothing would update a torrent until the page is reloaded.
@@ -243,7 +254,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
       }
       es.onmessage = ev => {
         if (events !== es) return
-        if (cfg && !cfg.alive) { cfg.alive = true; if (watch.now()) gateMoved() }
+        if (cfg && !cfg.alive) { cfg.alive = true; if (watch.now()) gateMoved(); tellNet(null) }
         let all; try { all = JSON.parse(ev.data) } catch { return }
         if (!told && !('_gate' in all) && !('gate' in all)) watch.lost() // an older bridge by now: what the one before it said holds no more
         latest.clear()
@@ -252,6 +263,8 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
           if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
+          if (hash === '_wants') continue
+          if (hash === '_net') { tellNet(s); continue }
           if (hash === '_gate' || hash === 'gate') { hearGate(s); watch.short(s); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
@@ -259,6 +272,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (s.err && s.err !== t._err) t.emit('error', new Error(s.err))
           t._err = s.err
         }
+        for (const fn of wantsListeners) fn(all._wants)
         settle() // opened in a tab out of sight: it has what it needs
       }
     }
@@ -305,7 +319,14 @@ class BFile {
     this.path = f.path; this.length = f.length; this.name = f.path.split('/').pop()
   }
 
-  get _url () { return `${cfg.base}/t/${this._t.infoHash}/${this._i}` }
+  // Every byte of a file comes over this address. Of an item from a network only a file that holdItem's `may` allows: a caller that
+  // forgets to ask is refused here, and nobody else is asked for the file.
+  get _url () {
+    const { infoHash, _may: may } = this._t
+    if (may && !may(this._i)) throw Object.assign(new Error(NET_TEXT.press), { held: true })
+    return `${cfg.base}/t/${infoHash}/${this._i}`
+  }
+
   get streamURL () { return this._url }
   get downloadURL () { return this._url + '?dl=1' }
   get downloaded () { return this._t._fp?.[this._i] || 0 }
@@ -315,12 +336,12 @@ class BFile {
   stream (o = {}) {
     const start = o.start ?? 0; const last = Math.min(o.end ?? this.length - 1, this.length - 1)
     if (this.length === 0 || last < start) return new ReadableStream({ start (c) { c.close() } })
+    // a peek (tags, covers) must not make the bridge treat the file as watched (bridge/API.md, ?peek=1)
+    const url = this._url + (o.peek ? '?peek=1' : '')
     const ctl = new AbortController(); let reader
     const end = () => ctl.abort(); const over = () => long.delete(end)
     const quiet = e => { over(); if (away) return never(); throw e }
     long.add(end)
-    // a peek (tags, covers) must not make the bridge treat the file as watched (bridge/API.md, ?peek=1)
-    const url = this._url + (o.peek ? '?peek=1' : '')
     return new ReadableStream({
       async start () {
         const r = await fetch(url, { headers: { Range: `bytes=${start}-${last}` }, signal: ctl.signal }).catch(quiet)
@@ -367,6 +388,18 @@ export async function add (source, { bg = false } = {}) {
   if (torrents.has(info.infoHash)) throw new Error('Cannot add duplicate torrent')
   const t = new BTorrent(info.infoHash); torrents.set(info.infoHash, t)
   t.fill(info)
+  return t
+}
+/**
+ * An item that is no torrent, which the bridge holds: from its own answer (/state), never by a magnet.
+ * may(i): may this file be read? Reading one that is not whole makes the bridge ask somebody for it. Without it, none may.
+ */
+export function holdItem (info, may = () => false) {
+  const t = torrents.get(info.infoHash) || new BTorrent(info.infoHash)
+  t._may = may
+  if (t.ready) return t
+  torrents.set(info.infoHash, t)
+  t.fill({ ...info, length: info.length ?? info.files.reduce((n, f) => n + f.length, 0), announce: [] })
   return t
 }
 // The bridge gets a magnet's file details (again) while the page goes on with the object it has.
@@ -560,7 +593,7 @@ async function pcall (path, init, bytes = false) {
       const text = await r.text().catch(() => '')
       let why = ''; let doorShut = false
       try { const j = JSON.parse(text); if (typeof j?.why === 'string') why = j.why.slice(0, 32); doorShut = j?.door === false } catch { /* not JSON: no reason word */ }
-      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why, doorShut })
+      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why, doorShut, retry: Number(r.headers.get('retry-after')) || 0 })
     }
     if (r.status === 204) return null
     const b = await whole(r, beat)
@@ -602,7 +635,11 @@ export const remotes = {
   // both (0.11): the device's own access here goes with it, in one write
   remove: (id, both = false) => call('/remotes/' + encodeURIComponent(id) + (both ? '?both=1' : ''), { method: 'DELETE' }),
   // the other bridge's list, as JSON: js/remotes.js checkListing() reads it as a stranger's data
-  listing: (id, etag) => pcall('/remotes/' + encodeURIComponent(id) + '/list' + (etag ? '?etag=' + encodeURIComponent(etag) : ''))
+  listing: (id, etag) => pcall('/remotes/' + encodeURIComponent(id) + '/list' + (etag ? '?etag=' + encodeURIComponent(etag) : '')),
+  // what was asked of it to download there (0.11, `asks` in /state's remotes); each answers its whole book (js/there.js)
+  asked: id => pcall('/remotes/' + encodeURIComponent(id) + '/wants'),
+  ask: (id, body) => pcall('/remotes/' + encodeURIComponent(id) + '/wants', jbody('POST', body)),
+  takeBack: (id, rid) => pcall('/remotes/' + encodeURIComponent(id) + '/wants/' + encodeURIComponent(rid), { method: 'DELETE' })
 }
 export const share = {
   get: () => pcall('/share'),
@@ -618,7 +655,21 @@ export const networks = {
   drivers: () => pcall('/net/drivers'),
   get: () => pcall('/net'),
   off: id => pcall(`/net/${id}`, jbody('PUT', { on: false })),
-  forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' })
+  forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
+  // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
+  search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),
+  results: (sid, { after, limit, wait }) => pcall(`/net/search/${sid}?after=${after}&limit=${limit}&wait=${wait}`),
+  close: sid => pcall(`/net/search/${sid}`, { method: 'DELETE' }),
+  browse: body => pcall('/net/browse', jbody('POST', body)),
+  items: body => pcall('/net/items', jbody('POST', body))
+}
+// What other Motes asked this one to download (0.11): js/wants.js reads the answers. Asked only where `_wants` was heard.
+export const wants = {
+  get: () => pcall('/wants'),
+  seen: () => pcall('/wants/seen', { method: 'POST' }),
+  answer: (rid, allow) => pcall('/wants/' + encodeURIComponent(rid), jbody('POST', { allow: !!allow })),
+  // id: a request's, or the hash of what is left of one; data: what it fetched goes too
+  remove: (id, data = false) => pcall('/wants/' + encodeURIComponent(id) + (data ? '?data=1' : ''), { method: 'DELETE' })
 }
 export const nearby = {
   get: () => pcall('/nearby'),
@@ -631,6 +682,8 @@ export const nearby = {
   stream: (pid, on) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { stream: !!on })),
   // back (0.11): this bridge asks that device too, where its claim offered it
   seen: (pid, back = false) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { seen: true, ...(back && { back: true }) })),
+  // change (0.11): exactly one of { fetch }, { fetchAsk } and { fetchRoom }; only from the bridge's own computer
+  may: (pid, change) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', change)),
   // both (0.11): what this bridge has of that one goes with it
   unpair: (pid, both = false) => call('/nearby/pairs/' + encodeURIComponent(pid) + (both ? '?both=1' : ''), { method: 'DELETE' }),
   unblock: bid => call('/nearby/blocked/' + encodeURIComponent(bid), { method: 'DELETE' })

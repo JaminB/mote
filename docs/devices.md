@@ -109,6 +109,10 @@ A bridge can also give another of your bridges the parts of a torrent it has alr
 
 While pieces come from your other Mote, the player says so where it names peers: "from Desk", or "from Desk and 3 peers". This works with a bridge 0.9 or newer; with 0.9 on Windows and Linux only, where on macOS and Android a line says it is not available on that computer. It is never used for a private torrent. [Streaming between your Motes](motes.md) says exactly what happens, and when it falls back to the swarm.
 
+## Download on this Mote from another one
+
+With bridge 0.11, a device you connected can be allowed to download on this computer: tick **can download on this Mote** beside it, under **devices**, **sharing**. It is off for every device until you do. What it means is under [Download for another Mote](bridge.md#download-for-another-mote).
+
 ## What each side learns
 
 - A computer with a link, or one you allowed: the names, file lists and magnet links of every torrent this bridge knows, this computer's name and addresses, and when it asks.
@@ -117,6 +121,7 @@ While pieces come from your other Mote, the player says so where it names peers:
 - Anyone on the home network: that a computer shares, and its name, while it is visible there.
 - The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.
 - The computer that plays from it: which torrents of that list the other has downloaded, and how much of each.
+- The computer that downloads for another: what that device asked for, and when. The device learns how far it is, or why it did not start, and nothing about what else is there.
 
 The list goes over plain HTTP, only to private addresses: your home network or Tailscale. A list read with a link is not sealed: someone who can watch your home network or your Tailscale network could read it. Between bridges nearby that you allowed, the list and the pieces are sealed with the pair's own key: someone watching sees that two computers exchange data, how much and when, not which torrent. [Privacy](privacy.md#the-bridge) has the rest.
 
