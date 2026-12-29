@@ -1,0 +1,2 @@
+Mote's bridge fetches this file through a proxy, to see whether the proxy changes what is sent through it.
+It never changes: every bridge in use knows its SHA-256.

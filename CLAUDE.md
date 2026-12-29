@@ -609,7 +609,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 egress/ one gate for all traffic, built up in steps and not in use yet: rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), socks.rs (the SOCKS5 client over a stream it is given, opening none; its fake proxy for
-                tests, `testkit`; tested), the others hold a comment that says what comes there
+                tests, `testkit`; tested), tamper.rs (is a site's certificate still its own through the proxy? `TARGETS`, and what counts as
+                failed or unknown; tested), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
@@ -692,6 +693,7 @@ bridge/src/host.rs  the bridge inside another program (Mote's Android app): star
                 library, which keeps the released files as small as before
 test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
+probe.txt           fetched by bridges through a proxy, which know its hash (egress/tamper.rs): never change it, a new text needs a new name
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 android/bridge-jni/  the bridge as the library in Mote's Android app: five functions over `host.rs` and `signature.rs`, a member of bridge/'s

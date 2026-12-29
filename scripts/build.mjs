@@ -9,7 +9,8 @@ const out = join(root, 'dist')
 // sw.js is the service worker; it loads sw.min.js (WebTorrent's) and js/swpolicy.js. icons/ holds the
 // SVG sources next to the PNGs (scripts/icons.mjs renders them); both are served. remote/ is the remote app.
 // docs/ is the documentation: its Markdown files are what docs/index.html shows, served as they are.
-const ENTRIES = ['index.html', 'style.css', 'manifest.webmanifest', 'sw.js', 'sw.min.js', 'icons', 'js', 'vendor', 'remote', 'docs']
+// probe.txt is for the bridge, not the page: it is fetched through a proxy, and must never change.
+const ENTRIES = ['index.html', 'style.css', 'manifest.webmanifest', 'sw.js', 'sw.min.js', 'icons', 'js', 'vendor', 'remote', 'docs', 'probe.txt']
 
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
