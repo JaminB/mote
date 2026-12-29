@@ -296,7 +296,10 @@ pub fn router(app: Arc<App>) -> Router {
                 .delete(want_remove)
                 .layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
-        .route("/{token}/t/{hash}/{idx}", get(file))
+        .route("/{token}/t/{hash}/{idx}", get(file));
+    #[cfg(feature = "networks")]
+    let api = crate::net::api::join(api, &app);
+    let api = api
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors); // outermost: answers preflights itself
 
@@ -393,7 +396,7 @@ impl Gate<'_> {
     }
 }
 
-fn err(code: StatusCode, m: impl ToString) -> Response {
+pub(crate) fn err(code: StatusCode, m: impl ToString) -> Response {
     (code, m.to_string()).into_response()
 }
 
@@ -411,7 +414,7 @@ impl IntoResponse for Fail {
 }
 
 /// Lowercase 40-hex info-hash; anything else is refused before it can name a directory.
-fn parse_hash(s: &str) -> Result<(Id20, String), Response> {
+pub(crate) fn parse_hash(s: &str) -> Result<(Id20, String), Response> {
     let id = Id20::from_str(s).map_err(|_| err(StatusCode::BAD_REQUEST, "bad info-hash"))?;
     Ok((id, id.as_string()))
 }
@@ -506,9 +509,34 @@ async fn resume_file(
 }
 
 async fn downloads_stop(State(app): S, body: Bytes) -> Response {
-    let v = match stop_ask(&body) {
-        Some(StopAsk::All) => store::stop_all(&app).await,
-        Some(StopAsk::Unwatched) => store::stop_unwatched(&app).await,
+    let ask = stop_ask(&body);
+    let v = match ask {
+        Some(StopAsk::All) => {
+            #[cfg(feature = "networks")]
+            {
+                // the torrents first, and neither waits for the other or for the disk
+                let nets = async { app.net.hold_all(true) };
+                tokio::join!(store::stop_all(&app), nets);
+                store::refresh_downloads(&app)
+            }
+            #[cfg(not(feature = "networks"))]
+            store::stop_all(&app).await
+        }
+        Some(StopAsk::Unwatched) => {
+            #[cfg(feature = "networks")]
+            {
+                let nets = async { crate::net::api::stop_unwatched(&app) };
+                let (mut of, count) = tokio::join!(store::stop_unwatched(&app), nets);
+                let mut v = store::refresh_downloads(&app);
+                for k in ["paused", "pausedLater"] {
+                    v[k] = of[k].take();
+                }
+                count(&mut v);
+                v
+            }
+            #[cfg(not(feature = "networks"))]
+            store::stop_unwatched(&app).await
+        }
         None => {
             return err(
                 StatusCode::BAD_REQUEST,
@@ -537,6 +565,8 @@ async fn downloads_resume(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return err(StatusCode::BAD_REQUEST, "no body");
     }
+    #[cfg(feature = "networks")]
+    app.net.hold_all(false);
     match store::resume_all(&app).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
@@ -553,7 +583,7 @@ async fn state(State(app): S) -> Response {
     Json(v).into_response()
 }
 
-fn parse_mode(body: &[u8]) -> Result<Mode, Response> {
+pub(crate) fn parse_mode(body: &[u8]) -> Result<Mode, Response> {
     serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| v.get("mode").and_then(|m| m.as_str()).and_then(Mode::parse))
@@ -597,14 +627,14 @@ async fn set_mode(app: &Arc<App>, hash: &str, idx: Option<usize>, body: &[u8]) -
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum DeleteWhat {
+pub(crate) enum DeleteWhat {
     Forget(Option<KeptAction>),
     CacheOnly,
 }
 
 /// `scope=cache` drops cached data only; otherwise forget, with `kept=delete|leave` when
 /// the torrent has kept files.
-fn delete_what(q: &HashMap<String, String>) -> Result<DeleteWhat, &'static str> {
+pub(crate) fn delete_what(q: &HashMap<String, String>) -> Result<DeleteWhat, &'static str> {
     let kept = match q.get("kept").map(String::as_str) {
         None => None,
         Some("delete") => Some(KeptAction::Delete),
@@ -775,7 +805,7 @@ pub(crate) async fn file(
 
 /// Who reads: a page's player, a page reading inside the file (`?peek=1`), or a LAN renderer.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Reader {
+pub(crate) enum Reader {
     Page,
     Peek,
     Renderer,
@@ -793,6 +823,10 @@ async fn serve(
     dl: bool,
     how: Reader,
 ) -> Response {
+    #[cfg(feature = "networks")]
+    if app.net.is_item(&hx) {
+        return crate::net::api::serve(app, hx, idx, headers, dl, how).await;
+    }
     let renderer = how == Reader::Renderer;
     let Some(entry) = app.store.entry(&hx) else {
         return err(StatusCode::NOT_FOUND, "unknown torrent");
@@ -881,24 +915,15 @@ async fn serve(
         (None, None) => return err(StatusCode::INTERNAL_SERVER_ERROR, "no source"),
     };
     let kept = kept_at.is_some();
-    let (status, start, end) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        None => (StatusCode::OK, 0, len.saturating_sub(1)),
-        Some(r) => match parse_range(r, len) {
-            Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e),
-            None => {
-                return (
-                    StatusCode::RANGE_NOT_SATISFIABLE,
-                    [(header::CONTENT_RANGE, format!("bytes */{len}"))],
-                )
-                    .into_response()
-            }
-        },
+    let span = match Span::of(headers, len) {
+        Ok(s) => s,
+        Err(r) => return r,
     };
+    let (start, n) = (span.start, span.bytes());
     if how != Reader::Peek {
         app.store.read_by_player(id, idx, start);
         store::asked::played(&app, &hx, idx);
     }
-    let n = if len == 0 { 0 } else { end - start + 1 };
     let mut reader = reader;
     if start > 0 && reader.seek(SeekFrom::Start(start)).await.is_err() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "seek failed");
@@ -935,8 +960,62 @@ async fn serve(
         }
     };
     let guarded = crate::streams::Guarded::new(tracked, slot, crate::streams::STALL, watched);
-    let mime = mime_for(&fname);
-    let chunks = ReaderStream::with_capacity(guarded, 64 * 1024);
+    deliver(&app, guarded, &fname, &span, dl, renderer, tv_read)
+}
+
+/// The part of a file that is asked for.
+pub(crate) struct Span {
+    status: StatusCode,
+    pub(crate) start: u64,
+    end: u64,
+    len: u64,
+}
+
+impl Span {
+    pub(crate) fn of(headers: &HeaderMap, len: u64) -> Result<Span, Response> {
+        let (status, start, end) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+            None => (StatusCode::OK, 0, len.saturating_sub(1)),
+            Some(r) => match parse_range(r, len) {
+                Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e),
+                None => {
+                    return Err((
+                        StatusCode::RANGE_NOT_SATISFIABLE,
+                        [(header::CONTENT_RANGE, format!("bytes */{len}"))],
+                    )
+                        .into_response())
+                }
+            },
+        };
+        Ok(Span {
+            status,
+            start,
+            end,
+            len,
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        if self.len == 0 {
+            0
+        } else {
+            self.end - self.start + 1
+        }
+    }
+}
+
+/// The answer that carries them. `bytes` begins at the span's start and ends with it.
+pub(crate) fn deliver(
+    app: &Arc<App>,
+    bytes: impl AsyncRead + Send + 'static,
+    fname: &str,
+    span: &Span,
+    dl: bool,
+    renderer: bool,
+    // counted until the answer has ended; an item of a network keeps no such count
+    tv_read: Option<store::RendererRead>,
+) -> Response {
+    let mime = mime_for(fname);
+    let chunks = ReaderStream::with_capacity(bytes, 64 * 1024);
     let mut res = if renderer {
         let a = app.clone();
         Response::new(Body::from_stream(chunks.map(move |c| {
@@ -947,20 +1026,21 @@ async fn serve(
     } else {
         Response::new(Body::from_stream(chunks))
     };
-    *res.status_mut() = status;
+    *res.status_mut() = span.status;
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(header::CONTENT_LENGTH, n.into());
+    h.insert(header::CONTENT_LENGTH, span.bytes().into());
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    if status == StatusCode::PARTIAL_CONTENT {
+    if span.status == StatusCode::PARTIAL_CONTENT {
         h.insert(
             header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")).unwrap(),
+            HeaderValue::from_str(&format!("bytes {}-{}/{}", span.start, span.end, span.len))
+                .unwrap(),
         );
     }
     if renderer {
@@ -1050,7 +1130,7 @@ async fn stream_handle(
 
 /// The answer for a torrent librqbit stopped with an error (0.7.4): `503`, `x-mote-status: error`
 /// and its error text, so the page can say why instead of blaming the file's format.
-fn errored(why: &str, retry: Option<u64>) -> Response {
+pub(crate) fn errored(why: &str, retry: Option<u64>) -> Response {
     let mut r = (
         StatusCode::SERVICE_UNAVAILABLE,
         [(
@@ -1085,7 +1165,7 @@ fn retry_after(asked: store::Asked, r: &store::Restart) -> Option<u64> {
 const STARTED_RETRY_S: u64 = 3;
 
 /// Too many reads open at once (`streams.rs`): `503`, `x-mote-status: busy` and why, at once.
-fn busy(why: &str) -> Response {
+pub(crate) fn busy(why: &str) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [(
@@ -1215,6 +1295,8 @@ async fn events(
             out.insert("_wants".into(), json!({ "wait": wait, "new": new }));
         }
         out.insert("_gate".into(), app.gate.short());
+        #[cfg(feature = "networks")]
+        out.insert("_net".into(), app.net.json());
         // "fetching now", as built on the last tick, spliced in without parsing it again.
         let mut s = Value::Object(out).to_string();
         s.pop();
@@ -1409,7 +1491,12 @@ fn info_json(app: &App, own: bool) -> Value {
         peers.incoming,
         app.incoming_reached.load(Ordering::Relaxed),
     );
+    #[cfg(feature = "networks")]
+    let networks = app.net.ids();
+    #[cfg(not(feature = "networks"))]
+    let networks: [&str; 0] = [];
     json!({
+        "networks": networks,
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -1532,6 +1619,8 @@ async fn health(State(app): S, body: Bytes) -> Response {
             return jerr(code, m);
         }
     };
+    let mut req = req;
+    (req.hashes).retain(|x| !store::not_a_torrent(&app, &Id20::new(*x).as_string()));
     let ids: Vec<Id20> = req.hashes.iter().map(|x| Id20::new(*x)).collect();
     // an info dict may be read from disk for each (`private_of`): off the async threads
     let asks: Vec<crate::healthnet::Ask> = {
@@ -1989,6 +2078,8 @@ async fn viewing(State(app): S, body: Bytes) -> Response {
         Ok(None) => {}
         Err(m) => return err(StatusCode::CONFLICT, m),
     }
+    #[cfg(feature = "networks")]
+    app.net.look_again();
     store::with_ops(&app, move |app| async move {
         store::observe(&app);
         let mut hashes = hashes;
@@ -2008,7 +2099,7 @@ async fn viewing(State(app): S, body: Bytes) -> Response {
 
 // ---- Plugin-facing routes. Errors are JSON `{"error": "..."}`. ----
 
-const X_STATUS: &str = "x-mote-status";
+pub(crate) const X_STATUS: &str = "x-mote-status";
 const X_URL: &str = "x-mote-url";
 const X_CTYPE: &str = "x-mote-content-type";
 const X_TRUNC: &str = "x-mote-truncated";
@@ -2016,7 +2107,7 @@ const X_DROPPED: &str = "x-mote-dropped";
 /// The JSON request: a 256 KiB body string may double when JSON-escaped, plus headers.
 const FETCH_BODY_LIMIT: usize = 1024 * 1024;
 
-fn jerr(code: StatusCode, m: impl ToString) -> Response {
+pub(crate) fn jerr(code: StatusCode, m: impl ToString) -> Response {
     (code, Json(json!({ "error": m.to_string() }))).into_response()
 }
 
@@ -2141,11 +2232,9 @@ async fn ticket_issue(
         Ok(id) => id.as_string(),
         Err(_) => return jerr(StatusCode::BAD_REQUEST, "bad info-hash"),
     };
-    let Some(entry) = app.store.entry(&hx) else {
-        return jerr(StatusCode::NOT_FOUND, "unknown torrent");
-    };
-    let Some(f) = entry.files.get(idx) else {
-        return jerr(StatusCode::NOT_FOUND, "no such file");
+    let path = match path_of(&app, &hx, idx) {
+        Ok(p) => p,
+        Err(m) => return jerr(StatusCode::NOT_FOUND, m),
     };
     let toward = match parse_ticket_body(&body) {
         Ok(t) => t,
@@ -2176,10 +2265,23 @@ async fn ticket_issue(
     let url = format!(
         "http://{ip}:{}/s/{id}/{}",
         app.port,
-        crate::tickets::url_name(&f.path)
+        crate::tickets::url_name(&path)
     );
     let expires = app.tickets.lock().unwrap().issue(id, &hx, idx, now_ms());
     Json(json!({ "url": url, "expires": expires })).into_response()
+}
+
+fn path_of(app: &App, hx: &str, idx: usize) -> Result<String, &'static str> {
+    #[cfg(feature = "networks")]
+    if app.net.is_item(hx) {
+        return app.net.file(hx, idx).map(|f| f.0).ok_or("no such file");
+    }
+    let entry = app.store.entry(hx).ok_or("unknown torrent")?;
+    entry
+        .files
+        .get(idx)
+        .map(|f| f.path.clone())
+        .ok_or("no such file")
 }
 
 /// Optional `{ "for": "ip:port" }`.

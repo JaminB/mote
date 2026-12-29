@@ -781,6 +781,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `_gate` | Top-level (0.11): the short form of [the gate](#the-gate). |
 | `_wants` | Top-level (0.11): `{"wait", "new"}`: how many requests of other Motes wait for the owner's answer, and how many have started since `POST /wants/seen`. Missing where nothing can be asked (`wants.can` in `GET /bridge`). |
 | `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
+| `_net` | Top-level (0.11): the [networks](#networks), as `GET /net` answers them. Always present; missing on a bridge built without them. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
 | `have` | Unchanged legacy field: verified bytes of the *selected* files. Use `onDisk`. |
@@ -1295,6 +1296,68 @@ Plugin storage is unavailable (`409` on every `/plugins` route, `plugins.availab
 `/state`) in the same cases as library sync: `--no-cache`, or another bridge holds the data
 directory.
 
+## Networks
+
+Added in 0.11. A network is a place other than BitTorrent that files come from: persons who hold lists, or a server. The bridge has
+one part that does all the work (`bridge/src/net/`) and one driver for each network, which knows how that network talks and nothing
+else. **No released bridge has a driver yet**: `networks` in `GET /bridge` is `[]`, `GET /net` and `GET /net/drivers` answer empty lists, and
+nothing below can be turned on.
+
+Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
+once, and the gate's change wakes a network, never a timer. A network cannot go through a proxy yet, nor be tied to a VPN: with either set it stays `stopped`.
+Nobody can connect to the bridge from a network (`listen`), and nothing is shared there (`share`).
+
+An error is `{ "error": word }` with a fixed word, never text or a name from the other side. `400` names what is wrong (`key`: a key the route does not know).
+
+| Route | |
+| --- | --- |
+| `GET /{token}/net/drivers` | `{ "drivers": [facts] }`: what each network is, fixed in the driver's code. The only source for what the page says about its risks |
+| `GET /{token}/net` | `{ "networks": [state] }` |
+| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` and `listen` may only be `false`. `404` `no-driver` |
+| `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for" }` → `{ "search": "ns_…" }`. `409` with the state's word unless it is `ready`, `400` `no-search`, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |
+| `GET /{token}/net/search/{sid}?after=&limit=&wait=` | `{ "items", "next", "done", "cut", "people" }`; waits up to `wait` ms (at most 10,000) for the first new row; at most 200 rows. `404` `unknown` |
+| `DELETE /{token}/net/search/{sid}` | `204` |
+| `POST /{token}/net/browse` | `{ "at": "nd_…" or "np_…" }` or `{ "network": id }`, with `after` (the `next` of the page before) and `for` → a folder's list, 500 files a page. `400` `no-top`, `404`, `502` `unreachable`, `504` `no-answer` after 30 s. One list at a time for a network: the next waits, `503` `busy` after 30 s |
+| `POST /{token}/net/items` | makes an item and begins to fetch: below |
+
+State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
+`account.user`, which is for the owner's own screen. Never a password.
+
+**Handles.** `nf_…` (a file), `nd_…` (a folder) and `np_…` (a source) are random and say nothing. One is good only for the `for` it was
+given to (22 characters of base64url, which the page makes anew for each plugin at each start; left out for the owner's own screens), for 2 hours
+unused, and until the network is turned off or the bridge ends. `fromName` in a row is the source's name there: the page never gives it to a plugin.
+
+**`POST /{token}/net/items`** has two bodies, of at most 128 KiB:
+
+- `{ "folder": "nd_…" }` or `{ "files": ["nf_…"] }` (1 to 200 of one folder), with `count` and `size` (what the user agreed to; `409` `changed` when it is
+  something else now), `mode` (`warm` when left out), `for` and `by` (a plugin's id);
+- out of a library document: `{ "h", "nw": { "n", "s", "d", "k" }, "list": [[name, size]], "select": [i], "mode" }`. Everything is checked as a row of the network is, and
+  then `h` must be the id of exactly that: `400` `id`. So no document can put other files behind an id. A third element of a list's entry is the name's own bytes in hex, when they were not UTF-8.
+
+The answer is the item as in `GET /state`, and here alone `nw`: `n` the network, `s` the source, `d` the folder, `k` 16 random bytes made with the item. `409` `too-large`, `cache-off`, or the state; `507` `disk`; `400` `one-folder` or `kind` (a file whose ending may not be
+fetched from this network).
+
+**An item's id** has 40 hex digits like an info-hash and is no torrent's: `GET /state` says `"net": "<network>"` for it. It takes the same routes, `/t/{h}…`,
+`/downloads`, tickets, and counts against the cache limit. The differences:
+
+- `POST /t` with a magnet of that id answers the item and asks no tracker. When only the library says that it is one, `409` `net-item`. `POST /health` leaves such ids out.
+- `GET /t/{h}/{i}` of a file that still arrives gives what is here and then waits. `503` with `x-mote-status: queued`, `Retry-After` and the body `in line, place 7` (or `in line`) when the source
+  lets it wait. When the bytes are not here and its network cannot fetch now, `503` with the word of its state as `x-mote-status` and as the body: `off`, `signed-out`,
+  `refused`, `stopped` (the gate is closed), `no-driver` (this bridge does not know the network), or `connecting` with `Retry-After` when its server does not answer. Bytes that are here are
+  always given, and a read that waits past them ends when its network is turned off, signed out or refused; while the gate is closed it waits. An answer that needs the source begins with its first
+  word, or after 5 s. `?peek=1` never fetches what is paused: it ends after the bytes that are here. A play asks the source again at once, whenever its next try was due.
+- `/downloads`: an item has `net`; a file's `status` may also be `asking`, `queued` (with `place`), `stopped` or `failed` (with `why`: `offline`, `refused`, `full`, `gone`, `unreachable`, `changed`, `slow`, `cut`, `limit`, `disk`). `moved` is an empty list for now.
+- What does not arrive is asked for again after 1, 5, 15 and 60 minutes, then each hour for a day. A file of another size than the list said, or with other first bytes than its ending has, or with a wrong check value, is `changed`.
+  A file is `complete`, and is kept, only after that look over all of it, also when the bridge ended or the network was turned off in the middle; until then `GET …/have` says `checking`.
+- Turned off, or stopped by the gate, a network ends its searches, lists and transfers at once: a request that waits for a list gets `409` with the state's word, and makes no item.
+- An unfinished `warm` or `keep` file holds its place in the cache only while it can go on: not while it is paused or failed, nor while its network is off, signed out, refused or not in this bridge.
+- `POST /downloads/stop` with `{"except":"watched"}` counts an item's files in `paused` and `pausedLater` like a torrent's.
+- A kept file that is gone from the keep directory at a start, or has another length, is no longer kept: its mode is `stream` again.
+- `PUT /t/{h}/{i}/mode` with `stream` stops the fetch of a file that nobody reads.
+
+The most the bridge takes from strangers: 2,000 rows for a search, 100 of one source and 500 sources; 2,000 files in a folder; names of 255 bytes, paths of 16 parts; 64 MiB of
+memory for all of it (32 on Android), also for a list that still arrives, which is then `cut`; the oldest list kept for its next page goes first. A name reaches the disk in the keep folder only, cleaned as a torrent's.
+
 ## This bridge and its settings
 
 Added in 0.5. Older bridges answer `404` here; the page then says so and offers the release page.
@@ -1378,6 +1441,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   librqbit's own counter per peer address, which also counts an incoming attempt refused while every
   peer place was taken when that address was already known, so a peer dialed at that same address
   counts too (rare: an incoming peer's address is its outgoing port). Never an address.
+- `networks` (0.11): the ids of the [networks](#networks) this bridge can speak, `[]` when it speaks none.
 - `health` (stream health): its presence says the bridge answers [`POST /health`](#stream-health).
   `on`: the setting in effect. `trackers.usable`: the public UDP trackers this run found usable;
   `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
@@ -2719,6 +2783,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
+<data>/net-<id>.json           is this network on (0.11): {"v":1,"on"} (written to net-<id>.tmp then renamed). One that cannot be
+                               read is renamed net-<id>.json.unusable-<time> and the network is off
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys), whether a first link is made by itself (0.11) (written to share.json.tmp then renamed)
 <data>/remotes.json            other bridges: addresses, port, key, name (written to remotes.json.tmp then renamed)
@@ -2800,6 +2866,10 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <install dir>/mote-bridge.setup[.exe]    transient: a staged install; deleted at the next start
 <install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
+<cache>/<id>/item.json         an item of a network (0.11): where it comes from, its files, what of each is on the disk for
+                               certain, whether it was looked at, and a copy into the keep directory that is under way (written
+                               to item.tmp, synced, then renamed). One that cannot be read is renamed item.json.unusable-<time>
+<cache>/<id>/<i>.part          the bytes of its file i. No name from a network is in the cache directory
 <cache>/.session/              librqbit's session (fastresume): session.json (the torrent list), <hash>.bitv (each
                                torrent's verified pieces) and <hash>.torrent. A session.json librqbit cannot start
                                from (torn by a power cut, one entry it refuses) is renamed session.json.unusable-<time>

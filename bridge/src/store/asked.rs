@@ -825,7 +825,10 @@ fn own_coming(app: &App, host: &Host) -> u64 {
             .collect()
     };
     let alive = page_alive(app);
+    #[cfg(not(feature = "networks"))]
     let mut sum = 0u64;
+    #[cfg(feature = "networks")]
+    let mut sum = app.net.coming(&|h, i| crate::net::api::watched(app, h, i));
     for (hx, e) in all {
         let Some(id) = id_of(&hx) else { continue };
         let ours = host.read(|w| w.warm_files(&id));
@@ -1688,6 +1691,43 @@ mod tests {
             assert!(app.store.entry(&hex(sid)).is_none());
             let e = app.store.entry(&hex(hid)).unwrap();
             assert_eq!(have_now(&app, hid, &e).unwrap(), [60 * KB as u64]);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// An item of a network is the owner's: it counts, and nothing another Mote asks for puts it out, however old it is.
+        #[cfg(feature = "networks")]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_item_of_a_network_counts_and_never_goes_for_what_is_asked() {
+            let (d, mut app) = app("item", 100 * KB as u64).await;
+            let (h, net) = crate::net::left(&app.store.dirs, &app.gate, 60 * KB, 1);
+            Arc::get_mut(&mut app).unwrap().net = net;
+            let here = |app: &App| app.net.state().1;
+            assert_eq!(here(&app), 60 * KB as u64);
+            let rows = cache_rows(&app);
+            assert_eq!((&rows[0].hx, rows[0].asked), (&h, Asked::No));
+            assert!(!rows[0].pinned && !rows[0].watched);
+            let (big, bid) = info_of(&d, &[("big.mkv", vec![2; 60 * KB])]);
+            let (small, sid) = info_of(&d, &[("small.mkv", vec![3; 30 * KB])]);
+            asks(&app, A, bid, Value::Null).await;
+            turn(&app, &[&big]).await;
+            assert_eq!(state(&app, A, bid), "no full");
+            asks(&app, A, sid, Value::Null).await;
+            turn(&app, &[&small]).await;
+            arrives(&app, sid, &[("small.mkv", &[3; 30 * KB])]).await;
+            step(&app, &host(&app)).await;
+            tick(&app).await;
+            assert_eq!(state(&app, A, sid), "there", "both fit");
+            assert_eq!(here(&app), 60 * KB as u64);
+            // too much for both: what was asked for goes, although the item is older
+            app.store.set_limit(80 * KB as u64);
+            tick(&app).await;
+            step(&app, &host(&app)).await;
+            assert_eq!(state(&app, A, sid), "no cleared");
+            assert_eq!(here(&app), 60 * KB as u64);
+            // and when it is too much by itself it goes like a torrent of the owner's
+            app.store.set_limit(50 * KB as u64);
+            tick(&app).await;
+            assert_eq!(here(&app), 0);
             let _ = std::fs::remove_dir_all(&d);
         }
 

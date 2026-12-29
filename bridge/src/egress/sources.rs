@@ -69,7 +69,7 @@ const PROGRAMS: &[&str] = &["Command", "exec", "open::"];
 const ELSEWHERE: &[&str] = &["include!", "[path=", ",path=", "asm!", "global_asm!"];
 
 /// A file, which of the words it holds, whose traffic it is, and why.
-/// T torrents, P plugins, M the owner's other Motes and devices at home, U upkeep, L the page on this computer,
+/// T torrents, P plugins, N networks beside BitTorrent, M the owner's other Motes and devices at home, U upkeep, L the page on this computer,
 /// - nothing is sent.
 type Row = (
     &'static str,
@@ -120,6 +120,18 @@ const MAY_NETWORK: &[Row] = &[
         &["from_raw_fd"],
         "-",
         "a socket to the system itself, which tells of changes",
+    ),
+    (
+        "egress/stream.rs",
+        &["TcpStream"],
+        "N",
+        "the one plain stream of a network beside BitTorrent, by the way that holds",
+    ),
+    (
+        "testnet.rs",
+        &["TcpStream", "TcpListener"],
+        "L",
+        "the scripted server of the invented networks, on this machine: in tests and the feature `test-drivers` only",
     ),
     (
         "egress/tie.rs",
