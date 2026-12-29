@@ -10001,7 +10001,7 @@ function useFacts () {
   if (padOk()) padLoad()
   return {
     info: BR.info, share: R.share, nearby: N.data, remotes: R.list, states: R.status, listings: R.listings,
-    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost, proxy: !!gateRow('proxy')
+    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost, proxy: !!gateRow('proxy'), gate: gateHere()
   }
 }
 // Throws when one of the answers did not come: the loaders themselves keep what they had, without a word.
@@ -10075,15 +10075,16 @@ function useRow (x, ready, asked) {
   const id = 'use-' + x.key
   const at = switchAt(x.setting)
   return h('div', { class: 'use' + (x.ticked || x.fixed ? '' : ' off'), data: { use: x.key } },
-    x.fixed ? h('span', {}) : h('input', { type: 'checkbox', id, checked: x.ticked || null, disabled: !ready || null, 'aria-describedby': (x.opens ? id + '-o ' : '') + id + '-s', data: { k: id }, onclick: ev => { ev.preventDefault(); askUse(x.key, !x.ticked, asked) } }),
+    x.fixed ? h('span', {}) : h('input', { type: 'checkbox', id, checked: x.ticked || null, disabled: !ready || x.locked || null, 'aria-describedby': (x.opens ? id + '-o ' : '') + id + '-s', data: { k: id }, onclick: ev => { ev.preventDefault(); x.key === 'address' ? askAddress(!x.ticked, ev) : askUse(x.key, !x.ticked, asked) } }),
     h('div', {},
       h(x.fixed ? 'b' : 'label', x.fixed ? {} : { for: id }, x.name),
       !x.fixed && h('p', {}, x.does),
       x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
       useState(x),
-      (x.action || x.setting || x.guide) && h('p', { class: 'uact' },
+      (x.action || x.setting || x.guide || x.traffic) && h('p', { class: 'uact' },
         x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: () => doUses(x.action.requests) }, x.action.label),
         x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')),
+        x.traffic && h('button', { class: 'link', type: 'button', data: { k: 'ut:' + x.key }, onclick: ev => gateAct('more', ev) }, 'torrent traffic'),
         x.guide && h('button', { class: 'link', type: 'button', data: { k: 'ug:' + x.key }, onclick: showAwayGuide }, 'what to do'))))
 }
 // What is there and what to do for "away from home", as it stands when it is opened.
@@ -10116,6 +10117,14 @@ function askUse (key, on, asked) {
   if (p.ask) return askLines(p.ask, () => doUses(p.requests, p.wishes))
   doUses(p.requests, p.wishes).then(done => { if (done && p.keeps.length) toast(p.keeps.join(' ')) })
 }
+// The VPN's and the proxy's own sheets do the rest: the tick follows what the bridge then says.
+function askAddress (on, ev) {
+  const g = gateHere(); if (!g) return
+  if (!on) return gateAct('off', ev)
+  if (g.why === 'choose') return gateAct('choose', ev)
+  if (!g.can.vpn) return gateAct('proxy', ev)
+  if (g.way === 'direct') openHow(true); else gateAct('more', ev)
+}
 function askRemoval (d) {
   askLines({ ...removal(d), yes: 'remove' }, () => busyUses(async () => {
     if (d.pad) {
@@ -10137,7 +10146,8 @@ const USE_IO = {
     if ('fromMotes' in body) healthInfo(BR.info)
   },
   share: async body => { R.share = await R.shares.after(engine.share.set(body)) },
-  stream: async (pid, on) => { N.data = checkNearby(await N.reads.after(engine.nearby.stream(pid, on))) }
+  stream: async (pid, on) => { N.data = checkNearby(await N.reads.after(engine.nearby.stream(pid, on))) },
+  may: async (pid, change) => { N.data = checkNearby(await N.reads.after(engine.nearby.may(pid, change))); W.reads.changed(); loadWants() }
 }
 // One change at a time, then everything is read again: also after a failure, so the rows show what is.
 async function busyUses (change) {
@@ -11154,7 +11164,7 @@ engine.onWants(v => {
   drawNearby()
 })
 // what may be pressed hangs on the gate, which can be heard after the requests are
-engine.onGate(() => { if (W.can) drawWants() })
+engine.onGate(() => { if (W.can) drawWants(); if (UC.read) showMote({ quiet: true }) })
 function loadWants () {
   W.at = Date.now()
   W.loading ||= W.reads.load().then(j => { W.data = checkWants(j) }, () => {}).finally(() => { W.loading = null; drawWants() })

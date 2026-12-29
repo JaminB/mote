@@ -157,7 +157,7 @@ export function questionOf (view, { fullscreen = false, own = false, closed = fa
 
 /** How torrents leave this Mote now, by its gate (gate.js), for the sentence below. */
 export const wayOf = g => !g ? 'direct' : g.proxy || g.way === 'proxy' ? 'proxy' : g.hold || g.way === 'vpn' ? 'vpn' : 'direct'
-const UNDER = { direct: 'under this computer’s address', vpn: 'through your VPN', proxy: 'through your proxy' }
+export const UNDER = { direct: 'under this computer’s address', vpn: 'through your VPN', proxy: 'through your proxy' }
 
 /** What a limit for one device can be; the bridge takes nothing else. */
 export const ROOMS = [5, 10, 20, 50, 100, 200].map(n => n * GIB)
