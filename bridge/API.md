@@ -2507,7 +2507,7 @@ One that cannot be read turns `fetch` off for that pair, and the pair stays.
 Or exactly one of these (0.11), taken only from a page on the computer the bridge runs on (else `403` `not-this-computer`):
 
 - `{"fetch": bool}`: this bridge may ask this one to download ([below](#downloading-for-another-mote-011)). `409` while it is `new`, and where
-  nothing can be asked (`wants.can`). Turned off, what waits or runs for it ends at once, and what is whole stays in the cache.
+  nothing can be asked (`wants.can`). Turned off, what waits or runs for it ends at once, and what has come stays in the cache, first to go.
 - `{"fetchAsk": bool}`: each request waits for the owner's answer.
 - `{"fetchRoom": n}`: the most bytes its requests may hold here: 5, 10, 20, 50, 100 or 200 GiB, or `null` for no limit of its own.
 

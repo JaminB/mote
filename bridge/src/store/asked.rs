@@ -1165,7 +1165,7 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread")]
-        async fn allowed_once_it_starts_with_no_press_and_goes_with_the_switch() {
+        async fn allowed_once_it_starts_with_no_press_and_stops_with_the_switch() {
             let (d, app) = app("start", 1 << 30).await;
             let (info, id) = info_of(
                 &d,
@@ -1210,13 +1210,18 @@ mod tests {
             done.unwrap();
             crate::want_host::pairs_changed(&app);
             step(&app, &host(&app)).await;
-            // its files first, then the torrent
-            step(&app, &host(&app)).await;
             assert_eq!(state(&app, A, id), "no off");
-            assert!(
-                app.store.entry(&hex(id)).is_none(),
-                "brought for it, so it is gone"
-            );
+            // nothing more is fetched; what came stays in the cache, still as asked for
+            assert_eq!(modes(&app, id), [Mode::Stream; 2]);
+            assert!(now_asked(&app).contains_key(&id));
+            assert_eq!(shown(&app, Some(B), id), (false, false));
+            // until the owner removes it with its data
+            let rid = crate::nearby::unhex(line(&app, A, id)["rid"].as_str().unwrap()).unwrap();
+            host(&app).must(&app.store, |w| w.remove(&rid, true));
+            for _ in 0..2 {
+                step(&app, &host(&app)).await; // its files first, then the torrent
+            }
+            assert!(app.store.entry(&hex(id)).is_none(), "brought for it");
             assert!(!app.store.torrent_dir(&hex(id)).exists());
             let _ = std::fs::remove_dir_all(&d);
         }
