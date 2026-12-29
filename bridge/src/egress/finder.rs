@@ -1,5 +1,7 @@
 // Is there a SOCKS5 proxy at this address, and what is it worth? A plugin has addresses from public lists and may open
 // no connection (#278), so the bridge tries them and answers with a word and a time, never with a byte that came back.
+// That is no wall between the plugin and a stranger who is at such an address: which address and port are tried tells
+// him something, and the word and the milliseconds tell the plugin something. It cannot be closed here, only kept small.
 //
 // The addresses belong to strangers, and many of them are no proxy at all. So what is no proxy is left alone for a day,
 // and nobody can walk the ports of a computer with this. Only what a test really found counts against an address: a
@@ -82,6 +84,8 @@ pub enum Is {
     Rests(u64),
     /// Twice in one call.
     Busy,
+    /// `Check` and `Rate` go only where a proxy answered in the last 24 hours. Nothing was sent.
+    GreetFirst,
     /// The gate lets no test out, or it changed meanwhile.
     Held,
     /// Nothing to do with the address: no network, no clock, or nobody can say whether it is this computer.
@@ -114,6 +118,7 @@ impl Is {
             Is::NotAllowed => "not-allowed",
             Is::Rests(_) => "rests",
             Is::Busy => "busy",
+            Is::GreetFirst => "greet-first",
             Is::Held => "held",
             Is::NotNow => "not-now",
         };
@@ -275,6 +280,12 @@ impl Book {
         }
     }
 
+    /// Was there a proxy at this port in the last 24 hours?
+    fn greeted(&self, ip: Ipv4Addr, port: u16, now: Moment) -> bool {
+        let good = |s: &Seen| s.port == port && s.good.is_some_and(|t| left(t, DAY, now) > 0);
+        self.0.get(&ip).is_some_and(good)
+    }
+
     /// Something was sent there.
     fn tried(&mut self, ip: Ipv4Addr, port: u16, now: Moment) -> &mut Seen {
         let new = || Seen {
@@ -305,7 +316,9 @@ impl Book {
         let was_good = s.good.is_some_and(|t| left(t, DAY, now) > 0);
         let rest = match is {
             // these say nothing about the address
-            Is::Held | Is::NotNow | Is::Busy | Is::NotAllowed | Is::Rests(_) => return,
+            Is::Held | Is::NotNow | Is::Busy | Is::GreetFirst | Is::NotAllowed | Is::Rests(_) => {
+                return
+            }
             Is::Ok(_) => {
                 s.good = Some(now);
                 None
@@ -344,7 +357,7 @@ impl World for Here {
         clock::now()
     }
     fn adapters(&self) -> Option<Vec<Iface>> {
-        crate::nearby::ifaces()
+        crate::nearby::own_addresses()
     }
     fn toward(&self, a: SocketAddr) -> Option<IpAddr> {
         crate::tickets::local_ip_toward(a)
@@ -373,15 +386,20 @@ impl Sites for Ours {
         D: Fn() -> F + Send + Sync,
         F: Future<Output = Result<Stream, NoStream>> + Send,
     {
-        // why there was no connection to the proxy at all
+        // why it was no proxy this time: no connection, or not the greeting of one. What comes after is about the way on
         let missed = Mutex::new(None);
         let (missed, dial) = (&missed, &dial);
         let through = |t: &'static Target| async move {
+            let miss = |is| *missed.lock().unwrap() = Some(is);
             let s = dial().await.map_err(|e| {
-                *missed.lock().unwrap() = Some(no_stream(&e));
+                miss(no_stream(&e));
                 SocksErr::Silent
             })?;
-            socks::connect(s, None, t.to()).await
+            let s = socks::greeted(s, None).await.map_err(|e| {
+                miss(no_greeting(e));
+                e
+            })?;
+            socks::onward(s, t.to()).await
         };
         let mut seen = vec![];
         if step == Step::Rate {
@@ -456,7 +474,7 @@ fn speed(got: Fetched) -> Is {
 }
 
 /// Only straight out. Through a proxy that is set, a swapped certificate could be the doing of either, and the one in
-/// use would be used to try hundreds of others; around it nothing goes. Through a held VPN: once the gate can (#376).
+/// use would be used to try hundreds of others; around it nothing goes. Through a held VPN `Gate::connect` has no way.
 fn may(gate: &Gate) -> bool {
     gate.streams(Purpose::Plugin) == (true, "direct")
 }
@@ -475,12 +493,11 @@ fn no_stream(e: &NoStream) -> Is {
     }
 }
 
-fn greeting(r: Result<(), SocksErr>) -> Result<(), Is> {
-    match r {
-        Ok(()) => Ok(()),
-        Err(SocksErr::Silent | SocksErr::Cut) => Err(Is::NoAnswer),
-        Err(SocksErr::NeedsLogin | SocksErr::Refused) => Err(Is::NeedsLogin),
-        Err(_) => Err(Is::NotSocks5),
+fn no_greeting(e: SocksErr) -> Is {
+    match e {
+        SocksErr::Silent | SocksErr::Cut => Is::NoAnswer,
+        SocksErr::NeedsLogin | SocksErr::Refused => Is::NeedsLogin,
+        _ => Is::NotSocks5,
     }
 }
 
@@ -527,7 +544,7 @@ async fn one<W: World, S: Sites>(
         Step::Greet => {
             let all = async {
                 let s = dial().await.map_err(|e| no_stream(&e))?;
-                greeting(socks::greet(s, None).await)
+                socks::greet(s, None).await.map_err(no_greeting)
             };
             match timeout(GREET, all).await {
                 Ok(Ok(())) => Is::Ok(Well {
@@ -589,6 +606,9 @@ pub async fn run<W: World, S: Sites>(
             out[i] = Is::Busy;
         } else {
             match book.rests(ip, port, step, now, go.len()) {
+                0 if step != Step::Greet && !book.greeted(ip, port, now) => {
+                    out[i] = Is::GreetFirst;
+                }
                 0 => go.push((i, ip, port)),
                 ms => out[i] = Is::Rests(ms),
             }
@@ -713,6 +733,15 @@ mod tests {
     }
     async fn greet(w: &Arc<Fake>, g: &Gate, b: &mut Book, list: &[(u8, u16)]) -> Vec<Is> {
         run(w.clone(), Arc::new(NoSites), g, b, want(Step::Greet, list)).await
+    }
+    /// A book in which these were proxies an hour ago.
+    fn greeted(list: &[(u8, u16)]) -> Book {
+        let mut b = Book::default();
+        for (n, port) in list {
+            let then = Moment::at(DAY - 60 * MINUTE);
+            b.found((ip(*n), *port), Step::Greet, OK, true, then);
+        }
+        b
     }
     async fn proxy(instead: Option<Does>) -> FakeProxy {
         let instead = instead.map(|d| (At::Greeting, d)).into_iter().collect();
@@ -839,6 +868,7 @@ mod tests {
             (Is::Changed, true, CAUGHT),
             (Is::Held, true, 0),
             (Is::NotNow, true, 0),
+            (Is::GreetFirst, true, 0),
         ] {
             let mut b = Book::default();
             b.found(a, Step::Greet, is, anybody, t(0));
@@ -946,6 +976,7 @@ mod tests {
             ),
             (Is::Rests(60_001), json!({"is": "rests", "again": 61})),
             (Is::NotSocks5, json!({"is": "not-socks5"})),
+            (Is::GreetFirst, json!({"is": "greet-first"})),
         ] {
             assert_eq!(is.to_json(), json);
         }
@@ -1154,9 +1185,9 @@ mod tests {
     async fn one_that_was_caught_is_left_alone_for_a_month() {
         let f = proxy(None).await;
         let at: Vec<(u8, &FakeProxy)> = (1..=20).map(|n| (n, &f)).collect();
-        let (w, g, mut b) = (Arc::new(world(&at)), gate(), Book::default());
-        let says = Arc::new(Says(Is::Swapped, 0.into(), 0.into()));
         let list: Vec<(u8, u16)> = (1..=20).map(|n| (n, 1080)).collect();
+        let (w, g, mut b) = (Arc::new(world(&at)), gate(), greeted(&list));
+        let says = Arc::new(Says(Is::Swapped, 0.into(), 0.into()));
         let ask = || want(Step::Check, &list);
         let got = run(w.clone(), says.clone(), &g, &mut b, ask()).await;
         assert_eq!(got, [Is::Swapped; 20]);
@@ -1166,7 +1197,7 @@ mod tests {
         assert_eq!(got, [Is::Rests(CAUGHT); 20]);
 
         // a swap that was seen while the way changed is none
-        let (mut b, fresh) = (Book::default(), Arc::new(world(&at)));
+        let (mut b, fresh) = (greeted(&list), Arc::new(world(&at)));
         let stop = async {
             while says.1.load(SeqCst) == 0 {
                 tokio::task::yield_now().await;
@@ -1176,6 +1207,54 @@ mod tests {
         let (got, ()) = tokio::join!(run(fresh, says.clone(), &g, &mut b, ask()), stop);
         assert_eq!(got, [Is::Held; 20]);
         assert!(b.0.values().all(|s| s.rest.is_none()));
+    }
+
+    /// #393's review: a plugin that never greets came back every 5 minutes to a computer that is no proxy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_is_no_proxy_is_left_alone_whatever_step_asks() {
+        let login = Manners {
+            login: Some(("x", "y")),
+            ..Default::default()
+        };
+        let web = Does::Says(b"HTTP/1.1 400 Bad Request".to_vec());
+        for (name, f, is) in [
+            ("a web server", proxy(Some(web)).await, Is::NotSocks5),
+            ("a login", FakeProxy::start(login).await, Is::NeedsLogin),
+            ("closes", proxy(Some(Does::Closes)).await, Is::NoAnswer),
+        ] {
+            for step in [Step::Check, Step::Rate] {
+                let w = Arc::new(world(&[(1, &f)]));
+                let dialled = || w.dialled.lock().unwrap().len();
+                let ask = async |b: &mut Book, step| {
+                    run(
+                        w.clone(),
+                        Arc::new(Ours),
+                        &gate(),
+                        b,
+                        want(step, &[(1, 1080)]),
+                    )
+                    .await
+                };
+                // nobody was ever a proxy there: not one connection, and no mark
+                let mut b = Book::default();
+                assert_eq!(ask(&mut b, step).await, [Is::GreetFirst], "{name}");
+                assert_eq!((dialled(), b.0.len()), (0, 0), "{name}");
+                // greeted: one connection, and a day of rest for every step
+                assert_eq!(ask(&mut b, Step::Greet).await, [is], "{name}");
+                for step in [Step::Greet, Step::Check, Step::Rate] {
+                    assert_eq!(ask(&mut b, step).await, [Is::Rests(DAY)], "{name}");
+                }
+                assert_eq!(dialled(), 1, "{name}");
+                // it was a proxy an hour ago and is none now: the step says so itself, with one connection
+                let mut b = greeted(&[(1, 1080)]);
+                assert_eq!(ask(&mut b, step).await, [is], "{name}, {step:?}");
+                assert_eq!(dialled(), 2, "{name}, {step:?}");
+                // another port of it, or a day later: not without a greeting
+                assert!(!b.greeted(ip(1), 1081, Moment::at(DAY)));
+                assert!(b.greeted(ip(1), 1080, Moment::at(2 * DAY - 60 * MINUTE - 1)));
+                assert!(!b.greeted(ip(1), 1080, Moment::at(2 * DAY - 60 * MINUTE)));
+            }
+        }
     }
 
     #[test]
@@ -1241,7 +1320,7 @@ mod tests {
     async fn the_sites_are_asked_only_through_the_proxy() {
         use super::super::tamper::tests::swapper;
         let ours = async |f: &FakeProxy, step| {
-            let (w, mut b) = (Arc::new(world(&[(1, f)])), Book::default());
+            let (w, mut b) = (Arc::new(world(&[(1, f)])), greeted(&[(1, 1080)]));
             let ask = want(step, &[(1, 1080)]);
             run(w, Arc::new(Ours), &gate(), &mut b, ask).await
         };

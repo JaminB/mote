@@ -69,13 +69,30 @@ where
 
 /// The same stream once it leads to `to`. After an error it is gone, so nobody goes on with one that stands in the
 /// middle of an answer.
-pub async fn connect<S>(mut s: S, login: Option<Login<'_>>, to: To<'_>) -> Result<S, SocksErr>
+pub async fn connect<S>(s: S, login: Option<Login<'_>>, to: To<'_>) -> Result<S, SocksErr>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    request(to)?;
+    onward(greeted(s, login).await?, to).await
+}
+
+/// The first half of `connect`, for one who has to know which half failed: the stream once it took the greeting.
+pub async fn greeted<S>(mut s: S, login: Option<Login<'_>>) -> Result<S, SocksErr>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let login = login_bytes(login)?;
-    let ask = request(to)?;
     in_time(GREET_WAIT, hello(&mut s, login)).await?;
+    Ok(s)
+}
+
+/// The second half: from a stream that was `greeted` to one that leads to `to`.
+pub async fn onward<S>(mut s: S, to: To<'_>) -> Result<S, SocksErr>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let ask = request(to)?;
     in_time(CONNECT_WAIT, lead(&mut s, &ask)).await?;
     Ok(s)
 }

@@ -219,7 +219,7 @@ where
             if got.len() - at >= file.len {
                 let end = clock::gone(from);
                 return match hash_of(&got[at..at + file.len]) == file.hash {
-                    true => Fetched::Whole(began, end - began),
+                    true => Fetched::Whole(began, end.saturating_sub(began)),
                     false => Fetched::Changed,
                 };
             }
