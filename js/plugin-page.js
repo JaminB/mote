@@ -2,6 +2,7 @@
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
 import { consentLines, hostAllowed, compareVersions, retired, sameKeeper } from './plugin-manifest.js'
+import { networkBlocks, networkAccess } from './networks.js'
 import { parseRepo, borrowed, BORROWED } from './plugin-repo.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
@@ -264,14 +265,15 @@ function dataNote ({ contributes, permissions }) {
 
 /**
  * The consent dialog: what is being installed and everything it may do, in plain words.
- * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
+ * update: the grantDiff() of an update; replaces: the installed { name, version, source }.
  * keys: { lost, kept } of carrySettings() and `absent`, the keysMissing() of a file, each a count.
  * hint: what your other Motes say about this package (plugin-hints.js hintWords), or null.
  * data: { bytes } the installed one stored, when this copy is from another source (bytes null: size unknown).
  * again: this dialog comes back because the plugin stored something after it was first shown.
+ * nets: { bridge, drivers } of networkBlocks, for a package that names networks.
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {}, data = null, again = false, hint = null } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false, keys = {}, data = null, again = false, hint = null, nets = {} } = {}) {
   const { lost = 0, kept = 0, absent = 0 } = keys
   const newHosts = replaces && update ? update.hosts.length : 0
   // where to get it without that loss, when the installed one came from a repository
@@ -305,6 +307,7 @@ export function consentModel (manifest, source, { update = null, replaces = null
     hint,
     permissions: permissions.map(p => ({ ...p, added: !!update && isNew(p.id) })),
     hosts: hosts.map(hh => ({ host: hostWords(hh), added: !!update && newHost(hh) })),
+    networks: networkBlocks(manifest, nets, update && (update.networks || [])),
     nothing: !permissions.length,
     note: manifest.main
       ? 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.'
@@ -358,6 +361,7 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     enabled: !!p.rec.enabled,
     access: consentLines(m).permissions.map(x => x.text),
     hosts: m.hosts,
+    networks: networkAccess(m),
     storage: usage ? usage.bytes : 0,
     package: p.rec.bytes || 0,
     annotated,
