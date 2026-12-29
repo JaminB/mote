@@ -43,6 +43,55 @@ pub enum Hold {
 pub struct Level {
     pub stream_first: bool,
     pub starved: bool,
+    /// A download of the owner's own gets something (`HisFirst`).
+    pub his_first: bool,
+}
+
+impl Level {
+    /// What other Motes asked for waits.
+    pub fn asked_waits(self) -> bool {
+        self.stream_first || self.his_first
+    }
+}
+
+/// A download of the owner's that got less than `HIS_LEAST` in this long does not hold up what other Motes asked for.
+pub const HIS_WAIT_S: u64 = 60;
+pub const HIS_LEAST: u64 = 1 << 20;
+
+/// The owner's own downloads go before what other Motes asked for, as long as they get something. One that has just
+/// begun counts as if it had.
+#[derive(Default, Debug)]
+pub struct HisFirst(std::collections::HashMap<[u8; 20], Got>);
+
+/// The bytes it had at that time, and whether it got enough before.
+#[derive(Debug)]
+struct Got {
+    had: u64,
+    at: u64,
+    on: bool,
+}
+
+impl HisFirst {
+    /// `now`: seconds of a clock that never goes back. `open`: the torrents in which files of the owner's are being
+    /// fetched, and the bytes they got.
+    fn step(&mut self, now: u64, open: &[([u8; 20], u64)]) -> bool {
+        self.0.retain(|h, _| open.iter().any(|(o, _)| o == h));
+        let mut on = false;
+        for (h, got) in open {
+            let e = self.0.entry(*h).or_insert(Got {
+                had: *got,
+                at: now,
+                on: true,
+            });
+            e.had = e.had.min(*got); // counted anew
+            let enough = got - e.had >= HIS_LEAST;
+            if enough || now.saturating_sub(e.at) >= HIS_WAIT_S {
+                (e.had, e.at, e.on) = (*got, now, enough);
+            }
+            on |= e.on;
+        }
+        on
+    }
 }
 
 /// One file as these decisions see it.
@@ -142,6 +191,8 @@ pub struct Pressure {
     first_until: u64,
     run: u8,
     yield_until: u64,
+    his: HisFirst,
+    his_first: bool,
 }
 
 impl Pressure {
@@ -154,7 +205,19 @@ impl Pressure {
         Level {
             stream_first,
             starved: stream_first && now < self.yield_until,
+            his_first: self.his_first,
         }
+    }
+
+    /// Once per housekeeping tick, before `tick`: see `HisFirst::step`.
+    pub fn his(&mut self, now: u64, open: &[([u8; 20], u64)]) {
+        self.his_first = self.his.step(now, open);
+    }
+
+    /// `secs` pass in which no download of the owner's gets anything.
+    #[cfg(all(test, not(windows)))]
+    pub fn his_wait(&mut self, secs: u64) {
+        self.his.0.values_mut().for_each(|g| g.at -= secs);
     }
 
     /// Between ticks (a lease or a read arrived): may raise `stream_first`, never counts waiting.
@@ -451,6 +514,40 @@ mod tests {
     const HOLDS: [Hold; 3] = [Hold::None, Hold::Parked, Hold::Stopped];
 
     #[test]
+    fn the_owners_downloads_go_first_while_they_get_something() {
+        let (a, b) = ([1; 20], [2; 20]);
+        let mut p = Pressure::default();
+        let mut on = |now, open: &[([u8; 20], u64)]| {
+            p.his(now, open);
+            let l = p.tick(1, false, false);
+            assert_eq!(p.observe(1, false), l, "between ticks too");
+            assert!(l.asked_waits() == l.his_first && !l.stream_first && !l.starved);
+            l.his_first
+        };
+        assert!(!on(0, &[]));
+        assert!(on(1, &[(a, 5)]), "just begun");
+        assert!(on(60, &[(a, 5)]));
+        assert!(!on(61, &[(a, 5)]), "nothing for 60 s");
+        let much = 5 + HIS_LEAST;
+        assert!(!on(62, &[(a, much - 1)]), "a little");
+        assert!(on(63, &[(a, much)]), "and again");
+        assert!(on(122, &[(a, much + 9)]) && !on(123, &[(a, much + 9)]));
+        assert!(!on(124, &[(a, 2)]), "less is not more");
+        assert!(on(125, &[(a, 2), (b, 0)]), "another one began");
+        assert!(!on(126, &[(a, 2)]), "and is done");
+        // 1 KB/s holds nobody up after the first minute, 20 KB/s does
+        for (rate, held) in [(1000, 60), (20_000, 400)] {
+            assert!(!on(200, &[]));
+            let mut held_at = |t: &u64| on(*t, &[(b, (t - 200) * rate)]);
+            assert_eq!(
+                (200..600).map(|t| held_at(&t)).filter(|h| *h).count(),
+                held,
+                "{rate}"
+            );
+        }
+    }
+
+    #[test]
     fn wanted_truth_table() {
         for m in MODES {
             let bg = m != Mode::Stream;
@@ -742,10 +839,12 @@ mod tests {
         let first = Level {
             stream_first: true,
             starved: false,
+            ..Level::default()
         };
         let starved = Level {
             stream_first: true,
             starved: true,
+            ..Level::default()
         };
         assert!(preroll_allowed(Level::default(), false, false));
         for (l, quiet, full) in [
@@ -765,6 +864,7 @@ mod tests {
         let s = Level {
             stream_first: true,
             starved: false,
+            ..Level::default()
         };
         assert_eq!(background_blocked(s, false), Some("a stream is playing"));
         assert_eq!(background_blocked(s, true), Some("stopped"));
@@ -777,6 +877,7 @@ mod tests {
         let starved = Level {
             stream_first: true,
             starved: true,
+            ..Level::default()
         };
         let w = Facts {
             active: true,
@@ -937,6 +1038,7 @@ mod tests {
             level: Level {
                 stream_first: true,
                 starved: false,
+                ..Level::default()
             },
             quiet: false,
             torrents: vec![t, one, idle],

@@ -1,6 +1,7 @@
 //! What other Motes asked this one to download (#280): the wire of a request, and the book of what was asked,
 //! with its states and `<data>/wants.json`. Decisions only: time, sizes and what the cache holds are passed in,
-//! and nothing here starts, fetches or deletes anything. No route reaches it yet.
+//! and nothing here starts, fetches or deletes anything. `want_host.rs` keeps it and answers the pairs,
+//! `store/asked.rs` carries out what it says.
 //!
 //! A line of the book is one request of one pair (`nearby::Pair`, its `fetch`). Whose the bytes are stands apart
 //! from the lines, once for each torrent and file (`Mark`): what was asked for stays marked until the owner takes it
@@ -53,8 +54,17 @@ const KEPT: usize = 1024;
 pub const ANSWER_WITHIN_S: u64 = 7 * 86_400;
 /// How long it may run without file details. Time during which nothing may run does not count.
 pub const DETAILS_WITHIN_S: u64 = 1_800;
+/// How long a download may stand still before it gives its place to one that waits for it, and comes back later.
+const STILL_S: u64 = 300;
 /// The most that counts between two ticks: the computer slept, or its clock was set.
 const TICK_MAX_S: u64 = 60;
+/// How long the owner still sees a request that its asker took back, and at most how many of one device.
+pub const WITHDRAWN_S: u64 = 86_400;
+/// The disk did not get freer when something was cleared: for this long nothing more is cleared for it, or until so much
+/// more is free (`Stuck`).
+pub const STUCK_S: u64 = 86_400;
+pub const CLEARLY_MORE: u64 = 1 << 30;
+pub const WITHDRAWN: usize = LINES;
 const NAME_MAX: usize = 120;
 const FILES_MAX: usize = 64;
 /// Far above any torrent, and exact in JavaScript.
@@ -289,6 +299,8 @@ pub enum Why {
     Cleared,
     /// The pair may not ask any more.
     Off,
+    /// The asker took it back. Only the owner sees such a line (`Wants::withdrawn`).
+    Withdrawn,
 }
 
 impl Why {
@@ -304,6 +316,7 @@ impl Why {
             Why::Removed => "removed",
             Why::Cleared => "cleared",
             Why::Off => "off",
+            Why::Withdrawn => "withdrawn",
         }
     }
 }
@@ -342,6 +355,14 @@ pub struct Line {
     pub answered: bool,
     /// Seconds it ran without file details.
     ran: u64,
+    /// Let past the question because all of it was here. Is it not any more, the owner is asked after all.
+    free: bool,
+    /// It started, and the owner has not looked at the list since.
+    fresh: bool,
+    /// In this run: how often it gave its place away, and for how long nothing came since it had `came` bytes.
+    turns: u32,
+    still: u64,
+    came: u64,
 }
 
 impl Line {
@@ -389,6 +410,8 @@ struct Asks {
     /// Bytes of it that the owner already had, in pieces of this file alone (`Details::alone`). They cannot be told
     /// from the others any more, so such a file is never cleared alone.
     had: u64,
+    /// Bytes of it in pieces that another file has a part of (`Details::shared`): clearing it alone leaves them.
+    shared: u64,
     who: BTreeSet<String>,
     /// A request turned it from `stream` to `warm`.
     warm: bool,
@@ -406,6 +429,14 @@ impl Asks {
     fn bytes(&self, coming: bool) -> u64 {
         let here = self.here.filter(|_| !coming).unwrap_or(self.len);
         here.min(self.len).saturating_sub(self.had)
+    }
+
+    /// What clearing this file alone frees at least: a shared piece counts as here first.
+    fn frees(&self) -> u64 {
+        match self.had {
+            0 => self.bytes(false).saturating_sub(self.shared),
+            _ => 0,
+        }
     }
 }
 
@@ -483,6 +514,9 @@ pub struct Details {
     /// Per file: how much of it is here in pieces that hold nothing of another file (`cache::alone_have`). The rest
     /// came with a neighbour, and stays with it. Missing: all that is here.
     pub alone: Vec<u64>,
+    /// Per file: how much of its length lies in pieces that another file has a part of (`cache::shared_bytes`).
+    /// Missing: nothing.
+    pub shared: Vec<u64>,
     /// The files that are `warm` or `keep` now and that no request made so: the owner fetches them himself.
     pub owners: Vec<u32>,
 }
@@ -493,7 +527,8 @@ pub struct Room<'a> {
     /// The pair's `fetch_room`.
     pub own_limit: Option<u64>,
     pub limit: u64,
-    /// As the cache's pick sees them, with `asked` from `asked_now`, asked after `start`.
+    /// As the cache's pick sees them. What `asked` says is not read: `details` may learn that something is the
+    /// owner's, and sums up what holds after that.
     pub items: &'a [CacheItem<'a>],
     /// What the owner's own downloads still have to fetch.
     pub own_coming: u64,
@@ -517,11 +552,23 @@ pub enum Next {
     Ended,
 }
 
+/// Something was cleared for the disk, and it did not get freer. It holds for every request, of every Mote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct Stuck {
+    /// What was free then, and how much more there must be.
+    free: u64,
+    more: u64,
+    at: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Wants {
     /// Oldest first.
     lines: Vec<Line>,
     marks: BTreeMap<[u8; 20], Mark>,
+    /// What askers took back, and when, for the owner to see. It counts in nothing, and no asker hears of it.
+    withdrawn: Vec<(u64, Line)>,
+    stuck: Option<Stuck>,
     asks: HashMap<String, VecDeque<u64>>,
     ticked: Option<u64>,
     /// Read from the file, until `settle`: till then nothing starts and nothing is undone, for an older bridge may
@@ -548,14 +595,16 @@ impl Wants {
         crate::share::load_file(dir, FILE, now, Wants::parse_file)
     }
 
-    /// `last_used`: what the index says of a torrent now, `None` when it is not there.
+    /// `last_used`: what the index says of a torrent now, `None` when it is not there. -> how large the file is
     pub fn save(
         &mut self,
         dir: &Path,
         last_used: impl Fn(&Id20) -> Option<u64>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<u64> {
         self.note(last_used);
-        crate::pairing::save_private(dir, FILE, &self.file_bytes())
+        let b = self.file_bytes();
+        crate::pairing::save_private(dir, FILE, &b)?;
+        Ok(b.len() as u64)
     }
 
     /// A book that was not settled keeps what it had noted.
@@ -571,8 +620,21 @@ impl Wants {
         self.lines.iter().position(|l| l.rid == *rid)
     }
 
+    /// Nothing was asked, and nothing is left of what was.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.marks.is_empty() && self.withdrawn.is_empty()
+    }
+
     pub fn line(&self, rid: &Rid) -> Option<&Line> {
         self.at(rid).map(|i| &self.lines[i])
+    }
+
+    /// Does it name a file that is here only because another pair asked for it? Then it goes the whole way, though all
+    /// is here: from now on the file counts against this pair's own limit too, and `details` looks at that.
+    fn others_asked(&self, pid: &str, w: &Want) -> bool {
+        let on = |f: &u32| w.files.as_ref().is_none_or(|w| w.contains(f));
+        let m = self.marks.get(&w.hash.0);
+        m.is_some_and(|m| m.files.iter().any(|(f, a)| on(f) && !a.who.contains(pid)))
     }
 
     fn undoing(&self, hash: &Id20) -> bool {
@@ -590,7 +652,9 @@ impl Wants {
         }
         asks.push_back(now);
         let visible = !self.undoing(&w.hash) && !self.hidden_from(Some(pid)).contains(&w.hash);
-        let there = known.whole && !known.private && visible;
+        // what the pair does not see in its list, the missing question must not tell it either
+        let here = known.whole && !known.private && visible;
+        let there = here && !self.others_asked(pid, &w);
         let same = |l: &Line| l.pid == pid && l.hash == w.hash && l.files == w.files;
         for l in self.lines.iter().filter(|l| same(l)) {
             if l.open() {
@@ -615,16 +679,12 @@ impl Wants {
         let state = match (known.private, there, wait) {
             (true, ..) => State::No(Why::Private),
             (_, true, _) => State::There,
-            (_, _, true) => State::Wait,
+            // nothing is downloaded for it: only the pair's own limit counts (`details`)
+            (_, _, true) if !here => State::Wait,
             _ => State::Line(Wait2::Turn),
         };
         if let Some(m) = self.marks.get_mut(&w.hash.0).filter(|_| there) {
             m.who.insert(pid.to_string());
-            for (f, a) in &mut m.files {
-                if w.files.as_ref().is_none_or(|w| w.contains(f)) {
-                    a.who.insert(pid.to_string());
-                }
-            }
         }
         self.room_in_book(pid);
         self.lines.push(Line {
@@ -641,6 +701,11 @@ impl Wants {
             total,
             answered: false,
             ran: 0,
+            free: wait && here && !there,
+            fresh: false,
+            turns: 0,
+            still: 0,
+            came: 0,
         });
         match there {
             true => Taken::There(rid),
@@ -692,12 +757,9 @@ impl Wants {
         if held || self.unsettled {
             return vec![];
         }
-        let mut run: HashSet<Id20> = self.running();
+        let mut run: HashSet<Id20> = self.placed();
         let mut out = vec![];
-        for l in self.lines.iter() {
-            if !matches!(l.state, State::Line(_)) || self.undoing(&l.hash) {
-                continue;
-            }
+        for l in self.in_line() {
             if run.contains(&l.hash) || run.len() < RUNNING {
                 run.insert(l.hash);
                 out.push(l.rid);
@@ -725,6 +787,143 @@ impl Wants {
         on.map(|l| l.hash).collect()
     }
 
+    /// The torrents that take one of the `RUNNING` places: not one that the owner paused by hand.
+    fn placed(&self) -> HashSet<Id20> {
+        let held = |l: &Line| matches!(l.state, State::Details(true) | State::Fetching(true));
+        let on = self.lines.iter().filter(|l| self.runs(l) && !held(l));
+        on.map(|l| l.hash).collect()
+    }
+
+    /// The lines that wait for a place: those that gave one away after the others, each oldest first.
+    fn in_line(&self) -> Vec<&Line> {
+        let on = |l: &&Line| matches!(l.state, State::Line(_)) && !self.undoing(&l.hash);
+        let mut all: Vec<&Line> = self.lines.iter().filter(on).collect();
+        all.sort_by_key(|l| l.turns);
+        all
+    }
+
+    /// Where others wait for a place: a torrent of which nothing came for `STILL_S`, or whose file details nobody
+    /// had, goes back in line, behind them. What it fetched stays. Nobody waits: it goes on as it is.
+    pub fn give_way(&mut self) {
+        let placed = self.placed();
+        let wait: HashSet<Id20> = self.in_line().iter().map(|l| l.hash).collect();
+        let wait = wait.difference(&placed).count();
+        let short = wait.saturating_sub(RUNNING.saturating_sub(placed.len()));
+        let still = |h: &Id20| {
+            let on = self.lines.iter().filter(|l| l.hash == *h && self.runs(l));
+            on.map(|l| l.still).min().unwrap_or(0)
+        };
+        let mut out: Vec<(u64, Id20)> = placed.iter().map(|h| (still(h), *h)).collect();
+        out.retain(|(s, _)| *s >= STILL_S);
+        out.sort_by_key(|(s, h)| (std::cmp::Reverse(*s), h.0));
+        for (_, hash) in out.into_iter().take(short) {
+            for l in self.lines.iter_mut().filter(|l| l.hash == hash) {
+                if matches!(l.state, State::Details(_) | State::Fetching(_)) {
+                    l.state = State::Line(Wait2::Turn);
+                    (l.turns, l.still) = (l.turns.saturating_add(1), 0);
+                }
+            }
+            let lines = &self.lines;
+            if let Some(m) = self.marks.get_mut(&hash.0) {
+                for (f, a) in &mut m.files {
+                    a.back |= a.warm && !wanted(lines, &hash.0, *f, None);
+                }
+            }
+            self.tidy(&hash);
+        }
+    }
+
+    /// Nobody had the file details of this one, this time.
+    pub fn no_peers(&mut self, rid: &Rid) {
+        let l = self.lines.iter_mut().find(|l| l.rid == *rid);
+        if let Some(l) = l.filter(|l| matches!(l.state, State::Details(_))) {
+            l.still = STILL_S;
+        }
+    }
+
+    /// The lines whose file details are to be found now.
+    pub fn looking(&self) -> Vec<Line> {
+        let on = |l: &&Line| l.state == State::Details(false);
+        self.lines.iter().filter(on).cloned().collect()
+    }
+
+    /// Its file details are of no use here (a name this system cannot store).
+    pub fn fail(&mut self, rid: &Rid, why: Why) {
+        if let Some(i) = self.at(rid) {
+            if matches!(self.lines[i].state, State::Details(_) | State::Fetching(_)) {
+                self.refuse(i, why);
+            }
+        }
+    }
+
+    /// The files that are being fetched for requests and are to be `warm` for it.
+    pub fn to_warm(&self) -> Vec<(Id20, Vec<u32>)> {
+        let of = |(h, m): (&[u8; 20], &Mark)| {
+            let on = |f: &u32, a: &Asks| !a.back && !a.goes && coming(&self.lines, h, *f);
+            let files = m.files.iter().filter(|(f, a)| on(f, a)).map(|(f, _)| *f);
+            (Id20::new(*h), files.collect::<Vec<_>>())
+        };
+        let all = self.marks.iter().filter(|(_, m)| !m.remove).map(of);
+        all.filter(|(_, f)| !f.is_empty()).collect()
+    }
+
+    /// Every torrent a request is about that has started, and every one with a mark: `measured` is told of them.
+    pub fn hashes(&self) -> BTreeSet<[u8; 20]> {
+        let live = self.lines.iter().filter(|l| l.live()).map(|l| l.hash.0);
+        live.chain(self.marks.keys().copied()).collect()
+    }
+
+    /// Is this file of the torrent, or without one any of it, marked as asked for?
+    pub fn marked(&self, hash: &Id20, file: Option<u32>) -> bool {
+        let m = self.marks.get(&hash.0);
+        m.is_some_and(|m| file.is_none_or(|f| m.brought || m.files.contains_key(&f)))
+    }
+
+    /// The pairs that asked for what is marked in a torrent, and whether nothing in it is the owner's.
+    pub fn asked_by(&self, hash: &Id20) -> Option<(Vec<String>, bool)> {
+        let m = self.marks.get(&hash.0)?;
+        Some((m.who.iter().cloned().collect(), m.brought))
+    }
+
+    /// How many wait for the owner's answer, and how many started since he last looked.
+    pub fn counts(&self) -> (usize, usize) {
+        let n = |on: fn(&&Line) -> bool| self.lines.iter().filter(on).count();
+        (n(|l| l.state == State::Wait), n(|l| l.fresh))
+    }
+
+    /// The owner looked at the list.
+    pub fn seen(&mut self) {
+        self.lines.iter_mut().for_each(|l| l.fresh = false);
+    }
+
+    /// Does the index say another last use of a marked torrent than was noted at the last save?
+    pub fn stale(&self, last_used: impl Fn(&Id20) -> Option<u64>) -> bool {
+        let moved = |(h, m): (&[u8; 20], &Mark)| m.used != last_used(&Id20::new(*h));
+        !self.unsettled && self.marks.iter().any(moved)
+    }
+
+    /// Changes when something changed that the file must not lose: not with every byte that came.
+    pub fn outline(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut o = std::collections::hash_map::DefaultHasher::new();
+        for l in &self.lines {
+            let s = words(l.state);
+            (l.rid, s.0, s.1.filter(|w| *w != "held" && *w != "turn")).hash(&mut o);
+            (l.fresh, l.answered, l.free, l.total).hash(&mut o);
+        }
+        for (at, l) in &self.withdrawn {
+            (at, l.rid).hash(&mut o);
+        }
+        for (h, m) in &self.marks {
+            (h, m.brought, m.remove, &m.who).hash(&mut o);
+            for (f, a) in &m.files {
+                (f, a.warm, a.back, a.goes, a.had, a.who.len()).hash(&mut o);
+            }
+        }
+        self.stuck.hash(&mut o);
+        o.finish()
+    }
+
     /// The runner is about to add the torrent, or to use the one that is there. `indexed`: it is in the index
     /// already. Saved before anything is added. -> its hash; `None`: it is not its turn
     pub fn start(&mut self, rid: &Rid, indexed: bool) -> Option<Id20> {
@@ -735,8 +934,12 @@ impl Wants {
         if !waits || self.marks.get(&hash.0).is_some_and(Mark::undoing) {
             return None;
         }
+        if l.free && !indexed {
+            (l.free, l.state) = (false, State::Wait); // gone since: it would be downloaded
+            return None;
+        }
         l.state = State::Details(false);
-        l.ran = 0;
+        l.still = 0;
         if !indexed {
             let new = Mark {
                 name: l.said.clone(),
@@ -760,7 +963,7 @@ impl Wants {
         let Some(i) = self.at(rid) else {
             return Next::Nothing;
         };
-        if !matches!(self.lines[i].state, State::Details(_)) {
+        if self.unsettled || !matches!(self.lines[i].state, State::Details(_)) {
             return Next::Nothing;
         }
         if d.private {
@@ -816,6 +1019,7 @@ impl Wants {
             let mut a = was.cloned().unwrap_or(Asks {
                 len,
                 had,
+                shared: d.shared.get(*f as usize).map_or(0, |s| len.min(*s)),
                 who: BTreeSet::new(),
                 warm: false,
                 back: false,
@@ -840,7 +1044,20 @@ impl Wants {
             limit: r.limit,
             disk_free: r.disk_free,
         };
-        let clear = asked_room(r.items, &need);
+        let asked = self.asked_now();
+        let now = |h: &str| Some(*asked.get(&Id20::new(unhex(h)?))?);
+        let mut items = r.items.to_vec();
+        for it in &mut items {
+            it.asked = now(it.hash).unwrap_or(Asked::No);
+        }
+        // more of it than the cache's limit asks for would go for a disk that does not get freer by it
+        let disk = Need {
+            limit: u64::MAX,
+            ..need
+        };
+        let for_disk = || asked_room(&items, &disk).is_none_or(|c| !c.is_empty());
+        let clear = asked_room(&items, &need)
+            .filter(|c| c.is_empty() || self.stuck.is_none() || !for_disk());
         self.lines[i].real = real_name(&d.name);
         self.lines[i].total = Some(total);
         let clear = match clear {
@@ -861,10 +1078,16 @@ impl Wants {
             .collect();
         let l = &mut self.lines[i];
         l.done = there;
+        if l.free && !fetch.is_empty() {
+            (l.free, l.state) = (false, State::Wait); // not all of it is here any more
+            return Next::Ended;
+        }
         l.state = match fetch.is_empty() {
             true => State::There,
             false => State::Fetching(false),
         };
+        (l.ran, l.still, l.came) = (0, 0, there);
+        l.fresh |= !fetch.is_empty();
         if brought || !new.is_empty() {
             let m = self.marks.entry(hash.0).or_insert_with(|| Mark {
                 name: String::new(),
@@ -886,6 +1109,27 @@ impl Wants {
                 files: fetch,
             },
         }
+    }
+
+    /// So much was cleared, and the disk, which says `free` now, did not get freer.
+    pub fn not_freer(&mut self, free: u64, went: u64, now: u64) {
+        let more = went.div_ceil(2).max(CLEARLY_MORE);
+        self.stuck = Some(Stuck {
+            free,
+            more,
+            at: now,
+        });
+    }
+
+    /// Does a reading, or the time, end that?
+    pub fn freer_now(&self, free: u64, now: u64) -> bool {
+        let over =
+            |s: Stuck| now.abs_diff(s.at) >= STUCK_S || free >= s.free.saturating_add(s.more);
+        self.stuck.is_some_and(over)
+    }
+
+    pub fn freer(&mut self) {
+        self.stuck = None;
     }
 
     /// It ends before anything was fetched for it. What earlier requests left here stays.
@@ -979,13 +1223,25 @@ impl Wants {
         self.tidy(&hash);
     }
 
-    /// The asker takes a request of its own back. Nothing for another pair's line, or for none.
-    pub fn drop_own(&mut self, pid: &str, rid: &Rid) -> bool {
+    /// The asker takes a request of its own back. Nothing for another pair's line, or for none. The owner still sees
+    /// it for `WITHDRAWN_S`: a device that asks and takes back can tell what is here.
+    pub fn drop_own(&mut self, pid: &str, rid: &Rid, now: u64) -> bool {
         let Some(i) = self.at(rid).filter(|i| self.lines[*i].pid == pid) else {
             return false;
         };
         self.stop(i, Why::Removed);
-        self.lines.remove(i);
+        let mut l = self.lines.remove(i);
+        l.state = State::No(Why::Withdrawn);
+        l.fresh = false;
+        // the same one again: once, as it was last
+        let same = |o: &Line| o.pid == l.pid && o.hash == l.hash && o.files == l.files;
+        self.withdrawn.retain(|(_, o)| !same(o));
+        let mine = self.withdrawn.iter().filter(|(_, o)| o.pid == pid).count();
+        if mine >= WITHDRAWN {
+            let old = self.withdrawn.iter().position(|(_, o)| o.pid == pid);
+            old.map(|i| self.withdrawn.remove(i));
+        }
+        self.withdrawn.push((now, l));
         true
     }
 
@@ -1076,6 +1332,19 @@ impl Wants {
         }
     }
 
+    /// The owner set these files back to `stream`: what was being fetched of them for a request stops, and is not
+    /// taken up again.
+    pub fn owner_stopped(&mut self, hash: &Id20, files: &[u32]) {
+        for i in 0..self.lines.len() {
+            let l = &self.lines[i];
+            let on = l.hash == *hash && matches!(l.state, State::Fetching(_));
+            if on && files.iter().any(|f| l.wants_file(*f)) {
+                self.stop(i, Why::Removed);
+            }
+        }
+        self.taken_over(hash, Some(files));
+    }
+
     /// The pair may not ask any more. `removed`: there is no such pair any more either. Nothing of it waits or runs
     /// from now on; what is whole stays in the cache, with its mark.
     pub fn forget_pair(&mut self, pid: &str, removed: bool) {
@@ -1087,6 +1356,7 @@ impl Wants {
         }
         if removed {
             self.lines.retain(|l| l.pid != pid);
+            self.withdrawn.retain(|(_, l)| l.pid != pid);
             for m in self.marks.values_mut() {
                 m.who.remove(pid);
                 for a in m.files.values_mut() {
@@ -1143,16 +1413,21 @@ impl Wants {
         let who = |m: &Mark| m.who.iter().cloned().collect::<Vec<_>>();
         let mut pids: BTreeSet<String> = self.marks.values().flat_map(who).collect();
         pids.extend(self.lines.iter().map(|l| l.pid.clone()));
+        pids.extend(self.withdrawn.iter().map(|(_, l)| l.pid.clone()));
         for pid in pids.iter().filter(|p| !may.contains(p)) {
             self.forget_pair(pid, !all.contains(pid));
         }
     }
 
     /// Time passes: held or not, questions nobody answered, torrents without file details, and what is beyond
-    /// `KEPT`.
-    pub fn tick(&mut self, now: u64, held: bool) {
+    /// `KEPT`. `paused`: torrents in which the owner holds a file that is being fetched for a request.
+    pub fn tick(&mut self, now: u64, held: bool, paused: &HashSet<Id20>) {
         let past = now.saturating_sub(self.ticked.replace(now).unwrap_or(now));
         let past = past.min(TICK_MAX_S);
+        self.withdrawn.retain_mut(|(at, _)| {
+            *at = (*at).min(now); // the clock was ahead
+            now - *at < WITHDRAWN_S
+        });
         let mut late = vec![];
         for (i, l) in self.lines.iter_mut().enumerate() {
             match &mut l.state {
@@ -1163,10 +1438,18 @@ impl Wants {
                     }
                 }
                 State::Line(w) => *w = if held { Wait2::Held } else { Wait2::Turn },
-                State::Fetching(h) => *h = held,
+                State::Fetching(h) => {
+                    let was = std::mem::replace(h, held || paused.contains(&l.hash));
+                    if l.done > l.came {
+                        (l.came, l.still) = (l.done, 0);
+                    } else if !*h {
+                        // after a pause that was not its fault it has the whole time again
+                        l.still = if was { 0 } else { l.still + past };
+                    }
+                }
                 State::Details(h) => {
-                    *h = held;
-                    if !held {
+                    let was = std::mem::replace(h, held);
+                    if !held && !was {
                         l.ran += past;
                     }
                     if l.ran >= DETAILS_WITHIN_S {
@@ -1207,23 +1490,35 @@ impl Wants {
 
     /// Everything that is still to be undone, one for each torrent.
     pub fn pending(&self) -> Vec<Undo> {
-        if self.unsettled {
-            return vec![];
-        }
-        let on = self.marks.iter().filter(|(_, m)| m.undoing());
-        on.map(|(h, m)| {
-            let of = |is: fn(&Asks) -> bool| {
-                let f = m.files.iter().filter(|(_, a)| !m.remove && is(a));
-                f.map(|(f, _)| *f).collect()
-            };
-            Undo {
-                hash: Id20::new(*h),
-                back: of(|a| a.back),
-                clear: of(|a| a.goes),
-                remove: m.remove,
-            }
+        let all = self.marks.keys();
+        all.filter_map(|h| self.pending_of(&Id20::new(*h)))
+            .collect()
+    }
+
+    /// What is to be undone in this torrent now.
+    pub fn pending_of(&self, hash: &Id20) -> Option<Undo> {
+        let m = self.marks.get(&hash.0);
+        let m = m.filter(|m| !self.unsettled && m.undoing())?;
+        let of = |is: fn(&Asks) -> bool| {
+            let f = m.files.iter().filter(|(_, a)| !m.remove && is(a));
+            f.map(|(f, _)| *f).collect()
+        };
+        Some(Undo {
+            hash: *hash,
+            back: of(|a| a.back),
+            clear: of(|a| a.goes),
+            remove: m.remove,
         })
-        .collect()
+    }
+
+    /// The data of these files cannot go alone on this disk. It stays, still as asked for, and nobody counts on it as
+    /// room any more.
+    pub fn stays(&mut self, hash: &Id20, files: &[u32]) {
+        if let Some(m) = self.marks.get_mut(&hash.0) {
+            for (_, a) in m.files.iter_mut().filter(|(f, _)| files.contains(f)) {
+                (a.goes, a.shared) = (false, a.len);
+            }
+        }
     }
 
     /// An `Undo` was carried out.
@@ -1240,9 +1535,8 @@ impl Wants {
                 (a.back, a.warm) = (false, false);
             }
         }
-        for f in &u.clear {
-            m.files.remove(f);
-        }
+        // but for what stays (`stays`)
+        m.files.retain(|f, a| !(a.goes && u.clear.contains(f)));
         self.tidy(&u.hash);
     }
 
@@ -1293,16 +1587,16 @@ impl Wants {
         let of = |(h, m): (&[u8; 20], &Mark)| {
             let hash = Id20::new(*h);
             let run = run.get(&hash).copied();
-            let bytes = |alone: bool| {
-                let f = m.files.values().filter(|a| !alone || a.had == 0);
-                f.fold(0u64, |s, a| s.saturating_add(a.bytes(false)))
+            let sum = |of: fn(&Asks) -> u64| {
+                let f = m.files.values();
+                f.fold(0u64, |s, a| s.saturating_add(of(a)))
             };
             let asked = match (m.brought, run) {
                 (true, Some(at)) => Asked::Running { at },
                 (true, None) => Asked::Done,
                 (false, run) => Asked::Part {
-                    bytes: bytes(false),
-                    alone: bytes(true),
+                    bytes: sum(|a| a.bytes(false)),
+                    alone: sum(Asks::frees),
                     run,
                 },
             };
@@ -1340,9 +1634,11 @@ impl Wants {
         let wants: Vec<Value> = self
             .lines
             .iter()
+            .chain(self.withdrawn.iter().map(|(_, l)| l))
             .map(|l| {
                 let (state, why) = words(l.state);
-                let here = self.any_marked(l);
+                // what is left of one that was taken back is in `left`
+                let here = l.state != State::No(Why::Withdrawn) && self.any_marked(l);
                 let run = matches!(l.state, State::Fetching(_) | State::There);
                 json!({ "rid": hex(&l.rid), "pid": l.pid, "who": names(&l.pid), "h": hex(&l.hash.0),
                         "said": l.said, "real": l.real, "len": l.len, "at": l.at, "state": state,
@@ -1365,8 +1661,8 @@ impl Wants {
             show.then(|| json!({ "h": hex(h), "n": m.name, "bytes": bytes }))
         };
         let left: Vec<Value> = self.marks.iter().filter_map(left).collect();
-        let wait = self.lines.iter().filter(|l| l.state == State::Wait);
-        json!({ "wait": wait.count(), "wants": wants, "left": left })
+        let (wait, new) = self.counts();
+        json!({ "wait": wait, "new": new, "wants": wants, "left": left })
     }
 
     // ---- <data>/wants.json ----
@@ -1374,7 +1670,9 @@ impl Wants {
     pub fn file_bytes(&self) -> Vec<u8> {
         let lines: Vec<Stored> = self.lines.iter().map(Stored::of).collect();
         let marks: BTreeMap<String, &Mark> = self.marks.iter().map(|(h, m)| (hex(h), m)).collect();
-        let v = json!({ "v": VERSION, "lines": lines, "marks": marks });
+        let gone = self.withdrawn.iter().map(|(at, l)| (*at, Stored::of(l)));
+        let gone: Vec<(u64, Stored)> = gone.collect();
+        let v = json!({ "v": VERSION, "lines": lines, "withdrawn": gone, "marks": marks, "stuck": self.stuck });
         serde_json::to_vec(&v).unwrap_or_default()
     }
 
@@ -1384,7 +1682,9 @@ impl Wants {
         struct File {
             v: u64,
             lines: Vec<Stored>,
+            withdrawn: Vec<(u64, Stored)>,
             marks: BTreeMap<String, Mark>,
+            stuck: Option<Stuck>,
         }
         let f: File = serde_json::from_slice(b).map_err(|_| "not a book of requests")?;
         if f.v != VERSION {
@@ -1392,20 +1692,29 @@ impl Wants {
         }
         let lines: Option<Vec<Line>> = f.lines.into_iter().map(Stored::line).collect();
         let lines = lines.ok_or("bad line")?;
+        let gone = f.withdrawn.into_iter();
+        let gone: Option<Vec<(u64, Line)>> = gone.map(|(at, l)| Some((at, l.line()?))).collect();
+        let withdrawn = gone.ok_or("bad line")?;
+        let back = |l: &Line| l.state == State::No(Why::Withdrawn);
+        if lines.iter().any(back) || !withdrawn.iter().all(|(_, l)| back(l)) {
+            return Err("a line in the wrong place".into());
+        }
         let mut rids = HashSet::new();
         if !lines.iter().all(|l| rids.insert(l.rid)) {
             return Err("one line twice".into());
         }
         let mark = |(h, m): (String, Mark)| {
             let pids = |who: &BTreeSet<String>| who.iter().all(|p| crate::nearby::pid_ok(p));
-            let file = |a: &Asks| pids(&a.who) && a.had <= a.len;
+            let file = |a: &Asks| pids(&a.who) && a.had <= a.len && a.shared <= a.len;
             let ok = name_ok(&m.name) && pids(&m.who) && m.files.values().all(file);
             ok.then_some((unhex(&h)?, m))
         };
         let marks: Option<BTreeMap<[u8; 20], Mark>> = f.marks.into_iter().map(mark).collect();
         Ok(Wants {
             lines,
+            withdrawn,
             marks: marks.ok_or("bad mark")?,
+            stuck: f.stuck,
             unsettled: true,
             ..Wants::default()
         })
@@ -1452,6 +1761,8 @@ struct Stored {
     total: Option<u64>,
     answered: bool,
     ran: u64,
+    free: bool,
+    fresh: bool,
 }
 
 impl Stored {
@@ -1475,6 +1786,8 @@ impl Stored {
             total: l.total,
             answered: l.answered,
             ran: l.ran,
+            free: l.free,
+            fresh: l.fresh,
         }
     }
 
@@ -1506,6 +1819,11 @@ impl Stored {
             total: self.total,
             answered: self.answered,
             ran: self.ran,
+            free: self.free,
+            fresh: self.fresh,
+            turns: 0,
+            still: 0,
+            came: self.done,
         })
     }
 }
@@ -1522,6 +1840,10 @@ mod tests {
         let mut b = [7; 20];
         b[..4].copy_from_slice(&n.to_be_bytes());
         Id20::new(b)
+    }
+
+    fn none() -> HashSet<Id20> {
+        HashSet::new()
     }
 
     fn want(n: u32) -> Want {
@@ -1549,6 +1871,7 @@ mod tests {
             private: false,
             files: f.to_vec(),
             alone: vec![],
+            shared: vec![],
             owners: vec![],
         }
     }
@@ -1604,8 +1927,11 @@ mod tests {
 
     /// The runner does all that is to be undone.
     fn do_it(w: &mut Wants) {
-        for u in w.pending() {
-            w.undone(&u);
+        for _ in 0..2 {
+            // a torrent of which nothing is left goes after its files
+            for u in w.pending() {
+                w.undone(&u);
+            }
         }
         assert!(w.pending().is_empty());
     }
@@ -1968,7 +2294,7 @@ mod tests {
         assert_eq!(w.lines.len(), 64, "nothing was listed");
         assert_eq!(more(&mut w, A, 3), Taken::Listed(r[3]), "asked already");
         listed(more(&mut w, B, 64));
-        w.drop_own(A, &r[0]);
+        w.drop_own(A, &r[0], 5);
         listed(more(&mut w, A, 64));
     }
 
@@ -2092,7 +2418,7 @@ mod tests {
         assert_eq!(next, Next::There, "it takes no more room");
         assert_eq!((w.used(A), w.used(B)), (5, 5), "it counts for each");
         // one takes it back: it stays for the other
-        assert!(w.drop_own(A, &a) && w.pending().is_empty());
+        assert!(w.drop_own(A, &a, 5) && w.pending().is_empty());
         assert_eq!(w.asked_now()[&id(1)], Asked::Done);
     }
 
@@ -2170,6 +2496,61 @@ mod tests {
         assert_eq!(other.used(A), 60);
         let left = &other.book(A, true, Some(100))["room"];
         assert_eq!(left, &json!({ "of": 100, "left": 40 }));
+    }
+
+    #[test]
+    fn a_disk_that_did_not_get_freer_holds_for_every_request() {
+        let film = CacheItem {
+            hash: "0a",
+            bytes: 40,
+            last_used: 1,
+            pinned: false,
+            watched: true,
+            asked: Asked::No,
+            saving: false,
+        };
+        let items = [film];
+        let free = |disk: u64, limit| Room {
+            items: &items,
+            disk_free: Some(disk),
+            ..room(limit)
+        };
+        let next = |w: &Wants, pid: &str, r: &Room| {
+            let mut w = w.clone();
+            let rid = ask(&mut w, pid, 1);
+            w.start(&rid, false);
+            let n = w.details(&rid, &files(&[(30, 0)]), r);
+            (matches!(n, Next::Fetch { .. }), state(&w, &rid))
+        };
+        const FULL: (bool, State) = (false, State::No(Why::Full));
+        const GOES: (bool, State) = (true, State::Fetching(false));
+        let short = free(crate::cache::DISK_MARGIN, u64::MAX);
+        let mut w = Wants::default();
+        assert_eq!(next(&w, A, &short), GOES, "the film goes for it");
+        let was = w.outline();
+        w.not_freer(1000, 40, 5000);
+        assert_ne!(w.outline(), was, "so it is saved");
+        let w = again(&w);
+        for pid in [A, B] {
+            assert_eq!(next(&w, pid, &short), FULL);
+        }
+        // the cache's own limit needs no freer disk, and what fits needs nothing at all
+        let wide = crate::cache::DISK_MARGIN + 30;
+        assert_eq!(next(&w, A, &free(wide, 50)), GOES);
+        assert_eq!(next(&w, A, &free(wide - 1, 50)), FULL, "both");
+        assert_eq!(next(&w, A, &free(wide, u64::MAX)), GOES);
+        // it ends with clearly more room, or after a day
+        let more = 1000 + CLEARLY_MORE;
+        assert!(!w.freer_now(more - 1, 5000 + STUCK_S - 1));
+        assert!(w.freer_now(more, 5000) && w.freer_now(0, 5000 + STUCK_S));
+        assert!(w.freer_now(0, 5000 + 9 * STUCK_S));
+        let mut large = w.clone();
+        large.not_freer(1000, 4 * CLEARLY_MORE, 5000);
+        assert!(!large.freer_now(more, 5000) && large.freer_now(more + CLEARLY_MORE, 5000));
+        let mut w = w;
+        w.freer();
+        assert_eq!(next(&w, A, &short), GOES);
+        assert!(!w.freer_now(u64::MAX, u64::MAX));
     }
 
     #[test]
@@ -2304,7 +2685,7 @@ mod tests {
         let det = ask(&mut w, A, 2);
         w.start(&det, false);
         let r = ask(&mut w, A, 3);
-        w.tick(1, true);
+        w.tick(1, true, &none());
         assert!(w.next_to_start(true).is_empty());
         assert_eq!(state(&w, &r), State::Line(Wait2::Held));
         assert_eq!(state(&w, &det), State::Details(true));
@@ -2313,7 +2694,7 @@ mod tests {
         for l in b["wants"].as_array().unwrap() {
             assert_eq!(l["why"], "held", "one word, whatever the reason");
         }
-        w.tick(2, false);
+        w.tick(2, false, &none());
         assert_eq!(state(&w, &r), State::Line(Wait2::Turn));
         assert_eq!(state(&w, &run), State::Fetching(false));
         assert_eq!(w.next_to_start(false), [r]);
@@ -2323,14 +2704,14 @@ mod tests {
     fn an_unanswered_question_expires() {
         let mut w = Wants::default();
         let r = listed(w.ask(A, want(1), &Known::default(), true, 100));
-        w.tick(100 + ANSWER_WITHIN_S - 1, false);
+        w.tick(100 + ANSWER_WITHIN_S - 1, false, &none());
         assert_eq!(state(&w, &r), State::Wait);
-        w.tick(100 + ANSWER_WITHIN_S, false);
+        w.tick(100 + ANSWER_WITHIN_S, false, &none());
         assert_eq!(state(&w, &r), State::No(Why::Expired));
         // asked while the clock was a year ahead: a week from now on
         let r = listed(w.ask(A, want(2), &Known::default(), true, 40_000_000));
-        w.tick(200, true);
-        w.tick(200 + ANSWER_WITHIN_S, true);
+        w.tick(200, true, &none());
+        w.tick(200 + ANSWER_WITHIN_S, true, &none());
         assert_eq!(state(&w, &r), State::No(Why::Expired));
     }
 
@@ -2339,21 +2720,22 @@ mod tests {
         let mut w = Wants::default();
         let r = ask(&mut w, A, 1);
         w.start(&r, false);
-        w.tick(0, false);
+        w.tick(0, false, &none());
         for t in 1..=100 {
-            w.tick(t * 60, true); // held: it does not count
+            w.tick(t * 60, true, &none()); // held: it does not count
         }
-        w.tick(1_000_000, false); // the computer slept: a minute at most
+        w.tick(1_000_000, false, &none()); // held until now
+        w.tick(1_500_000, false, &none()); // the computer slept: a minute at most
         for t in 1..29 {
-            w.tick(1_000_000 + t * 60, false);
+            w.tick(1_500_000 + t * 60, false, &none());
             assert!(w.pending().is_empty());
         }
         w = again(&w);
-        w.tick(2_000_000, false);
+        w.tick(2_000_000, false, &none());
         assert_eq!(state(&w, &r), State::Details(false), "29 minutes");
-        w.tick(2_000_060, false);
+        w.tick(2_000_060, false, &none());
         assert_eq!(state(&w, &r), State::No(Why::NoDetails));
-        w.tick(2_000_061, false);
+        w.tick(2_000_061, false, &none());
         assert_eq!(w.pending(), [undo(1, &[], &[], true)], "until it is done");
     }
 
@@ -2364,9 +2746,63 @@ mod tests {
         let mut w = Wants::default();
         let r = fetching(&mut w, A, 1, 5);
         let before = w.lines.clone();
-        assert!(!w.drop_own(B, &r) && !w.drop_own(A, &[0; 8]));
+        assert!(!w.drop_own(B, &r, 5) && !w.drop_own(A, &[0; 8], 5));
         assert_eq!(w.lines, before);
-        assert!(w.drop_own(A, &r) && w.lines.is_empty());
+        assert!(w.drop_own(A, &r, 5) && w.lines.is_empty());
+    }
+
+    #[test]
+    fn the_owner_sees_what_was_taken_back_for_a_day_and_the_asker_never() {
+        let mut w = Wants::default();
+        let r = there(&mut w, A, 1, 5);
+        assert!(w.drop_own(A, &r, 100) && !w.drop_own(A, &r, 100));
+        w = again(&w);
+        let names = |p: &str| Some(p.to_string());
+        let sees = |w: &Wants| {
+            let v = w.owners_view(&names);
+            let all = v["wants"].as_array().unwrap().iter();
+            let one = |l: &Value| (l["who"].clone(), l["said"].clone(), l["why"].clone());
+            all.map(one).collect::<Vec<_>>()
+        };
+        let was = [(json!(A), json!("Film 1"), json!("withdrawn"))];
+        assert_eq!(sees(&w), was);
+        assert_eq!(w.owners_view(&names)["wants"][0]["here"], false);
+        assert_eq!(w.owners_view(&names)["left"][0]["bytes"], 5);
+        assert_eq!(w.book(A, false, None)["wants"], json!([]));
+        assert!(w.line(&r).is_none() && !w.is_empty());
+        w.tick(100 + WITHDRAWN_S - 1, false, &none());
+        assert_eq!(sees(&w), was);
+        w.tick(100 + WITHDRAWN_S, false, &none());
+        assert!(sees(&w).is_empty());
+        // the same one over and over is one, and no asker fills the book with them, nor is held up by them
+        let mut w = Wants::default();
+        for n in 0..WITHDRAWN as u32 + 5 {
+            for _ in 0..2 {
+                let now = 1_000_000 + 60 * u64::from(n);
+                let r = listed(w.ask(A, want(n), &Known::default(), true, now));
+                w.drop_own(A, &r, now);
+            }
+        }
+        assert_eq!(w.withdrawn.len(), WITHDRAWN);
+        assert_eq!(w.withdrawn[0].1.hash, id(5), "the oldest went");
+        assert!(w.lines.is_empty());
+        w.forget_pair(A, false);
+        assert!(!w.is_empty(), "the switch off hides nothing");
+        w.forget_pair(A, true);
+        assert!(w.is_empty());
+        // one that was taken back has no place among the others
+        let mut w = Wants::default();
+        let r = ask(&mut w, A, 1);
+        w.drop_own(A, &r, 5);
+        let bytes = String::from_utf8(saved(&w)).unwrap();
+        assert!(Wants::parse_file(bytes.as_bytes()).is_ok());
+        for (a, b) in [
+            (r#""why":"withdrawn""#, r#""why":"removed""#),
+            (r#""withdrawn":["#, r#""withdraw":["#),
+        ] {
+            assert!(bytes.contains(a), "{a}");
+            assert!(Wants::parse_file(bytes.replace(a, b).as_bytes()).is_err());
+        }
     }
 
     #[test]
@@ -2374,11 +2810,11 @@ mod tests {
         // not started: nothing was done
         let mut w = Wants::default();
         let r = ask(&mut w, A, 1);
-        assert!(w.drop_own(A, &r) && w.pending().is_empty());
+        assert!(w.drop_own(A, &r, 5) && w.pending().is_empty());
         // no details yet: the torrent goes again
         let r = ask(&mut w, A, 1);
         w.start(&r, false);
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         assert_eq!(w.pending(), [undo(1, &[], &[], true)]);
         assert!(w.hidden_from(None).contains(&id(1)), "until it is done");
         do_it(&mut w);
@@ -2394,7 +2830,7 @@ mod tests {
         w.made_warm(&id(2), &[0, 1]);
         assert_eq!(w.warm_files(&id(2)), [1], "never one of the owner's");
         w.measured(&id(2), &[1, 3]);
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         assert_eq!(w.pending(), [undo(2, &[1], &[], false)]);
         assert_eq!(w.warm_files(&id(2)), [1], "until it is done");
         do_it(&mut w);
@@ -2409,7 +2845,7 @@ mod tests {
         let mut w = Wants::default();
         let r = fetching(&mut w, A, 1, 50);
         w.measured(&id(1), &[40]);
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         assert_eq!(w.pending(), [undo(1, &[0], &[], false)]);
         do_it(&mut w);
         w = again(&w);
@@ -2435,7 +2871,7 @@ mod tests {
                 run: Some(_)
             }
         ));
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         do_it(&mut w);
         assert_eq!(w.asked_now()[&id(2)], left(60));
         assert_eq!(w.asked_fixed(), 60, "it goes only with the owner's");
@@ -2453,7 +2889,7 @@ mod tests {
         let mut w = Wants::default();
         let r = fetching(&mut w, A, 1, 50);
         w.measured(&id(1), &[40]);
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         do_it(&mut w);
         let r = ask(&mut w, A, 1);
         w.start(&r, true);
@@ -2480,7 +2916,7 @@ mod tests {
         w.details(&b, &d, &room(99));
         w.made_warm(&id(1), &[2]);
         w.measured(&id(1), &[1, 1, 1]);
-        w.drop_own(A, &a);
+        w.drop_own(A, &a, 5);
         assert_eq!(w.pending(), [undo(1, &[0], &[], false)], "file 1 goes on");
         do_it(&mut w);
         assert_eq!(w.warm_files(&id(1)), [1, 2]);
@@ -2551,12 +2987,12 @@ mod tests {
         let mut w = Wants::default();
         let r = beside(&mut w, A, 1, &[1], &[(4, 4), (40, 0)]);
         w.measured(&id(1), &[4, 40]);
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         for n in 2..(KEPT + 4) as u32 {
             let r = there(&mut w, A, n, 1);
-            w.drop_own(A, &r);
+            w.drop_own(A, &r, 5);
         }
-        w.tick(1, false);
+        w.tick(1, false, &none());
         assert_eq!(w.pending().iter().filter(|u| u.remove).count(), 2);
         do_it(&mut w);
         assert_eq!(w.asked_now()[&id(1)], part(40));
@@ -2568,7 +3004,7 @@ mod tests {
         let mut w = Wants::default();
         let r = beside(&mut w, A, 1, &[1], &[(4, 4), (40, 0)]);
         w.measured(&id(1), &[4, 10]);
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         do_it(&mut w);
         let mut again = |now| listed(w.ask(A, some(1, &[1]), &Known::default(), true, now));
         let first = again(1);
@@ -2587,7 +3023,7 @@ mod tests {
         };
         for now in 1..5 {
             assert_eq!(w.used(A), 10);
-            w.drop_own(A, &r);
+            w.drop_own(A, &r, 5);
             assert_eq!(w.used(A), 10);
             let Taken::There(again) = w.ask(A, want(1), &known, false, now) else {
                 panic!()
@@ -2603,7 +3039,7 @@ mod tests {
         beside(&mut w, B, 1, &[1], &[(4, 4), (40, 0)]);
         assert_eq!((w.asked_fixed(), w.asked_coming()), (40, 40));
         w.measured(&id(1), &[4, 20]);
-        w.drop_own(A, &a);
+        w.drop_own(A, &a, 5);
         assert!(w.pending().is_empty(), "the other one wants it");
         w.measured(&id(1), &[4, 40]);
         assert_eq!(w.asked_now()[&id(1)], part(40));
@@ -2644,6 +3080,275 @@ mod tests {
         };
         assert_eq!(w.details(&r, &files(&[(15, 15)]), &r20), Next::There);
         assert!(w.pending().is_empty());
+    }
+
+    /// A file so small that others have a part of all its pieces: clearing it frees nothing, and nothing counts on it.
+    #[test]
+    fn a_file_within_shared_pieces_frees_nothing() {
+        use crate::cache::{clear_lone_pieces, shared_bytes};
+        let at = [(0, 3), (3, 4), (7, 33)];
+        let shared = shared_bytes(10, 40, &at);
+        assert_eq!(shared, [3, 4, 3]);
+        for (f, len, frees) in [(1, 4, 0), (2, 33, 30)] {
+            let mut w = Wants::default();
+            let r = listed(w.ask(A, some(1, &[f]), &Known::default(), false, 5));
+            w.start(&r, true);
+            let mut here = [(3, 3), (4, 0), (33, 0)];
+            let d = Details {
+                shared: shared.clone(),
+                ..files(&here)
+            };
+            w.details(&r, &d, &room(999));
+            here[f as usize].1 = len;
+            w.measured(&id(1), &here.map(|(_, have)| have));
+            let asked = Asked::Part {
+                bytes: len,
+                alone: frees,
+                run: None,
+            };
+            assert_eq!(w.asked_now()[&id(1)], asked);
+            let gone = clear_lone_pieces(&mut [0xf0], 10, 40, &at, &[f]);
+            assert_eq!(gone.iter().map(|(s, e)| e - s).sum::<u64>(), frees);
+        }
+    }
+
+    #[test]
+    fn a_file_another_pair_brought_counts_against_the_own_limit_first() {
+        let mut w = Wants::default();
+        let r = beside(&mut w, A, 1, &[1], &[(4, 4), (10, 0)]);
+        w.measured(&id(1), &[4, 10]);
+        assert_eq!(state(&w, &r), State::There);
+        let whole = Known {
+            whole: true,
+            ..Known::default()
+        };
+        let d = files(&[(4, 4), (10, 10)]);
+        // the owner's file: it is there, and counts for nobody
+        let own = w.ask(B, some(1, &[0]), &whole, false, 9);
+        assert!(matches!(own, Taken::There(_)) && w.used(B) == 0);
+        for (limit, then) in [(9, Next::Ended), (10, Next::There)] {
+            let r = listed(w.ask(B, some(1, &[1]), &whole, false, 9));
+            assert_eq!(w.used(B), 0);
+            w.start(&r, true);
+            let of = Room {
+                own_limit: Some(limit),
+                ..room(999)
+            };
+            assert_eq!(w.details(&r, &d, &of), then, "{limit}");
+        }
+        assert_eq!((w.used(A), w.used(B)), (10, 10));
+        // counted already: there at once
+        let again = w.ask(B, some(1, &[1]), &whole, false, 9);
+        assert!(matches!(again, Taken::There(_)));
+    }
+
+    /// With a question each time: what is here already is not downloaded, so nobody is asked, except where the
+    /// pair does not see it. And if it went meanwhile, the owner is asked after all.
+    #[test]
+    fn what_is_here_already_needs_no_question() {
+        let whole = Known {
+            whole: true,
+            ..Known::default()
+        };
+        // A brought file 1 beside the owner's file 0
+        let mut w = Wants::default();
+        beside(&mut w, A, 1, &[1], &[(4, 4), (10, 0)]);
+        w.measured(&id(1), &[4, 10]);
+        let ask = |w: &mut Wants, pid: &str, known: &Known| {
+            listed(w.ask(pid, some(1, &[1]), known, true, 9))
+        };
+        let r = ask(&mut w, B, &whole);
+        assert_eq!(state(&w, &r), State::Line(Wait2::Turn));
+        w = again(&w);
+        for (d, indexed) in [
+            (Some([(4, 4), (10, 9)]), true), // a piece went
+            (None, false),                   // all of it did
+        ] {
+            let mut w = w.clone();
+            let started = w.start(&r, indexed);
+            assert_eq!(started.is_some(), indexed);
+            if let Some(d) = d {
+                assert_eq!(w.details(&r, &files(&d), &room(999)), Next::Ended);
+            }
+            assert_eq!(state(&w, &r), State::Wait);
+            assert_eq!(w.used(B), 0);
+            w.answer(&r, true);
+            assert!(w.start(&r, indexed).is_some());
+        }
+        w.start(&r, true);
+        let d = files(&[(4, 4), (10, 10)]);
+        assert_eq!(w.details(&r, &d, &room(999)), Next::There);
+        // a torrent only A brought: B does not see it, so "there" with no question would say that it is here
+        let mut w = Wants::default();
+        there(&mut w, A, 1, 10);
+        let r = ask(&mut w, B, &whole);
+        assert_eq!(state(&w, &r), State::Wait);
+        // and what is not here is asked about
+        let r = ask(&mut w, A, &Known::default());
+        assert_eq!(state(&w, &r), State::Wait);
+    }
+
+    #[test]
+    fn one_that_stands_still_gives_way_and_comes_back() {
+        let mut w = Wants::default();
+        let run: Vec<Rid> = (0..RUNNING as u32)
+            .map(|n| fetching(&mut w, A, n, 10))
+            .collect();
+        let pass = |w: &mut Wants, from: u64, secs: u64| {
+            for t in (from..=from + secs).step_by(30) {
+                w.tick(t, false, &none());
+                for n in 1..RUNNING as u32 {
+                    let more = 1 + (t / 30) % 9; // all but the first get something
+                    w.measured(&id(n), &[more]);
+                }
+                w.give_way();
+            }
+        };
+        pass(&mut w, 0, 600);
+        assert_eq!(
+            state(&w, &run[0]),
+            State::Fetching(false),
+            "nobody waits for it"
+        );
+        let late = ask(&mut w, B, 90);
+        assert!(w.next_to_start(false).is_empty());
+        w.give_way();
+        assert_eq!(state(&w, &run[0]), State::Line(Wait2::Turn));
+        assert_eq!(w.pending(), [undo(0, &[0], &[], false)]);
+        assert_eq!(w.next_to_start(false), [late], "it first, though younger");
+        do_it(&mut w);
+        w.start(&late, false);
+        assert!(w.next_to_start(false).is_empty());
+        w.no_peers(&late); // nor has the other one any peers
+        w.give_way();
+        do_it(&mut w);
+        assert_eq!(w.next_to_start(false), [run[0]], "in turn");
+        // what the owner paused takes no place
+        let mut paused = none();
+        paused.insert(id(3));
+        w.tick(700, false, &paused);
+        assert_eq!(w.next_to_start(false).len(), 2);
+        assert_eq!(state(&w, &run[3]), State::Fetching(true));
+    }
+
+    #[test]
+    fn after_a_pause_that_was_not_its_fault_it_has_the_whole_time_again() {
+        let mut w = Wants::default();
+        let run: Vec<Rid> = (0..RUNNING as u32)
+            .map(|n| fetching(&mut w, A, n, 10))
+            .collect();
+        ask(&mut w, B, 90);
+        let still = |w: &mut Wants, from: u64, to: u64| {
+            for t in (from..=to).step_by(10) {
+                w.tick(t, false, &none());
+            }
+            w.give_way();
+        };
+        still(&mut w, 0, STILL_S - 10);
+        // the owner watches something, or his own downloads go first
+        w.tick(STILL_S, true, &none());
+        still(&mut w, STILL_S + 10, 2 * STILL_S);
+        let runs = |w: &Wants| run.iter().all(|r| state(w, r) == State::Fetching(false));
+        assert!(runs(&w));
+        still(&mut w, 2 * STILL_S + 10, 2 * STILL_S + 30);
+        assert!(!runs(&w));
+    }
+
+    #[test]
+    fn what_cannot_be_cleared_alone_stays_asked_for_and_is_no_room() {
+        let mut w = Wants::default();
+        let r = beside(&mut w, A, 1, &[1, 2], &[(5, 5), (7, 0), (9, 0)]);
+        w.measured(&id(1), &[5, 7, 9]);
+        w.remove(&r, true);
+        let u = w.pending_of(&id(1)).unwrap();
+        assert_eq!((w.pending(), &u.clear), (vec![u.clone()], &vec![1, 2]));
+        w.stays(&id(1), &[1]);
+        w.undone(&u);
+        w = again(&w);
+        w.tick(1, false, &none());
+        assert!(w.pending().is_empty() && w.pending_of(&id(1)).is_none());
+        assert!(w.marked(&id(1), Some(1)) && !w.marked(&id(1), Some(2)));
+        let left = Asked::Part {
+            bytes: 7,
+            alone: 0,
+            run: None,
+        };
+        assert_eq!(w.asked_now()[&id(1)], left);
+    }
+
+    #[test]
+    fn what_started_is_new_until_it_was_looked_at() {
+        let mut w = Wants::default();
+        let r = ask(&mut w, A, 1);
+        assert_eq!(w.counts(), (0, 0));
+        w.start(&r, false);
+        w.details(&r, &files(&[(9, 0)]), &room(99));
+        w = again(&w);
+        assert_eq!(w.counts(), (0, 1));
+        w.seen();
+        assert_eq!(w.counts(), (0, 0));
+    }
+
+    #[test]
+    fn the_outline_changes_with_what_the_file_must_have() {
+        let mut w = Wants::default();
+        let r = fetching(&mut w, A, 1, 10);
+        let was = w.outline();
+        w.measured(&id(1), &[5]);
+        w.tick(1, true, &none());
+        assert_eq!(w.outline(), was, "bytes and holds");
+        w.measured(&id(1), &[10]);
+        assert_ne!(w.outline(), was);
+        let was = w.outline();
+        w.remove(&r, true);
+        assert_ne!(w.outline(), was);
+        assert!(w.stale(|_| Some(3)) && !w.stale(|_| None));
+    }
+
+    #[test]
+    fn nothing_starts_from_details_before_the_book_is_settled() {
+        let mut w = Wants::default();
+        let r = ask(&mut w, A, 1);
+        w.start(&r, false);
+        let mut w = Wants::parse_file(&saved(&w)).unwrap();
+        let d = files(&[(5, 0)]);
+        assert_eq!(w.details(&r, &d, &room(99)), Next::Nothing);
+        assert_eq!(state(&w, &r), State::Details(false));
+        let pids = [A.to_string()];
+        w.settle(&pids, &pids, untouched);
+        assert!(matches!(w.details(&r, &d, &room(99)), Next::Fetch { .. }));
+    }
+
+    /// The owner warmed a file of a torrent that only requests had brought, and nobody told the book: its bytes are
+    /// his in the same moment, whatever the list of the cache said before.
+    #[test]
+    fn the_room_is_summed_up_after_what_turned_out_to_be_his() {
+        for (limit, fits) in [(19, false), (20, true)] {
+            let mut w = Wants::default();
+            there(&mut w, A, 1, 10);
+            let r = listed(w.ask(B, some(1, &[1]), &Known::default(), false, 9));
+            w.start(&r, true);
+            let hash = hex(&id(1).0);
+            let items = [CacheItem {
+                hash: &hash,
+                bytes: 10,
+                last_used: 1,
+                pinned: false,
+                saving: false,
+                asked: w.asked_now()[&id(1)],
+                watched: false,
+            }];
+            let d = Details {
+                owners: vec![0],
+                ..files(&[(10, 10), (10, 0)])
+            };
+            let of = Room {
+                items: &items,
+                ..room(limit)
+            };
+            let got = w.details(&r, &d, &of);
+            assert_eq!(matches!(got, Next::Fetch { .. }), fits, "{limit}: {got:?}");
+        }
     }
 
     /// The last piece of his episode reaches into the next one, so that one "has" a little before anybody asks.
@@ -2692,7 +3397,7 @@ mod tests {
         );
         assert_eq!(w.pending(), [undo(1, &[1], &[1], false)]);
         do_it(&mut w);
-        w.drop_own(B, &other);
+        w.drop_own(B, &other, 5);
         do_it(&mut w);
         let left = Asked::Part {
             bytes: 3,
@@ -2717,7 +3422,7 @@ mod tests {
         let r = fetching(&mut w, A, 2, 5);
         w.taken_over(&id(2), None);
         assert_eq!(state(&w, &r), State::Fetching(false));
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         assert!(w.pending().is_empty(), "nothing of the owner's is undone");
         // and one without details yet is a request for a torrent of the owner's
         let r = ask(&mut w, A, 3);
@@ -2729,7 +3434,7 @@ mod tests {
             w.asked_now()[&id(3)],
             Asked::Part { bytes: 2, .. }
         ));
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         assert!(w.pending().is_empty(), "nothing was made warm");
         // one that was removed, and he plays it before that is done
         let r = there(&mut w, A, 4, 5);
@@ -2770,7 +3475,7 @@ mod tests {
         let mut w = Wants::default();
         let r = beside(&mut w, A, 1, &[1], &[(4, 4), (40, 0)]);
         w.taken_over(&id(1), Some(&[1]));
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         assert!(w.pending().is_empty() && w.asked_now().is_empty());
     }
 
@@ -2815,7 +3520,7 @@ mod tests {
         // what an ended request left
         let r = fetching(&mut w, A, 3, 5);
         w.measured(&id(3), &[3]);
-        w.drop_own(A, &r);
+        w.drop_own(A, &r, 5);
         do_it(&mut w);
         w.cleared(&id(3));
         assert_eq!(w.pending(), [undo(3, &[], &[], true)]);
@@ -3047,7 +3752,7 @@ mod tests {
                         }
                     }
                     (8, Some(r)) => {
-                        w.drop_own(pid, &r);
+                        w.drop_own(pid, &r, 5);
                     }
                     (9, Some(r)) => w.remove(&r, roll(2) == 0),
                     (10, _) => {
@@ -3180,10 +3885,10 @@ mod tests {
             there(&mut w, A, n, 5);
         }
         assert_eq!((w.lines.len(), w.marks.len()), (LINES, KEPT + LINES + 1));
-        w.tick(1, false);
+        w.tick(1, false, &none());
         assert_eq!(w.pending(), [undo(0, &[], &[], true)], "the oldest");
         do_it(&mut w);
-        w.tick(2, false);
+        w.tick(2, false, &none());
         assert!(w.pending().is_empty());
     }
 
@@ -3303,11 +4008,11 @@ mod tests {
             let all = all.split(' ').map(String::from).collect::<BTreeSet<_>>();
             assert_eq!(keys(v), all);
         };
-        is(&v, "v lines marks");
-        let l = "answered at done files h len pid ran real rid said state total why";
+        is(&v, "v lines withdrawn marks stuck");
+        let l = "answered at done files free fresh h len pid ran real rid said state total why";
         is(&v["lines"][0], l);
         let m = &v["marks"][hex(&id(1).0)];
         is(m, "name at brought remove used who files");
-        is(&m["files"]["0"], "len had who warm back goes");
+        is(&m["files"]["0"], "len had shared who warm back goes");
     }
 }

@@ -595,6 +595,8 @@ describe('roomOf', () => {
       expect(can([t(1, [f(10)], { state: 'checking' })])).toBe(0)
       expect(can([t(1, [f(10)]), t(2, [f(4)])], { reading: h => h === H(1) })).toBe(4)
       expect(can([t(1, [f(10, { mode: 'warm' })])])).toBe(10) // warmed and whole: cleared as any other
+      expect(can([t(1, [f(5, { mode: 'warm', asked: true }), f(10)])])).toBe(15) // for another Mote: pins nothing
+      expect(can([t(1, [f(5, { mode: 'warm', asked: true }), f(5, { mode: 'warm' })])])).toBe(0)
     })
   })
   it('stands for no state at all', () => {

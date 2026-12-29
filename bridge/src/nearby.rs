@@ -1418,7 +1418,6 @@ pub fn seen_change(b: &[u8]) -> Option<bool> {
 
 /// What came of a change to a pair's asking (`Nearby::set_fetch`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // no route yet (#280)
 pub enum FetchSet {
     Done,
     /// No such pair.
@@ -2477,7 +2476,6 @@ impl Nearby {
     /// A request to download (`wants.rs`): a live pair the owner lets ask, and a MAC under its key for this over
     /// the whole request, its body included. Nothing of the body is opened before.
     /// -> the pair's secret, or 404 for every refusal (nothing tells which)
-    #[allow(dead_code)] // no route yet (#280)
     pub fn check_want(&self, r: &crate::wants::Request, m: &str) -> Result<[u8; 32], u16> {
         let may = |p: &&Pair| p.pid == r.pid.as_str() && p.fetch && !p.new;
         let p = self.data.pairs.iter().find(may).ok_or(404u16)?;
@@ -2486,15 +2484,20 @@ impl Nearby {
     }
 
     /// The pairs that may ask this bridge to download now.
-    #[allow(dead_code)] // no route yet (#280)
     pub fn fetching(&self) -> Vec<String> {
         let on = self.data.pairs.iter().filter(|p| p.fetch && !p.new);
         on.map(|p| p.pid.clone()).collect()
     }
 
+    /// May this pair ask now? -> whether the owner is asked each time, and the most it may hold here.
+    pub fn asks(&self, pid: &str) -> Option<(bool, Option<u64>)> {
+        let may = |p: &&Pair| p.pid == pid && p.fetch && !p.new;
+        let p = self.data.pairs.iter().find(may)?;
+        Some((p.fetch_ask, p.fetch_room))
+    }
+
     /// The owner's three switches for what a pair may ask (`Fetch`, `FetchAsk`, `FetchRoom`). Saved first. The
     /// route that calls it must take them only from this bridge's own computer.
-    #[allow(dead_code)] // no route yet (#280)
     pub fn set_fetch<E>(
         &mut self,
         pid: &str,

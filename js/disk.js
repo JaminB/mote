@@ -400,11 +400,11 @@ function resolvedFor (going, dl, pending, now) {
 const limitText = n => fmtBytes(n).replace('.0 ', ' ') // "20 GB", as the user set it
 
 // What the cache could clear for a set of these torrents (hashes), as the bridge does it (cache.rs `evict_pinned`,
-// store/mod.rs `cached_of`): whole torrents, not one that is checked, read, copied or still being warmed or kept; a file
-// in the keep folder is not in the cache. null: not known.
+// store/mod.rs `cached_of`): whole torrents, not one that is checked, read, copied or still being warmed or kept (but for
+// what is warmed for another Mote alone); a file in the keep folder is not in the cache. null: not known.
 function evictableOf (torrents, hashes, reading) {
   if (!Array.isArray(torrents)) return null
-  const pinned = f => f.copying || (f.mode === 'warm' && !f.complete) || (f.mode === 'keep' && !f.localPath)
+  const pinned = f => f.copying || (f.mode === 'warm' && !f.complete && !f.asked) || (f.mode === 'keep' && !f.localPath)
   let sum = 0
   for (const t of torrents) {
     const files = t.files || []
