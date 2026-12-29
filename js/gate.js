@@ -19,13 +19,15 @@ const portOk = v => Number.isInteger(v) && v >= 1 && v <= 65535
 /**
  * Does the bridge hold anything back? raw: the `gate` of /bridge and /state or `_gate` of the events stream, as it came.
  * The short form ({ way, why, n } of the stream and /state) counts like the whole one (with `v`): `direct` there means no hold
- * and no stop. Only an answer with every part it must have clears; one cut short keeps.
+ * and no stop. What says a hold or a stop counts, whatever else is missing or new in that answer (a later `v`); only an
+ * answer with every part it must have clears, one cut short keeps.
  * -> 'set' | 'clear' (it says that nothing is held) | 'keep' (no answer, or none this page understands: nothing changes).
  */
 export function holdSeen (raw) {
-  if (!isObj(raw) || !WAYS.includes(raw.way) || (raw.v !== undefined && raw.v !== 1) || count(raw.n) === null) return 'keep'
-  if (raw.way !== 'direct' || raw.stop || raw.hold != null || raw.proxy != null || raw.why != null) return 'set'
-  return raw.why === null && (raw.v === undefined || raw.stop === false) ? 'clear' : 'keep'
+  if (!isObj(raw)) return 'keep'
+  if (['closed', 'vpn', 'proxy'].includes(raw.way) || raw.stop === true || raw.hold != null || raw.proxy != null) return 'set'
+  const whole = raw.way === 'direct' && raw.why === null && count(raw.n) !== null && (raw.v === undefined ? raw.stop === undefined || raw.stop === false : raw.v === 1 && raw.stop === false)
+  return whole ? 'clear' : 'keep'
 }
 
 export const GATE_KEY = 'mote:gate'
@@ -125,7 +127,7 @@ export const GATE_TEXT = {
   silent: 'The bridge is not answering. Torrents and plugin requests are stopped because a VPN or proxy is set, or you stopped them.',
   tryAgain: 'try again',
   ended: 'The bridge holds torrents to a VPN or proxy, or you stopped them. What this browser fetched by itself was ended.',
-  withoutHere: 'This browser then fetches torrents itself, over this computer’s normal connection. Peers and trackers can see its address. The bridge keeps its setting, and the next time it answers this browser follows it again.'
+  withoutHere: 'This browser then fetches torrents and sends plugin requests itself, over this computer’s normal connection. Peers, trackers and those sites can see its address. The bridge keeps its setting, and the next time it answers this browser follows it again.'
 }
 const VPN = 'your VPN'
 const vpnName = g => g.hold?.name || VPN
