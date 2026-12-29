@@ -41,6 +41,7 @@ mod session;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod tracking;
+pub mod watched;
 
 pub use self::preroll::preroll_holders;
 use self::preroll::{hold_prerolls, picked_prerolls, with_preroll};
@@ -152,6 +153,8 @@ pub struct Store {
     copy_slots: Arc<tokio::sync::Semaphore>,
     /// The pieces of torrents just paused on their way to their resume files (`saves.rs`).
     saves: Arc<Saves>,
+    /// Files marked as watched while a player had them open, and has them open since (`watched.rs`).
+    ending: Mutex<HashSet<(Id20, usize)>>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -256,6 +259,8 @@ pub struct Activity {
     /// Requests that have the torrent's handle but have not registered their reader yet
     /// (`Opening`): a handle they hold must not be taken away meanwhile.
     pub opening: AtomicUsize,
+    /// Of the reads in flight, a TV's (`RendererRead`).
+    pub renderers: AtomicUsize,
     /// Open peek reads (`?peek=1`): reading inside a file for tags and covers. They keep the
     /// torrent connected while open but never make the file count as looked at.
     pub peekers: AtomicUsize,
@@ -291,6 +296,22 @@ impl Opening {
 impl Drop for Opening {
     fn drop(&mut self) {
         self.0.opening.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Counts a TV's request in `Activity::renderers` until its answer has ended.
+pub struct RendererRead(Arc<Activity>);
+
+impl RendererRead {
+    pub fn new(act: &Arc<Activity>) -> Self {
+        act.renderers.fetch_add(1, Ordering::SeqCst);
+        RendererRead(act.clone())
+    }
+}
+
+impl Drop for RendererRead {
+    fn drop(&mut self) {
+        self.0.renderers.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -508,6 +529,7 @@ impl Store {
             copies: Default::default(),
             copy_slots: Arc::new(tokio::sync::Semaphore::new(COPIES_AT_ONCE)),
             saves: Default::default(),
+            ending: Default::default(),
         }
     }
 
@@ -962,6 +984,7 @@ async fn register(
                         mode: Mode::Stream,
                         kept: None,
                         held: false,
+                        watched: None,
                     })
                     .collect(),
                 last_used: t,
@@ -1456,6 +1479,9 @@ pub async fn set_mode(
             }
         }
         app.store.clear_holds(hx, &idxs);
+        if mode != Mode::Stream {
+            app.store.unwatch(hx, &idxs); // wanted again
+        }
         app.store.mark_dirty();
         if mode != Mode::Keep {
             app.store.cancel_copies(hx, Some(&idxs));
@@ -1499,7 +1525,9 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
         }
         e.files.len()
     };
-    app.store.clear_holds(hx, &(0..n).collect::<Vec<_>>());
+    let all: Vec<usize> = (0..n).collect();
+    app.store.unwatch(hx, &all);
+    app.store.clear_holds(hx, &all);
     app.store.mark_dirty();
     Ok(())
 }
@@ -1837,6 +1865,8 @@ pub async fn tick(app: &App) {
         return;
     }
     app.viewers.lock().unwrap().sweep(now());
+    app.store
+        .sweep_ending(|id, i| watched::open_now(app, id, i));
     {
         let f = all_facts(app);
         let l = app.pressure.lock().unwrap().tick(
@@ -1908,11 +1938,14 @@ pub async fn tick(app: &App) {
                 last_used: *l,
                 pinned: *p,
                 saving: *s,
+                asked: crate::cache::Asked::No, // no route asks yet
+                watched: false,                 // `watched::watched_now`, asked only when one comes
             })
             .collect();
         let evict: Vec<String> = pick_evictions(&items, app.store.limit())
             .into_iter()
-            .map(str::to_string)
+            .filter(|g| !g.asked_only) // no torrent is asked for yet (#280)
+            .map(|g| g.hash)
             .collect();
         for hx in evict {
             logln!("Cache over its limit: evicting {hx}");
@@ -2178,6 +2211,7 @@ pub async fn reconcile(app: &App) -> Recheck {
                 for i in gone {
                     t.files[i].kept = None;
                     t.files[i].mode = Mode::Stream;
+                    t.files[i].watched = None;
                 }
             }
             app.store.mark_dirty();
@@ -2244,6 +2278,11 @@ impl crate::relay_host::Holder for Lending {
             .keys()
             .filter_map(|h| Id20::from_str(h).ok())
             .collect()
+    }
+
+    /// In the index only, and written once: a file without the mark changes nothing.
+    fn lent(&self, id: Id20, files: &[usize]) {
+        self.0.store.unwatch(&hex(id), files);
     }
 }
 
@@ -4083,6 +4122,8 @@ mod tests {
             copies: _,
             // bridge-wide, nothing of one torrent
             copy_slots: _,
+            // per file, swept every tick once no player has it open
+            ending: _,
             // per torrent, ended by its own task, which writes nothing for one that left
             saves: _,
             // not per torrent
@@ -4591,6 +4632,7 @@ mod tests {
             mode: Mode::Stream,
             kept: None,
             held: false,
+            watched: None,
         }]);
         e.cached = cached;
         store.index.lock().unwrap().torrents.insert(hx, e);

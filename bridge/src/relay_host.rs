@@ -5,9 +5,10 @@
 //! this bridge's own index that is not private, that this bridge holds verified (librqbit's
 //! bitfield, or a kept file at its full length), read only from the cache or keep file the index
 //! names (`join_inside`) and checked against the torrent's own info dict before a byte goes out;
-//! every answer sealed to its request. Lending reads files and nothing else: it never loads,
-//! starts, selects, touches or pins a torrent, announces nothing, fetches nothing, and never takes
-//! `ops`.
+//! every answer sealed to its request. Lending reads files: it never loads, starts, selects, touches
+//! (`lastUsed`) or pins a torrent, announces nothing, fetches nothing, and never takes `ops`. The one
+//! thing it changes is in the index: a file that is streamed from here is no longer "watched to its end"
+//! (`Holder::lent`, `store/watched.rs`), for somebody is in the middle of it.
 
 use crate::nearby::{hex, seal_for, Nearby, SEAL_EXTRA};
 use crate::paths::join_inside;
@@ -224,6 +225,8 @@ pub trait Holder: Send + Sync {
     fn held(&self, id: Id20) -> Option<Held>;
     /// Every torrent in this bridge's index (to learn what a pair's `tid` stands for).
     fn hashes(&self) -> Vec<Id20>;
+    /// A piece with bytes of these files was read for a pair.
+    fn lent(&self, id: Id20, files: &[usize]);
 }
 
 /// The verified pieces: librqbit's when loaded (`None` while it checks), else the resume file;
@@ -693,7 +696,13 @@ pub async fn answer(
                 }
                 Some(b)
             }
-            Ask::Piece(i) => read_piece(&held, &lay, i),
+            Ask::Piece(i) => {
+                let b = read_piece(&held, &lay, i)?;
+                let of = spans(&lay.files, &lay.g, i)?.into_iter().map(|s| s.0);
+                let real: Vec<usize> = of.filter(|k| !lay.files[*k].padding).collect();
+                holder.lent(hash, &real);
+                Some(b)
+            }
         }
     });
     let read = tokio::select! {
@@ -1462,6 +1471,8 @@ mod tests {
             None
         }
 
+        fn lent(&self, _: Id20, _: &[usize]) {}
+
         fn hashes(&self) -> Vec<Id20> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.hashes.lock().unwrap().clone()
@@ -1797,7 +1808,7 @@ mod tests {
         let host = Arc::new(Host {
             lender: Arc::new(Lender::with_epoch(epoch)),
             nearby: Mutex::new(n),
-            torrents: Arc::new(Torrents(torrents)),
+            torrents: Arc::new(Torrents(torrents, Default::default())),
             port: Default::default(),
         });
         let port = serve(host.clone()).await;
@@ -1831,12 +1842,19 @@ mod tests {
             )["pairs"][0]["used"]
                 == 7
         );
+        let lent = || std::mem::take(&mut *host.torrents.1.lock().unwrap());
+        assert!(lent().is_empty(), "asking what is held lends nothing");
         for i in [0u32, 1, 2, 4] {
             let (code, b) = c.ask(Ask::Piece(i), t.id).await;
             assert_eq!(code, 200, "{i}");
             assert!(piece_ok(&b, i, &l.g), "{i}");
             assert_eq!(b, piece_of(&t, i as usize));
         }
+        // the files with bytes in each, never the padding between them
+        let of: Vec<(Id20, Vec<usize>)> = [vec![0], vec![0], vec![0, 2], vec![2, 3]]
+            .map(|f| (t.id, f))
+            .into();
+        assert_eq!(lent(), of);
         let (code, b) = c.ask(Ask::Have, t.id).await;
         assert_eq!((code, b.len()), (429, 0), "a second have within the second");
         for (why, ask, hash) in [
@@ -1850,6 +1868,7 @@ mod tests {
             let (code, b) = c.ask(ask, hash).await;
             assert_eq!((code, b.len()), (404, 0), "{why}");
         }
+        assert!(lent().is_empty(), "nothing was lent");
         // a pair made by a play link is lent to alike: never a private torrent
         let mut by_link = {
             let (pid, secret) = crate::playlink::tests::claimed(&mut host.nearby.lock().unwrap());
@@ -2224,11 +2243,19 @@ pub mod testkit {
         &t.data[i * P as usize..((i + 1) * P as usize).min(t.data.len())]
     }
 
-    pub struct Torrents(pub Vec<(Id20, Box<dyn Fn() -> Held + Send + Sync>)>);
+    /// And what was lent of them.
+    pub struct Torrents(
+        pub Vec<(Id20, Box<dyn Fn() -> Held + Send + Sync>)>,
+        pub Mutex<Vec<(Id20, Vec<usize>)>>,
+    );
 
     impl Holder for Torrents {
         fn held(&self, id: Id20) -> Option<Held> {
             self.0.iter().find(|(h, _)| *h == id).map(|(_, f)| f())
+        }
+
+        fn lent(&self, id: Id20, files: &[usize]) {
+            self.1.lock().unwrap().push((id, files.to_vec()));
         }
 
         fn hashes(&self) -> Vec<Id20> {

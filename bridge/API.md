@@ -607,6 +607,20 @@ shared with a neighbouring file counts for both.
 move; poll again. A torrent that is not loaded returns empty ranges. Cost is small (one
 bitfield copy); polling every 2-5 s while the player is open is fine.
 
+### `PUT /{token}/t/{hash}/watched`
+
+Added in 0.11, where `/bridge` has `watched`: an id (32 hex digits) that names this bridge's marks, `null` with `--no-cache`. A new one ends every mark. It is lost with
+the marks (a new index, an older bridge in between), so a page that keeps a "not watched" for later knows whom it is for. Body: `{"files":[0,3],"watched":true}`, 1 to 5000
+file indexes, exactly these two fields. The page's word that these files were watched to their end, or that they are not
+watched after all. `204`; `404` with the text `unknown torrent` or `no such file` for one that is not here (then nothing of the request is taken; a `404` without those words is a token refused); `400` for any other body.
+
+The bridge keeps the time per file (`watched` in `index.json`) and takes it away by itself when the file is played again
+(a read that is no `?peek=1`; the end of the play that set it is not one, nor what is read in its second half while a player still has
+it open), lent piece by piece to another Mote, set to `warm` or `keep`, resumed, or deleted. While a TV reads the file, or more readers have it open than
+pages say they show it, `true` is answered with `204` and not kept: that reader may stop anywhere. Once, at the first start of a bridge that keeps this, it takes over the marks its copy
+of the library holds, only those newer by a day than the torrent's `lastUsed` and than the file on the disk (a page's clock is not the bridge's). Nothing acts on it yet: it is for making room for
+what another Mote asks for (#280), and whatever is not certain counts as not watched.
+
 ### `PUT /{token}/t/{hash}/{i}/mode` and `PUT /{token}/t/{hash}/mode`
 
 Body: `{"mode":"stream"}`, `{"mode":"warm"}` or `{"mode":"keep"}` (`Content-Type:
@@ -2309,7 +2323,8 @@ nothing while librqbit checks it, and nothing from the cache when the index says
 those bytes; padding files are zeros. The piece is read whole from the files the index names (`join_inside`) and sent
 only if its SHA-1 is the one in the info dict. A piece not lent is `404`.
 
-Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed`, announces
+Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed` (only that a file was watched to its end, see
+`PUT /t/{hash}/watched`, no longer holds once a piece of it is lent), announces
 nothing and fetches nothing; `upload` and `upLimit` do not apply to it. It takes no `ops`.
 
 #### `GET /pair/{pid}/have/{tid}?e=&c=&n=&m=`
@@ -2461,6 +2476,9 @@ Exactly `{"stream": bool}` (else `400`): let this allowed bridge stream from thi
 Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like `GET`. In `nearby.json` a pair carries
 `"stream"`; a file without it (before 0.9) loads with it off, and a 0.8 bridge ignores it and drops it on its next save
 (so streaming is off again, never on).
+A pair also carries `"fetch"`, `"fetchAsk"` and `"fetchRoom"` from 0.11 on (may it ask this bridge to download, with a question each time, at most
+how many bytes): off, off and none in a file without them, changed by no route yet, and dropped by an older bridge in the same way.
+One that cannot be read turns `fetch` off for that pair, and the pair stays.
 
 Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
 
@@ -2580,7 +2598,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
 ## On disk
 
 ```
-<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.8.0 it may hold
+<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.11 a file may hold "watched" (when it
+                               was watched to its end, unix seconds), and the index "marks" (since when the bridge keeps that)
+                               and "marks_id" (what names them); an older bridge drops all three on its next save. From 0.8.0 it may hold
                                "parts": the keep directory's part files the bridge is copying (below), recorded
                                before each copy starts, so a start can remove one a quit or crash left. Since
                                stream health it may hold "line" ({"peak","at"}: the highest download rate the
@@ -2598,6 +2618,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
+<data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"marks":{…}},
+                               the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>. No route writes it yet
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
                                "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to
                                trackers.json.tmp then renamed), from 0.11.0 also "web" (as "list", the http entries for a run behind
