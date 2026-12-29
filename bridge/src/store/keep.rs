@@ -467,7 +467,7 @@ fn keep_copy_over(
 }
 
 /// The end of the names the bridge copies to (`keep_part_path`).
-const KEEP_PART: &str = ".mote-part";
+pub(crate) const KEEP_PART: &str = ".mote-part";
 
 /// Where a copy to `dst` is written until it is whole: `.<name>.mote-part` beside it.
 pub(crate) fn keep_part_path(dst: &Path) -> PathBuf {

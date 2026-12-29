@@ -480,17 +480,29 @@ async fn downloads_stop(State(app): S, body: Bytes) -> Response {
     let v = match ask {
         Some(StopAsk::All) => {
             #[cfg(feature = "networks")]
-            app.net.hold_all(true);
+            {
+                // the torrents first, and neither waits for the other or for the disk
+                let nets = async { app.net.hold_all(true) };
+                tokio::join!(store::stop_all(&app), nets);
+                store::refresh_downloads(&app)
+            }
+            #[cfg(not(feature = "networks"))]
             store::stop_all(&app).await
         }
         Some(StopAsk::Unwatched) => {
             #[cfg(feature = "networks")]
-            let count = crate::net::api::stop_unwatched(&app);
-            #[cfg_attr(not(feature = "networks"), allow(unused_mut))]
-            let mut v = store::stop_unwatched(&app).await;
-            #[cfg(feature = "networks")]
-            count(&mut v);
-            v
+            {
+                let nets = async { crate::net::api::stop_unwatched(&app) };
+                let (mut of, count) = tokio::join!(store::stop_unwatched(&app), nets);
+                let mut v = store::refresh_downloads(&app);
+                for k in ["paused", "pausedLater"] {
+                    v[k] = of[k].take();
+                }
+                count(&mut v);
+                v
+            }
+            #[cfg(not(feature = "networks"))]
+            store::stop_unwatched(&app).await
         }
         None => {
             return err(

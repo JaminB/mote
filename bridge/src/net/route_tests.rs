@@ -231,6 +231,8 @@ async fn from_the_facts_to_a_kept_file() {
         .contains("filename=\"01 First.flac\""));
     let r = b.range(&format!("/t/{h}/0"), "bytes=2000000-").await;
     assert_eq!(r.code, 416);
+    // all of it was read before it was looked over
+    until("looked at", || b.file(&h)["complete"] == true).await;
     let v = b.get(&format!("/t/{h}/0/have")).await.json();
     assert_eq!(v["ranges"], json!([[0, MB]]));
     assert_eq!(
@@ -556,6 +558,32 @@ async fn the_first_play_hears_of_the_line_too() {
     assert_eq!((r.code, r.says("x-mote-status")), (503, "error"));
 }
 
+/// The disk is busy: every save of an item waits.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn a_stop_is_answered_before_anything_is_written() {
+    let b = Bridge::on().await;
+    b.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = b.item("warm").await;
+    until("begun", || b.file(&h)["have"] == 100_000).await;
+    let but = r#"{"except":"watched"}"#;
+    for (path, body, held) in [
+        ("/downloads/stop", "", 1),
+        ("/downloads/resume", "", 0),
+        ("/downloads/stop", but, 1),
+        ("/downloads/resume", "", 0),
+    ] {
+        let saves = b.app.net.no_saves();
+        let begun = std::time::Instant::now();
+        let r = b.ask("POST", path, body).await;
+        let took = begun.elapsed();
+        assert_eq!((r.code, &r.json()["held"]), (200, &json!(held)), "{path}");
+        assert_eq!(b.file(&h)["held"], held == 1);
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        drop(saves);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn all_but_the_watched_is_counted_with_the_items() {
     let b = Bridge::on().await;
@@ -679,7 +707,14 @@ async fn it_counts_against_the_cache_and_gives_way() {
     crate::store::tick(&b.app).await;
     assert_eq!(b.file(&h)["complete"], true, "a player shows it");
     b.lease(json!([])).await;
-    crate::store::tick(&b.app).await;
+    // not before what is known of it is written down
+    for _ in 0..500 {
+        crate::store::tick(&b.app).await;
+        if b.file(&h)["have"] == 0 {
+            break;
+        }
+        some().await;
+    }
     assert_eq!((&b.file(&h)["have"], b.app.net.state().1), (&json!(0), 0));
 }
 

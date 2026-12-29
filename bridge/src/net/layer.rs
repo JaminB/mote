@@ -60,6 +60,8 @@ const RETRIES: u32 = 4 + 24;
 /// Files asked of one source at once.
 const OF_ONE: usize = 2;
 /// A read this far behind a transfer waits for it; one farther on gets its own.
+/// So many files are looked over at once.
+const LOOKS: usize = 2;
 const NEAR: u64 = 8 * 1024 * 1024;
 
 /// What the layer refuses, as its routes answer it.
@@ -81,6 +83,10 @@ pub struct Net {
     now: Mutex<State>,
     /// Of what strangers sent: searches and lists, also one that still arrives.
     memory: Arc<AtomicUsize>,
+    /// How many files are looked over now, each on a thread that cannot be stopped.
+    pub(super) looks: Arc<AtomicUsize>,
+    /// `forget_all` is at work.
+    forgets: std::sync::atomic::AtomicBool,
     one: Vec<One>,
     poke: tokio::sync::Notify,
     clock: Instant,
@@ -93,6 +99,12 @@ pub struct Net {
     /// Less memory than `MEMORY`, for a test.
     #[cfg(test)]
     pub most: AtomicUsize,
+    /// No sync works, for a test.
+    #[cfg(test)]
+    pub no_sync: std::sync::atomic::AtomicBool,
+    /// How many looks have begun.
+    #[cfg(test)]
+    pub looked: AtomicUsize,
 }
 
 /// What a network does one at a time.
@@ -241,6 +253,8 @@ struct Job {
     at: u64,
     status: &'static str,
     place: Option<u32>,
+    /// Looks over a file that is here: it needs no network, and does not end with one.
+    look: bool,
     run: JoinHandle<()>,
 }
 
@@ -272,11 +286,30 @@ impl Live {
     fn tell(&self) {
         self.says.send_modify(|n| *n += 1);
     }
+    /// Its transfers.
     fn stop(&mut self) {
+        self.jobs.retain(|j| {
+            if !j.look {
+                j.run.abort();
+            }
+            j.look
+        });
+        self.rate = (0, 0, 0);
+    }
+    /// All of it: its bytes go.
+    fn end(&mut self) {
+        self.stop();
         for j in self.jobs.drain(..) {
             j.run.abort();
         }
-        self.rate = (0, 0, 0);
+    }
+    fn fail(&mut self, why: &'static str, now: u64) {
+        self.tries += 1;
+        let minutes = RETRY_MINUTES.get(self.tries as usize - 1);
+        self.try_at = now + minutes.copied().unwrap_or(60) * 60_000;
+        if matches!(why, "refused" | "gone" | "changed") || self.tries > RETRIES {
+            self.failed = Some(why);
+        }
     }
 }
 
@@ -345,6 +378,8 @@ impl Net {
             saves: Default::default(),
             now: Mutex::new(st),
             memory: Default::default(),
+            looks: Default::default(),
+            forgets: Default::default(),
             poke: Default::default(),
             clock: Instant::now(),
             #[cfg(test)]
@@ -353,6 +388,10 @@ impl Net {
             long_way: Default::default(),
             #[cfg(test)]
             most: AtomicUsize::new(MEMORY),
+            #[cfg(test)]
+            no_sync: Default::default(),
+            #[cfg(test)]
+            looked: Default::default(),
         })
     }
 
@@ -1361,32 +1400,70 @@ impl Net {
         on_disk(|| self.save_now(h, sync));
     }
 
+    /// The same for these, on a thread of its own: a stop and an eviction wait for no disk. What is not written at the exit is
+    /// written there.
+    fn note_later(self: &Arc<Self>, all: Vec<String>) {
+        if all.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            for h in all {
+                me.save_now(&h, false);
+            }
+        });
+    }
+
     fn save_now(&self, h: &str, sync: bool) {
         let _one = self.save_lock(h);
+        self.write(h, sync);
+    }
+
+    fn sync(&self, part: PathBuf) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.no_sync.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("no sync"));
+        }
+        let part = std::fs::OpenOptions::new().write(true).open(part)?;
+        part.sync_data()
+    }
+
+    /// Under the item's save lock. -> was the record written?
+    fn write(&self, h: &str, sync: bool) -> bool {
         let (mut item, parts) = {
             let st = self.st();
             // forgotten meanwhile: nothing brings it back
             let Some(item) = st.items.get(h).cloned() else {
-                return;
+                return false;
             };
             let part = |i| st.live.get(&(h.to_string(), i)).map(|l| l.part);
             let parts: Vec<_> = (0..item.files.len()).map(part).collect();
             (item, parts)
         };
-        let mut synced = Vec::new();
+        let (mut synced, mut lost) = (Vec::new(), Vec::new());
         for (i, f) in item.files.iter_mut().enumerate() {
             if !sync || f.kept.is_some() || f.safe == f.have {
                 continue;
             }
-            let part = std::fs::OpenOptions::new()
-                .write(true)
-                .open(self.part(h, i));
-            if part.and_then(|p| p.sync_data()).is_ok() {
-                f.safe = f.have.clone();
-                synced.push((i, f.safe.clone()));
+            match self.sync(self.part(h, i)) {
+                Ok(()) => {
+                    f.safe = f.have.clone();
+                    synced.push((i, f.safe.clone()));
+                }
+                // The next one may work although these bytes never reached the disk: a system says it once. So they are fetched again.
+                Err(e) => {
+                    log::line(
+                        log::Level::Error,
+                        &format!("networks: a file's bytes: {}", e.kind()),
+                    );
+                    let gone = e.kind() == std::io::ErrorKind::NotFound;
+                    f.lose(gone);
+                    lost.push((i, gone));
+                }
             }
         }
-        if let Err(e) = item.save(&self.places.cache.join(h)) {
+        let saved = item.save(&self.places.cache.join(h));
+        if let Err(e) = &saved {
             log::line(
                 log::Level::Error,
                 &format!("networks: an item's record: {}", e.kind()),
@@ -1400,6 +1477,35 @@ impl Net {
             if let Some(f) = f.filter(|_| now == parts[i]) {
                 f.safe = safe;
             }
+        }
+        for (i, gone) in lost {
+            let l = live.get_mut(&(h.to_string(), i));
+            let f = items.get_mut(h).and_then(|x| x.files.get_mut(i));
+            if let Some((f, l)) = f.zip(l).filter(|x| Some(x.1.part) == parts[i]) {
+                f.lose(gone);
+                l.part = fresh();
+                l.end();
+                l.fail("disk", self.ms());
+                l.tell();
+            }
+        }
+        saved.is_ok()
+    }
+
+    /// Every save waits for as long as this is held.
+    #[cfg(test)]
+    pub fn no_saves(&self) -> Vec<MutexGuard<'_, ()>> {
+        self.saves.iter().map(|s| s.lock().unwrap()).collect()
+    }
+
+    /// The item is forgotten and made anew, and nothing on the disk is touched.
+    #[cfg(test)]
+    pub fn anew(&self, h: &str) {
+        let mut st = self.st();
+        st.live.retain(|k, _| k.0 != h);
+        for f in &mut st.items.get_mut(h).unwrap().files {
+            f.clear();
+            (f.mode, f.kept) = (Mode::Stream, None);
         }
     }
 
@@ -1543,8 +1649,17 @@ impl Net {
     }
 
     /// The user's pause of what is fetched now, or its end.
-    pub fn hold(&self, h: &str, i: Option<usize>, held: bool) -> Result<(), No> {
+    pub fn hold(self: &Arc<Self>, h: &str, i: Option<usize>, held: bool) -> Result<(), No> {
+        let changed = self.hold_now(h, i, held)?;
+        self.note_later(changed.then(|| h.to_string()).into_iter().collect());
+        self.poke.notify_one();
+        Ok(())
+    }
+
+    /// In memory. -> is there something to write down?
+    fn hold_now(&self, h: &str, i: Option<usize>, held: bool) -> Result<bool, No> {
         let which = self.known(h, i)?;
+        let mut changed = false;
         {
             let mut st = self.st();
             let State { items, live, .. } = &mut *st;
@@ -1557,6 +1672,7 @@ impl Net {
                 if f.full() || (held && !fetched) {
                     continue;
                 }
+                changed |= f.held != held;
                 f.held = held;
                 l.stopped = held && l.played();
                 if held {
@@ -1567,21 +1683,19 @@ impl Net {
                 }
             }
         }
-        self.save(h, false);
-        self.poke.notify_one();
-        Ok(())
+        Ok(changed)
     }
 
-    pub fn hold_all(&self, held: bool) {
-        let all: Vec<String> = self.st().items.keys().cloned().collect();
-        for h in all {
-            let _ = self.hold(&h, None, held);
-        }
+    pub fn hold_all(self: &Arc<Self>, held: bool) {
+        let mut all: Vec<String> = self.st().items.keys().cloned().collect();
+        all.retain(|h| self.hold_now(h, None, held).unwrap_or(false));
+        self.note_later(all);
+        self.poke.notify_one();
     }
 
     /// Pauses every background fetch. A file somebody watches goes on until nobody does. -> how many are paused, and how many
     /// will be then.
-    pub fn hold_unwatched(&self, watched: Watched) -> (u64, u64) {
+    pub fn hold_unwatched(self: &Arc<Self>, watched: Watched) -> (u64, u64) {
         let (mut changed, mut paused, mut later) = (Vec::new(), 0, 0);
         {
             let mut st = self.st();
@@ -1613,24 +1727,23 @@ impl Net {
                 }
             }
         }
-        for h in changed {
-            self.save(&h, false);
-        }
+        self.note_later(changed);
         self.poke.notify_one();
         (paused, later)
     }
 
     /// The cached data goes; kept files stay.
-    pub fn drop_cache(&self, h: &str) -> Result<(), No> {
+    pub fn drop_cache(self: &Arc<Self>, h: &str) -> Result<(), No> {
         self.clear(h, None).map(drop)
     }
 
-    /// The same, unless somebody began to use it since it was chosen. -> did it go?
-    pub fn evict(&self, h: &str, watched: Watched) -> bool {
+    /// The same, unless somebody began to use it since it was chosen. -> did it go? Every torrent waits while this runs, so it
+    /// waits for no save: until the record is written the part is missing, and nothing of it is believed.
+    pub fn evict(self: &Arc<Self>, h: &str, watched: Watched) -> bool {
         self.clear(h, Some(watched)).unwrap_or(false)
     }
 
-    fn clear(&self, h: &str, unless: Option<Watched>) -> Result<bool, No> {
+    fn clear(self: &Arc<Self>, h: &str, unless: Option<Watched>) -> Result<bool, No> {
         let mut gone = Vec::new();
         {
             let mut st = self.st();
@@ -1642,7 +1755,7 @@ impl Net {
             let files = items.get_mut(h).map_or(&mut [][..], |x| &mut x.files);
             for (i, f) in files.iter_mut().enumerate() {
                 let l = live.entry((h.to_string(), i)).or_default();
-                l.stop();
+                l.end();
                 (l.finish, l.failed, l.left) = (false, None, 0);
                 if f.kept.is_none() {
                     (f.mode, f.held) = (Mode::Stream, false);
@@ -1668,7 +1781,10 @@ impl Net {
                 }
             }
         }
-        self.save(h, false);
+        match unless {
+            Some(_) => self.note_later(vec![h.into()]),
+            None => self.save(h, false),
+        }
         self.poke.notify_one();
         Ok(true)
     }
@@ -1694,7 +1810,7 @@ impl Net {
             st.items.remove(h);
             st.live.retain(|k, l| {
                 if k.0 == h {
-                    l.stop();
+                    l.end();
                     l.tell();
                 }
                 k.0 != h
@@ -1711,11 +1827,19 @@ impl Net {
     }
 
     /// The page is gone and there is no cache to keep them in.
-    pub fn forget_all(&self) {
+    pub fn forget_all(self: &Arc<Self>) {
         let all: Vec<String> = self.st().items.keys().cloned().collect();
-        for h in all {
-            let _ = self.forget(&h, Some(false));
+        if all.is_empty() || self.forgets.swap(true, Ordering::AcqRel) {
+            return;
         }
+        // the torrents wait while this is asked
+        let me = self.clone();
+        std::thread::spawn(move || {
+            for h in all {
+                let _ = me.forget(&h, Some(false));
+            }
+            me.forgets.store(false, Ordering::Release);
+        });
     }
 
     /// A file's name in its folder, its length, and whether all of it is here.
@@ -1890,9 +2014,10 @@ impl Net {
             .collect();
         let mut of: HashMap<(usize, String), usize> = HashMap::new();
         for (k, l) in &st.live {
-            if let Some(i) = st.items.get(&k.0).filter(|_| !l.jobs.is_empty()) {
+            let jobs = l.jobs.iter().filter(|j| !j.look).count();
+            if let Some(i) = st.items.get(&k.0).filter(|_| jobs > 0) {
                 if let Some(n) = self.slot_of(&i.net) {
-                    *of.entry((n, i.source.clone())).or_default() += l.jobs.len();
+                    *of.entry((n, i.source.clone())).or_default() += jobs;
                 }
             }
         }
@@ -1923,6 +2048,14 @@ impl Net {
             if f.full() {
                 let idle = l.jobs.is_empty() && l.busy == 0 && l.clearing == 0 && l.try_at <= now;
                 if !f.whole() && idle && l.failed.is_none() {
+                    if self.looks.load(Ordering::Relaxed) >= LOOKS {
+                        continue;
+                    }
+                    let mut one = Counted {
+                        all: self.looks.clone(),
+                        n: 0,
+                    };
+                    one.add(1);
                     let job = fresh();
                     let me = self.clone();
                     l.jobs.push(Job {
@@ -1930,8 +2063,9 @@ impl Net {
                         at: f.length,
                         status: "fetching",
                         place: None,
+                        look: true,
                         run: tokio::spawn(async move {
-                            let r = me.look(&h, i, job).await;
+                            let r = me.look(&h, i, job, one).await;
                             me.ended(&h, i, job, r).await;
                         }),
                     });
@@ -2015,6 +2149,7 @@ impl Net {
                     at: from,
                     status: "asking",
                     place: None,
+                    look: false,
                     run: tokio::spawn(async move {
                         let r = me.transfer(n, &h2, i, job, (from, end)).await;
                         me.ended(&h2, i, job, r).await;
@@ -2128,10 +2263,18 @@ impl Net {
     }
 
     /// Looks a file over that is here to its last byte. Until then it is not whole, whoever stopped it before.
-    async fn look(self: &Arc<Self>, h: &str, i: usize, job: u64) -> Result<(), &'static str> {
+    async fn look(
+        self: &Arc<Self>,
+        h: &str,
+        i: usize,
+        job: u64,
+        one: Counted,
+    ) -> Result<(), &'static str> {
+        #[cfg(test)]
+        self.looked.fetch_add(1, Ordering::Relaxed);
         let remote = self.st().items.get(h).and_then(|x| x.remote(i));
         let remote = remote.ok_or("gone")?;
-        let r = Self::right(self.part(h, i), &remote).await;
+        let r = Self::right(self.part(h, i), &remote, one).await;
         let mut st = self.st();
         let State { items, live, .. } = &mut *st;
         let f = items.get_mut(h).and_then(|x| x.files.get_mut(i));
@@ -2156,9 +2299,11 @@ impl Net {
     }
 
     /// Is a whole file what its name and its check value say?
-    async fn right(path: PathBuf, r: &Remote) -> std::io::Result<bool> {
+    async fn right(path: PathBuf, r: &Remote, one: Counted) -> std::io::Result<bool> {
         let (name, check) = (r.name.clone(), r.check);
         let look = move || {
+            // for as long as the thread runs, also when nobody waits for it any more
+            let _one = one;
             use std::io::Read;
             let mut f = std::fs::File::open(path)?;
             let mut c = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
@@ -2182,6 +2327,11 @@ impl Net {
     }
 
     async fn ended(self: &Arc<Self>, h: &str, i: usize, job: u64, r: Result<(), &'static str>) {
+        // the end of a job is that its bytes are on the disk: when they are not, `write` took the job away
+        let well = r.is_ok();
+        if well {
+            self.written(h).await;
+        }
         {
             let mut st = self.st();
             let now = self.ms();
@@ -2197,22 +2347,14 @@ impl Net {
                 Ok(()) => (l.tries, l.try_at) = (0, 0),
                 // the gate wakes it, not a timer
                 Err("gate") | Err("again") => {}
-                Err(why) => {
-                    l.tries += 1;
-                    let minutes = RETRY_MINUTES
-                        .get(l.tries as usize - 1)
-                        .copied()
-                        .unwrap_or(60);
-                    l.try_at = now + minutes * 60_000;
-                    if matches!(why, "refused" | "gone" | "changed") || l.tries > RETRIES {
-                        l.failed = Some(why);
-                    }
-                }
+                Err(why) => l.fail(why, now),
             }
             l.tell();
         }
         self.poke.notify_one();
-        self.written(h).await;
+        if !well {
+            self.written(h).await;
+        }
     }
 
     /// Moves a whole file into the keep directory, on a thread of its own.
@@ -2227,7 +2369,6 @@ impl Net {
             let Some((folder, name)) = at else { return };
             let (part, dir) = (self.part(&h, i), self.places.keep.clone());
             let (me, h2) = (self.clone(), h.clone());
-            let (then, h3) = (self.clone(), h.clone());
             let copies = move |half: &std::path::Path| {
                 let mut st = me.st();
                 let f = st.items.get_mut(&h2).and_then(|x| x.files.get_mut(i));
@@ -2237,23 +2378,46 @@ impl Net {
                 drop(st);
                 me.save(&h2, false);
             };
+            let (me, h2) = (self.clone(), h.clone());
             let r = move || {
+                // a link is as safe as what it links to
+                if let Err(e) = me.sync(part.clone()) {
+                    let mut st = me.st();
+                    let State { items, live, .. } = &mut *st;
+                    let f = items.get_mut(&h2).and_then(|x| x.files.get_mut(i));
+                    if let Some((f, l)) = f.zip(live.get_mut(&(h2, i))).filter(|x| x.1.part == of) {
+                        f.lose(e.kind() == std::io::ErrorKind::NotFound);
+                        l.fail("disk", me.ms());
+                    }
+                    return Err(e);
+                }
                 let rel = item::keep(&part, &dir, &folder, &name, copies)?;
                 // The item may be forgotten and made anew meanwhile, and then this is the new one's part. `forget` waits for
                 // the lock, and nothing is fetched while the move is under way.
-                let _one = then.save_lock(&h3);
-                let st = then.st();
-                let l = st.live.get(&(h3, i));
-                let ours = l.is_some_and(|l| l.busy == move_no && l.part == of);
-                drop(st);
-                if ours {
+                let _one = me.save_lock(&h2);
+                let ours = {
+                    let mut st = me.st();
+                    let State { items, live, .. } = &mut *st;
+                    let l = live.get(&(h2.clone(), i));
+                    let ours = l.is_some_and(|l| l.busy == move_no && l.part == of);
+                    let f = items.get_mut(&h2).and_then(|x| x.files.get_mut(i));
+                    let f = f.filter(|_| ours);
+                    f.map(|f| {
+                        f.clear();
+                        f.kept = Some(rel.clone());
+                    })
+                };
+                if ours.is_none() {
+                    // the owner dropped or forgot it meanwhile
+                    me.unkeep(&rel);
+                } else if me.write(&h2, false) {
+                    // not before the record says where it is: else a crash here would fetch it again
                     let _ = std::fs::remove_file(&part);
                 }
-                Ok::<_, std::io::Error>(rel)
+                Ok::<_, std::io::Error>(())
             };
             let r = tokio::task::spawn_blocking(r).await;
             let r = r.unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
-            let mut gone = None;
             let half = {
                 let st = self.st();
                 let f = st.items.get(&h).and_then(|x| x.files.get(i));
@@ -2275,26 +2439,15 @@ impl Net {
                 if let Some(f) = f.as_mut().filter(|_| !left) {
                     f.half = None;
                 }
-                match (r, f.zip(l)) {
-                    (Ok(rel), Some((f, l))) if l.part == of => {
-                        f.clear();
-                        f.kept = Some(rel);
-                    }
-                    // the owner dropped or forgot it meanwhile
-                    (Ok(rel), _) => gone = Some(rel),
-                    (Err(e), x) => {
-                        log::line(
-                            log::Level::Error,
-                            &format!("networks: keeping a file: {}", e.kind()),
-                        );
-                        if let Some((_, l)) = x {
-                            l.try_at = self.ms() + 60_000;
-                        }
+                if let Err(e) = r {
+                    log::line(
+                        log::Level::Error,
+                        &format!("networks: keeping a file: {}", e.kind()),
+                    );
+                    if let Some(l) = l {
+                        l.try_at = l.try_at.max(self.ms() + 60_000);
                     }
                 }
-            }
-            if let Some(rel) = gone {
-                self.unkeep(&rel);
             }
             self.written(&h).await;
             self.poke.notify_one();

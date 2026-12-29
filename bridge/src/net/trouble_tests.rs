@@ -313,7 +313,7 @@ async fn a_save_never_brings_a_forgotten_item_back() {
             s.spawn(|| {
                 both.wait();
                 for _ in 0..20 {
-                    let _ = k.net.hold(&h, None, false);
+                    let _ = k.net.set_mode(&h, None, Mode::Stream, u64::MAX);
                 }
             });
             both.wait();
@@ -505,6 +505,9 @@ async fn a_copy_a_crash_cut_off_goes_at_the_next_start() {
     let dir = k.dir.join("keep").join("Example Album");
     std::fs::create_dir_all(&dir).unwrap();
     let mut v = record(&k.dir, &h);
+    // the name was taken, and the bridge ended before the rename (a disk without links)
+    let empty = dir.join("01 First.flac");
+    std::fs::write(&empty, "").unwrap();
     for (name, stays) in [(".01 First.flac.mote-part", false), ("theirs.flac", true)] {
         std::fs::write(dir.join(name), "half").unwrap();
         v["files"][0]["half"] = json!(["Example Album", name]);
@@ -512,7 +515,17 @@ async fn a_copy_a_crash_cut_off_goes_at_the_next_start() {
         std::fs::write(at, v.to_string()).unwrap();
         assert!(bridge(&k.fake, &k.gate, &k.dir, true).is_item(&h));
         assert_eq!(dir.join(name).exists(), stays, "{name}");
+        assert!(!empty.exists());
     }
+    // what somebody wrote there stays
+    let name = ".01 First.flac.mote-part";
+    std::fs::write(&empty, "theirs").unwrap();
+    std::fs::write(dir.join(name), "half").unwrap();
+    v["files"][0]["half"] = json!(["Example Album", name]);
+    let at = k.dir.join("cache").join(&h).join("item.json");
+    std::fs::write(at, v.to_string()).unwrap();
+    bridge(&k.fake, &k.gate, &k.dir, true);
+    assert!(empty.exists() && !dir.join(name).exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -549,39 +562,149 @@ async fn a_reader_goes_on_in_the_part_that_came_instead() {
     assert!(b == want[..50_000] && rest == want[50_000..]);
 }
 
+/// Every save waits here, so that the move stands between its link and the look at whose part it is.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
 async fn a_move_of_a_forgotten_item_leaves_the_new_ones_part_alone() {
     let k = Kit::on().await;
-    let (mut h, v) = k.fetch(Mode::Warm).await;
-    let key = super::id::bytes(v["nw"]["k"].as_str().unwrap()).unwrap();
-    for n in 0..6 {
-        until("whole", || k.file(&h, 0)["complete"] == true).await;
-        k.net.set_mode(&h, Some(0), Mode::Keep, u64::MAX).unwrap();
-        tokio::time::sleep(Duration::from_micros(n * 250)).await;
-        k.net.forget(&h, Some(true)).unwrap();
-        let names = ["01 First.flac", "02 Second.flac", "Cover.jpg"];
-        let one = |(i, name): (usize, &&str)| super::id::Listed {
-            name: name.to_string(),
-            size: (MB + i) as u64,
-            raw: None,
-        };
-        let ask = Ask::Document {
-            h: h.clone(),
-            net: "example".into(),
-            source: WHO.into(),
-            folder: DIR.into(),
-            k: key,
-            list: names.iter().enumerate().map(one).collect(),
-            select: vec![0],
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("whole", || k.file(&h, 0)["complete"] == true).await;
+    let part = k.dir.join("cache").join(&h).join("0.part");
+    let saves = k.net.no_saves();
+    std::thread::scope(|s| {
+        s.spawn(|| k.net.set_mode(&h, Some(0), Mode::Keep, u64::MAX));
+        let begun = std::time::Instant::now();
+        while !k.dir.join("keep").exists() || kept_files(&k.dir).is_empty() {
+            assert!(begun.elapsed() < SOON, "it was not moved");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        k.net.anew(&h);
+        std::fs::remove_file(&part).unwrap();
+        std::fs::write(&part, "of the new one").unwrap();
+        drop(saves);
+    });
+    until("taken back", || kept_files(&k.dir).is_empty()).await;
+    some().await;
+    assert_eq!(std::fs::read(&part).unwrap(), b"of the new one");
+    assert!(k.file(&h, 0)["localPath"].is_null());
+}
+
+/// The bridge ended between the record and the end of the part.
+#[tokio::test]
+async fn a_kept_file_leaves_no_part() {
+    let k = Kit::on().await;
+    let (h, _) = k.fetch(Mode::Keep).await;
+    let part = k.dir.join("cache").join(&h).join("0.part");
+    until("kept", || k.file(&h, 0)["localPath"].is_string()).await;
+    until("moved", || k.file(&h, 0)["copying"] == false).await;
+    assert!(!part.exists());
+    std::fs::write(&part, "left").unwrap();
+    let net = bridge(&k.fake, &k.gate, &k.dir, true);
+    assert!(!part.exists());
+    assert!(net.item_json(&h).unwrap()["files"][0]["localPath"].is_string());
+    assert_eq!(kept_files(&k.dir).len(), 1);
+}
+
+// ---- the disk is slow, or fails ----
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn a_stop_and_an_eviction_wait_for_no_save() {
+    let k = Kit::on().await;
+    let mut all = Vec::new();
+    for n in 0..12 {
+        // each an item of its own: the first whole, the others half way
+        let name = format!("{n:02} Many.flac");
+        k.fake.share(
+            &format!("example-{n}"),
+            DIR,
+            &name,
+            crate::testnet::flac(MB, n),
+        );
+        k.fake.script(|s| s.until = (n > 0).then_some(100_000));
+        let row = k.find(&name[..7]).await["items"][0].clone();
+        let ask = Ask::Handles {
+            who: Asker::default(),
+            folder: None,
+            files: vec![row["file"].as_str().unwrap().into()],
+            count: 1,
+            size: MB as u64,
         };
         let v = k.net.make(ask, Mode::Warm, u64::MAX).await.unwrap();
-        h = v["infoHash"].as_str().unwrap().into();
-        until("whole again", || k.file(&h, 0)["complete"] == true).await;
-        some().await;
-        let part = k.dir.join("cache").join(&h).join("0.part");
-        assert!(part.exists(), "round {n}: its part is gone");
-        assert!(kept_files(&k.dir).is_empty(), "round {n}");
+        let h = v["infoHash"].as_str().unwrap().to_string();
+        let want = if n > 0 { 100_000 } else { MB };
+        until("here", || {
+            let f = k.file(&h, 0);
+            f["have"] == want && f["complete"] == (n == 0)
+        })
+        .await;
+        all.push(h);
     }
+    let saves = k.net.no_saves();
+    let begun = std::time::Instant::now();
+    k.net.hold_all(true);
+    assert_eq!(k.net.downloads().2, 11, "paused at once");
+    let asked = k.fake.count("get");
+    assert!(k.net.evict(&all[0], &nobody));
+    assert_eq!(k.file(&all[0], 0)["have"], 0);
+    assert_eq!(k.net.hold_unwatched(&nobody), (0, 0));
+    k.net.hold(&all[1], None, false).unwrap();
+    k.net.hold(&all[1], None, true).unwrap();
+    assert!(
+        begun.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        begun.elapsed()
+    );
+    k.fake.script(|s| s.until = None);
+    some().await;
+    assert!(k.fake.count("get") <= asked + 1);
+    drop(saves);
+    until("written down after it", || {
+        let held = |h: &String| record(&k.dir, h)["files"][0]["held"] == true;
+        all[1..].iter().all(held) && record(&k.dir, &all[0])["files"][0]["have"] == json!([])
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bytes_whose_sync_failed_are_fetched_again() {
+    let k = Kit::on().await;
+    k.net.no_sync.store(true, Ordering::Relaxed);
+    let (h, _) = k.fetch(Mode::Keep).await;
+    until("asked", || k.fake.count("get") == 1).await;
+    until("given up for now", || {
+        k.row(&h)["status"] == "waiting" && k.file(&h, 0)["have"] == 0
+    })
+    .await;
+    // the next sync works, and says nothing of the bytes that were lost
+    k.net.no_sync.store(false, Ordering::Relaxed);
+    k.net.set_mode(&h, Some(1), Mode::Stream, u64::MAX).unwrap();
+    assert_eq!(record(&k.dir, &h)["files"][0]["have"], json!([]));
+    assert!(!k.dir.join("keep").exists() || kept_files(&k.dir).is_empty());
+    k.later(60_000);
+    until("kept", || k.file(&h, 0)["localPath"].is_string()).await;
+    assert_eq!(k.fake.count("get"), 2);
+    let all = kept_files(&k.dir);
+    assert_eq!(std::fs::read(&all[0]).unwrap(), crate::testnet::flac(MB, 0));
+}
+
+#[tokio::test]
+async fn a_look_goes_on_when_its_network_ends_and_two_are_the_most() {
+    let k = kit(24 << 20).await;
+    k.net.looks.fetch_add(2, Ordering::Relaxed);
+    let h = k.film(Mode::Warm).await;
+    until("here", || k.file(&h)["have"] == 24 << 20).await;
+    some().await;
+    assert_eq!(k.net.looked.load(Ordering::Relaxed), 0, "two run already");
+    k.net.looks.fetch_sub(1, Ordering::Relaxed);
+    until("begun", || k.net.looked.load(Ordering::Relaxed) == 1).await;
+    for on in [false, true, false, true, false] {
+        k.net.turn(0, on);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    until("whole", || k.file(&h)["complete"] == true).await;
+    assert_eq!(k.net.looked.load(Ordering::Relaxed), 1, "it began again");
+    until("counted off", || k.net.looks.load(Ordering::Relaxed) == 1).await;
 }
 
 #[tokio::test]

@@ -282,7 +282,9 @@ async fn search_fetch_read_while_it_arrives_keep_and_forget() {
     until("kept", || k.file(&h, 0)["localPath"].is_string()).await;
     let at = PathBuf::from(k.file(&h, 0)["localPath"].as_str().unwrap());
     assert!(at.starts_with(k.dir.join("keep")) && std::fs::read(&at).unwrap() == want);
-    assert!(!k.dir.join("cache").join(&h).join("0.part").exists());
+    // after the record says where it is
+    let part = k.dir.join("cache").join(&h).join("0.part");
+    until("its part is gone", || !part.exists()).await;
     let mut r = k.net.read(&h, 0, 0, true).unwrap();
     let mut all = Vec::new();
     r.read_to_end(&mut all).await.unwrap();
