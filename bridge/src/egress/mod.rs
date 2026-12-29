@@ -8,7 +8,7 @@ mod bound;
 mod clock;
 mod gate;
 mod http;
-mod names;
+pub mod names;
 mod proxied;
 #[allow(dead_code)]
 // until a VPN or a proxy can be set (G12, G16)
@@ -35,4 +35,7 @@ mod watch;
 // until every way can be opened (G11, G13)
 mod way;
 
-pub use gate::{follow, said, Gate, Made, Place, CAN};
+pub use gate::{follow, opens, said, Gate, GateErr, Made, Place, CAN};
+pub use http::{own_client, tls, NoDns};
+pub use names::places;
+pub use way::{Pass, Purpose};

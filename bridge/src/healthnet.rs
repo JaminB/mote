@@ -12,10 +12,12 @@ use crate::netguard::{tracker_addrs_ok, tracker_target, TrackerTarget};
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use tokio::{net::UdpSocket, sync::oneshot};
+
+use crate::egress::{Gate, Purpose};
 
 /// Which addresses a tracker may have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +83,8 @@ pub enum Refusal {
     Off,
     /// `CALLS_PER_MIN` spent: 429.
     Busy,
+    /// The gate is closed: 503.
+    Stopped,
     /// 400.
     Bad(String),
 }
@@ -113,7 +117,9 @@ pub struct Health {
     bind: SocketAddr,
     scope: Scope,
     round_for: Duration,
-    sock: tokio::sync::OnceCell<Arc<UdpSocket>>,
+    gate: Gate,
+    /// The socket and the gate's number it was made under. Its receive task holds it and ends with that number.
+    sock: tokio::sync::Mutex<Option<(u64, Weak<UdpSocket>)>>,
     waiting: Waiters,
     inner: Mutex<Inner>,
     /// A round is running: one at a time (`Running` sets it back).
@@ -122,7 +128,7 @@ pub struct Health {
     pub on: std::sync::atomic::AtomicBool,
     /// One DHT sample at a time (held until its lookups have ended, also when the page left).
     pub dht_slot: Arc<tokio::sync::Semaphore>,
-    /// Where its names are looked up (`names::places`).
+    /// Where its names are looked up (`egress::places`).
     places: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     dns: Mutex<HashMap<String, Vec<SocketAddr>>>,
@@ -132,23 +138,25 @@ pub struct Health {
 
 impl Health {
     /// The bridge's own: a socket on every IPv4 interface, port 0 (outbound only), public trackers.
-    pub fn public(on: bool) -> Health {
+    pub fn public(on: bool, gate: Gate) -> Health {
         let h = Health::new(
             SocketAddr::from(([0, 0, 0, 0], 0)),
             Scope::Public,
             health::ROUND,
+            gate,
         );
         h.on.store(on, std::sync::atomic::Ordering::Relaxed);
         h
     }
 
-    fn new(bind: SocketAddr, scope: Scope, round_for: Duration) -> Health {
+    fn new(bind: SocketAddr, scope: Scope, round_for: Duration, gate: Gate) -> Health {
         let min = Duration::from_secs(60);
         Health {
             bind,
             scope,
             round_for,
-            sock: tokio::sync::OnceCell::new(),
+            gate,
+            sock: Default::default(),
             waiting: Arc::default(),
             inner: Mutex::new(Inner {
                 cache: Cache::default(),
@@ -164,7 +172,7 @@ impl Health {
             round: Arc::default(),
             on: std::sync::atomic::AtomicBool::new(true),
             dht_slot: Arc::new(tokio::sync::Semaphore::new(1)),
-            places: crate::names::places(),
+            places: crate::egress::places(),
             #[cfg(test)]
             dns: Mutex::default(),
             #[cfg(test)]
@@ -176,6 +184,9 @@ impl Health {
     pub fn admit(&self, body: &[u8], now: Instant) -> Result<Request, Refusal> {
         if !self.on.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Refusal::Off);
+        }
+        if self.gate.closed() {
+            return Err(Refusal::Stopped);
         }
         if !self.inner.lock().unwrap().calls.take(1, now) {
             return Err(Refusal::Busy);
@@ -263,7 +274,10 @@ impl Health {
                 // spawned: the round ends and is remembered even if the page stops waiting
                 let _ = tokio::spawn(async move {
                     let _g = guard;
-                    me.run_round(plan, reserved).await
+                    let gate = me.gate.clone();
+                    // cut off with the way it began under
+                    gate.run(Purpose::Torrent, me.run_round(plan, reserved))
+                        .await
                 })
                 .await;
             }
@@ -407,16 +421,22 @@ impl Health {
             .refund(reserved.iter().filter(|h| !sent.contains(*h)).count());
     }
 
+    /// One for each number of the gate.
     async fn socket(&self) -> Option<Arc<UdpSocket>> {
-        self.sock
-            .get_or_try_init(|| async {
-                let s = Arc::new(UdpSocket::bind(self.bind).await?);
-                tokio::spawn(receive(s.clone(), self.waiting.clone()));
-                Ok::<_, std::io::Error>(s)
-            })
-            .await
-            .ok()
-            .cloned()
+        let mut had = self.sock.lock().await;
+        if let Some((n, s)) = &*had {
+            if let Some(s) = s.upgrade().filter(|_| *n == self.gate.now().n) {
+                return Some(s);
+            }
+        }
+        // its connection ids were given to another address
+        self.inner.lock().unwrap().conns.clear();
+        let (n, s) = self.gate.udp(self.bind, Purpose::Torrent).await.ok()?;
+        let s = Arc::new(s);
+        *had = Some((n, Arc::downgrade(&s)));
+        let (gate, sock, waiting) = (self.gate.clone(), s.clone(), self.waiting.clone());
+        tokio::spawn(async move { gate.run(Purpose::Torrent, receive(sock, waiting)).await });
+        Some(s)
     }
 
     /// The tracker's checked IPv4 address: pinned for `PIN_TTL`, else its name resolved within
@@ -470,7 +490,10 @@ impl Health {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return self.dns.lock().unwrap().get(name).cloned();
         }
-        crate::names::lookup(place, name, port).await.ok()
+        self.gate
+            .lookup(place, name, port, Purpose::Torrent)
+            .await
+            .ok()
     }
 
     /// One datagram out, its answer back (from `to` only, the same transaction), or nothing by the
@@ -763,6 +786,7 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], 0)),
             Scope::TestLoopback,
             Duration::from_millis(300),
+            Gate::direct(&Default::default()),
         ))
     }
 
@@ -1180,10 +1204,37 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], 0)),
             Scope::TestLoopback,
             Duration::from_millis(250),
+            Gate::direct(&Default::default()),
         ));
         let (facts, tr) = h.check(&[a], &public).await;
         assert_eq!(tr, (7, 1));
         assert_eq!(facts[0].1.state, State::Fresh);
+    }
+
+    #[tokio::test]
+    async fn closed_health_opens_nothing_and_each_number_has_its_socket() {
+        let f = fake(Act::Good).await;
+        let h = net();
+        let list = std::slice::from_ref(&f.url);
+        let at = async || h.socket().await.unwrap().local_addr().unwrap();
+        let held = h.socket().await.unwrap();
+        assert_eq!(at().await, held.local_addr().unwrap(), "one for a number");
+        h.check(&[ask(1)], list).await;
+        assert_eq!(f.connects.load(Ordering::SeqCst), 1);
+        let before = f.packets.load(Ordering::SeqCst);
+
+        h.gate.stop(true);
+        let body = br#"{"h":["08ada5a7a6183aae1e09d831df6748d566095a10"]}"#;
+        assert_eq!(h.admit(body, Instant::now()), Err(Refusal::Stopped));
+        assert!(h.socket().await.is_none());
+        h.check(&[ask(2)], list).await;
+        assert_eq!(f.packets.load(Ordering::SeqCst), before);
+
+        h.gate.stop(false);
+        assert_ne!(at().await, held.local_addr().unwrap());
+        let (_, tr) = h.check(&[ask(3)], list).await;
+        assert_eq!(tr, (1, 1));
+        assert_eq!(f.connects.load(Ordering::SeqCst), 2, "a new connection id");
     }
 
     #[test]
@@ -1192,6 +1243,7 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], 0)),
             Scope::TestLoopback,
             health::ROUND,
+            Gate::direct(&Default::default()),
         );
         let now = Instant::now();
         let body = br#"{"h":["08ada5a7a6183aae1e09d831df6748d566095a10"]}"#;
@@ -1205,8 +1257,12 @@ mod tests {
         }
         assert_eq!(h.admit(body, now), Err(Refusal::Busy));
         assert!(h.admit(body, now + Duration::from_secs(60)).is_ok());
-        assert!(!Health::public(false).on.load(Ordering::SeqCst));
-        assert!(Health::public(true).on.load(Ordering::SeqCst));
+        assert!(!Health::public(false, Gate::direct(&Default::default()))
+            .on
+            .load(Ordering::SeqCst));
+        assert!(Health::public(true, Gate::direct(&Default::default()))
+            .on
+            .load(Ordering::SeqCst));
         for _ in 0..health::DEEP_PER_MIN {
             assert!(h.deep_ok(now));
         }

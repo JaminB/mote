@@ -2,10 +2,16 @@
 
 use super::record::{self, Bad, Hold, Loaded};
 use super::watch::{Adapter, Look, Verdict};
-use super::way::{self, Asked, Can, EngineOpts, Facts, Pass, ProxyNow, Tie, Way, Why};
+use super::way::{
+    self, Asked, Can, EngineOpts, Facts, Pass, ProxyNow, Purpose, Route, Tie, Way, Why,
+};
+use super::{http, names};
 use crate::log;
 use crate::settings::Settings;
 use librqbit::WayOut;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -177,6 +183,106 @@ impl Gate {
         log::line(log::Level::Info, said(&way));
         self.0.says.send_replace(Pass { n: was.n + 1, way });
     }
+}
+
+/// Why the gate gave nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GateErr {
+    Closed(Why),
+    /// The way changed meanwhile. Whatever was begun under the old one has ended.
+    Changed,
+    /// The way that holds is one this kind of request cannot take yet (G11: tied, G14: through the proxy).
+    NoWay,
+    /// The system's own error.
+    Io(io::ErrorKind),
+    /// No HTTP client could be made.
+    Setup(String),
+}
+
+/// What torrents and plugins may use in place of sockets of their own. Each asks for whom it is; `way::policy` has the
+/// rule.
+impl Gate {
+    /// The number of the way that holds, if this traffic may go now.
+    fn pass(&self, who: Purpose) -> Result<u64, GateErr> {
+        let p = self.now();
+        plain(who, &p.way).map(|()| p.n)
+    }
+
+    /// `work`, which ends at the next change of the way unless the gate does not hold such traffic.
+    pub async fn run<T>(&self, who: Purpose, work: impl Future<Output = T>) -> Result<T, GateErr> {
+        let mut state = self.state();
+        plain(who, &state.borrow_and_update().way)?;
+        let free = way::policy(who, &Way::Closed(Why::Starting)) == Route::Plain;
+        let ended = async {
+            // the other end is in `self`
+            while state.changed().await.is_ok() {
+                if !free {
+                    return GateErr::Changed;
+                }
+                if let Err(e) = plain(who, &state.borrow_and_update().way) {
+                    return e;
+                }
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            biased;
+            e = ended => Err(e),
+            r = work => Ok(r),
+        }
+    }
+
+    /// The addresses of `name`. While the gate is closed the system is not asked: the question itself would go out.
+    pub async fn lookup(
+        &self,
+        place: tokio::sync::OwnedSemaphorePermit,
+        name: &str,
+        port: u16,
+        who: Purpose,
+    ) -> Result<Vec<SocketAddr>, GateErr> {
+        let got = self.run(who, names::lookup(place, name, port)).await?;
+        got.map_err(|e| GateErr::Io(e.kind()))
+    }
+
+    /// A UDP socket and the number it was made under: it is not to be used under another.
+    pub async fn udp(
+        &self,
+        at: SocketAddr,
+        who: Purpose,
+    ) -> Result<(u64, tokio::net::UdpSocket), GateErr> {
+        let n = self.pass(who)?;
+        let s = tokio::net::UdpSocket::bind(at).await;
+        Ok((n, s.map_err(|e| GateErr::Io(e.kind()))?))
+    }
+
+    /// A client for one request to checked addresses. The request itself goes into `run`.
+    pub fn http(
+        &self,
+        who: Purpose,
+        name: Option<&str>,
+        addrs: &[SocketAddr],
+    ) -> Result<reqwest::Client, GateErr> {
+        self.pass(who)?;
+        http::client(name, addrs).map_err(GateErr::Setup)
+    }
+}
+
+fn plain(who: Purpose, way: &Way) -> Result<(), GateErr> {
+    match way::policy(who, way) {
+        Route::Plain => Ok(()),
+        Route::Through => Err(GateErr::NoWay),
+        Route::Refuse(why) => Err(GateErr::Closed(why)),
+    }
+}
+
+/// Returns when the way changes to one that is not closed.
+pub async fn opens(state: &mut tokio::sync::watch::Receiver<Pass>) {
+    while state.changed().await.is_ok() {
+        if !matches!(state.borrow_and_update().way, Way::Closed(_)) {
+            return;
+        }
+    }
+    std::future::pending().await
 }
 
 /// Can a session made so be opened as this one? Its sockets keep the tie they were made with, and what it was made
@@ -597,7 +703,7 @@ mod tests {
 
         let g = Gate::with(set(true, Hold::Off), &s);
         let session = start(&g).await;
-        let h = session.with_torrents(|mut it| it.next().unwrap().1.clone());
+        let h = session.with_torrents(|it| it.next().unwrap().1.clone());
         h.wait_until_initialized().await.unwrap();
         assert!(!h.is_paused(), "it is running");
         assert!(!hears(3).await, "and sends nothing");
@@ -647,5 +753,79 @@ mod tests {
         for w in &ways {
             assert_eq!(said(w).contains("stopped"), *w != Way::Direct);
         }
+    }
+
+    fn direct() -> Gate {
+        Gate::direct(&Default::default())
+    }
+
+    #[tokio::test]
+    async fn direct_gives_plain_sockets_and_closed_gives_none() {
+        let g = direct();
+        let at = SocketAddr::from(([127, 0, 0, 1], 0));
+        let place = async || names::places().acquire_owned().await.unwrap();
+        for who in [Purpose::Torrent, Purpose::Plugin] {
+            let (n, s) = g.udp(at, who).await.unwrap();
+            assert_eq!(n, g.now().n);
+            assert!(s.local_addr().unwrap().ip().is_loopback());
+            assert!(g.http(who, None, &[]).is_ok());
+            assert!(g.lookup(place().await, "localhost", 7, who).await.is_ok());
+            g.stop(true);
+            let no = GateErr::Closed(Why::Stopped);
+            assert_eq!(g.udp(at, who).await.unwrap_err(), no);
+            assert_eq!(g.http(who, None, &[]).unwrap_err(), no);
+            let got = g.lookup(place().await, "localhost", 7, who).await;
+            assert_eq!(got.unwrap_err(), no);
+            assert_eq!(g.run(who, async {}).await, Err(no));
+            g.stop(false);
+        }
+        g.stop(true);
+        for who in [Purpose::Own, Purpose::Upkeep] {
+            assert!(g.udp(at, who).await.is_ok() && g.http(who, None, &[]).is_ok());
+            assert!(g.lookup(place().await, "localhost", 7, who).await.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_under_way_ends_at_a_change_unless_the_gate_does_not_hold_it() {
+        let g = direct();
+        let long = || tokio::time::sleep(Duration::from_millis(200));
+        let stop = async {
+            tokio::task::yield_now().await;
+            g.stop(true);
+        };
+        let (torrent, plugin, own, upkeep, ()) = tokio::join!(
+            g.run(Purpose::Torrent, long()),
+            g.run(Purpose::Plugin, long()),
+            g.run(Purpose::Own, long()),
+            g.run(Purpose::Upkeep, long()),
+            stop
+        );
+        assert_eq!(
+            (torrent, plugin),
+            (Err(GateErr::Changed), Err(GateErr::Changed))
+        );
+        assert_eq!((own, upkeep), (Ok(()), Ok(())));
+        // opened again within one turn of the loop: the request began under another number
+        let blink = async {
+            tokio::task::yield_now().await;
+            g.stop(true);
+            g.stop(false);
+        };
+        g.stop(false);
+        let (cut, ()) = tokio::join!(g.run(Purpose::Plugin, long()), blink);
+        assert_eq!(cut, Err(GateErr::Changed));
+    }
+
+    #[tokio::test]
+    async fn only_an_opening_wakes_who_waits_for_one() {
+        let g = direct();
+        let mut state = g.state();
+        let wait = Duration::from_millis(50);
+        g.stop(true);
+        assert!(tokio::time::timeout(wait, opens(&mut state)).await.is_err());
+        g.stop(false);
+        assert!(tokio::time::timeout(wait, opens(&mut state)).await.is_ok());
+        assert!(tokio::time::timeout(wait, opens(&mut state)).await.is_err());
     }
 }

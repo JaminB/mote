@@ -29,7 +29,6 @@ mod install;
 mod library;
 mod licenses;
 mod meet;
-mod names;
 mod nearby;
 mod netguard;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there
@@ -1054,7 +1053,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         next_token: Mutex::new(None),
         level: tokio::sync::watch::Sender::new(downloads::Level::default()),
         pressure: Mutex::default(),
-        gate,
+        gate: gate.clone(),
         quiet: AtomicBool::new(false),
         stops: Default::default(),
         stop_resolves: tokio::sync::Notify::new(),
@@ -1066,15 +1065,17 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
             .flatten(),
         incoming_reached: AtomicBool::new(false),
         peer_ids: std::hash::RandomState::new(),
-        health: Arc::new(healthnet::Health::public(s.health)),
+        health: Arc::new(healthnet::Health::public(s.health, gate)),
     });
     tokio::spawn(egress::follow(app.clone(), resume.is_some()));
     tokio::spawn(store::follow_lenders(app.clone()));
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
         tracklist::apply(&app);
+        // from before the first check, which asks nothing while the gate is closed
+        let opens = app.gate.state();
         let checked = store::reconcile(&app).await;
-        tokio::spawn(store::tracker_upkeep(app.clone(), checked));
+        tokio::spawn(store::tracker_upkeep(app.clone(), checked, opens));
         tokio::spawn(tracklist::run(app.clone()));
     }
 
@@ -3210,17 +3211,12 @@ mod tests {
         let usual = paths::resolve_dirs(&env, &none).unwrap().data;
         std::fs::create_dir_all(&usual).unwrap();
         assert_eq!(record_dir(&env, &none), Some(usual));
-        // named and not there: a drive that is away is not "nothing was asked for"
+        // named and not there: it may be a drive that is away, which `record::read` tells from one still to be made
         let named = paths::DirFlags {
             data: Some(d.join("away")),
             ..none
         };
-        let place = egress::Place {
-            dir: record_dir(&env, &named),
-            mine: false,
-        };
-        let g = egress::Gate::start(place.load(1), place, egress::CAN, None, &Default::default());
-        assert!(g.closed());
+        assert_eq!(record_dir(&env, &named), Some(d.join("away")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

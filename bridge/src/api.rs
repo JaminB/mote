@@ -1304,6 +1304,10 @@ fn health_refusal(r: crate::healthnet::Refusal) -> (StatusCode, String) {
                 crate::health::CALLS_PER_MIN
             ),
         ),
+        Refusal::Stopped => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable: torrent traffic is stopped".into(),
+        ),
         Refusal::Bad(m) => (StatusCode::BAD_REQUEST, m),
     }
 }
@@ -1856,7 +1860,7 @@ async fn fetch(State(app): S, body: Bytes) -> Response {
         Scope::Public
     };
     let dropped = dropped_header(&req.dropped);
-    match crate::fetch::run(req, scope).await {
+    match crate::fetch::run(req, scope, &app.gate).await {
         Ok(o) => {
             let mut res = Response::new(Body::from(o.body));
             let h = res.headers_mut();

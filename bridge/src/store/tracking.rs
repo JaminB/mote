@@ -9,7 +9,7 @@ pub(super) async fn checked_trackers(
     list: &[String],
 ) -> crate::trackers::TrackerDecision {
     let d = crate::trackers::learn_given(&app.store.seen, list, |l| async move {
-        crate::trackers::filter(&l).await
+        crate::trackers::filter(&app.gate, &l).await
     })
     .await;
     log_check(h, list.len(), &d);
@@ -94,7 +94,7 @@ pub fn ask_later(app: &App, names: Vec<String>) {
 /// anything went back. Never called under `ops`.
 pub(super) async fn ask_trackers(app: &App, list: &[String]) -> bool {
     ask_with(&app.store, list, |l| async move {
-        crate::trackers::filter_many(&l).await.0
+        crate::trackers::filter_many(&app.gate, &l).await.0
     })
     .await
 }
@@ -148,7 +148,7 @@ pub async fn prepare_load(app: &App, hx: &str) {
         &e.trackers,
         private,
         std::time::Instant::now(),
-        |l| async move { crate::trackers::filter_many(&l).await.0 },
+        |l| async move { crate::trackers::filter_many(&app.gate, &l).await.0 },
     )
     .await;
 }
@@ -219,7 +219,7 @@ pub(super) async fn prepare_loads(app: &App, hxs: &[String]) {
         &app.store.seen,
         &loads,
         std::time::Instant::now(),
-        |lists| async move { crate::trackers::filter_many(&lists).await.0 },
+        |lists| async move { crate::trackers::filter_many(&app.gate, &lists).await.0 },
     )
     .await;
     if checked {
@@ -326,6 +326,10 @@ fn next_recheck(r: Recheck, backoff: &mut std::time::Duration) -> std::time::Dur
 /// which no name answers at all says so (`Recheck::Offline`): a start at login may come before
 /// the network.
 pub(super) async fn recheck_trackers(app: &App) -> Recheck {
+    // no name may be asked for; `tracker_upkeep` comes again when the gate opens
+    if app.gate.closed() {
+        return Recheck::Offline;
+    }
     let lists: Vec<Vec<String>> = app
         .store
         .index
@@ -357,7 +361,7 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
     // each wait for the deadline.
     let (verdicts, answered) =
         crate::trackers::learn_all(&app.store.seen, &lists, |l| async move {
-            crate::trackers::filter_many(&l).await
+            crate::trackers::filter_many(&app.gate, &l).await
         })
         .await;
     let (mut refused, mut skipped) = (0, 0);
@@ -404,9 +408,10 @@ pub(super) fn handle_trackers(h: &Handle) -> Vec<String> {
 /// After a later check: a torrent loaded with trackers this run refused, or lacking a usable one
 /// (loaded while the network was down; public ones only as `Held::need` says), is loaded again with the right ones, if it is paused and
 /// nobody reads it (`trackers::view`, `Held::need`, `action`); at most `RELOADS_PER_PASS` at a time, since each one
-/// checks some of its data. A running one keeps its list until it is next paused. Whether some were
+/// checks some of its data. A running one keeps its list until it is next paused, except after
+/// the gate opened (`At::Opened`). Whether some were
 /// left for a later pass.
-pub(super) async fn refresh_trackers(app: &App) -> bool {
+pub(super) async fn refresh_trackers(app: &App, at: At) -> bool {
     let _g = app.store.ops.lock().await;
     if app.store.exiting() {
         return false; // `pause_all` woke this: a take-out now would lose what `flush_all` is to write
@@ -442,7 +447,7 @@ pub(super) async fn refresh_trackers(app: &App) -> bool {
         .enumerate()
         .map(|(i, ((h, _), r))| {
             let readers = app.store.any_readers(h.info_hash());
-            let act = crate::trackers::action(r, run_of(h), readers, At::Upkeep);
+            let act = crate::trackers::action(r, run_of(h), readers, at);
             // one whose data is being synced after its pause is left for when that ended (`leave`)
             let due = act == Act::Reload && !app.store.saves.leave(h.info_hash());
             // the whole info dict checked, not only that it is there: a reload with a torn one
@@ -584,17 +589,29 @@ pub(super) fn start_after_reload<H>(
 /// every `SKIPPED_AGAIN` while any answer may change (`Seen::recheck_due`: a name silent, or
 /// refused for a private answer, which a captive portal gives), and reloads paused torrents whose
 /// trackers changed. Woken early (`Store::upkeep`) by a load that left trackers to check, and by a
-/// pause, so a torrent that was read while its trackers changed gets them once it stops. Runs for
+/// pause (and by the gate, when it opens), so a torrent that was read while its trackers changed gets them once it stops. Runs for
 /// the whole run; resolves only here and in the add path, never under `ops`.
-pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
+///
+/// `gate`: the gate's state from before the check that gave `first`.
+pub async fn tracker_upkeep(
+    app: Arc<App>,
+    first: Recheck,
+    mut gate: tokio::sync::watch::Receiver<crate::egress::Pass>,
+) {
     let mut backoff = OFFLINE_FIRST;
     let mut r = first;
+    // until a pass has reloaded all that the open gate has trackers for
+    let mut at = At::Upkeep;
     let mut wait = next_recheck(r, &mut backoff);
     loop {
         let start = tokio::time::Instant::now();
         let woken = tokio::select! {
             _ = tokio::time::sleep(wait) => false,
             _ = app.store.upkeep.notified() => true,
+            _ = crate::egress::opens(&mut gate) => {
+                (r, backoff, at) = (Recheck::Offline, OFFLINE_FIRST, At::Opened);
+                false
+            }
         };
         if woken {
             let mut ask: Vec<String> = std::mem::take(&mut *app.store.to_ask.lock().unwrap());
@@ -602,7 +619,7 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
             let mut once = HashSet::new();
             ask.retain(|t| once.insert(t.clone()));
             let left = ask_trackers(&app, &ask).await;
-            let more = refresh_after(left) && refresh_trackers(&app).await;
+            let more = refresh_after(left) && refresh_trackers(&app, At::Upkeep).await;
             wait = wait.saturating_sub(start.elapsed());
             if more {
                 wait = wait.min(RELOAD_AGAIN);
@@ -612,7 +629,10 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
         if r == Recheck::Offline || app.store.seen.lock().unwrap().recheck_due() {
             r = recheck_trackers(&app).await;
         }
-        let more = r != Recheck::Offline && refresh_trackers(&app).await;
+        let more = r != Recheck::Offline && refresh_trackers(&app, at).await;
+        if r != Recheck::Offline && !more {
+            at = At::Upkeep;
+        }
         wait = next_recheck(r, &mut backoff);
         if more {
             wait = wait.min(RELOAD_AGAIN);

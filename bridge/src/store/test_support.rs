@@ -211,6 +211,9 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         tracklist: None,
         incoming_reached: AtomicBool::new(false),
         peer_ids: Default::default(),
-        health: Arc::new(healthnet::Health::public(false)),
+        health: Arc::new(healthnet::Health::public(
+            false,
+            egress::Gate::direct(&Default::default()),
+        )),
     })
 }

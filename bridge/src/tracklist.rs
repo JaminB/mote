@@ -510,10 +510,21 @@ async fn fetch(
     url: &str,
     hosts: &[&str],
     scope: crate::netguard::Scope,
+    gate: &crate::egress::Gate,
     etag: Option<&str>,
     stall: Duration,
 ) -> Result<Got, String> {
-    crate::fetch::get_capped_if(url, hosts, MAX_BYTES as u64, TOTAL, stall, scope, etag).await
+    crate::fetch::get_capped_if(
+        url,
+        hosts,
+        MAX_BYTES as u64,
+        TOTAL,
+        stall,
+        scope,
+        gate,
+        etag,
+    )
+    .await
 }
 
 /// For the whole run: wait until a fetch is due (or the setting changes, or an entry comes into
@@ -561,6 +572,7 @@ pub async fn run(app: Arc<App>) {
             URL,
             HOSTS,
             crate::netguard::Scope::Public,
+            &app.gate,
             etag.as_deref(),
             STALL,
         )
@@ -1381,6 +1393,7 @@ mod tests {
             &format!("http://localhost:{p}{path}"),
             &["localhost"],
             Scope::TestLoopback,
+            &crate::egress::Gate::direct(&Default::default()),
             etag,
             Duration::from_millis(stall),
         )
@@ -1424,6 +1437,7 @@ mod tests {
             &format!("http://localhost:{p}/list"),
             HOSTS,
             Scope::TestLoopback,
+            &crate::egress::Gate::direct(&Default::default()),
             None,
             Duration::from_secs(5),
         )
@@ -1435,6 +1449,7 @@ mod tests {
             &format!("http://localhost:{p}/list"),
             &["localhost"],
             Scope::Public,
+            &crate::egress::Gate::direct(&Default::default()),
             None,
             Duration::from_secs(5),
         )
