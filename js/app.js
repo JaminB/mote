@@ -107,7 +107,8 @@ import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, se
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, markOf, adviceOf, gateKey, stillSaid, builtActs, builtRows } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, choiceOf, markOf, adviceOf, askBody, gateDone, gateKey, stillSaid } from './gate.js'
+import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
@@ -2272,16 +2273,15 @@ function goWithout (what) {
 /* ---- what the bridge holds back, and the stop by hand (gate.js says what and in which words, this draws it) ---- */
 // Nothing of it is drawn beside a bridge that cannot keep a stop (before 0.11). The buttons are for the person at this
 // computer: no phone presses them (data-pad="no"), and the bridge takes them from this computer alone.
-const GT = { busy: false, said: null, sheet: null } // sheet: draws the mark's open sheet anew
+const GT = { busy: false, said: null, sheet: null, read: false } // sheet: draws the open sheet anew; read: which VPNs there are was asked for
 const gateHere = () => engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null
 const gateClosed = () => closedNow(gateHere())
-const gateRows = () => { const g = gateHere(); const m = gateModel(g); return m ? { rows: builtRows(m.rows), note: m.note } : null }
-const gateRow = k => gateRows()?.rows.find(r => r.k === k)
+const gateRow = k => gateModel(gateHere())?.rows.find(r => r.k === k)
 // stop and go on share a name, so the keyboard stays on the button when one takes the other's place; not `disabled` meanwhile, for the same reason
-const gateButtons = (acts, at) => builtActs(acts).map((a, i) => {
+const gateButtons = (acts, at) => acts.map((a, i) => {
   const k = `gate-${at}-${['stop', 'go'].includes(a.id) ? 'stop' : a.id}`
   const note = at === 'note' || at === 'advice'
-  return h('button', { class: 'btn' + (note ? '' : ' sm') + (i || (['stop', 'off'].includes(a.id) && !note) ? ' sec' : ''), type: 'button', 'aria-disabled': GT.busy ? 'true' : null, data: { k, act: k, pad: 'no' }, onclick: () => gateAct(a.id) }, a.label)
+  return h('button', { class: 'btn' + (note ? '' : ' sm') + (i || (['stop', 'off'].includes(a.id) && !note) || (a.id === 'set' && at === 'set') ? ' sec' : ''), type: 'button', 'aria-disabled': GT.busy ? 'true' : null, data: { k, act: k, pad: 'no' }, onclick: () => gateAct(a.id) }, a.label)
 })
 function gateAct (id) {
   if (GT.busy) return
@@ -2291,52 +2291,124 @@ function gateAct (id) {
     if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
     return
   }
-  if (id !== 'off') return askGate(id)
-  confirmBox(GATE_TEXT.without + '?', [h('p', {}, GATE_TEXT.withoutBody)], [{ label: GATE_TEXT.without, padNo: true, run: () => askGate('off') }])
+  if (id === 'vpn') return holdTo()
+  if (id === 'proxy' || (id === 'set' && !gateHere()?.can.vpn)) return proxyForm()
+  if (id === 'set') return chooseVpn()
+  askGate(id) // also off: what then happens stands beside each such button
 }
-async function askGate (kind) {
+// The press is the answer: with one VPN connected it is held to at once, else the owner chooses. Which there are is asked now.
+async function holdTo () {
   if (GT.busy) return
-  GT.busy = true; GT.said = null; drawGate()
-  const r = await engine.askGate(kind)
-  GT.busy = false; GT.said = { text: r.unsaved ? '' : r.text, of: gateKey(gateHere()) } // a stop that was not saved is said by the group itself
+  GT.busy = true; drawGate()
+  await engine.readGate()
+  GT.busy = false; drawGate()
+  const p = holdPress(gateHere())
+  if (p?.act === 'vpn') askGate('vpn', p); else if (p?.act === 'set') chooseVpn(true)
+}
+/** quiet: what failed is said by the caller. -> its words, '' when it was done */
+async function askGate (kind, more, quiet = false) {
+  if (GT.busy) return GATE_TEXT.busyHere
+  const long = kind === 'proxy' // up to 45 s, and all torrent traffic can be stopped meanwhile: only its form waits
+  if (!long) GT.busy = true
+  GT.said = null; drawGate()
+  const r = await engine.askGate(kind, more)
+  if (!long) GT.busy = false
+  GT.said = { text: r.unsaved ? '' : r.text, of: gateKey(gateHere()) } // a stop that was not saved is said by the group itself
   drawGate()
-  if (r.text) return toast(r.text, 'bad')
-  if (kind !== 'hint') toast(kind === 'stop' ? GATE_TEXT.nowStopped : gateClosed()?.text ?? GATE_TEXT.nowOn)
+  if (r.text) { if (!quiet) toast(r.text, 'bad') } else if (kind !== 'hint') toast(gateDone(kind, gateHere()))
+  return r.text
+}
+/** A sheet that follows the bridge while it is open. parts(close): what is in it, or null: nothing any more. key: what a redraw depends on. */
+function gateSheet (key, parts) {
+  const box = h('div', { data: { pad: 'no' } }); let drawn = null
+  const draw = () => {
+    const now = JSON.stringify([key(), GT.busy]); if (now === drawn) return
+    drawn = now
+    const k = box.contains(document.activeElement) && document.activeElement.dataset.k
+    const inside = parts(() => close())
+    if (!inside) return close?.()
+    box.replaceChildren(...inside.filter(Boolean))
+    if (k) (box.querySelector(`[data-k="${k}"]`) || box.querySelector('button'))?.focus()
+  }
+  let close = null; draw()
+  if (!box.firstChild) return
+  close = modal(box) // once it is filled: it takes its name and the first button from there
+  GT.sheet = draw
+  box.closest('.dlg').addEventListener('closed', () => { if (GT.sheet === draw) GT.sheet = null })
+}
+const sheetHead = text => h('h3', { id: 'gate-sheet-h' }, text)
+const sheetClose = close => h('button', { class: 'btn sm sec', type: 'button', data: { k: 'gate-close' }, onclick: close }, 'close')
+/** Which connection to hold to. A press on one is the answer. */
+function chooseVpn (fresh = false) {
+  const look = async () => { if (GT.busy) return; GT.busy = true; drawGate(); await engine.readGate(); GT.busy = false; drawGate() }
+  gateSheet(() => choiceOf(gateHere()), close => {
+    const c = choiceOf(gateHere()); if (!c) return null
+    const busy = GT.busy ? 'true' : null
+    return [sheetHead(GATE_TEXT.choose), h('p', { role: 'status' }, c.text),
+      c.list.length > 0 && h('ul', { class: 'gate-list' }, c.list.map(o => h('li', {}, h('span', {}, h('b', {}, o.name), o.text && h('small', {}, o.text)),
+        o.can && h('button', { class: 'btn sm', type: 'button', 'aria-disabled': busy, 'aria-label': `${GATE_TEXT.holdTo}: ${o.name}`, data: { k: 'gate-to-' + o.id }, onclick: () => { if (GT.busy) return; close(); askGate('vpn', o) } }, GATE_TEXT.holdTo)))),
+      h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, sheetClose(close), h('button', { class: 'btn sm sec', type: 'button', 'aria-disabled': busy, data: { k: 'gate-look' }, onclick: look }, GATE_TEXT.look)))]
+  })
+  if (!fresh) look()
+}
+/** The proxy's form. The password is taken out of its field as it is sent, and nothing keeps it. */
+function proxyForm () {
+  const was = gateHere()?.proxy; let busy = false; let open = true
+  const input = (label, name, value, more) => { const el = h('input', { name, value, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', data: { pad: 'no' }, ...more }); return [el, h('label', { class: 'field' }, h('span', {}, label), el)] }
+  const [host, hostRow] = input('address', 'proxy-host', was?.host ?? '', { placeholder: 'proxy.example.org' })
+  const [port, portRow] = input('port', 'proxy-port', String(was?.port ?? 1080), { inputmode: 'numeric' })
+  const [user, userRow] = input('name', 'proxy-user', '', { placeholder: 'if it wants a login' })
+  const [pass, passRow] = input('password', 'proxy-pass', '', { type: 'password', autocomplete: 'new-password' })
+  const msg = h('p', { class: 'small gate-msg', role: 'status' })
+  const say = (text, bad = false) => { msg.classList.toggle('bad', bad); setText(msg, text) }
+  const go = async test => {
+    if (busy) return
+    const typed = { host: host.value, port: port.value, user: user.value, pass: pass.value }
+    const { error } = askBody('proxy', typed); if (error) return say(error, true)
+    pass.value = ''; busy = true
+    for (const b of buttons) b.setAttribute('aria-disabled', 'true')
+    say(GATE_TEXT.proxyTrying)
+    const r = test ? await engine.tryProxy(typed) : await askGate('proxy', typed, true).then(text => ({ ok: !text, text }))
+    typed.pass = ''; busy = false
+    for (const b of buttons) b.removeAttribute('aria-disabled')
+    if (!open) { if (r.text) toast(r.text, r.ok ? '' : 'bad') } else if (!test && r.ok) close(); else say(r.text + (user.value ? ' ' + GATE_TEXT.passAgain : ''), !r.ok)
+  }
+  const buttons = [h('button', { class: 'btn sm sec', type: 'button', onclick: () => go(true) }, GATE_TEXT.proxyTest), h('button', { class: 'btn sm', type: 'submit' }, GATE_TEXT.proxyUse)]
+  const form = h('form', { autocomplete: 'off', data: { pad: 'no' }, onsubmit: ev => { ev.preventDefault(); go(false) } },
+    h('h3', {}, GATE_TEXT.proxyHead), h('p', {}, GATE_TEXT.proxyNone),
+    shownPresets().map(p => h('p', { class: 'small' }, h('button', { class: 'link', type: 'button', onclick: () => { host.value = p.host; port.value = p.port; user.focus() } }, p.name), ' ', p.words)),
+    hostRow, portRow, userRow, passRow,
+    was?.auth && h('p', { class: 'small' }, GATE_TEXT.proxyAuth), h('p', { class: 'small' }, GATE_TEXT.proxyLogin, ' ', GATE_TEXT.proxyHow), msg,
+    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), buttons)))
+  const close = modal(form)
+  form.closest('.dlg').addEventListener('closed', () => { open = false; pass.value = '' })
+  host.focus()
 }
 /** Under "fetching now". */
 function gateLine () {
   const r = gateRow('stop')
   return r && h('div', { class: 'nowgate' }, h('p', { class: 'small' }, r.text), gateButtons(r.acts, 'now'))
 }
+// It shows what the bridge says, so it turns only once that has done it
+const gateSwitch = r => h('label', { class: 'opt', for: 'gate-hold' },
+  h('input', { id: 'gate-hold', type: 'checkbox', checked: r.on || null, disabled: r.locked || null, 'aria-disabled': GT.busy ? 'true' : null, data: { k: 'gate-hold', pad: 'no' }, 'aria-describedby': 'gate-hold-n', onclick: ev => { ev.preventDefault(); if (!GT.busy) gateAct(r.on ? 'off' : 'vpn') } }), r.label)
+// the owner connected the VPN in its own program and comes back
+addEventListener('focus', () => { const g = gateHere(); if (g?.can.vpn && g.editable && !GT.busy && document.getElementById('gate-group')) engine.readGate() })
 /** The group in the settings' tab "network". */
 function gateGroup () {
-  const m = gateRows(); const said = stillSaid(GT.said, gateHere())
+  const g = gateHere(); if (!g) GT.read = false; else if (g.can.vpn && g.editable && !g.offer && !g.silent && !GT.read) { GT.read = true; engine.readGate() }
+  const m = gateModel(g); const said = stillSaid(GT.said, gateHere())
   if (!m?.rows.length) return null
   return h('fieldset', { class: 'bgroup', id: 'gate-group', tabindex: '-1', data: { pad: 'no' } }, h('legend', {}, 'torrent traffic'),
-    m.rows.map(r => h('div', { class: 'bfield' }, h('span', {}, r.label), h('small', {}, r.text, r.k === 'stop' && [' ', docsLink('more', 'bridge', 'stopping-all-torrent-traffic', 'gate-more')]), r.acts.length > 0 && h('p', {}, gateButtons(r.acts, 'set')))),
+    m.rows.map(r => h('div', { class: 'bfield' }, r.k === 'hold' ? gateSwitch(r) : h('span', {}, r.label), h('small', { id: `gate-${r.k}-n` }, r.text, r.k === 'stop' && [' ', docsLink('more', 'bridge', 'stopping-all-torrent-traffic', 'gate-more')]), r.acts.length > 0 && h('p', {}, gateButtons(r.acts, 'set')))),
     said && h('p', { class: 'small bad' }, said), m.note && h('p', { class: 'small' }, m.note))
 }
 // The mark's sheet: what holds back, why, and what may be pressed. It follows the bridge while it is open.
-$('#gate-mark').onclick = () => {
-  const head = h('h3', {}); const text = h('p', {}); const acts = h('span', { class: 'acts' })
-  const no = h('button', { class: 'btn sm sec', type: 'button', data: { pad: 'no' }, onclick: () => close() }, 'close')
-  let drawn = null
-  const draw = () => {
-    const mark = markOf(gateHere())
-    if (!mark) return close()
-    const now = JSON.stringify([mark, GT.busy])
-    if (now === drawn) return
-    drawn = now
-    const k = acts.contains(document.activeElement) && document.activeElement.dataset.k
-    setText(head, mark.word); setText(text, mark.text)
-    acts.replaceChildren(no, ...gateButtons(mark.acts, 'sheet'))
-    if (k) (acts.querySelector(`[data-k="${k}"]`) || no).focus()
-  }
-  const close = modal(head, text, h('div', { class: 'foot wraps', data: { pad: 'no' } }, h('a', { class: 'link', href: href.network(), onclick: ev => { ev.preventDefault(); close(); gateAct('more') } }, 'network settings'), acts))
-  GT.sheet = draw
-  head.closest('.dlg').addEventListener('closed', () => { if (GT.sheet === draw) GT.sheet = null })
-  draw()
-}
+$('#gate-mark').onclick = () => gateSheet(() => markOf(gateHere()), close => {
+  const mark = markOf(gateHere()); if (!mark) return null
+  return [sheetHead(mark.word), h('p', { role: 'status' }, mark.text), mark.acts.some(a => a.id === 'off') && h('p', { class: 'small' }, GATE_TEXT.withoutSays),
+    h('div', { class: 'foot wraps' }, h('a', { class: 'link', href: href.network(), data: { k: 'gate-settings' }, onclick: ev => { ev.preventDefault(); close(); gateAct('more') } }, 'network settings'), h('span', { class: 'acts' }, sheetClose(close), gateButtons(mark.acts, 'sheet')))]
+})
 function drawGate () {
   header({ gate: markOf(gateHere()) }); GT.sheet?.()
   drawGateNote(); drawNow()

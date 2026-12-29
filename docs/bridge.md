@@ -172,6 +172,31 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
 
+### Torrents only through a VPN
+
+On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.
+
+- **only use torrents through my VPN**: connect your VPN in its own program, then turn this on. With one VPN connected Mote holds to it at once. With several, or when what is connected does not look like a VPN, it asks which connection you mean.
+- Torrents and plugin requests then connect only through that connection. When it is off they stop, and go on by themselves when it is back. What is on your disk still plays.
+- Mote uses IPv4 only while it holds to a VPN. A VPN that carries IPv6 only cannot be chosen.
+- If Mote finds no name server through the VPN, it says so: trackers with names are then not asked, so fewer torrents start.
+- **start again now** appears when the bridge has to start again to hold to the VPN. It does so by itself after a while too.
+- Mote cannot check what the VPN does with your traffic.
+- Turning it off sends torrents over your computer's normal connection again, at once.
+
+### Torrents through a proxy
+
+Also under **torrent traffic**, and only beside a bridge that can do it. A VPN or a proxy, not both: turn one off to use the other.
+
+- **set a proxy** takes the address and port of a SOCKS5 proxy, and a name and password if it wants a login. Where your provider gives a numeric address, use that: the name of a proxy is looked up over your normal connection.
+- **use it** tries the proxy first, which can take 45 seconds. It is used only if it answers, takes the login, and is not caught opening https connections. **only test it** does the same and changes nothing.
+- For the check the bridge connects to `mote.watch` and `one.one.one.one` through the proxy. "Not caught tampering" is all that says: whoever runs the proxy still sees what passes, and SOCKS5 does not encrypt.
+- If a later check fails, torrents stop. **check again** asks once more; **choose another** and **turn off** are beside it. The cause may also be a network or a program on the way.
+- The bridge keeps the login and never gives it back. The page forgets the password as soon as it is sent, so type it again to try again or to change the proxy. After **turn off** the bridge no longer keeps the login.
+- With a proxy Mote finds peers through fewer ways, so fewer torrents start.
+
+Only a browser on the bridge's own computer can change either. Another device sees how it stands.
+
 ### Finding peers
 
 - **dht**: finds peers without trackers. Most torrents need it. On by default. Applies at restart.

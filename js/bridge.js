@@ -10,7 +10,7 @@ import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 import { HOST, HOST_TEXT } from './host.js'
 import { refuses as refusesPage } from './oldbridge.js'
 import { isPairing } from './pairlink.js'
-import { gateMemory, gateWatch, gateOf, holdSeen, askBody, askFailed, wasDone, GATE_KEY } from './gate.js'
+import { gateMemory, gateWatch, gateOf, holdSeen, askBody, askFailed, wasDone, triedWords, codeWords, GATE_KEY } from './gate.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
@@ -398,28 +398,45 @@ export const state = signal => askState(signal && { signal })
 // A known torrent's trackers added from a magnet: nothing loaded or started (bridge 0.7.3: an older
 // one would add the magnet like any other, so the page asks only a bridge that has it)
 export const addTrackers = magnet => post(magnet, false, '?trackers=1').then(() => true, () => false)
+const TRY_MS = 60000 // the bridge tries a proxy for up to 45 s
+// The bridge's error in its own words: { error: a word, or '' }, with what it says beside it.
+function saidIn (e) { try { const x = JSON.parse(e.message); return { ...x, error: typeof x.error === 'string' ? x.error : '' } } catch { return { error: '' } } }
 // This bridge: version, uptime, traffic, directories and settings (404 from bridges before 0.5).
 const askInfo = withGate('/bridge')
 export const info = () => askInfo()
 /**
- * A change of the gate. kind: as in gate.js askBody. What the bridge answers is the gate from then on; when it does not do it, or says
+ * A change of the gate. kind, more: as in gate.js askBody (what cannot be sent is not: its words come back). What the bridge answers is the gate from then on; when it does not do it, or says
  * nothing, the gate is read afresh, so that nobody has to guess. -> { text, unsaved }: '' when it was done (gate.js askFailed).
  */
-export async function askGate (kind) {
+export async function askGate (kind, more) {
+  const { body, error } = askBody(kind, more); if (error) return { text: error, unsaved: false }
+  const was = watch.now()
   const mine = connection; const take = watch.begin()
   const heard = got => { if (mine === connection) { hearGate(got); take(got) } return got }
   try {
-    const got = await call('/gate', json(askBody(kind).body))
-    if (!wasDone(kind, gateOf({ gate: got }))) throw new Error('') // an answer that does not say it was done is no better than none
+    const got = await call('/gate', { ...json(body), ...(kind === 'proxy' && { signal: AbortSignal.timeout(TRY_MS) }) })
+    if (!wasDone(kind, gateOf({ gate: got }), more)) throw new Error('') // an answer that does not say it was done is no better than none
     heard(got); return { text: '', unsaved: false }
   } catch (e) {
-    let code = ''; try { code = JSON.parse(e.message).error } catch { /* no word of the bridge's */ }
+    const tried = saidIn(e); const code = tried.error
     const again = watch.begin(); let got = null
     try { got = await call('/gate'); if (mine === connection) { hearGate(got); again(got) } } catch { /* it does not answer */ }
-    const r = askFailed(kind, { code, gate: gateOf({ gate: got }) })
+    const r = askFailed(kind, { code, gate: gateOf({ gate: got }), was, more, tried })
     if (r.unsaved && mine === connection) watch.unsaved()
     return r
   }
+}
+/** Tries a proxy out and changes nothing. more: as in askBody('proxy'). -> { ok, text } */
+export async function tryProxy (more) {
+  const { body, error } = askBody('proxy', more); if (error) return { ok: false, text: error }
+  try { return triedWords(await call('/gate/test', { ...json(body), method: 'POST', signal: AbortSignal.timeout(TRY_MS) })) } catch (e) {
+    return { ok: false, text: codeWords(saidIn(e).error) }
+  }
+}
+/** The gate read afresh: which connections it could be held to now. Without an answer what is shown stays. */
+export async function readGate () {
+  const mine = connection; const take = watch.begin()
+  try { const got = await call('/gate'); if (mine === connection) { hearGate(got); take(got) } } catch { /* as it was */ }
 }
 export const saveSettings = patch => call('/settings', json(patch))
 export const restart = () => call('/restart', { method: 'POST' })
