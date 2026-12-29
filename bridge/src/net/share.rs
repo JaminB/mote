@@ -37,6 +37,8 @@ pub struct Is {
     pub private: bool,
     /// Its torrent has a tracker that is not on Mote's public list.
     pub tracker: bool,
+    /// Nobody can tell whether it has one.
+    pub untold: bool,
     /// The page named it as music, and its ending is one of music.
     pub music: bool,
     /// All of it is here and was checked.
@@ -55,6 +57,7 @@ pub struct Is {
 pub enum Why {
     Private,
     Tracker,
+    Untold,
     Other,
     Part,
     Asked,
@@ -67,6 +70,7 @@ impl Why {
         match self {
             Why::Private => "private",
             Why::Tracker => "tracker",
+            Why::Untold => "untold",
             Why::Other => "other",
             Why::Part => "part",
             Why::Asked => "asked",
@@ -81,6 +85,7 @@ pub fn shareable(f: &Is) -> Result<(), Why> {
     let no = [
         (f.private, Why::Private),
         (f.tracker, Why::Tracker),
+        (f.untold, Why::Untold),
         (!f.music, Why::Other),
         (!f.whole, Why::Part),
         (!f.fits, Why::Other),
@@ -369,6 +374,7 @@ pub struct Holding {
     pub from: From,
     pub private: bool,
     pub tracker: bool,
+    pub untold: bool,
     pub files: Vec<Its>,
 }
 
@@ -414,6 +420,7 @@ impl List {
                 let mut is = Is {
                     private: t.private,
                     tracker: t.tracker,
+                    untold: t.untold,
                     music: title.is_some(),
                     whole: f.at.is_some(),
                     fits: true,

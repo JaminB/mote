@@ -289,7 +289,9 @@ describe('plugin-page: links from plugins are reduced to hash, name and known tr
     expect(r.trackers).toEqual([KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]])
     expect(r.name).toBe('Name thing')
     expect(r.magnet).not.toMatch(/evil|192\.168|10\.0\.0|ws=|xs=|as=|x\.pe|mt=/)
-    expect(parseMagnet(r.magnet)).toEqual({ hash: HX, name: 'Name thing', trackers: [KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]], webseeds: [] })
+    expect(parseMagnet(r.magnet)).toEqual({ hash: HX, name: 'Name thing', trackers: [KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]], webseeds: [], part: true }) // some were left out
+    expect(reduceMagnet(r.magnet)).toMatchObject({ part: true }) // and that is not lost on the way
+    expect(reduceMagnet('magnet:?xt=urn:btih:' + HX + '&tr=' + encodeURIComponent(KNOWN_TRACKERS[0]))).not.toHaveProperty('part')
   })
   it('caps the name and accepts a bare info-hash; refuses anything else', () => {
     expect(reduceMagnet('magnet:?xt=urn:btih:' + HX + '&dn=' + 'n'.repeat(500)).name).toHaveLength(LINK_NAME_MAX)

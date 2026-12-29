@@ -8,11 +8,23 @@ pub fn private(app: &App, id: Id20) -> bool {
     app.store.private_of(&app.session, id)
 }
 
-/// Has it a tracker that is not on Mote's public list? Such a list may be a closed group's, also without the mark of a private
-/// torrent. One as long as the bridge stores may have lost some.
+/// Has it, or had it, a tracker that is not on Mote's public list? Such a tracker may be a closed group's, also without the mark of a
+/// private torrent. One that is not stored, or that another Mote held back, counts too, and so does a list as long as the bridge
+/// stores, which may have lost some.
 pub fn own_tracker(e: &TorrentEntry) -> bool {
     e.trackers.len() >= crate::netguard::MAX_TRACKERS
         || !e.trackers.iter().all(|t| crate::trackers::is_fallback(t))
+        || e.origin.as_ref().and_then(|o| o.all) == Some(false)
+}
+
+/// Can nobody tell whether it has one?
+pub fn untold(e: &TorrentEntry) -> bool {
+    !e.has_all_trackers()
+}
+
+/// Was this file fetched because another Mote asked for it, and has the owner neither played nor kept it since?
+pub fn asked(e: &TorrentEntry, i: u32) -> bool {
+    e.origin.as_ref().is_none_or(|o| o.asked.contains(&i))
 }
 
 /// Where each file is that is whole: kept, or in the cache with every piece of it checked. `None` for all of them when its info dict
@@ -41,6 +53,7 @@ mod tests {
         let of = |t: Vec<String>| {
             let mut e = entry(vec![]);
             e.trackers = t;
+            e.origin = Some(Origin::default());
             own_tracker(&e)
         };
         assert!(!of(vec![]));
@@ -48,6 +61,19 @@ mod tests {
         let own = "https://tracker.example.org/0123/announce".to_string();
         assert!(of(vec![own.clone()]));
         assert!(of([public, vec![own]].concat()));
+        // one that was not stored, or was held back
+        let told = |all| {
+            let mut e = entry(vec![]);
+            e.origin = Some(Origin {
+                all,
+                ..Origin::default()
+            });
+            (own_tracker(&e), untold(&e))
+        };
+        assert_eq!(told(Some(true)), (false, false));
+        assert_eq!(told(Some(false)), (true, true));
+        assert_eq!(told(None), (false, true));
+        assert!(untold(&entry(vec![])), "no record");
         // the list may have been cut
         let one = crate::trackers::public_list()[0].clone();
         assert!(!of(vec![one.clone(); 31]) && of(vec![one; 32]));

@@ -92,6 +92,40 @@ pub struct TorrentEntry {
         deserialize_with = "lenient"
     )]
     pub seen: Option<crate::health::Seen>,
+    /// What only sharing over a network asks (`net/shared.rs`). `None`: a bridge before 0.11 made or saved this entry, so nobody can
+    /// tell, and nothing of it is shared.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub origin: Option<Origin>,
+}
+
+/// Where a torrent came from, as far as it decides whether strangers may have its music.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    /// Are the stored trackers all that it has? `None`: nobody can tell, as when another Mote gave it, or its id alone. `false`: some
+    /// are held back or were not stored, and that stays, whatever is said later. Never which.
+    pub all: Option<bool>,
+    /// The files another Mote asked for and the owner has neither played nor kept since. The book of requests (`wants.rs`) forgets
+    /// them earlier: when he makes them warm, and when it is lost.
+    pub asked: std::collections::BTreeSet<u32>,
+}
+
+/// What a magnet says about its own trackers, beside them: `part`, some may be missing (from every Mote that is not sure they are
+/// all), or `all`, from the owner's page alone, for one that he brought himself.
+const TOLD: &str = "&x.mote=";
+
+/// `None`: it says nothing, or it names no tracker, as an id alone does.
+pub fn magnet_told(magnet: &str, trackers: usize) -> Option<bool> {
+    let said = |w: &str| magnet.split('&').any(|p| p == format!("{}{w}", &TOLD[1..]));
+    match (said("part"), said("all")) {
+        (true, _) => Some(false),
+        (false, true) if trackers > 0 => Some(true),
+        _ => None,
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -942,11 +976,31 @@ fn pct(s: &str) -> String {
 impl TorrentEntry {
     /// The magnet anyone may see: the shareable trackers only (`netguard::tracker_shareable`).
     pub fn public_magnet(&self, hash: &str) -> String {
-        build_magnet(
-            hash,
-            &self.name,
-            &crate::netguard::shareable_trackers(&self.trackers),
-        )
+        let open = crate::netguard::shareable_trackers(&self.trackers);
+        let mut m = build_magnet(hash, &self.name, &open);
+        if open.len() < self.trackers.len() || !self.has_all_trackers() {
+            m += TOLD;
+            m += "part";
+        }
+        m
+    }
+
+    /// Is it certain that no tracker is missing here? A list as long as the bridge stores may have been cut.
+    pub fn has_all_trackers(&self) -> bool {
+        let all = self.origin.as_ref().and_then(|o| o.all) == Some(true);
+        all && self.trackers.len() < crate::netguard::MAX_TRACKERS
+    }
+
+    /// It was added (again), and `all` was said of its trackers. An entry without a record gets one that takes every file for asked
+    /// but those the owner keeps: who brought them is not known any more.
+    pub fn tell(&mut self, all: Option<bool>) {
+        let files = self.files.iter().enumerate();
+        let not_his = files.filter(|(_, f)| f.kept.is_none() && f.mode != Mode::Keep);
+        let asked = not_his.map(|(i, _)| i as u32).collect();
+        let o = self.origin.get_or_insert(Origin { all: None, asked });
+        if o.all != Some(false) {
+            o.all = all.or(o.all);
+        }
     }
 
     /// The magnet with every tracker as given: for the owner's own page only.
@@ -1012,6 +1066,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_is_not_known_of_the_trackers_is_said_and_stays_so() {
+        let mut e = leak::entry();
+        let said = |e: &TorrentEntry| {
+            let m = e.public_magnet(leak::HASH);
+            leak::assert_public(&m);
+            (magnet_told(&m, 3), m.contains("x.mote=part"))
+        };
+        assert_eq!(said(&e), (Some(false), true), "no record");
+        e.tell(Some(true));
+        assert_eq!(said(&e), (Some(false), true), "some are held back");
+        e.trackers = leak::PUBLIC.map(String::from).to_vec();
+        assert_eq!(said(&e), (None, false));
+        e.tell(None);
+        assert!(e.has_all_trackers(), "an id alone takes nothing back");
+        e.tell(Some(false));
+        e.tell(Some(true));
+        assert!(!e.has_all_trackers());
+        assert_eq!(said(&e), (Some(false), true));
+        assert!(!e.original_magnet(leak::HASH).contains("x.mote"));
+
+        let m = |w: &str| format!("magnet:?xt=urn:btih:{}&tr=x{w}", leak::HASH);
+        assert_eq!(magnet_told(&m(""), 1), None);
+        assert_eq!(magnet_told(&m("&x.mote=all"), 1), Some(true));
+        assert_eq!(magnet_told(&m("&x.mote=all"), 0), None);
+        assert_eq!(magnet_told(&m("&x.mote=all&x.mote=part"), 1), Some(false));
+        assert_eq!(magnet_told(&m("%26x.mote=all"), 1), None);
+        let m = librqbit::Magnet::parse(&m("&x.mote=part")).unwrap();
+        assert_eq!(m.trackers, ["x"]);
+    }
+
+    #[test]
+    fn an_entry_without_a_record_counts_as_asked_for_but_what_is_kept() {
+        let mut e = entry();
+        e.files.push(FileEntry {
+            mode: Mode::Stream,
+            kept: None,
+            ..e.files[0].clone()
+        });
+        let text = serde_json::to_string(&e).unwrap();
+        assert!(!text.contains("origin"));
+        e.tell(Some(true));
+        assert_eq!(e.origin.as_ref().unwrap().asked, [1].into());
+        let text = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<TorrentEntry>(&text).unwrap(), e);
+        // one that makes no sense, or a newer one, is none
+        let text = text.replace("\"all\":true", "\"all\":true,\"new\":1");
+        assert_eq!(
+            serde_json::from_str::<TorrentEntry>(&text).unwrap().origin,
+            None
+        );
+    }
+
     fn entry() -> TorrentEntry {
         TorrentEntry {
             name: "Sintel".into(),
@@ -1029,6 +1136,7 @@ mod tests {
             added: 1,
             cached: true,
             seen: None,
+            origin: None,
         }
     }
 
@@ -2388,6 +2496,7 @@ pub(crate) mod leak {
             added: 1,
             cached: false,
             seen: None,
+            origin: None,
         }
     }
     /// Nothing private in `text`, and every public tracker there.

@@ -265,7 +265,7 @@ function checkTorrent (t) {
   const m = own(t, 'magnet') && typeof t.magnet === 'string' && t.magnet.length <= 8192 ? parseMagnet(t.magnet) : null
   const trackers = m && m.hash === hash ? m.trackers.filter(x => typeof x === 'string' && x.length <= 512).slice(0, 32) : []
   const added = own(t, 'added') && count(t.added) ? t.added : 0
-  return { infoHash: hash, name, added, trackers, files, size, cut }
+  return { infoHash: hash, name, added, trackers, files, size, cut, ...(m?.part && { part: true }) }
 }
 
 /**
@@ -282,7 +282,8 @@ export function entryOf (t, trackers = t.trackers || []) {
     tr: trackers,
     added: t.added,
     // only some of its files were kept: never stored as its file list (the torrent's own metadata is)
-    cut: !!t.cut
+    cut: !!t.cut,
+    ...(t.part && { part: true })
   }
 }
 

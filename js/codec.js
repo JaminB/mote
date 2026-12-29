@@ -95,13 +95,23 @@ export function parseMagnet (uri) {
   else if (/^[a-z2-7]{32}$/i.test(h)) h = base32ToHex(h)
   else return null
   if (!h) return null
-  return { hash: h, name: q.get('dn') || '', trackers: q.getAll('tr'), webseeds: q.getAll('ws') }
+  // some of its trackers may be missing: the Mote it is from said so, or it numbers them (tr.1=), which nobody here reads
+  const part = q.getAll('x.mote').includes('part') || [...q.keys()].some(k => k !== 'tr' && /^tr(\.\d+)?$/i.test(k))
+  return { hash: h, name: q.get('dn') || '', trackers: q.getAll('tr'), webseeds: q.getAll('ws'), ...(part && { part }) }
 }
 
-export function buildMagnet ({ hash, name, trackers = [] }) {
+/**
+ * What a link of the user's own (or a plugin's) says about its trackers, for the bridge, which shares no music of a torrent that may
+ * have had others: 'all' of them are there, 'part', or '' when nobody can tell, as with an info-hash alone.
+ */
+export const trackersTold = m => m.part ? 'part' : m.trackers.length ? 'all' : ''
+
+// told: 'all' or 'part' (trackersTold). 'all' is for the user's own bridge only.
+export function buildMagnet ({ hash, name, trackers = [], told = '' }) {
   let m = 'magnet:?xt=urn:btih:' + hash
   if (name) m += '&dn=' + encodeURIComponent(name)
   for (const t of trackers) m += '&tr=' + encodeURIComponent(t)
+  if (told) m += '&x.mote=' + told
   return m
 }
 

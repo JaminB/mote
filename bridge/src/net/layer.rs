@@ -672,6 +672,7 @@ impl Net {
             from: From::Net(i.net.clone(), i.source.clone(), i.folder.clone()),
             private: false,
             tracker: false,
+            untold: false,
             files: i.files.iter().enumerate().map(one).collect(),
         })
     }

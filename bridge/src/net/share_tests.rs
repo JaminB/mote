@@ -33,6 +33,7 @@ fn torrent(dir: &Path, h: &str, names: &[&str]) -> Holding {
         from: From::Torrent,
         private: false,
         tracker: false,
+        untold: false,
         files: names.iter().map(one).collect(),
     }
 }

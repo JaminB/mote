@@ -35,16 +35,17 @@ pub fn join(to: Router<Arc<App>>) -> Router<Arc<App>> {
         .route("/{token}/net/shared/{h}/{i}", put(file).layer(small()))
 }
 
-/// Is this file here because another Mote asked for it, and has the owner neither played nor kept it since? A book of requests that is
-/// there and could not be read: nobody can tell, so yes.
-fn asked(app: &App, id: &Id20, i: u32) -> bool {
-    match &app.wants {
-        Some(w) => w.read(|w| w.marked(id, Some(i))),
-        None => {
-            let book = app.store.dirs.data.join("wants.json");
-            !matches!(book.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+/// Is this file here because another Mote asked for it, and has the owner neither played nor kept it since? By the index, and beside it
+/// by the book of requests: one that is there and could not be read says yes.
+fn asked(app: &App, e: &TorrentEntry, id: &Id20, i: u32) -> bool {
+    crate::store::shared::asked(e, i)
+        || match &app.wants {
+            Some(w) => w.read(|w| w.marked(id, Some(i))),
+            None => {
+                let book = app.store.dirs.data.join("wants.json");
+                !matches!(book.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            }
         }
-    }
 }
 
 /// `look`: find out which files are whole. Only for one that may be shared at all.
@@ -55,7 +56,8 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
     }
     let private = crate::store::shared::private(app, id);
     let tracker = crate::store::shared::own_tracker(e);
-    let mut at = match look && !private && !tracker {
+    let untold = crate::store::shared::untold(e);
+    let mut at = match look && !private && !tracker && !untold {
         true => crate::store::shared::whole_files(&app.store, id, |id| {
             crate::store::session_bits(&app.session, id)
         }),
@@ -66,13 +68,14 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
         name: f.path.rsplit('/').next().unwrap_or("").into(),
         length: f.length,
         at,
-        asked: asked(app, &id, i as u32),
+        asked: asked(app, e, &id, i as u32),
     };
     Some(Holding {
         h: h.into(),
         from: From::Torrent,
         private,
         tracker,
+        untold,
         files: e.files.iter().zip(at).enumerate().map(one).collect(),
     })
 }

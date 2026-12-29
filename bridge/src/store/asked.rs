@@ -70,6 +70,49 @@ pub(super) fn asked_view(app: &App, hx: &str) -> Option<(Vec<u32>, Value)> {
 /// The owner plays a file.
 pub fn played(app: &App, hx: &str, file: usize) {
     taken_over(app, hx, Some(&[file]));
+    his(app, hx, &[file]);
+}
+
+/// The owner plays or keeps these files. Only then may others have what was fetched for another Mote (`Origin::asked`): to warm it, or
+/// to add its torrent, is not enough.
+pub(super) fn his(app: &App, hx: &str, files: &[usize]) {
+    let gone = {
+        let mut idx = app.store.index.lock().unwrap();
+        let Some(o) = idx.torrents.get_mut(hx).and_then(|e| e.origin.as_mut()) else {
+            return;
+        };
+        let was = o.asked.len();
+        o.asked.retain(|i| !files.contains(&(*i as usize)));
+        o.asked.len() < was
+    };
+    if gone {
+        app.store.mark_dirty();
+    }
+}
+
+/// Writes what the book has marked as asked for into the index, where it stays until `his`. Before a file is fetched for a request,
+/// and at a start before the book is settled, which in doubt says that something is the owner's.
+pub fn note(app: &App, host: &Host, ids: impl IntoIterator<Item = Id20>) {
+    let mut new = false;
+    for id in ids {
+        let hx = hex(id);
+        let n = app.store.entry(&hx).map_or(0, |e| e.files.len() as u32);
+        // read first: whoever has the book's lock may ask for the index's
+        let all = host.read(|w| {
+            let of = (0..n).filter(|i| w.marked(&id, Some(*i)));
+            of.collect::<Vec<_>>()
+        });
+        let mut idx = app.store.index.lock().unwrap();
+        // without a record nothing of it is shared
+        if let Some(o) = idx.torrents.get_mut(&hx).and_then(|e| e.origin.as_mut()) {
+            let was = o.asked.len();
+            o.asked.extend(all);
+            new |= o.asked.len() > was;
+        }
+    }
+    if new {
+        app.store.mark_dirty();
+    }
 }
 
 /// The data of a torrent is gone.
@@ -753,7 +796,7 @@ async fn from_peers(app: &App, l: &Line) -> Option<Found> {
         _ = level.wait_for(|l| l.asked_waits()) => return None,
         _ = &mut stop => return None,
     };
-    let (info, _) = split_torrent(&lr.torrent_bytes).ok()?;
+    let (info, ..) = split_torrent(&lr.torrent_bytes).ok()?;
     info_usable(&info, l.hash)?;
     Some(Found {
         info,
@@ -972,13 +1015,16 @@ async fn begin(app: &App, host: &Host, l: &Line, found: Option<&Found>) {
             Ok(Ok(Next::Fetch { .. })) => {
                 if let Some(f) = new {
                     logln!("Asked downloads: {hx} begins");
-                    if let Err(e) = register(app, f.info.clone(), vec![], f.peers.clone()).await {
+                    if let Err(e) =
+                        register(app, f.info.clone(), vec![], None, f.peers.clone()).await
+                    {
                         elogln!("cache: adding {hx}: {}", e.logged());
                         host.must(&app.store, |w| w.fail(&l.rid, Why::NoDetails));
                         return;
                     }
                     host.save(&app.store); // its last use, as `settle` compares it
                 }
+                note(app, host, [id]);
                 warm(app, host).await;
                 return;
             }
@@ -1068,7 +1114,10 @@ mod tests {
             1
         );
         assert_eq!((n("list_magnet("), n("register(")), (1, 1));
-        assert_eq!(n("register(app,f.info.clone(),vec![],f.peers.clone())"), 1);
+        assert_eq!(
+            n("register(app,f.info.clone(),vec![],None,f.peers.clone())"),
+            1
+        );
         assert_eq!(n(".mode=Mode::"), 2);
         assert_eq!((n(".mode=Mode::Warm;"), n(".mode=Mode::Stream)")), (1, 1));
         assert!(!code.contains(".kept=") && !code.contains(".held="));
@@ -1711,6 +1760,66 @@ mod tests {
                 [Mode::Stream, Mode::Warm],
                 "his from then on"
             );
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// What others may have of it over a network is another question than whose it is in the cache.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn for_sharing_only_playing_and_keeping_make_it_the_owners() {
+            let (d, app) = app("origin", 1 << 30).await;
+            let (a, b) = (vec![1u8; 40 * KB], vec![2u8; 60 * KB]);
+            let c = vec![3u8; 50 * KB];
+            let files = [
+                ("a.mp3", a.clone()),
+                ("b.mp3", b.clone()),
+                ("c.mp3", c.clone()),
+            ];
+            let (info, id) = info_of(&d, &files);
+            let hx = hex(id);
+            let is = || {
+                let o = app.store.entry(&hx).unwrap().origin.unwrap();
+                (o.all, o.asked.into_iter().collect::<Vec<_>>())
+            };
+            owns(&app, &info, &[("a.mp3", &a)]).await;
+            assert_eq!(is(), (Some(true), vec![]));
+            asks(&app, A, id, json!([1, 2])).await;
+            turn(&app, &[&info]).await;
+            assert_eq!(is().1, [1, 2]);
+            // warm, and added again: his in the cache, and no more than that
+            set_mode(&app, &hx, None, Mode::Warm).await.unwrap();
+            taken_over(&app, &hx, None);
+            assert!(!host(&app).read(|w| w.marked(&id, None)));
+            assert_eq!(is().1, [1, 2]);
+            played(&app, &hx, 0);
+            assert_eq!(is().1, [1, 2]);
+            played(&app, &hx, 1);
+            assert_eq!(is().1, [2]);
+            set_mode(&app, &hx, Some(2), Mode::Keep).await.unwrap();
+            assert_eq!(is().1, Vec::<u32>::new());
+
+            // one that came for another Mote alone, and a crash before the index was written
+            let (info, id) = info_of(&d, &[("d.mp3", a.clone()), ("e.mp3", b.clone())]);
+            let hx = hex(id);
+            asks(&app, A, id, json!([0])).await;
+            turn(&app, &[&info]).await;
+            let entry = |with: &dyn Fn(&mut TorrentEntry)| {
+                let mut i = app.store.index.lock().unwrap();
+                let e = i.torrents.get_mut(&hx).unwrap();
+                with(e);
+                e.origin.clone().unwrap()
+            };
+            let o = entry(&|_| ());
+            assert_eq!((o.all, o.asked), (None, [0, 1].into()), "by its id alone");
+            // played just before the crash: for the cache all of it is the owner's now
+            entry(&|e| {
+                e.last_used += 7;
+                e.origin.as_mut().unwrap().asked.clear();
+            });
+            host(&app).save(&app.store);
+            entry(&|e| e.last_used += 7);
+            let again = Host::load(&d.join("index"), now()).unwrap();
+            note(&app, &again, [id]);
+            assert_eq!(entry(&|_| ()).asked, [0, 1].into());
             let _ = std::fs::remove_dir_all(&d);
         }
 

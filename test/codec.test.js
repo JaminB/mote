@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet,
+  b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet, trackersTold,
   encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS,
   libraryTrackers, LIBRARY_TRACKERS_MAX, shareTrackers
 } from '../js/codec.js'
@@ -56,6 +56,15 @@ describe('buildMagnet', () => {
   it('round-trips through parseMagnet', () => {
     const m = buildMagnet({ hash: HASH, name: 'A B&C', trackers: ['udp://t:1/announce'] })
     expect(parseMagnet(m)).toMatchObject({ hash: HASH, name: 'A B&C', trackers: ['udp://t:1/announce'] })
+  })
+  it('says whether trackers may be missing, and reads it again', () => {
+    const m = told => parseMagnet(buildMagnet({ hash: HASH, trackers: ['udp://t:1'], told }))
+    expect(m('part')).toMatchObject({ part: true, trackers: ['udp://t:1'] })
+    expect(trackersTold(m('part'))).toBe('part')
+    expect(m('')).not.toHaveProperty('part')
+    expect(trackersTold(m(''))).toBe('all')
+    expect(trackersTold(parseMagnet('magnet:?xt=urn:btih:' + HASH))).toBe('') // an id alone says nothing
+    expect(trackersTold(parseMagnet('magnet:?xt=urn:btih:' + HASH + '&tr=a&tr.1=b'))).toBe('part')
   })
   it('omits name and trackers when absent', () => expect(buildMagnet({ hash: HASH })).toBe(`magnet:?xt=urn:btih:${HASH}`))
 })
