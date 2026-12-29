@@ -697,6 +697,13 @@ pub fn attempts(ip: Ipv4Addr, alt: Option<Ipv4Addr>, tailscale: Option<bool>) ->
     }
 }
 
+/// The same addresses, with the one that answered last in this run before the other: an address that is off costs
+/// `CONNECT_TIMEOUT` each time. It adds none that `attempts` left out.
+fn answered_first(mut addrs: Vec<Ipv4Addr>, last: Option<Ipv4Addr>) -> Vec<Ipv4Addr> {
+    addrs.sort_by_key(|a| Some(*a) != last);
+    addrs
+}
+
 /// May a link with these addresses be connected? Every one must be of a kind this bridge calls, and
 /// one of them another machine. The other may read like this machine's own: many home networks use the
 /// same numbers. It is then never called (`dest_allowed` at each request).
@@ -850,18 +857,42 @@ async fn sealed_once(
     Ok(plain)
 }
 
-/// One sealed request to download something there (`want_ask.rs`), the way the pair's list goes. `sealed` makes one
-/// for each address, since a counter counts once. -> the request that was answered, the status and the answer as sent.
+/// What a request to download came to (`send_want`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// Sealed for this very request, opened: the status, the words, and the address that gave them.
+    Opened(u16, Vec<u8>, Ipv4Addr),
+    /// 404 or 429 without a seal. Anybody can say that, so it counts only when no address gave a sealed answer.
+    Bare(u16),
+}
+
+/// One request to download there (`want_ask.rs`), over the addresses its list is asked at, `first` (the one that
+/// answered last) before the other. Each address gets a request of its own (`sealed`: its counter goes up). An answer
+/// that does not open for its request ends nothing: at that address may be somebody else, and the other is still asked.
 pub async fn send_want(
     scope: Scope,
     h: &crate::nearby::Host,
     tailscale: Option<bool>,
+    first: Option<Ipv4Addr>,
     sealed: impl Fn() -> Option<(crate::wants::Request, Vec<u8>)>,
     within: Duration,
-) -> Result<(crate::wants::Request, u16, Vec<u8>), RelayErr> {
+) -> Result<Wanted, RelayErr> {
     use crate::nearby::{hex, SEAL_EXTRA};
+    // the best of what came unsealed: 429, then 404, then anything else (0)
+    let bare = std::sync::Mutex::new(None::<u16>);
+    let unsealed = |status: u16| {
+        let s = if status == 429 || status == 404 {
+            status
+        } else {
+            0
+        };
+        let mut b = bare.lock().unwrap();
+        *b = (*b).max(Some(s));
+        RelayErr::Unreachable
+    };
     let ask = |ip| {
         let made = sealed();
+        let unsealed = &unsealed;
         async move {
             if !dest_allowed(scope, ip, h.port) {
                 return Err(RelayErr::Blocked);
@@ -887,15 +918,23 @@ pub async fn send_want(
             let mut out = Vec::new();
             while let Some(c) = res.chunk().await.map_err(|e| transport(&e))? {
                 if out.len() + c.len() > crate::wants::ANSWER_MAX + SEAL_EXTRA {
-                    return Err(RelayErr::BadAnswer);
+                    return Err(unsealed(0));
                 }
                 out.extend_from_slice(&c);
             }
-            Ok((r, status, out))
+            let opened = r.open_answer(&h.secret, status, &out);
+            opened.map(|b| (status, b)).ok_or_else(|| unsealed(status))
         }
     };
-    let ((r, status, out), _) = first_of(&attempts(h.ip, h.alt, tailscale), within, ask).await?;
-    Ok((r, status, out))
+    let addrs = answered_first(attempts(h.ip, h.alt, tailscale), first);
+    let got = first_of(&addrs, within, ask).await;
+    let bare = *bare.lock().unwrap();
+    match (got, bare) {
+        (Ok(((status, b), ip)), _) => Ok(Wanted::Opened(status, b, ip)),
+        (Err(e), None) => Err(e),
+        (Err(_), Some(0)) => Err(RelayErr::BadAnswer),
+        (Err(_), Some(s)) => Ok(Wanted::Bare(s)),
+    }
 }
 
 /// The first address of a kind a bridge gives for itself (`addrs` in its list, the first 4).
@@ -1458,6 +1497,15 @@ mod tests {
         assert!(r.room_for(MOVED, 6));
         assert!(!r.room_for(MOVED, 7));
         assert!(r.room_for(KEY, 7), "an update needs no room");
+    }
+
+    #[test]
+    fn the_address_that_answered_last_goes_first_and_none_is_added() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let (lan, ts) = (ip("192.168.1.20"), ip("100.101.102.103"));
+        assert_eq!(answered_first(vec![ts, lan], Some(lan)), [lan, ts]);
+        assert_eq!(answered_first(vec![ts, lan], None), [ts, lan]);
+        assert_eq!(answered_first(vec![lan], Some(ts)), [lan]);
     }
 
     #[test]

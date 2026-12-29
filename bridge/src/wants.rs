@@ -656,15 +656,8 @@ impl Wants {
     }
 
     /// One `ask` of a pair that may ask. `wait`: the owner wants to be asked each time (the pair's `fetch_ask`).
-    /// The same request again gives the line it has.
+    /// The same request again gives the line it has, and is not counted among its 30 a minute.
     pub fn ask(&mut self, pid: &str, w: Want, known: &Known, wait: bool, now: u64) -> Taken {
-        let asks = self.asks.entry(pid.to_string()).or_default();
-        // a clock that was set back must not lock a device out
-        asks.retain(|at| *at <= now && now - *at < BURST_S);
-        if asks.len() >= BURST {
-            return Taken::Busy(Busy::Burst);
-        }
-        asks.push_back(now);
         let visible = !self.undoing(&w.hash) && !self.hidden_from(Some(pid)).contains(&w.hash);
         // what the pair does not see in its list, the missing question must not tell it either
         let here = known.whole && !known.private && visible;
@@ -678,6 +671,13 @@ impl Wants {
                 return Taken::There(l.rid);
             }
         }
+        let asks = self.asks.entry(pid.to_string()).or_default();
+        // a clock that was set back must not lock a device out
+        asks.retain(|at| *at <= now && now - *at < BURST_S);
+        if asks.len() >= BURST {
+            return Taken::Busy(Busy::Burst);
+        }
+        asks.push_back(now);
         let open = |l: &&Line| l.open();
         let mine = |l: &&Line| l.open() && l.pid == pid;
         let full = self.lines.iter().filter(open).count() >= ALL_OPEN
@@ -2327,18 +2327,22 @@ mod tests {
     #[test]
     fn the_31st_ask_in_a_minute_is_busy_and_says_burst() {
         let mut w = Wants::default();
-        let mut go = |pid, now| w.ask(pid, want(1), &Known::default(), false, now);
-        for _ in 0..30 {
-            listed(go(A, 100));
+        let mut go = |pid, n, now| w.ask(pid, want(n), &Known::default(), false, now);
+        for n in 0..30 {
+            listed(go(A, n, 100));
         }
-        assert_eq!(go(A, 159), Taken::Busy(Busy::Burst));
-        listed(go(B, 159));
-        listed(go(A, 160));
-        for _ in 0..29 {
-            listed(go(A, 160));
+        assert_eq!(go(A, 30, 159), Taken::Busy(Busy::Burst));
+        // what is listed already is no new one, at the limit and before it
+        for n in 0..30 {
+            listed(go(A, n, 159));
         }
-        assert_eq!(go(A, 160), Taken::Busy(Busy::Burst));
-        listed(go(A, 50)); // the clock was set back
+        listed(go(B, 30, 159));
+        for n in 30..60 {
+            listed(go(A, n, 160));
+            listed(go(A, 30, 160));
+        }
+        assert_eq!(go(A, 60, 160), Taken::Busy(Busy::Burst));
+        listed(go(A, 60, 50)); // the clock was set back
     }
 
     #[test]

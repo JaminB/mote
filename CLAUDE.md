@@ -2552,7 +2552,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Download on another Mote (#280): the asked side is there (`wants.rs`, `want_host.rs`, `store/asked.rs`), with the cache's order for what is asked for (`cache.rs`).
   The page gives the permission and shows the requests (`js/wants.js`, `W` in `js/app.js`), only where the events carry `_wants`; run in headless Chrome against a stand-in
   bridge, never with a real one, a phone or a TV remote. The asking side is `want_ask.rs`, `js/there.js` and `TH` in `js/app.js`: offered only where this bridge says `asks` (`/state`, `remotes`) and that Mote's list `fetch`,
-  drawn from that Mote's book, nothing stored. Run on 127.0.0.1 and in headless Chrome against stand-ins, never between two real devices. The runner turns every 2 s and when a request came. Something new counts only
+  drawn from that Mote's book, nothing stored; what it does not take yet is sent on while the page is open (`sendOn`, in memory only). Run on 127.0.0.1 and in headless Chrome against stand-ins, never between two real devices. The runner turns every 2 s and when a request came. Something new counts only
   once it is saved (`Host::change`); what already happened, or takes a permission away, counts at once and is saved again until it is (`Host::must`). Locks: `nearby`, then the
   book, then the index. A torrent's file details are looked for by its hash alone, and what was found is kept until the line starts or ends. Before something of the owner's
   is cleared the bridge asks at that moment whether it is watched (`clear_one`). While a watched film is not whole, what was asked for counts as `stream` (`apply_as`). It waits

@@ -74,7 +74,7 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
-import { checkBook, partsOf, askBodies, thereOf, askedWords, namedWords, thereError, askable, thereLines, thereLink, askNote, lookEvery, isOpen, TEXT as THERE_TEXT } from './there.js'
+import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
 import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
@@ -699,9 +699,10 @@ function lineFocus (L, { at, onLine = false }) {
 }
 
 /* ---- asking another Mote to download something there (js/there.js decides and words it) ---- */
-// books: what each said last, by its id; at: when it was asked; none of it is stored
-const TH = { books: new Map(), at: new Map(), busy: new Set(), n: 0, got: new Map(), moved: -Infinity } // moved: when a row of the list last did
-const thereMotes = () => engine.mode === 'bridge' ? askable({ here: C.state?.remotes?.asks === true, remotes: R.list, listings: R.listings, status: R.status, books: TH.books }) : []
+// books: what each said last, by its id; at: when it was asked; seen: for which place (lookDue); busy: the
+// item a press is about; queue: what that Mote did not take yet, { items: bodies, next }; line: one call after another. None of it is stored
+const TH = { books: new Map(), at: new Map(), seen: new Map(), busy: new Map(), queue: new Map(), line: new Map(), n: 0, got: new Map(), moved: -Infinity } // moved: when a row of the list last did
+const thereMotes = () => engine.mode === 'bridge' ? askable({ here: C.state?.remotes?.asks === true, remotes: R.list, listings: R.listings, status: R.status, books: TH.books }).map(m => ({ ...m, busy: TH.busy.has(m.id), queue: TH.queue.get(m.id)?.items || [] })) : []
 const entryAt = hh => lib.get(hh) || merged().byHash?.get(hh)
 // refs: as pressDisk's
 const partsNow = refs => partsOf(refs, hh => { const e = entryAt(hh); return fileStates(hh)?.length || (e?.files && !e.partial && !e.cut ? e.files.length : 0) })
@@ -721,53 +722,122 @@ async function bookFrom (id, call) {
 function thereFailed (id, e) {
   const l = R.listings.get(id)
   if (e.status === 403 && l) { R.listings.set(id, { ...l, fetch: false }); TH.books.delete(id) } // its next list says it anew
+  if (e.status === 404) loadRemotes().then(drawThere) // taken away elsewhere
+}
+// Where what a Mote said stands now: its own page, an item's page, or the choice on a tile. refs: of that item
+function therePlace (m) {
+  const r = pageRoute()
+  if (r.view === 'on' && r.id === m.id) return { place: 'on' }
+  if (DK.menu) return { place: 'menu ' + DK.menu.e.id, refs: DK.menu.e.refs() || DK.menu.e.hash }
+  return DISK.line?.el.isConnected ? { place: 'item ' + location.hash, refs: DISK.line.refs } : { place: '' }
 }
 setInterval(() => {
+  sendOn()
   if (document.hidden) return
-  const r = pageRoute(); const now = Date.now()
+  const now = Date.now()
   for (const m of thereMotes()) {
-    const watching = (r.view === 'on' && r.id === m.id) || !!DISK.line?.el.isConnected || !!DK.menu
-    if (!m.reach || TH.busy.has(m.id) || now - (TH.at.get(m.id) || 0) < lookEvery({ open: !!m.book?.lines.some(isOpen), watching })) continue
+    const { place, refs } = therePlace(m)
+    if (!m.reach || !place) { TH.seen.delete(m.id); continue }
+    const open = refs ? !!thereOf(m.book, partsNow(refs))?.open.length : !!m.book?.lines.some(isOpen)
+    if (TH.busy.has(m.id) || !lookDue({ place, seen: TH.seen.get(m.id), open, since: now - (TH.at.get(m.id) || 0) })) continue
+    TH.seen.set(m.id, place)
     bookFrom(m.id, engine.remotes.asked(m.id)).catch(e => thereFailed(m.id, e)).then(drawThere)
   }
 }, 1000)
 function drawThere () { drawDisk(); drawThereList() }
 
+const inLine = (id, fn) => { const p = (TH.line.get(id) || Promise.resolve()).then(fn); TH.line.set(id, p.catch(() => {})); return p }
+const same = (a, b) => a.hash === b.hash && String(a.files) === String(b.files)
+// One request after another until all went, or that Mote takes no more now: it keeps its place, and sendOn goes on.
+// Any other error is thrown. -> how many went
+async function sendQueue (id, q) {
+  let n = 0
+  while (q.items.length) {
+    const b = q.items[0]
+    const drop = () => { q.items = q.items.filter(x => x !== b) }
+    try { await inLine(id, () => q.items.includes(b) && bookFrom(id, engine.remotes.ask(id, b))); drop(); n++ } catch (e) {
+      const ms = sendAgain(e)
+      if (!ms || (!n && e.status !== 429)) { if (e.status === 409) drop(); else if (!ms) q.items = []; throw e } // a private one: the others still go
+      q.next = Date.now() + ms
+      break
+    }
+  }
+  return n
+}
+// While the page is open, also in the background: nobody has to press again.
+function sendOn () {
+  for (const id of TH.queue.keys()) if (R.loaded && !R.list.some(x => x.id === id)) TH.queue.delete(id)
+  for (const m of thereMotes()) {
+    const q = TH.queue.get(m.id)
+    if (!q?.items.length || !m.reach || m.busy || q.sending || Date.now() < q.next) continue
+    q.sending = true
+    sendQueue(m.id, q).catch(e => {
+      if (sendAgain(e)) { q.next = Date.now() + sendAgain(e); return } // away for now
+      thereFailed(m.id, e); toast(thereError(e, m.name), 'bad')
+    }).then(() => { q.sending = false; drawThere() })
+  }
+}
+
 // One press asks, or takes back: no question here. a: a line of thereLines
+const partsKey = parts => parts.map(p => p.hash + (p.files || '')).join()
 function pressThere (a, refs, name) {
   const now = Date.now(); const again = now - DISK.pressed < 400 // as pressDisk's
   DISK.pressed = now
   const m = thereMotes().find(x => x.id === a.mote)
   if (!m || again) return
+  if (a.id.startsWith('see:')) { location.hash = href.on(m.id); return }
   const parts = partsNow(refs)
-  if (a.id.startsWith('back:')) return changeThere(m, (thereOf(m.book, parts)?.open || []).map(rid => () => engine.remotes.takeBack(m.id, rid)), THERE_TEXT.back)
-  return changeThere(m, askBodies(parts, name, nameOf).map(b => () => engine.remotes.ask(m.id, b)), THERE_TEXT.asked(m.name))
+  if (!a.id.startsWith('back:')) return askThere(m, askBodies(toAsk(thereOf(m.book, parts), parts), name, nameOf, parts.length > 1), partsKey(parts))
+  const q = TH.queue.get(m.id)
+  if (q) { const gone = queuedOf(q.items, parts); q.items = q.items.filter(b => !gone.includes(b)) }
+  // what was on its way is in the book by then
+  return backThere(m, () => thereOf(TH.books.get(m.id), parts)?.open || [], partsKey(parts))
 }
-async function changeThere (m, calls, said) {
+async function pressed (m, key, run) {
   if (TH.busy.has(m.id)) return
-  TH.busy.add(m.id)
-  try { for (const call of calls) await bookFrom(m.id, call()); say(said) } catch (e) { thereFailed(m.id, e); toast(thereError(e, m.name), 'bad') }
+  TH.busy.set(m.id, key)
+  drawThere()
+  try { say(await run()) } catch (e) { thereFailed(m.id, e); toast(thereError(e, m.name), 'bad') }
   TH.busy.delete(m.id)
   drawThere()
 }
+const backThere = (m, rids, key = '') => pressed(m, key, () => inLine(m.id, async () => {
+  for (const rid of rids()) await bookFrom(m.id, engine.remotes.takeBack(m.id, rid))
+  return THERE_TEXT.back
+}))
+const askThere = (m, bodies, key = '') => pressed(m, key, async () => {
+  const q = TH.queue.get(m.id) || { items: [], next: 0 }
+  TH.queue.set(m.id, q)
+  const mine = bodies.filter(b => !q.items.some(x => same(x, b)))
+  q.items = [...mine, ...q.items]
+  try { await sendQueue(m.id, q) } catch (e) { if (e.status !== 409) q.items = q.items.filter(x => !mine.includes(x)); throw e }
+  const left = mine.filter(b => q.items.includes(b)).length
+  return left ? THERE_TEXT.some(m.name, mine.length - left, mine.length) : THERE_TEXT.asked(m.name)
+})
 // Under an item's line: what came of asking for it, and what to know before the first press.
 const DAY = 86400000
 function drawThereLine (L, motes, offered) {
   const parts = partsNow(L.refs)
   const rows = motes.flatMap(m => {
+    const asking = TH.busy.get(m.id) === partsKey(parts)
     const at = thereOf(m.book, parts)
-    return !at || (at.state === 'no' && Date.now() - at.at * 1000 > DAY) ? [] : [{ m, ...askedWords(at, m.name) }].map(x => ({ ...x, words: namedWords(x.words, m.name, motes.length > 1) }))
+    const w = asking ? { words: THERE_TEXT.asking(m.name), presses: [] } : at?.state === 'no' && Date.now() - at.at * 1000 > DAY && !queuedOf(m.queue, parts).length ? null : itemWords(m, parts)
+    return w ? [{ m, ...w, words: namedWords(w.words, m.name, motes.length > 1) }] : []
   })
   const note = offered ? askNoteNow(motes) : ''
   // the words change every few seconds: the buttons stay, so a press on its way is not lost
-  const sig = JSON.stringify([rows.map(r => [r.m.id, r.press, r.m.reach]), note])
+  const sig = JSON.stringify([rows.map(r => [r.m.id, r.presses, r.see, r.m.busy]), note])
   if (sig === L.thereSig) return rows.forEach((r, n) => setText(L.there.children[n].firstChild, r.words))
   L.thereSig = sig
   const fk = L.there.contains(document.activeElement) ? document.activeElement.dataset.k : null
-  L.there.replaceChildren(...rows.map(({ m, words, press }) => h('p', {}, h('span', {}, words),
-    press && m.reach && h('button', { class: 'link', type: 'button', data: { k: 'there:' + m.id, pad: 'no' }, 'aria-label': `${THERE_TEXT.press[press]}: ${L.name}`, onclick: () => pressThere({ id: (press === 'back' ? 'back:' : 'on:') + m.id, mote: m.id }, L.refs, L.name) }, THERE_TEXT.press[press]))),
+  L.there.replaceChildren(...rows.map(({ m, words, presses, see }) => h('p', {}, see ? h('a', { class: 'link', href: href.on(m.id), data: { k: 'see:' + m.id } }, words) : h('span', {}, words),
+    presses.map(press => h('button', { class: 'link', type: 'button', disabled: m.busy, data: { k: (press === 'back' ? 'there:' : 'again:') + m.id, pad: 'no' }, 'aria-label': `${THERE_TEXT.press[press]}: ${L.name}`, onclick: () => pressThere({ id: (press === 'back' ? 'back:' : 'on:') + m.id, mote: m.id }, L.refs, L.name) }, THERE_TEXT.press[press])))),
   ...(note ? [h('p', { class: 'small' }, note)] : []))
-  if (fk) L.there.querySelector(`[data-k="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true })
+  if (!fk) return
+  // the button is gone when the download arrived: the focus stays on the line instead of falling to the page
+  const to = L.there.querySelector(`[data-k="${CSS.escape(fk)}"]:not(:disabled)`)
+  if (!to) L.el.tabIndex = -1
+  ;(to || L.el).focus({ preventScroll: true })
 }
 // With more than one Mote the page's link opens them, in the menu of a row.
 function openThere (btn, L) {
@@ -782,19 +852,21 @@ function openThere (btn, L) {
 // The first shelf of a Mote's own page: everything that was asked of it.
 function thereList (id) {
   const m = thereMotes().find(x => x.id === id)
-  if (!m?.book || (!m.book.lines.length && !m.room)) return null
+  if (!m?.book || (!m.book.lines.length && !m.room && !m.queue.length)) return null
   const box = h('section', { class: 'dsec', id: 'asked-there' }, h('h2', {}, THERE_TEXT.title), h('div', { class: 'thereb' }, thereRows(m)))
   box.sig = thereSig(m)
   return box
 }
 // what a row is made of, without the words that change every few seconds
-const thereSig = m => JSON.stringify([m.reach, m.room, m.book.lines.map(l => { const w = askedWords(l, m.name); return [l.rid, l.name, w.press, w.fraction !== null] })])
+const thereSig = m => JSON.stringify([m.reach, m.queue.length, m.room, m.book.lines.map(l => { const w = askedWords(l, m.name); return [l.rid, l.name, w.press, w.fraction !== null] })])
 function thereRows (m) {
   return [m.room && h('p', { class: 'small' }, THERE_TEXT.left(m.room)),
+    !m.reach && m.book.lines.some(isOpen) && h('p', { class: 'small' }, THERE_TEXT.away(m.name)),
+    m.queue.length > 0 && h('p', { class: 'small' }, THERE_TEXT.queue(m.queue.length)),
     m.book.lines.length > 0 && h('div', { class: 'list' }, m.book.lines.map(l => {
       const { words, press, fraction } = askedWords(l, m.name)
       const name = l.name || nameOf(l.hash) || WANT_TEXT.noName
-      const run = () => pressOk(TH.moved, performance.now()) && changeThere(m, [() => press === 'back' ? engine.remotes.takeBack(m.id, l.rid) : engine.remotes.ask(m.id, { hash: l.hash, name, ...(l.files && { files: l.files }) })], press === 'back' ? THERE_TEXT.back : THERE_TEXT.asked(m.name))
+      const run = () => pressOk(TH.moved, performance.now()) && (press === 'back' ? backThere(m, () => [l.rid]) : askThere(m, [{ hash: l.hash, name, ...(l.files && { files: l.files }) }]))
       return h('div', { class: 'row want' },
         h('div', { class: 'rmain' }, lib.has(l.hash) ? h('a', { class: 'rt', href: href.torrent(l.hash) }, name) : h('span', { class: 'rt' }, name),
           h('div', { class: 'rs' }, h('span', {}, whenLine({ who: '', at: l.at }, words))),
@@ -823,7 +895,9 @@ function drawThereList () {
   box.sig = sig
   const fk = box.contains(document.activeElement) ? document.activeElement.dataset.k : null
   box.querySelector('.thereb').replaceChildren(...thereRows(m).filter(Boolean))
-  if (fk) box.querySelector(`[data-k="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true })
+  if (!fk) return
+  box.tabIndex = -1 // for a row whose button went
+  ;(box.querySelector(`[data-k="${CSS.escape(fk)}"]`) || box).focus({ preventScroll: true })
 }
 
 function drawDisk () {

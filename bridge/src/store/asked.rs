@@ -163,6 +163,18 @@ pub fn known(app: &App, w: &Want) -> Known {
     }
 }
 
+/// Why a torrent of this bridge is not named to another Mote, or `None`. One in the index with trackers of its own that
+/// is not loaded and whose info file is missing may be private: nobody here can tell.
+pub fn stays_here(app: &App, w: &Want) -> Option<&'static str> {
+    if known(app, w).private {
+        return Some("private");
+    }
+    let hx = hex(w.hash);
+    let e = app.store.entry(&hx)?;
+    let told = in_session(app, w.hash) || app.store.has_info(&hx);
+    (!told && !e.trackers.is_empty()).then_some("maybe private")
+}
+
 // ---- the runner ----
 
 /// Every 2 s, and when a request came.
@@ -2036,20 +2048,20 @@ mod tests {
             let (_, id) = info_of(&d, &[("a.mkv", vec![1u8; 48 * KB])]);
             let h = wa::tests::host_at(door(&app).await, [1; 32], A);
             let me = wa::Asker::default();
-            me.note_list(&h, br#"{"v":1,"torrents":[],"fetch":1}"#);
+            me.note_list(&h, br#"{"v":1,"torrents":[],"fetch":1}"#, h.ip, 0);
             let to = Scope::TestLoopback;
             let body = json!({ "hash": hex(id), "name": "A film", "files": [0] }).to_string();
             let (op, _) = wa::ask_body(body.as_bytes()).unwrap();
-            let b = me.ask(to, &h, Some(false), &op).await.unwrap();
+            let b = me.ask(to, &h, Some(false), &op, 0).await.unwrap();
             let l = &b["wants"][0];
             assert_eq!((&l["n"], &l["h"]), (&json!("A film"), &json!(hex(id))));
             assert_eq!(l["state"], "line");
             assert_eq!(b["ask"], false);
             let look = json!({ "v": 1, "op": "look" });
-            let again = me.ask(to, &h, Some(false), &look).await.unwrap();
+            let again = me.ask(to, &h, Some(false), &look, 0).await.unwrap();
             assert_eq!(again, b, "the answer just had");
             let op = json!({ "v": 1, "op": "drop", "rid": l["rid"] });
-            let b = me.ask(to, &h, Some(false), &op).await.unwrap();
+            let b = me.ask(to, &h, Some(false), &op, 0).await.unwrap();
             assert_eq!(b["wants"], json!([]));
             // no longer allowed there
             {
@@ -2058,7 +2070,7 @@ mod tests {
                 n.set_fetch(A, off, |_| Ok::<_, ()>(())).unwrap();
             }
             assert_eq!(
-                me.ask(to, &h, Some(false), &op).await,
+                me.ask(to, &h, Some(false), &op, 0).await,
                 Err(wa::Fail::NotAllowed)
             );
             let _ = std::fs::remove_dir_all(&d);

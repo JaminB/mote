@@ -2055,11 +2055,15 @@ said `"fetch": 1`; the request goes as its list does, sealed, to the same addres
 
 - `GET` looks. A look within 2 s gets the last answer again.
 - `POST {"hash", "name", "len"?, "files"?}` (exactly these) asks for a torrent, or for these file numbers of it (at most 64, ascending). `409` `private` for a torrent
-  this bridge knows to be private: nothing is sent.
+  this bridge knows to be private, `409` `maybe private` for one it cannot tell: in its index with trackers of its own, not loaded, its info file missing. Nothing is sent.
 - `DELETE` takes a request back.
 
 All three answer that bridge's book, `{"ask", "room", "wants": [...]}` with the lines and states listed there, checked strictly. Else: `403` `refused` (this one may not ask, or no longer),
-`404` no such bridge, `409` one known by a link, `429` with `"why"` (`open`, `burst`, or `now`: try again), `502` `unreachable` or `bad answer`. All within 10 s.
+`404` no such bridge, `409` one known by a link, `429` with `"why"` (`open`, `burst`, or `now`: try again), `502` `unreachable` or `bad answer`. Each within 10 s from when it goes out; one at a time goes to a bridge, so
+one may wait for those before it.
+
+An answer counts when it is sealed for that very request, from whichever address it came. A `404` or `429` without a seal, which anybody could give, counts only when no address
+gave a sealed one. A bridge taken away here is sent nothing more, also of a request that waits: `404`.
 
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
@@ -2350,7 +2354,7 @@ A sealed `200` is the pair's own book:
 | `there` | whole, in the cache |
 | `no` | why it ended, for example `private`, `room` (the pair's own limit), `full` (the cache or the disk), `cleared`, `off` |
 
-A sealed `429` `{"busy": "open"}` (64 open requests of a pair, 256 of all) or `{"busy": "burst"}` (30 in a minute): nothing was listed.
+A sealed `429` `{"busy": "open"}` (64 open requests of a pair, 256 of all) or `{"busy": "burst"}` (30 new ones in a minute; one that is listed already is not counted): nothing was listed.
 
 What the bridge does with a request:
 

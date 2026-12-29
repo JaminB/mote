@@ -7,7 +7,7 @@ use crate::{
     nearby::Host,
     relay::Pid,
     relay_pull::{conflict_ok, Counter},
-    remotes::{self, RelayErr, Scope},
+    remotes::{self, RelayErr, Scope, Wanted},
     share::clean_text,
     wants::{self, seal_request},
 };
@@ -15,17 +15,21 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    net::Ipv4Addr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::watch;
 
 /// A look within this time gets the last answer: that Mote takes one a second of a pair.
 const LOOK_FOR: Duration = Duration::from_secs(2);
-/// One request, over every address and with the second try.
+/// One request, over every address and with the second try. Not the wait for one before it.
 const WITHIN: Duration = Duration::from_secs(10);
+/// The last send ends this much earlier, so that what came is still said.
+const SPARE: Duration = Duration::from_millis(300);
 const AGAIN_AFTER: Duration = Duration::from_millis(1100);
-/// Larger than any time or size, and exact in JavaScript.
-const NUMBER_MAX: u64 = 1 << 53;
+/// Larger than any time or size, and the last that JavaScript keeps exact.
+const NUMBER_MAX: u64 = (1 << 53) - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
@@ -35,6 +39,8 @@ pub enum Fail {
     Busy(&'static str),
     Unreachable,
     BadAnswer,
+    /// It was taken away here while this waited or was under way.
+    Gone,
 }
 
 impl From<RelayErr> for Fail {
@@ -55,6 +61,8 @@ struct There {
     pid: String,
     /// Did its last list say that this one may ask?
     may: Mutex<Option<bool>>,
+    /// Where it answered last: tried first.
+    at: Mutex<Option<Ipv4Addr>>,
     counter: Mutex<Counter>,
     /// One request at a time: an older answer never comes after a newer one. With the last answer.
     last: tokio::sync::Mutex<Option<(Instant, Said)>>,
@@ -63,12 +71,19 @@ struct There {
 #[derive(Default)]
 pub struct Asker {
     there: Mutex<HashMap<String, Arc<There>>>,
+    /// How many were taken away in this run, and which one that made it.
+    gone: watch::Sender<(u64, HashMap<String, u64>)>,
 }
 
 /// A list's word on asking: exactly `"fetch": 1`.
 fn list_may(list: &[u8]) -> bool {
     let v: Option<Value> = serde_json::from_slice(list).ok();
     v.is_some_and(|v| v.get("fetch") == Some(&json!(1)))
+}
+
+/// Was `id` taken away after `since`?
+fn left(gone: &HashMap<String, u64>, id: &str, since: u64) -> bool {
+    gone.get(id).is_some_and(|n| *n > since)
 }
 
 impl Asker {
@@ -85,13 +100,52 @@ impl Asker {
         all[&h.id].clone()
     }
 
-    /// Every list of it that came says whether it may be asked.
-    pub fn note_list(&self, h: &Host, list: &[u8]) {
-        *self.of(h).may.lock().unwrap() = Some(list_may(list));
+    /// To be read before the Mote is: `ask` and `note_list` know by it that it was taken away since.
+    pub fn now(&self) -> u64 {
+        self.gone.borrow().0
+    }
+
+    /// A paired bridge taken away (`Host::id`): nothing is sent to it from now on, also of a request that waits or is
+    /// between two tries, and one under way is cut.
+    pub fn forget(&self, id: &str) {
+        self.gone.send_modify(|(n, gone)| {
+            *n += 1;
+            gone.insert(id.to_string(), *n);
+        });
+        self.there.lock().unwrap().remove(id);
+    }
+
+    /// Every list of it that came says whether it may be asked, and where it answers.
+    pub fn note_list(&self, h: &Host, list: &[u8], from: Ipv4Addr, since: u64) {
+        if left(&self.gone.borrow().1, &h.id, since) {
+            return;
+        }
+        self.of(h).note(list, from);
     }
 
     /// One request, and that Mote's book. `op`: a body that `wants::parse_op` takes.
-    pub async fn ask(&self, scope: Scope, h: &Host, tailscale: Option<bool>, op: &Value) -> Said {
+    /// `since`: `now()` from before `h` was read.
+    pub async fn ask(
+        &self,
+        scope: Scope,
+        h: &Host,
+        tailscale: Option<bool>,
+        op: &Value,
+        since: u64,
+    ) -> Said {
+        let mut gone = self.gone.subscribe();
+        let gone = async {
+            let _ = gone.wait_for(|(_, g)| left(g, &h.id, since)).await;
+        };
+        // looked at before every step of the other, so before each send and each new try
+        tokio::select! {
+            biased;
+            _ = gone => Err(Fail::Gone),
+            said = self.ask_now(scope, h, tailscale, op) => said,
+        }
+    }
+
+    async fn ask_now(&self, scope: Scope, h: &Host, tailscale: Option<bool>, op: &Value) -> Said {
         let there = self.of(h);
         let look = op["op"] == "look";
         let mut last = there.last.lock().await;
@@ -113,19 +167,24 @@ impl Asker {
 }
 
 impl There {
-    async fn may(&self, scope: Scope, h: &Host, tailscale: Option<bool>) -> Result<bool, Fail> {
-        if let Some(may) = *self.may.lock().unwrap() {
-            return Ok(may);
-        }
-        // this bridge started again while the page stood open
-        let (list, _) = remotes::fetch_sealed(scope, h, tailscale, None, WITHIN).await?;
-        let may = list_may(&list);
-        *self.may.lock().unwrap() = Some(may);
-        Ok(may)
+    fn note(&self, list: &[u8], from: Ipv4Addr) {
+        *self.may.lock().unwrap() = Some(list_may(list));
+        *self.at.lock().unwrap() = Some(from);
+    }
+
+    fn may(&self) -> Option<bool> {
+        *self.may.lock().unwrap()
     }
 
     async fn send(&self, scope: Scope, h: &Host, tailscale: Option<bool>, op: &Value) -> Said {
-        if !self.may(scope, h, tailscale).await? {
+        let end = Instant::now() + WITHIN - SPARE;
+        let within = || end.saturating_duration_since(Instant::now());
+        if self.may().is_none() {
+            // this bridge started again while the page stood open
+            let (list, from) = remotes::fetch_sealed(scope, h, tailscale, None, within()).await?;
+            self.note(&list, from);
+        }
+        if self.may() != Some(true) {
             return Err(Fail::NotAllowed);
         }
         let plain = op.to_string();
@@ -137,21 +196,26 @@ impl There {
                 let (epoch, c) = self.counter.lock().unwrap().take()?;
                 seal_request(&h.secret, pid, epoch, c, plain.as_bytes())
             };
-            let (r, status, sealed) = remotes::send_want(scope, h, tailscale, sent, WITHIN).await?;
-            let opened = r.open_answer(&h.secret, status, &sealed);
-            match (status, opened) {
-                (200, Some(b)) => return check_book(&b).ok_or(Fail::BadAnswer),
-                (409, Some(b)) => {
+            let first = *self.at.lock().unwrap();
+            let got = remotes::send_want(scope, h, tailscale, first, sent, within()).await?;
+            if let Wanted::Opened(_, _, from) = &got {
+                *self.at.lock().unwrap() = Some(*from);
+            }
+            match got {
+                Wanted::Opened(200, b, _) => return check_book(&b).ok_or(Fail::BadAnswer),
+                Wanted::Opened(409, b, _) => {
                     let (epoch, next) = conflict_ok(&b).ok_or(Fail::BadAnswer)?;
                     self.counter.lock().unwrap().learn(epoch, next);
                 }
-                (429, Some(b)) => return Err(busy(&b).map_or(Fail::BadAnswer, Fail::Busy)),
-                (429, None) if !waited => {
+                Wanted::Opened(429, b, _) => {
+                    return Err(busy(&b).map_or(Fail::BadAnswer, Fail::Busy))
+                }
+                Wanted::Bare(429) if !waited => {
                     waited = true;
                     tokio::time::sleep(AGAIN_AFTER).await;
                 }
-                (429, None) => return Err(Fail::Busy("now")),
-                (404, _) => {
+                Wanted::Bare(429) => return Err(Fail::Busy("now")),
+                Wanted::Bare(404) => {
                     // the next list says it again, if it is so again
                     *self.may.lock().unwrap() = Some(false);
                     return Err(Fail::NotAllowed);
@@ -227,14 +291,15 @@ pub fn check_book(plain: &[u8]) -> Option<Value> {
             Value::Null => None,
             t => Some(number(t)?),
         };
-        known.then_some(())?;
+        let done = number(l.get("done")?)?;
+        (known && total.is_none_or(|t| done <= t)).then_some(())?;
         let files: Option<Vec<u32>> = serde_json::from_value(l.get("f")?.clone()).ok()?;
         files.as_deref().is_none_or(wants::files_ok).then_some(())?;
         Some(json!({
             "rid": crate::nearby::hex(&crate::nearby::unhex::<8>(word("rid")?)?),
             "h": crate::nearby::hex(&crate::nearby::unhex::<20>(word("h")?)?),
             "n": clean_text(word("n")?, 120), "f": files, "at": number(l.get("at")?)?, "state": state, "why": why,
-            "done": number(l.get("done")?)?, "total": total,
+            "done": done, "total": total,
         }))
     };
     let lines: Option<Vec<Value>> = lines.iter().map(line).collect();
@@ -352,7 +417,8 @@ pub(crate) mod tests {
         json!({ "v": 1, "op": "look" })
     }
     async fn asks(a: &Asker, h: &Host, op: &Value) -> Said {
-        a.ask(Scope::TestLoopback, h, Some(false), op).await
+        a.ask(Scope::TestLoopback, h, Some(false), op, a.now())
+            .await
     }
 
     #[tokio::test]
@@ -381,7 +447,7 @@ pub(crate) mod tests {
             let a = Asker::default();
             assert_eq!(asks(&a, &h, &look()).await, Err(Fail::NotAllowed));
             // and what a list that came for the page said counts
-            a.note_list(&h, br#"{"fetch":0}"#);
+            a.note_list(&h, br#"{"fetch":0}"#, h.ip, 0);
             assert_eq!(asks(&a, &h, &look()).await, Err(Fail::NotAllowed));
             assert_eq!(m.asked.load(Ordering::Relaxed), 0);
         }
@@ -430,7 +496,7 @@ pub(crate) mod tests {
             assert_eq!(asks(&a, &h, &drop).await, Err(Fail::NotAllowed));
         }
         assert_eq!(m.asked.load(Ordering::Relaxed), 2, "then not asked again");
-        a.note_list(&h, br#"{"fetch":1}"#);
+        a.note_list(&h, br#"{"fetch":1}"#, h.ip, 0);
         let _ = asks(&a, &h, &drop).await;
         assert_eq!(m.asked.load(Ordering::Relaxed), 3, "until a list allows it");
     }
@@ -450,6 +516,108 @@ pub(crate) mod tests {
             asks(&Asker::default(), &h, &look()).await,
             Err(Fail::Unreachable)
         );
+    }
+
+    /// How one address answers a request: after how long, with which status, and sealed for it, with a wrong seal, or
+    /// with nothing.
+    #[derive(Clone, Copy)]
+    struct Says(u64, u16, Seal);
+    #[derive(Clone, Copy, PartialEq)]
+    enum Seal {
+        Right,
+        Wrong,
+        None,
+    }
+
+    /// A Mote with two addresses: the first request goes to one, the second to the other.
+    async fn at_two(both: [Says; 2]) -> Result<Wanted, RelayErr> {
+        type M = State<(Arc<AtomicUsize>, [Says; 2])>;
+        async fn want(
+            State((n, both)): M,
+            RawQuery(q): RawQuery,
+            body: Bytes,
+        ) -> (StatusCode, Vec<u8>) {
+            let Says(ms, code, seal) = both[n.fetch_add(1, Ordering::Relaxed)];
+            let (r, _) = Request::parse("p0000001", q.as_deref(), &body).unwrap();
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            let key = if seal == Seal::Right { SECRET } else { [8; 32] };
+            let sealed = match seal {
+                Seal::None => vec![],
+                _ => r.seal_answer(&key, code, &json!({ "v": 1 })).unwrap(),
+            };
+            (StatusCode::from_u16(code).unwrap(), sealed)
+        }
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut h = host_at(l.local_addr().unwrap().port(), SECRET, "p0000001");
+        h.alt = Some(h.ip);
+        let r = Router::new()
+            .route("/pair/p0000001/want", post(want))
+            .with_state((Arc::default(), both));
+        tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+        let counter = Mutex::new(Counter::default());
+        let sent = || {
+            let (epoch, c) = counter.lock().unwrap().take()?;
+            seal_request(&SECRET, Pid::parse("p0000001")?, epoch, c, b"{}")
+        };
+        let within = Duration::from_secs(4);
+        remotes::send_want(Scope::TestLoopback, &h, Some(false), None, sent, within).await
+    }
+
+    #[tokio::test]
+    async fn a_stranger_at_one_address_never_answers_for_the_mote_at_the_other() {
+        use Seal::*;
+        let strangers = [
+            (404, None),
+            (429, None),
+            (200, None),
+            (200, Wrong),
+            (409, Wrong),
+        ];
+        for (code, seal) in strangers {
+            // the right one is slow: the other address is asked after 2 s and answers at once
+            let slow = at_two([Says(2600, 200, Right), Says(0, code, seal)]);
+            let first = at_two([Says(0, code, seal), Says(0, 200, Right)]);
+            let (slow, first) = tokio::join!(slow, first);
+            for got in [slow, first] {
+                assert!(matches!(got, Ok(Wanted::Opened(200, ..))), "{code} {got:?}");
+            }
+        }
+        // an empty one counts when no address gave a sealed one, whichever came first
+        for (a, b, want) in [
+            ((404, None), (404, None), Ok(Wanted::Bare(404))),
+            ((404, None), (200, Wrong), Ok(Wanted::Bare(404))),
+            ((200, Wrong), (404, None), Ok(Wanted::Bare(404))),
+            ((404, None), (429, None), Ok(Wanted::Bare(429))),
+            ((200, Wrong), (200, None), Err(RelayErr::BadAnswer)),
+        ] {
+            assert_eq!(at_two([Says(0, a.0, a.1), Says(0, b.0, b.1)]).await, want);
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_to_a_mote_that_was_taken_away() {
+        // it answers that it was too soon: the next try would come after 1.1 s
+        let (m, h) = mote(|_| (429, Value::Null)).await;
+        let a = Asker::default();
+        let (l, since) = (look(), a.now());
+        let away = async {
+            while m.asked.load(Ordering::Relaxed) < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            a.forget(&h.id);
+        };
+        let (one, waits, ()) = tokio::join!(asks(&a, &h, &l), asks(&a, &h, &l), away);
+        assert_eq!((one, waits), (Err(Fail::Gone), Err(Fail::Gone)));
+        // one that read the Mote before, and a list that was on its way
+        let late = a.ask(Scope::TestLoopback, &h, Some(false), &l, since).await;
+        assert_eq!(late, Err(Fail::Gone));
+        a.note_list(&h, br#"{"fetch":1}"#, h.ip, since);
+        assert!(a.there.lock().unwrap().is_empty());
+        tokio::time::sleep(AGAIN_AFTER * 2).await;
+        assert_eq!(m.asked.load(Ordering::Relaxed), 2);
+        // it is still there after all (the removal could not be saved), or another one is taken away
+        a.forget("h2");
+        assert_eq!(asks(&a, &h, &l).await, Err(Fail::Busy("now")));
     }
 
     #[test]
@@ -485,7 +653,8 @@ pub(crate) mod tests {
             ("at", json!(-1)),
             ("f", json!([2, 1])),
             ("f", json!([])),
-            ("done", json!(1u64 << 54)),
+            ("done", json!(3)),
+            ("total", json!(1u64 << 53)),
             ("total", json!("2")),
         ] {
             let mut l = line("there", Value::Null);
@@ -553,7 +722,8 @@ pub(crate) mod tests {
         for yes in [
             "dest_allowed(scope, ip, h.port)",
             "client()?",
-            "first_of(&attempts(h.ip, h.alt, tailscale)",
+            "attempts(h.ip, h.alt, tailscale)",
+            "first_of(&addrs, within, ask)",
         ] {
             assert!(to.contains(yes), "{yes}");
         }

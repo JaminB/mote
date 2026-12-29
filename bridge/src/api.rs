@@ -3541,6 +3541,7 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         .iter()
         .filter(|b| !n.data.hosts.iter().any(|h| &h.id == *b))
     {
+        app.asker.forget(gone);
         app.pull.forget_host(gone);
     }
     drop(n);
@@ -3606,6 +3607,7 @@ fn unpair_now(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str, both: b
     pair_changed(app, cell, pid);
     crate::want_host::pairs_changed(app);
     for id in &same {
+        app.asker.forget(id);
         app.pull.forget_host(id); // no piece is asked of it again, from now on
         if done.is_ok() {
             app.reached.lock().unwrap().remove(id);
@@ -4178,7 +4180,8 @@ async fn remotes_remove(
             d.hosts.retain(|h| h.id != id);
             Ok(())
         });
-        // no piece is asked of it again, from now on
+        // no piece is asked of it again, and nothing to download there, from now on
+        app.asker.forget(&id);
         app.pull.forget_host(&id);
         return forget_reached_if_gone(done, &app.reached, &id)
             .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response());
@@ -4310,13 +4313,13 @@ async fn remotes_relay_list(
     let etag = q.get("etag").map(String::as_str);
     let ts = on_tailscale();
     // before the bridge is read: taken away while its list is asked, the list is not kept
-    let since = app.pull.generation();
+    let (since, asked) = (app.pull.generation(), app.asker.now());
     let got = if let Some(h) = paired_host(&app, &id) {
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
         // what it lends this bridge (`"relay": 1`) and which torrents: memory only
-        if let Ok((b, _)) = &r {
+        if let Ok((b, from)) = &r {
             app.pull.note_list_since(&h.id, b, since);
-            app.asker.note_list(&h, b);
+            app.asker.note_list(&h, b, *from, asked);
         }
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
@@ -4393,6 +4396,7 @@ async fn remotes_relay_list(
 /// asked: 409.
 async fn there(app: &App, id: &str, op: Value) -> Response {
     use crate::want_ask::Fail;
+    let since = app.asker.now();
     let Some(h) = paired_host(app, id) else {
         return match remote_of(app, id) {
             Ok(_) => jerr(
@@ -4403,9 +4407,10 @@ async fn there(app: &App, id: &str, op: Value) -> Response {
         };
     };
     let lan = crate::remotes::Scope::Lan;
-    match app.asker.ask(lan, &h, on_tailscale(), &op).await {
+    match app.asker.ask(lan, &h, on_tailscale(), &op, since).await {
         Ok(book) => Json(book).into_response(),
         Err(Fail::NotAllowed) => jerr(StatusCode::FORBIDDEN, "refused"),
+        Err(Fail::Gone) => jerr(StatusCode::NOT_FOUND, "no such bridge"),
         Err(Fail::Unreachable) => jerr(StatusCode::BAD_GATEWAY, "unreachable"),
         Err(Fail::BadAnswer) => jerr(StatusCode::BAD_GATEWAY, "bad answer"),
         Err(Fail::Busy(w)) => {
@@ -4427,8 +4432,8 @@ async fn there_ask(State(app): S, Path((_t, id)): Path<(String, String)>, body: 
         );
     };
     // its name and its hash stay on this computer
-    if crate::store::asked::known(&app, &want).private {
-        return jerr(StatusCode::CONFLICT, "private");
+    if let Some(why) = crate::store::asked::stays_here(&app, &want) {
+        return jerr(StatusCode::CONFLICT, why);
     }
     there(&app, &id, op).await
 }
@@ -4661,13 +4666,15 @@ mod tests {
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));pair_changed(&app,cell,&pid);",
             // the code is used up over there: the page is told what to do about it
             "ifstored.is_err(){elogln!(\"nearby.jsoncouldnotbesaved:abridgethatletthisoneplayisnotkept\");returnclaim_failed(StatusCode::INTERNAL_SERVER_ERROR,&Fail::Lost);}",
-            "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
-            "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
+            "app.asker.forget(&id);app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
+            "let(since,asked)=(app.pull.generation(),app.asker.now());letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
             "app.pull.note_link(&r.id,b,since);",
             "app.pull.set_on(s.from_motes);",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
-            "{app.pull.forget_host(gone);}drop(n);",
+            "{app.asker.forget(gone);app.pull.forget_host(gone);}drop(n);",
+            "{app.asker.forget(id);app.pull.forget_host(id);",
+            "letsince=app.asker.now();letSome(h)=paired_host(app,id)else",
             // a play key in any path ends its link before anything else is looked at
             "ifletSome(key)=crate::playlink::key_in_path(req.uri().path()){burn_play(&app,key);returnStatusCode::NOT_FOUND.into_response();}letpeer=at.peer;",
             "letway=crate::share::knock_way(at,&nets,crate::nearby::tailscale_ip(&ifaces));",
@@ -6317,13 +6324,38 @@ mod tests {
         };
         assert_eq!(said(look("guest").await).await.0, 409);
         assert_eq!(said(look("nobody").await).await.0, 404);
-        app.asker.note_list(&h, b"{}");
+        app.asker.note_list(&h, b"{}", h.ip, 0);
         assert_eq!(said(look("h1").await).await.0, 403);
-        app.asker.note_list(&h, br#"{"fetch":1}"#);
+        app.asker.note_list(&h, br#"{"fetch":1}"#, h.ip, 0);
         let (code, b) = said(ask(id.info_hash().as_string()).await).await;
         assert_eq!((code, b.as_str()), (409, r#"{"error":"private"}"#));
         assert_eq!(said(ask("11".repeat(20)).await).await.0, 502);
         assert_eq!(said(ask("11".into()).await).await.0, 400);
+        // in the index, not loaded, its info file gone: with trackers of its own nobody can tell
+        let mut e = app.store.entry(&id.info_hash().as_string()).unwrap();
+        for (hash, own, code) in [("22", false, 502), ("33", true, 409)] {
+            e.trackers = own
+                .then(|| "udp://tracker.invalid:1/x".into())
+                .into_iter()
+                .collect();
+            let put = |e| {
+                app.store
+                    .index
+                    .lock()
+                    .unwrap()
+                    .torrents
+                    .insert(hash.repeat(20), e)
+            };
+            put(e.clone());
+            let (got, b) = said(ask(hash.repeat(20)).await).await;
+            assert_eq!((got, b.contains("maybe private")), (code, own), "{b}");
+        }
+        // taken away: nothing goes there any more
+        assert!(app.asker.now() == 0);
+        let gone = Path((String::new(), "h1".to_string()));
+        let _ = remotes_remove(State(app.clone()), gone, Query(HashMap::new())).await;
+        assert_eq!(app.asker.now(), 1);
+        assert_eq!(said(look("h1").await).await.0, 404);
         let _ = std::fs::remove_dir_all(&d);
     }
 
