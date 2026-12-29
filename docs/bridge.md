@@ -197,7 +197,7 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 
 From bridge 0.11 (not released yet) one stop holds everything the bridge would send for torrents and plugins: trackers, the DHT, peers, stream health and **plugin requests**. It stays until you go on, also after a restart and after an update, and **resume all** does not lift it. It can be set and lifted only in a browser on the bridge's own computer; other paired devices see it. What was already downloaded still plays. Updates, the public tracker list, your other Motes and devices at home go on.
 
-If the bridge cannot read what was set, it stops too. It has been run only in tests so far.
+If the bridge cannot read what was set, it stops too. If it could not save your stop (a full disk, say), it says so and is stopped all the same; it then starts stopped the next time too, unless nothing at all could be written. A second bridge on the same folders follows within a few seconds. A bridge started with another `--data-dir` has a stop of its own, and [a bridge before 0.11 knows none](troubleshooting.md#going-back-to-an-older-bridge). It has been run only in tests so far.
 
 ### Torrents through a proxy
 

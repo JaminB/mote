@@ -286,6 +286,36 @@ fn pick_reloads(cands: &[(usize, crate::trackers::Reload, bool)], limit: usize) 
         .collect()
 }
 
+/// A handle, as one pass sees it.
+#[derive(Clone, Copy, Debug)]
+struct Cand {
+    need: crate::trackers::Reload,
+    run: Run,
+    /// It can be loaded again now.
+    now: bool,
+    /// It cannot now, but once its check, its reader or the sync of its data has ended.
+    wait: bool,
+}
+
+/// Which handles this pass loads again, by their index, and whether another pass has to come back soon. After the
+/// gate opened, running ones go first, and one that has to wait keeps the passes coming: the ordinary passes leave a
+/// running torrent alone, so it would stay without trackers until its next pause.
+fn this_pass(cands: &[Cand], at: At) -> (Vec<usize>, bool) {
+    let opened = at == At::Opened;
+    let of = |running: bool| -> Vec<(usize, crate::trackers::Reload, bool)> {
+        let all = cands.iter().enumerate();
+        all.filter(|(_, c)| (opened && c.run.runs()) == running)
+            .map(|(i, c)| (i, c.need, c.now))
+            .collect()
+    };
+    let mut all = pick_reloads(&of(true), usize::MAX);
+    all.extend(pick_reloads(&of(false), usize::MAX));
+    let waits = opened && cands.iter().any(|c| c.wait);
+    let more = waits || all.len() > RELOADS_PER_PASS;
+    all.truncate(RELOADS_PER_PASS);
+    (all, more)
+}
+
 /// How a check of every stored tracker went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recheck {
@@ -413,7 +443,7 @@ pub(super) fn handle_trackers(h: &Handle) -> Vec<String> {
 /// nobody reads it (`trackers::view`, `Held::need`, `action`); at most `RELOADS_PER_PASS` at a time, since each one
 /// checks some of its data. A running one keeps its list until it is next paused, except after
 /// the gate opened (`At::Opened`). Whether some were
-/// left for a later pass.
+/// left for a later pass (`this_pass`).
 pub(super) async fn refresh_trackers(app: &App, at: At) -> bool {
     let _g = app.store.ops.lock().await;
     if app.store.exiting() {
@@ -444,24 +474,30 @@ pub(super) async fn refresh_trackers(app: &App, at: At) -> bool {
             })
             .collect()
     };
-    let cands: Vec<(usize, crate::trackers::Reload, bool)> = handles
+    let cands: Vec<Cand> = handles
         .iter()
         .zip(needs)
-        .enumerate()
-        .map(|(i, ((h, _), r))| {
+        .map(|((h, _), r)| {
             let readers = app.store.any_readers(h.info_hash());
-            let act = crate::trackers::action(r, run_of(h), readers, at);
+            let run = run_of(h);
+            let act = crate::trackers::action(r, run, readers, at);
             // one whose data is being synced after its pause is left for when that ended (`leave`)
-            let due = act == Act::Reload && !app.store.saves.leave(h.info_hash());
+            let left = act == Act::Reload && app.store.saves.leave(h.info_hash());
+            let due = act == Act::Reload && !left;
             // the whole info dict checked, not only that it is there: a reload with a torn one
             // fails and leaves a handle that worked unloaded, and here nothing forces it
             let idle = reload_made(due, || app.store.info_ok(h.info_hash())) == Made::Reload;
-            (i, r, idle)
+            Cand {
+                need: r,
+                run,
+                now: idle,
+                // one in error is not waited for: nothing says when that ends, and `apply` starts it anew
+                wait: left || (act == Act::Later && run != Run::Errored),
+            }
         })
         .collect();
-    let picked = pick_reloads(&cands, RELOADS_PER_PASS);
-    let wanted = pick_reloads(&cands, usize::MAX).len();
-    for i in picked.iter().copied() {
+    let (picked, more) = this_pass(&cands, at);
+    for i in picked {
         let (h, e) = &handles[i];
         let id = h.info_hash();
         let hx = hex(id);
@@ -474,7 +510,7 @@ pub(super) async fn refresh_trackers(app: &App, at: At) -> bool {
             elogln!("cache: reloading {hx}: {}", err.logged());
         }
     }
-    wanted > picked.len()
+    more
 }
 
 /// Is a reload due before this handle starts (`reload_refused`'s question, asked alone): it holds a
@@ -723,6 +759,30 @@ mod tests {
         assert_eq!(queued[88], late);
         assert!(woken(&store), "upkeep woken for them");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn after_the_opening_running_ones_go_first_and_one_that_has_to_wait_stays_due() {
+        use crate::trackers::Reload::*;
+        let c = |need, run, now, wait| Cand {
+            need,
+            run,
+            now,
+            wait,
+        };
+        let mut all = vec![c(Refused, Run::Paused, true, false); 5];
+        all.push(c(Gain, Run::Live, true, false));
+        assert_eq!(this_pass(&all, At::Opened), (vec![5, 0, 1, 2], true));
+        assert_eq!(this_pass(&all, At::Upkeep), (vec![0, 1, 2, 3], true));
+        assert_eq!(this_pass(&all[..4], At::Opened), (vec![0, 1, 2, 3], false));
+        // watched, checking its data, or being saved
+        for run in [Run::Live, Run::Checking { will_run: true }, Run::Paused] {
+            let one = [c(Gain, run, false, true)];
+            assert_eq!(this_pass(&one, At::Opened), (vec![], true), "{run:?}");
+            assert_eq!(this_pass(&one, At::Upkeep), (vec![], false), "{run:?}");
+        }
+        let never = [c(Gain, Run::Errored, false, false)];
+        assert_eq!(this_pass(&never, At::Opened), (vec![], false));
     }
 
     #[test]

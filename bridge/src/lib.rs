@@ -870,6 +870,19 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
             )
         })
         .flatten();
+    // before the check of the port below, which listens on it for a moment, and before the session, whose torrents would otherwise run until somebody read what the owner asked for
+    let place = egress::Place {
+        dir: record,
+        mine: persistent,
+    };
+    let record = place.load(api::now());
+    let pin = egress::pin_of(&record).await;
+    let gate = egress::Gate::start(record, place, egress::CAN, None, pin, &s);
+    // before the first load, and at every start: in the app the next one is in the same process
+    trackers::set_proxied(gate.proxied());
+    if gate.closed() {
+        log::line(log::Level::Warn, egress::said(&gate.now().way));
+    }
     let listen = match listen_opts(&s, IpAddr::V6(Ipv6Addr::UNSPECIFIED)) {
         Some(o) => {
             let port = o.listen_addr.port();
@@ -881,11 +894,10 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
                 .as_ref()
                 .and_then(|s| s.port)
                 .unwrap_or(share::DEFAULT_PORT);
-            let why = match settings::port_clash(port, api_port, share_port) {
-                Some(m) => Err(m.to_string()),
-                // after a restart the previous process may still be releasing it
-                None => probe_port(port, if resume.is_some() { 5 } else { 1 }).await,
-            };
+            // after a restart the previous process may still be releasing it
+            let probe = || probe_port(port, if resume.is_some() { 5 } else { 1 });
+            let clash = settings::port_clash(port, api_port, share_port);
+            let why = may_listen(clash, gate.closed(), probe).await;
             match why {
                 Ok(()) => Some(o),
                 Err(e) => {
@@ -926,19 +938,6 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         log::line(level, &l);
     }
     let dht_file = dht_state(&dirs.data, persistent, api::now());
-    // before the session, whose torrents would otherwise run until somebody read what the owner asked for
-    let place = egress::Place {
-        dir: record,
-        mine: persistent,
-    };
-    let record = place.load(api::now());
-    let pin = egress::pin_of(&record).await;
-    let gate = egress::Gate::start(record, place, egress::CAN, None, pin, &s);
-    // before the first load, and at every start: in the app the next one is in the same process
-    trackers::set_proxied(gate.proxied());
-    if gate.closed() {
-        log::line(log::Level::Warn, egress::said(&gate.now().way));
-    }
     let (session, fallback) = start_session(
         (&dirs.engine, &dirs.cache),
         persistent,
@@ -1641,6 +1640,20 @@ async fn probe_port(port: u16, tries: u32) -> Result<(), String> {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
+    }
+}
+
+/// May the peer port be used? While the gate is closed it is not tried, since the check itself listens: librqbit
+/// binds it when the gate opens, and tries again by itself if something else has it then.
+async fn may_listen<F: std::future::Future<Output = Result<(), String>>>(
+    clash: Option<&str>,
+    closed: bool,
+    probe: impl FnOnce() -> F,
+) -> Result<(), String> {
+    match clash {
+        Some(m) => Err(m.to_string()),
+        None if closed => Ok(()),
+        None => probe().await,
     }
 }
 
@@ -2750,6 +2763,24 @@ mod tests {
             log::redact(&incoming_warn(6684, "x")),
             incoming_warn(6684, "x")
         );
+    }
+
+    #[tokio::test]
+    async fn the_peer_port_is_not_tried_while_the_gate_is_closed() {
+        for (clash, closed, tried, ok) in [
+            (None, false, true, false),
+            (None, true, false, true),
+            (Some("x"), false, false, false),
+            (Some("x"), true, false, false),
+        ] {
+            let mut asked = false;
+            let probe = || {
+                asked = true;
+                std::future::ready(Err("taken".to_string()))
+            };
+            let r = may_listen(clash, closed, probe).await;
+            assert_eq!((asked, r.is_ok()), (tried, ok), "{clash:?} {closed}");
+        }
     }
 
     #[test]

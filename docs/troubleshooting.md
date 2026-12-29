@@ -109,6 +109,8 @@ From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0
 
 No bridge released so far can hold torrents to a VPN or proxy. Once one does: a bridge from before that setting does not follow it, and its torrents use this computer's normal connection. A browser that had heard the setting says so at the top of the page, and still sends no plugin request itself until you update the bridge or press **use Mote without it**.
 
+A bridge before 0.11 does not know the [stop](bridge.md#stopping-all-torrent-traffic) either: if you stopped all torrent traffic, its torrents run again as soon as it starts. Pause each file under **fetching now** first if they should not (**stop all** there is forgotten at a restart). The stop is still set when you return to 0.11.
+
 Or run the older one with `--no-install`: it runs from where it is and leaves the installed one in place (which still starts at the next login while **start at login** is on). A 0.5 bridge refuses a settings file that holds **start at login** in the same way.
 
 None of this has been run by hand.

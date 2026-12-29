@@ -265,6 +265,7 @@ torrent gets public trackers only when a request waits for them (above).
 Going back to a 0.8 bridge after 0.9: it sets aside a `settings.json` that holds `fromMotes` (written only when it
 is on) and starts with the default settings, as below; turn `fromMotes` off before going back. The same goes for
 `meet` and a bridge before 0.10, and for `sharePlugins` and one before 0.10.1.
+A bridge before 0.11 does not know the [stop](#the-gate): it leaves `gate.json` alone, and its torrents run as soon as it starts.
 
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
@@ -1489,25 +1490,30 @@ first too. "Fetching now" says `"quiet": true` while the gate is closed, and pau
 
 While it is closed the engine sends and takes nothing (its torrents wait as they are, and go on without a restart), a magnet is refused with
 `409` `stopped`, and `/fetch`, `/health` and `.torrent` URLs answer as said there. What is on the disk still plays. Updates, the
-tracker list, lists from other Motes, lending to them and devices at home go on; taking pieces from other Motes waits with the torrent.
+tracker list, lists from other Motes, lending to them, taking pieces from them and devices at home go on.
 
 `PUT /{token}/gate`, at most 1 KiB, exactly one of these, else `400` `bad-body`:
 
 | Body | |
 | --- | --- |
-| `{"stop": true}` | stop. It closes first and is saved then |
+| `{"stop": true}` | stop. It closes at once, also while an earlier change is still being written, and is saved then |
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
-| `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable` |
+| `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
 | `{"hint": false}` | the advice was answered |
 | `{"proxy": {"host", "port", "user"?, "pass"?}, "by"}` | this proxy: tried out, then stored (below) |
 | `{"again": true}` | **check again**, of a proxy that was caught; `state` says what came of it |
 
 It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
-loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. `409`: `not-here` (a
+loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
+this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
 that cannot be read), `not-yet` (a VPN), `no-proxy` (nothing to check again: none is set, or all is stopped by hand), `overtaken` (`{"off": true}` came while the
 proxy was tried out: nothing is stored), `pairing` (anything but the stop between a [new
-pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped for this run only (`saved` is `false`; the same body again tries to write it), after any other nothing was opened.
+pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped all the same (`saved` is `false`; the same body again tries to write it).
+The next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
+the empty `gate.held` could be written: then the stop ends with this run. After any other body nothing was opened. Going on needs no
+writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
+if `gate.held` could not be taken away, so that this run is open and the next start is not.
 Errors are `{"error": "<word>"}`.
 
 **A proxy.** `host`: an IPv4 address or a name of plain letters, no IPv6 address; `user` and `pass`: both (1 to 255 bytes each) or neither; `by`: `owner` or

@@ -24,8 +24,12 @@ use std::time::Duration;
 /// as that look is old.
 pub const CAN: Can = Can { tie: false };
 
-/// A record that this run does not write itself, or could not read, is read again this often.
+/// A record that this run could not read is read again this often.
 const REREAD: Duration = Duration::from_secs(30);
+
+/// One that another bridge writes: a stop pressed there is to hold here too, and nobody can press it here. Two tiny
+/// files.
+const REREAD_OTHERS: Duration = Duration::from_secs(2);
 
 /// Where the record lies that counts for this run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +41,14 @@ pub struct Place {
 }
 
 impl Place {
+    fn reread_every(&self) -> Duration {
+        if self.mine {
+            REREAD
+        } else {
+            REREAD_OTHERS
+        }
+    }
+
     /// At the start.
     pub fn load(&self, now: u64) -> Loaded {
         match &self.dir {
@@ -109,6 +121,27 @@ struct Now {
     saved: bool,
     /// So many proxies are being tried out to be stored.
     trying: usize,
+    /// The witness on the disk is that of a stop of this run whose record could not be written.
+    witness: bool,
+    /// Stops that were pressed and wait for the file. Each holds already, whatever the change before it ends with.
+    stops: usize,
+}
+
+impl Now {
+    /// What counts: the record, or the stop that is about to be written into it.
+    fn counts(&self) -> Loaded {
+        match &self.record {
+            Loaded::Unreadable(_) => self.record.clone(),
+            r if self.stops == 0 => r.clone(),
+            r => Loaded::Set(Record {
+                stop: true,
+                hold: match r {
+                    Loaded::Set(r) => r.hold.clone(),
+                    _ => Hold::Off,
+                },
+            }),
+        }
+    }
 }
 
 /// A proxy is being tried out, to be stored if it is good: said to every page for as long as this is held. The page that
@@ -256,6 +289,8 @@ impl Gate {
                 rev: 1,
                 saved: true,
                 trying: 0,
+                witness: false,
+                stops: 0,
             }),
             file: Mutex::new(()),
             told: AtomicBool::new(told),
@@ -411,7 +446,7 @@ impl Gate {
         let shown = |now: &Now| {
             (
                 self.now().n,
-                now.record.clone(),
+                now.counts(),
                 now.saved,
                 now.proxy.map(|t| t.checks),
                 words(now),
@@ -434,12 +469,35 @@ impl Gate {
 
     /// What the owner asked for, on the disk when this returns `Ok`. It writes a file: not on the runtime's threads.
     pub fn change(&self, ask: &Ask) -> Result<(), No> {
+        // a stop holds before it waits for the file, which a slow disk may keep for long
+        let stop = *ask == Ask::Stop(true) && self.own().is_some();
+        let waits = |more: bool| {
+            let mut now = self.0.now.lock().unwrap();
+            self.show(&mut now, |now| {
+                now.stops = if more { now.stops + 1 } else { now.stops - 1 };
+                self.turn(now);
+            });
+        };
+        if stop {
+            waits(true);
+        }
+        let done = self.write(ask);
+        if stop {
+            waits(false);
+        }
+        done
+    }
+
+    fn write(&self, ask: &Ask) -> Result<(), No> {
         let _file = self.file();
         let dir = self.own().ok_or(No::NotHere)?;
         if *ask == Ask::Off {
             self.0.offs.fetch_add(1, Ordering::SeqCst);
         }
-        let was = self.0.now.lock().unwrap().record.clone();
+        let (was, witness) = {
+            let now = self.0.now.lock().unwrap();
+            (now.record.clone(), now.witness)
+        };
         let new = match (ask, &was) {
             (Ask::Vpn(_), _) => return Err(No::NotYet),
             (Ask::Again, _) => {
@@ -456,7 +514,7 @@ impl Gate {
             }
             (Ask::Stop(_) | Ask::Proxy(_), Loaded::Unreadable(_)) => return Err(No::Unreadable),
             // what is off already needs no file
-            (Ask::Stop(false) | Ask::Off, Loaded::None) => return Ok(()),
+            (Ask::Stop(false) | Ask::Off, Loaded::None) if !witness => return Ok(()),
             (Ask::Stop(stop), Loaded::None) => Record {
                 stop: *stop,
                 hold: Hold::Off,
@@ -485,21 +543,34 @@ impl Gate {
     }
 
     /// With `file` held. `closes`: it counts before it is written, and still does if that fails. Anything else
-    /// counts only once it is written.
+    /// counts only once it is written, or where the disk holds back nothing that it would lift.
     fn keep(&self, dir: &std::path::Path, new: Record, closes: bool) -> Result<(), No> {
         let now = || self.0.now.lock().unwrap();
         if closes {
             self.set(&mut now(), Loaded::Set(new.clone()));
         }
+        let mut saved = true;
         if let Err(e) = record::save(dir, &new) {
             let mut now = now();
-            // a write that broke off may have left the old one, or neither
-            let same = record::read(dir) == now.record;
-            self.show(&mut now, |now| now.saved = same);
-            return Err(not_saved(&e));
+            now.witness |= e.witness;
+            let no = not_saved(&e.why);
+            // the stop it lifts may never have come to the disk either
+            let already = if closes {
+                None
+            } else {
+                record::already(dir, &new, now.witness)
+            };
+            let Some(gone) = already else {
+                // a write that broke off may have left the old one, or neither
+                let same = record::read(dir) == now.record;
+                self.show(&mut now, |now| now.saved = same);
+                return Err(no);
+            };
+            saved = gone;
         }
         let mut now = now();
-        self.show(&mut now, |now| now.saved = true);
+        now.witness &= !saved;
+        self.show(&mut now, |now| now.saved = saved);
         if !closes {
             self.0.pressed.store(true, Ordering::SeqCst);
             self.set(&mut now, Loaded::Set(new));
@@ -520,15 +591,15 @@ impl Gate {
             Way::Proxied(_) => ("proxy", None),
             Way::Closed(why) => ("closed", Some(why.word())),
         };
-        json!({ "way": way, "why": why, "n": p.n, "rev": now.rev, "set": now.record != Loaded::None })
+        json!({ "way": way, "why": why, "n": p.n, "rev": now.rev, "set": now.counts() != Loaded::None })
     }
 
     /// For the page, never with a login. `own`: it is on this computer (`ask::own_computer`).
     pub fn full(&self, own: bool) -> Value {
         let now = self.0.now.lock().unwrap();
         let mut v = self.json_of(&now);
-        let r = match &now.record {
-            Loaded::Set(r) => r.clone(),
+        let r = match now.counts() {
+            Loaded::Set(r) => r,
             _ => Record {
                 stop: false,
                 hold: Hold::Off,
@@ -567,8 +638,9 @@ impl Gate {
     /// whoever goes by the old number is told.
     fn turn(&self, now: &Now) {
         let was = self.now();
+        let record = now.counts();
         let mut way = way::decide(&Facts {
-            record: &now.record,
+            record: &record,
             can: self.0.can,
             was: &was.way,
             first: false,
@@ -577,7 +649,7 @@ impl Gate {
             asked: Asked::Nothing,
             fits: true,
         });
-        let want = opts(&way, &now.record, None, None, &self.0.settings);
+        let want = opts(&way, &record, None, None, &self.0.settings);
         if want.open && !carries(&self.0.made.opts, &want) {
             way = Way::Closed(Why::Retie);
         }
@@ -809,7 +881,7 @@ pub async fn follow(app: Arc<crate::App>, resumed: bool) {
     let mut state = gate.state();
     // the way that holds now is not passed over
     state.mark_changed();
-    let mut tick = tokio::time::interval(REREAD);
+    let mut tick = tokio::time::interval(gate.0.place.reread_every());
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut asked = false;
     loop {
@@ -1580,8 +1652,12 @@ mod tests {
         assert!(g.closed(), "for this run");
         let v = g.full(true);
         assert_eq!((&v["stop"], &v["saved"]), (&json!(true), &json!(false)));
-        assert_eq!(g.change(&Ask::Stop(false)), Err(No::NotSaved));
-        assert!(g.closed());
+        // no file says stop, so the next start would be open too: nothing has to be written to go on
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!g.closed() && !at(&d).closed());
+        let v = g.full(true);
+        assert_eq!((&v["stop"], &v["saved"]), (&json!(false), &json!(true)));
+        assert_eq!(g.change(&Ask::Stop(true)), Err(No::NotSaved));
         for name in ["gate.json.tmp", "gate.held.tmp"] {
             std::fs::remove_dir(d.0.join(name)).unwrap();
         }
@@ -1593,6 +1669,134 @@ mod tests {
         assert!(at(&d).closed());
         g.change(&Ask::Stop(false)).unwrap();
         assert!(!g.closed() && !at(&d).closed());
+    }
+
+    #[test]
+    fn a_stop_or_a_hold_on_the_disk_is_not_lifted_without_writing() {
+        let d = Tmp::new("blocked");
+        let block = |on: bool| {
+            for name in ["gate.json.tmp", "gate.held.tmp"] {
+                match on {
+                    true => std::fs::create_dir(d.0.join(name)).unwrap(),
+                    false => std::fs::remove_dir(d.0.join(name)).unwrap(),
+                }
+            }
+        };
+        let g = at(&d);
+        g.change(&Ask::Stop(true)).unwrap();
+        block(true);
+        assert_eq!(g.change(&Ask::Stop(false)), Err(No::NotSaved));
+        assert!(g.closed() && at(&d).closed());
+        // nor when the disk cannot tell
+        std::fs::write(d.0.join("gate.json"), br#"{"v":9}"#).unwrap();
+        assert_eq!(g.change(&Ask::Stop(false)), Err(No::NotSaved));
+        assert!(g.closed());
+        block(false);
+        // it says already what is asked for: the stop after it was never written
+        std::fs::remove_file(d.0.join("gate.json")).unwrap();
+        std::fs::remove_file(d.0.join("gate.held")).unwrap();
+        let off = Record {
+            stop: false,
+            hold: Hold::Off,
+        };
+        record::save(&d.0, &off).unwrap();
+        let g = at(&d);
+        block(true);
+        assert_eq!(g.change(&Ask::Stop(true)), Err(No::NotSaved));
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!g.closed() && g.full(true)["saved"] == true);
+        // a proxy that was set and is on the disk
+        block(false);
+        let r = Record {
+            stop: false,
+            hold: proxy(),
+        };
+        record::save(&d.0, &r).unwrap();
+        let g = at(&d);
+        block(true);
+        assert_eq!(g.change(&Ask::Off), Err(No::NotSaved));
+        assert!(g.closed());
+    }
+
+    /// Only the record cannot be written: the witness still can.
+    #[test]
+    fn a_stop_that_was_not_saved_is_still_closed_at_the_next_start() {
+        let d = Tmp::new("witness");
+        let off = Record {
+            stop: false,
+            hold: Hold::Off,
+        };
+        for before in [None, Some(off)] {
+            if let Some(r) = &before {
+                record::save(&d.0, r).unwrap();
+            }
+            let g = at(&d);
+            std::fs::create_dir(d.0.join("gate.json.tmp")).unwrap();
+            assert_eq!(g.change(&Ask::Stop(true)), Err(No::NotSaved));
+            assert!(g.closed() && g.full(true)["saved"] == false);
+            // a restart, an update, a crash
+            let next = at(&d);
+            assert!(why(&next) == Some(Why::Unreadable));
+            // whose witness it is that run does not know: it is not lifted without writing
+            assert_eq!(next.change(&Ask::Off), Err(No::NotSaved));
+            assert!(next.closed());
+            // the run that left it does
+            g.change(&Ask::Stop(false)).unwrap();
+            assert!(!g.closed() && g.full(true)["saved"] == true);
+            assert!(!d.0.join("gate.held").exists() && !at(&d).closed());
+            std::fs::remove_dir(d.0.join("gate.json.tmp")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_witness_that_cannot_be_taken_away_opens_this_run_alone() {
+        let d = Tmp::new("stuck-witness");
+        let g = at(&d);
+        std::fs::create_dir(d.0.join("gate.json.tmp")).unwrap();
+        assert_eq!(g.change(&Ask::Stop(true)), Err(No::NotSaved));
+        // something in the place it is moved to, which no file replaces
+        let blocks = d.0.join("gate.held.tmp");
+        std::fs::create_dir(&blocks).unwrap();
+        std::fs::write(blocks.join("x"), b"").unwrap();
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!g.closed() && g.full(true)["saved"] == false);
+        assert!(at(&d).closed());
+    }
+
+    #[test]
+    fn a_stop_shuts_before_it_waits_for_the_file_and_an_earlier_go_on_does_not_open_again() {
+        let d = Tmp::new("waits");
+        let g = at(&d);
+        g.change(&Ask::Stop(true)).unwrap();
+        g.change(&Ask::Stop(false)).unwrap();
+        let file = g.file();
+        let (g2, soon) = (g.clone(), std::time::Instant::now());
+        let stop = std::thread::spawn(move || g2.change(&Ask::Stop(true)));
+        while !g.closed() {
+            assert!(soon.elapsed() < Duration::from_secs(5), "it waits");
+            std::thread::yield_now();
+        }
+        assert!(!g.made().way_out.is_open());
+        // a change that was begun before the stop comes to its end now
+        let r = Record {
+            stop: false,
+            hold: Hold::Off,
+        };
+        g.keep(&d.0, r, false).unwrap();
+        assert!(g.closed() && !g.made().way_out.is_open());
+        drop(file);
+        stop.join().unwrap().unwrap();
+        assert!(g.closed() && at(&d).closed());
+        // and the owner's next word counts
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!g.closed() && !at(&d).closed());
+    }
+
+    #[test]
+    fn another_bridges_record_is_read_often_ones_own_seldom() {
+        let every = |mine| Place { dir: None, mine }.reread_every();
+        assert_eq!(every(false), Duration::from_secs(2));
+        assert_eq!(every(true), Duration::from_secs(30));
     }
 
     #[test]

@@ -467,8 +467,25 @@ fn put(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Rename a file of `dir`, over one that is there, and come back when that is on the disk too: a power cut must not
 /// bring back an old "off" after the owner was told that it holds.
-#[cfg(windows)]
 fn over(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    tries(|| rename(dir, from, to))
+}
+
+/// Three times, 100 ms apart: a virus scanner or another bridge has such a file open for a moment.
+fn tries(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..2 {
+        match f() {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+    f()
+}
+
+#[cfg(windows)]
+fn rename(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -491,7 +508,7 @@ fn over(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn over(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+fn rename(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
     std::fs::rename(dir.join(from), dir.join(to))?;
     settle(dir);
     Ok(())
@@ -514,38 +531,76 @@ fn let_go(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What the owner asked for is on the disk when this says `Ok`. After an error of a hold or a stop nothing was
-/// changed; after one of the way out the next start is closed at worst. No error names a path or anything of the
-/// record.
-pub fn save(dir: &Path, r: &Record) -> Result<(), String> {
+/// Why a record is not on the disk.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unsaved {
+    pub why: String,
+    /// The witness stands there now and did not before: it closes the next start, and belongs to no record.
+    pub witness: bool,
+}
+
+/// What the owner asked for is on the disk when this says `Ok`. After an error of a stop its witness stays, if that
+/// could be written: a restart must not lift what the owner stopped. After one of a hold nothing was changed; after
+/// one of the way out the next start is closed at worst. No error names a path or anything of the record.
+pub fn save(dir: &Path, r: &Record) -> Result<(), Unsaved> {
     let _one = alone();
     let bytes = file_bytes(r);
     // one that would not be read again would be closed for good at the next start
     if !parse_file(&bytes).is_ok_and(|b| b == *r) {
-        return Err("it could not be read again; nothing was changed".into());
+        return Err(Unsaved {
+            why: "it could not be read again; nothing was changed".into(),
+            witness: false,
+        });
     }
-    let said =
-        |e: std::io::Error| format!("could not write it ({}); nothing was changed", e.kind());
+    let said = |e: std::io::Error| Unsaved {
+        why: format!("could not write it ({}); nothing was changed", e.kind()),
+        witness: false,
+    };
     if !r.holds() {
         put(dir, FILE, &bytes).map_err(said)?;
-        return let_go(dir).map_err(|e| {
-            format!(
+        return let_go(dir).map_err(|e| Unsaved {
+            why: format!(
                 "could not remove {HELD} ({}); torrents stay stopped",
                 e.kind()
-            )
+            ),
+            witness: false,
         });
     }
     let new = witness(dir).map_err(said)?;
     put(dir, FILE, &bytes).map_err(|e| {
         // the witness of a hold that never came to be would close everything
-        if new && let_go(dir).is_err() {
-            return format!(
-                "could not write it ({}); torrents are stopped now",
-                e.kind()
-            );
+        if new && (r.stop || let_go(dir).is_err()) {
+            return Unsaved {
+                why: format!(
+                    "could not write it ({}); after a restart torrents are stopped until it is set again",
+                    e.kind()
+                ),
+                witness: true,
+            };
         }
         said(e)
     })
+}
+
+/// `r` holds nothing back or says what stood there before, and could not be written. Does the disk stop nothing more
+/// than `r` does? Then it may count without being written. `own`: a witness there is that of a stop of this run that
+/// was not saved; it goes. `None`: something is held there, or it cannot be told. `Some(false)`: this run may open,
+/// but the witness could not be taken away, so the next start is closed.
+pub fn already(dir: &Path, r: &Record, own: bool) -> Option<bool> {
+    let _one = alone();
+    let seen = look(dir);
+    match answer(&seen) {
+        Loaded::None if !r.holds() => return Some(true),
+        Loaded::Set(there) if there == *r => return Some(true),
+        // a witness beside no record, or beside one that holds nothing
+        Loaded::Unreadable(Bad::Lost) if own && !r.holds() => {}
+        _ => return None,
+    }
+    // the record beside it still has to say the same
+    if matches!(&seen, Ok(Some(Seen { said: Ok(there), .. })) if there != r) {
+        return None;
+    }
+    Some(let_go(dir).is_ok())
 }
 
 #[cfg(test)]
@@ -949,6 +1004,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_open_for_a_moment_is_tried_again() {
+        use std::io::{Error, ErrorKind::*};
+        let run = |kinds: &[std::io::ErrorKind]| {
+            let mut n = 0;
+            let r = tries(|| {
+                n += 1;
+                kinds.get(n - 1).map_or(Ok(()), |k| Err(Error::from(*k)))
+            });
+            (n, r.is_ok())
+        };
+        assert_eq!(run(&[]), (1, true));
+        assert_eq!(run(&[PermissionDenied]), (2, true));
+        assert_eq!(run(&[PermissionDenied; 2]), (3, true));
+        assert_eq!(run(&[PermissionDenied; 3]), (3, false));
+        assert_eq!(run(&[NotFound]), (1, false), "waiting brings no file");
+    }
+
+    #[test]
     fn save_keeps_the_witness_as_long_as_something_is_held() {
         let d = Tmp::new("save");
         let stop = Record {
@@ -975,7 +1048,7 @@ mod tests {
         std::fs::create_dir(d.0.join("gate.json.tmp")).unwrap();
         // the first hold: nothing was set, and nothing is closed
         let e = save(&d.0, &vpn()).unwrap_err();
-        assert!(e.contains("nothing was changed"), "{e}");
+        assert!(e.why.contains("nothing was changed") && !e.witness, "{e:?}");
         d.is(Loaded::None);
         assert_eq!(d.names(), ["gate.json.tmp"]);
         // over one that holds nothing, the same
@@ -1027,7 +1100,7 @@ mod tests {
         let way = d.0.join("gate.held.tmp");
         std::fs::create_dir_all(way.join("x")).unwrap();
         let e = save(&d.0, &off()).unwrap_err();
-        assert!(e.contains("stay stopped"), "{e}");
+        assert!(e.why.contains("stay stopped") && !e.witness, "{e:?}");
         d.is(bad(Bad::Lost));
         std::fs::remove_dir_all(way).unwrap();
         save(&d.0, &off()).unwrap();
@@ -1090,7 +1163,7 @@ mod tests {
             p.port = 0;
         }
         let e = save(&d.0, &r).unwrap_err();
-        assert!(!e.contains("Gg-"));
+        assert!(!e.why.contains("Gg-"));
         assert!(d.names().is_empty());
     }
 
