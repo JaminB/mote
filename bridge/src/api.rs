@@ -5477,6 +5477,8 @@ mod tests {
         {
             let a = Arc::get_mut(&mut app).unwrap();
             a.origins = vec![site.into()];
+            // 0 is no port a body may name; this one the system hands to nobody
+            a.port = 9;
             let place = crate::egress::Place {
                 dir: Some(d.join("index")),
                 mine: true,
