@@ -3109,7 +3109,6 @@ mod tests {
     #[test]
     fn no_name_is_looked_up_while_proxied() {
         use std::future::Future;
-        let gate = Gate::direct(&Default::default());
         let l: Vec<String> = [
             "http://a.invalid:80/announce",
             "https://b.invalid/x?passkey=1",
