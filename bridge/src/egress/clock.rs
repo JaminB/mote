@@ -15,6 +15,11 @@ impl Moment {
     pub fn until(self, later: Moment) -> Option<u64> {
         later.0.checked_sub(self.0)
     }
+
+    #[cfg(test)]
+    pub fn at(ms: u64) -> Moment {
+        Moment(ms)
+    }
 }
 
 #[cfg(windows)]

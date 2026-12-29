@@ -67,8 +67,8 @@ jobs:
           MOTE_OTHER_USER: "sudo -n -u daemon bash -c 'exec 3<>/dev/tcp/127.0.0.1/PORT; sleep 5'"
         run: 'cargo test --locked owner:: -- --ignored --nocapture'
 
-  # Whose a connection is, asked of Windows itself, and the door (`door.rs`, `hello.rs`): nothing else of
-  # the bridge is tested there.
+  # Whose a connection is, asked of Windows itself, the door (`door.rs`, `hello.rs`), and what the gate sees of the
+  # adapters: nothing else of the bridge is tested there.
   owner-windows:
     name: Bridge (connection owner, Windows)
     runs-on: windows-latest
@@ -85,7 +85,7 @@ jobs:
       # what is for Windows only is seen by no other clippy
       - run: rustup component add clippy
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: 'cargo test --locked -- owner:: door:: hello:: browser::'
+      - run: 'cargo test --locked -- owner:: door:: hello:: browser:: egress::'
       # an account of this runner only, gone with it
       - name: A program of another account is refused
         shell: pwsh
@@ -116,6 +116,26 @@ jobs:
           Start-Process C:\Users\Public\owner-test.exe -Credential $who -WorkingDirectory C:\Users\Public -ArgumentList 'owner::', '--nocapture' -RedirectStandardOutput $out -Wait
           Get-Content $out
           if (-not (Select-String -Quiet 'test result: ok\. [1-9]' $out)) { exit 1 }
+
+  # What the gate sees of macOS' network adapters: nothing else of the bridge is tested there.
+  gate-macos:
+    name: Bridge (network adapters, macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+      # what is for macOS only is seen by no other clippy
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: 'cargo test --locked -- egress::'
 
   # Publishes the static page to GitHub Pages once every check has passed, on main only.
   deploy:
