@@ -1315,10 +1315,10 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `GET /{token}/net` | `{ "networks": [state] }` |
 | `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` and `listen` may only be `false`. `404` `no-driver` |
 | `PUT /{token}/net/{id}/account` | sets the login, turns the network on and signs in: below. `202` `{ "state": "connecting" }` |
-| `DELETE /{token}/net/{id}/account` | signs out, turns it off and forgets the login: at once in the memory, then in every file. `204`; `500` `not-saved` when the disk refused, so that it is still in a file there |
+| `DELETE /{token}/net/{id}/account` | signs out, turns it off and forgets the login: at once in the memory, then in every file. `204`; `500` `not-saved` when the disk refused, so that it is still in a file there. An empty `<data>/net-<id>.forget` then keeps later starts from using it, and they try again to delete it |
 | `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
 | `POST /{token}/net/{id}/account/show` | `{ "pass" }` of a name that is kept, with `Cache-Control: no-store`. The only answer with a password in it. 5 in a minute. `404` `no-account` for any other |
-| `POST /{token}/net/{id}/signin` | tries the same login again. `202`, or `409` `off`, `stopped`, `signed-out` |
+| `POST /{token}/net/{id}/signin` | tries the same login again; does nothing while it is `ready`. `202`, or `409` `off`, `stopped`, `signed-out`. 5 in 10 minutes and 20 in a day, counted for other devices apart from this computer |
 | `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for" }` → `{ "search": "ns_…" }`. `409` with the state's word unless it is `ready`, `400` `no-search`, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |
 | `GET /{token}/net/search/{sid}?after=&limit=&wait=` | `{ "items", "next", "done", "cut", "people" }`; waits up to `wait` ms (at most 10,000) for the first new row; at most 200 rows. `404` `unknown` |
 | `DELETE /{token}/net/search/{sid}` | `204` |
@@ -1327,7 +1327,8 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 
 State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user` and `accepted`: did the network take it yet), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
-`null`. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
+`null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
+`share.saved` is `false` while the settings could not be read or written. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
 `no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`; the others wait for somebody to press.
 
 **The login.** Only a page on the bridge's own computer sets, shows or forgets one, as with [the gate](#the-gate): `403` `not-this-computer` for any other. The body has always `kind` and `share`
@@ -1341,12 +1342,15 @@ State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed
 
 `400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a VPN or a proxy,
 also when that comes between the request and the first use of the login: then nothing was sent, and the bridge holds nothing of it. `500` `not-saved`: a password that the bridge makes is
-written down before it is sent, and when that fails it is not used. The same word when the gate closed in between and that password could not be taken out of the file again. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
+written down before it is sent, and when that fails it is not used. The same word for any login while the file with the one before cannot be read: nothing is written over what was not read. The same word when the gate closed in between and that password could not be taken out of the file again. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
+`409` `too-many-waiting` when 8 made passwords wait for an answer (below).
 
 A typed login is written once the network took it. Until then the account before it stays in the file, and is there again when the new one is refused. A made password is written before, as not yet taken: a
-bridge that ended in between tries that same login again and makes no second name. A bridge makes at most 3 `fresh` names in an hour and 12 in a day for a network, also when it starts again and again.
+bridge that ended in between tries that same login again and makes no second name. While the network has neither taken nor refused it, it stays in the file beside whatever is tried after it, and is there again
+when that is refused or the gate closes; it goes once a newer login is taken. `make` for a name that has a made password uses that one. A bridge makes at most 3 `fresh` names in an hour and 12 in a day for a network, also when it starts again and again.
 
-The login is in `<data>/net-<id>.json` and nowhere else, as plain text, because the network wants the password itself. The file is readable by the owner's account alone, so any program that runs as the owner can read it.
+The login is in `<data>/net-<id>.json` and nowhere else, as plain text, because the network wants the password itself. On Linux, macOS and Android the file is readable by the owner's account alone. On Windows it has the rights of
+the data directory, as `pairing.json` has: whoever may read that directory can read it. Any program that runs as the owner can read it everywhere.
 Of a `fresh` name only the times are written. Nothing of a login is in the log, the library, its copy, or what another Mote gets.
 
 **Handles.** `nf_…` (a file), `nd_…` (a folder) and `np_…` (a source) are random and say nothing. One is good only for the `for` it was
@@ -2884,9 +2888,12 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
-<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made"}: is it on, the login as plain text, one the network did not take yet, and
-                               when names were made up. Owner-only; written to net-<id>.json.tmp then renamed. One that cannot be
-                               read is renamed net-<id>.json.unusable-<time> and the network is off
+<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made"}: is it on, the login as plain text, those with a made password that
+                               the network has not answered yet (at most 8), and when names were made up. Owner-only (on Windows with the
+                               directory's rights); written to net-<id>.json.tmp then renamed. One that makes no sense is renamed
+                               net-<id>.json.unusable-<time> and the network is off; one that cannot be read stays, and is read again before
+                               anything is written
+<data>/net-<id>.forget         empty: the login in the file beside it was forgotten and could not be deleted. It is not used
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys), whether a first link is made by itself (0.11) (written to share.json.tmp then renamed)
 <data>/remotes.json            other bridges: addresses, port, key, name (written to remotes.json.tmp then renamed)
