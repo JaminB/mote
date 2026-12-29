@@ -693,7 +693,6 @@ bridge/src/host.rs  the bridge inside another program (Mote's Android app): star
                 library, which keeps the released files as small as before
 test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
-probe.txt           fetched by bridges through a proxy, which know its hash (egress/tamper.rs): never change it, a new text needs a new name
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 android/bridge-jni/  the bridge as the library in Mote's Android app: five functions over `host.rs` and `signature.rs`, a member of bridge/'s
