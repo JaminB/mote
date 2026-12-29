@@ -3880,10 +3880,6 @@ async fn remotes_remove(
     Path((_t, id)): Path<(String, String)>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let cell = match remotes(&app) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
     if let Some(h) = paired_host(&app, &id) {
         if let (true, Some(pid), Ok(cell)) = (both_ways(&q), &h.pair, nearby(&app)) {
             return unpair_now(&app, cell, pid, true);
@@ -3897,6 +3893,10 @@ async fn remotes_remove(
         return forget_reached_if_gone(done, &app.reached, &id)
             .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response());
     }
+    let cell = match remotes(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let mut c = cell.lock().unwrap();
     let done = if c.get(&id).is_some() {
         crate::share::commit(
