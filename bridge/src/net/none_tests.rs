@@ -142,7 +142,11 @@ async fn what_a_network_left_is_shown_played_and_deleted() {
     assert_eq!((all.len(), used), (1, MB as u64));
     let files = all[0]["files"].as_array().unwrap();
     let i = files.iter().position(|f| f["complete"] == true).unwrap();
-    assert_eq!(net.sizes().len(), 1, "it counts against the cache");
+    assert_eq!(
+        net.sizes(&|_, _| false).len(),
+        1,
+        "it counts against the cache"
+    );
     assert_eq!(net.can_read(&h, i, 0), May::Read);
     let mut got = Vec::new();
     net.read(&h, i, 0, true)

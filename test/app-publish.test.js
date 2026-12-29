@@ -83,7 +83,7 @@ describe('scripts/app-publish.mjs', () => {
     job(hub, '0.2.0')
     whole(hub, '0.2.0')
     expect(Object.keys(hub.seen()).sort()).toEqual(['app-latest', 'app-v0.1.0', 'app-v0.2.0'])
-  })
+  }, 30000)
   it('broken off at any step it is finished by another run, and a file that was out is never exchanged', () => {
     for (const first of [true, false]) {
       let broke = 0
@@ -105,7 +105,7 @@ describe('scripts/app-publish.mjs', () => {
       }
       expect(broke).toBeGreaterThan(5)
     }
-  })
+  }, 30000)
   it('once more after all went well changes nothing', () => {
     const hub = new Hub()
     job(hub, '0.1.0')

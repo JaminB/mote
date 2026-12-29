@@ -53,15 +53,11 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
         .layer(from_fn_with_state(app.clone(), of_item))
 }
 
-/// A bridge without a network has nothing to look after.
-pub fn follow(app: &Arc<App>) {
-    if app.net.any() {
-        tokio::spawn(run(app.clone()));
-    }
-}
-
 /// Ticks each second, and at once when something changed. The gate's change is one of them, so nothing waits for a timer to end.
-pub(super) async fn run(app: Arc<App>) {
+pub async fn run(app: Arc<App>) {
+    if app.net.nothing_to_do() {
+        return;
+    }
     let mut gate = app.gate.state();
     loop {
         tokio::select! {
@@ -74,10 +70,7 @@ pub(super) async fn run(app: Arc<App>) {
         }
         app.net.tick(&Around {
             starved: app.level.borrow().starved,
-            watched: &|h, i| {
-                let v = app.viewers.lock().unwrap().view(api::now(), h, i);
-                v.watch || v.idle
-            },
+            watched: &|h, i| watched(&app, h, i),
             own: &|| Never {
                 ports: api::own_ports(&app),
                 ips: (crate::nearby::ifaces().into_iter().flatten())
@@ -86,6 +79,12 @@ pub(super) async fn run(app: Arc<App>) {
             },
         });
     }
+}
+
+/// Does a page's lease name this file?
+pub fn watched(app: &App, h: &str, i: usize) -> bool {
+    let v = app.viewers.lock().unwrap().view(api::now(), h, i);
+    v.watch || v.idle
 }
 
 impl IntoResponse for No {
@@ -407,6 +406,23 @@ fn waits(word: &'static str, why: String, again: Option<&'static str>) -> Respon
     r
 }
 
+/// The answer to a read of what cannot come now.
+fn not_now(may: May) -> Option<Response> {
+    Some(match may {
+        May::Read => return None,
+        May::Not(word) => {
+            // the others wait for the owner, not for a moment
+            let again = (word == "connecting").then_some(ASK_AGAIN);
+            waits(word, word.into(), again)
+        }
+        May::Queued(place) => {
+            let why = place.map_or("in line".into(), |p| format!("in line, place {p}"));
+            waits("queued", why, Some(ASK_AGAIN))
+        }
+        May::Failed(why) => api::errored(why, None),
+    })
+}
+
 /// The bytes of a file, as `api::serve` gives a torrent's.
 pub async fn serve(
     app: Arc<App>,
@@ -429,19 +445,17 @@ pub async fn serve(
         Err(why) => return api::busy(&why),
     };
     match app.net.can_read(&h, i, span.start) {
-        May::Read => {}
-        May::Stopped => return waits("stopped", "stopped".into(), None),
-        May::Queued(place) => {
-            if !peek {
+        // a play tries again, as one of a torrent does
+        May::Failed(_) if !peek => {}
+        may => {
+            if matches!(may, May::Queued(_)) && !peek {
                 // the wish goes on, and its place in the line with it
                 drop(app.net.read(&h, i, span.start, false));
             }
-            let why = place.map_or("in line".into(), |p| format!("in line, place {p}"));
-            return waits("queued", why, Some(ASK_AGAIN));
+            if let Some(r) = not_now(may) {
+                return r;
+            }
         }
-        // a play tries again, as one of a torrent does
-        May::Failed(why) if peek => return api::errored(why, None),
-        May::Failed(_) => {}
     }
     // a look inside reads what is here while anything else goes first
     if peek && !app.net.is_here(&h, i, span.start) {
@@ -456,13 +470,13 @@ pub async fn serve(
         Ok(r) => r.take(span.bytes()),
         Err(No(_, word, _)) => return err(StatusCode::NOT_FOUND, word),
     };
+    if let Some(r) = not_now(app.net.answer(&h, i, span.start).await) {
+        return r;
+    }
     let renderer = how == Reader::Renderer;
     let tv = (renderer && !whole).then(|| app.tv_waits.clone());
     let (a, h2) = (app.clone(), h);
-    let watched = move || {
-        let v = a.viewers.lock().unwrap().view(api::now(), &h2, i);
-        v.watch || v.idle
-    };
+    let watched = move || watched(&a, &h2, i);
     let bytes = crate::streams::Waits::new(reader, tv);
     let bytes = crate::streams::Guarded::new(bytes, slot, crate::streams::STALL, watched);
     api::deliver(&app, bytes, &name, &span, dl, renderer)
@@ -475,31 +489,23 @@ pub fn instead(app: &App, h: &str) -> Option<Result<Value, Fail>> {
     if let Some(v) = app.net.item_json(h) {
         return Some(Ok(v));
     }
-    let in_library = not_a_torrent(app, h);
+    let in_library = store::not_a_torrent(app, h);
     in_library.then(|| Err(Fail::Conflict("net-item".into())))
 }
 
-/// By the index, or by the library's mirror when no torrent of that id is known here.
-pub fn not_a_torrent(app: &App, h: &str) -> bool {
-    if app.net.is_item(h) {
-        return true;
+/// `{"except":"watched"}`, for the items: what it did goes into the answer's two numbers.
+pub fn stop_unwatched(app: &App) -> impl FnOnce(&mut Value) {
+    let (paused, later) = app.net.hold_unwatched(&|h, i| watched(app, h, i));
+    move |v| {
+        for (k, n) in [("paused", paused), ("pausedLater", later)] {
+            v[k] = (v[k].as_u64().unwrap_or(0) + n).into();
+        }
     }
-    if app.store.entry(h).is_some() {
-        return false;
-    }
-    let doc = app.library.as_ref().and_then(|l| l.one(h));
-    let doc = doc.and_then(|d| serde_json::from_str::<Value>(&d).ok());
-    doc.is_some_and(|d| d["nw"].is_object())
 }
 
 /// "Fetching now" with the items in it.
 pub fn with_rows(app: &App, mut v: Value) -> Value {
-    let (rows, down) = app.net.downloads();
-    let paused = |r: &Value| {
-        let files = r["files"].as_array().into_iter().flatten();
-        files.filter(|f| f["status"] == "paused").count() as u64
-    };
-    let held: u64 = rows.iter().map(paused).sum();
+    let (rows, down, held) = app.net.downloads();
     v["held"] = (v["held"].as_u64().unwrap_or(0) + held).into();
     v["down"] = (v["down"].as_u64().unwrap_or(0) + down).into();
     if let Some(items) = v["items"].as_array_mut() {

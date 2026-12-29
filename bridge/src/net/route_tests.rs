@@ -151,6 +151,13 @@ impl Bridge {
         self.send(req, "").await
     }
 
+    /// A page's player shows these files.
+    async fn lease(&self, watch: Value) {
+        let v = json!({ "client": "00112233aabbccdd", "watch": watch, "idle": [] });
+        let r = self.ask("PUT", "/viewing", &v.to_string()).await;
+        assert_eq!(r.code, 204, "{}", r.text());
+    }
+
     async fn rows(&self) -> Vec<Value> {
         let q = r#"{"q":"example album","kind":"audio"}"#;
         let r = self.ask("POST", "/net/example/search", q).await;
@@ -496,6 +503,88 @@ async fn a_line_the_gate_and_a_pause_on_the_byte_route() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_play_while_its_network_is_off_or_waits() {
+    let b = Bridge::on().await;
+    b.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = b.item("warm").await;
+    let at = format!("/t/{h}/0");
+    until("some", || b.file(&h)["have"] == 100_000).await;
+    let r = b.ask("PUT", "/net/example", r#"{"on":false}"#).await;
+    assert_eq!(r.json()["state"], "off");
+    for path in [at.clone(), format!("{at}?peek=1")] {
+        let r = b.range(&path, "bytes=500000-").await;
+        assert_eq!(r.no(), (503, "off".into()));
+        assert_eq!(
+            (r.says("x-mote-status"), r.says("retry-after")),
+            ("off", "")
+        );
+        let r = b.range(&path, "bytes=0-9").await;
+        assert_eq!(
+            (r.code, r.body.len()),
+            (206, 10),
+            "what is here stays readable"
+        );
+    }
+    b.turn_on().await;
+    // it broke off, and the next try is a minute away: a play does not wait for it
+    b.fake.script(|s| s.no = Some("offline"));
+    b.ask("POST", &format!("{at}/pause"), "").await;
+    b.ask("POST", &format!("{at}/resume"), "").await;
+    until("refused once", || {
+        let v = crate::store::refresh_downloads(&b.app);
+        v["items"][0]["files"][0]["status"] == "waiting" && b.fake.count("get") > 1
+    })
+    .await;
+    b.fake.script(|s| (s.no, s.until) = (None, None));
+    let r = b.range(&at, "bytes=500000-500009").await;
+    assert_eq!(
+        (r.code, r.body == flac(MB, 0)[500_000..500_010]),
+        (206, true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_play_hears_of_the_line_too() {
+    let b = Bridge::on().await;
+    b.fake.script(|s| s.queued = Some(7));
+    let (h, _) = b.item("stream").await;
+    let r = b.get(&format!("/t/{h}/0")).await;
+    assert_eq!(r.no(), (503, "in line, place 7".into()));
+    b.fake
+        .script(|s| (s.queued, s.no) = (None, Some("refused")));
+    let r = b.get(&format!("/t/{h}/1")).await;
+    assert_eq!((r.code, r.says("x-mote-status")), (503, "error"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_but_the_watched_is_counted_with_the_items() {
+    let b = Bridge::on().await;
+    b.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = b.item("warm").await;
+    b.ask("PUT", &format!("/t/{h}/1/mode"), r#"{"mode":"warm"}"#)
+        .await;
+    until("begun", || b.file(&h)["have"] == 100_000).await;
+    b.lease(json!([[h, 0]])).await;
+    let but = r#"{"except":"watched"}"#;
+    let v = b.ask("POST", "/downloads/stop", but).await.json();
+    assert_eq!((&v["paused"], &v["pausedLater"]), (&json!(1), &json!(1)));
+    b.fake.script(|s| s.until = Some(200_000));
+    until("goes on", || b.file(&h)["have"] == 200_000).await;
+    let begun = std::time::Instant::now();
+    b.lease(json!([])).await;
+    let held = || crate::store::refresh_downloads(&b.app)["held"] == 2;
+    until("paused as soon as nobody watches", held).await;
+    println!("after {:?}", begun.elapsed());
+    b.fake.script(|s| s.until = None);
+    some().await;
+    let v = b.get("/downloads").await.json();
+    assert_eq!(
+        (v["held"].as_u64(), &b.file(&h)["have"]),
+        (Some(2), &json!(200_000))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_renderer_reads_an_item_by_its_ticket() {
     let mut b = Bridge::new().await;
     b.beat.abort();
@@ -547,7 +636,7 @@ async fn its_id_is_never_taken_for_a_torrents() {
     let r = b.ask("POST", "/t", &magnet(&h)).await;
     assert_eq!(r.no(), (409, "net-item".into()));
     assert!(b.app.store.entry(&h).is_none() && b.app.session.with_torrents(|t| t.count()) == 0);
-    assert!(super::api::not_a_torrent(&b.app, &h) && !super::api::not_a_torrent(&b.app, OTHER));
+    assert!(crate::store::not_a_torrent(&b.app, &h) && !crate::store::not_a_torrent(&b.app, OTHER));
 
     // and out of the library it comes back
     let list = [("01 First.flac", MB), ("02 Second.flac", MB + 1)];
@@ -586,6 +675,10 @@ async fn it_counts_against_the_cache_and_gives_way() {
     crate::store::tick(&b.app).await;
     assert_eq!(b.file(&h)["complete"], true, "inside the limit");
     b.app.store.set_limit(1000);
+    b.lease(json!([[h, 0]])).await;
+    crate::store::tick(&b.app).await;
+    assert_eq!(b.file(&h)["complete"], true, "a player shows it");
+    b.lease(json!([])).await;
     crate::store::tick(&b.app).await;
     assert_eq!((&b.file(&h)["have"], b.app.net.state().1), (&json!(0), 0));
 }

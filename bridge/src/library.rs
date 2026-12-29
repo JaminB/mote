@@ -597,6 +597,13 @@ impl Library {
         one(&self.lib.lock().unwrap(), id)
     }
 
+    /// Is it something from a network beside BitTorrent (`nw`)? No tracker may hear of its id, whatever this build can fetch.
+    pub fn net_item(&self, id: &str) -> bool {
+        let doc = self.one(id);
+        let doc = doc.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
+        doc.is_some_and(|d| d["nw"].is_object())
+    }
+
     pub fn rev(&self) -> u64 {
         self.lib.lock().unwrap().rev
     }
@@ -1213,6 +1220,14 @@ mod tests {
         assert_eq!(again.counts().items, 1);
         assert_eq!(again.rev(), 1);
         assert_eq!(again.one(A), Some(item(A, 5, r#","n":"k""#)));
+        assert!(!again.net_item(A));
+        // also in a build that has no networks
+        let body = format!(
+            r#"{{"full":false,"items":[{}]}}"#,
+            item(A, 6, r#","nw":{"n":"example"}"#)
+        );
+        again.push(body.as_bytes()).unwrap();
+        assert!(again.net_item(A));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

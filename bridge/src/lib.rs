@@ -1078,7 +1078,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     });
     tokio::spawn(egress::follow(app.clone(), resume.is_some()));
     #[cfg(feature = "networks")]
-    net::api::follow(&app);
+    tokio::spawn(net::api::run(app.clone()));
     tokio::spawn(store::follow_lenders(app.clone()));
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)

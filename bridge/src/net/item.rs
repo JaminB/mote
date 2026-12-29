@@ -23,14 +23,29 @@ pub struct File {
     pub mode: Mode,
     /// Below the keep directory.
     pub kept: Option<PathBuf>,
+    /// A copy into the keep directory that is not whole yet, below it: removed at the next start.
+    pub half: Option<PathBuf>,
     /// Paused by the user.
     pub held: bool,
     pub have: Ranges,
+    /// Of `have`, what is on the disk for certain. Only this is written down.
+    pub safe: Ranges,
+    /// Its first bytes and its check value were looked at, over all of it.
+    pub checked: bool,
 }
 
 impl File {
-    pub fn whole(&self) -> bool {
+    /// Every byte is here. Nothing says yet that they are the right ones.
+    pub fn full(&self) -> bool {
         self.kept.is_some() || self.have.sum() >= self.length
+    }
+    /// All of it is here and was looked at.
+    pub fn whole(&self) -> bool {
+        self.kept.is_some() || (self.checked && self.full())
+    }
+    /// Nothing of its part is here any more.
+    pub fn clear(&mut self) {
+        (self.have, self.safe, self.checked) = Default::default();
     }
     pub fn here(&self) -> u64 {
         if self.kept.is_some() {
@@ -59,6 +74,20 @@ pub fn hex_of(s: &str) -> Option<Vec<u8>> {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let two = |i| u8::from_str_radix(&s[i..i + 2], 16).ok();
     ok.then(|| (0..s.len()).step_by(2).map(two).collect())?
+}
+
+fn path_json(p: &Option<PathBuf>) -> Value {
+    let of = |p: &PathBuf| p.iter().map(|c| json!(c.to_string_lossy())).collect();
+    p.as_ref().map_or(Value::Null, of)
+}
+
+/// `path_json` back, and only a path that stays inside.
+fn path_of(v: &Value) -> Option<Option<PathBuf>> {
+    if v.is_null() {
+        return Some(None);
+    }
+    let parts: Option<PathBuf> = v.as_array()?.iter().map(Value::as_str).collect();
+    parts.filter(|p| crate::paths::rel_inside(p)).map(Some)
 }
 
 /// What is wrong with a list, in the words of the route.
@@ -137,8 +166,11 @@ impl Item {
                     length: l.size,
                     mode: Mode::Stream,
                     kept: None,
+                    half: None,
                     held: false,
                     have: Ranges::default(),
+                    safe: Ranges::default(),
+                    checked: false,
                 })
                 .collect(),
         };
@@ -146,6 +178,11 @@ impl Item {
             return Err(Bad::TooLarge);
         }
         Ok((h, item))
+    }
+
+    /// What it takes in the cache.
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.have.sum()).sum()
     }
 
     pub fn listed(&self) -> Vec<Listed> {
@@ -185,8 +222,10 @@ impl Item {
             .map(|f| {
                 json!({
                     "name": f.name, "raw": f.raw.as_deref().map(hex), "check": f.check.as_ref().map(|c| hex(c)),
-                    "length": f.length, "mode": f.mode, "held": f.held, "have": f.have,
-                    "kept": f.kept.as_ref().map(|p| p.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>()),
+                    "length": f.length, "mode": f.mode, "held": f.held, "have": f.safe,
+                    // over bytes that may be lost again it says nothing
+                    "checked": f.checked && f.safe.sum() >= f.length,
+                    "kept": path_json(&f.kept), "half": path_json(&f.half),
                 })
             })
             .collect();
@@ -206,16 +245,7 @@ impl Item {
                 Value::Null => Some(None),
                 x => hex_of(x.as_str()?).map(Some),
             };
-            let kept = match f.get("kept")? {
-                Value::Null => None,
-                x => {
-                    let mut p = PathBuf::new();
-                    for c in x.as_array()? {
-                        p.push(c.as_str()?);
-                    }
-                    Some(p).filter(|p| crate::paths::rel_inside(p))
-                }
-            };
+            let have = Ranges::parse(f.get("have")?, length)?;
             files.push(File {
                 name: f.get("name")?.as_str()?.into(),
                 raw: bytes("raw")?,
@@ -225,9 +255,12 @@ impl Item {
                 },
                 length,
                 mode: Mode::parse(f.get("mode")?.as_str()?)?,
-                kept,
+                kept: path_of(f.get("kept")?)?,
+                half: path_of(f.get("half")?)?,
                 held: f.get("held")?.as_bool()?,
-                have: Ranges::parse(f.get("have")?, length)?,
+                safe: have.clone(),
+                have,
+                checked: f.get("checked")?.as_bool()?,
             });
         }
         Some(Item {
@@ -251,16 +284,41 @@ impl Item {
         )
     }
 
+    /// One at a time for an item: `Net::save_lock`.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        use std::io::Write;
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join("item.tmp");
-        std::fs::write(&tmp, self.to_json().to_string())?;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(self.to_json().to_string().as_bytes())?;
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, dir.join(FILE))
     }
 }
 
+/// Is a kept file where it was put, and as long as it was?
+fn still_kept(keep: &Path, rel: &Path, length: u64) -> bool {
+    let at = crate::paths::join_inside(keep, rel);
+    let m = at.and_then(|p| std::fs::metadata(p).ok());
+    m.is_some_and(|m| m.is_file() && m.len() == length)
+}
+
+/// A copy that the last run did not finish goes. -> whether it is gone; what is no such copy is left alone and forgotten.
+fn sweep(keep: &Path, half: &Path) -> bool {
+    use crate::store::{is_keep_part, remove_part_file};
+    let at = crate::paths::join_inside(keep, half);
+    let at = at.filter(|p| p.file_name().is_some_and(is_keep_part));
+    match at.map(|p| remove_part_file(&p)) {
+        Some(Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
+        _ => true,
+    }
+}
+
 /// The items under the cache folder. One that cannot be read, or whose id is not that of its folder, is set aside.
-pub fn load_all(cache: &Path) -> Vec<(String, Item)> {
+pub fn load_all(cache: &Path, keep: &Path) -> Vec<(String, Item)> {
+    // a disk that is not there today says nothing about what is on it
+    let keep_there = keep.is_dir();
     let mut out = Vec::new();
     for d in std::fs::read_dir(cache).into_iter().flatten().flatten() {
         let at = d.path().join(FILE);
@@ -270,18 +328,33 @@ pub fn load_all(cache: &Path) -> Vec<(String, Item)> {
         let h = d.file_name().to_string_lossy().into_owned();
         match Item::parse(&bytes).filter(|i| i.id() == h) {
             Some(mut i) => {
+                let kept: Vec<PathBuf> = i.files.iter().filter_map(|f| f.kept.clone()).collect();
                 for (n, f) in i.files.iter_mut().enumerate() {
+                    if keep_there {
+                        let half = f.half.as_ref();
+                        if half.is_some_and(|p| kept.contains(p) || sweep(keep, p)) {
+                            f.half = None;
+                        }
+                        let kept = f.kept.as_ref();
+                        if kept.is_some_and(|k| !still_kept(keep, k, f.length)) {
+                            // the owner moved or deleted it
+                            (f.kept, f.mode) = (None, Mode::Stream);
+                            f.clear();
+                        }
+                    }
                     // a part that is shorter than what was noted: nothing of it is believed
                     let long = std::fs::metadata(d.path().join(format!("{n}.part")))
                         .map_or(0, |m| m.len());
                     if f.have.list().last().is_some_and(|r| r.1 > long) {
-                        f.have = Ranges::default();
+                        f.clear();
                     }
+                    f.checked &= f.full();
                 }
                 out.push((h, i));
             }
             None => {
-                let _ = std::fs::rename(&at, d.path().join("item.bad"));
+                let aside = format!("{FILE}.unusable-{}", crate::api::now());
+                let _ = std::fs::rename(&at, d.path().join(aside));
                 crate::log::line(
                     crate::log::Level::Warn,
                     "networks: an item's record could not be read and is set aside",
@@ -313,9 +386,20 @@ pub fn begins_right(name: &str, b: &[u8]) -> bool {
     }
 }
 
-/// Puts a whole file into the keep directory under a name that is still free. -> where, below it. Nothing there is ever
-/// replaced; a copy to another disk that breaks off leaves nothing.
-pub fn keep(part: &Path, keep: &Path, folder: &str, name: &str) -> std::io::Result<PathBuf> {
+/// Puts a whole file into the keep directory under a name that is still free. -> where, below it. `part` stays, and is the
+/// caller's to delete. Nothing there is ever replaced; a copy to another disk that breaks off leaves nothing. `copies` hears of such a copy, below `keep`, before it begins.
+pub fn keep(
+    part: &Path,
+    keep: &Path,
+    folder: &str,
+    name: &str,
+    copies: impl Fn(&Path),
+) -> std::io::Result<PathBuf> {
+    // a link is as safe as what it links to
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(part)?
+        .sync_all()?;
     let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AlreadyExists;
     for n in 0..1000 {
         let rel = crate::paths::keep_rel_path(folder, &[name.to_string()], true, n);
@@ -331,36 +415,67 @@ pub fn keep(part: &Path, keep: &Path, folder: &str, name: &str) -> std::io::Resu
             Ok(()) => {}
             Err(e) if taken(&e) => continue,
             // another disk, or one without links
-            Err(_) => match copy_new(part, &dst) {
-                Err(e) if taken(&e) => continue,
-                r => r?,
-            },
+            Err(_) => {
+                let half = crate::store::keep_part_path(&dst);
+                if half.exists() {
+                    continue;
+                }
+                copies(half.strip_prefix(keep).unwrap_or(&half));
+                match copy_new(part, &half, &dst) {
+                    Err(e) if taken(&e) => continue,
+                    r => r?,
+                }
+            }
         }
-        let _ = std::fs::remove_file(part);
         return Ok(rel);
     }
     Err(std::io::Error::other("every name is taken"))
 }
 
-fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut half = to.as_os_str().to_owned();
-    half.push(".mote-part");
-    let half = PathBuf::from(half);
+fn copy_new(from: &Path, half: &Path, to: &Path) -> std::io::Result<()> {
     let mut w = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&half)?;
+        .open(half)?;
     let done = std::fs::File::open(from)
         .and_then(|mut r| std::io::copy(&mut r, &mut w))
         .and_then(|_| w.sync_all());
     drop(w);
     let done = done.and_then(|()| {
-        std::fs::hard_link(&half, to).or_else(|e| match e.kind() {
+        std::fs::hard_link(half, to).or_else(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => Err(e),
             _ if to.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
-            _ => std::fs::rename(&half, to),
+            _ => rename_new(half, to),
         })
     });
-    let _ = std::fs::remove_file(&half);
+    let _ = std::fs::remove_file(half);
     done
+}
+
+/// Where the disk knows no links: a rename would replace a file that came meanwhile, so the name is taken first.
+fn rename_new(half: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    std::fs::rename(half, to).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
+}
+
+#[test]
+fn a_rename_replaces_nothing() {
+    let d = std::env::temp_dir().join(format!("mote-net-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let (half, to) = (d.join("half"), d.join("to"));
+    std::fs::write(&half, "new").unwrap();
+    std::fs::write(&to, "mine").unwrap();
+    let e = rename_new(&half, &to).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&to).unwrap(), b"mine");
+    std::fs::remove_file(&to).unwrap();
+    rename_new(&half, &to).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"new");
+    assert!(!half.exists());
+    let _ = std::fs::remove_dir_all(&d);
 }

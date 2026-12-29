@@ -978,6 +978,17 @@ async fn register(
     Ok(h)
 }
 
+/// Is this the id of something from a network beside BitTorrent? By the index, or by the library's mirror when no torrent of that
+/// id is known here. Asked in every build: a library may come from a Mote that has networks.
+pub fn not_a_torrent(app: &App, h: &str) -> bool {
+    #[cfg(feature = "networks")]
+    if app.net.is_item(h) {
+        return true;
+    }
+    let known = app.store.entry(h).is_some();
+    !known && app.library.as_ref().is_some_and(|l| l.net_item(h))
+}
+
 /// POST /t: magnet, http(s) .torrent URL, or .torrent bytes. Metadata from peers is fetched
 /// without creating any file; names are checked before librqbit ever sees an output folder.
 pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value, Fail> {
@@ -997,6 +1008,10 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
             #[cfg(feature = "networks")]
             if let Some(answer) = crate::net::api::instead(app, &h) {
                 return answer;
+            }
+            #[cfg(not(feature = "networks"))]
+            if not_a_torrent(app, &h) {
+                return Err(Fail::Conflict("net-item".into()));
             }
             // Checked before librqbit sees any of them: it announces to a magnet's trackers
             // while it fetches metadata.
@@ -1913,8 +1928,11 @@ pub async fn tick(app: &App) {
             rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin, saving));
         }
         #[cfg(feature = "networks")]
+        let watched = |h: &str, i: usize| crate::net::api::watched(app, h, i);
+        #[cfg(feature = "networks")]
         rows.extend(
-            (app.net.sizes().into_iter()).map(|(h, bytes, used, pin)| (h, bytes, used, pin, false)),
+            (app.net.sizes(&watched).into_iter())
+                .map(|(h, bytes, used, pin)| (h, bytes, used, pin, false)),
         );
         let items: Vec<CacheItem> = rows
             .iter()
@@ -1931,12 +1949,14 @@ pub async fn tick(app: &App) {
             .map(str::to_string)
             .collect();
         for hx in evict {
-            logln!("Cache over its limit: evicting {hx}");
             #[cfg(feature = "networks")]
             if app.net.is_item(&hx) {
-                let _ = app.net.drop_cache(&hx);
+                if app.net.evict(&hx, &watched) {
+                    logln!("Cache over its limit: evicting {hx}");
+                }
                 continue;
             }
+            logln!("Cache over its limit: evicting {hx}");
             if let Err(e) = drop_cache_locked(app, &hx).await {
                 elogln!("cache: evicting {hx}: {}", e.logged());
             }

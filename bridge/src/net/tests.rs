@@ -19,13 +19,13 @@ pub(super) const WHO: &str = "example-person";
 pub(super) const DIR: &str = "Music\\Example Artist\\Example Album";
 pub(super) const MB: usize = 1 << 20;
 
-struct Kit {
-    net: Arc<Net>,
-    fake: Arc<Fake>,
-    gate: Gate,
-    dir: PathBuf,
-    starved: Arc<AtomicBool>,
-    beat: tokio::task::JoinHandle<()>,
+pub(super) struct Kit {
+    pub net: Arc<Net>,
+    pub fake: Arc<Fake>,
+    pub gate: Gate,
+    pub dir: PathBuf,
+    pub starved: Arc<AtomicBool>,
+    pub beat: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Kit {
@@ -80,7 +80,7 @@ pub(super) fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task:
 
 impl Kit {
     /// An album of three files, and one song of somebody else.
-    async fn new() -> Kit {
+    pub async fn new() -> Kit {
         let (fake, gate, dir) = (
             Fake::start().await,
             Gate::direct(&Settings::default()),
@@ -111,27 +111,27 @@ impl Kit {
         }
     }
 
-    async fn on() -> Kit {
+    pub async fn on() -> Kit {
         let k = Kit::new().await;
         k.net.turn(0, true);
         k.state("ready").await;
         k
     }
 
-    async fn state(&self, want: &str) {
+    pub async fn state(&self, want: &str) {
         until(&format!("state {want}"), || {
             self.net.json()["networks"][0]["state"] == want
         })
         .await;
     }
 
-    async fn find(&self, words: &str) -> Value {
+    pub async fn find(&self, words: &str) -> Value {
         let who = Asker::default();
         let sid = self.net.search(0, who, words.into(), false).unwrap();
         self.all(&sid).await
     }
 
-    async fn all(&self, sid: &str) -> Value {
+    pub async fn all(&self, sid: &str) -> Value {
         let (mut rows, mut after) = (Vec::new(), 0);
         loop {
             let r = self
@@ -148,7 +148,7 @@ impl Kit {
     }
 
     /// The first song, by its handle.
-    async fn fetch(&self, mode: Mode) -> (String, Value) {
+    pub async fn fetch(&self, mode: Mode) -> (String, Value) {
         let r = self.find("01 first").await;
         let row = &r["items"][0];
         let ask = Ask::Handles {
@@ -162,17 +162,17 @@ impl Kit {
         (v["infoHash"].as_str().unwrap().into(), v)
     }
 
-    fn file(&self, h: &str, i: usize) -> Value {
+    pub fn file(&self, h: &str, i: usize) -> Value {
         self.net.item_json(h).unwrap()["files"][i].clone()
     }
 
-    fn row(&self, h: &str) -> Value {
-        let (rows, _) = self.net.downloads();
+    pub fn row(&self, h: &str) -> Value {
+        let (rows, _, _) = self.net.downloads();
         let row = rows.iter().find(|r| r["infoHash"] == h);
         row.map_or(Value::Null, |r| r["files"][0].clone())
     }
 
-    fn later(&self, ms: u64) {
+    pub fn later(&self, ms: u64) {
         self.net.ahead.fetch_add(ms, Ordering::Relaxed);
     }
 }
@@ -395,7 +395,10 @@ async fn the_gate_stops_all_of_it_and_opens_it_again() {
     k.state("stopped").await;
     assert_eq!(k.net.json()["networks"][0]["why"], "gate");
     until("said", || k.row(&h)["status"] == "stopped").await;
-    assert!(matches!(k.net.can_read(&h, 0, 500_000), May::Stopped));
+    assert!(matches!(
+        k.net.can_read(&h, 0, 500_000),
+        May::Not("stopped")
+    ));
     // what is here can still be read
     assert!(matches!(k.net.can_read(&h, 0, 5), May::Read));
     let asked = k.fake.asked.lock().unwrap().len();
