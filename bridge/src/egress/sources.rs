@@ -86,6 +86,12 @@ const MAY_NETWORK: &[Row] = &[
         "the share listener and UDP 6683; `POST /fetch`, a plugin's",
     ),
     (
+        "egress/bound.rs",
+        &["TcpSocket", "TcpStream", "UdpSocket"],
+        "T, P",
+        "tied to the connection the owner chose; the questions for names go by them",
+    ),
+    (
         "egress/gate.rs",
         &["Client", "UdpSocket", "http::client", "names::lookup"],
         "T, P, U",
@@ -296,6 +302,7 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
             "CancelMibChangeNotify2",
             "GetAdaptersAddresses",
             "GetBestInterfaceEx",
+            "GetIfEntry2",
             "IfOperStatusUp",
             "IpDadStateDeprecated",
             "IpDadStatePreferred",
@@ -364,6 +371,7 @@ const CRATES: &[&str] = &[
     "axum",
     "crc32fast",
     "flate2",
+    "hyper-util",
     "libc",
     "librqbit",
     "miniz_oxide",
