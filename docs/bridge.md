@@ -173,14 +173,16 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 
 ### Stopping all torrent traffic
 
-From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab under **torrent traffic**, and on the **bridge** tab under **fetching now**.
+From bridge 0.11 on (not released yet), **stop all torrent traffic** is on the **network** tab under **torrent traffic**, and on the **bridge** tab under **fetching now**.
 
 - It stops everything torrents send and receive (peers, trackers, the DHT) and every request of a plugin, until you press **go on**. It stays stopped after a restart of the bridge or the computer.
 - Updates of Mote, and your other Motes, go on. What is already on your disk still plays.
 - **stop all** beside **fetching now** is something else: it pauses what is being fetched, and the next film you play fetches again. **resume all**, and pause or resume of a file, never lift the stop. What you had paused is still paused after **go on**.
 - A browser that has seen the stop starts no torrents itself either while the bridge is away. It says so at the top of the page, with **use Mote without it** for that browser alone.
 - Only a browser on the bridge's own computer can stop or go on. Another device sees that it is stopped.
-- If the bridge cannot save the stop, the page says so. Torrents are stopped, but look again after a restart of the bridge whether they still are. If it cannot save that you pressed **go on**, they go on now and are stopped again after a restart; **save it again** tries once more.
+- If the bridge cannot save the stop, the page says so. Torrents are stopped all the same. After a restart they are usually still stopped, and the bridge then says that it could not read what was set; look there. If it cannot save that you pressed **go on**, they go on now and are stopped again after a restart; **save it again** tries once more. With a full disk, free space first: until then nothing you change here lasts.
+- If the bridge cannot read what was set (a stop, a VPN or a proxy), it stops too. **use Mote without it** gives up what was set, a stop too: torrents then start again over your normal connection.
+- A second bridge on the same folders follows within a few seconds. A bridge started with another `--data-dir` has a stop of its own, and [a bridge before 0.11 knows none](troubleshooting.md#going-back-to-an-older-bridge).
 - While the bridge does not answer, the header says **not known** in the place of **stopped**.
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
