@@ -66,6 +66,11 @@ impl Bridge {
     }
 
     async fn with(limit: u64) -> Bridge {
+        Bridge::made(limit, true).await
+    }
+
+    /// `network`: is one built in?
+    async fn made(limit: u64, network: bool) -> Bridge {
         let (fake, dir) = (Fake::start().await, folder());
         for (n, name) in ["01 First.flac", "02 Second.flac"].iter().enumerate() {
             fake.share(WHO, DIR, name, flac(MB + n, n as u8));
@@ -83,9 +88,10 @@ impl Bridge {
                 driver: Example::new(fake.addr),
                 login: Some(login),
             };
+            let slots = if network { vec![slot] } else { Vec::new() };
             a.token = "test-token".into();
             a.gate = gate.clone();
-            a.net = super::start(vec![slot], &gate, &a.store.dirs, true);
+            a.net = super::start(slots, &gate, &a.store.dirs, true);
             std::fs::create_dir_all(&a.store.dirs.data).unwrap();
             a.library = Some(crate::library::Library::open(&a.store.dirs.data, 1).unwrap());
         }
@@ -286,6 +292,31 @@ async fn without_the_token_there_is_nothing() {
             .header(header::ORIGIN, "https://other.example");
         assert_eq!(b.send(req, "{}").await.code, 403, "{m} {p}");
     }
+}
+
+/// As the released bridge is until the first driver. The program without one leaves out what is not reached here; the ways are the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_network_two_routes_answer_and_the_rest_says_so() {
+    let b = Bridge::made(1 << 30, false).await;
+    let v = b.get("/net").await.json();
+    assert_eq!(v, json!({ "networks": [] }));
+    let v = b.get("/net/drivers").await.json();
+    assert_eq!(v, json!({ "drivers": [] }));
+    assert_eq!(b.get("/bridge").await.json()["networks"], json!([]));
+    for (m, path) in [
+        ("PUT", "/net/example"),
+        ("POST", "/net/example/search"),
+        ("GET", "/net/search/ns_x"),
+        ("DELETE", "/net/search/ns_x"),
+        ("POST", "/net/browse"),
+        ("POST", "/net/items"),
+    ] {
+        let r = b.ask(m, path, "{}").await;
+        assert_eq!(r.no(), (404, "no-driver".into()), "{m} {path}");
+    }
+    // the guard is over them too
+    let req = Request::builder().method("POST").uri("/wrong/net/items");
+    assert_ne!(b.send(req, "{}").await.no().1, "no-driver");
 }
 
 #[tokio::test(flavor = "multi_thread")]

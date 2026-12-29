@@ -137,27 +137,19 @@ impl Handles {
     }
 
     fn drop_oldest(&mut self, who: Option<&Asker>, n: usize) {
-        // numbers only are sorted: they say up to when a handle goes
-        let one = |k: &Asker| who.is_none_or(|w| w == k);
-        let held = self.by.iter().filter(|x| one(x.0));
-        let mut used: Vec<u64> = held
-            .flat_map(|x| x.1.things.values().map(|t| t.1))
-            .collect();
-        used.sort_unstable();
-        let Some(last) = used.get(n.min(used.len()).wrapping_sub(1)).copied() else {
-            return;
-        };
-        let mut left = n;
-        for (_, held) in self.by.iter_mut().filter(|x| one(x.0)) {
-            let Held { things, of } = held;
-            things.retain(|_, (t, used)| {
-                let goes = left > 0 && *used <= last;
-                if goes {
-                    left -= 1;
-                    of.remove(t);
+        let mut all: Vec<(u64, Asker, String)> = Vec::new();
+        for (k, held) in &self.by {
+            if who.is_none_or(|w| w == k) {
+                all.extend(held.things.iter().map(|(h, x)| (x.1, k.clone(), h.clone())));
+            }
+        }
+        all.sort_by_key(|x| x.0);
+        for (_, k, h) in all.into_iter().take(n) {
+            if let Some(held) = self.by.get_mut(&k) {
+                if let Some((t, _)) = held.things.remove(&h) {
+                    held.of.remove(&t);
                 }
-                !goes
-            });
+            }
         }
     }
 }

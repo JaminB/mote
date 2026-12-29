@@ -15,8 +15,6 @@ use crate::log;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-#[cfg(test)]
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -93,9 +91,6 @@ pub struct Net {
     /// Time that a test let pass.
     #[cfg(test)]
     pub ahead: AtomicU64,
-    /// Without a network too, the work itself is asked: a test compares the two.
-    #[cfg(test)]
-    pub long_way: AtomicBool,
     /// Less memory than `MEMORY`, for a test.
     #[cfg(test)]
     pub most: AtomicUsize,
@@ -385,8 +380,6 @@ impl Net {
             #[cfg(test)]
             ahead: Default::default(),
             #[cfg(test)]
-            long_way: Default::default(),
-            #[cfg(test)]
             most: AtomicUsize::new(MEMORY),
             #[cfg(test)]
             no_sync: Default::default(),
@@ -404,21 +397,11 @@ impl Net {
         let ms = ms + self.ahead.load(Ordering::Relaxed);
         ms
     }
-    /// Is there a network at all? Every way into a network's work asks this first and answers by itself when there is none, as the
-    /// work behind it would (`none_tests`).
-    pub fn any(&self) -> bool {
-        #[cfg(test)]
-        if self.long_way.load(Ordering::Relaxed) {
-            return true;
-        }
-        ANY && !self.slots.is_empty()
-    }
-    /// How many networks: known to the compiler when none is built in.
-    fn count(&self) -> usize {
-        if ANY {
-            self.slots.len()
-        } else {
-            0
+    /// How many networks. When none is built in, the compiler knows that and leaves out what only a network's work needs.
+    pub fn count(&self) -> usize {
+        match ANY {
+            true => self.slots.len(),
+            false => 0,
         }
     }
     pub fn facts(&self, n: usize) -> &'static Facts {
@@ -436,7 +419,7 @@ impl Net {
     }
     /// Neither a driver nor anything one left behind.
     pub fn nothing_to_do(&self) -> bool {
-        self.slots.is_empty() && self.st().items.is_empty()
+        self.count() == 0 && self.st().items.is_empty()
     }
     /// Something outside changed: who watches what.
     pub fn look_again(&self) {
@@ -878,20 +861,6 @@ impl Net {
         limit: usize,
         wait: Duration,
     ) -> Result<Value, No> {
-        if !self.any() {
-            return Err(No::new(404, "unknown"));
-        }
-        let rows: BoxFut<_> = Box::pin(self.rows(sid, after, limit, wait));
-        rows.await
-    }
-
-    async fn rows(
-        &self,
-        sid: &str,
-        after: usize,
-        limit: usize,
-        wait: Duration,
-    ) -> Result<Value, No> {
         let until = tokio::time::Instant::now() + wait;
         loop {
             let mut says = {
@@ -1021,19 +990,6 @@ impl Net {
         at: Result<&str, usize>,
         after: Option<&str>,
     ) -> Result<Value, No> {
-        if !self.any() {
-            return Err(No::new(404, "unknown"));
-        }
-        let page: BoxFut<_> = Box::pin(self.page(who, at, after));
-        page.await
-    }
-
-    async fn page(
-        self: &Arc<Self>,
-        who: Asker,
-        at: Result<&str, usize>,
-        after: Option<&str>,
-    ) -> Result<Value, No> {
         let unknown = No::new(404, "unknown");
         let (n, place) = match at {
             Err(n) if !self.slots[n].driver.top() => return Err(No::new(400, "no-top")),
@@ -1123,22 +1079,6 @@ impl Net {
         if mode != Mode::Stream && self.places.data.is_none() {
             return Err(No::new(409, "cache-off"));
         }
-        if !self.any() {
-            return Err(match ask {
-                Ask::Document { .. } => No::new(404, "no-driver"),
-                Ask::Handles { size, .. } => fits(size).err().unwrap_or(No::new(404, "unknown")),
-            });
-        }
-        let made: BoxFut<_> = Box::pin(self.item_of(ask, mode, fits));
-        made.await
-    }
-
-    async fn item_of(
-        self: &Arc<Self>,
-        ask: Ask,
-        mode: Mode,
-        fits: impl Fn(u64) -> Result<(), No>,
-    ) -> Result<Value, No> {
         let (h, select) = match ask {
             Ask::Document {
                 h,
@@ -2022,7 +1962,7 @@ impl Net {
             }
         }
         // what somebody reads comes first
-        let (mut all, mut rest): (Vec<(String, usize)>, Vec<_>) = Default::default();
+        let mut all: Vec<(bool, String, usize)> = Vec::new();
         for (h, item) in &st.items {
             for (i, f) in item.files.iter().enumerate() {
                 let l = st.live.get(&(h.clone(), i));
@@ -2030,14 +1970,12 @@ impl Net {
                     || (f.full() && !f.whole())
                     || l.is_some_and(|l| !l.jobs.is_empty() || !l.reads.is_empty() || l.finish)
                 {
-                    let read = l.is_some_and(|l| !l.reads.is_empty());
-                    let to = if read { &mut all } else { &mut rest };
-                    to.push((h.clone(), i));
+                    all.push((l.is_none_or(|l| l.reads.is_empty()), h.clone(), i));
                 }
             }
         }
-        all.append(&mut rest);
-        for (h, i) in all {
+        all.sort();
+        for (_, h, i) in all {
             let State { items, live, .. } = &mut *st;
             let Some(item) = items.get_mut(&h) else {
                 continue;

@@ -13,18 +13,10 @@ pub struct Listed {
 }
 
 /// In the order that numbers the files, or `None`: a name stands there twice.
-pub fn sorted(files: Vec<Listed>) -> Option<Vec<Listed>> {
-    // names alone, by reference: a sort the program has anyway. It goes by their bytes
-    let mut names: Vec<&String> = files.iter().map(|f| &f.name).collect();
-    names.sort();
-    let at = files.iter().map(|f| names.binary_search(&&f.name).ok());
-    let at = at.collect::<Option<Vec<usize>>>()?;
-    let mut out: Vec<Option<Listed>> = files.iter().map(|_| None).collect();
-    // of a name that stands there twice both find the same place, and another stays empty
-    for (f, at) in files.into_iter().zip(at) {
-        out[at] = Some(f);
-    }
-    out.into_iter().collect()
+pub fn sorted(mut files: Vec<Listed>) -> Option<Vec<Listed>> {
+    files.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+    let twice = files.windows(2).any(|w| w[0].name == w[1].name);
+    (!twice).then_some(files)
 }
 
 /// `files` as `sorted` gives them. Every part carries its length and the count comes first, so no two inputs give the same bytes.
