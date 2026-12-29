@@ -101,6 +101,7 @@ export const askNow = ({ now, from = null, waits = false }) => now ? now === fro
 
 export const TEXT = {
   title: 'connect a device',
+  help: 'how connecting works',
   starting: 'One moment…',
   scan: 'Scan this with the other device’s camera.',
   noCamera: ['No camera there? ', 'copy the link', ' and open it in Mote on that device.'],
