@@ -3,6 +3,10 @@
 // came back (a backup, a power cut), and closed. Whatever cannot be told is closed: "no record" is said only when both files are certainly not
 // there, and nothing here ever turns a hold into none.
 //
+// A third, `gate.stop`, is there only after a stop over a hold that could not be written into the record: the hold's
+// `gate.held` stands already and cannot tell of it, and the next start would open by the hold's way. The record then
+// reads as stopped. Empty as well, since a full disk often still takes that.
+//
 // The file is `{"v":1,"stop","hold"}`, or `{"v":1,"unreadable":true}` where one stood that was no record. Every
 // field is always there and no other is taken, so a new one needs a higher `v`: an older bridge then leaves the
 // file alone and stays closed, instead of setting it aside.
@@ -18,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const FILE: &str = "gate.json";
 pub const HELD: &str = "gate.held";
+pub const STOP: &str = "gate.stop";
 const VERSION: u64 = 1;
 /// Longer than any of ours, also of a later version.
 const MOST: u64 = 64 * 1024;
@@ -342,6 +347,8 @@ fn at_hand(dir: &Path) -> bool {
 struct Seen {
     said: Result<Record, NotOurs>,
     held: bool,
+    /// `STOP` is there.
+    stop: bool,
 }
 
 /// `None` when nothing was ever set.
@@ -354,7 +361,8 @@ fn look_by(dir: &Path, at_hand: impl Fn(&Path) -> bool) -> Result<Option<Seen>, 
     let here = there(&file)?;
     // asked after the record: `save` writes it before, so a hold set meanwhile is not missed
     let held = there(&dir.join(HELD))?;
-    if !here && held {
+    let stop = there(&dir.join(STOP))?;
+    if !here && (held || stop) {
         return Err(Bad::Lost);
     }
     if !here {
@@ -373,7 +381,7 @@ fn look_by(dir: &Path, at_hand: impl Fn(&Path) -> bool) -> Result<Option<Seen>, 
     let f = std::fs::File::open(&file).map_err(failed)?;
     f.take(MOST + 1).read_to_end(&mut b).map_err(failed)?;
     let said = parse_file(&b);
-    Ok(Some(Seen { said, held }))
+    Ok(Some(Seen { said, held, stop }))
 }
 
 impl Record {
@@ -387,8 +395,11 @@ fn answer(seen: &Result<Option<Seen>, Bad>) -> Loaded {
         Ok(None) => Loaded::None,
         Err(b) => Loaded::Unreadable(*b),
         Ok(Some(s)) => match &s.said {
-            Ok(r) if s.held && !r.holds() => Loaded::Unreadable(Bad::Lost),
-            Ok(r) => Loaded::Set(r.clone()),
+            Ok(r) if (s.held || s.stop) && !r.holds() => Loaded::Unreadable(Bad::Lost),
+            Ok(r) => Loaded::Set(Record {
+                stop: r.stop || s.stop,
+                hold: r.hold.clone(),
+            }),
             Err(NotOurs::Newer) => Loaded::Unreadable(Bad::Newer),
             Err(_) => Loaded::Unreadable(Bad::NotARecord),
         },
@@ -414,7 +425,7 @@ pub fn load(dir: &Path, now: u64) -> Loaded {
     let _one = alone();
     let seen = look(dir);
     let got = answer(&seen);
-    let Ok(Some(Seen { said, held })) = seen else {
+    let Ok(Some(Seen { said, held, .. })) = seen else {
         return got;
     };
     match said {
@@ -522,11 +533,19 @@ fn settle(dir: &Path) {
 
 /// The witness goes. First under another name, since only a rename is written through on Windows.
 fn let_go(dir: &Path) -> std::io::Result<()> {
-    if there(&dir.join(HELD)) == Ok(false) {
+    take_away(dir, HELD)
+}
+
+fn no_stop(dir: &Path) -> std::io::Result<()> {
+    take_away(dir, STOP)
+}
+
+fn take_away(dir: &Path, file: &str) -> std::io::Result<()> {
+    if there(&dir.join(file)) == Ok(false) {
         return Ok(());
     }
-    let gone = format!("{HELD}.tmp");
-    over(dir, HELD, &gone)?;
+    let gone = format!("{file}.tmp");
+    over(dir, file, &gone)?;
     let _ = std::fs::remove_file(dir.join(gone));
     Ok(())
 }
@@ -535,7 +554,7 @@ fn let_go(dir: &Path) -> std::io::Result<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unsaved {
     pub why: String,
-    /// The witness stands there now and did not before: it closes the next start, and belongs to no record.
+    /// The witness, or `STOP`, stands there now and did not before: it closes the next start, and belongs to no record.
     pub witness: bool,
 }
 
@@ -558,13 +577,15 @@ pub fn save(dir: &Path, r: &Record) -> Result<(), Unsaved> {
     };
     if !r.holds() {
         put(dir, FILE, &bytes).map_err(said)?;
-        return let_go(dir).map_err(|e| Unsaved {
-            why: format!(
-                "could not remove {HELD} ({}); torrents stay stopped",
-                e.kind()
-            ),
-            witness: false,
-        });
+        return let_go(dir)
+            .and_then(|()| no_stop(dir))
+            .map_err(|e| Unsaved {
+                why: format!(
+                    "could not remove {HELD} or {STOP} ({}); torrents stay stopped",
+                    e.kind()
+                ),
+                witness: false,
+            });
     }
     let new = witness(dir).map_err(said)?;
     put(dir, FILE, &bytes).map_err(|e| {
@@ -578,8 +599,27 @@ pub fn save(dir: &Path, r: &Record) -> Result<(), Unsaved> {
                 witness: true,
             };
         }
+        // the witness was there before, for the hold: it says nothing of a stop over it
+        let over = |l: Loaded| matches!(l, Loaded::Set(there) if !there.stop);
+        if r.stop && over(answer(&look(dir))) && put(dir, STOP, b"").is_ok() {
+            return Unsaved {
+                why: format!("could not write it ({}); {STOP} says it instead", e.kind()),
+                witness: true,
+            };
+        }
         said(e)
-    })
+    })?;
+    // the record says all of it now. Left behind it would go on stopping what this lets go on
+    match no_stop(dir) {
+        Err(e) if !r.stop => Err(Unsaved {
+            why: format!(
+                "could not remove {STOP} ({}); torrents stay stopped",
+                e.kind()
+            ),
+            witness: false,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// `r` holds nothing back or says what stood there before, and could not be written. Does the disk stop nothing more
@@ -594,13 +634,21 @@ pub fn already(dir: &Path, r: &Record, own: bool) -> Option<bool> {
         Loaded::Set(there) if there == *r => return Some(true),
         // a witness beside no record, or beside one that holds nothing
         Loaded::Unreadable(Bad::Lost) if own && !r.holds() => {}
+        // a stop of this run, which stands in `STOP` alone, over the hold that `r` is
+        Loaded::Set(_) if own && r.holds() && !r.stop && stop_alone(&seen, r) => {
+            return Some(no_stop(dir).is_ok());
+        }
         _ => return None,
     }
     // the record beside it still has to say the same
     if matches!(&seen, Ok(Some(Seen { said: Ok(there), .. })) if there != r) {
         return None;
     }
-    Some(let_go(dir).is_ok())
+    Some(let_go(dir).and_then(|()| no_stop(dir)).is_ok())
+}
+
+fn stop_alone(seen: &Result<Option<Seen>, Bad>, r: &Record) -> bool {
+    matches!(seen, Ok(Some(Seen { said: Ok(there), stop: true, .. })) if there == r)
 }
 
 #[cfg(test)]

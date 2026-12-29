@@ -564,7 +564,8 @@ impl Gate {
                 // a write that broke off may have left the old one, or neither
                 let same = record::read(dir) == now.record;
                 self.show(&mut now, |now| now.saved = same);
-                return Err(no);
+                // a stop over a hold stands on the disk beside the record
+                return if closes && same { Ok(()) } else { Err(no) };
             };
             saved = gone;
         }
@@ -2032,6 +2033,44 @@ mod tests {
             }
             g.change(&Ask::Proxy(other.clone())).unwrap();
             assert_eq!(marks(), (None, None));
+        }
+    }
+
+    #[test]
+    fn a_stop_over_a_proxy_that_cannot_be_written_lasts_and_can_be_lifted() {
+        let d = Tmp::new("stop-over");
+        let g = at(&d);
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        g.change(&Ask::Proxy(p)).unwrap();
+        let mark = d.0.join(record::STOP);
+        let blocks = d.0.join("gate.json.tmp");
+        std::fs::create_dir(&blocks).unwrap();
+        g.change(&Ask::Stop(true)).unwrap();
+        assert!(mark.exists() && record::read(&d.0) == set(true, proxy()));
+        assert_eq!(why(&at(&d)), Some(Why::Stopped), "the next start");
+        assert_eq!(g.full(true)["saved"], true);
+        // nothing can be written yet, and nothing needs to be
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!mark.exists() && record::read(&d.0) == set(false, proxy()));
+        // another run did not make it, so it writes
+        g.change(&Ask::Stop(true)).unwrap();
+        let g = at(&d);
+        assert_eq!(g.change(&Ask::Stop(false)), Err(No::NotSaved));
+        assert!(mark.exists() && why(&g) == Some(Why::Stopped));
+        std::fs::remove_dir(&blocks).unwrap();
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!mark.exists() && record::read(&d.0) == set(false, proxy()));
+        // over no hold, or over no record, it is one that came back
+        for hold in [Some(Hold::Off), None] {
+            let d = Tmp::new("stop-alone");
+            if let Some(hold) = hold {
+                record::save(&d.0, &Record { stop: false, hold }).unwrap();
+            }
+            std::fs::write(d.0.join(record::STOP), b"").unwrap();
+            let g = at(&d);
+            assert_eq!(why(&g), Some(Why::Unreadable));
+            g.change(&Ask::Off).unwrap();
+            assert!(!at(&d).closed());
         }
     }
 

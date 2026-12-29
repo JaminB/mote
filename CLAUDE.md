@@ -208,7 +208,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the bridge itself has tried it out, `prove` / `may_be_stored`; the watch over it adds what its checks found, `mark`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
    the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json` (on Windows both have the directory's own rights), with the empty
    `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
-   or holds nothing while `gate.held` stands means closed, never direct. It is read before the engine's session is made, and that
+   or holds nothing while `gate.held` stands means closed, never direct. A stop over a hold that could not be written there is an empty `gate.stop`. It is read before the engine's session is made, and that
    session has its way out from the gate alone (`session_options`, `egress/gate.rs`). A bridge without the lock, or with `--no-cache`,
    obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
@@ -637,7 +637,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 way out), rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), record.rs (what the owner
-                asked for: gate.json and gate.held, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine
+                asked for: gate.json, gate.held and gate.stop, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine
                 is made with), watch.rs (is the chosen VPN there, and does everything leave through it? from what a look found), clock.rs (a clock
                 that counts sleep, the only one read there), socks.rs (the SOCKS5 client over a stream it is given,
                 opening none; its fake proxy for tests, `testkit`; tested), tamper.rs (is a site's certificate still its own

@@ -186,11 +186,14 @@ pub fn router(app: Arc<App>) -> Router {
             "/{token}/gate",
             get(gate_get)
                 .put(gate_put)
-                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT)),
+                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT))
+                .layer(axum::middleware::map_response(no_store)),
         )
         .route(
             "/{token}/gate/test",
-            post(gate_test).layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT)),
+            post(gate_test)
+                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT))
+                .layer(axum::middleware::map_response(no_store)),
         )
         .route(
             "/{token}/health",
@@ -1254,6 +1257,14 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
 
 fn tried_json(t: &crate::egress::Tried) -> Value {
     json!({ "answers": t.answers, "login": t.login, "check": t.check, "says": t.says() })
+}
+
+/// Chrome holds a request back while one to the same address is under way whose answer it might keep: a stop would wait
+/// for the try of a proxy.
+async fn no_store(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 /// The try alone, with the body that would set it.
@@ -5509,6 +5520,9 @@ mod tests {
                 .unwrap();
             let res = router(app.clone()).oneshot(req).await.unwrap();
             let status = res.status().as_u16();
+            if to.starts_with("gate") {
+                assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            }
             let b = axum::body::to_bytes(res.into_body(), 1 << 20).await;
             let b = b.unwrap();
             assert!(!String::from_utf8_lossy(&b).contains("Tt-"));

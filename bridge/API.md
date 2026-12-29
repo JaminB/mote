@@ -1503,7 +1503,7 @@ tracker list, lists from other Motes, lending to them, taking pieces from them a
 | `{"proxy": {"host", "port", "user"?, "pass"?}, "by"}` | this proxy: tried out, then stored (below) |
 | `{"again": true}` | **check again**, of a proxy that was caught; `state` says what came of it |
 
-It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
+It answers with `GET /gate`'s body. Every answer of `/gate` and `/gate/test` has `Cache-Control: no-store`. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
@@ -1511,7 +1511,8 @@ that cannot be read), `not-yet` (a VPN), `no-proxy` (nothing to check again: non
 proxy was tried out: nothing is stored), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped all the same (`saved` is `false`; the same body again tries to write it).
 The next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
-the empty `gate.held` could be written: then the stop ends with this run. After any other body nothing was opened. Going on needs no
+the empty `gate.held` could be written: then the stop ends with this run. Over a proxy `gate.held` stands already, so there the stop goes
+into an empty `gate.stop`: that is as good as written (`200`, `saved` is `true`, the next start says `stopped`). After any other body nothing was opened. Going on needs no
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
 if `gate.held` could not be taken away, so that this run is open and the next start is not.
 Errors are `{"error": "<word>"}`.
@@ -2557,6 +2558,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                gate.json.unusable-<time> and torrents stay stopped; one of a newer bridge, or that could
                                not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
                                one with --no-cache, obey the record of the directory they would have used and never write it
+<data>/gate.stop               empty; there only after a stop over a hold that could not be written into gate.json
+                               (0.11.0): the record then reads as stopped. The next record that is saved takes it away
 <data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
 <data>/gate.hint               there once the page's advice about the address was answered; owner-only, says nothing about the gate
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
