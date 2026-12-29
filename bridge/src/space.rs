@@ -123,6 +123,14 @@ impl Space {
         Some((r.free, r.taken?))
     }
 
+    /// Free for the cache by a read that began after `since`, however old otherwise as `room` allows. `None`: no such
+    /// read has ended yet; `Some(None)`: the disk does not say.
+    pub fn cache_free(&self, since: Option<Instant>, now: Instant) -> Option<Option<u64>> {
+        let at = self.cache.seen.lock().unwrap().last.as_ref()?.0;
+        let ok = now.duration_since(at) < OLD && since.is_none_or(|s| at > s);
+        ok.then(|| self.cache.room(now).map(|r| r.free))
+    }
+
     /// The same by a read that began at `since` or later; one is started if there is none.
     pub fn cache_room_since(&self, since: Instant, now: Instant) -> Option<(u64, u64)> {
         self.cache.start(now, |t| t < since);

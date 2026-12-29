@@ -185,6 +185,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         remote_op: Default::default(),
         reached: Default::default(),
         nearby: None,
+        wants: None,
         lender: Default::default(),
         pull: Arc::new(relay_pull::Pull::new(false)),
         meet: Default::default(),
