@@ -59,7 +59,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `mote:library:v1` is read for migration only. `mote:door-proof` (`proofStore` in
    `door.js`; never synced or exported) is the proof of the last new pairing made in this browser, 64 hex letters: written right after the 202, read by every tab before a press, without a time limit. It
    goes only when the bridge of an accepted link has answered, an answer that fits it has connected, or a newer pairing takes its place.
-   `mote:door-note` (`noteStore`, the same way) is the `tokenSum` of the bridge whose notice was shown here and not answered yet, never the token; it goes with **ok** or **turn it off**. In `sessionStorage`, for
+   `mote:door-note` (`noteStore`, the same way) is the `tokenSum` of the bridge whose notice was shown here and not answered yet, never the token; it goes with **ok** or **turn it off**.
+   `mote:gate` (`gateMemory` in `gate.js`; never synced or exported) says that the bridge this browser is paired with holds torrents to a VPN or a proxy, or stopped them; no bridge before 0.11 ever sets it.
+   While it is there and the bridge does not answer, this browser starts no torrent itself and sends no plugin request, plugin picture or repository request itself (`getClient` in `engine.js`, `goDirect` in `app.js`).
+   It goes only when a whole answer of that bridge says that nothing is held, or by **use Mote without it**; a missing or malformed answer, a pairing link, a new pairing and undo never take it away. In `sessionStorage`, for
    one tab: `mote:link`, a bridge's link that waits (`linkKeeper`), until it is taken, refused, replaced, or only the old bridge answers. Changing the shape of the localStorage or
    IndexedDB data means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
@@ -616,7 +619,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), record.rs (what the owner
                 asked for: gate.json and gate.held, a proxy's host, address and login), socks.rs (the SOCKS5 client over a stream it is given,
-                opening none; its fake proxy for tests, `testkit`; tested), the others hold a comment that says what comes there
+                opening none; its fake proxy for tests, `testkit`; tested), tamper.rs (is a site's certificate still its own
+                through the proxy? `TARGETS`, and what counts as failed or unknown; tested), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
