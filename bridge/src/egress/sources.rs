@@ -213,6 +213,7 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
         "browser.rs",
         &["CoInitializeEx", "CoUninitialize", "ShellExecuteExW"],
     ),
+    ("egress/record.rs", &["MoveFileExW"]),
     (
         "egress/sample_linux.rs",
         &[
