@@ -73,21 +73,38 @@ export function openPlan ({ motes, share, nearby, info, remote }) {
 }
 
 /**
- * What closing the screen takes back -> { code, share }. Not after the link was copied: it is on its way to the other device,
- * and the code ends by itself. share: this screen turned sharing on, and nobody came or is on the way.
- * was: the pids of the pairs before it did.
+ * What closing the screen takes back -> { code, share, later }. Not while a copied link still works: it is on its way to the
+ * other device. over: the code ran out. share: this screen turned sharing on, and nobody came or is on the way. later: somebody
+ * asks right now, so it is looked at again when that has ended; else a stranger's request would keep sharing on for good.
+ * was: the pids of the pairs before it did; mine: the ids of this Mote's own asks from the screen that may bring the other one back.
  */
-export function undo ({ turned, copied, nearby, was = [] }) {
-  if (copied) return { code: false, share: false }
-  const busy = !nearby || nearby.pairs.some(p => !was.includes(p.pid)) || nearby.asking.length > 0 || nearby.out.some(o => ['wait', 'yes'].includes(o.state))
-  return { code: true, share: turned && !busy }
+export function undo ({ turned, copied, over = false, nearby, was = [], mine = [] }) {
+  if (copied && !over) return { code: false, share: false, later: false }
+  const came = !!nearby && nearby.pairs.some(p => !was.includes(p.pid))
+  const waits = !nearby || nearby.asking.length > 0 || nearby.out.some(o => mine.includes(o.id) && ['wait', 'yes'].includes(o.state))
+  return { code: true, share: turned && !came && !waits, later: turned && !came && waits }
 }
+
+/**
+ * May sharing still go off for a screen closed a while ago? was, now: { ids: of the links and codes, uses: the ticked ones }.
+ * Not when the owner made something of it meanwhile; a code that ran out since is no such thing.
+ */
+export const untouched = (was, now) => now.ids.every(id => was.ids.includes(id)) && now.uses.every(u => was.uses.includes(u))
+
+/**
+ * May a dialog that took a moment come up now? before, now: what the dialog layer held at the press and holds now, or null.
+ * -> 'ask' | 'drop' (what waited for it was closed) | 'tell' (another one was opened meanwhile: never in its place)
+ */
+export const askNow = (before, now) => before === now ? 'ask' : now ? 'tell' : 'drop'
 
 export const TEXT = {
   title: 'connect a device',
   starting: 'One moment…',
   scan: 'Scan this with the other device’s camera.',
   noCamera: ['No camera there? ', 'copy the link', ' and open it in Mote on that device.'],
+  show: 'show the code',
+  notEnded: 'The code before could not be ended. It works until its 10 minutes are over.',
+  opens: name => `A link asks to connect ${name || 'another Mote'}.`,
   finds: name => ['On the same Wi-Fi? Open Mote on the other computer and press “connect a device” there too. For 10 minutes it finds ', name || 'this one', ' by itself.'],
   notFound: 'This computer is on no home network now, so others do not find it by name.',
   noAsks: 'This Mote takes no requests from others now.',
@@ -95,7 +112,7 @@ export const TEXT = {
   box: 'Share files with it',
   boxOn: 'It can play what this computer has downloaded, and this one can play from it. Never private torrents.',
   boxOff: 'Both see each other’s lists, but it cannot play from this computer.',
-  copied: 'Link copied. For a phone as the remote, keep this open until it is connected.',
+  copied: 'Link copied. For a phone as the remote, keep this open until it is connected. Sharing stays on until you turn it off.',
   over: 'This code is over.',
   again: 'new code',
   onlyRemote: 'This code makes a phone the remote of this Mote.',
@@ -107,13 +124,12 @@ export const TEXT = {
   noShare: 'This bridge cannot share, so another Mote cannot be connected here.',
   full: '8 codes are open or belong to a device that can still play from here. Remove one under devices, sharing.',
   found: 'found on this network',
-  aMote: 'a Mote on this network',
   connect: 'connect',
   known: 'connected already',
   noCode: 'The bridge made no code for another Mote.',
   askTurnsOn: '“connect” also turns on “play from your other Motes” here.',
   notConnected: 'not connected',
-  typeThis: name => `Type this on ${name}:`,
+  typeThis: (name, at) => `Type this on ${name}${at ? ` (${at})` : ''}:`,
   typeOld: name => `Does ${name} show a code itself? Then check that it is the same, and press “allow” there.`,
   waiting: name => `Waiting for ${name}`,
   second: name => `One step is left: the same the other way round. Then this Mote plays from ${name} too.`,
@@ -122,6 +138,7 @@ export const TEXT = {
   asRemote: 'use it as the remote',
   self: 'This link is from this very Mote. Open it on the other device.',
   returns: name => `The other way round of what you just connected: ${name} then plays from this Mote too.`,
+  returnsList: name => `The other way round of what you just connected: ${name} then sees this Mote’s list too.`,
   back: 'back',
   oldEntry: 'remove the old entry',
   works: 'it works',
@@ -215,8 +232,12 @@ export function otherWayOf (found, p) {
 }
 
 export const RETURN_MS = 10 * 60e3
-/** Is this request the other direction of a Mote that let this one in a moment ago? asked: [{ name, ip, at }] */
-export const isReturn = (p, asked, now) => !!p && (asked || []).some(a => a.ip === p.ip && a.name === p.name && now - a.at < RETURN_MS)
+/**
+ * Is this request the other direction of a Mote that let this one in a moment ago? asked: [{ name, ip, at, tick }], every ask that
+ * was answered with yes. -> the newest that fits, or null. tick: "share files with it" as the owner left it when asking: the
+ * card's box stands like that, so four digits give nothing that was declined a moment before.
+ */
+export const returning = (p, asked, now) => (p && (asked || []).filter(a => a.ip === p.ip && a.name === p.name && now - a.at < RETURN_MS).at(-1)) || null
 
 /* ---- the answer ---- */
 

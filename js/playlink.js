@@ -115,6 +115,9 @@ export function revokeError (status) {
   return `${status == null ? 'The bridge did not answer' : 'The bridge could not do it'}, so it may still work. Look at the list, and try again.`
 }
 
+/** What "it is mine" starts, for a pair that offered the other direction (`back`): said wherever that button is. */
+export const backLine = p => `This Mote ${p.stream ? 'plays from it' : 'sees its list'} once you say it is yours.`
+
 /** The lasting notice of a device that came in with a code, or null. The oldest first; the asking card (promptOf) goes before it. */
 export function newPairNotice (n) {
   const list = (n?.pairs || []).filter(p => p.isNew)
@@ -128,7 +131,7 @@ export function newPairNotice (n) {
     title: p.via === null ? `${p.name} can play from here` : `${p.name} used your code`,
     text: p.via === null
       ? 'It can see this Mote’s list and play from here, since you opened its code. If it is not yours, remove it.'
-      : `It can see this Mote’s list${p.stream ? ' and play what this computer has downloaded' : ''}, until you remove it.${p.back ? ` This Mote ${p.stream ? 'plays from it' : 'sees its list'} once you say it is yours.` : ''} If it is not yours, remove it.`,
+      : `It can see this Mote’s list${p.stream ? ' and play what this computer has downloaded' : ''}, until you remove it.${p.back ? ' ' + backLine(p) : ''} If it is not yours, remove it.`,
     back: p.back === true,
     stream: p.stream === true,
     count: list.length > 1 ? `1 of ${list.length}` : ''

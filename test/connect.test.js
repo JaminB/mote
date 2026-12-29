@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, isReturn, linkOf, moteAsk, motesHere, openPlan,
+  TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, askNow, returning, untouched, linkOf, moteAsk, motesHere, openPlan,
   otherWayOf, parseConnect, remoteAsk, takesOf, turnsOn, undo
 } from '../js/connect.js'
 import { parsePair, newRoom, newPad } from '../js/pad-pair.js'
@@ -71,12 +71,46 @@ describe('the computer that shows the code', () => {
     expect(plan({ motes: 'old' })).toEqual({ share: null, here: null, meet: { meet: true } })
   })
   it('closing takes back what it opened, unless somebody came or the link is on its way', () => {
-    expect(undo({ turned: true, copied: false, nearby: near() })).toEqual({ code: true, share: true })
-    expect(undo({ turned: false, copied: false, nearby: near() })).toEqual({ code: true, share: false })
-    expect(undo({ turned: true, copied: true, nearby: near() })).toEqual({ code: false, share: false })
-    for (const n of [null, near({ pairs: [{ pid: 'p2' }] }), near({ asking: [{}] }), near({ out: [{ state: 'wait' }] }), near({ out: [{ state: 'yes' }] })]) expect(undo({ turned: true, copied: false, nearby: n, was: ['p1'] }).share).toBe(false)
+    const is = (over, n) => undo({ turned: true, copied: false, nearby: near(n), was: ['p1'], ...over })
+    expect(is()).toEqual({ code: true, share: true, later: false })
+    expect(is({ turned: false })).toEqual({ code: true, share: false, later: false })
+    expect(is({ copied: true })).toEqual({ code: false, share: false, later: false })
+    expect(is({}, { pairs: [{ pid: 'p2' }] })).toEqual({ code: true, share: false, later: false })
     // those from before had nothing while sharing was off
-    expect(undo({ turned: true, copied: false, nearby: near({ pairs: [{ pid: 'p1' }], out: [{ state: 'no' }] }), was: ['p1'] }).share).toBe(true)
+    expect(is({}, { pairs: [{ pid: 'p1' }], out: [{ state: 'no' }] }).share).toBe(true)
+  })
+  it('a copied link that ran out holds nothing any more', () => {
+    expect(undo({ turned: true, copied: true, over: true, nearby: near() })).toEqual({ code: true, share: true, later: false })
+    expect(TEXT.copied).toContain('Sharing stays on until you turn it off.')
+  })
+  it('a request at closing only puts it off: denied or gone, sharing goes off after all', () => {
+    const is = (n, mine = []) => undo({ turned: true, copied: false, nearby: n && near(n), mine })
+    expect(is({ asking: [{}] })).toEqual({ code: true, share: false, later: true })
+    expect(is({ asking: [] }).share).toBe(true)
+    expect(is(null).later).toBe(true)
+    // an ask of this Mote's own counts only when this screen made it
+    const out = [{ id: 'a1', state: 'yes' }]
+    expect(is({ out }).share).toBe(true)
+    expect(is({ out }, ['a1'])).toMatchObject({ share: false, later: true })
+    expect(is({ out: [{ id: 'a1', state: 'no' }] }, ['a1']).share).toBe(true)
+  })
+  it('it does not go off once the owner made something of it', () => {
+    const was = { ids: ['l1', 'k1'], uses: ['play'] }
+    expect(untouched(was, was)).toBe(true)
+    expect(untouched(was, { ids: ['l1'], uses: ['play'] })).toBe(true) // a code ran out
+    expect(untouched(was, { ids: ['l1', 'l2'], uses: ['play'] })).toBe(false)
+    expect(untouched(was, { ids: ['l1'], uses: ['play', 'motes'] })).toBe(false)
+  })
+  it('a dialog that took a moment never takes the place of another one', () => {
+    const [waits, help] = [{}, {}]
+    expect(askNow(null, null)).toBe('ask')
+    expect(askNow(waits, waits)).toBe('ask')
+    expect(askNow(waits, null)).toBe('drop')
+    expect(askNow(waits, help)).toBe('tell')
+    expect(askNow(null, help)).toBe('tell')
+  })
+  it('names the address beside the name', () => {
+    expect(TEXT.typeThis('Desk', '192.168.1.20')).toBe('Type this on Desk (192.168.1.20):')
   })
 })
 
@@ -144,11 +178,11 @@ describe('the other way round after four digits', () => {
     for (const all of [[], null, [{ ...f, name: 'Den' }], [f, { ...f, bid: 'b' }], [{ ...f, known: '00000001' }]]) expect(otherWayOf(all, p)).toBe(null)
   })
   it('knows a card as that for a while', () => {
-    const asked = [{ ...p, at: 1000 }]
-    expect(isReturn(p, asked, 2000)).toBe(true)
-    expect(isReturn(p, asked, 1000 + RETURN_MS)).toBe(false)
-    expect(isReturn({ ...p, ip: '192.168.1.34' }, asked, 2000)).toBe(false)
-    expect(isReturn(null, asked, 2000)).toBe(false)
+    const asked = [{ ...p, at: 500, tick: true }, { ...p, at: 1000, tick: false }]
+    expect(returning(p, asked, 2000)).toBe(asked[1]) // the newest: its tick is what the card shows
+    expect(returning(p, asked, 1000 + RETURN_MS)).toBe(null)
+    expect(returning({ ...p, ip: '192.168.1.34' }, asked, 2000)).toBe(null)
+    expect(returning(null, asked, 2000)).toBe(null)
   })
 })
 
