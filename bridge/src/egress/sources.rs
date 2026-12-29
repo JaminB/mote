@@ -201,6 +201,17 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
         "browser.rs",
         &["CoInitializeEx", "CoUninitialize", "ShellExecuteExW"],
     ),
+    (
+        "egress/clock.rs",
+        &[
+            "CLOCK_BOOTTIME",
+            "CLOCK_MONOTONIC_RAW",
+            "GetTickCount64",
+            "clock_gettime",
+            "clockid_t",
+            "timespec",
+        ],
+    ),
     ("egress/record.rs", &["MoveFileExW"]),
     ("hello.rs", &["setsockopt"]),
     ("lib.rs", &["RLIMIT_NOFILE", "getrlimit", "rlimit"]),
@@ -802,6 +813,27 @@ fn no_net_code_opens_a_socket() {
         "async fn f(g: &Gate) { g.connect(to, who).await }"
     )
     .is_empty());
+}
+
+/// The gate's ages come from `egress/clock.rs`, which counts sleep. `decide` gets ages and never a time.
+#[test]
+fn only_the_clock_reads_a_clock() {
+    let words = ["Instant", "SystemTime", "clock_gettime", "GetTickCount64"];
+    let all = sources();
+    let mut own = all.iter().filter(|(f, _)| f.starts_with("egress/"));
+    assert!(own.clone().any(|(f, _)| f == "egress/way.rs"));
+    let reads = |t: &[String]| words.iter().any(|w| holds(t, w));
+    assert!(reads(
+        &code("fn f() { let t = tokio::time::Instant::now(); }").t
+    ));
+    let who: Vec<&String> = own
+        .by_ref()
+        .filter(|(_, c)| reads(&c.t))
+        .map(|(f, _)| f)
+        .collect();
+    assert_eq!(who, ["egress/clock.rs"]);
+    let way = &all["egress/way.rs"].t;
+    assert!(!holds(way, "clock"), "decide gets ages, never a time");
 }
 
 #[test]
