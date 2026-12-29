@@ -1,6 +1,9 @@
 // The other side of the test drivers, on this machine: a server, persons and their files, and what a hostile one does.
 #![cfg_attr(not(test), allow(dead_code))]
 
+#[cfg(all(test, not(windows)))]
+pub mod bridge;
+
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -47,6 +50,142 @@ pub struct Fake {
     script: watch::Sender<Script>,
     /// Every question, as it came.
     pub asked: Mutex<Vec<Value>>,
+}
+
+/// The servers of `shelf`: collections of films and books, a check value for each file, and any part of it at any time.
+pub struct Shelves {
+    pub addr: SocketAddr,
+    pub files: Mutex<Vec<Shared>>,
+    /// Every question, as it came.
+    pub asked: Mutex<Vec<Vec<String>>>,
+    /// So many reads are sent with their last byte changed.
+    pub spoil: Mutex<u32>,
+    /// Of each read only so much, then it waits.
+    pub most: Mutex<usize>,
+}
+
+pub const FILMS: (&str, &str) = ("films.example.org", "/films/Example Film");
+pub const BOOKS: (&str, &str) = ("books.example.org", "/books/Example Book");
+
+impl Shelves {
+    pub async fn start() -> Arc<Shelves> {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let all = Arc::new(Shelves {
+            addr: l.local_addr().unwrap(),
+            files: Mutex::default(),
+            asked: Mutex::default(),
+            spoil: Mutex::default(),
+            most: Mutex::new(usize::MAX),
+        });
+        let me = all.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                let me = me.clone();
+                tokio::spawn(async move {
+                    let _ = me.serve(BufReader::new(s)).await;
+                });
+            }
+        });
+        all
+    }
+
+    /// One film with its subtitles, and one book.
+    pub fn fill(&self, film: usize) {
+        let mut all = self.files.lock().unwrap();
+        for ((source, folder), name, bytes) in [
+            (FILMS, "Example Film.mkv", flac(film, 7)),
+            (FILMS, "Example Film.srt", flac(500, 8)),
+            (BOOKS, "Example Book.epub", flac(5000, 9)),
+        ] {
+            all.push(Shared {
+                source: source.into(),
+                folder: folder.into(),
+                name: name.into(),
+                bytes,
+            });
+        }
+    }
+
+    pub fn bytes(&self, name: &str) -> Vec<u8> {
+        let all = self.files.lock().unwrap();
+        all.iter().find(|f| f.name == name).unwrap().bytes.clone()
+    }
+
+    /// Where each read began.
+    pub fn reads(&self) -> Vec<u64> {
+        let all = self.asked.lock().unwrap();
+        let reads = all.iter().filter(|a| a[0] == "read");
+        reads.map(|a| a[4].parse().unwrap()).collect()
+    }
+
+    fn list(&self, source: &str, folder: &str) -> String {
+        let (mut out, mut dirs) = (String::new(), Vec::new());
+        let all = self.files.lock().unwrap();
+        for f in all
+            .iter()
+            .filter(|f| source.is_empty() || f.source == source)
+        {
+            let at = (&f.source, &f.folder);
+            if f.folder == folder {
+                let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &f.bytes);
+                let (sum, size) = (crate::nearby::hex(sum.as_ref()), f.bytes.len());
+                let row = format!("file\t{}\t{}\t{}\t{size}\t{sum}\n", at.0, at.1, f.name);
+                out.push_str(&row);
+            } else if folder.is_empty() && !dirs.contains(&at) {
+                dirs.push(at);
+                let n = all.iter().filter(|x| (&x.source, &x.folder) == at).count();
+                out.push_str(&format!("folder\t{}\t{}\t{n}\n", at.0, at.1));
+            }
+        }
+        match out.is_empty() {
+            true => "gone\n".into(),
+            false => out + "end\n",
+        }
+    }
+
+    async fn serve(&self, mut s: BufReader<TcpStream>) -> std::io::Result<()> {
+        let mut ask = String::new();
+        s.read_line(&mut ask).await?;
+        let ask: Vec<String> = ask
+            .trim_end_matches('\n')
+            .split('\t')
+            .map(String::from)
+            .collect();
+        self.asked.lock().unwrap().push(ask.clone());
+        let ask: Vec<&str> = ask.iter().map(String::as_str).collect();
+        let s = s.get_mut();
+        match ask[..] {
+            ["hello"] => s.write_all(b"shelf\t1\n").await,
+            ["list", source, folder] => s.write_all(self.list(source, folder).as_bytes()).await,
+            ["read", source, folder, name, at] => {
+                let same =
+                    |f: &&Shared| (&*f.source, &*f.folder, &*f.name) == (source, folder, name);
+                let f = self.files.lock().unwrap().iter().find(same).cloned();
+                let Some(mut f) = f else {
+                    return s.write_all(b"gone\n").await;
+                };
+                s.write_all(format!("{}\n", f.bytes.len()).as_bytes())
+                    .await?;
+                {
+                    let mut n = self.spoil.lock().unwrap();
+                    if *n > 0 {
+                        *n -= 1;
+                        *f.bytes.last_mut().unwrap() ^= 1;
+                    }
+                }
+                let from = at.parse().unwrap_or(0).min(f.bytes.len());
+                let part = &f.bytes[from..];
+                let most = (*self.most.lock().unwrap()).min(part.len());
+                s.write_all(&part[..most]).await?;
+                if most < part.len() {
+                    // until the other side goes
+                    let _ = tokio::io::AsyncReadExt::read_u8(s).await;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// A small sound file as far as its first bytes go; each its own.
@@ -228,4 +367,16 @@ impl Fake {
 
 async fn line(s: &mut BufReader<TcpStream>, v: Value) -> std::io::Result<()> {
     s.get_mut().write_all(format!("{v}\n").as_bytes()).await
+}
+
+/// A gate that nothing was asked of: straight out.
+#[cfg(test)]
+pub fn open_gate() -> crate::egress::Gate {
+    crate::egress::Gate::direct(&Default::default())
+}
+
+/// One behind the proxy at this address of this computer, which was just found good.
+#[cfg(test)]
+pub fn gate_behind(proxy: SocketAddr) -> crate::egress::Gate {
+    crate::egress::Gate::behind(proxy, None, &Default::default())
 }

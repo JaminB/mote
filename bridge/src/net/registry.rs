@@ -19,6 +19,7 @@ macro_rules! networks {
 
 networks! {
     "test-drivers" => example().await,
+    "test-drivers" => super::drivers::shelf::slot().await,
 }
 
 /// The invented network with its server in this very program, to try the page by hand. In no released build.
