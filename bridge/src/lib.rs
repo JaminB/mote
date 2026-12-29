@@ -3131,7 +3131,11 @@ mod tests {
         let s = settings::Settings::default();
         let got = on_the_wire(&session_options(&s, Path::new("c"), true, None, 250, None));
         assert_eq!(got, line(s.dht, s.local_discovery, "None", s.upload, none));
-        for (dht, lsd, up) in [(true, true, true), (false, false, false), (true, false, true)] {
+        for (dht, lsd, up) in [
+            (true, true, true),
+            (false, false, false),
+            (true, false, true),
+        ] {
             let s = settings::Settings {
                 dht,
                 local_discovery: lsd,
