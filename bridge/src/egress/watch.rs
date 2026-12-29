@@ -194,7 +194,13 @@ impl Looks {
         number: Option<u32>,
         at: Moment,
     ) {
-        let last = self.last.take().filter(|l| l.chosen == *chosen);
+        // after a sleep nobody knows what happened to it meanwhile: it counts as gone, so an open way closes and
+        // its sockets are tied anew
+        let near = |l: &Taken| {
+            let gap = l.at.until(at);
+            gap.is_some_and(|ms| ms <= FRESH.as_millis() as u64)
+        };
+        let last = self.last.take().filter(|l| l.chosen == *chosen && near(l));
         if last.is_none() || number.is_none() {
             self.number = None;
         }
@@ -208,11 +214,9 @@ impl Looks {
             Verdict::Through(a) => a.seen = self.seen,
             _ => {}
         }
-        let agrees = |l: &Taken| {
-            let near = |ms| ms <= FRESH.as_millis() as u64;
-            l.verdict == verdict && l.at.until(at).is_some_and(near)
-        };
-        let since = last.filter(agrees).map_or(at, |l| l.since);
+        let since = last
+            .filter(|l| l.verdict == verdict)
+            .map_or(at, |l| l.since);
         self.last = Some(Taken {
             chosen: chosen.clone(),
             verdict,
@@ -221,7 +225,8 @@ impl Looks {
         });
     }
 
-    /// It was gone since the last look, though no look has shown it.
+    /// It was gone since the last look, though no look has shown it. Call it after the look that was under way has
+    /// been added.
     pub fn went(&mut self) {
         self.number = None;
     }
@@ -979,11 +984,12 @@ mod tests {
     fn a_sleep_starts_it_again() {
         let mut l = Looks::default();
         looked(&mut l, Some(7), 0, 0);
-        assert_eq!(looked(&mut l, Some(7), NEAR, 0).1, NEAR);
-        assert_eq!(looked(&mut l, Some(7), 2 * NEAR + 1, 0).1, 0);
-        assert_eq!(looked(&mut l, Some(7), 2 * NEAR + 2, 0).1, 1);
+        assert_eq!(looked(&mut l, Some(7), NEAR, 0), (0, NEAR, 1));
+        // the same number, and still another appearance: what was open closes and is tied anew
+        assert_eq!(looked(&mut l, Some(7), 2 * NEAR + 1, 0), (0, 0, 2));
+        assert_eq!(looked(&mut l, Some(7), 2 * NEAR + 2, 0), (0, 1, 2));
         // and so does a clock that went back
-        assert_eq!(looked(&mut l, Some(7), 5, 0).1, 0);
+        assert_eq!(looked(&mut l, Some(7), 5, 0), (0, 0, 3));
     }
 
     #[test]

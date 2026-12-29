@@ -1555,7 +1555,15 @@ mod tests {
         /// The bridge's own session options (its request window and connect timeout), quiet:
         /// no DHT, discovery or listener, upload off.
         async fn getter(d: &Path) -> Arc<Session> {
-            let mut o = crate::session_options(&Default::default(), d, false, None, 250, None);
+            let mut o = crate::session_options(
+                &Default::default(),
+                &crate::egress::Gate::direct(&Default::default()).made(),
+                d,
+                false,
+                None,
+                250,
+                None,
+            );
             o.dht = None;
             o.disable_local_service_discovery = true;
             o.disable_upload = true;
