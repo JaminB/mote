@@ -19,7 +19,7 @@ const NAMES = [{ id: 'example', name: 'A name', about: 'x', use: ['search'] }]
 describe('what the bridge says', () => {
   it('is read field by field', () => {
     const [n] = readNets({ networks: [{ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a\u202eb\n', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', accepted: false }, share: { on: true, saved: false } }] })
-    expect(n).toEqual({ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a b', since: 3, retryAt: 9, account: { kind: 'own', user: 'x' }, saved: false, share: { on: true, why: null, songs: 0 }, shares: true })
+    expect(n).toEqual({ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a b', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', waits: true }, saved: false, share: { on: true, why: null, songs: 0 }, shares: true })
   })
   it('and what makes no sense is left out', () => {
     for (const v of [null, {}, { networks: 1 }]) expect(readNets(v)).toBe(null)
@@ -84,6 +84,8 @@ describe('a row', () => {
     const many = no('too-many-names', { retryAt: NOW + 3000 }); expect(many.words).toMatch(/goes on by itself in 50 minutes/); expect(ids(many)).toEqual(['signin', 'off', 'account'])
     for (const why of ['wrong-password', 'bad-name', 'elsewhere', 'silent', 'no-name', 'newer']) expect(ids(no(why))).toEqual(['again', 'signin', 'off', 'account'])
     expect(ids(no('wrong-password', { account: null }))).toEqual(['signin', 'off']) // nothing to try again with
+    expect(ids(row(net({ state: 'refused', why: 'silent' }, SHELF)))).toEqual(['again', 'off']) // without an account there is one all the same
+    expect(no('wrong-password', { whyUser: '\u05d0\u05d1' }).words).toContain('\u2068\u05d0\u05d1\u2069') // a name from right to left turns nothing around it
   })
   it('how sharing stands, with a switch of its own', () => {
     const is = (share, more = {}, at) => row(net({ share: { songs: 0, why: null, ...share }, ...more }), at)
@@ -98,7 +100,7 @@ describe('a row', () => {
   it('that could not be saved', () => {
     expect(row(net({ saved: false })).words).toMatch(T.notSavedOn)
     expect(row(net({ on: false, state: 'off', saved: false })).words).toMatch(T.notSavedOff)
-    const left = row(net({ on: false, state: 'off', account: null, saved: false })); expect(left).toMatchObject({ state: 'missing' }); expect(left.words).toMatch(T.leftBehind); expect(ids(left)).toEqual(['signin', 'forget'])
+    const left = row(net({ on: false, state: 'off', account: null, saved: false })); expect(left).toMatchObject({ state: 'missing' }); expect(left.words).toMatch(T.leftBehind); expect(ids(left)).toEqual(['signin', 'delete'])
   })
   it('on another device: no name, no login, and a plain sentence instead', () => {
     const all = ['off', 'signed-out', 'connecting', 'ready', 'refused', 'stopped'].flatMap(state => [undefined, null].flatMap(account => ['wrong-password', 'bad-name', null].map(why => row(net({ state, why, whyUser: 'example-new', on: state !== 'off', ...(account === null && { account }) }), { own: false }))))
@@ -178,15 +180,24 @@ describe('the sign-in screen', () => {
   it('how it stands after it was sent', () => {
     const is = (more, floor = 10) => outcomeOf(net(more), floor, AT).is
     expect(is({ since: 9 })).toBe('wait') // the account before
-    expect(is({})).toBe('ready'); expect(is({}, null)).toBe('ready'); expect(is({ state: 'connecting' })).toBe('wait'); expect(is({ state: 'connecting', why: 'server' })).toBe('later')
+    expect(is({})).toBe('ready'); expect(is({}, null)).toBe('wait'); expect(is({ state: 'connecting' })).toBe('wait'); expect(is({ state: 'connecting', why: 'server' })).toBe('later')
     expect(is({ state: 'stopped' })).toBe('later'); expect(is({ state: 'refused', why: 'bad-name' })).toBe('no'); expect(outcomeOf(null, 0, AT).is).toBe('wait')
+  })
+  it('counts only for the login that was sent', () => {
+    const is = (more, as) => outcomeOf(net(more), 10, AT, as).is; const kept = { kind: 'kept', user: 'example-owner' }
+    expect(is({}, kept)).toBe('ready'); expect(is({}, { ...kept, user: 'example-other' })).toBe('other'); expect(is({}, { ...kept, kind: 'own' })).toBe('other'); expect(is({ account: null }, kept)).toBe('other')
+    expect(is({ account: { kind: 'fresh', user: 'example-day' } }, { kind: 'fresh', user: undefined })).toBe('ready') // its name is known only now
+    expect(is({ state: 'refused', why: 'wrong-password', whyUser: 'example-owner' }, kept)).toBe('no'); expect(is({ state: 'refused', why: 'wrong-password', whyUser: 'example-other' }, kept)).toBe('other')
+    expect(is({ state: 'connecting', account: { kind: 'own', user: 'x' } }, kept)).toBe('wait')
   })
 })
 
 describe('what the bridge would not do', () => {
   const no = (status, message, more = {}) => netError({ status, message, retry: more.retry }, net(), { gate: gate(), ...more })
   it('is said, and leads on', () => {
-    expect(no(409, 'too-many-waiting').acts.map(a => a.id)).toEqual(['again', 'forget'])
+    // the last one is tried again only when the account in use is one that waits
+    expect(no(409, 'too-many-waiting').acts.map(a => a.id)).toEqual(['forget']); expect(no(409, 'too-many-waiting').text).toMatch(/answered\. Sign in with/)
+    const waits = kind => netError({ status: 409, message: 'too-many-waiting' }, net({ account: { kind, user: 'x', waits: true } })); expect(waits('kept').acts.map(a => a.id)).toEqual(['again', 'forget']); expect(waits('own').acts.map(a => a.id)).toEqual(['forget'])
     expect(no(500, 'not-saved').text).toMatch(/sent nothing to Example/); expect(no(500, 'not-saved', { what: 'forget' })).toEqual({ text: T.notForgotten, acts: [{ id: 'forget', label: T.again }] })
     expect(no(409, 'stopped').text).toBe(`${whyWords(gate())} Nothing was sent to Example.`)
     expect(no(429, 'limit', { retry: 300 }).text).toMatch(/in 5 minutes/); expect(no(429, 'limit').text).toMatch(/in 60 seconds/)
@@ -210,7 +221,8 @@ describe('the account', () => {
     expect(forgetModel(net()).lines.join(' ')).toMatch(/show the password first.*stays at Example/)
     expect(forgetModel(net({ account: { kind: 'fresh', user: 'x' } })).lines).toHaveLength(1)
     expect(forgetModel(net({ account: { kind: 'own', user: 'x' } })).lines.join(' ')).not.toMatch(/show the password/)
-    expect(forgetModel(net(), true)).toMatchObject({ title: 'forget all these names?' })
+    expect(forgetModel(net(), true)).toMatchObject({ title: 'forget all these names?', done: T.forgot })
+    const left = forgetModel(net({ account: null }), 'left'); expect(left).toMatchObject({ yes: 'delete', done: T.deleted }); expect(left.lines.join(' ')).not.toMatch(/signs out|show the password|names/)
   })
 })
 
