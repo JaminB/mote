@@ -18,8 +18,9 @@
 # All raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; that run, plus 1 %.
 # Android raised for a code that connects both ways: 1,396 bytes over in that pull request's run; its size + 1 %.
 # All raised with the layer for networks beside BitTorrent (#293, step 1): its routes, limits and transfers; that run, plus 1 %.
-mote-bridge-windows-x64.exe 6100982
-mote-bridge-macos.tar.gz 6042970
-mote-bridge-linux-x64.tar.gz 3573490
-mote-bridge-linux-arm64.tar.gz 3274782
-mote-bridge-android-arm64.tar.gz 3958920
+# All lowered with what only a network's driver needs left out for as long as there is none (#390); that run, plus 1 %. The first driver brings most of it back.
+mote-bridge-windows-x64.exe 5983596
+mote-bridge-macos.tar.gz 5946164
+mote-bridge-linux-x64.tar.gz 3516975
+mote-bridge-linux-arm64.tar.gz 3218656
+mote-bridge-android-arm64.tar.gz 3891818
