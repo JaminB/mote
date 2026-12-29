@@ -16,6 +16,7 @@ import { ZIP_LIMITS } from './plugin-zip.js'
 import { splitSettings, secretKeys, unmarkedKeys } from './plugin-manifest.js'
 import { cleanMarks } from './mp4.js'
 import { PLAYLIST_LIMITS, cleanPlaylist } from './playlists.js'
+import { nwFits } from './netitem.js'
 
 export const LIMITS = {
   file: 64 * 1024 * 1024, // compressed, checked on File.size before anything is read
@@ -265,6 +266,7 @@ function cleanPluginEntry (p) {
 function cleanEntry (s, dropped, opts) {
   const { limits, cleanOverride } = opts
   const e = { ...s }
+  if (e.nw == null) delete e.nw; else e.tr = [] // no torrent (netitem.js), so nothing to ask a tracker
   if (typeof e.n === 'string' && e.n.length > limits.name) e.n = e.n.slice(0, limits.name)
   if ('tr' in e) {
     const all = Array.isArray(e.tr) ? e.tr : []
@@ -309,6 +311,8 @@ export function clean (payload, { limits = LIMITS, cleanOverride } = {}) {
   const dropped = { pictures: 0, trackers: 0, plugins: 0 }
   const byHash = new Map()
   for (const s of payload.items || []) {
+    // left out whole: without its `nw` it would come in as a torrent
+    if (s.nw != null && !nwFits(s.nw)) { dropped.items = (dropped.items || 0) + 1; continue }
     const e = cleanEntry(s, dropped, { limits, cleanOverride })
     const had = byHash.get(e.h)
     if (!had || (e.u || 0) > (had.u || 0)) byHash.set(e.h, e)
