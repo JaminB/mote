@@ -769,3 +769,39 @@ async fn five_presses_in_ten_minutes() {
     }
     assert_eq!(k.net.propose_name(0).unwrap_err().0, 429);
 }
+
+/// "On" reads the file that could not be read before, just when "forget" has emptied the memory and waits for its turn at the disk.
+#[test]
+fn a_forgotten_login_does_not_come_back_from_a_file_that_is_read_late() {
+    let one = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    one.block_on(async {
+        let mut k = kit().await;
+        let account =
+            json!({ "kind": "kept", "share": false, "user": "example-name", "pass": PASS });
+        let was = json!({ "v": 1, "on": true, "account": account, "next": [], "made": [7] });
+        super::settings::save(&k.dir.join("data"), "example", &was).unwrap();
+        let held = unreadable(&k.dir.join("data/net-example.json"));
+        restart(&mut k);
+        drop(held);
+        // the only thread for the disk is taken
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let taken = tokio::task::spawn_blocking(move || wait.recv());
+        let net = k.net.clone();
+        let forgets = tokio::spawn(async move { net.forget_account(0).await });
+        some().await;
+        assert!(!forgets.is_finished());
+        k.net.turn(0, true);
+        assert_eq!(now(&k)["account"]["user"], "example-name", "it was read");
+        k.net.turn(0, false);
+        go.send(()).unwrap();
+        taken.await.unwrap().unwrap();
+        assert_eq!(forgets.await.unwrap(), Ok(()));
+        assert_eq!(now(&k)["account"], Value::Null);
+        assert!(!on_disk(&k).contains(PASS));
+        assert_eq!(file(&k)["made"], json!([7]), "the times stay");
+    });
+}

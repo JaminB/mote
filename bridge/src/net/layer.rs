@@ -830,8 +830,11 @@ impl Net {
             was.forget();
             let what = {
                 let mut st = me.st();
-                st.nets[n].who.join(was);
-                st.nets[n].who.file(false)
+                let who = &mut st.nets[n].who;
+                // while this waited for the lock the file may have been read, and its login joined
+                who.forget();
+                who.join(was);
+                who.file(false)
             };
             let gone = super::settings::forget(d, me.facts(n).id, &what);
             me.st().nets[n].saved = gone;
