@@ -22,7 +22,7 @@ import { COVER, VISUALS, artSize, createGivenUp, createStage, givenUpLine, pictu
 import { sceneDraw } from './visual-scene.js'
 import { canCapture, createTap } from './soundtap.js'
 import { paletteOf } from './palette.js'
-import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
+import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, songMark } from './playing.js'
 import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -3339,8 +3339,7 @@ function markNowPlaying () {
   const row = r.view === 'playlist' && S.order?.ctx === LIST_CTX + r.id && !S.order.now.q ? S.order.now.id : null
   for (const el of view.querySelectorAll('[data-ref]')) {
     const now = el.classList.toggle('now', el.dataset.ref === k && (!row || el.dataset.entry === row))
-    const num = el.matches('.trk') && el.querySelector('.num'); const mark = num && num.querySelector('.eq')
-    if (now && num && !mark) num.append(soundMark()); else if (!now) mark?.remove()
+    songMark(el, now, soundMark)
   }
   for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
 }
@@ -9651,7 +9650,7 @@ function showMote ({ quiet = false } = {}) {
         h('button', { class: 'link danger', type: 'button', disabled: UC.busy || UC.lost || null, data: { k: 'ud:' + d.k }, 'aria-label': `Remove ${d.name}`, onclick: () => askRemoval(d) }, 'remove'))))
         : h('p', { class: 'small' }, UTEXT.none),
       h('button', { class: 'btn', type: 'button', data: { k: 'us-connect' }, onclick: askConnect }, UTEXT.connect),
-      h('p', { class: 'small' }, UTEXT.connectNote)))]).filter(Boolean))
+      h('p', { class: 'small' }, UTEXT.connectNote, ' ', docsLink(CTEXT.help, 'connect', undefined, 'us-help'))))]).filter(Boolean))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)
 }
@@ -10860,7 +10859,7 @@ async function askConnect () {
   // a bridge before 0.11: the two places where each is connected, as before
   if (!knowsConnect()) {
     const go = tab => () => { location.hash = href.devices(tab) }
-    return confirmBox(UTEXT.connect, [h('p', {}, UTEXT.connectAsk)], [
+    return confirmBox(UTEXT.connect, [h('p', {}, UTEXT.connectAsk), h('p', { class: 'small' }, docsLink(CTEXT.help, 'connect', undefined, 'cn-help'))], [
       { label: UTEXT.connectMote, padNo: true, run: go('sharing') }, { label: UTEXT.connectPad, padNo: true, run: go('remotes') }])
   }
   const c = { body: h('div', { data: { pad: 'no' } }, h('p', { role: 'status' }, CTEXT.starting)), tick: true, motes: 'none', code: null, pad: null, turned: false, was: [], now: null, own: [], back: '', copied: false, used: false, over: false, busy: true, agreed: '', unread: false, asks: [], note: '', trouble: '', until: 0, readAt: 0, ask: null, sig: '', timer: 0, close: null }
@@ -11028,7 +11027,8 @@ function codeParts (c, { url, rows, visible }) {
         h('input', { type: 'checkbox', checked: c.tick || null, data: { k: 'cn-tick' }, 'aria-describedby': 'cn-note', onchange: ev => connectTicked(c, ev.target.checked) }),
         h('span', {}, CTEXT.box, h('small', { id: 'cn-note' }, c.tick ? CTEXT.boxOn : CTEXT.boxOff))),
       plays && c.note && h('p', { class: 'small', role: 'status' }, c.note),
-      plays && !c.pad && small(CTEXT.remoteNo))),
+      plays && !c.pad && small(CTEXT.remoteNo),
+      small(docsLink(CTEXT.help, 'connect', undefined, 'cn-help')))),
     rows.length > 0 && [h('p', { class: 'small cfound' }, CTEXT.found), h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row' },
       h('div', { class: 'ficon' }, h('span', { class: 'dot live', 'aria-hidden': 'true' })),
       h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name), h('div', { class: 'rs' }, h('span', {}, [x.addr, x.state === 'known' ? CTEXT.known : x.text].filter(Boolean).join(' · ')))),
