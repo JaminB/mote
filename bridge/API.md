@@ -1589,8 +1589,8 @@ under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop
 of the proxy has ended, whatever it found. `saved`: `false`
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read, and while a new installation has still to choose (`choose`). `editable`: this page may change it (below). `can.why`:
-why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and on each system until
-this was tried with a real VPN there (`HOLD_WINDOWS`, `HOLD_LINUX` and `HOLD_MACOS` in `bound.rs`, all off). `can.look`: whether this
+why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and on macOS and Linux until
+this was tried with a real VPN there (`HOLD_WINDOWS`, `HOLD_LINUX` and `HOLD_MACOS` in `bound.rs`: only Windows is on). `can.look`: whether this
 system lets the bridge see its connections; `false` on Android, where `vpn` is `unknown` whatever is on. `remind`: how many seconds ago the owner last chose or answered a reminder
 (or this bridge first knew of it; a clock that was set back or was not set yet counts from when it is right), how many reminders he has answered since the last choice, and whether he wants none; `null` where this page may not change the gate. When to remind is the page's to
 say. `hint`, for a page from before that: `n` is 0 and `never` is `false`.
@@ -1664,7 +1664,7 @@ requests (and a `.torrent` by address) go on. `{"off": true}`, a VPN or a proxy 
 its question without an answer, and nothing is sent then. A directory with any file of an earlier run is never asked, nor is one whose `gate.json` was
 lost, nor one beside a cache with the engine's list (`.session`) or a folder for kept files. A plugin's request that is under way goes on after `{"off": true}` and ends under a VPN or a proxy. If the mark cannot be written, nothing is asked. A second bridge and one with `--no-cache` wait with the bridge whose directory it is.
 
-**Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and
+**Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; on Windows, and built for macOS and Linux but switched off there, see `can.why`). Every socket for torrents and plugins is tied to that connection by the system and
 bound to its IPv4 address, so none can leave by another. Once a second, and whenever the system tells of a change, the bridge looks which
 way its own sockets would leave, without sending; one bad sign closes at once, 3 s of good ones open again. Names are asked by the bridge itself through the
 connection, never of the system: of the servers the system has for it, 300 ms after one another, and of the others it knows only when none of those answers.

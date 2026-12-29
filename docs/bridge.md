@@ -195,7 +195,7 @@ A new installation of a bridge that asks this loads nothing from peers until you
 
 The choice comes when you start a torrent (play, open, warm, keep or add), or in the [first run](getting-started.md#open-mote) under **How torrents connect**, where nothing is picked for you:
 
-- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If Mote sees none, it says so and looks again every few seconds. Wi-Fi or a cable is not taken for a VPN; if your VPN looks like one of those, or runs in your router, **choose a connection yourself** lists them. On Android, Mote cannot hold to one and says how Android does it itself.
+- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If Mote sees none, it says so and looks again every few seconds. Wi-Fi or a cable is not taken for a VPN; if your VPN looks like one of those, or runs in your router, **choose a connection yourself** lists them. On macOS and Linux this is not offered yet. On Android, Mote cannot hold to one and says how Android does it itself.
 - **use a proxy**: the form of [Torrents through a proxy](#torrents-through-a-proxy).
 - **go on without**: torrents use this computer's normal connection.
 
@@ -211,7 +211,7 @@ If torrents go out on the computer's normal connection and Mote sees no VPN runn
 
 It comes only when you start a torrent yourself, on the bridge's own computer, and after the start is under way. It does not come while something plays, at a remote's press, or for a torrent that a plugin or another page started. It stops nothing and delays nothing. It is not shown while a film is open: it comes when the player is closed. A line you do not answer comes at most once a day in the same browser.
 
-- **what can be done** opens the same three choices as before the first torrent. Opening them counts as an answer, whether you choose one or not.
+- **what can be done** opens the same choices as before the first torrent. Opening them counts as an answer, whether you choose one or not.
 - **not now** puts it away until the next time.
 - **don't remind me** ends it. To undo that, press **remind me about a VPN or proxy** on the **network** tab.
 
@@ -219,7 +219,7 @@ Mote can miss a VPN, for example one that runs in your router. On Android it can
 
 ### Torrents only through a VPN
 
-On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.
+On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it: on Windows, from bridge 0.11 on (not released yet). On macOS and Linux it is not there yet.
 
 - **only use torrents through my VPN**: connect your VPN in its own program, then turn this on. With one VPN connected Mote holds to it at once. With several, or when what is connected does not look like a VPN, it asks which connection you mean. Of some connections Mote cannot tell whether they are a VPN, such as the VPNs built into Windows; it says so and never takes one by itself.
 - Torrents and plugin requests then connect only through that connection. When it is off they stop, and go on by themselves when it is back. What is on your disk still plays.
@@ -258,7 +258,7 @@ Only a browser on the bridge's own computer can change either. Another device se
 
 ### Holding to a VPN
 
-From bridge 0.11 (not released yet, and switched off until it was tried with a real VPN) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off, or choosing another VPN, starts the bridge again by itself.
+From bridge 0.11 (not released yet) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows. On macOS and Linux it is built but switched off, until it was tried there with a real VPN; what is said of them below is how it is meant to work. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off, or choosing another VPN, starts the bridge again by itself.
 
 What to know:
 
@@ -272,7 +272,16 @@ What to know:
 - It is not on Android, where the system has its own setting ("block connections without VPN"), and not on a Linux older than 5.7.
 - Updates, the public tracker list, your other Motes and devices at home go on over your normal connection.
 
-It has been run only in tests, with adapters made for them: never with a real VPN program.
+It has been run by hand with one VPN program, on one computer: a commercial one, over OpenVPN, on Windows 11, with that program's own always-on kill switch off. A film loaded through the VPN. When the VPN was turned off in the middle, loading stopped and what was there played on. When it was back, loading went on by itself after some seconds. A bridge started again without the VPN stayed stopped.
+
+Never run:
+
+- WireGuard, and any other VPN program;
+- a VPN program that sends Mote past its tunnel;
+- the computer going to sleep and waking up;
+- macOS and Linux, except in tests with adapters made for them.
+
+Whether single packets left another way at the moment the VPN went off has not been checked yet.
 
 ### Sending and incoming
 
