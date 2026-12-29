@@ -1423,6 +1423,7 @@ a.al:hover { color: var(--text); text-decoration: underline; }
 .udevs li { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
 .udevs li > div { flex: 1; min-width: 0; font-size: var(--t-small); color: var(--dim); overflow-wrap: anywhere; }
 .udevs b { display: block; font-size: var(--t-body); color: var(--text); }
+.udevs .link:disabled { opacity: .5; cursor: default }
 .ufirst > .uses { max-width: 860px; }
 .ufirst .actions .small { margin: 0; }
 .ufirst { padding-bottom: 80px; } /* a message at the foot of the window ("Bridge connected.") can lie below the last line */

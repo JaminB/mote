@@ -90,7 +90,7 @@ import {
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
-import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, devices, firstRows, greet, press, readAll, readWishes, removal, send as sendUses, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
+import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -9071,19 +9071,23 @@ function networkPage () {
 /* ---- this mote: what it is for (uses.js decides and words everything) ---- */
 // The tab, the first run and the line on home. Nothing here is a remote's to press (pad-tv.js REFUSED_VIEWS, data-pad="no"),
 // and nothing is sent but by a press.
-// paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
-const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: new Set(USE_FIRST) }
-const usesAsked = () => readWishes(lib.pref(USES_PREF))
+// lost: the last read failed; asking: the read under way; paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
+const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false, asking: null }
+const usesAsked = () => readWishes(lib.freshPref(USES_PREF)) // another tab may have changed it
 function useFacts () {
   if (padOk()) padLoad()
   return {
     info: BR.info, share: R.share, nearby: N.data, remotes: R.list, states: R.status, listings: R.listings,
-    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000)
+    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost
   }
 }
-async function readUses () {
+// Throws when one of the answers did not come: the loaders themselves keep what they had, without a word.
+const readUses = () => (UC.asking ||= readUsesNow().then(() => { UC.lost = false }, e => { UC.lost = true; throw e }).finally(() => { UC.asking = null }))
+async function readUsesNow () {
   await loadBridgeInfo()
+  const [share, near, remotes] = [R.share, N.data, R.list]
   await Promise.all([loadShare(), nearbyOn() && loadNearby(), loadRemotes()])
+  if (R.share === share || R.share?.unread || (nearbyOn() && N.data === near) || R.list === remotes) throw new Error('The bridge did not answer.')
   for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id)
   UC.read = true
 }
@@ -9105,8 +9109,15 @@ function showMote ({ quiet = false } = {}) {
   }
   const { asked } = usesAsked(); const facts = useFacts()
   const m = tabModel(asked, facts); const devs = devices(facts)
-  const sig = JSON.stringify([m, devs, asked, UC.busy, BR.missing, BR.gone, BR.restarting, BR.info?.pending])
-  if (quiet && sig === UC.sig) return // never a new button under a press
+  // words that change (a time, an amount) are changed in place: never a new button under a press, nor the opener of a dialog
+  const sig = JSON.stringify([m.ready, m.fewer, m.rows.map(x => ({ ...x, state: 0, label: 0, words: 0 })), devs.map(d => [d.k, d.name]), asked, UC.busy, BR.missing, BR.gone, BR.restarting, BR.info?.pending])
+  if (quiet && sig === UC.sig) {
+    const swap = (was, now) => { if (was && was.outerHTML !== now.outerHTML) was.replaceWith(now) }
+    for (const x of m.rows) swap(view.querySelector(`[data-use="${x.key}"] .ustate`), useState(x))
+    for (const d of devs) swap(byFocusKey('k:ud:' + d.k)?.previousElementSibling, deviceWords(d))
+    return
+  }
+  if (quiet && !$('#modal').hidden) return // drawn once the dialog is closed, so that the keyboard goes back to what opened it
   UC.sig = sig
   const fk = focusKeyOf(document.activeElement); const y = scrollY
   view.replaceChildren(head, ...(bridgeAway() || [bridgeBar(BR.info), h('div', { class: 'ucols', data: { pad: 'no' } },
@@ -9118,8 +9129,8 @@ function showMote ({ quiet = false } = {}) {
     h('section', { class: 'upanel', 'aria-labelledby': 'udevs-h' },
       h('h2', { class: 'bh', id: 'udevs-h' }, UTEXT.devices),
       devs.length ? h('ul', { class: 'udevs' }, devs.map(d => h('li', {},
-        h('div', {}, h('b', {}, h('span', { class: 'dot ' + d.dot, 'aria-hidden': 'true' }), d.name), h('span', {}, d.text)),
-        h('button', { class: 'link danger', type: 'button', disabled: UC.busy || null, data: { k: 'ud:' + d.k }, 'aria-label': `Remove ${d.name}`, onclick: () => askRemoval(d) }, 'remove'))))
+        deviceWords(d),
+        h('button', { class: 'link danger', type: 'button', disabled: UC.busy || UC.lost || null, data: { k: 'ud:' + d.k }, 'aria-label': `Remove ${d.name}`, onclick: () => askRemoval(d) }, 'remove'))))
         : h('p', { class: 'small' }, UTEXT.none),
       h('button', { class: 'btn', type: 'button', data: { k: 'us-connect' }, onclick: askConnect }, UTEXT.connect),
       h('p', { class: 'small' }, UTEXT.connectNote)))]).filter(Boolean))
@@ -9128,11 +9139,14 @@ function showMote ({ quiet = false } = {}) {
 }
 function refreshMote () {
   return readUses().then(() => showMote({ quiet: true }), () => {
-    if (UC.read || UC.silent) return // what is on screen stays; asked again in a moment
+    if (UC.read) return showMote({ quiet: true }) // it says that the bridge does not answer; asked again in a moment
+    if (UC.silent) return
     UC.silent = true
     bridgeSilent('mote', h('h1', { class: 'display' }, 'this mote'))
   })
 }
+const useState = x => h('p', { class: 'ustate ' + x.state, id: `use-${x.key}-s` }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[x.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, x.label), ' ', x.words)
+const deviceWords = d => h('div', {}, h('b', {}, h('span', { class: 'dot ' + d.dot, 'aria-hidden': 'true' }), d.name), h('span', {}, d.text))
 function useRow (x, ready, asked) {
   const id = 'use-' + x.key
   const at = switchAt(x.setting)
@@ -9142,7 +9156,7 @@ function useRow (x, ready, asked) {
       h(x.fixed ? 'b' : 'label', x.fixed ? {} : { for: id }, x.name),
       !x.fixed && h('p', {}, x.does),
       x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
-      h('p', { class: 'ustate ' + x.state, id: id + '-s' }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[x.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, x.label), ' ', x.words),
+      useState(x),
       (x.action || x.setting) && h('p', { class: 'uact' },
         x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: () => doUses(x.action.requests) }, x.action.label),
         x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')))))
@@ -9237,12 +9251,11 @@ function firstRun () {
   return [h('div', { class: 'ufirst', data: { pad: 'no' } },
     h('h1', { class: 'display' }, UTEXT.title), h('p', { class: 'ulead' }, UTEXT.lead),
     h('div', { class: 'uses', onkeydown: useKeys }, firstRows(UC.facts).map(x => {
-      const id = 'first-' + x.key; const on = UC.pick.has(x.key)
-      const row = h('div', { class: 'use' + (on ? '' : ' off') },
-        h('input', { type: 'checkbox', id, checked: on || null, disabled: off, 'aria-describedby': id + '-d', data: { k: id }, onchange: ev => { UC.pick[ev.target.checked ? 'add' : 'delete'](x.key); row.classList.toggle('off', !ev.target.checked) } }),
+      const id = 'first-' + x.key; const on = UC.pick.includes(x.key)
+      return h('div', { class: 'use' + (on ? '' : ' off'), data: { use: x.key } },
+        h('input', { type: 'checkbox', id, checked: on || null, disabled: off, 'aria-describedby': id + '-d', data: { k: id }, onchange: ev => { UC.pick = pickUse(UC.pick, x.key, ev.target.checked); drawPicks() } }),
         h('div', {}, h('label', { for: id }, x.name), h('div', { id: id + '-d' }, h('p', {}, x.does), h('p', { class: 'opens' }, x.opens))),
         h('span', { class: 'utag' }, x.tag))
-      return row
     })),
     h('div', { class: 'actions' },
       h('button', { class: 'btn', type: 'button', disabled: off, data: { k: 'uf-start' }, onclick: () => startUses(false) }, UTEXT.start),
@@ -9250,9 +9263,12 @@ function firstRun () {
       h('button', { class: 'link', type: 'button', disabled: off, data: { k: 'uf-no' }, onclick: () => { lib.setPref(USES_PREF, writeWishes([])); leaveFirst() } }, UTEXT.notNow),
       h('span', { class: 'small' }, UTEXT.later)))]
 }
+function drawPicks () {
+  for (const el of view.querySelectorAll('.ufirst .use')) { const on = UC.pick.includes(el.dataset.use); el.querySelector('input').checked = on; el.classList.toggle('off', !on) }
+}
 async function startUses (connect) {
   if (UC.busy) return
-  const p = startPlan([...UC.pick], { ...UC.facts, now: 0 })
+  const p = startPlan(UC.pick, { ...UC.facts, now: 0 })
   UC.busy = true; refreshSection(true)
   try {
     await sendUses(p.requests, USE_IO)
