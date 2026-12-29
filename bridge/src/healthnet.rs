@@ -85,6 +85,8 @@ pub enum Refusal {
     Busy,
     /// The gate is closed: 503.
     Stopped,
+    /// Behind a proxy, which carries no UDP: 503.
+    Proxied,
     /// 400.
     Bad(String),
 }
@@ -187,6 +189,9 @@ impl Health {
         }
         if self.gate.closed() {
             return Err(Refusal::Stopped);
+        }
+        if self.gate.proxied() {
+            return Err(Refusal::Proxied);
         }
         if !self.inner.lock().unwrap().calls.take(1, now) {
             return Err(Refusal::Busy);
@@ -1257,6 +1262,24 @@ mod tests {
         let (_, tr) = h.check(&[ask(3)], list).await;
         assert_eq!(tr, (1, 1));
         assert_eq!(f.connects.load(Ordering::SeqCst), 2, "a new connection id");
+    }
+
+    /// `health_is_unavailable`, also while the proxy works.
+    #[tokio::test]
+    async fn behind_a_proxy_health_is_unavailable() {
+        let f = fake(Act::Good).await;
+        let h = Health::new(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            Scope::TestLoopback,
+            Duration::from_millis(250),
+            Gate::behind(([127, 0, 0, 1], 9).into(), None, &Default::default()),
+        );
+        let body = br#"{"h":["08ada5a7a6183aae1e09d831df6748d566095a10"]}"#;
+        assert_eq!(h.admit(body, Instant::now()), Err(Refusal::Proxied));
+        assert!(h.socket().await.is_none());
+        let h = Arc::new(h);
+        h.check(&[ask(1)], std::slice::from_ref(&f.url)).await;
+        assert_eq!(f.packets.load(Ordering::SeqCst), 0);
     }
 
     #[test]

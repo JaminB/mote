@@ -93,7 +93,7 @@ const MAY_NETWORK: &[Row] = &[
     ),
     (
         "egress/http.rs",
-        &["Client"],
+        &["Client", "ClientBuilder"],
         "T, P, U",
         "the client of every fetch, pinned; for a device at home too",
     ),

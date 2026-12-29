@@ -350,6 +350,7 @@ mod tests {
             login: None,
             by: By::Owner,
             tampered: None,
+            suspect: None,
         });
         let g = Gate::with(
             Loaded::Set(Record { stop: false, hold }),

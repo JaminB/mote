@@ -21,6 +21,7 @@
 //!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   GET|PUT /{token}/gate                 may torrents and plugins send anything (egress/); changed on this computer only
+//!   POST   /{token}/gate/test             tries a proxy out, stores nothing; on this computer only
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
 //!   PUT    /{token}/door                  may browsers here find this bridge by themselves (door.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
@@ -36,6 +37,8 @@
 //!   POST   /{token}/remotes/play          open another bridge's play link (playlink.rs)
 //!   PUT|DELETE /{token}/remotes/{id}      rename, forget
 //!   GET    /{token}/remotes/{id}/list     that bridge's list, asked for and checked
+//!   GET|POST /{token}/remotes/{id}/wants  what this bridge asked that one to download; ask it for more
+//!   DELETE /{token}/remotes/{id}/wants/{rid}  take a request back
 //!   GET|PUT /{token}/nearby               bridges nearby: visibility, requests, who is allowed (nearby.rs)
 //!   POST   /{token}/nearby/search         look for bridges on this network
 //!   POST   /{token}/nearby/ask            ask one that was found; DELETE /nearby/ask/{id} stops asking
@@ -190,7 +193,14 @@ pub fn router(app: Arc<App>) -> Router {
             "/{token}/gate",
             get(gate_get)
                 .put(gate_put)
-                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT)),
+                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT))
+                .layer(axum::middleware::map_response(no_store)),
+        )
+        .route(
+            "/{token}/gate/test",
+            post(gate_test)
+                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT))
+                .layer(axum::middleware::map_response(no_store)),
         )
         .route(
             "/{token}/health",
@@ -244,6 +254,13 @@ pub fn router(app: Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route("/{token}/remotes/{id}/list", get(remotes_relay_list))
+        .route(
+            "/{token}/remotes/{id}/wants",
+            get(there_look)
+                .post(there_ask)
+                .layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route("/{token}/remotes/{id}/wants/{rid}", delete(there_drop))
         .route(
             "/{token}/nearby",
             get(nearby_get)
@@ -1337,18 +1354,73 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         return jerr(StatusCode::BAD_REQUEST, "bad-body");
     };
     // the pages a new pairing shuts out still have the old token for a moment; they may stop, and open nothing
-    if ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some() {
+    let shut_out =
+        |app: &App, ask: &Ask| *ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some();
+    if shut_out(&app, &ask) {
         return jerr(StatusCode::CONFLICT, "pairing");
     }
-    let gate = app.gate.clone();
-    // numbered here: the threads below may start and end in another order
-    let n = gate.press(&ask);
-    // on a thread of its own: a page that closes does not end it halfway
-    let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
-    match done.unwrap_or(Err(No::NotSaved)) {
-        Ok(()) => Json(app.gate.full(own)).into_response(),
-        Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
-        Err(no) => jerr(StatusCode::CONFLICT, no.word()),
+    // numbered here: what follows may start and end in another order
+    let n = app.gate.press(&ask);
+    // a task of its own: a page that closes does not end it halfway, neither the writing nor the try of a proxy
+    let done = tokio::spawn(async move {
+        let mut trying = None;
+        if let Ask::Proxy(p) = &ask {
+            if !app.gate.keeps() {
+                return jerr(StatusCode::CONFLICT, No::NotHere.word());
+            }
+            trying = Some(app.gate.trying());
+            // the way that holds stays as it is until this one has shown what it is
+            match app.gate.prove(p, &crate::own_ports(&app)).await {
+                None => return jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
+                Some(t) if !t.may_be_stored() => {
+                    let mut v = tried_json(&t);
+                    v["error"] = "not-stored".into();
+                    return (StatusCode::UNPROCESSABLE_ENTITY, Json(v)).into_response();
+                }
+                Some(_) => {}
+            }
+            if shut_out(&app, &ask) {
+                return jerr(StatusCode::CONFLICT, "pairing");
+            }
+        }
+        let gate = app.gate.clone();
+        // it writes a file
+        let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
+        drop(trying);
+        match done.unwrap_or(Err(No::NotSaved)) {
+            Ok(()) => Json(app.gate.full(own)).into_response(),
+            Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
+            Err(no) => jerr(StatusCode::CONFLICT, no.word()),
+        }
+    });
+    done.await
+        .unwrap_or_else(|_| jerr(StatusCode::INTERNAL_SERVER_ERROR, No::NotSaved.word()))
+}
+
+fn tried_json(t: &crate::egress::Tried) -> Value {
+    json!({ "answers": t.answers, "login": t.login, "check": t.check, "says": t.says() })
+}
+
+/// Chrome holds a request back while one to the same address is under way whose answer it might keep: a stop would wait
+/// for the try of a proxy.
+async fn no_store(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// The try alone, with the body that would set it.
+async fn gate_test(State(app): S, Own(own): Own, body: Bytes) -> Response {
+    use crate::egress::{parse_ask, Ask};
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, "not-this-computer");
+    }
+    let Some(Ask::Proxy(p)) = parse_ask(&body) else {
+        return jerr(StatusCode::BAD_REQUEST, "bad-body");
+    };
+    match app.gate.prove(&p, &crate::own_ports(&app)).await {
+        Some(t) => Json(tried_json(&t)).into_response(),
+        None => jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
     }
 }
 
@@ -1506,6 +1578,10 @@ fn health_refusal(r: crate::healthnet::Refusal) -> (StatusCode, String) {
         Refusal::Stopped => (
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable: torrent traffic is stopped".into(),
+        ),
+        Refusal::Proxied => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable: not asked behind a proxy".into(),
         ),
         Refusal::Bad(m) => (StatusCode::BAD_REQUEST, m),
     }
@@ -2378,17 +2454,6 @@ const NO_DATA_DIR: &str =
 /// The share listener's port while it is open.
 pub fn share_port(app: &App) -> Option<u16> {
     app.share_listener.lock().unwrap().as_ref().map(|(p, _)| *p)
-}
-
-/// Every port this bridge has, or will have at the next start.
-#[cfg(any(feature = "networks", windows, target_os = "linux"))]
-pub(crate) fn own_ports(app: &App) -> Vec<u16> {
-    let mut own = vec![app.port, share_port_wanted(app)];
-    own.push(app.running.lock().unwrap().peer_port());
-    if let Some(s) = &app.settings {
-        own.push(s.lock().unwrap().peer_port());
-    }
-    own
 }
 
 /// The port the share listener has, or would take next: open, saved, else the default.
@@ -3645,6 +3710,7 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         .iter()
         .filter(|b| !n.data.hosts.iter().any(|h| &h.id == *b))
     {
+        app.asker.forget(gone);
         app.pull.forget_host(gone);
     }
     drop(n);
@@ -3710,6 +3776,7 @@ fn unpair_now(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str, both: b
     pair_changed(app, cell, pid);
     crate::want_host::pairs_changed(app);
     for id in &same {
+        app.asker.forget(id);
         app.pull.forget_host(id); // no piece is asked of it again, from now on
         if done.is_ok() {
             app.reached.lock().unwrap().remove(id);
@@ -4282,7 +4349,8 @@ async fn remotes_remove(
             d.hosts.retain(|h| h.id != id);
             Ok(())
         });
-        // no piece is asked of it again, from now on
+        // no piece is asked of it again, and nothing to download there, from now on
+        app.asker.forget(&id);
         app.pull.forget_host(&id);
         return forget_reached_if_gone(done, &app.reached, &id)
             .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response());
@@ -4414,12 +4482,13 @@ async fn remotes_relay_list(
     let etag = q.get("etag").map(String::as_str);
     let ts = on_tailscale();
     // before the bridge is read: taken away while its list is asked, the list is not kept
-    let since = app.pull.generation();
+    let (since, asked) = (app.pull.generation(), app.asker.now());
     let got = if let Some(h) = paired_host(&app, &id) {
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
         // what it lends this bridge (`"relay": 1`) and which torrents: memory only
-        if let Ok((b, _)) = &r {
+        if let Ok((b, from)) = &r {
             app.pull.note_list_since(&h.id, b, since);
+            app.asker.note_list(&h, b, *from, asked);
         }
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
@@ -4490,6 +4559,62 @@ async fn remotes_relay_list(
         }
         Err(e) => relay_err(e),
     }
+}
+
+/// One request to download on another Mote (`want_ask.rs`), and that Mote's book. A link's bridge has no way to be
+/// asked: 409.
+async fn there(app: &App, id: &str, op: Value) -> Response {
+    use crate::want_ask::Fail;
+    let since = app.asker.now();
+    let Some(h) = paired_host(app, id) else {
+        return match remote_of(app, id) {
+            Ok(_) => jerr(
+                StatusCode::CONFLICT,
+                "a bridge known by a link cannot be asked",
+            ),
+            Err(r) => r,
+        };
+    };
+    let lan = crate::remotes::Scope::Lan;
+    match app.asker.ask(lan, &h, on_tailscale(), &op, since).await {
+        Ok(book) => Json(book).into_response(),
+        Err(Fail::NotAllowed) => jerr(StatusCode::FORBIDDEN, "refused"),
+        Err(Fail::Gone) => jerr(StatusCode::NOT_FOUND, "no such bridge"),
+        Err(Fail::Unreachable) => jerr(StatusCode::BAD_GATEWAY, "unreachable"),
+        Err(Fail::BadAnswer) => jerr(StatusCode::BAD_GATEWAY, "bad answer"),
+        Err(Fail::Busy(w)) => {
+            let v = json!({ "error": "too many requests", "why": w });
+            (StatusCode::TOO_MANY_REQUESTS, Json(v)).into_response()
+        }
+    }
+}
+
+async fn there_look(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    there(&app, &id, json!({ "v": 1, "op": "look" })).await
+}
+
+async fn there_ask(State(app): S, Path((_t, id)): Path<(String, String)>, body: Bytes) -> Response {
+    let Some((op, want)) = crate::want_ask::ask_body(&body) else {
+        return jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"hash", "name", "len"?, "files"?}"#,
+        );
+    };
+    // its name and its hash stay on this computer
+    if let Some(why) = crate::store::asked::stays_here(&app, &want) {
+        return jerr(StatusCode::CONFLICT, why);
+    }
+    there(&app, &id, op).await
+}
+
+async fn there_drop(
+    State(app): S,
+    Path((_t, id, rid)): Path<(String, String, String)>,
+) -> Response {
+    if crate::nearby::unhex::<8>(&rid).is_none() {
+        return jerr(StatusCode::NOT_FOUND, "that request is gone");
+    }
+    there(&app, &id, json!({ "v": 1, "op": "drop", "rid": rid })).await
 }
 
 #[cfg(test)]
@@ -4710,13 +4835,15 @@ mod tests {
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));pair_changed(&app,cell,&pid);",
             // the code is used up over there: the page is told what to do about it
             "ifstored.is_err(){elogln!(\"nearby.jsoncouldnotbesaved:abridgethatletthisoneplayisnotkept\");returnclaim_failed(StatusCode::INTERNAL_SERVER_ERROR,&Fail::Lost);}",
-            "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
-            "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
+            "app.asker.forget(&id);app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
+            "let(since,asked)=(app.pull.generation(),app.asker.now());letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
             "app.pull.note_link(&r.id,b,since);",
             "app.pull.set_on(s.from_motes);",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
-            "{app.pull.forget_host(gone);}drop(n);",
+            "{app.asker.forget(gone);app.pull.forget_host(gone);}drop(n);",
+            "{app.asker.forget(id);app.pull.forget_host(id);",
+            "letsince=app.asker.now();letSome(h)=paired_host(app,id)else",
             // a play key in any path ends its link before anything else is looked at
             "ifletSome(key)=crate::playlink::key_in_path(req.uri().path()){burn_play(&app,key);returnStatusCode::NOT_FOUND.into_response();}letpeer=at.peer;",
             "letway=crate::share::knock_way(at,&nets,crate::nearby::tailscale_ip(&ifaces));",
@@ -5796,8 +5923,14 @@ mod tests {
                 mine: true,
             };
             let can = crate::egress::CAN;
-            a.gate =
-                crate::egress::Gate::start(place.load(1), place, can, None, &Default::default());
+            a.gate = crate::egress::Gate::start(
+                place.load(1),
+                place,
+                can,
+                None,
+                None,
+                &Default::default(),
+            );
         }
         let path = format!("/{}/gate", app.token);
         let ask = async |method: &str, peer: &str, origin: Option<&str>, body: &str| {
@@ -5868,6 +6001,122 @@ mod tests {
             200
         );
         assert!(!app.stopped());
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_proxy_is_tried_before_it_is_stored_and_its_login_never_comes_back() {
+        use crate::egress::testkit::{FakeProxy, Manners};
+        use tower::ServiceExt;
+        let d = std::env::temp_dir().join(format!("mote-gate-proxy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let site = "https://mote.example";
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            a.origins = vec![site.into()];
+            // 0 is no port a body may name; this one the system hands to nobody
+            a.port = 9;
+            let place = crate::egress::Place {
+                dir: Some(d.join("index")),
+                mine: true,
+            };
+            let (can, s) = (crate::egress::CAN, Default::default());
+            a.gate = crate::egress::Gate::start(place.load(1), place, can, None, None, &s);
+        }
+        let ask = async |method: &str, to: &str, peer: &str, body: String| {
+            let peer: SocketAddr = peer.parse().unwrap();
+            let req = Request::builder()
+                .method(method)
+                .uri(format!("/{}/{to}", app.token))
+                .header(header::HOST, format!("127.0.0.1:{}", app.port))
+                .header(header::ORIGIN, site)
+                .extension(ConnectInfo(peer))
+                .body(Body::from(body))
+                .unwrap();
+            let res = router(app.clone()).oneshot(req).await.unwrap();
+            let status = res.status().as_u16();
+            if to.starts_with("gate") {
+                assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            }
+            let b = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+            let b = b.unwrap();
+            assert!(!String::from_utf8_lossy(&b).contains("Tt-"));
+            let v = serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null);
+            (status, v)
+        };
+        let (here, lan) = ("127.0.0.1:50000", "192.0.2.7:50000");
+        let f = FakeProxy::start(Manners {
+            login: Some(("Tt-user-7", "Tt-pass-7")),
+            ..Default::default()
+        })
+        .await;
+        let with = |port: u16, pass: &str| {
+            format!(
+                r#"{{"proxy":{{"host":"127.0.0.1","port":{port},"user":"Tt-user-7","pass":"{pass}"}},"by":"owner"}}"#
+            )
+        };
+        let port = f.addr.port();
+        for (method, to) in [("POST", "gate/test"), ("PUT", "gate")] {
+            let (code, v) = ask(method, to, lan, with(port, "Tt-pass-7")).await;
+            assert_eq!((code, &v["error"]), (403, &json!("not-this-computer")));
+        }
+        assert!(f.heard().is_empty());
+        let (code, _) = ask("POST", "gate/test", here, r#"{"stop":true}"#.into()).await;
+        assert!(code == 400 && !app.gate.closed());
+
+        // 1: a try stores nothing
+        let (code, v) = ask("POST", "gate/test", here, with(port, "Tt-pass-7")).await;
+        assert_eq!((code, &v["login"]), (200, &json!("ok")));
+        // 2, 3: a wrong login, and one of the bridge's own ports
+        for (port, pass, login) in [(port, "Tt-wrong", "refused"), (app.port, "Tt-a", "unknown")] {
+            let (code, v) = ask("PUT", "gate", here, with(port, pass)).await;
+            assert_eq!((code, &v["error"]), (422, &json!("not-stored")));
+            assert_eq!(v["login"], login);
+            assert!(v["says"].as_str().is_some_and(|s| s.ends_with('.')));
+        }
+        assert!(!app.gate.closed() && !d.join("index/gate.json").exists());
+        // 4: and one that is good
+        let (code, v) = ask("PUT", "gate", here, with(port, "Tt-pass-7")).await;
+        assert_eq!((code, &v["why"]), (200, &json!("starting")));
+        assert_eq!(
+            (&v["proxy"]["auth"], &v["proxy"]["by"]),
+            (&json!(true), &json!("owner"))
+        );
+        assert!(app.stopped() && d.join("index/gate.json").exists());
+        for (_, to) in [("", "gate"), ("", "bridge"), ("", "state")] {
+            assert_eq!(ask("GET", to, here, String::new()).await.0, 200);
+        }
+        // 5: the page that asked goes away, and it is stored all the same
+        assert_eq!(
+            ask("PUT", "gate", here, r#"{"off":true}"#.into()).await.0,
+            200
+        );
+        assert!(!app.gate.proxied());
+        let begun = async {
+            while app.gate.full(true)["trying"] == json!(false) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = ask("PUT", "gate", here, with(port, "Tt-pass-7")) => {}
+            () = begun => {}
+        }
+        let stored = async {
+            while !app.gate.proxied() || app.gate.full(true)["trying"] == json!(true) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let wait = std::time::Duration::from_secs(30);
+        assert!(tokio::time::timeout(wait, stored).await.is_ok());
+        // 6, and no more
+        for want in [200, 429] {
+            let (code, _) = ask("POST", "gate/test", here, with(port, "Tt-pass-7")).await;
+            assert_eq!(code, want);
+        }
         app.session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -6323,6 +6572,81 @@ mod tests {
         let gone = unpair_now(&app, cell, pid, false);
         assert_eq!(gone.status(), StatusCode::NO_CONTENT);
         assert!(host.read(|w| w.is_empty()), "with the pair");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The page's routes to ask another Mote: which can be asked, and what stays here.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_bridge_that_allowed_this_one_is_asked() {
+        let key = format!("p{}", "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, mut app) = lending_app("there", &key).await;
+        let guest = crate::remotes::NewRemote {
+            ip: Ipv4Addr::LOCALHOST,
+            port: 6683,
+            key,
+            name: "Den".into(),
+            alt: None,
+        };
+        let mut remotes = crate::remotes::Remotes::default();
+        assert!(remotes.put(&guest, "Den", "guest".into(), 1).is_ok());
+        Arc::get_mut(&mut app).unwrap().remotes = Some(Mutex::new(remotes));
+        // this machine's own address: a request to it is refused before a connection
+        let h = crate::want_ask::tests::host_at(6683, [0xab; 32], "p0000009");
+        let cell = app.nearby.as_ref().unwrap();
+        cell.lock().unwrap().data.hosts.push(h.clone());
+        let look = |id: &str| there_look(State(app.clone()), Path((String::new(), id.into())));
+        let info = b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1ee";
+        let id = crate::store::test_support::test_register(&app, info).await;
+        let ask = |hash: String| {
+            let b = json!({ "hash": hash, "name": "A film" }).to_string();
+            there_ask(
+                State(app.clone()),
+                Path((String::new(), "h1".into())),
+                b.into(),
+            )
+        };
+        let said = |r: Response| async {
+            let code = r.status().as_u16();
+            let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            let b = String::from_utf8(b.to_vec()).unwrap();
+            assert!(!b.contains("abab") && !b.contains("p0000009"), "{b}");
+            (code, b)
+        };
+        assert_eq!(said(look("guest").await).await.0, 409);
+        assert_eq!(said(look("nobody").await).await.0, 404);
+        app.asker.note_list(&h, b"{}", h.ip, 0);
+        assert_eq!(said(look("h1").await).await.0, 403);
+        app.asker.note_list(&h, br#"{"fetch":1}"#, h.ip, 0);
+        let (code, b) = said(ask(id.info_hash().as_string()).await).await;
+        assert_eq!((code, b.as_str()), (409, r#"{"error":"private"}"#));
+        assert_eq!(said(ask("11".repeat(20)).await).await.0, 502);
+        assert_eq!(said(ask("11".into()).await).await.0, 400);
+        // in the index, not loaded, its info file gone: with trackers of its own nobody can tell
+        let mut e = app.store.entry(&id.info_hash().as_string()).unwrap();
+        for (hash, own, code) in [("22", false, 502), ("33", true, 409)] {
+            e.trackers = own
+                .then(|| "udp://tracker.invalid:1/x".into())
+                .into_iter()
+                .collect();
+            let put = |e| {
+                app.store
+                    .index
+                    .lock()
+                    .unwrap()
+                    .torrents
+                    .insert(hash.repeat(20), e)
+            };
+            put(e.clone());
+            let (got, b) = said(ask(hash.repeat(20)).await).await;
+            assert_eq!((got, b.contains("maybe private")), (code, own), "{b}");
+        }
+        // taken away: nothing goes there any more
+        assert!(app.asker.now() == 0);
+        let gone = Path((String::new(), "h1".to_string()));
+        let _ = remotes_remove(State(app.clone()), gone, Query(HashMap::new())).await;
+        assert_eq!(app.asker.now(), 1);
+        assert_eq!(said(look("h1").await).await.0, 404);
         let _ = std::fs::remove_dir_all(&d);
     }
 

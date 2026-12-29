@@ -377,6 +377,15 @@ pub fn tracker_shareable(raw: &str) -> bool {
         })
 }
 
+/// Can this name be one of the public internet? All that can be told of a name that a proxy looks up, whose own network
+/// may answer to names as well: not `localhost`, one word, a home network's, or a number that a resolver reads as an address.
+pub fn public_name(host: &str) -> bool {
+    let h = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let last = h.rsplit('.').next().unwrap_or("");
+    let number = last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
+    h.contains('.') && !number && last != "localhost" && !local_name(&h)
+}
+
 /// A name only a home network answers (and that says where the owner is).
 fn local_name(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
@@ -487,7 +496,8 @@ pub fn decide_trackers_by_form(
         _ if tracker_is_udp(t) => Some(false),
         Err(_) => Some(false),
         Ok(TrackerTarget::Addr(a)) => Some(tracker_addrs_ok(Some(&[a]), is_self)),
-        Ok(TrackerTarget::Name(..)) => Some(true),
+        // as a plugin's request: one of a home network would be answered by a proxy that is at home
+        Ok(TrackerTarget::Name(n, ..)) => Some(public_name(&n)),
     })
 }
 
@@ -850,6 +860,59 @@ mod tests {
     }
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn behind_a_proxy_a_trackers_name_has_to_look_public() {
+        let judge = |l: &[&str]| {
+            let l: Vec<String> = l.iter().map(|s| s.to_string()).collect();
+            decide_trackers_by_form(&l, &|_| false)
+        };
+        let home = [
+            "http://nas.local/announce",
+            "http://x.lan:8080/announce",
+            "https://router.home.arpa/announce",
+            "http://a.internal./announce",
+        ];
+        for t in home {
+            let d = judge(&[t]);
+            assert!(d.usable.is_empty() && d.refused == 1, "{t}");
+        }
+        let public = ["http://tracker.example.org/announce"];
+        assert_eq!(judge(&public).usable, public);
+    }
+
+    #[test]
+    fn a_name_for_the_proxy_is_one_of_the_public_internet() {
+        for h in [
+            "a.example",
+            "A.Example.",
+            "xn--bcher-kva.example",
+            "1.2.example",
+            "0x7f.example",
+        ] {
+            assert!(public_name(h), "{h}");
+        }
+        for h in [
+            "",
+            ".",
+            "localhost",
+            "LOCALHOST.",
+            "a.localhost",
+            "nas",
+            "nas.",
+            "nas.local",
+            "x.lan.",
+            "x.home.arpa",
+            "x.INTERNAL",
+            "10.0.0.1",
+            "127.1",
+            "10.0.0.0x1",
+            "0X7f.0x1",
+            "a.example..",
+        ] {
+            assert!(!public_name(h), "{h}");
+        }
     }
 
     #[test]

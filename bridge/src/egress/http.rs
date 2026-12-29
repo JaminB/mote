@@ -36,17 +36,33 @@ pub fn tls() -> rustls::ClientConfig {
 
 /// For one exchange: pinned to `addrs` when the host is a name, no proxy, no redirects of its own, nothing kept open.
 pub fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Client, String> {
-    let mut b = reqwest::Client::builder()
+    let mut b = plain();
+    if let Some(n) = name {
+        b = b.resolve_to_addrs(n, addrs);
+    }
+    made(b)
+}
+
+/// The same through the proxy at `url` (`proxied::url`), and by nothing else. It gets the names as names: the resolver
+/// here refuses all of them.
+pub fn client_through(url: &str) -> Result<reqwest::Client, String> {
+    // the error could hold the login
+    let p = reqwest::Proxy::all(url).map_err(|_| "could not set up the HTTP client")?;
+    made(plain().proxy(p))
+}
+
+fn plain() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .http1_only()
         .pool_max_idle_per_host(0)
         .tls_backend_preconfigured(tls())
-        .dns_resolver(NoDns);
-    if let Some(n) = name {
-        b = b.resolve_to_addrs(n, addrs);
-    }
+        .dns_resolver(NoDns)
+}
+
+fn made(b: reqwest::ClientBuilder) -> Result<reqwest::Client, String> {
     b.build()
         .map_err(|_| "could not set up the HTTP client".into())
 }

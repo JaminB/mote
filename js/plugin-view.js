@@ -6,6 +6,7 @@
 import { PluginError } from './plugin-rpc.js'
 import { hostAllowed } from './plugin-manifest.js'
 import { pluginPathOk } from './routes.js'
+import { handleKind } from './networks.js'
 
 export const VIEW_LIMITS = { nodes: 2000, depth: 12, text: 2000, bytes: 512 * 1024, dataUrl: 256 * 1024 }
 export const ICONS = ['play', 'pause', 'prev', 'next', 'download', 'share', 'video', 'audio', 'image', 'file', 'folder', 'link', 'text', 'disc', 'check', 'circle', 'edit', 'trash', 'close', 'back']
@@ -46,7 +47,7 @@ const ASSET_IMG = /\.(png|jpg|webp|svg)$/
 
 /**
  * ctx: { hosts: declared hosts, assets: Set of package file names, thumbs: may use library thumbnails,
- *        perms: Set of granted permissions (open and play actions need theirs),
+ *        perms: Set of granted permissions (open and play actions need theirs), nets: it may fetch from a network ({ net } actions),
  *        own: Mote made this screen itself from a source definition (plugin-sources.js): it may also name posters
  *        ("poster:<IMDb id>") and link out to the declared hosts and to Creative Commons ({ page }) }
  * -> the tree with only known properties, or throws a PluginError naming where it went wrong.
@@ -70,11 +71,11 @@ export function check (tree, ctx = {}) {
     if (u.protocol !== 'https:' || u.username || u.password || u.port || !hostAllowed(u.hostname, ctx.hosts || [])) fail(path, 'images must come from the plugin\'s declared hosts over https (default port)')
     return u.href
   }
-  const action = (v, path) => {
+  const action = (v, path, type) => {
     if (typeof v === 'string') { if (!NAME.test(v)) fail(path, 'an action name must be a short simple name'); return { event: v } }
     if (!isObj(v)) fail(path, 'must be an action')
     const keys = Object.keys(v)
-    if (keys.length === 0 || keys.some(k => !['event', 'value', 'route', 'open', 'play', 'at', 'page', 'q'].includes(k))) fail(path, 'is not an action')
+    if (keys.length === 0 || keys.some(k => !['event', 'value', 'route', 'open', 'play', 'at', 'page', 'q', 'net'].includes(k))) fail(path, 'is not an action')
     if (v.event != null) {
       if (typeof v.event !== 'string' || !NAME.test(v.event)) fail(path, 'event must be a short simple name')
       if (keys.some(k => k !== 'event' && k !== 'value')) fail(path, 'an event action has only event and value')
@@ -92,6 +93,12 @@ export function check (tree, ctx = {}) {
       try { u = new URL(v.page) } catch { fail(path, 'page must be an https address') }
       if (!ctx.own || keys.length !== 1 || u.protocol !== 'https:' || u.username || u.password || u.port || !hostAllowed(u.hostname, [...(ctx.hosts || []), 'creativecommons.org'])) fail(path, 'links out are for Mote\'s own shelves, to the plugin\'s declared hosts')
       return { page: u.href }
+    }
+    if (v.net != null) {
+      if (!ctx.nets) fail(path, 'a net action needs a network this plugin may fetch from, and does not work here without one')
+      if (!['tile', 'item', 'button'].includes(type)) fail(path, 'a net action goes on a tile, an item or a button')
+      if (keys.length !== 1 || !['f', 'd'].includes(handleKind(v.net))) fail(path, 'net must be the handle of a file or folder')
+      return { net: v.net }
     }
     if (v.open != null) {
       if (!ctx.perms?.has('open')) fail(path, 'an open action needs the "open" permission')
@@ -127,7 +134,7 @@ export function check (tree, ctx = {}) {
       if (v == null) continue
       const at = `${here}.${k}`
       if (kind === T) out[k] = text(v, at)
-      else if (kind === N) { if (!Number.isFinite(v)) fail(at, 'must be a number'); out[k] = v } else if (kind === B) { if (typeof v !== 'boolean') fail(at, 'must be true or false'); out[k] = v } else if (kind === A) out[k] = action(v, at)
+      else if (kind === N) { if (!Number.isFinite(v)) fail(at, 'must be a number'); out[k] = v } else if (kind === B) { if (typeof v !== 'boolean') fail(at, 'must be true or false'); out[k] = v } else if (kind === A) out[k] = action(v, at, n.type)
       else if (kind === I) out[k] = image(v, at)
       else if (kind === 'name') { if (typeof v !== 'string' || !NAME.test(v)) fail(at, 'must be a short simple name'); out[k] = v } else if (kind === 'texts') out[k] = texts(v, at)
       else if (Array.isArray(kind)) { if (!kind.includes(v)) fail(at, `must be one of: ${kind.join(', ')}`); out[k] = v } else if (kind === K) {

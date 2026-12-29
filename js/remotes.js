@@ -164,14 +164,15 @@ const count = v => Number.isSafeInteger(v) && v >= 0
  * properties are read; caps on torrents, files read in all, path and name lengths. A torrent keeps at
  * most `perTorrent` files (`cut: true` past that, its size still counts them all) and the list at most
  * `kept` files: past either cap the list says `truncated`. `relay` (0.9): that bridge lets this one play from it
- * (`"relay": 1`, exactly; a `same` answer says it too). `plugins` (0.10.1): what that Mote says it runs, checkPlugins();
+ * (`"relay": 1`, exactly; a `same` answer says it too), `fetch` (0.11) in the same way that this one may ask it to download. `plugins` (0.10.1): what that Mote says it runs, checkPlugins();
  * null while it does not say.
  */
 export function checkListing (json) {
   if (!plain(json) || !own(json, 'v') || json.v !== 1) return null
   const etag = own(json, 'etag') && typeof json.etag === 'string' && /^[0-9a-f]{16}$/.test(json.etag) ? json.etag : null
   const relay = own(json, 'relay') && json.relay === 1
-  if (own(json, 'same') && json.same === true) return { same: true, etag, relay, name: '', truncated: false, torrents: [], dropped: 0 }
+  const fetch = own(json, 'fetch') && json.fetch === 1
+  if (own(json, 'same') && json.same === true) return { same: true, etag, relay, fetch, name: '', truncated: false, torrents: [], dropped: 0 }
   if (!own(json, 'torrents') || !Array.isArray(json.torrents)) return null
   const name = cleanName(own(json, 'name') && typeof json.name === 'string' ? json.name.slice(0, 256) : '')
   const out = []; const seen = new Set()
@@ -186,7 +187,7 @@ export function checkListing (json) {
     seen.add(c.infoHash); kept += c.files.length; out.push(c)
   }
   if (json.torrents.length > LIST_LIMITS.torrents) truncated = true
-  return { same: false, name, etag, relay, truncated, torrents: out, dropped, plugins: checkPlugins(own(json, 'plugins') ? json.plugins : null) }
+  return { same: false, name, etag, relay, fetch, truncated, torrents: out, dropped, plugins: checkPlugins(own(json, 'plugins') ? json.plugins : null) }
 }
 
 /**
@@ -214,14 +215,15 @@ export function checkPlugins (v) {
 /**
  * The list to keep for a bridge after asking for it again. prev: the one kept (or undefined); l: checkListing()'s
  * answer, null when it was not readable or the request failed. A full list replaces it; `same` keeps it with what
- * that answer says about lending (`relay`); a failure keeps it to show, but never to name a bridge giving pieces by
+ * that answer says about lending (`relay`) and asking (`fetch`); a failure keeps it to show, but never to name a bridge giving pieces by
  * (it may have stopped lending meanwhile). -> the list to keep, or undefined (none)
  */
 export function mergeListing (prev, l) {
   if (l && !l.same) return l
   if (!prev) return undefined
   const relay = !!l && l.relay === true
-  return prev.relay === relay ? prev : { ...prev, relay }
+  const fetch = l ? l.fetch === true : prev.fetch === true
+  return prev.relay === relay && prev.fetch === fetch ? prev : { ...prev, relay, fetch }
 }
 
 const lendersOf = (remotes, listings, hash) => {

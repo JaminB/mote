@@ -39,8 +39,9 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
-import { sourceOf, networksOf, netNeeds, NET_TEXT } from './netitem.js'
-import { driversOf, lastOf, parting, leftWith, leftAt, isNamed, NETWORK_TEXT } from './networks.js'
+import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
+import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
+import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
 import { DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
@@ -74,6 +75,8 @@ import {
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
+import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
+import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
 import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
@@ -96,7 +99,7 @@ import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoW
 import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
-import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
+import { upNext, upNextLine, playsAlone, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
 import { headerModel, bridgeMark, NARROW } from './topbar.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT } from './pwa.js'
@@ -118,7 +121,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -294,23 +297,39 @@ function askNetworks () {
     if (info) { NW.list = networksOf(info); paintNets() }
   })
 }
-/** Why it cannot be fetched, null for a torrent. */
+/** The bridge has it in its own index: it plays, is kept and saved from there, like a torrent's file. */
+const heldNet = hash => { const t = engine.mode === 'bridge' && cacheTorrent(hash); return !!t?.net && t.net === netOf(hash) }
+// files of such items that the user started here himself: with one of Mote's own play buttons or links, or in its sheet
+const startedNet = new Set()
+const started = (hh, i) => { if (netOf(hh)) startedNet.add(key(hh, i)) }
+/** May Mote read this file by itself? Any of a torrent; of an item from a network only one that is whole or that the user chose. */
+const chosenNet = (hh, i) => !netOf(hh) || chosenFile(fileCache(hh, i), startedNet.has(key(hh, i)))
+/** What the engine asks at every read of such an item. The file in the player was let in by openFile and may go on, also when its keeping is stopped. */
+const mayRead = (hh, i) => chosenNet(hh, i) || [S.play, S.video].some(x => x?.hash === hh && x.idx === i)
+// A link to a file is its play button. Pressed by hand or by a remote (padDo), never by a script, and not where a plugin draws the page.
+let padPresses = false
+addEventListener('click', e => {
+  const a = (e.isTrusted || padPresses) && e.target.closest?.('a[href]')
+  const r = a && pageRoute().view !== 'plugin' && parseRoute(a.getAttribute('href'))
+  if (r?.view === 'torrent' && r.idx != null) started(r.hash, r.idx)
+}, true)
+/** Why it cannot be fetched, null for a torrent and for what the bridge holds. */
 function notFetched (hash) {
   const net = netOf(hash)
-  if (!net) return null
+  if (!net || heldNet(hash)) return null
   askNetworks()
   return netNeeds(net, { bridge: engine.mode === 'bridge', networks: NW.list, app: !!HOST })
 }
 /** The library has not got it, and the bridge calls it no torrent: said, and nothing is added. A bare entry without its `nw` would be synced as a torrent. */
 function refusedNew (hash) {
-  const why = !lib.has(hash) && notFetched(hash)
+  const why = !lib.has(hash) && netOf(hash) && (notFetched(hash) || NET_TEXT.state)
   if (why) toast(why)
   return !!why
 }
 const paintNets = () => { for (const el of view.querySelectorAll('[data-net]')) setText(el, notFetched(el.dataset.net) || '') }
 // held, as a bridge that holds back: said where it is pressed, never as an error of its own. The one way to a magnet of an item.
 function magnetOf (hash) {
-  const why = notFetched(hash)
+  const why = netOf(hash) && (notFetched(hash) || NET_TEXT.state)
   if (why) throw Object.assign(new Error(why), { held: true })
   const e = lib.get(hash)
   return sourceOf({ h: hash, n: e?.n, tr: e?.tr }).magnet
@@ -324,13 +343,14 @@ const connectTorrent = createConnector({
   live: S.live,
   connecting: S.connecting,
   find: hash => engine.find(hash),
-  add: (hash, bg) => engine.add(magnetOf(hash), { bg }),
+  add: (hash, bg) => heldNet(hash) ? engine.holdItem(cacheTorrent(hash), i => mayRead(hash, i)) : engine.add(magnetOf(hash), { bg }),
   attach
 })
-const connect = async (hash, how) => { magnetOf(hash); return connectTorrent(hash, how) }
+const connect = async (hash, how) => { if (!heldNet(hash)) magnetOf(hash); return connectTorrent(hash, how) }
 
 function onReady (t) {
   const hash = t.infoHash
+  if (unrecorded(netOf(hash), lib.netOf(hash))) return
   const prev = lib.get(hash)
   const files = t.files.map((f, i) => {
     const old = prev?.files?.[i]
@@ -352,6 +372,7 @@ function maybeAutoplay (t) {
   S.autoplay = null
   const idx = a.idx != null ? a.idx : defaultRef(lib.get(t.infoHash))
   if (idx == null) return
+  if (!chosenNet(t.infoHash, idx)) return toast(NET_TEXT.press) // a link or a plugin's row asked for it
   if (kindOf(t.files[idx]?.path || '') === 'audio') openFile(t.infoHash, idx)
   else location.hash = `#/t/${t.infoHash}/${idx}`
 }
@@ -550,7 +571,7 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed() })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked) })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
@@ -651,18 +672,23 @@ function drawDiskLine () {
   // the finish is said once, to whoever is on the page; the player says its own
   if (DISK.was?.id === L.id && !tv) { const done = finishWords(DISK.was.state, st, L.name); if (done) say(done) }
   DISK.was = { id: L.id, state: st.state }
-  fillDiskLine(L, w, a => pressDisk(a, L.refs, L.name), { files: href.torrent(L.refs[0].h), adds: remote || elsewhere > 0 })
+  const motes = st.state === 'kept' ? [] : motesFor(L.refs)
+  const ask = st.state === 'fetching' ? null : thereLink(motes, partsNow(L.refs))
+  if (ask) w.links = [...w.links, ask]
+  fillDiskLine(L, w, (a, b) => a.id === 'onAny' ? openThere(b, L) : a.mote ? pressThere(a, L.refs, L.name) : pressDisk(a, L.refs, L.name), { files: href.torrent(L.refs[0].h), adds: remote || elsewhere > 0 })
+  drawThereLine(L, motes, !!ask)
 }
 // Patched in place, so focus and the pointer stay on the same spot; the links are made again only when they change.
 function fillDiskLine (L, w, press, { files = '', adds = false } = {}) {
-  const k = w.links.map(a => a.id).join() + adds
+  const k = w.links.map(a => a.id + (a.mote ? a.label : '')).join() + adds
   if (!L.words) {
     L.label = h('span', {}); L.words = h('span', { class: 'dd' }); L.bar = h('i')
     L.meter = h('div', { class: 'meter', role: 'presentation' }, L.bar)
     // the links have a place of their own: the words above change every second and must not push them about, and what
     // stops a fetch stands at the far end, never where the press that started it was
     L.acts = h('div', { class: 'dacts' })
-    L.el.replaceChildren(L.label, L.words, L.meter, L.acts)
+    L.there = h('div', { class: 'there' })
+    L.el.replaceChildren(L.label, L.words, L.meter, L.acts, L.there)
   }
   if (L.label.className !== 'cs ' + w.cls) L.label.className = 'cs ' + w.cls
   setText(L.label, w.label); setText(L.words, w.words)
@@ -675,7 +701,7 @@ function fillDiskLine (L, w, press, { files = '', adds = false } = {}) {
   const links = w.links.map((a, n) => a.id === 'files'
     ? h('a', { class: 'link', href: files, data: { k: 'disk:' + n, pad: 'skip' } }, a.label)
     // another Mote's item: warm and keep add it to the library, which is the owner's own press (as addButton)
-    : h('button', { class: 'link' + (a.mode === 'stream' ? ' stop' : ''), type: 'button', title: ACTION[a.id]?.tip, data: { k: 'disk:' + n, ...(adds && a.mode && a.mode !== 'stream' && { pad: 'no' }) }, onclick: () => press(a) }, a.label))
+    : h('button', { class: 'link' + (a.mode === 'stream' ? ' stop' : a.mote ? ' named' : ''), type: 'button', title: ACTION[a.id]?.tip, data: { k: 'disk:' + n, ...(((adds && a.mode && a.mode !== 'stream') || a.mote || a.id === 'onAny') && { pad: 'no' }) }, 'aria-haspopup': a.id === 'onAny' ? 'menu' : null, onclick: ev => press(a, ev.currentTarget) }, a.label))
   L.acts.replaceChildren(...links)
   // no link left: focus waits on the line and goes back to a link when there is one, instead of falling to the page
   lineFocus(L, { at, onLine: document.activeElement === L.el })?.focus({ preventScroll: true })
@@ -689,6 +715,208 @@ function lineFocus (L, { at, onLine = false }) {
   L.held = held
   if (held < 0) delete L.el.dataset.k; else { L.el.tabIndex = -1; L.el.dataset.k = 'disk:' + held }
   return to === 'line' ? L.el : to == null ? null : links[to]
+}
+
+/* ---- asking another Mote to download something there (js/there.js decides and words it) ---- */
+// books: what each said last, by its id; at: when it was asked; seen: for which place (lookDue); busy: the
+// item a press is about; queue: what that Mote did not take yet, { items: bodies, next }; line: one call after another. None of it is stored
+const TH = { books: new Map(), at: new Map(), seen: new Map(), busy: new Map(), queue: new Map(), line: new Map(), n: 0, got: new Map(), moved: -Infinity } // moved: when a row of the list last did
+const thereMotes = () => engine.mode === 'bridge' ? askable({ here: C.state?.remotes?.asks === true, remotes: R.list, listings: R.listings, status: R.status, books: TH.books }).map(m => ({ ...m, busy: TH.busy.has(m.id), queue: TH.queue.get(m.id)?.items || [] })) : []
+const entryAt = hh => lib.get(hh) || merged().byHash?.get(hh)
+// refs: as pressDisk's
+const partsNow = refs => partsOf(refs, hh => { const e = entryAt(hh); return fileStates(hh)?.length || (e?.files && !e.partial && !e.cut ? e.files.length : 0) })
+// a private torrent is not asked for: the bridge refuses it too
+const motesFor = refs => [refs].flat().some(r => entryAt(r.h || r)?.facts?.state === 'private') ? [] : thereMotes()
+const askNoteNow = motes => askNote(motes, { way: wayOf(gateHere()), closed: !!gateClosed()?.known })
+
+// Every answer is the whole book. One that was asked for before the one in hand is late.
+async function bookFrom (id, call) {
+  const n = ++TH.n
+  TH.at.set(id, Date.now())
+  const b = checkBook(await call)
+  if (n < (TH.got.get(id) || 0)) return
+  TH.got.set(id, n)
+  if (b) TH.books.set(id, b)
+}
+function thereFailed (id, e) {
+  const l = R.listings.get(id)
+  if (e.status === 403 && l) { R.listings.set(id, { ...l, fetch: false }); TH.books.delete(id) } // its next list says it anew
+  if (e.status === 404) loadRemotes().then(drawThere) // taken away elsewhere
+}
+// Where what a Mote said stands now: its own page, an item's page, or the choice on a tile. refs: of that item
+function therePlace (m) {
+  const r = pageRoute()
+  if (r.view === 'on' && r.id === m.id) return { place: 'on' }
+  if (DK.menu) return { place: 'menu ' + DK.menu.e.id, refs: DK.menu.e.refs() || DK.menu.e.hash }
+  return DISK.line?.el.isConnected ? { place: 'item ' + location.hash, refs: DISK.line.refs } : { place: '' }
+}
+setInterval(() => {
+  sendOn()
+  if (document.hidden) return
+  const now = Date.now()
+  for (const m of thereMotes()) {
+    const { place, refs } = therePlace(m)
+    if (!m.reach || !place) { TH.seen.delete(m.id); continue }
+    const open = refs ? !!thereOf(m.book, partsNow(refs))?.open.length : !!m.book?.lines.some(isOpen)
+    if (TH.busy.has(m.id) || !lookDue({ place, seen: TH.seen.get(m.id), open, since: now - (TH.at.get(m.id) || 0) })) continue
+    TH.seen.set(m.id, place)
+    bookFrom(m.id, engine.remotes.asked(m.id)).catch(e => thereFailed(m.id, e)).then(drawThere)
+  }
+}, 1000)
+function drawThere () { drawDisk(); drawThereList() }
+
+const inLine = (id, fn) => { const p = (TH.line.get(id) || Promise.resolve()).then(fn); TH.line.set(id, p.catch(() => {})); return p }
+const same = (a, b) => a.hash === b.hash && String(a.files) === String(b.files)
+// One request after another until all went, or that Mote takes no more now: it keeps its place, and sendOn goes on.
+// Any other error is thrown. -> how many went
+async function sendQueue (id, q) {
+  let n = 0
+  while (q.items.length) {
+    const b = q.items[0]
+    const drop = () => { q.items = q.items.filter(x => x !== b) }
+    try { await inLine(id, () => q.items.includes(b) && bookFrom(id, engine.remotes.ask(id, b))); drop(); n++ } catch (e) {
+      const ms = sendAgain(e)
+      if (!ms || (!n && e.status !== 429)) { if (e.status === 409) drop(); else if (!ms) q.items = []; throw e } // a private one: the others still go
+      q.next = Date.now() + ms
+      break
+    }
+  }
+  return n
+}
+// While the page is open, also in the background: nobody has to press again.
+function sendOn () {
+  for (const id of TH.queue.keys()) if (R.loaded && !R.list.some(x => x.id === id)) TH.queue.delete(id)
+  for (const m of thereMotes()) {
+    const q = TH.queue.get(m.id)
+    if (!q?.items.length || !m.reach || m.busy || q.sending || Date.now() < q.next) continue
+    q.sending = true
+    sendQueue(m.id, q).catch(e => {
+      if (sendAgain(e)) { q.next = Date.now() + sendAgain(e); return } // away for now
+      thereFailed(m.id, e); toast(thereError(e, m.name), 'bad')
+    }).then(() => { q.sending = false; drawThere() })
+  }
+}
+
+// One press asks, or takes back: no question here. a: a line of thereLines
+const partsKey = parts => parts.map(p => p.hash + (p.files || '')).join()
+function pressThere (a, refs, name) {
+  const now = Date.now(); const again = now - DISK.pressed < 400 // as pressDisk's
+  DISK.pressed = now
+  const m = thereMotes().find(x => x.id === a.mote)
+  if (!m || again) return
+  if (a.id.startsWith('see:')) { location.hash = href.on(m.id); return }
+  const parts = partsNow(refs)
+  if (!a.id.startsWith('back:')) return askThere(m, askBodies(toAsk(thereOf(m.book, parts), parts), name, nameOf, parts.length > 1), partsKey(parts))
+  const q = TH.queue.get(m.id)
+  if (q) { const gone = queuedOf(q.items, parts); q.items = q.items.filter(b => !gone.includes(b)) }
+  // what was on its way is in the book by then
+  return backThere(m, () => thereOf(TH.books.get(m.id), parts)?.open || [], partsKey(parts))
+}
+async function pressed (m, key, run) {
+  if (TH.busy.has(m.id)) return
+  TH.busy.set(m.id, key)
+  drawThere()
+  try { say(await run()) } catch (e) { thereFailed(m.id, e); toast(thereError(e, m.name), 'bad') }
+  TH.busy.delete(m.id)
+  drawThere()
+}
+const backThere = (m, rids, key = '') => pressed(m, key, () => inLine(m.id, async () => {
+  for (const rid of rids()) await bookFrom(m.id, engine.remotes.takeBack(m.id, rid))
+  return THERE_TEXT.back
+}))
+const askThere = (m, bodies, key = '') => pressed(m, key, async () => {
+  const q = TH.queue.get(m.id) || { items: [], next: 0 }
+  TH.queue.set(m.id, q)
+  const mine = bodies.filter(b => !q.items.some(x => same(x, b)))
+  q.items = [...mine, ...q.items]
+  try { await sendQueue(m.id, q) } catch (e) { if (e.status !== 409) q.items = q.items.filter(x => !mine.includes(x)); throw e }
+  const left = mine.filter(b => q.items.includes(b)).length
+  return left ? THERE_TEXT.some(m.name, mine.length - left, mine.length) : THERE_TEXT.asked(m.name)
+})
+// Under an item's line: what came of asking for it, and what to know before the first press.
+const DAY = 86400000
+function drawThereLine (L, motes, offered) {
+  const parts = partsNow(L.refs)
+  const rows = motes.flatMap(m => {
+    const asking = TH.busy.get(m.id) === partsKey(parts)
+    const at = thereOf(m.book, parts)
+    const w = asking ? { words: THERE_TEXT.asking(m.name), presses: [] } : at?.state === 'no' && Date.now() - at.at * 1000 > DAY && !queuedOf(m.queue, parts).length ? null : itemWords(m, parts)
+    return w ? [{ m, ...w, words: namedWords(w.words, m.name, motes.length > 1) }] : []
+  })
+  const note = offered ? askNoteNow(motes) : ''
+  // the words change every few seconds: the buttons stay, so a press on its way is not lost
+  const sig = JSON.stringify([rows.map(r => [r.m.id, r.presses, r.see, r.m.busy]), note])
+  if (sig === L.thereSig) return rows.forEach((r, n) => setText(L.there.children[n].firstChild, r.words))
+  L.thereSig = sig
+  const fk = L.there.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  L.there.replaceChildren(...rows.map(({ m, words, presses, see }) => h('p', {}, see ? h('a', { class: 'link', href: href.on(m.id), data: { k: 'see:' + m.id } }, words) : h('span', {}, words),
+    presses.map(press => h('button', { class: 'link', type: 'button', disabled: m.busy, data: { k: (press === 'back' ? 'there:' : 'again:') + m.id, pad: 'no' }, 'aria-label': `${THERE_TEXT.press[press]}: ${L.name}`, onclick: () => pressThere({ id: (press === 'back' ? 'back:' : 'on:') + m.id, mote: m.id }, L.refs, L.name) }, THERE_TEXT.press[press])))),
+  ...(note ? [h('p', { class: 'small' }, note)] : []))
+  if (!fk) return
+  // the button is gone when the download arrived: the focus stays on the line instead of falling to the page
+  const to = L.there.querySelector(`[data-k="${CSS.escape(fk)}"]:not(:disabled)`)
+  if (!to) L.el.tabIndex = -1
+  ;(to || L.el).focus({ preventScroll: true })
+}
+// With more than one Mote the page's link opens them, in the menu of a row.
+function openThere (btn, L) {
+  if (ROW.menu?.btn === btn) return closeRowMenu()
+  const lines = () => thereLines(motesFor(L.refs), partsNow(L.refs), { all: true })
+  openRowMenu(btn, { title: L.name }, {
+    entries: () => lines().map(a => ({ id: a.id, label: a.label, note: a.detail, why: a.disabled ? a.detail : '', pad: 'no' })),
+    acts: Object.fromEntries(lines().map(a => [a.id, () => pressThere(a, L.refs, L.name)]))
+  })
+}
+
+// The first shelf of a Mote's own page: everything that was asked of it.
+function thereList (id) {
+  const m = thereMotes().find(x => x.id === id)
+  if (!m?.book || (!m.book.lines.length && !m.room && !m.queue.length)) return null
+  const box = h('section', { class: 'dsec', id: 'asked-there' }, h('h2', {}, THERE_TEXT.title), h('div', { class: 'thereb' }, thereRows(m)))
+  box.sig = thereSig(m)
+  return box
+}
+// what a row is made of, without the words that change every few seconds
+const thereSig = m => JSON.stringify([m.reach, m.queue.length, m.room, m.book.lines.map(l => { const w = askedWords(l, m.name); return [l.rid, l.name, w.press, w.fraction !== null] })])
+function thereRows (m) {
+  return [m.room && h('p', { class: 'small' }, THERE_TEXT.left(m.room)),
+    !m.reach && m.book.lines.some(isOpen) && h('p', { class: 'small' }, THERE_TEXT.away(m.name)),
+    m.queue.length > 0 && h('p', { class: 'small' }, THERE_TEXT.queue(m.queue.length)),
+    m.book.lines.length > 0 && h('div', { class: 'list' }, m.book.lines.map(l => {
+      const { words, press, fraction } = askedWords(l, m.name)
+      const name = l.name || nameOf(l.hash) || WANT_TEXT.noName
+      const run = () => pressOk(TH.moved, performance.now()) && (press === 'back' ? backThere(m, () => [l.rid]) : askThere(m, [{ hash: l.hash, name, ...(l.files && { files: l.files }) }]))
+      return h('div', { class: 'row want' },
+        h('div', { class: 'rmain' }, lib.has(l.hash) ? h('a', { class: 'rt', href: href.torrent(l.hash) }, name) : h('span', { class: 'rt' }, name),
+          h('div', { class: 'rs' }, h('span', {}, whenLine({ who: '', at: l.at }, words))),
+          fraction !== null && h('div', { class: 'meter', role: 'presentation' }, h('i', { style: { width: (fraction * 100).toFixed(1) + '%' } }))),
+        press && m.reach && h('div', { class: 'ract', data: { pad: 'no' } }, h('button', { class: 'link', type: 'button', data: { k: 'ta:' + l.rid }, 'aria-label': `${THERE_TEXT.press[press]}: ${name}`, onclick: run }, THERE_TEXT.press[press])))
+    }))]
+}
+// In place, and only when something changed: a press must not land on a row that has just moved there.
+function drawThereList () {
+  const r = pageRoute()
+  if (r.view !== 'on') return
+  const box = document.getElementById('asked-there')
+  const m = thereMotes().find(x => x.id === r.id)
+  if (!box !== !thereList(r.id)) return showRemote({ quiet: true })
+  if (!box) return
+  const rows = m.book.lines.map(l => askedWords(l, m.name))
+  const sig = thereSig(m)
+  if (sig === box.sig) {
+    box.querySelectorAll('.row').forEach((el, n) => {
+      setText(el.querySelector('.rs span'), whenLine({ who: '', at: m.book.lines[n].at }, rows[n].words))
+      if (rows[n].fraction !== null) el.querySelector('.meter i').style.width = (rows[n].fraction * 100).toFixed(1) + '%'
+    })
+    return
+  }
+  TH.moved = performance.now()
+  box.sig = sig
+  const fk = box.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  box.querySelector('.thereb').replaceChildren(...thereRows(m).filter(Boolean))
+  if (!fk) return
+  box.tabIndex = -1 // for a row whose button went
+  ;(box.querySelector(`[data-k="${CSS.escape(fk)}"]`) || box).focus({ preventScroll: true })
 }
 
 function drawDisk () {
@@ -845,7 +1073,7 @@ async function fileDetails (hash) {
       const stale = !over() && !fileStates(hash) && (t.__failed || t.ready)
       // one that failed, or is left from before the bridge forgot the torrent, asks nothing more: another takes its
       // place, unless something reads through it, which then goes on with it
-      if (stale && t.ready && inHand(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS))
+      if (stale && t.ready && inHand(hash) && !netOf(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS))
       else if (stale) {
         S.live.delete(hash); engine.destroy(t); t = await connect(hash)
       }
@@ -1084,20 +1312,24 @@ function drawChoice () {
   const st = diskSet(refs)
   const remote = remoteOnly(refs)
   const elsewhere = remote ? 0 : new Set(refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const list = openLines(choices(st, fitsDisk(st, diskRoom(st)), { noun: e.noun, remote }))
+  const motes = st.state === 'kept' ? [] : motesFor(e.refs() || e.hash)
+  const there = thereLines(motes, partsNow(e.refs() || e.hash), { all: m.all })
+  const note = there.some(a => !a.disabled) ? askNoteNow(motes) : ''
+  const list = [...openLines(choices(st, fitsDisk(st, diskRoom(st)), { noun: e.noun, remote })), ...there]
   const nobody = st.hashes.length === 1 && markView(HL.cache.get(st.hashes[0]), HL.me, 0).r?.band === 'nobody'
   const head = headWords(st, { version: e.version, noun: e.noun, origin: remote ? badgeFor({ refs }) : '', nobody, elsewhere })
-  const key = e.id + list.map(a => a.id).join()
+  const key = e.id + list.map(a => a.id).join() + note
+  const was = m.key
   if (key !== m.key) {
     if (m.key) m.changed = Date.now()
     m.key = key
     const at = [...diskMenu.querySelectorAll('.di')].indexOf(document.activeElement)
     m.words = h('span', {}); m.bar = h('i')
     m.meter = h('div', { class: 'meter', role: 'presentation' }, m.bar)
-    m.items = list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', onclick: ev => choose(a, ev) }, h('b', {}, a.label), h('span', {})))
+    m.items = list.map(a => h('button', { type: 'button', class: 'di' + (a === there[0] ? ' first' : ''), role: 'menuitem', tabindex: '-1', onclick: ev => choose(a, ev) }, h('b', {}, a.label), h('span', {})))
     const items = h('div', { role: 'menu', 'aria-labelledby': 'disk-menu-h' }, m.items)
     m.filling = true // the item with the focus goes: that is no way out of the menu
-    diskMenu.replaceChildren(h('div', { class: 'dh', id: 'disk-menu-h' }, h('b', { dir: 'auto' }, e.name), m.words, m.meter), items)
+    diskMenu.replaceChildren(h('div', { class: 'dh', id: 'disk-menu-h' }, h('b', { dir: 'auto' }, e.name), m.words, m.meter), items, note && h('p', { class: 'dnote' }, note))
     if (at >= 0) m.items[Math.min(at, m.items.length - 1)].focus({ preventScroll: true })
     m.filling = false
   }
@@ -1109,14 +1341,16 @@ function drawChoice () {
     setText(b.lastChild, a.detail)
     if (a.disabled) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled')
     // what adds to the library is the owner's own press, as on the item's page
-    b.dataset.pad = (remote || elsewhere) && (a.mode === 'warm' || a.mode === 'keep') ? 'no' : 'target'
+    b.dataset.pad = a.mote || a.id === 'onMore' || (remote || elsewhere) && (a.mode === 'warm' || a.mode === 'keep') ? 'no' : 'target'
   })
+  if (key !== was && was) placeChoice() // it grew or shrank: still inside the window
 }
 function choose (a, ev) {
   if (ev.currentTarget.getAttribute('aria-disabled') === 'true' || Date.now() - (DK.menu.changed || 0) < SETTLE) return
   const { e } = DK.menu
+  if (a.id === 'onMore') { DK.menu.all = true; return drawChoice() }
   if (ev.detail) DK.chosen = Date.now()
-  pressDisk(a, e.refs() || e.hash, e.name)
+  if (a.mote) pressThere(a, e.refs() || e.hash, e.name); else pressDisk(a, e.refs() || e.hash, e.name)
   if (DK.menu) closeChoice()
 }
 function placeChoice () {
@@ -1227,7 +1461,7 @@ const rowMenuBtn = (t, ctx, k = 'm:' + key(t.ref.h, t.ref.i)) => {
   const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t, ctx), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k } })
   return b
 }
-const rowEntries = ctx => rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX, dockEmpty: !dockHolds() })
+const rowEntries = ctx => ctx.entries ? ctx.entries() : rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX, dockEmpty: !dockHolds() })
 // Open while the queue gets full or gets room again: its entries say so in place.
 function tellRowMenu () {
   if (!ROW.menu) return
@@ -1249,7 +1483,7 @@ function openRowMenu (btn, t, ctx = { kind: 'song' }) {
   }
   rowMenuEl.replaceChildren(
     h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
-    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', data: { k: a.id }, role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why || a.note)))))
+    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', data: { k: a.id, ...(a.pad && { pad: a.pad }) }, role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why || a.note)))))
   Object.assign(rowMenuEl.style, { left: '0', top: '0' }) // where the last one stood may be off this window, and widen it
   rowMenuEl.hidden = false
   placeMenu(rowMenuEl, btn.getBoundingClientRect())
@@ -1471,7 +1705,7 @@ async function peekPass (t) {
   if (t.destroyed || (t.numPeers === 0 && !bridge)) throw new ShortRead(1, 0)
   const e = await lib.loadDetail(hash)
   if (!e?.files) return
-  const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage, cover: i => lib.isCover(hash, i) })
+  const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage, cover: i => lib.isCover(hash, i), may: i => !netOf(hash) || !!fileCache(hash, i)?.ready })
   const tm = peekVisit.child(LIMITS.torrentBytes, 'torrent')
   const torrent = { meter: tm, pieceLength: bridge ? 0 : t.pieceLength, seen: new Set() }
   const readerOf = i => metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length, offset: bridge ? 0 : t.files[i].offset }, torrent)
@@ -1725,6 +1959,7 @@ function healthMark (hh, { need = 0, num = false, share = false, onDisk = false,
 }
 /** The item page's line: a button that opens why, or a quiet sentence when there is nothing to check. */
 function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } = {}) {
+  if (heldNet(hh)) return null // it plays from the bridge: no swarm to ask about
   if (netOf(hh)) return h('p', { class: 'hline quiet', data: { net: hh } }, notFetched(hh))
   if (!lineWanted(hh, lib.has(hh))) return null // never for an item only another bridge holds
   if (engine.mode === 'bridge') healthProbe()
@@ -1862,6 +2097,7 @@ async function drawRoute () {
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
   }
+  if (r.view !== 'search') TYPED.shows(null)
   if (r.view !== 'torrent') S.shelf = null // only the torrent opened from a shelf leads back to it
   try {
     switch (r.view) {
@@ -1986,7 +2222,7 @@ function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
     if (!found) return false
     const again = moveOver()
     renderMode()
-    healthReset(); NW.list = undefined; NW.asking = null // another bridge, or this one again: ask what it checks
+    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset() // another bridge, or this one again: ask what it checks
     said()
     linkAfterBridge()
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
@@ -3349,6 +3585,7 @@ function playRef (ref, { fromStart = false, order } = {}) {
   adoptRemote(ref.h) // from another bridge's list: playing adds it to the library first
   const f = lib.get(ref.h)?.files?.[ref.i]
   if (fromStart) S.start.set(key(ref.h, ref.i), 0)
+  started(ref.h, ref.i)
   if (f?.m.kind === 'audio') return openFile(ref.h, ref.i, order)
   rememberOrigin()
   location.hash = href.torrent(ref.h, ref.i)
@@ -3512,7 +3749,10 @@ function deckTile (x, { sq = false } = {}) {
 // each keystroke is not a history entry); Enter on a magnet link or info-hash opens it instead.
 const qInput = $('#q')
 let searchTimer = null
+// Only what is typed here may go out in a network's search: neither an address nor a remote's text (its event is the page's own).
+const TYPED = createTyped()
 qInput.addEventListener('input', ev => {
+  if (ev.isTrusted) TYPED.said(qInput.value)
   clearTimeout(searchTimer)
   const link = linkIn(qInput.value)
   if (link) {
@@ -3538,9 +3778,11 @@ qInput.addEventListener('keydown', ev => {
       openInput(/^[a-z2-7]{32}$/i.test(v) ? 'magnet:?xt=urn:btih:' + v : v)
       return
     }
+    if (ev.isTrusted) TYPED.said(v)
     searchNow(v)
   } else if (ev.key === 'Escape') {
     ev.preventDefault()
+    TYPED.said(null)
     clearTimeout(searchTimer) // a pending keystroke must not reopen the search after leaving it
     qInput.value = ''
     if (parseRoute(location.hash).view === 'search') history.back()
@@ -3564,6 +3806,7 @@ function showSearch (r, { typing = false } = {}) {
     closeTheater(false); gc()
   }
   const text = r.query.q || ''
+  TYPED.shows(text)
   if (document.activeElement !== qInput) qInput.value = text
   renderTabs(r); renderSubnav(null)
   cornersReset()
@@ -4158,7 +4401,7 @@ function trackRow (al, t) {
   return h('div', { class: 'row trk', data: { ref: key(t.ref.h, t.ref.i) } },
     h('span', { class: 'num' }, t.track ?? ''),
     h('div', { class: 'rmain' },
-      h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
+      h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => playFile(t.ref.h, t.ref.i) }, t.title),
       other && h('div', { class: 'rs' }, h('span', {}, other))),
     h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''),
     rowMenuBtn(t))
@@ -4171,7 +4414,7 @@ function albumVersionRow (v) {
   return withCorner(h('div', { class: 'row' },
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
-      h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, albumVersionLine(v)),
+      h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => playFile(r.h, r.i) }, albumVersionLine(v)),
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
 }
 
@@ -4205,7 +4448,7 @@ function playList (id, shuffle) {
 function playEntry (id, { id: entry, h: hh, i }) {
   followLists()
   LV.was.set(id, lib.playlist(id)?.songs || [])
-  openFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
+  playFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
 }
 // A list that plays has changed: its entries may have other ids now (listview.js idsAfter). Before anything reads the order.
 function followLists () {
@@ -4323,10 +4566,7 @@ async function dropEntry (id, entry) {
 }
 // The info-hash is enough, as in a share link: its page fetches the list of files, and the row plays once that is known.
 function addBack (hh) {
-  if (!lib.netOf(hh) && refusedNew(hh)) return // nor is it a torrent when this browser no longer knows the item
-  lib.upsert(hh, { n: '', tr: libraryTrackers(null, []) })
-  lib.touch(hh)
-  location.hash = href.torrent(hh)
+  if (bringBack(hh, { lib, refused: refusedNew, trackers: libraryTrackers(null, []) })) location.hash = href.torrent(hh)
 }
 
 /* moving a row: by the grip, dragged or with the keyboard (listview.js gripKey) */
@@ -4830,6 +5070,7 @@ function chip (x) { return x ? h('span', { class: 'chip' }, x) : null }
 function diskChip (hash, idx) { const m = refMark(hash, idx); return m ? h('span', { class: 'cs ' + m }, MARK_LABEL[m]) : null }
 // In the file view audio plays in the dock right here; everything else opens the theater.
 function playFromList (hash, idx, kind) {
+  started(hash, idx)
   if (kind === 'audio') openFile(hash, idx)
   else location.hash = href.torrent(hash, idx)
 }
@@ -4892,7 +5133,7 @@ function updateLive () {
     // the same words as the player's loader (stages.js), so the two never disagree
     const g = gateHere()
     const asks = netOf(hash) ? null : choiceWaits(g) || (comingNow(g) ? { text: checkingWords(g), choose: false } : null)
-    const line = netOf(hash) ? { text: NET_TEXT.state, tone: 'off' } : asks ? { text: 'waiting', tone: 'off' } : torrentLine({
+    const line = netOf(hash) ? { text: heldNet(hash) ? NET_TEXT.held : NET_TEXT.state, tone: 'off' } : asks ? { text: 'waiting', tone: 'off' } : torrentLine({
       torrent: !!t,
       connecting: S.connecting.has(hash),
       metadata: !!t?.ready,
@@ -5005,10 +5246,13 @@ function updateRowDisk (hash, idx, r, fs, live) {
 
 /* ----------------------------------------------------------------- playback */
 
+/** The user pressed play for this file: it may be read from now on. What nobody pressed for calls openFile. */
+function playFile (hash, idx, order) { started(hash, idx); return openFile(hash, idx, order) }
 // order: the order a song was reached in (playorder.js); without one, the song was pressed and brings its album.
 async function openFile (hash, idx, order) {
   adoptRemote(hash)
-  const why = notFetched(hash)
+  // an address, a countdown: nobody pressed for this file, and reading it would ask somebody for it
+  const why = notFetched(hash) || (chosenNet(hash, idx) ? null : NET_TEXT.press)
   if (why) { // nothing is opened, and what plays goes on
     for (const at of [S.hold, S.rate, S.exact, S.start]) at.delete(key(hash, idx))
     S.going = null
@@ -5661,9 +5905,11 @@ function syncStep () {
   const { prev, next } = around(tv.hash, tv.idx)
   tv.prev.disabled = !prev; tv.next.disabled = !next
 }
-function step (d) {
+// alone: nobody pressed for it
+function step (d, alone = false) {
   if (!tv) return
   const n = around(tv.hash, tv.idx)[d < 0 ? 'prev' : 'next']
+  if (n && !alone) started(n.h, n.i)
   if (n) location.hash = href.torrent(n.h, n.i)
 }
 
@@ -5676,10 +5922,11 @@ function offerNext (mine) {
   if (!next) {
     // other videos (lectures, clips) go on to the torrent's next file, as they always did
     const type = lib.get(mine.hash)?.files?.[mine.idx]?.m?.type
-    if (type !== 'movie' && type !== 'episode' && around(mine.hash, mine.idx).next) step(1)
+    const after = around(mine.hash, mine.idx).next
+    if (type !== 'movie' && type !== 'episode' && after && chosenNet(after.h, after.i)) step(1, true)
     return
   }
-  mine.upnext = startCountdown(next, Date.now(), { auto: lib.pref('autonext') !== 0 })
+  mine.upnext = startCountdown(next, Date.now(), { auto: playsAlone(next, lib.pref('autonext') !== 0, chosenNet) })
   clearInterval(mine.upTick)
   mine.upTick = setInterval(() => drawUpNext(mine), 250)
   drawUpNext(mine)
@@ -5688,7 +5935,7 @@ function offerNext (mine) {
 function drawUpNext (mine) {
   const r = countdown(tv === mine ? mine.upnext : null, Date.now())
   if (!r.show) { clearInterval(mine.upTick); mine.upCard?.remove(); mine.upCard = null; return }
-  if (r.fire) return playNext(mine)
+  if (r.fire) return playNext(mine, true)
   const x = mine.upnext
   const counting = r.left != null
   const autoOn = lib.pref('autonext') !== 0
@@ -5700,7 +5947,7 @@ function drawUpNext (mine) {
       h('div', { class: 'actions' },
         h('button', { class: 'btn sm', type: 'button', data: { k: 'upnext-play' }, onclick: () => playNext(mine) }, [icon('play'), 'play now']),
         h('button', { class: 'btn sec sm un-stop', type: 'button', onclick: () => { mine.upnext = null; drawUpNext(mine); tv?.video?.focus?.() } })),
-      h('button', { class: 'link un-auto', type: 'button', onclick: () => { const on = lib.pref('autonext') !== 0; lib.setPref('autonext', on ? 0 : null); mine.upnext = { ...mine.upnext, auto: !on && !mine.upnext.cancelled }; drawUpNext(mine) } }))
+      h('button', { class: 'link un-auto', type: 'button', onclick: () => { const on = lib.pref('autonext') !== 0; lib.setPref('autonext', on ? 0 : null); mine.upnext = { ...mine.upnext, auto: playsAlone(mine.upnext.next, !on && !mine.upnext.cancelled, chosenNet) }; drawUpNext(mine) } }))
     mine.stage.append(card)
   }
   const card = mine.upCard
@@ -5710,8 +5957,10 @@ function drawUpNext (mine) {
   set('.un-stop', counting ? 'cancel' : 'close')
   set('.un-auto', autoOn ? 'don\u2019t play the next one by itself' : 'play the next one by itself').hidden = x.next.auto === false
 }
-function playNext (mine) {
+// alone: the count came to its end
+function playNext (mine, alone = false) {
   const x = mine.upnext
+  if (x && !alone) started(x.next.ref.h, x.next.ref.i)
   mine.upnext = null
   drawUpNext(mine)
   if (x && tv === mine) location.hash = href.torrent(x.next.ref.h, x.next.ref.i)
@@ -6024,7 +6273,7 @@ function captureThumb (hash, idx, v) {
 
 async function loadSubtitles (t, idx, v) {
   const files = t.files.map((f, i) => ({ p: f.path, l: f.length, m: lib.get(t.infoHash)?.files?.[i]?.m }))
-  const pick = subtitlesFor(files, idx).filter(s => s.loadable && files[s.i].l < 2e6).slice(0, 4)
+  const pick = subtitlesFor(files, idx).filter(s => s.loadable && files[s.i].l < 2e6 && chosenNet(t.infoHash, s.i)).slice(0, 4)
   const first = pick.find(s => !s.forced) || pick[0]
   for (const s of pick) {
     const sf = t.files[s.i]
@@ -6211,9 +6460,10 @@ function playBook (b, { fromStart = false } = {}) {
   // the timer stopped it on another visit: the way back is still offered
   if (awake) S.wayBack = { id: b.id, time: awake }
 }
-// t seconds into file `at`. hold: moving through a paused book leaves it paused.
-function playBookAt (chapters, at, t, { hold = false } = {}) {
+// t seconds into file `at`. hold: moving through a paused book leaves it paused. alone: the file before it came to its end.
+function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
   const { ref } = chapters[at]
+  if (!alone) started(ref.h, ref.i)
   adoptRemote(ref.h) // before its place is kept: the library has nowhere to keep it otherwise
   const k = key(ref.h, ref.i)
   if (isPlaying(ref) && audio.readyState) {
@@ -7276,12 +7526,14 @@ function aroundPlaying (hash, idx) {
   return { prev: nextInTorrent(e, idx, -1, cmpRef), next: nextInTorrent(e, idx, 1, cmpRef) }
 }
 const cmpRef = (a, b) => fileOrder({ m: a.f.m, f: a.f }, { m: b.f.m, f: b.f })
-function stepAudio (d) {
+// alone: a plugin's press, which chooses no new file of a network's item
+function stepAudio (d, alone = false) {
   const song = songNow()
-  if (song) return stepSong(d < 0 ? 'previous' : 'next', song)
+  if (song) return stepSong(d < 0 ? 'previous' : 'next', song, alone)
   if (!S.play) return
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
-  if (n) openFile(n.h, n.i)
+  if (n && !alone) started(n.h, n.i)
+  if (n && chosenNet(n.h, n.i)) openFile(n.h, n.i)
 }
 
 /* ---- the order songs play in (playorder.js) ---- */
@@ -7328,8 +7580,9 @@ function listSongsFor (order) {
 }
 // A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
 // revive false: goes past one whose torrent the user removed here, which a linked Mote still has.
-const inReach = ({ h: hh, i, q }, revive = true) => {
-  if (netOf(hh)) return 'away' // passed over, and it stays
+// alone: nobody presses for it. Then a file from a network that is neither whole nor chosen is passed over, and stays.
+const inReach = ({ h: hh, i, q }, revive = true, alone = false) => {
+  if (netOf(hh) && (!heldNet(hh) || (alone && !chosenNet(hh, i)))) return 'away' // passed over, and it stays
   const here = isSong(hh, i)
   const who = !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album' && whoLists(hh, sourcesOf())
   return reach({
@@ -7345,15 +7598,17 @@ const inReach = ({ h: hh, i, q }, revive = true) => {
   })
 }
 // ... and so in a playlist
-const reachIn = order => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }, !!s.q) : s => inReach(s)
-const songStep = (why, now) => PO.step(why, {
-  ...songsFor(now.order),
+const reachIn = (order, alone) => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }, !!s.q, alone) : s => inReach(s, true, alone)
+// the songs of an order, without the files nobody chose when it goes on alone
+const standsAt = (at, alone) => { const s = songsFor(at); return alone ? { ...s, songs: PO.byItself(s.songs, s.order, x => chosenNet(x.h, x.i)) } : s }
+const songStep = (why, now, alone = why === 'end') => PO.step(why, {
+  ...standsAt(now.order, alone),
   queue: S.queue,
   modes: modes(),
   loading: now.loading,
   seconds: S.kept ? comePlace().at : audio.readyState ? audio.currentTime : 0,
   ended: audio.ended,
-  has: reachIn(now.order)
+  has: reachIn(now.order, alone)
 })
 // The song that follows by itself, as things stand; null for a book, the same one again, and one that is still on its way.
 function songAfter () {
@@ -7425,8 +7680,8 @@ const fader = createFader(decks, fadeDock({
   pause: () => pauseAudio(),
   progress: (...heard) => lib.setProgress(...heard)
 }))
-function stepSong (why, now) {
-  const to = songStep(why, now)
+function stepSong (why, now, alone) {
+  const to = songStep(why, now, alone)
   if (!to) return
   S.queue = to.queue // taken out at the press: what is changed in the queue while the song loads stays changed
   if (to.song?.q) cleared = null
@@ -7435,6 +7690,7 @@ function stepSong (why, now) {
   if (to.again && S.kept) { setOrder(to.order); S.kept.from = 0; if (to.play) playKept(); else renderDock(); return } // nothing in the element to start again
   if (to.again) { setOrder(to.order); drawModes(); markNowPlaying(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
+  if (why !== 'end' && !alone) started(to.song.h, to.song.i)
   openFile(to.song.h, to.song.i, to.order)
 }
 function setShuffle (on) {
@@ -7546,7 +7802,7 @@ function comeBack () {
   cameBack = true
   if (S.kept) renderDock(); else keepMusic()
 }
-function playKept () { const { order, from } = S.kept; if (from != null) S.start.set(key(order.now.h, order.now.i), from); openFile(order.now.h, order.now.i, order) }
+function playKept () { const { order, from } = S.kept; if (from != null) S.start.set(key(order.now.h, order.now.i), from); playFile(order.now.h, order.now.i, order) }
 // As far into the song as play will start it.
 function comePlace () {
   const { h: hh, i } = S.kept.order.now; const e = lib.get(hh)
@@ -7591,7 +7847,7 @@ const dockHolds = () => !!(S.play || S.opening || S.kept)
 const queueId = () => 'q' + newSeed().toString(36) + Date.now().toString(36)
 function queueSong (ref, front = false) {
   const to = enqueue({ queue: S.queue, song: ref, id: queueId(), front, dock: { any: dockHolds(), song: !!SB, ended: audio.ended && !onItsWay() }, repeat: modes().repeat, far: !lib.has(ref.h) })
-  if (to.act === 'play') return void openFile(ref.h, ref.i)
+  if (to.act === 'play') return void playFile(ref.h, ref.i)
   if (to.act === 'full') return toast(to.say, 'bad')
   S.queue = to.queue
   drawModes()
@@ -7683,8 +7939,8 @@ function drawQueue () {
     ib('up', 'Move up: ' + name, () => move(s, -1, name), { tip: 'Move up', disabled: n === 0, data: { k: 'up:' + s.id } }),
     ib('down', 'Move down: ' + name, () => move(s, 1, name), { tip: 'Move down', disabled: n === S.queue.length - 1, data: { k: 'down:' + s.id } }),
     ib('close', 'Remove: ' + name, () => change(PO.queueDrop(S.queue, s.id), 'Removed ' + name), { tip: 'Remove', data: { k: 'drop:' + s.id } })]))
-  const stands = now && songsFor(now.order)
-  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, reachIn(stands.order))) : []
+  const stands = now && standsAt(now.order, true)
+  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, reachIn(stands.order, true))) : []
   QP.replaceChildren(...[
     h('h3', {}, 'now playing'),
     now ? row(now, '') : h('p', { class: 'small' }, 'No music.'),
@@ -7749,7 +8005,7 @@ function viewingPlayers () {
 function viewingNext () {
   const v = pageRoute().view
   const song = dockOn() && songNear({ at: audio.currentTime, duration: audio.duration, rate: audio.playbackRate }) && songAfter()
-  return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])].filter(x => !netOf(x.h))
+  return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])].filter(x => !netOf(x.h) || (heldNet(x.h) && chosenNet(x.h, x.i)))
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
@@ -7826,12 +8082,14 @@ addEventListener('pagehide', () => {
   if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
   VW.sender.released()
 })
-hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1) } } })
+hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1, true) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false
   const { chapters, at } = dk.book
-  if (at + 1 < chapters.length) playBookAt(chapters, at + 1, 0); else bookOver()
+  if (at + 1 >= chapters.length) bookOver()
+  else if (chosenNet(chapters[at + 1].ref.h, chapters[at + 1].ref.i)) playBookAt(chapters, at + 1, 0, { alone: true })
+  else toast(NET_TEXT.press)
   return true
 }
 let audioGuard = createStreamGuard()
@@ -7896,6 +8154,7 @@ async function saveFile (hash, idx, dirHandle) {
   const why = notFetched(hash)
   if (why) { toast(why); return false }
   if (meetsChoice(() => saveFile(hash, idx, dirHandle))) return false
+  started(hash, idx) // download is a press for this file
   S.saving.set(hash, (S.saving.get(hash) || 0) + 1) // from the press on: nothing else lets go of the torrent while it connects
   try { return await saveNow(hash, idx, dirHandle) } finally {
     const n = S.saving.get(hash) - 1
@@ -8060,6 +8319,9 @@ function pluginDeps () {
   return {
     limiters: PLUGIN_LIMITERS,
     healthBudgets: PLUGIN_HEALTH,
+    networks: NETS,
+    // warm and keep: whole or chosen on the disk; play also what the user started here himself
+    asksFirst: (hh, i, use) => !!netOf(hh) && !(use === 'play' ? chosenNet(hh, i) : chosenFile(fileCache(hh, i))),
     returned: PLUGIN_RETURNED,
     health: healthForPlugins,
     now: Date.now,
@@ -8098,8 +8360,8 @@ function pluginDeps () {
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
       // a song that came back after a reload is not playing: a plugin does not start it
-      next: () => { if (S.kept) return false; stepAudio(1); return !!(S.play || SB) },
-      prev: () => { if (S.kept) return false; stepAudio(-1); return !!(S.play || SB) },
+      next: () => { if (S.kept) return false; stepAudio(1, true); return !!(S.play || SB) },
+      prev: () => { if (S.kept) return false; stepAudio(-1, true); return !!(S.play || SB) },
       subtitles: {
         current: () => tv?.kind === 'video' ? { h: tv.hash, i: tv.idx } : null,
         set: (pid, track) => tv.tracks.set(pid, track), // checked against current() in the same turn (plugin-api.js)
@@ -8198,7 +8460,7 @@ const pageActions = {
   },
   // as a share link that says play: it starts as soon as its files are known
   play: (fields, pid) => { S.autoplay = { hash: fields.infoHash, idx: null }; return pageActions.open(fields, pid) },
-  open: async (fields, pid) => { const link = sourceLink(fields, rulesOf(pid)); const ok = link && await openFromPlugin(link.magnet, pid, fields); if (!ok) throw new Error(ok === null && link ? NET_TEXT.state : 'no torrent for this item'); return true },
+  open: async (fields, pid) => { const link = sourceLink(fields, rulesOf(pid)); return openedOr(!!link && await openFromPlugin(link.magnet, pid, fields), 'no torrent for this item') },
   add: (fields, pid) => {
     const link = sourceLink(fields, rulesOf(pid))
     if (!link) throw new Error('no torrent for this item')
@@ -8570,6 +8832,7 @@ async function startPlugins (backend) {
     makeApi: p => buildApi(p, { ...pluginDeps(), settings: id => PL.host.settings(id), subscribe: (id, name) => PL.host.subscribe(id, name) }),
     // source definitions: read by Mote's own interpreter, no sandbox (plugin-sources.js)
     declarative: p => createDeclarative(p, { page: pageActions, notes: PL.store.host(p.id, p.data), lock: navigator.locks ? (name, fn) => navigator.locks.request(`mote:plugin ${p.id} ${name}`, () => fn()) : null }),
+    onStop: id => NETS.stop(id),
     onChange: pluginsChanged
   })
   await PL.host.load()
@@ -8696,7 +8959,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
   let tree
   try {
     const raw = await PL.host.call(r.pid, 'view', [{ tab: r.tab, path: r.path, query: r.query }])
-    tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions), own: !!p.rec.manifest.contributes.tabs.find(t => t.id === r.tab)?.shelves })
+    tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions), own: !!p.rec.manifest.contributes.tabs.find(t => t.id === r.tab)?.shelves, nets: mayFetchNets(p.rec.manifest) })
     await noteView(PLUGIN_RETURNED, r.pid, tree, linkRules(p.rec.granted))
   } catch (err) {
     if (stale()) return
@@ -8742,7 +9005,13 @@ async function pluginAction (r, a, values) {
   try {
     // the user pressed this, in the plugin's own tab: the page carries it out itself
     if (a.open != null) { if (await openFromPlugin(a.open, r.pid) === false) toast('That is not a magnet link or share link.', 'bad'); return }
-    if (a.play) { if (lib.get(a.play.h)?.files?.[a.play.i]) pluginDeps().player.play({ ...a.play, at: a.at ?? null }); return }
+    if (a.play) {
+      if (!lib.get(a.play.h)?.files?.[a.play.i]) return
+      // the plugin wrote what stands on its button: that press agrees to nothing Mote's sheet would ask
+      if (pluginDeps().asksFirst(a.play.h, a.play.i, 'play')) return toast(NET_TEXT.press)
+      return void pluginDeps().player.play({ ...a.play, at: a.at ?? null })
+    }
+    if (a.net) return openNet(r.pid, a.net)
     PL.activation.grant(r.pid) // the press goes to the plugin: it may start one visible thing
     await PL.host.call(r.pid, 'event', [{ tab: r.tab, path: r.path, event: a.event, value: a.value ?? null, values: values ?? null }])
     const now = pageRoute()
@@ -8763,7 +9032,7 @@ function providerSections (text) {
     const rec = PL.results.get(`${s.pid}|${s.id}|${text}`)
     const sec = h('section', { class: 'shelf psearch', 'aria-label': `${s.label}, from ${s.name}`, data: { prov: s.pid + '|' + s.id } })
     fillProvider(sec, s, text, rec)
-    if (!rec) missing.push(s)
+    if (rec) goOn(s, text, rec); else missing.push(s)
     out.push(sec)
   }
   if (missing.length) { clearTimeout(providerTimer); providerTimer = setTimeout(() => runProviders(text, missing), 500) }
@@ -8780,26 +9049,46 @@ function runProviders (text, list) {
     loadProviderPage(s, text, rec, 1)
   }
 }
-async function loadProviderPage (s, text, rec, page) {
+// round: of a plugin whose answers come bit by bit (`again`): the first page is asked for once more, and its rows replace the ones there
+// agreed: the user pressed Mote's own button for words that came with the address
+async function loadProviderPage (s, text, rec, page, round = 0, agreed = false) {
+  clearTimeout(rec.timer); rec.timer = null
   rec.loading = true
-  rerenderProvider(s, text)
+  if (agreed) rec.pages = [] // what it found without leave to search
+  if (!round) rerenderProvider(s, text)
   try {
-    const raw = await PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page }])
     const granted = PL.host.get(s.pid)?.rec.granted
-    const res = searchResults(raw, granted?.hosts || [], PROVIDER_ROWS, linkRules(granted))
+    const nets = !!granted?.permissions.includes('networks')
+    const run = () => PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page, ...(nets && { round }) }])
+    if (page === 1 && !round) rec.untyped = nets && !agreed && !TYPED.is(text)
+    const raw = rec.untyped ? await run() : await NETS.typed(s.pid, text, { page, round }, run)
+    const res = searchResults(raw, granted?.hosts || [], PROVIDER_ROWS, linkRules(granted), nets ? v => NETS.rowOk(s.pid, v) : null)
     noteResults(PLUGIN_RETURNED, s.pid, res.items)
-    providerPageDone(rec, res, page)
+    if (page === 1) providerRound(rec, res, round); else { providerPageDone(rec, res, page); rec.again = 0 }
   } catch (err) {
+    rec.again = 0
     const k = `${s.pid}|${s.id}|${text}`
     if (providerPageFailed(rec, err, page) === 'forget' && PL.results.get(k) === rec) { dropResult(k); return }
   }
   rec.loading = false
   rerenderProvider(s, text)
+  goOn(s, text, rec)
+}
+// The next round, while the search is on screen. Coming back to it goes on (providerSections); a tab out of sight waits.
+function goOn (s, text, rec) {
+  if (!rec.again || rec.timer || rec.loading) return
+  rec.timer = setTimeout(() => {
+    rec.timer = null
+    const r = pageRoute()
+    if (r.view !== 'search' || (r.query.q || '') !== text || PL.results.get(`${s.pid}|${s.id}|${text}`) !== rec) return
+    if (document.hidden) return goOn(s, text, rec)
+    loadProviderPage(s, text, rec, 1, rec.round + 1)
+  }, rec.again)
 }
 function rerenderProvider (s, text) {
   if ((pageRoute().query.q || '') !== text) return
   const sec = view.querySelector(`[data-prov="${CSS.escape(s.pid + '|' + s.id)}"]`)
-  if (sec) fillProvider(sec, s, text, PL.results.get(`${s.pid}|${s.id}|${text}`))
+  if (sec) holdRows(sec, () => fillProvider(sec, s, text, PL.results.get(`${s.pid}|${s.id}|${text}`)))
 }
 function fillProvider (sec, s, text, rec) {
   // A row not in the library is asked about only when the plugin holds `health` (its consent names the trackers) or
@@ -8815,12 +9104,21 @@ function fillProvider (sec, s, text, rec) {
   const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, fromWords(s.label, s.name)), btn && h('span', { class: 'acts' }, btn))
   const state = providerState(rec)
   if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
+  const ask = rec.untyped && NETS.searches(s.pid)
+  if (ask) {
+    // the plugin ran without leave to send anything: what it found otherwise stays below
+    head.append(h('p', { class: 'quietline untyped' }, USE_TEXT.untyped(ask), ' ', h('button', { class: 'btn sm', type: 'button', disabled: rec.loading || null, data: { k: 'pask:' + s.pid + ':' + s.id, pad: 'no' }, onclick: () => { rec.err = null; loadProviderPage(s, text, rec, 1, 0, true) } }, USE_TEXT.agree(ask))))
+    if (!rec.pages.length) { sec.replaceChildren(head); return }
+  }
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
+  if (state === 'notice') { sec.replaceChildren(head, h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice) || 'Nothing found.')); return }
   if (state === 'empty') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
   const rows = rec.pages.map((x, n) => ({ x, n }))
   const shown = rec.byHealth && sortable ? sortByHealth(rows, ({ x }) => badged(x) ? healthScore(x.hash, inLibOf(x) ? undefined : HEALTH_K.NEED_DEFAULT) : null, 'desc', ({ x }) => badged(x) ? HL.cache.get(x.hash)?.facts.s ?? null : null) : rows
   // (filtered: replaceChildren would write a false or null out as text)
   sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n, allowed))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
+    rec.notice && NETS.notice(s.pid, rec.notice) && h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice)),
+    rec.again > 0 && h('p', { class: 'quietline' }, 'more may still come…'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
     rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more'))].filter(Boolean))
   fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = pictureStore(u => URL.revokeObjectURL(u))))
@@ -8833,7 +9131,9 @@ function providerRow (s, x, n, allowed = false) {
   return h('div', { class: 'row' },
     h('div', { class: 'ficon' }, pic),
     h('div', { class: 'rmain' },
-      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title) : h('span', { class: 'rt' }, x.title),
+      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title)
+        : x.net ? h('button', { class: 'rt', type: 'button', 'aria-haspopup': 'dialog', data: { k: 'pn:' + s.pid + ':' + x.net, pad: 'no' }, onclick: () => openNet(s.pid, x.net) }, x.title)
+          : h('span', { class: 'rt' }, x.title),
       h('div', { class: 'rs' }, x.subtitle && h('span', {}, x.subtitle), x.year && h('span', {}, String(x.year)), x.size != null && h('span', {}, fmtBytes(x.size)),
         // the plugin's own "N seeders" stays until the bridge's count arrives (.row.hk)
         x.meta.map(m => h('span', { data: x.fields?.seeders != null && m === `${x.fields.seeders} seeders` ? { said: '' } : null }, m)),
@@ -8977,6 +9277,110 @@ function refused (title, errors) {
   toast(`${title} was not installed: it failed the checks.`, 'bad')
 }
 
+/* ---- networks beside torrents for plugins (plugin-networks.js decides): what the page does for it, in one place ---- */
+const mayFetchNets = m => m.permissions.includes('networks') && m.networks.some(n => n.use.includes('fetch'))
+const NETS = createPluginNetworks({
+  now: Date.now,
+  timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: t => clearTimeout(t) },
+  sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  bridge: engine.networks,
+  facts: netFacts,
+  alive: () => engine.mode === 'bridge' && engine.alive(),
+  activation: PL.activation,
+  emit: (pid, data) => PL.host?.emitTo(pid, 'networks', data),
+  sheet: netSheet,
+  take: takeNetItem,
+  play: ({ h: hh, i }) => { playFile(hh, i) }, // agreed to in the sheet
+  stop: async (hh, i) => { putTorrent(await engine.setMode(hh, i, 'stream')); afterCacheChange() },
+  file: async (hh, i) => { if (!await readState()) throw new Error('the bridge did not answer'); return hadFile(hh, i) },
+  had: (hh, i) => hadFile(hh, i),
+  size: fmtBytes,
+  changed: () => drawSearches()
+})
+engine.onNet(v => v === null ? NETS.tell() : NETS.states(v))
+engine.onDownloads(raw => NETS.downloads(raw))
+function hadFile (hh, i) { const fs = fileCache(hh, i); return fs && { whole: fs.ready, mode: fs.mode } }
+/** What the bridge made of a fetch: its state here, and the library's item with where it came from (`nw`). Never one without: that would be a torrent. */
+function takeNetItem (whole, pid) {
+  const item = { ...whole }
+  delete item.nw // where it came from stays out of the bridge's state here
+  putTorrent(item)
+  keepItem(whole, { lib, entry: adoptEntry(item), by: pid })
+  refreshCache().then(afterCacheChange)
+}
+const openNet = (pid, handle) => NETS.open(pid, handle).catch(err => toast(`${pluginName(pid)}: ${err.message}`, 'bad'))
+
+/**
+ * Mote's own sheet before anything is fetched from a network. m: the model of plugin-networks.js. null while another question is open; the
+ * plugin's own panel gives way to it. Its buttons act half a second after they came and after the last press since, so that presses meant for the
+ * plugin's screen never agree.
+ */
+function netSheet (m) {
+  if (!$('#modal').hidden && !(PL.panel && panelShown(PL.panel))) return null
+  let answer = () => {}
+  const root = h('div', { class: 'netsheet' })
+  const foot = h('div', { class: 'foot wraps' })
+  const picks = new Map()
+  const arm = createArm({ timers: { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: t => clearTimeout(t) }, set: on => { for (const b of foot.querySelectorAll('[data-act]')) b.disabled = !on } })
+  const say = act => { if (arm.on || !act) answer(act && { act, picks: [...picks].filter(([, on]) => on).map(([file]) => file) }) }
+  const draw = next => {
+    m = next
+    picks.clear()
+    for (const r of m.rows) picks.set(r.file, r.picked !== false)
+    const rest = h('p', { class: 'small' }); const sum = h('p', { class: 'small', role: 'status' })
+    // which files go: all of them, or only the ticked ones
+    const count = () => { const x = m.some && [...picks.values()].includes(false) ? m.some : m; rest.textContent = x.rest || ''; sum.textContent = x.sum || ''; rest.hidden = !x.rest; sum.hidden = !x.sum }
+    root.replaceChildren(...[
+      h('h3', { dir: 'auto' }, m.title), m.lead && h('p', {}, m.lead), h('p', { class: 'small', dir: 'auto' }, m.of),
+      m.busy && h('p', { class: 'quietline', role: 'status' }, m.busy), m.problem && h('p', { class: 'notice', role: 'alert' }, m.problem),
+      m.rows.length > 0 && h('ul', { class: 'netfiles', tabindex: '0', 'aria-label': 'files' }, m.rows.map(r => h('li', {}, r.picked == null
+        ? h('span', { dir: 'auto' }, r.name)
+        : h('label', { class: 'opt', dir: 'auto' }, h('input', { type: 'checkbox', checked: r.picked || null, onchange: ev => { picks.set(r.file, ev.target.checked); count() } }), r.name), h('span', { class: 'small' }, r.size)))),
+      rest, sum].filter(Boolean))
+    count()
+    foot.replaceChildren(h('button', { class: 'btn sm sec', type: 'button', data: { k: 'net-no' }, onclick: () => say(null) }, 'cancel'),
+      h('span', { class: 'acts' }, m.more && h('button', { class: 'btn sm sec', type: 'button', disabled: true, data: { k: 'net-more', pad: 'no', act: 'more' }, onclick: () => say('more') }, USE_TEXT.more),
+        ...m.acts.map((a, i) => h('button', { class: 'btn sm' + (i ? ' sec' : ''), type: 'button', disabled: true, data: { k: 'net-' + a.id, pad: 'no', act: a.id }, onclick: () => say(a.id) }, a.label))))
+    if (!root.closest('.dlg')?.contains(document.activeElement)) foot.querySelector('button')?.focus({ preventScroll: true })
+    arm.start()
+  }
+  draw(m)
+  const shut = modal(root, foot)
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, arm.touch, true)
+  root.closest('.dlg').addEventListener('closed', () => {
+    arm.stop(); answer(null)
+    for (const ev of ['pointerdown', 'keydown']) removeEventListener(ev, arm.touch, true)
+  }, { once: true })
+  foot.querySelector('button').focus({ preventScroll: true })
+  return { next: () => new Promise(resolve => { answer = resolve }), show: draw, close: () => { if (root.isConnected) shut() } }
+}
+
+// A search a plugin made after a press goes out under the owner's name: said for as long as it runs, over any view.
+function drawSearches () {
+  const all = NETS.lines()
+  let el = $('#netline')
+  if (!all.length) return el?.remove()
+  if (!el) askbar.append(el = h('div', { id: 'netline', class: 'netline', role: 'status' }))
+  el.replaceChildren(...all.map(t => h('p', { dir: 'auto' }, icon('plug'), ' ', t)))
+}
+function searchesMade (pid) {
+  const all = NETS.asked(pid)
+  return all.length > 0 && h('details', {}, h('summary', {}, USE_TEXT.asked(all.length)), h('ul', { class: 'paccess' }, all.map(x => h('li', { dir: 'auto' }, `${x.name}: ${quoted(x.query)}`))))
+}
+// A section drawn again while rows still come: what the user looks at stays where it is, and the focus on its row.
+function holdRows (sec, draw) {
+  const page = document.scrollingElement
+  const key = sec.contains(document.activeElement) && focusKeyOf(document.activeElement)
+  const top = el => el.getBoundingClientRect().top
+  const at = page.scrollTop > 0 && [...sec.querySelectorAll('.rt[data-k]')].find(el => top(el) >= 0 && top(el) < innerHeight)
+  const was = at && { k: 'k:' + at.dataset.k, top: top(at) }
+  const low = page.scrollTop > 0 && !was && sec.getBoundingClientRect().bottom < 0 ? sec.getBoundingClientRect().bottom : null
+  draw()
+  const to = was && byFocusKey(was.k)
+  if (to) page.scrollTop += top(to) - was.top; else if (low != null) page.scrollTop += sec.getBoundingClientRect().bottom - low
+  if (key) byFocusKey(key)?.focus({ preventScroll: true })
+}
+
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
 // that came with it (a library file; left: the names of keys that file left out): applied to a new install, and to an installed plugin only when chosen.
 // motes: what your other Motes say of it (plugin-hints.js). again: the dialog comes back, with the ticks it had, because the installed one stored something meanwhile.
@@ -9069,7 +9473,9 @@ async function netFacts () {
   if (engine.mode !== 'bridge') return { bridge: 'none', speaks: [] }
   try {
     const speaks = networksOf(await engine.bridgeInfo().catch(e => { if (e.status === 404) return null; throw e })) || []
-    return { bridge: 'ok', speaks, drivers: speaks.length ? driversOf(await engine.networks.drivers()) : [] }
+    if (!speaks.length) return { bridge: 'ok', speaks, drivers: [], states: [] }
+    const [drivers, states] = await Promise.all([engine.networks.drivers(), engine.networks.get().then(statesOf, () => null)])
+    return { bridge: 'ok', speaks, drivers: driversOf(drivers), states }
   } catch { return { bridge: 'silent', speaks: [] } }
 }
 const netParts = blocks => blocks.length
@@ -9078,14 +9484,12 @@ const netParts = blocks => blocks.length
       h('p', { class: 'small' }, NETWORK_TEXT.says + ' ' + b.about),
       h('p', { class: 'small' }, NETWORK_TEXT.may),
       h('ul', { class: 'paccess' }, b.uses.map(u => h('li', {}, u.text, u.added && !b.added && h('span', { class: 'chip' }, 'new')))),
+      b.now && h('p', { class: 'notice' }, b.now),
       b.facts.length > 0 && h('p', { class: 'small' }, NETWORK_TEXT.knows),
       b.facts.length > 0 && h('ul', { class: 'paccess' }, b.facts.map(t => h('li', {}, t))),
       b.end && h('p', { class: 'notice' }, b.end)))]
   : []
-// The plugins as stored: another tab may have removed or replaced one that this tab still lists.
-async function storedPlugins () {
-  try { return (await PL.store.list()).map(rec => ({ id: rec.id, rec, state: PL.host.get(rec.id)?.state === 'removing' ? 'removing' : 'idle' })) } catch { return PL.host.list().filter(p => p.state !== 'changed') }
-}
+const storedPlugins = () => storedNow(() => PL.store.list(), () => PL.host.list())
 /** A network's last plugin goes, is turned off, or is replaced (next: the networks the new version names) -> networks.js parting */
 async function netParting (id, next = null) {
   if (!PL.host.get(id)?.rec.manifest.networks?.length || (engine.mode !== 'bridge' && !HOST && !engine.savedPairing())) return null
@@ -9111,19 +9515,21 @@ async function afterParting (nets, forgetToo, does, name, then) {
 const leftQueue = serial()
 const saveLeft = v => Object.keys(v).length ? PL.store.meta.set('leftOn', v) : PL.store.meta.delete('leftOn')
 const bridgeSum = async () => { try { return HOST ? 'here' : await tokenSum(engine.liveToken() ?? engine.savedPairing().token) } catch { return null } } // null: no sums here (plain http)
-// Networks left on at this bridge while it did not answer: turned off now, but for one that a plugin names again. After each reading of its plugin store.
+// Networks left on at this bridge while it did not answer: turned off now, but for one that a plugin names again, here or (the packages on
+// the bridge's disk that this browser has not got) in another browser. After each reading of its plugin store.
+let saidUnsure = false // once a visit
 const endLeftOn = () => leftQueue(async () => {
   const all = await PL.store.meta.get('leftOn')
   const at = all && await bridgeSum()
   const speaks = leftAt(all, at).length && networksOf(await engine.bridgeInfo())
   if (!speaks) return
-  const still = []; const plugins = await storedPlugins()
-  for (const id of leftAt(all, at)) {
-    if (!speaks.includes(id) || isNamed(id, plugins)) continue
-    if (await bridgeSum() !== at) return // another bridge since
-    try { await engine.networks.off(id) } catch (err) { if (err.status !== 404) still.push(id) }
-  }
-  await saveLeft(leftWith(all, at, still))
+  const plugins = await storedPlugins()
+  const go = leftAt(all, at).filter(id => speaks.includes(id) && !isNamed(id, plugins))
+  const elsewhere = await namedElsewhere(go, { list: bridgePlugins.list, here: plugins.map(p => p.id), read: async id => { const r = await fromZip(await bridgePlugins.get(id)); return r.ok ? r.pkg.manifest : null } })
+  const r = await endLeft(go, elsewhere, { off: engine.networks.off, same: async () => await bridgeSum() === at })
+  if (!r) return // another bridge since
+  await saveLeft(leftWith(all, at, r.still))
+  if (r.unsure.length && !saidUnsure) { saidUnsure = true; const { drivers = [] } = await netFacts(); toast(USE_TEXT.unsure(r.unsure.map(id => drivers.find(d => d.id === id)?.name || quoted(id)))) }
 }).catch(err => console.warn('networks left on', err))
 async function switchPlugin (p, box) {
   const on = box.checked
@@ -9413,6 +9819,7 @@ function pluginRow (p) {
       row.access.length ? h('ul', { class: 'paccess' }, row.access.map(a => h('li', {}, a))) : h('p', { class: 'small' }, 'No access.'),
       row.hosts.length > 0 && h('p', { class: 'small' }, 'Sites: ', h('span', { class: 'mono' }, row.hosts.join(', '))),
       row.networks.length > 0 && h('p', { class: 'small' }, 'Networks: ', row.networks.join(' · '))),
+    searchesMade(p.id),
     row.settings.length > 0 && h('details', {}, h('summary', {}, 'settings'), settingsForm(row)),
     h('div', { class: 'actions' },
       row.update && ri && h('button', { class: 'btn sm', type: 'button', onclick: () => installFromRepo(ri.r, ri.e) }, 'update to ' + row.update),
@@ -10273,7 +10680,7 @@ function sharingPane () {
       h('div', { class: 'actions' },
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: askNewLink }, 'new link'),
         h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, 'stop sharing'))
-    ])]
+    ]), askedPart()]
 }
 
 function linkRow (s, l, i) {
@@ -10537,10 +10944,10 @@ const nearbyModel = () => nearbyRows({
   revoked: new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
 })
 // what the view shows of it: redrawn only when that changes, so a press never lands on a replaced button
-const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew]), N.data.lends, N.data.blocked]])
+const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew, W.can && fetchRow(p)]), N.data.lends, N.data.blocked]])
 function drawNearby () {
   drawAsk()
-  const typing = view.contains(document.activeElement) && document.activeElement.matches('input')
+  const typing = view.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]), select')
   if (pageRoute().view === 'bridges' && $('#modal').hidden && !typing && C.state && N.sig !== nearbySig()) showBridges({ quiet: true })
 }
 
@@ -10576,6 +10983,7 @@ document.addEventListener('fullscreenchange', () => drawAsk())
 
 setInterval(() => {
   if (engine.mode !== 'bridge') return
+  if (document.getElementById('asked-list') && !document.hidden && Date.now() - W.at >= 3000) loadWants()
   const r = pageRoute()
   // searching only while the nearby pane is open; the sharing pane still reads who was let in (allowParts)
   const here = r.view === 'bridges' && r.tab === 'nearby'
@@ -10662,9 +11070,9 @@ const stopAsksLine = () => h('p', { class: 'small' }, NTEXT.held, ' ', h('button
 // The owner's side: can this computer be found here, and who was let in.
 function allowParts (n) {
   const line = nearbyLine(n)
-  const person = (name, words, k, label, run, aria, extra, tag) => h('div', { class: 'row' },
+  const person = (name, words, k, label, run, aria, extra, tag, below) => h('div', { class: 'row' },
     h('div', { class: 'ficon' }, h('span', { class: 'dot', 'aria-hidden': 'true' })),
-    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), tag && h('span', { class: 'tag new' }, LTEXT.isNew), h('div', { class: 'rs' }, h('span', {}, words))),
+    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), tag && h('span', { class: 'tag new' }, LTEXT.isNew), h('div', { class: 'rs' }, h('span', {}, words)), below),
     h('div', { class: 'ract' }, extra, h('button', { class: 'link' + (label === 'remove' ? ' danger' : ''), type: 'button', data: { k }, 'aria-label': aria, onclick: run }, label)))
   // 0.9: whether this allowed bridge may play what this computer has downloaded (data-pad="no": the owner's own press)
   const streams = p => n.lends && h('label', { class: 'opt pstream', data: { pad: 'no' } },
@@ -10675,8 +11083,9 @@ function allowParts (n) {
       line.more && [' · ', h('button', { class: 'link', type: 'button', data: { k: 'nb-more' }, onclick: () => changeNearby(line.more.change) }, line.more.label)]),
     n.held > 0 && stopAsksLine(),
     h('h3', {}, NTEXT.allowed),
+    W.can && n.pairs.some(p => fetchRow(p)) && h('p', { class: 'small mayintro' }, introOf({ own: ownPage(), way: wayOf(gateHere()) }), ' ', docsLink('more', 'bridge', 'download-for-another-mote', 'want-more')),
     n.pairs.length
-      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000) + (p.isNew && p.back ? ' · ' + backLine(p) : ''), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, [streams(p), p.isNew && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pn:' + p.pid, pad: 'no' }, 'aria-label': `${p.name} is mine`, onclick: () => sawPair(p) }, LTEXT.mine)], p.isNew)))
+      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000) + (p.isNew && p.back ? ' · ' + backLine(p) : ''), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, [p.isNew && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pn:' + p.pid, pad: 'no' }, 'aria-label': `${p.name} is mine`, onclick: () => sawPair(p) }, LTEXT.mine)], p.isNew, mayPart(p, streams(p)))))
       : h('p', { class: 'quietline' }, NTEXT.noOne),
     n.blocked.length > 0 && [h('h3', {}, NTEXT.blocked),
       h('div', { class: 'list' }, n.blocked.map(b => person(b.name, blockedLine(b), 'bl:' + b.bid, 'unblock', () => afterNearby(engine.nearby.unblock(b.bid)), 'Unblock ' + b.name)))]
@@ -10685,21 +11094,26 @@ function allowParts (n) {
 const afterNearby = p => N.reads.after(p).catch(e => toast(e.message, 'bad')).then(loadNearby)
 // The notice of a device that used a code, in the asking card's place.
 function drawNewPair (n) {
-  const sig = 'new' + JSON.stringify(n)
-  if (sig === N.prompt) return
-  N.prompt = sig
-  if (n.pid !== N.rid) { N.rid = n.pid; N.shownAt = performance.now(); $('#asksay').textContent = `${n.title}. ${n.text}` }
-  const had = askbar.querySelector('.askcard')
-  const fk = had?.contains(document.activeElement) ? document.activeElement.dataset.k : null
-  had?.remove()
-  const press = f => () => { if (pressOk(N.shownAt, performance.now())) f() }
-  askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': LTEXT.region, data: { pad: 'no' } },
+  askCard('new' + JSON.stringify(n), n.pid, `${n.title}. ${n.text}`, LTEXT.region, press => [
     h('p', { class: 'askt' }, n.title, n.count && h('span', { class: 'askn' }, n.count)),
     h('p', { class: 'askc' }, h('span', {}, h('span', { class: 'mono addr' }, n.ip), h('br'), n.text)),
     h('div', { class: 'askacts' },
       h('button', { class: 'btn', type: 'button', data: { k: 'new-mine' }, 'aria-label': `${n.name} is mine`, onclick: press(() => sawPair(n)) }, LTEXT.mine),
-      h('button', { class: 'btn sec', type: 'button', data: { k: 'new-remove' }, 'aria-label': 'Remove ' + n.name, onclick: press(() => askUnpair(n)) }, LTEXT.remove))))
-  if (fk) { const b = askbar.querySelector(`[data-k="${fk}"]`); if (b) b.focus({ preventScroll: true }); else askedFocus() }
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'new-remove' }, 'aria-label': 'Remove ' + n.name, onclick: press(() => askUnpair(n)) }, LTEXT.remove))])
+}
+/** Another card in that place. id: a new one says `said` to a screen reader, and a press counts only once it has stood a moment; pad: a remote may press it. */
+function askCard (sig, id, said, label, nodes, pad = false) {
+  if (sig === N.prompt) return
+  N.prompt = sig
+  const same = id === N.rid
+  if (!same) { N.rid = id; N.shownAt = performance.now(); $('#asksay').textContent = said }
+  const had = askbar.querySelector('.askcard')
+  const inIt = !!had?.contains(document.activeElement)
+  const fk = inIt && same ? document.activeElement.dataset.k : null // never on to another one's button
+  had?.remove()
+  const press = f => () => { if (pressOk(N.shownAt, performance.now())) f() }
+  askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': label, data: pad ? null : { pad: 'no' } }, nodes(press)))
+  if (inIt) { const b = fk && askbar.querySelector(`[data-k="${fk}"]`); if (b) b.focus({ preventScroll: true }); else askedFocus() }
 }
 // "it is mine": from here on this Mote asks that device too, where its claim offered that (connect.js)
 async function sawPair (p) {
@@ -10720,6 +11134,189 @@ function askUnpair (p) {
   confirmBox(NTEXT.removeAsk(p.name), [h('p', {}, both ? NTEXT.removeBoth : NTEXT.removeBody)], [{ label: 'remove', danger: true, run: () => afterNearby(engine.nearby.unpair(p.pid, both)).then(() => both && loadRemotes()) }])
 }
 
+/* ---- what other Motes ask this one to download (js/wants.js decides and words) ---- */
+// can: the bridge says that it can be asked (_wants); wait, fresh: as it said last; seen: how many of the fresh ones were
+// shown here, for a page that may not tell the bridge; goTo: "see" was pressed, and the list is not drawn yet
+// rows: the list's elements by request; list: what holds them; movedAt: when a button last moved; keeping: hashes being kept
+const W = { can: false, wait: 0, fresh: 0, data: null, at: 0, loading: null, seen: 0, goTo: false, reads: newest(() => engine.wants.get()), rows: new Map(), list: null, note: null, none: null, movedAt: -Infinity, keeping: new Set() }
+const ownPage = () => gateHere()?.editable === true
+const fetchRow = p => pairFetchRow(p, { own: ownPage() })
+const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
+
+engine.onWants(v => {
+  const c = countsOf(v)
+  if (W.can === !!c && (!c || (c.wait === W.wait && c.new === W.fresh))) return
+  W.can = !!c; W.wait = c?.wait || 0; W.fresh = c?.new || 0
+  if (W.fresh < W.seen) W.seen = 0
+  W.reads.changed()
+  if (c && (W.wait || W.fresh || W.data)) return loadWants()
+  if (!c) { W.data = null; W.rows.clear(); W.list = null }
+  drawNearby()
+})
+// what may be pressed hangs on the gate, which can be heard after the requests are
+engine.onGate(() => { if (W.can) drawWants() })
+function loadWants () {
+  W.at = Date.now()
+  W.loading ||= W.reads.load().then(j => { W.data = checkWants(j) }, () => {}).finally(() => { W.loading = null; drawWants() })
+  return W.loading
+}
+function drawWants () {
+  drawAsk()
+  if (!onSharing() || !C.state || !$('#modal').hidden) return
+  const box = document.getElementById('asked-list')
+  if (!box) { if (askedPart()) showBridges({ quiet: true }); return }
+  const had = box.contains(document.activeElement) ? document.activeElement : null
+  const kids = askedRows()
+  if (kids.length !== box.children.length || kids.some((k, i) => box.children[i] !== k)) box.replaceChildren(...kids)
+  // the same button of the same request, else the section: never another one's
+  if (had && document.activeElement !== had) (box.querySelector(`[data-k="${CSS.escape(had.dataset.k || '')}"]`) || box.parentElement).focus({ preventScroll: true })
+  lookedAt()
+}
+// The list is on the screen: its notice goes, everywhere if this page may say so to the bridge.
+function lookedAt () {
+  const n = W.data?.new || 0
+  if (document.hidden || n <= W.seen) return
+  W.seen = n
+  if (ownPage()) changeWants(engine.wants.seen()); else drawAsk()
+}
+async function changeWants (p, said = '') {
+  try { W.data = checkWants(await W.reads.after(p)); if (said) toast(said) } catch (e) { toast(changeError(e.status ?? 0, e.message), 'bad'); await loadWants() }
+  drawWants()
+}
+
+// Under a connected device: may it ask this Mote to download, and what that means.
+function mayPart (p, streams) {
+  const m = W.can ? fetchRow(p) : null
+  if (!m && !streams) return null
+  const tick = (k, box, change) => h('label', { class: 'opt' },
+    h('input', { type: 'checkbox', checked: box.on || null, disabled: m.locked || null, data: { k: k + p.pid }, 'aria-label': `${box.label}: ${p.name}`, onchange: ev => setMay(p, change(ev.target.checked)) }), box.label)
+  return h('div', { class: 'pfetch', data: { pad: 'no' } },
+    streams,
+    m && tick('pf:', m.box, fetch => ({ fetch })),
+    m?.more && h('div', { class: 'pmore' },
+      h('p', { class: 'small' }, m.line),
+      tick('pa:', m.more.ask, fetchAsk => ({ fetchAsk })),
+      h('label', { class: 'field proom' }, h('span', {}, m.more.room.label),
+        h('select', { data: { k: 'pq:' + p.pid }, disabled: m.locked || null, 'aria-label': `${m.more.room.label}: ${p.name}`, onchange: ev => setMay(p, { fetchRoom: ev.target.value ? Number(ev.target.value) : null }) },
+          m.more.room.choices.map(c => h('option', { value: c.value, selected: c.value === m.more.room.value || null }, c.label))))))
+}
+async function setMay (p, change) {
+  try {
+    N.data = checkNearby(await N.reads.after(engine.nearby.may(p.pid, change)))
+    if ('fetch' in change) { toast((change.fetch ? WANT_TEXT.allowed : WANT_TEXT.stopped)(p.name)); W.reads.changed(); loadWants() }
+  } catch (e) { toast(mayError(e.status ?? 0, e.message), 'bad'); await loadNearby() }
+  if (onSharing() && $('#modal').hidden) showBridges({ quiet: true })
+}
+
+function askedPart () {
+  if (!W.can) return null
+  if (!W.data && Date.now() - W.at >= 3000) loadWants()
+  if (!W.data?.rows.length && !W.data?.left.length && !N.data?.pairs.some(p => p.fetch)) return null
+  requestAnimationFrame(() => {
+    lookedAt()
+    const at = W.goTo && document.getElementById('asked')
+    if (at) { W.goTo = false; at.scrollIntoView({ block: 'start' }); at.focus({ preventScroll: true }) }
+  })
+  return h('section', { class: 'dsec', id: 'asked', tabindex: '-1', 'aria-label': WANT_TEXT.title }, h('h2', {}, WANT_TEXT.title), h('div', { id: 'asked-list' }, askedRows()))
+}
+function wantItems () {
+  const { rows = [], left = [] } = W.data || {}
+  const own = ownPage()
+  return [
+    ...rows.map(l => {
+      const { words, press } = wantWords(l, { closed: gateClosed() })
+      return { id: l.rid, name: nameWords(l), line: whenLine(l, words), done: l.state === 'fetching' && l.total ? l.done / l.total : null, acts: press.filter(k => own || k === 'play' || k === 'keep') }
+    }),
+    ...left.map(x => ({ id: x.hash, name: x.name, line: `${WANT_TEXT.left} · ${fmtBytes(x.bytes)}`, done: null, acts: own ? ['remove'] : [] }))
+  ]
+}
+// A row stays the same element while its request is there, and only what differs is written into it
+function wantRow (it) {
+  let r = W.rows.get(it.id)
+  if (!r) {
+    r = { name: h('span', { class: 'rt' }), line: h('span', {}), meter: h('div', { class: 'meter nowmeter', role: 'presentation' }, h('i', {})), ract: h('div', { class: 'ract', data: { pad: 'no' } }), sig: null }
+    r.main = h('div', { class: 'rmain' }, r.name, h('div', { class: 'rs' }, r.line))
+    r.el = h('div', { class: 'row want', data: { id: it.id } }, r.main)
+    W.rows.set(it.id, r)
+  }
+  if (r.name.textContent !== it.name) r.name.textContent = it.name
+  if (r.line.textContent !== it.line) r.line.textContent = it.line
+  if (it.done == null) r.meter.remove()
+  else {
+    r.meter.firstChild.style.width = (it.done * 100).toFixed(1) + '%'
+    if (r.meter.parentNode !== r.main) r.main.append(r.meter)
+  }
+  const sig = JSON.stringify([it.name, it.acts])
+  if (sig !== r.sig) {
+    r.sig = sig
+    r.ract.replaceChildren(...it.acts.map(k => h('button', { class: k === 'remove' ? 'link danger' : 'btn sm' + (k === 'allow' ? '' : ' sec'), type: 'button', data: { k: `w-${k}:${it.id}` }, 'aria-label': `${k}: ${it.name}`, onclick: () => pressWant(it.id, k) }, k)))
+    if (it.acts.length) r.el.append(r.ract); else r.ract.remove()
+  }
+  r.acts = it.acts.join()
+  return r.el
+}
+function askedRows () {
+  const items = wantItems()
+  W.note ||= h('p', { class: 'small' }, WANT_TEXT.elsewhere)
+  W.none ||= h('p', { class: 'quietline' }, WANT_TEXT.none)
+  if (!items.length) { W.rows.clear(); W.list = null; return [W.none] }
+  const list = W.list ||= h('div', { class: 'list' })
+  const was = [...list.children].map(el => [el.dataset.id, W.rows.get(el.dataset.id)?.acts])
+  if (rowsMoved(was, items.map(it => [it.id, it.acts.join()]))) W.movedAt = performance.now()
+  const els = items.map(wantRow)
+  for (const el of [...list.children]) if (!els.includes(el)) { W.rows.delete(el.dataset.id); el.remove() }
+  els.forEach((el, i) => { if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null) })
+  return ownPage() ? [list] : [W.note, list]
+}
+// The request is looked up at the press: what it has come to by now is what is acted on
+function pressWant (id, k) {
+  if (!pressOk(W.movedAt, performance.now())) return // as on the card: it may have been meant for the button that was there
+  const l = W.data?.rows.find(x => x.rid === id)
+  if (l) return wantAct(l, k)
+  const x = W.data?.left.find(x => x.hash === id)
+  if (x) removeWant(x.hash, x.name, x.bytes)
+}
+const removeWant = (id, name, bytes) => !bytes ? changeWants(engine.wants.remove(id), WANT_TEXT.removed)
+  : confirmBox(`remove ${name}?`, [h('p', {}, `${fmtBytes(bytes)} go from this Mote’s cache.`)], [{ label: 'remove', danger: true, padNo: true, run: () => changeWants(engine.wants.remove(id, true), WANT_TEXT.removed) }])
+async function wantAct (l, k) {
+  if (k === 'remove') return removeWant(l.rid, nameWords(l), goesWith(l))
+  if (k === 'no' || k === 'allow') return changeWants(engine.wants.answer(l.rid, k === 'allow'))
+  // kept or played it is the owner's: it goes into the library, as anything he opens
+  const own = () => { if (!lib.has(l.hash)) lib.upsert(l.hash, { n: l.name || l.said }) }
+  if (k === 'play') { own(); location.hash = href.torrent(l.hash); return }
+  if (W.keeping.has(l.hash)) return
+  W.keeping.add(l.hash)
+  try {
+    // which files were asked for is read now; without that nothing is kept, and never the whole torrent
+    const read = await readState()
+    const idxs = read ? askedFiles(cacheTorrent(l.hash)?.files) : []
+    if (!idxs.length) return toast(read ? WANT_TEXT.noneAsked : WANT_TEXT.notRead, 'bad')
+    own()
+    await setModes(l.hash, idxs, 'keep')
+    W.reads.changed(); loadWants()
+  } finally { W.keeping.delete(l.hash) }
+}
+
+// The question of a device whose owner wants to be asked each time, and the notice that something began.
+function drawWant (q) {
+  askCard('want' + JSON.stringify(q), 'w' + q.rid, `${q.title}. ${q.said}. ${q.size}`, WANT_TEXT.region, press => [
+    h('p', { class: 'askt' }, q.title, q.more && h('span', { class: 'askn' }, q.more)),
+    h('p', { class: 'askc' }, h('span', {}, [q.said, q.size].filter(Boolean).join(' · '), q.later && [h('br'), q.later])),
+    h('div', { class: 'askacts' },
+      q.buttons.map(k => h('button', { class: 'btn' + (k === 'no' ? ' sec' : ''), type: 'button', data: { k: 'want-' + k }, 'aria-label': `${k}: ${q.said}`, onclick: press(() => changeWants(engine.wants.answer(q.rid, k === 'allow'))) }, k)),
+      q.more && h('button', { class: 'link', type: 'button', data: { k: 'want-see' }, onclick: seeWants }, WANT_TEXT.see))])
+}
+function drawBegan (n) {
+  askCard('began' + JSON.stringify(n), 'began', `${n.title}. ${n.text}`, WANT_TEXT.region, () => [
+    h('p', { class: 'askt' }, n.title),
+    h('div', { class: 'askacts' }, h('span', { class: 'small' }, n.text), h('button', { class: 'btn sec sm', type: 'button', data: { k: 'want-see' }, onclick: seeWants }, WANT_TEXT.see))], true)
+}
+function seeWants () {
+  W.goTo = true
+  if (onSharing()) return showBridges({ quiet: true })
+  location.hash = href.devices('sharing')
+}
+
 // The question itself, over any view, the theater and any dialog: a child of the body, since inside the
 // theater it would lie under a dialog. It never takes the focus and never pauses anything; Tab reaches
 // it from a dialog and from the theater (ui.js trapFocus).
@@ -10730,9 +11327,14 @@ function askedFocus () {
 }
 function drawAsk () {
   const p = promptOf(N.data, { fullscreen: !!document.fullscreenElement })
+  const film = !theater.hidden; const fullscreen = !!document.fullscreenElement
+  const q = !p && W.can && questionOf(W.data, { fullscreen, own: ownPage(), closed: !!gateClosed() })
+  if (q) return drawWant(q)
   // a new device's notice waits for a question, and for a film: it stays until it is answered, so it must not lie over one
   // what this page is about to say itself needs no notice
   if (!p && theater.hidden) { const n = newPairNotice(N.data && { pairs: N.data.pairs.filter(x => x.via || !(CN.claiming || CN.shown === x.pid)) }); if (n) return drawNewPair(n) }
+  const began = !p && W.can && noticeOf(W.data, { fullscreen, film, seen: W.seen })
+  if (began) return drawBegan(began)
   const sig = JSON.stringify(p)
   if (sig === N.prompt) return
   N.prompt = sig
@@ -11317,6 +11919,8 @@ function showRemote ({ quiet = false } = {}) {
       st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove')))
     if (words.hint) body.push(h('p', { class: 'small' }, words.hint))
   } else if (!l) body.push(empty(words.view))
+  const askedThere = thereList(x.id)
+  if (askedThere) body.push(askedThere)
   cornersReset()
   if (l) {
     const groups = remoteShelves(l.entries)
@@ -12542,7 +13146,18 @@ function padText (v) {
 function padDo (s, m) {
   PAD.byRemote = true // until this computer's own key or pointer is used again
   PAD.acks.set(s.id, Math.max(PAD.acks.get(s.id) || 0, m.s ?? 0))
-  let ok = true // true, NOPE_EDGE, or anything else for refused (padNope)
+  let ok // true, NOPE_EDGE, or anything else for refused (padNope)
+  padPresses = true
+  try { ok = padCarry(m) } finally { padPresses = false }
+  if (movedFocus(m, ok)) PAD.focusAt = Date.now()
+  const no = padNope(m, ok)
+  if (no) { s.send(no.msg); if (no.toast) toast(PAD_TEXT.refused) }
+  padSend(true)
+  clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
+}
+/** Carries a remote's message out. -> as `ok` in padDo */
+function padCarry (m) {
+  let ok = true
   if (RM.at.open() && !padPastLayer(m)) ok = false
   else if (m.t === 'key') ok = padKey(m.k, m.to)
   else if (m.t === 'text') ok = padText(m.v)
@@ -12557,11 +13172,7 @@ function padDo (s, m) {
   } else if (m.t === 'vol') { const v = padSound(); if (v) { v.muted = false; v.volume = m.v } else ok = false } else if (m.t === 'go') ok = padGoTo(m.to)
   else if (m.t === 'sub') ok = padSub(m.i)
   else if (m.t === 'rate') ok = padRate(m.v)
-  if (movedFocus(m, ok)) PAD.focusAt = Date.now()
-  const no = padNope(m, ok)
-  if (no) { s.send(no.msg); if (no.toast) toast(PAD_TEXT.refused) }
-  padSend(true)
-  clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
+  return ok
 }
 
 // A section of the strip (level 2): the page's own hash for that name (pad-tv padGo), never a route from the

@@ -22,7 +22,7 @@ export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20
 /**
  * opts: { store, sandbox(source, hooks) -> { port, destroy }, makeApi(plugin) -> api table,
  *         workerSource(pkg), declarative(plugin) -> { provides, search, view, event, resolve },
- *         now, timers, onChange() }
+ *         onStop(id) it no longer runs, level: the API level packages are checked for (left out: this page's), now, timers, onChange() }
  *
  * Source definitions (SOURCES.md) are data, read by Mote's own interpreter: a plugin without `main`
  * never gets a sandbox, a worker or a channel, and in a plugin with code, a search entry with a
@@ -67,7 +67,7 @@ export function createPluginHost (opts) {
   function stop (id, reason = 'stopped') {
     const p = plugins.get(id)
     // a search still running ends at its next step; an interpreter still being prepared is not kept
-    if (p) { p.local?.stop?.(); p.local = null; p.gen = (p.gen || 0) + 1 }
+    if (p) { p.local?.stop?.(); p.local = null; p.gen = (p.gen || 0) + 1; opts.onStop?.(id) }
     if (!p?.run) return
     const run = p.run
     p.run = null
@@ -101,7 +101,7 @@ export function createPluginHost (opts) {
   // page must not run what it would now refuse.
   async function verified (p) {
     if (p.pkg) return p.pkg
-    const r = await fromZip(p.rec.zip)
+    const r = await fromZip(p.rec.zip, { level: opts.level })
     const errors = r.ok ? [] : [...r.errors]
     if (r.ok && r.pkg.sha256 !== p.rec.sha256) errors.push('the stored package does not match its checksum')
     if (r.ok && (r.pkg.manifest.id !== p.rec.id || r.pkg.manifest.version !== p.rec.version)) errors.push('the stored package is not the one that was installed')
