@@ -22,7 +22,7 @@ import { COVER, VISUALS, artSize, createGivenUp, createStage, givenUpLine, pictu
 import { sceneDraw } from './visual-scene.js'
 import { canCapture, createTap } from './soundtap.js'
 import { paletteOf } from './palette.js'
-import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes } from './playing.js'
+import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, songMark } from './playing.js'
 import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -3338,8 +3338,7 @@ function markNowPlaying () {
   const row = r.view === 'playlist' && S.order?.ctx === LIST_CTX + r.id && !S.order.now.q ? S.order.now.id : null
   for (const el of view.querySelectorAll('[data-ref]')) {
     const now = el.classList.toggle('now', el.dataset.ref === k && (!row || el.dataset.entry === row))
-    const num = el.matches('.trk') && el.querySelector('.num'); const mark = num && num.querySelector('.eq')
-    if (now && num && !mark) num.append(soundMark()); else if (!now) mark?.remove()
+    songMark(el, now, soundMark)
   }
   for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
 }
