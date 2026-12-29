@@ -327,10 +327,30 @@ impl Presses {
 
 /// Plain nouns and adjectives; no names of people, places or brands.
 const WORDS: &str = include_str!("words.txt");
-/// Not in any name: syllables that are no word could still make one of these.
-const NEVER: [&str; 12] = [
+/// Not in any name: two words side by side, or syllables that are no word, could still make one of these.
+const NEVER: [&str; 28] = [
     "mote", "nig", "tit", "anal", "peni", "puta", "nazi", "rape", "pede", "pedo", "merd", "tard",
+    "porn", "sex", "slut", "bitch", "negro", "fag", "nude", "cum", "twat", "kike", "coon", "chink",
+    "dyke", "spic", "homo", "semen",
 ];
+
+/// Is one of them in it, also with digits for letters?
+fn never(name: &str) -> bool {
+    let read = |one: char| -> String {
+        let letter = |c| match c {
+            '0' => 'o',
+            '1' => one,
+            '3' => 'e',
+            '4' => 'a',
+            '5' => 's',
+            '7' => 't',
+            c => c,
+        };
+        name.to_lowercase().chars().map(letter).collect()
+    };
+    let read = [read('i'), read('l')];
+    NEVER.iter().any(|n| read.iter().any(|r| r.contains(n)))
+}
 
 /// Digits that are no year somebody could be born in or live in.
 fn digits(rng: &mut impl Rng, n: usize) -> String {
@@ -429,8 +449,7 @@ fn name_of(form: &NameForm, rng: &mut impl Rng) -> (usize, String) {
         if s.len() != len {
             continue;
         }
-        let low = s.to_lowercase();
-        if year(&s) || NEVER.iter().any(|n| low.contains(n)) || !source_ok(&s, Some(form)) {
+        if year(&s) || never(&s) || !source_ok(&s, Some(form)) {
             continue;
         }
         if matches!(shape, 0 | 4 | 5) && rng.random_range(0..4) == 0 {
@@ -704,6 +723,28 @@ mod tests {
                 false => drop(w.refused(NetErr::Refused, NOW)),
             }
             assert_eq!(w.login().unwrap().user(), "example-made");
+        }
+    }
+
+    #[test]
+    fn what_two_words_make_together_is_looked_at_too() {
+        for n in [
+            "lampornament",
+            "canvaslute",
+            "orbitcharcoal",
+            "conegrouse",
+            "sofagallery",
+            "checkersexact",
+            "menudeep",
+            "C4n4lboat",
+            "s3x",
+            "s1ut",
+            "5p1c",
+        ] {
+            assert!(never(n), "{n}");
+        }
+        for n in ["canvas-lamp", "orbit2417", "deepmenu", "cone.lamp"] {
+            assert!(!never(n), "{n}");
         }
     }
 
