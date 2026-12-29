@@ -9348,7 +9348,7 @@ function useFacts () {
   if (padOk()) padLoad()
   return {
     info: BR.info, share: R.share, nearby: N.data, remotes: R.list, states: R.status, listings: R.listings,
-    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost, proxy: !!gateRows()?.rows.some(r => r.k === 'proxy')
+    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost, proxy: !!gateRow('proxy')
   }
 }
 // Throws when one of the answers did not come: the loaders themselves keep what they had, without a word.
