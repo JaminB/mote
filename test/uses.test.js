@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, it, expect } from 'vitest'
-import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, awayGuide, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, startPlan, switchAt, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
+import { describe, it, expect, vi } from 'vitest'
+import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, awayGuide, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, sharedRead, startPlan, switchAt, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
 import { settingFields } from '../js/bridgeinfo.js'
 import { checkNearby } from '../js/nearby.js'
 
@@ -223,6 +223,30 @@ describe('uses: away from home', () => {
     const asked = f({ nearby: near(pair('Laptop', 1, { used: NOW - 60, from: '100.99.98.97' })) })
     expect([f(), f({}, { tailscale: null }), asked, share(asked, { vpn: true }), f({ wishes: ['motes'] }), { ...f(), lost: true }].map(x => guide(x))).toEqual([true, true, false, true, false, false])
     expect(guide(f({}, { on: false }), 'motes')).toBe(false)
+  })
+})
+
+describe('uses: reading', () => {
+  it('shares a read under way, but after a change waits for one that began after it', async () => {
+    const ends = []; let state = 'old'
+    const r = sharedRead(() => { const saw = state; return new Promise((resolve, reject) => ends.push(ok => ok ? resolve(saw) : reject(new Error('no answer')))) })
+    const first = r.share()
+    expect(r.share()).toBe(first)
+    state = 'new' // the change, while the slow read is under way
+    const after = r.fresh()
+    expect(ends).toHaveLength(1)
+    ends[0](true)
+    expect(await first).toBe('old')
+    await vi.waitFor(() => expect(ends).toHaveLength(2))
+    ends[1](true)
+    expect(await after).toBe('new')
+    // a read that fails first is no answer to the change either
+    const failing = r.share(); const again = r.fresh()
+    ends[2](false)
+    await expect(failing).rejects.toThrow('no answer')
+    await vi.waitFor(() => expect(ends).toHaveLength(4))
+    ends[3](true)
+    expect(await again).toBe('new')
   })
 })
 

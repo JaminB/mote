@@ -409,6 +409,13 @@ function opensOf (u, state, ticked, asked, f) {
   return [u.opens, ...also, ...linksOpen(f, requests)].join(' ')
 }
 
+/** One read at a time, shared by all who ask. fresh(): one that began after this call, for after a change. */
+export function sharedRead (read) {
+  let asking = null
+  const share = () => (asking ||= read().finally(() => { asking = null }))
+  return { share, fresh: async () => { await asking?.catch(() => {}); return share() } }
+}
+
 // Tailscale's own pages, looked at on 2026-12-28. What a step says of Tailscale is from there.
 const TS = 'https://tailscale.com/docs/'
 const TS_PAGES = {

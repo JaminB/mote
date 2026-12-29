@@ -91,7 +91,7 @@ import {
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
-import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
+import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -9170,8 +9170,8 @@ function networkPage () {
 /* ---- this mote: what it is for (uses.js decides and words everything) ---- */
 // The tab, the first run and the line on home. Nothing here is a remote's to press (pad-tv.js REFUSED_VIEWS, data-pad="no"),
 // and nothing is sent but by a press.
-// lost: the last read failed; asking: the read under way; paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
-const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false, asking: null }
+// lost: the last read failed; paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
+const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false }
 const usesAsked = () => readWishes(lib.freshPref(USES_PREF)) // another tab may have changed it
 function useFacts () {
   if (padOk()) padLoad()
@@ -9181,7 +9181,8 @@ function useFacts () {
   }
 }
 // Throws when one of the answers did not come: the loaders themselves keep what they had, without a word.
-const readUses = () => (UC.asking ||= readUsesNow().then(() => { UC.lost = false }, e => { UC.lost = true; throw e }).finally(() => { UC.asking = null }))
+const USE_READ = sharedRead(() => readUsesNow().then(() => { UC.lost = false }, e => { UC.lost = true; throw e }))
+const readUses = USE_READ.share
 async function readUsesNow () {
   await loadBridgeInfo()
   const [share, near, remotes] = [R.share, N.data, R.list]
@@ -9325,7 +9326,7 @@ async function busyUses (change) {
   UC.busy = true; showMote({ quiet: true })
   let done = false
   try { await change(); done = true } catch (e) { toast(e.message || 'not saved', 'bad') }
-  await readUses().catch(() => {})
+  await USE_READ.fresh().catch(() => {}) // one that began before the change holds the old state
   UC.busy = false; showMote({ quiet: true })
   if (fk && pageRoute().view === 'mote' && [document.body, view, null].includes(document.activeElement)) byFocusKey(fk)?.focus({ preventScroll: true })
   return done
