@@ -174,7 +174,7 @@ describe('what may be pressed', () => {
   it('must 1: a key held down presses nothing, and the choice does not begin on a connection', () => {
     for (const key of ['Enter', ' ']) { expect(heldKey({ key, repeat: true })).toBe(true); expect(heldKey({ key, repeat: false })).toBe(false) }
     for (const key of ['Tab', 'a', 'ArrowDown']) expect(heldKey({ key, repeat: true })).toBe(false)
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect'\)\) \{ ev\.preventDefault\(\)/)
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose'\)\) \{ ev\.preventDefault\(\)/)
     expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(2) // the sheets, and the proxy's form
     expect(app).toMatch("querySelector('.gate-sheet [data-k=gate-close]')?.focus()")
   })

@@ -1590,6 +1590,7 @@ p.hline { margin-bottom: 0; }
 .gate-list small { display: block; color: var(--faint); font-size: var(--t-small); }
 .gate-list .btn { flex: none; }
 .choice-list { list-style: none; margin: 0; padding: 0; }
+.choice-list .btn { text-transform: none; } /* "VPN" stays as written */
 .choice-list li { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); padding: var(--s3) 0; border-top: 1px solid var(--line); }
 .choice-list p { margin: 0; color: var(--dim); overflow-wrap: anywhere; }
 .howconnect { max-width: 860px; margin: 0 0 var(--s5); padding: var(--s3) 0 0; border: 0; border-top: 1px solid var(--line); }

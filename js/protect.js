@@ -4,15 +4,18 @@
 import { GATE_TEXT, holdPress, whyWords } from './gate.js'
 
 export const WEEK = 7 * 86400; export const MONTH = 30 * 86400 // seconds, as the bridge says ages
-export const WAIT_MS = 120000 // how long a press waits for the choice
+export const WAIT_MS = 120000 // how long a press waits, not counted while the choice is on the screen or a proxy is tried
+export const MOST_MS = 600000 // and how long at most, all counted
 
 export const PROTECT_TEXT = {
-  line: 'Peers and trackers can see this computer’s address.',
+  line: 'Everyone who shares the same torrent can see this computer’s internet address, unless a VPN or a proxy stands in between.',
   head: GATE_TEXT.howHead,
   vpn: 'set up a VPN',
   proxy: 'use a proxy',
   off: 'go on without',
-  noVpn: 'No VPN is on. Turn it on, Mote looks again.',
+  noVpn: 'Mote sees no VPN on this computer. Turn it on, Mote looks again.', // one in the router is not seen
+  offFollows: 'Torrents use this computer’s normal connection, and others can see its address.',
+  waiting: 'Waiting: choose first how torrents connect.',
   android: 'Mote cannot see on Android whether a VPN is on.',
   never: 'don’t remind me',
   again: 'remind me about a VPN or proxy'
@@ -44,13 +47,16 @@ export function choiceModel (gate, { first = false } = {}) {
   const rows = [
     vpnRow(gate),
     gate.can.proxy && { id: 'proxy', label: PROTECT_TEXT.proxy, follows: GATE_TEXT.proxyNone, state: 'form' },
-    { id: 'off', label: PROTECT_TEXT.off, follows: GATE_TEXT.holdOff, state: 'ready' }
+    { id: 'off', label: PROTECT_TEXT.off, follows: PROTECT_TEXT.offFollows, state: 'ready' }
   ].filter(Boolean)
   return { line: PROTECT_TEXT.line, ...(first && { head: PROTECT_TEXT.head }), rows, canClose: true }
 }
 
 /** What a remote or another device is told in the choice's place; '' where there is nothing to say. */
 export const notHere = (gate, { remote = false } = {}) => choosing(gate) && (remote || !gate.editable) ? whyWords({ ...gate, editable: false }) : ''
+
+/** For the page of a torrent while the choice is open, or null. choose: a button that opens the choice belongs to it. */
+export const choiceWaits = gate => !choosing(gate) ? null : gate.editable ? { text: PROTECT_TEXT.waiting, choose: true } : { text: whyWords(gate), choose: false }
 
 /**
  * What a press that starts a torrent meets. byHand: this page's own press; remote: a remote's; firstRun: the first run is on
@@ -66,14 +72,15 @@ export function atPress (gate, { byHand = false, remote = false, firstRun = fals
 }
 
 export const pendingPress = {
-  keep: (press, now) => ({ press, at: now }),
+  keep: (press, now) => ({ press, at: now, since: now, held: false }),
   /**
    * kept: of keep(). gate: the one read now, or null while there is none (a proxy's restart). -> 'again' | 'say' (closed for
-   * another reason) | 'wait' | 'drop' (nothing kept, over 2 minutes, or the clock was set back).
+   * another reason) | 'wait' | 'drop' (nothing kept, over 2 minutes and not held or over 10 in all, or the clock was set back).
    */
   due (kept, gate, now) {
-    const since = kept ? now - kept.at : NaN
-    if (!(since >= 0 && since <= WAIT_MS)) return 'drop'
+    if (!kept) return 'drop'
+    const all = now - kept.since; const idle = now - kept.at
+    if (!(all >= 0 && all <= MOST_MS && (kept.held || (idle >= 0 && idle <= WAIT_MS)))) return 'drop'
     if (!gate || gate.silent) return 'wait'
     if (gate.way !== 'closed') return 'again'
     // a proxy is stored closed, proved ('starting') and then needs a new run ('retie', with no VPN held)
@@ -87,6 +94,12 @@ export function waitingPress () {
   return {
     keep (press, now) { kept = pendingPress.keep(press, now) },
     drop () { kept = null },
+    /** busy: the choice, the connections or the proxy's form is open, or a proxy is tried. The 2 minutes start when that ends. */
+    hold (busy, now) {
+      if (!kept || (!busy && !kept.held)) return
+      kept.held = busy
+      if (!busy) kept.at = now
+    },
     /** -> { act: 'again', press } | { act: 'say', text } | { act: 'wait' } | { act: 'drop' } */
     look (gate, now) {
       const act = pendingPress.due(kept, gate, now)

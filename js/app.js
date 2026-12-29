@@ -110,7 +110,7 @@ import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins 
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
 import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, adviceOf, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
-import { choiceModel, notHere, atPress, waitingPress, WAIT_MS } from './protect.js'
+import { choiceModel, notHere, atPress, waitingPress, choiceWaits, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
@@ -2292,7 +2292,7 @@ function goWithout (what) {
 const GT = { busy: 0, stopping: false, said: null, sheet: null, read: false, trying: false, calledOff: false } // busy: how many changes the bridge has not answered yet; sheet: draws the open sheet anew; read: which VPNs there are was asked for; trying: a proxy, to use it; calledOff: and that was called off
 const gateHere = () => { const g = engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null; return g && (GT.trying || g.trying) ? { ...g, trying: true, calledOff: GT.calledOff } : g }
 // A key held down presses no button that has come under it: a sheet opens with the focus on its first one.
-document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect')) { ev.preventDefault(); ev.stopPropagation() } }, true)
+document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect, .waitchoose')) { ev.preventDefault(); ev.stopPropagation() } }, true)
 /** What had the focus went with a press: the group has it then, not the page. */
 const gateFocus = () => { if (document.activeElement === document.body && $('#modal').hidden) (document.getElementById('gate-group') || document.querySelector('.nowgate button'))?.focus({ preventScroll: true }) }
 const gateClosed = () => closedNow(gateHere())
@@ -2437,17 +2437,14 @@ function meetsChoice (again, byHand = true) {
 }
 // Every gate that is heard: the waiting press goes on once, the first run's block follows.
 function choiceMoved () {
+  holdPressWhileChoosing()
   const r = PT.wait.look(gateHere(), Date.now())
   if (r.act === 'again') setTimeout(r.press) // after the sheet has gone
   else if (r.act === 'say') toast(r.text, 'bad')
   const g = gateHere(); const e = PT.early
   if (e && g && !g.brief) {
     PT.early = null
-    if (pageRoute().view === 'torrent' && pageRoute().hash === e.hash && Date.now() - e.at < WAIT_MS) meetsChoice(() => {
-      // what was tried before the gate was heard was refused: its object would be handed out again, and ask nothing
-      const t = S.live.get(e.hash); if (t && !t.ready) { S.live.delete(e.hash); engine.destroy(t) }
-      e.again()
-    })
+    if (pageRoute().view === 'torrent' && pageRoute().hash === e.hash && Date.now() - e.at < WAIT_MS) meetsChoice(() => again(e.hash, e.again))
   }
   const block = JSON.stringify(choiceModel(gateHere(), { first: true }))
   if (block !== PT.block) { PT.block = block; if (pageRoute().view === 'home') refreshSection(true) }
@@ -2463,10 +2460,26 @@ function lookWhileWaiting () {
   if (at === 'waiting') PT.timer ||= setInterval(() => { if (!choiceShown() || vpnRowState() !== 'waiting') { clearInterval(PT.timer); PT.timer = null } else if (!GT.busy) engine.readGate() }, 5000)
 }
 addEventListener('focus', () => { if (choiceShown() && vpnRowState() === 'waiting' && !GT.busy) engine.readGate() })
+// On a torrent's page whose choice was closed: it says so, and choosing from there starts what the page shows.
+function paintWaiting (asks, hash) {
+  if (V.notice.dataset.text === asks.text) return
+  V.notice.dataset.text = asks.text
+  V.notice.replaceChildren(asks.text + ' ', asks.choose ? h('button', { class: 'btn sm waitchoose', type: 'button', data: { k: 'wait-choose', pad: 'no' }, onclick: ev => { if (secondClick(ev)) return; PT.wait.keep(() => again(hash, route), Date.now()); openHow() } }, GATE_TEXT.chooseHow) : '')
+}
+// What was tried before the gate was heard was refused: its object would be handed out again, and ask nothing.
+function again (hash, press) {
+  const t = S.live.get(hash); if (t && !t.ready) { S.live.delete(hash); engine.destroy(t) }
+  press()
+}
+// The 2 minutes of the waiting press do not run meanwhile (protect.js).
+const holdPressWhileChoosing = () => PT.wait.hold(!!$('#modal .choosing') || !!gateHere()?.trying, Date.now())
 // Closed without a choice: the press that waited goes with the dialog. A choice on its way (another dialog, a VPN or a
 // proxy being asked for) keeps it.
 function dropWithDialog () {
+  $('#modal .gate-sheet')?.classList.add('choosing')
+  holdPressWhileChoosing()
   $('#modal .dlg')?.addEventListener('closed', () => setTimeout(() => {
+    holdPressWhileChoosing()
     if (!$('#modal .gate-sheet') && !GT.busy && !GT.trying && gateHere()?.why === 'choose') PT.wait.drop()
   }))
 }
@@ -4771,7 +4784,8 @@ function updateLive () {
       V.cache.textContent = fmtBytes(sum ? sum.cached + sum.kept : t.downloaded)
     }
     // the same words as the player's loader (stages.js), so the two never disagree
-    const line = netOf(hash) ? { text: NET_TEXT.state, tone: 'off' } : torrentLine({
+    const asks = netOf(hash) ? null : choiceWaits(gateHere())
+    const line = netOf(hash) ? { text: NET_TEXT.state, tone: 'off' } : asks ? { text: 'waiting', tone: 'off' } : torrentLine({
       torrent: !!t,
       connecting: S.connecting.has(hash),
       metadata: !!t?.ready,
@@ -4789,7 +4803,8 @@ function updateLive () {
       const at = pf.mote ? line.text.indexOf(pf.mote) : -1
       V.status.replaceChildren(...(at < 0 ? [line.text] : [line.text.slice(0, at), h('span', { class: 'asis' }, pf.mote), line.text.slice(at + pf.mote.length)]))
     }
-    V.notice.hidden = !line.notice
+    V.notice.hidden = !line.notice && !asks
+    if (asks) paintWaiting(asks, hash)
     if (line.notice && V.notice.dataset.text !== line.notice.text) {
       V.notice.dataset.text = line.notice.text
       V.notice.replaceChildren(line.notice.text + ' ', (line.notice.hint === 'bridge' && setupLink()) || '')

@@ -197,7 +197,7 @@ The choice comes when you start a torrent (play, open, warm, keep or add), or in
 - **use a proxy**: the form of [Torrents through a proxy](#torrents-through-a-proxy).
 - **go on without**: torrents use this computer's normal connection.
 
-The torrent you started goes on by itself once you have chosen, if that is within two minutes. Closing the choice sends nothing and loads nothing, and the next torrent asks again. Meanwhile the header says **not chosen**, with the same choice behind it, and so does the **network** tab. The bridge keeps the answer for every browser paired with it. A torrent started by a plugin or another page does not wait: it is refused until somebody has chosen. Plugin searches are not held back.
+The torrent you started goes on by itself once you have chosen. The two minutes it waits do not count while the choice or one of its forms is open or a proxy is being tried; ten minutes is the most. Closing the choice sends nothing and loads nothing, and the next torrent asks again; the torrent's page says that it waits, with **choose**. Meanwhile the header says **not chosen**, with the same choice behind it, and so does the **network** tab. The bridge keeps the answer for every browser paired with it. A torrent started by a plugin or another page does not wait: it is refused until somebody has chosen. Plugin searches are not held back.
 
 Only a browser on the bridge's own computer can choose. Another device, or a remote's press, is told that it has to be done on the computer. A browser without a bridge is not asked.
 

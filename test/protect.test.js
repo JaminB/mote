@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { gateOf, GATE_TEXT } from '../js/gate.js'
-import { WEEK, MONTH, WAIT_MS, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, reminderOf, remindWords, remindRow } from '../js/protect.js'
+import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, reminderOf, remindWords, remindRow } from '../js/protect.js'
 
 const CAN = { stop: true, vpn: true, proxy: true, why: null }
 const ONE = { id: 'a1', name: 'Tunnel One', kind: 'tunnel' }
@@ -17,12 +17,12 @@ const rowOf = (g, id) => choiceModel(g).rows.find(r => r.id === id)
 describe('the choice', () => {
   it('three rows, in order, nothing preselected, one line', () => {
     const m = choiceModel(choose())
-    expect(m.line).toBe('Peers and trackers can see this computer’s address.')
+    expect(m.line).toBe('Everyone who shares the same torrent can see this computer’s internet address, unless a VPN or a proxy stands in between.')
     expect(m.rows.map(r => [r.id, r.label, r.state])).toEqual([['vpn', 'set up a VPN', 'ready'], ['proxy', 'use a proxy', 'form'], ['off', 'go on without', 'ready']])
     expect(m.canClose).toBe(true)
     expect(m.rows.some(r => 'on' in r || 'checked' in r || 'selected' in r)).toBe(false)
     expect(m.head).toBeUndefined()
-    expect(rowOf(choose(), 'off').follows).toBe(GATE_TEXT.holdOff)
+    expect(rowOf(choose(), 'off').follows).toBe('Torrents use this computer’s normal connection, and others can see its address.')
     expect(rowOf(choose(), 'proxy').follows).toBe(GATE_TEXT.proxyNone)
   })
   it.each([
@@ -30,7 +30,7 @@ describe('the choice', () => {
     ['one unusable beside it changes nothing', { offer: [ONE, V6] }, 'ready', /Tunnel One/],
     ['one that looks like no tunnel is chosen', { offer: [{ ...ONE, kind: 'ethernet' }] }, 'choose', GATE_TEXT.choose],
     ['two are chosen from', { offer: [ONE, TWO] }, 'choose', GATE_TEXT.choose],
-    ['none', { offer: [] }, 'waiting', 'No VPN is on. Turn it on, Mote looks again.'],
+    ['none', { offer: [] }, 'waiting', 'Mote sees no VPN on this computer. Turn it on, Mote looks again.'],
     ['IPv6 only', { offer: [V6] }, 'waiting', GATE_TEXT.noV4],
     ['not looked yet', { offer: undefined }, 'looking', '']
   ])('VPN row: %s', (_, more, state, follows) => {
@@ -67,6 +67,11 @@ describe('the choice', () => {
 })
 
 describe('a press that meets the choice', () => {
+  it('the torrent’s page says that it waits, with the button only where one can choose', () => {
+    expect(choiceWaits(choose())).toEqual({ text: 'Waiting: choose first how torrents connect.', choose: true })
+    expect(choiceWaits(choose({ editable: false }))).toEqual({ text: 'This has to be chosen on the computer Mote runs on.', choose: false })
+    for (const g of [null, gate(), gate({ way: 'closed', why: 'stopped', stop: true }), choose({}, { brief: true }), choose({}, { silent: true })]) expect(choiceWaits(g)).toBeNull()
+  })
   it.each([
     ['by hand', choose(), { byHand: true }, 'sheet'],
     ['not by hand (a plugin, a restore)', choose(), {}, null],
@@ -114,6 +119,28 @@ describe('the press that waits', () => {
     expect(pendingPress.due(null, gate(), 0)).toBe('drop')
     expect(WAIT_MS).toBe(2 * 60 * 1000)
   })
+  const held = () => { const w = waitingPress(); w.keep('play', 0); w.hold(true, 1000); return w }
+  it('the two minutes do not run while the choice is on the screen or a proxy is tried', () => {
+    expect(held().look(gate(), 5 * 60000)).toEqual({ act: 'again', press: 'play' })
+    const w = held()
+    expect(w.look(choose(), 5 * 60000)).toEqual({ act: 'wait' })
+    w.hold(true, 5 * 60000); w.hold(false, 6 * 60000) // the last of them ends here
+    w.hold(false, 7 * 60000) // and a later look does not start them anew
+    expect(w.look(choose(), 6 * 60000 + WAIT_MS)).toEqual({ act: 'wait' })
+    expect(w.look(gate(), 6 * 60000 + WAIT_MS + 1)).toEqual({ act: 'drop' })
+  })
+  it('never held, they run from the press', () => {
+    const w = waitingPress(); w.keep('play', 0); w.hold(false, WAIT_MS)
+    expect(w.look(gate(), WAIT_MS + 1)).toEqual({ act: 'drop' })
+  })
+  it('ten minutes at most in all, held or not', () => {
+    expect(held().look(gate(), MOST_MS)).toEqual({ act: 'again', press: 'play' })
+    expect(held().look(gate(), MOST_MS + 1)).toEqual({ act: 'drop' })
+    const w = held(); w.hold(false, MOST_MS - 1000)
+    expect(w.look(gate(), MOST_MS + 1)).toEqual({ act: 'drop' })
+    expect(MOST_MS).toBe(10 * 60 * 1000)
+  })
+  it('holding nothing is nothing', () => { const w = waitingPress(); w.hold(true, 0); expect(w.look(gate(), 1)).toEqual({ act: 'drop' }) })
   it('only the newest press waits', () => {
     const w = waitingPress(); w.keep('first', 0); w.keep('second', 1)
     expect(w.look(gate(), 2)).toEqual({ act: 'again', press: 'second' })
