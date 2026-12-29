@@ -1,1 +1,330 @@
 // The watch's eyes on Windows: the adapters, and being told of a change. Sends nothing.
+
+use super::watch::{IfaceNow, Kind};
+use std::ffi::c_void;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
+use tokio::sync::watch;
+use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    CancelMibChangeNotify2, GetAdaptersAddresses, GetBestInterfaceEx, MibDeleteInstance,
+    NotifyIpInterfaceChange, NotifyRouteChange2, NotifyUnicastIpAddressChange,
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+    IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL,
+    IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
+    MIB_UNICASTIPADDRESS_ROW,
+};
+use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows_sys::Win32::Networking::WinSock::{
+    IpDadStateDeprecated, IpDadStatePreferred, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN,
+    SOCKADDR_IN6, SOCKET_ADDRESS,
+};
+
+/// `None` when Windows refuses.
+pub fn ifaces() -> Option<Vec<IfaceNow>> {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut len = 16 * 1024;
+    // more may come between two calls, so once or twice is not always enough
+    for _ in 0..4 {
+        // in eights, for the alignment
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        let first = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        // SAFETY: `buf` has at least `len` bytes
+        let r = unsafe {
+            GetAdaptersAddresses(AF_UNSPEC.into(), flags, std::ptr::null(), first, &mut len)
+        };
+        match r {
+            // SAFETY: Windows filled `buf`, which stands until all is copied out of it
+            0 => return Some(unsafe { read(first) }),
+            ERROR_BUFFER_OVERFLOW => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// SAFETY: `at` is what `GetAdaptersAddresses` filled, or null.
+unsafe fn read(mut at: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<IfaceNow> {
+    let mut out = vec![];
+    while !at.is_null() {
+        let a = &*at;
+        let (mut v4, mut v6) = (vec![], vec![]);
+        let mut next = a.FirstUnicastAddress;
+        while !next.is_null() {
+            let u = &*next;
+            // not one that is still being tried, or that another computer has
+            if [IpDadStatePreferred, IpDadStateDeprecated].contains(&u.DadState) {
+                match address(&u.Address) {
+                    Some(IpAddr::V4(a)) => v4.push(a),
+                    Some(IpAddr::V6(a)) => v6.push(a),
+                    None => {}
+                }
+            }
+            next = u.Next;
+        }
+        let name = wide(a.FriendlyName);
+        let descr = wide(a.Description);
+        // 0 for a family that is turned off on it
+        let index = match a.Anonymous1.Anonymous.IfIndex {
+            0 => a.Ipv6IfIndex,
+            n => n,
+        };
+        out.push(IfaceNow {
+            id: (!a.AdapterName.is_null())
+                .then(|| std::ffi::CStr::from_ptr(a.AdapterName.cast()))
+                .map(|c| c.to_string_lossy().into_owned()),
+            kind: kind(a.IfType, &name, &descr),
+            name,
+            descr: (!descr.is_empty()).then_some(descr),
+            index,
+            up: a.OperStatus == IfOperStatusUp,
+            v4,
+            v6,
+        });
+        at = a.Next;
+    }
+    out
+}
+
+/// SAFETY: null, or a text that ends in 0.
+unsafe fn wide(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let len = (0..).take_while(|i| *p.add(*i) != 0).count();
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+}
+
+/// SAFETY: as `GetAdaptersAddresses` gave it: the length is that of what it points to.
+unsafe fn address(a: &SOCKET_ADDRESS) -> Option<IpAddr> {
+    let (p, len) = (a.lpSockaddr, a.iSockaddrLength as usize);
+    if p.is_null() || len < size_of::<SOCKADDR_IN>() {
+        return None;
+    }
+    match (*p).sa_family {
+        AF_INET => {
+            let a = p.cast::<SOCKADDR_IN>().read_unaligned();
+            Some(Ipv4Addr::from(u32::from_be(a.sin_addr.S_un.S_addr)).into())
+        }
+        AF_INET6 if len >= size_of::<SOCKADDR_IN6>() => {
+            let a = p.cast::<SOCKADDR_IN6>().read_unaligned();
+            Some(Ipv6Addr::from(a.sin6_addr.u.Byte).into())
+        }
+        _ => None,
+    }
+}
+
+/// `ty`: Windows' `IfType`. Tunnels that act as a network card (OpenVPN's older driver) say they are one, and only
+/// their description tells.
+fn kind(ty: u32, name: &str, descr: &str) -> Kind {
+    let said = format!("{name} {descr}").to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
+    if has(&["tailscale", "zerotier"]) {
+        return Kind::Mesh;
+    }
+    match ty {
+        IF_TYPE_PPP | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL => Kind::Tunnel,
+        IF_TYPE_ETHERNET_CSMACD if has(&["tap-", "wintun", "wireguard", "openvpn", "vpn"]) => {
+            Kind::Tunnel
+        }
+        IF_TYPE_ETHERNET_CSMACD => Kind::Wired,
+        IF_TYPE_IEEE80211 => Kind::Wifi,
+        _ => Kind::Other,
+    }
+}
+
+/// The adapter Windows' table names for this address; 0 when it does not say.
+pub fn route_index(to: SocketAddr) -> u32 {
+    let mut index = 0;
+    let r = match to {
+        SocketAddr::V4(a) => {
+            // SAFETY: all of it may be 0
+            let mut s: SOCKADDR_IN = unsafe { std::mem::zeroed() };
+            s.sin_family = AF_INET;
+            s.sin_addr.S_un.S_addr = u32::from(*a.ip()).to_be();
+            // SAFETY: a whole address, and a place for the answer
+            unsafe { GetBestInterfaceEx((&raw const s).cast::<SOCKADDR>(), &mut index) }
+        }
+        SocketAddr::V6(a) => {
+            // SAFETY: as above
+            let mut s: SOCKADDR_IN6 = unsafe { std::mem::zeroed() };
+            s.sin6_family = AF_INET6;
+            s.sin6_addr.u.Byte = a.ip().octets();
+            // SAFETY: as above
+            unsafe { GetBestInterfaceEx((&raw const s).cast::<SOCKADDR>(), &mut index) }
+        }
+    };
+    if r == 0 {
+        index
+    } else {
+        0
+    }
+}
+
+/// Counts what Windows told. It stands as long as the program, so a late call of Windows' finds it whatever has ended
+/// meanwhile, and nothing has to be handed to Windows.
+static TOLD: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+/// Of these, the adapters that were taken away.
+static TAKEN: AtomicU64 = AtomicU64::new(0);
+
+pub fn taken_away() -> u64 {
+    TAKEN.load(Ordering::SeqCst)
+}
+
+fn told() {
+    TOLD.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+unsafe extern "system" fn adapter(
+    _: *const c_void,
+    _: *const MIB_IPINTERFACE_ROW,
+    what: MIB_NOTIFICATION_TYPE,
+) {
+    // before the waking, so that whoever is woken sees it
+    if what == MibDeleteInstance {
+        TAKEN.fetch_add(1, Ordering::SeqCst);
+    }
+    told();
+}
+
+unsafe extern "system" fn new_address(
+    _: *const c_void,
+    _: *const MIB_UNICASTIPADDRESS_ROW,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    told();
+}
+
+unsafe extern "system" fn route(
+    _: *const c_void,
+    _: *const MIB_IPFORWARD_ROW2,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    told();
+}
+
+pub struct Changes {
+    told: watch::Receiver<u64>,
+    asked: Vec<Asked>,
+}
+
+/// One thing that Windows was asked to tell of.
+struct Asked(HANDLE);
+
+// SAFETY: a handle is a number to Windows, which takes it from any thread
+unsafe impl Send for Asked {}
+unsafe impl Sync for Asked {}
+
+impl Asked {
+    fn end(&self) -> bool {
+        // SAFETY: the handle is Windows' own, and ended once: `Drop` alone calls this
+        unsafe { CancelMibChangeNotify2(self.0) == 0 }
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+impl Changes {
+    /// What it refuses is left to the look every second.
+    pub fn listen() -> Option<Changes> {
+        let told = TOLD.subscribe();
+        let none = std::ptr::null();
+        let mut h: [HANDLE; 3] = [std::ptr::null_mut(); 3];
+        let [a, b, c] = &mut h;
+        // SAFETY: the functions stand as long as the program and use none of what they are given
+        let r = unsafe {
+            [
+                NotifyIpInterfaceChange(AF_UNSPEC, Some(adapter), none, false, a),
+                NotifyUnicastIpAddressChange(AF_UNSPEC, Some(new_address), none, false, b),
+                NotifyRouteChange2(AF_UNSPEC, Some(route), none, false, c),
+            ]
+        };
+        let good = h.into_iter().zip(r).filter(|(_, r)| *r == 0);
+        let asked: Vec<Asked> = good.map(|(h, _)| Asked(h)).collect();
+        (!asked.is_empty()).then_some(Changes { told, asked })
+    }
+
+    pub async fn next(&mut self) -> Option<()> {
+        self.told.changed().await.ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kind_from_what_windows_says() {
+        for (ty, name, descr, want) in [
+            (53, "Some VPN", "WireGuard Tunnel", Kind::Tunnel),
+            (131, "6to4", "", Kind::Tunnel),
+            (23, "Work", "Work", Kind::Tunnel),
+            (6, "Ethernet 4", "TAP-Windows Adapter V9", Kind::Tunnel),
+            (6, "Ethernet", "Some Gigabit Card", Kind::Wired),
+            (71, "Wi-Fi", "Some Wireless Card", Kind::Wifi),
+            (53, "Tailscale", "Tailscale Tunnel", Kind::Mesh),
+            (6, "ZeroTier One", "ZeroTier Virtual Port", Kind::Mesh),
+            (24, "Loopback", "", Kind::Other),
+        ] {
+            assert_eq!(kind(ty, name, descr), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_adapter_has_its_facts() {
+        let all = ifaces().unwrap();
+        let mut ids: Vec<_> = all.iter().map(|i| i.id.clone().unwrap()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all.len(), "an id is one adapter's");
+        assert!(all.iter().all(|i| !i.name.is_empty() && i.index > 0));
+    }
+
+    #[test]
+    fn the_table_names_loopback_for_itself() {
+        let all = ifaces().unwrap();
+        for to in ["127.0.0.1:1", "[::1]:1"] {
+            let to: SocketAddr = to.parse().unwrap();
+            let i = route_index(to);
+            let lo = all.iter().find(|a| a.index == i).unwrap();
+            assert!(match to.ip() {
+                IpAddr::V4(a) => lo.v4.contains(&a),
+                IpAddr::V6(a) => lo.v6.contains(&a),
+            });
+        }
+    }
+
+    /// Windows is told to stop, and takes it.
+    #[test]
+    fn all_three_are_asked_and_ended() {
+        let mut c = Changes::listen().unwrap();
+        assert_eq!(c.asked.len(), 3);
+        for a in std::mem::take(&mut c.asked) {
+            assert!(a.end());
+            std::mem::forget(a);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_windows_tells_wakes() {
+        let mut c = Changes::listen().unwrap();
+        // SAFETY: it uses nothing it is given
+        unsafe { route(std::ptr::null(), std::ptr::null(), 0) };
+        assert_eq!(c.next().await, Some(()));
+    }
+
+    #[test]
+    fn an_adapter_taken_away_is_counted() {
+        let before = taken_away();
+        // SAFETY: it uses nothing it is given but the number
+        unsafe { adapter(std::ptr::null(), std::ptr::null(), MibDeleteInstance) };
+        // this computer's own adapters may go meanwhile too
+        assert!(taken_away() > before);
+    }
+}

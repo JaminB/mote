@@ -625,7 +625,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 is made with), watch.rs (is the chosen VPN there, and does everything leave through it? from what a look found), clock.rs (a clock
                 that counts sleep, the only one read there), socks.rs (the SOCKS5 client over a stream it is given,
                 opening none; its fake proxy for tests, `testkit`; tested), tamper.rs (is a site's certificate still its own
-                through the proxy? `TARGETS`, and what counts as failed or unknown; tested), the others hold a comment that says what comes there
+                through the proxy? `TARGETS`, and what counts as failed or unknown; tested), sample_*.rs (the look itself, per system: the adapters,
+                which way a socket connected to `PROBES` would leave, and being told of a change; it sends nothing), tie.rs (a socket tied to an
+                adapter; tested on loopback), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 egress/names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
@@ -889,6 +891,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `UpdaterTest` in `updater/` has every refusal; the one in `src/androidTestGithub` updates the app in the emulator, with throwaway keys and a server of its own.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
+* The emulators (jobs `emulator` and `playing`, 20 minutes) hold up a pull request only when it changes the app's own code (`android/`, its
+  fixtures, its workflows). For the page and the bridge they run on main after the merge. A red one there is mended before anything
+  else of the app, and no release, of the app or the bridge, is made from a commit without a green run of `android.yml` on it.
 * The job `playing` plays films (`android/films.sh` makes them, `films.py` is tracker and only peer, nothing asks anybody outside): `PlayTest`
   in the app, then `outside.mjs` through `adb` alone, since Android allows an app under test more than a real one. It runs once more only when
   the emulator itself died, or lost its connection before the test said a word, and no check had failed; a film that stands still is a failure.

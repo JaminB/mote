@@ -50,6 +50,8 @@ tracing = { version = "0.1", default-features = false, features = ["std", "relea
 # Start at login on Windows: the HKCU Run value, without running reg.exe.
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# The gate's look at the network adapters (in the tree already, with tokio): the declarations and no code.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 # The browser. On Windows this crate would start a hidden PowerShell for it; `browser.rs` asks Windows itself there.
 [target.'cfg(not(windows))'.dependencies]
