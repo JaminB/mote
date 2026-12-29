@@ -324,7 +324,13 @@ describe('the reminder', () => {
     expect(at(direct({}, { can: { vpn: false, proxy: true, look: false } }))).toEqual({ kind: 'remind', android: true })
     expect(remindWords({ android: true }).text).toBe(`${GATE_TEXT.advice} Mote cannot see on Android whether a VPN is on.`)
     expect(remindWords({ android: false }).text).toBe(GATE_TEXT.advice)
-    expect(remindWords(due).acts.map(a => [a.id, a.label])).toEqual([['more', 'what can be done'], ['hint', 'not now'], ['never', 'don’t remind me']])
+    expect(remindWords(due).acts.map(a => [a.id, a.label])).toEqual([['ways', 'what can be done'], ['hint', 'not now'], ['never', 'don’t remind me']])
+  })
+  it('its sheet has the same three choices, where torrents go out directly and nowhere else', () => {
+    expect(choiceModel(direct(), { remind: true }).rows.map(r => r.id)).toEqual(['vpn', 'proxy', 'off'])
+    expect(choiceModel(direct({ editable: false }), { remind: true })).toBeNull()
+    for (const g of [null, choose(), direct({ hold: { kind: 'vpn', name: 'Tunnel One' } }), gate({ way: 'proxy', proxy: { host: 'proxy.example.org', port: 1080 } }), gate({ way: 'closed', why: 'stopped', stop: true }), direct({}, { silent: true }), direct({}, { brief: true })]) expect(choiceModel(g, { remind: true })).toBeNull()
+    expect(choiceModel(direct())).toBeNull()
   })
   it('the settings row undoes never, and only never', () => {
     expect(remindRow(aged(0, 0, true))).toMatchObject({ label: 'remind me about a VPN or proxy', acts: [{ id: 'again' }] })

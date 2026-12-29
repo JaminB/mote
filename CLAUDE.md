@@ -591,7 +591,7 @@ js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, fro
                 `can.proxy`; which connections there are comes from `GET /gate` alone, asked for when the group or the choice is opened. A press is the answer: no
                 question after it, what happens stands beside the button. A reason or a kind of connection this page does not know stays closed, or is called unknown, and always has a way out. The proxy's password leaves its field as it is sent, and is kept nowhere (tested)
 js/protect.js   before the first torrent (`gate.why: choose`): the choice's rows and words, what a press that starts a torrent meets, the press that
-                waits (done once; 2 minutes, not counted while the choice is open or a proxy is tried, 10 at most), what the torrent's page, another device and a remote are told, and when the reminder is due (not drawn yet). Nothing is
+                waits (done once; 2 minutes, not counted while the choice is open or a proxy is tried, 10 at most), what the torrent's page, another device and a remote are told, and when the reminder is due (a line under the header, asked for at a start by hand and drawn after it). Nothing is
                 preselected, and a browser never loads a torrent itself while the choice is open (tested)
 js/proxy-presets.js  proxies whose provider says how to reach them, as data; one nobody has tried with Mote is not shown (tested)
 js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)

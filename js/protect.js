@@ -29,6 +29,9 @@ export const PROTECT_TEXT = {
 // the choice is open; a gate known by the stream's short form alone says too little to act on
 const choosing = g => !!g && !g.silent && !g.brief && g.way === 'closed' && g.why === 'choose'
 
+// torrents go out on the computer's normal connection, and the page has the whole answer
+const direct = g => !!g && !g.silent && !g.brief && g.way === 'direct' && !g.hold && !g.proxy
+
 function vpnRow (g, asked) {
   const row = (state, follows, press) => ({ id: 'vpn', label: PROTECT_TEXT.vpn, follows, state, ...(press && { press }) })
   // Android holds a VPN itself: a sentence, not a choice that does something
@@ -47,9 +50,10 @@ function vpnRow (g, asked) {
  * state: 'ready' (a press does it; press is holdPress's), 'choose' (several connections, or one that looks like no tunnel),
  * 'waiting' (no VPN to hold to: look again), 'looking' (not asked yet), 'say' (words only), 'form' (the proxy form).
  * Nothing is preselected, and closing sends nothing. asked: what came of a press on the VPN row, 'looking' | 'looked'.
+ * remind: the same three, opened from the reminder, where torrents go out directly.
  */
-export function choiceModel (gate, { first = false, asked = null } = {}) {
-  if (!choosing(gate) || !gate.editable) return null
+export function choiceModel (gate, { first = false, asked = null, remind = false } = {}) {
+  if (!(remind ? direct(gate) : choosing(gate)) || !gate.editable) return null
   const rows = [
     vpnRow(gate, asked),
     gate.can.proxy && { id: 'proxy', label: PROTECT_TEXT.proxy, follows: PROTECT_TEXT.proxyFollows, state: 'form' },
@@ -171,7 +175,7 @@ export function waitingPress () {
  * -> null | { kind: 'remind', android } (android: the bridge cannot see a VPN there). A VPN that runs unheld is markOf's line.
  */
 export function reminderOf ({ gate, byHand = false, playing = false, remote = false }) {
-  if (!gate || gate.silent || gate.brief || gate.way !== 'direct' || gate.hold || gate.proxy || gate.likely || !gate.editable) return null
+  if (!direct(gate) || gate.likely || !gate.editable) return null
   if (!gate.can.vpn && !gate.can.proxy) return null
   const r = gate.remind
   if (!r || r.never !== false || typeof r.age !== 'number' || !(r.age >= (r.n === 0 ? WEEK : MONTH))) return null
@@ -179,10 +183,10 @@ export function reminderOf ({ gate, byHand = false, playing = false, remote = fa
   return { kind: 'remind', android: gate.can.android === true || gate.can.look === false }
 }
 
-/** The line of a reminder. -> { text, acts: [{ id: 'more'|'hint'|'never', label }] } */
+/** The line of a reminder. -> { text, acts: [{ id: 'ways'|'hint'|'never', label }] } */
 export const remindWords = ({ android }) => ({
   text: android ? `${GATE_TEXT.advice} ${PROTECT_TEXT.android}` : GATE_TEXT.advice,
-  acts: [{ id: 'more', label: GATE_TEXT.adviceMore }, { id: 'hint', label: GATE_TEXT.adviceNo }, { id: 'never', label: PROTECT_TEXT.never }]
+  acts: [{ id: 'ways', label: GATE_TEXT.adviceMore }, { id: 'hint', label: GATE_TEXT.adviceNo }, { id: 'never', label: PROTECT_TEXT.never }]
 })
 
 /** The row of the network settings that undoes "don't remind me", or null. */
