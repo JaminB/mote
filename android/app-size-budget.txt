@@ -3,6 +3,6 @@
 # the largest parts, and in android-release.yml, where on a tag a file over its budget is only a warning.
 # Raise a number only in the pull request that needs it, with the reason in that pull request's text.
 # First numbers: main of 28 December 2026 (0c6c043) plus 1 %. Half of it is the page's vendor folder, nearly all of that ffmpeg.
-# The one from the Play Store raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; that run, plus 1 %.
-mote-github.apk 19910367
+# Both raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; the first run of each that was over, plus 1 %.
+mote-github.apk 20154153
 mote-play.apk 20086967
