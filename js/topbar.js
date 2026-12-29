@@ -58,11 +58,18 @@ export function remoteMark ({ remotes = [], control = null } = {}) {
 }
 
 /**
+ * The mark for what the bridge holds back (gate.js markOf): it opens its sheet. Always with its word, also on a narrow
+ * screen, where it stands with what comes and goes: a glyph alone would not say that nothing is fetched.
+ */
+export const gateMark = mark => ({ id: 'gate-mark', shown: !!mark, text: mark?.word ?? '', title: mark?.text ?? '', is: mark?.stopped ? 'stopped' : '' })
+
+/**
  * facts: {
  *   bridge, info:  a bridge is connected (not given: not known yet), and what it last said about itself (or null)
  *   app:           inside the Android app (host.js)
  *   looking:       a paired page without its bridge is looking for it
  *   fetching:      fetchingWord() of disk.js, '' when nothing is fetched
+ *   gate:          what the bridge holds back, as gate.js markOf has it, or null
  *   remotes:       names of the phones connected to this Mote
  *   control:       the Mote this device is a remote of, { name, live }, or null
  *   update:        a new version waits for a reload and may say so
@@ -74,14 +81,15 @@ export function remoteMark ({ remotes = [], control = null } = {}) {
  *    text and title only where they are not fixed in index.html).
  */
 export function headerModel (facts = {}) {
-  const { fetching = '', update = false, install = false, narrow = false } = facts
+  const { fetching = '', gate = null, update = false, install = false, narrow = false } = facts
   const updated = { id: 'update', shown: !!update, text: UPDATE_TEXT.button, title: UPDATE_TEXT.title }
-  const fetch = { id: 'fetching', shown: !!fetching, text: fetching, title: FETCH_TITLE, href: href.bridge() }
+  const fetch = { id: 'fetching', shown: !!fetching && !gate?.stopped, text: fetching, title: FETCH_TITLE, href: href.bridge() }
   const installs = { id: 'install', shown: !!install, text: INSTALL_TEXT.button, title: INSTALL_TEXT.title }
   // until the page has asked for the bridge nothing is said about it: another fact may come first
   const marks = [{ ...bridgeMark(facts), shown: facts.bridge !== undefined }, remoteMark(facts)]
+  const held = gateMark(gate)
   const words = ['btn-open', 'settings-link', 'help-link'].map(id => ({ id, shown: true }))
   return narrow
-    ? { order: ['status', 'words', 'search', 'late'], groups: { status: marks, words, late: [fetch, updated, installs] } }
-    : { order: ['search', 'status', 'words', 'late'], groups: { status: [updated, fetch, ...marks], words: [...words, installs], late: [] } }
+    ? { order: ['status', 'words', 'search', 'late'], groups: { status: marks, words, late: [held, fetch, updated, installs] } }
+    : { order: ['search', 'status', 'words', 'late'], groups: { status: [updated, fetch, held, ...marks], words: [...words, installs], late: [] } }
 }
