@@ -5962,7 +5962,10 @@ mod tests {
             r#"{"stop":false}"#,
             r#"{"off":true}"#,
             r#"{"hint":false}"#,
+            r#"{"hint":"never"}"#,
         ] {
+            // a plugin's frame, should it ever get past its own policy and know the token
+            assert_eq!(ask("PUT", here, Some("null"), body).await.0, 403);
             for (peer, origin) in [(lan, Some(site)), (here, None)] {
                 let (code, v) = ask("PUT", peer, origin, body).await;
                 assert_eq!((code, &v["error"]), (403, &json!("not-this-computer")));

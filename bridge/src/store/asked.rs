@@ -1520,6 +1520,25 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread")]
+        async fn in_a_new_installation_it_waits_for_the_choice() {
+            let (d, mut app) = app("unasked", 1 << 30).await;
+            Arc::get_mut(&mut app).unwrap().gate = crate::egress::Gate::unasked();
+            let (info, id) = info_of(&d, &[("a.mkv", vec![1; 40 * KB])]);
+            asks(&app, A, id, Value::Null).await;
+            for _ in 0..2 {
+                turn(&app, &[&info]).await;
+                assert_eq!(state(&app, A, id), "line held");
+                assert!(app.store.entry(&hex(id)).is_none());
+                assert!(app.session.get(TorrentIdOrHash::Hash(id)).is_none());
+            }
+            app.gate.stop(false);
+            step(&app, &host(&app)).await;
+            turn(&app, &[&info]).await;
+            assert_eq!(state(&app, A, id), "fetching");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
         async fn a_vpn_or_a_proxy_that_is_not_there_starts_nothing_and_ends_what_runs() {
             let none = crate::egress::Place {
                 dir: None,
