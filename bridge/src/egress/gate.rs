@@ -794,10 +794,21 @@ impl Gate {
         kept
     }
 
-    fn write(&self, dir: &std::path::Path, new: Record, closes: bool, n: u64) -> Result<(), No> {
+    fn write(
+        &self,
+        dir: &std::path::Path,
+        mut new: Record,
+        closes: bool,
+        n: u64,
+    ) -> Result<(), No> {
         let now = || self.0.now.lock().unwrap();
         if closes {
             let mut now = now();
+            // the watch may have found something since `new` was made of the record
+            if let Hold::Proxy(p) = &new.hold {
+                let newest = marked(&now).map_or_else(|| now.record.clone(), Loaded::Set);
+                new.hold = Hold::Proxy(with_marks_of(p, &newest));
+            }
             let new = Loaded::Set(new.clone());
             self.show(&mut now, |now| now.saved &= now.record == new);
             self.set(&mut now, new);
@@ -1123,6 +1134,13 @@ impl Gate {
     /// With `file` held.
     fn take_hold(&self, id: AdapterId, got: Option<&Sample>, n: u64) -> Result<(), No> {
         let dir = self.own().ok_or(No::NotHere)?;
+        // It may be readable again by now, and says of a stop or a proxy what this run does not know yet. Only looked
+        // at: taken in, a record without a hold would open the direct way until the VPN is held to.
+        let failed = self.0.now.lock().unwrap().record == Loaded::Unreadable(Bad::ReadFailed);
+        let there = failed.then(|| record::read(dir));
+        if there.as_ref().and_then(proxy_of).is_some() {
+            return Err(No::HoldAndProxy);
+        }
         let stop = {
             let mut now = self.0.now.lock().unwrap();
             if now.chosen_after(n) {
@@ -1134,7 +1152,8 @@ impl Gate {
             bound::add(&mut now.looks, &id, got, clock::now());
             // one that is still to be written too
             let owed = std::mem::take(&mut now.owed);
-            owed || matches!(now.counts(), Loaded::Set(r) if r.stop)
+            let stops = |l: &Loaded| matches!(l, Loaded::Set(r) if r.stop);
+            owed || stops(&now.counts()) || there.as_ref().is_some_and(stops)
         };
         let hold = Hold::Vpn(id);
         // it opens nothing, so a later stop does not call it off: both stand then
@@ -2668,6 +2687,52 @@ mod tests {
         assert!(why(&g) != Some(Why::Stopped));
     }
 
+    /// The start could not read it for a moment, and nobody has read it again before the owner chooses.
+    #[test]
+    fn a_choice_over_a_record_that_is_readable_again_drops_no_stop() {
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let bed = |name: &str, on_disk: Option<Loaded>| {
+            let d = Tmp::new(name);
+            let file = d.0.join("gate.json");
+            std::fs::create_dir(&file).unwrap();
+            let g = own(&d, true);
+            assert!(why(&g) == Some(Why::Unreadable));
+            std::fs::remove_dir(&file).unwrap();
+            if let Some(Loaded::Set(r)) = on_disk {
+                record::save(&d.0, &r).unwrap();
+            }
+            (d, g)
+        };
+        let stopped = || Some(set(true, Hold::Vpn(vpn())));
+        for id in [vpn(), other()] {
+            let (d, g) = bed("again-stop", stopped());
+            take(&g, id.clone()).unwrap();
+            assert!(why(&g) == Some(Why::Stopped));
+            assert!(record::read(&d.0) == set(true, Hold::Vpn(id)));
+        }
+        // no stop there: none comes of it, and nothing goes the direct way meanwhile
+        for on_disk in [None, Some(set(false, Hold::Vpn(other())))] {
+            let (d, g) = bed("again-none", on_disk);
+            let was = g.now().n;
+            take(&g, vpn()).unwrap();
+            assert!(g.closed() && why(&g) != Some(Why::Stopped));
+            assert!(g.now().n <= was + 1, "never open in between");
+            assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())));
+        }
+        // a proxy there is not replaced either
+        let (d, g) = bed("again-proxy", Some(set(false, proxy())));
+        assert_eq!(take(&g, vpn()), Err(No::HoldAndProxy));
+        assert!(g.closed() && record::read(&d.0) == set(false, proxy()));
+        // a proxy and "go on" write nothing over what this run has not read, so the stop stays
+        for ask in [Ask::Proxy(p), Ask::Stop(false)] {
+            let (d, g) = bed("again-refused", stopped());
+            assert_eq!(g.change(&ask), Err(No::Unreadable));
+            assert!(record::read(&d.0) == set(true, Hold::Vpn(vpn())));
+            g.look_again();
+            assert!(why(&g) == Some(Why::Stopped));
+        }
+    }
+
     #[test]
     fn the_answer_under_a_hold() {
         let mut r = Run::new();
@@ -4160,6 +4225,47 @@ mod tests {
             g.mark();
             assert!(marks(&d) == Some(1) && g.full(true)["saved"] == true && !g.unmarked());
         }
+    }
+
+    #[test]
+    fn a_finding_between_a_stop_and_its_writing_is_kept() {
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let suspect = Told {
+            suspect: Some(1),
+            ..Told::now(ProxyNow::Suspect)
+        };
+        let marks = |l: &Loaded| proxy_of(l).map(|p| (p.tampered.is_some(), p.suspect));
+        let all = [
+            (Told::now(ProxyNow::Tampered), (true, None)),
+            (suspect, (false, Some(1))),
+        ];
+        for (n, (caught, want)) in all.into_iter().enumerate() {
+            let d = Tmp::new(&format!("mark-before-{n}"));
+            let g = at(&d);
+            g.change(&Ask::Proxy(p.clone())).unwrap();
+            let w = g.proxy().borrow().clone().unwrap();
+            // as in `asked`: the record is copied, the watch speaks, and the copy is written
+            let stop = Record {
+                stop: true,
+                hold: Hold::Proxy(p.clone()),
+                ask: false,
+            };
+            g.learned(&w, caught);
+            g.keep(&d.0, stop, true, 1).unwrap();
+            assert_eq!(marks(&g.0.now.lock().unwrap().record), Some(want));
+            assert_eq!(marks(&record::read(&d.0)), Some(want));
+            assert!(why(&g) == Some(Why::Stopped) && !g.unmarked());
+            // and "go on" needs more than a good check
+            g.change(&Ask::Stop(false)).unwrap();
+            assert_eq!(marks(&record::read(&d.0)), Some(want));
+        }
+        // the mark that `mark` itself brings is not taken for an old one
+        let d = Tmp::new("mark-own");
+        let g = at(&d);
+        g.change(&Ask::Proxy(p)).unwrap();
+        g.0.now.lock().unwrap().proxy = Some(suspect);
+        g.mark();
+        assert_eq!(marks(&record::read(&d.0)), Some((false, Some(1))));
     }
 
     /// The watch is asked, not told: it closes by what it finds itself.
