@@ -664,6 +664,10 @@ export const networks = {
   name: id => pcall(`/net/${id}/account/name`, { method: 'POST' }),
   show: id => pcall(`/net/${id}/account/show`, { method: 'POST' }),
   again: id => pcall(`/net/${id}/signin`, { method: 'POST' }),
+  // what is offered there (js/netsettings.js); the sum contacts nobody
+  share: (id, on) => pcall(`/net/${id}`, jbody('PUT', { share: on })),
+  sum: id => pcall(`/net/${id}/shared/summary`),
+  looked: () => pcall('/net/shared/looked', { method: 'POST' }),
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
   // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
   search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),

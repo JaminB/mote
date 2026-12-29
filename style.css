@@ -1644,6 +1644,7 @@ p.hline { margin-bottom: 0; }
 .netform .ways .opt { align-items: baseline; }
 .netform .ways .opt small { display: block; }
 .netform .ways input { flex: none; }
+.netform .give { margin: var(--s3) 0; padding: var(--s2) 0; border-block: 1px solid var(--line); }
 .netform .shown { display: block; margin: 0 0 var(--s3); overflow-wrap: anywhere; user-select: all; font-size: var(--t-lead); }
 .netform details { margin: 0 0 var(--s3); font-size: var(--t-small); color: var(--dim); }
 .netform details ul { margin: var(--s2) 0 0; padding-left: var(--s4); }

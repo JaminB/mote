@@ -40,7 +40,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
-import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
+import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, sumWords, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
@@ -9587,7 +9587,7 @@ function netAct (id, what, ev) {
   if (what === 'bridge') { location.hash = href.bridge(); return }
   if (what === 'forget') return netForget(id, true)
   if (what === 'again' && n.now?.state === 'off') what = 'on' // a login that waits is tried again so, too
-  const ask = { on: () => engine.networks.on(id), off: () => engine.networks.off(id), again: () => engine.networks.again(id) }[what]
+  const ask = { on: () => engine.networks.on(id), off: () => engine.networks.off(id), share: () => engine.networks.share(id, true), unshare: () => engine.networks.share(id, false), looked: engine.networks.looked, again: () => engine.networks.again(id) }[what]
   return netDo(id, what, ask)
 }
 /** Asks the bridge for one change of a network. -> null when it is done, else why not (netError) */
@@ -9636,6 +9636,9 @@ function netSignIn (id) {
     ways.replaceChildren(...acts.map(a => h('button', { class: 'btn sm sec', type: 'button', onclick: ev => { if (busy || secondClick(ev)) return; if (a.id === 'again') { close(); netAct(id, 'again', ev) } else netAct(id, a.id, ev) } }, a.label)))
     if (text) msg.scrollIntoView({ block: 'nearest' })
   }
+  const give = m.share && h('input', { type: 'checkbox', id: 'net-share', checked: m.share.on || null, 'aria-describedby': 'net-share-n', onchange: () => named() })
+  const named = () => { press.textContent = !m.share || give.checked ? m.press : m.pressNot }
+  const sum = h('p', { class: 'small' })
   const wait = on => { busy = on; if (on) press.setAttribute('aria-disabled', 'true'); else press.removeAttribute('aria-disabled') }
   async function propose (asked = false) {
     if (naming || busy) return
@@ -9659,7 +9662,7 @@ function netSignIn (id) {
   }
   async function go (ev) {
     if (busy || (ev && secondClick(ev))) return
-    const { body, error, field: at } = kind ? loginBody(kind, { user: user.value, pass: pass.value }, f) : {}
+    const { body, error, field: at } = kind ? loginBody(kind, { user: user.value, pass: pass.value }, f, !!give?.checked) : {}
     if (error) { say(error, true); return (at === 'pass' ? pass : user).focus() }
     pass.value = ''; wait(true); sent = null; say(NETSET_TEXT.asking)
     let no = null
@@ -9692,13 +9695,15 @@ function netSignIn (id) {
     h('h3', { id: 'net-sheet-h' }, m.title), m.lead.map(t => h('p', { class: 'small' }, t)),
     m.kinds.length > 1 && h('fieldset', { class: 'ways', 'aria-label': NETSET_TEXT.account }, m.kinds.map(k => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'net-kind', value: k.id, checked: k.id === kind || null, onchange: () => choose(k.id) }), h('span', {}, k.label, k.text && h('small', {}, k.text))))),
     kind && [userRow, passRow, other], msg, ways, notes,
-    [...m.foot, m.nothing].map(t => h('p', { class: 'small' }, t)),
+    m.share && h('div', { class: 'give' }, h('label', { class: 'opt', for: 'net-share' }, give, m.share.label), h('div', { id: 'net-share-n' }, sum, m.share.lines.map(t => h('p', { class: 'small' }, t)))),
+    [...m.foot, m.nothing].filter(Boolean).map(t => h('p', { class: 'small' }, t)),
     m.more && h('details', {}, h('summary', {}, m.more.label), h('ul', {}, m.more.lines.map(t => h('li', {}, t)))),
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
   draw()
   const close = netSheetOpen(id, box, { login: !!kind, follow, closed: () => { open = false; pass.value = '' } })
   if (kind) (box.querySelector('input[type=radio]:checked') || user).focus(); else press.focus()
   if (kind === 'kept') propose()
+  if (m.share) { named(); engine.networks.sum(id).then(v => { if (open) setText(sum, sumWords(v)) }, () => {}) }
 }
 /** The account that is there: its name, the password on a press, another one, or none any more. */
 function netAccount (id) {
@@ -9732,7 +9737,8 @@ function netAccount (id) {
 $('#net-mark').onclick = () => {
   const m = netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }); if (!m) return
   const close = modal(h('div', { class: 'gate-sheet netform', data: { pad: 'no' } }, h('h3', {}, m.word), h('p', { role: 'status' }, m.text), m.lines.map(t => h('p', { class: 'small' }, t)),
-    h('div', { class: 'foot wraps' }, h('a', { class: 'link', href: href.mote(), onclick: () => close() }, NETSET_TEXT.head), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close')))))
+    h('div', { class: 'foot wraps' }, h('a', { class: 'link', href: href.mote(), onclick: () => close() }, NETSET_TEXT.head), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'),
+      m.stop.length > 0 && h('button', { class: 'btn sm', type: 'button', onclick: () => { close(); for (const id of m.stop) netDo(id, 'unshare', () => engine.networks.share(id, false)) } }, NETSET_TEXT.unshare)))))
 }
 
 const netParts = blocks => blocks.length

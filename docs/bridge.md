@@ -140,7 +140,17 @@ To sign in, press **sign in** in its row. The screen says who sees what there, f
 - **A new name each time Mote starts**: there is nothing to type, and neither the name nor its password is written down. It does not hide the address others see.
 - **I have an account**: type its name and password.
 
-Only the ways that network allows are there. Nothing is sent before you press **sign in**, and nothing of yours is shared. A network without an account has **turn on** in place of the sign-in, with what its servers see.
+Only the ways that network allows are there. Nothing is sent before you press **sign in**. A network without an account has **turn on** in place of the sign-in, with what its servers see.
+
+Where others can fetch from you, the screen has a tick for sharing your music there. It is on, and the button then says **sign in and share**. Without it the button says **sign in without sharing**. What this means:
+
+- From the sign-in on, anyone on that network can see a list of your music and fetch whole files from this computer.
+- The list has the music you kept and what is in the cache, also a song you only tried once. The screen says how much that is before you sign in. What you keep or play later joins it.
+- Only whole files are shared, and never anything from a private torrent.
+- This is a switch of its own: the setting for sending torrents changes nothing about it.
+- You are responsible for having the right to share what you share.
+
+**stop sharing** in the network's row ends it there, and **share my music** begins it again. You stay signed in either way.
 
 - **sign out** or **turn off** ends it at once. The account stays, and **sign in** in the row brings it back.
 - **account** shows the name. **show the password** is there for a name that Mote made the password for; it hides again after half a minute, and when you close the screen or go to another tab. **use another account** opens the sign-in again. **forget this account** deletes the login from this computer. The account itself stays at the network.
@@ -149,9 +159,9 @@ Only the ways that network allows are there. Nothing is sent before you press **
 - While [all torrent traffic is stopped](#stopping-all-torrent-traffic), or your VPN or proxy is not there, networks are stopped too, and the row says why. A network cannot go through a proxy or be held to a VPN yet: with either one set, it stays stopped.
 - When the bridge could not save a change, the row says so, and what may happen after a restart.
 
-You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off.
+You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off or stop sharing.
 
-While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands.
+While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands, and to stop sharing on all of them at once.
 
 This has been run in headless Chrome against a stand-in for the bridge only.
 
