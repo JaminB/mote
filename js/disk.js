@@ -497,7 +497,7 @@ function progressWords (st, live, noun) {
   switch (st.status) {
     case 'waiting': return 'waiting for the stream'
     case 'paused': return 'paused'
-    case 'stopped': return 'stopped'
+    case 'stopped': return 'starts when torrents go on'
     case 'checking': return 'checking data on disk'
     case 'starting': return 'starting'
     case 'peers':
@@ -580,11 +580,11 @@ export function focusAfter ({ at = -1, count = 0, held = -1, onLine = false } = 
   return { to: at >= 0 ? 'line' : null, held: was }
 }
 
-/** What a screen reader is told once, at the press and at the finish; '' for a press that says nothing. */
-export function pressWords (mode, name, size, { stay = 0 } = {}) {
+/** What a screen reader is told once, at the press and at the finish; '' for a press that says nothing. closed: the bridge lets no torrent out; known: it has the file details. */
+export function pressWords (mode, name, size, { stay = 0, closed = false, known = true } = {}) {
   if (mode === 'stream' && stay) return `Stopped fetching ${name}, but not ${plural(stay, 'file')} that another version needs.`
   if (mode === 'stream') return `Stopped fetching ${name}. What is on disk stays cached.`
-  return `${mode === 'keep' ? 'Keeping' : 'Warming'} ${name}${size > 0 ? ', ' + fmtBytes(size) : ''}`
+  return `${mode === 'keep' ? 'Keeping' : 'Warming'} ${name}${size > 0 ? ', ' + fmtBytes(size) : ''}${!closed ? '' : known ? '. It starts when torrents go on.' : '. Torrents are stopped, so its file details may not come.'}`
 }
 /** Said when a set that was being fetched became whole. */
 export const finishWords = (was, st, name) => was === 'fetching' && st.state === 'kept' ? `${name} is kept`

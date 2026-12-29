@@ -567,7 +567,7 @@ js/door.js      the door from the page's side: who may ask, asking the three por
                 after a new pairing, when the notice counts as seen, the words. Imported by app.js alone, never by remote/ (tested)
 js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, from 0.11 on: a VPN it holds to, a proxy, the stop by hand), checked;
                 what may be shown and pressed for it, what the browser itself may do beside it, all its words, the bodies of its requests, what is
-                said when a change did not come about, and when the whole gate is asked for (`gateWatch`: only when the stream's `rev` is another one). Beside a bridge
+                said when a change did not come about, and when the whole gate is asked for (`gateWatch`: only when the stream's `rev` is another one; while it cannot be had, the stream's short form is laid over what is shown). Beside a bridge
                 without `can.stop` the page shows nothing of it and asks nothing (tested)
 js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,

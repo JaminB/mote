@@ -306,10 +306,11 @@ export function adoptEntry (t, trackers = []) {
   return { n: t.name || '', size: files.reduce((s, f) => s + f.l, 0), files, tr: trackers }
 }
 
-/** A bridge refusal, in words for a toast. resolving: it was asked for the torrent's file details first. */
+/** A bridge refusal, in words for a toast. resolving: it was asked for the torrent's file details first; closed: why the bridge lets no torrent out (gate.js closedNow), or null. */
 export const NO_DETAILS = 'The bridge could not get this torrent\'s file details. Try again when it has peers.'
-export function bridgeError (status, text = '', { resolving = false } = {}) {
+export function bridgeError (status, text = '', { resolving = false, closed = null } = {}) {
   const t = String(text || '').trim()
+  if (resolving && closed && (status === 404 || status === 504 || (status === 409 && /stopped/.test(t)))) return closed.text
   if (resolving && (status === 404 || status === 504)) return NO_DETAILS
   if (resolving && status === 409 && /stopped/.test(t)) return 'Everything was stopped on the bridge page. Resume there, then try again.'
   if (/being read/.test(t)) return 'It is being played right now. Close the player, wait a moment and try again.'

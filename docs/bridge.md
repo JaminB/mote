@@ -168,6 +168,7 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 - A browser that has seen the stop starts no torrents itself either while the bridge is away. It says so at the top of the page, with **use Mote without it** for that browser alone.
 - Only a browser on the bridge's own computer can stop or go on. Another device sees that it is stopped.
 - If the bridge cannot save the stop, the page says so: torrents are then stopped until the bridge restarts.
+- While the bridge does not answer, the header says **not known** in the place of **stopped**.
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
 

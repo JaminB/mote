@@ -106,7 +106,7 @@ import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, se
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, markOf, adviceOf, builtActs, builtRows } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, markOf, adviceOf, gateKey, stillSaid, builtActs, builtRows } from './gate.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
@@ -687,11 +687,11 @@ function pressDisk (a, refs, name) {
   const stop = a.mode === 'stream'
   let words
   let tell = say
-  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0) } else {
+  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0, { closed: !!gateClosed(), known: !!fileStates(refs) }) } else {
     // a file another version still needs is not stopped with this one
     const plan = stop ? stopPlan(refs, { versionsOf, modeOf: p => askedMode(DISK.pending, fileCache(p.h, p.i), p.h, p.i), wholeOf: p => !!fileCache(p.h, p.i)?.ready }) : { stop: refs, stay: [] }
     for (const r of plan.stop) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
-    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length })
+    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length, closed: !!gateClosed(), known: refs.every(r => fileStates(r.h)) })
     if (plan.stay.length) tell = toast // seen as well as heard: less was stopped than pressed for
   }
   DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
@@ -771,7 +771,7 @@ async function sendModes () {
           } else if (err.status === 404 && /unknown torrent/.test(err.message) && !e.again) {
             // the bridge forgot it since /state was read: get the file details, once
             e.again = true; dropTorrent(hash)
-          } else if (still) failAsk(hash, e, bridgeError(err.status, err.message, { resolving: e.again }))
+          } else if (still) failAsk(hash, e, bridgeError(err.status, err.message, { resolving: e.again, closed: gateClosed() }))
         }
         drawDisk()
       }
@@ -820,7 +820,7 @@ async function fileDetails (hash) {
     e.resolving = false
   } catch (err) {
     if (over()) return
-    failAsk(hash, e, err.name === 'TimeoutError' ? NO_DETAILS : bridgeError(err.status, err.message, { resolving: true }))
+    failAsk(hash, e, err.name === 'TimeoutError' ? gateClosed()?.text ?? NO_DETAILS : bridgeError(err.status, err.message, { resolving: true, closed: gateClosed() }))
   }
   drawDisk()
   sendModes()
@@ -2242,10 +2242,10 @@ function goWithout (what) {
 /* ---- what the bridge holds back, and the stop by hand (gate.js says what and in which words, this draws it) ---- */
 // Nothing of it is drawn beside a bridge that cannot keep a stop (before 0.11). The buttons are for the person at this
 // computer: no phone presses them (data-pad="no"), and the bridge takes them from this computer alone.
-const GT = { busy: false, said: '', unsaved: false, sheet: null } // sheet: draws the mark's open sheet anew
-const gateHere = () => engine.mode === 'bridge' ? shownGate(engine.gateNow()) : null
+const GT = { busy: false, said: null, sheet: null } // sheet: draws the mark's open sheet anew
+const gateHere = () => engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null
 const gateClosed = () => closedNow(gateHere())
-const gateRows = () => { const g = gateHere(); const m = gateModel(g, { unsaved: GT.unsaved }); return m ? { rows: builtRows(m.rows), note: m.note } : null }
+const gateRows = () => { const g = gateHere(); const m = gateModel(g); return m ? { rows: builtRows(m.rows), note: m.note } : null }
 const gateRow = k => gateRows()?.rows.find(r => r.k === k)
 // stop and go on share a name, so the keyboard stays on the button when one takes the other's place; not `disabled` meanwhile, for the same reason
 const gateButtons = (acts, at) => builtActs(acts).map((a, i) => {
@@ -2266,9 +2266,9 @@ function gateAct (id) {
 }
 async function askGate (kind) {
   if (GT.busy) return
-  GT.busy = true; GT.said = ''; drawGate()
+  GT.busy = true; GT.said = null; drawGate()
   const r = await engine.askGate(kind)
-  GT.busy = false; GT.said = r.text; GT.unsaved = r.unsaved
+  GT.busy = false; GT.said = { text: r.unsaved ? '' : r.text, of: gateKey(gateHere()) } // a stop that was not saved is said by the group itself
   drawGate()
   if (r.text) return toast(r.text, 'bad')
   if (kind !== 'hint') toast(kind === 'stop' ? GATE_TEXT.nowStopped : gateClosed()?.text ?? GATE_TEXT.nowOn)
@@ -2280,11 +2280,11 @@ function gateLine () {
 }
 /** The group in the settings' tab "network". */
 function gateGroup () {
-  const m = gateRows()
+  const m = gateRows(); const said = stillSaid(GT.said, gateHere())
   if (!m?.rows.length) return null
   return h('fieldset', { class: 'bgroup', id: 'gate-group', tabindex: '-1', data: { pad: 'no' } }, h('legend', {}, 'torrent traffic'),
     m.rows.map(r => h('div', { class: 'bfield' }, h('span', {}, r.label), h('small', {}, r.text, r.k === 'stop' && [' ', docsLink('more', 'bridge', 'stopping-all-torrent-traffic', 'gate-more')]), r.acts.length > 0 && h('p', {}, gateButtons(r.acts, 'set')))),
-    GT.said && h('p', { class: 'small bad' }, GT.said), m.note && h('p', { class: 'small' }, m.note))
+    said && h('p', { class: 'small bad' }, said), m.note && h('p', { class: 'small' }, m.note))
 }
 // The mark's sheet: what holds back, why, and what may be pressed. It follows the bridge while it is open.
 $('#gate-mark').onclick = () => {
@@ -2298,7 +2298,7 @@ $('#gate-mark').onclick = () => {
     if (now === drawn) return
     drawn = now
     const k = acts.contains(document.activeElement) && document.activeElement.dataset.k
-    setText(head, mark.word); setText(text, GT.unsaved && mark.text === gateClosed()?.text ? GATE_TEXT.stoppedOnce : mark.text)
+    setText(head, mark.word); setText(text, mark.text)
     acts.replaceChildren(no, ...gateButtons(mark.acts, 'sheet'))
     if (k) (acts.querySelector(`[data-k="${k}"]`) || no).focus()
   }
@@ -2308,7 +2308,6 @@ $('#gate-mark').onclick = () => {
   draw()
 }
 function drawGate () {
-  if (!gateHere()?.stop) GT.unsaved = false
   header({ gate: markOf(gateHere()) }); GT.sheet?.()
   drawGateNote(); drawNow()
   const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()

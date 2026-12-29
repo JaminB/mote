@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, holdQuestion, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, builtActs, builtRows, closedNow, askFailed } from '../js/gate.js'
+import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, holdQuestion, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, builtActs, builtRows, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
 const ALL = { stop: true, vpn: true, proxy: true, ask: false, why: null }
@@ -197,8 +197,22 @@ describe('the stop by hand, as the page shows it', () => {
     expect(builtRows(gateModel(gate({ can: { stop: true, why: 'android' } })).rows).map(r => r.k)).toEqual(['android', 'stop'])
   })
   it('a stop that could not be saved does not promise to last', () => {
-    const g = closed('stopped'); expect(gateModel(g, { unsaved: true }).rows.find(r => r.k === 'stop').text).toBe(GATE_TEXT.stoppedOnce); expect(GATE_TEXT.stoppedOnce).not.toMatch('also after a restart')
-    expect(gateModel(gate(), { unsaved: true }).rows.find(r => r.k === 'stop').text).toBe(GATE_TEXT.stopSays)
+    const says = saved => { const g = closed('stopped', { saved }); return [row(g, 'stop').text, markOf(g).text] }
+    expect(says(false)).toEqual([GATE_TEXT.stoppedOnce, GATE_TEXT.stoppedOnce]); expect(says(true)[0]).toMatch('also after a restart')
+    for (const x of [undefined, null, 1, 'true']) expect(says(x)[0]).toBe(GATE_TEXT.stopped) // the bridge does not say it
+    for (const t of [GATE_TEXT.stopped, GATE_TEXT.stoppedOnce, GATE_TEXT.stopSays]) expect(t).not.toMatch('also after a restart')
+    expect(row(gate(), 'stop').text).toBe(GATE_TEXT.stopSays); expect(row(gate({ saved: true }), 'stop').text).toBe(GATE_TEXT.stopSaysLasting)
+  })
+  it('while the bridge does not answer nothing is said to be so', () => {
+    for (const g of states) {
+      const m = markOf(shownGate(g, false)); if (g.can.stop && markOf(g)) expect(m).toEqual({ word: 'not known', stopped: false, text: GATE_TEXT.notKnown, acts: [] }); else expect(m).toBeNull()
+      expect(adviceOf(shownGate(g, false))).toBeFalsy(); const rows = builtRows(gateModel(shownGate(g, false))?.rows ?? []); for (const r of rows) expect(r).toMatchObject({ k: 'stop', text: GATE_TEXT.notKnown, acts: [] })
+    }
+    expect(closedNow(shownGate(closed('stopped'), false))).toEqual({ word: 'not known', text: GATE_TEXT.notKnown, own: false }); expect(closedNow(shownGate(gate(), false))).toBeNull()
+  })
+  it('what was said of a change that failed goes with the gate it was said of', () => {
+    const said = { text: 'x', of: gateKey(gate()) }; expect(stillSaid(said, gate())).toBe('x'); expect(stillSaid(said, gate({ way: 'proxy', proxy: { ...PROXY, checkedAgo: 9 } }))).toBe('')
+    for (const g of [closed('stopped'), gate({ rev: 2 }), null]) expect(stillSaid(said, g)).toBe(''); expect(stillSaid(null, gate())).toBe('')
   })
   it('one word for why nothing is fetched', () => {
     expect(closedNow(gate())).toBeNull(); expect(closedNow(null)).toBeNull(); expect(closedNow(closed('stopped'))).toEqual({ word: 'stopped', text: whyWords(closed('stopped')), own: true })
@@ -208,13 +222,25 @@ describe('the stop by hand, as the page shows it', () => {
     const open = gate(); const stopped = closed('stopped')
     expect(askFailed('stop', { code: 'not-saved', status: 500, gate: stopped })).toEqual({ text: GATE_TEXT.stoppedOnce, unsaved: true })
     expect(askFailed('stop', { code: 'not-saved', status: 500, gate: open })).toEqual({ text: GATE_TEXT.notSaved, unsaved: false })
-    expect(askFailed('stop', { status: 0, gate: open }).text).toBe(GATE_TEXT.notStopped); expect(askFailed('stop', { status: 500 }).text).toBe(GATE_TEXT.notStopped)
+    expect(askFailed('stop', { gate: open }).text).toBe(GATE_TEXT.notStopped)
     expect(askFailed('stop').text).toBe(GATE_TEXT.unsureStop); expect(askFailed('go').text).toBe(GATE_TEXT.unsure)
     expect(askFailed('stop', { gate: stopped })).toEqual({ text: '', unsaved: false }) // the answer was lost, the stop was not
     expect(askFailed('go', { code: 'not-saved', status: 500, gate: stopped }).text).toBe(GATE_TEXT.notSaved); expect(askFailed('go', { gate: open }).text).toBe('')
     expect(askFailed('off', { status: 500, gate: closed('vpn-gone') }).text).toBe(GATE_TEXT.notDone); expect(askFailed('off', { gate: open }).text).toBe('')
     for (const [code, k] of [['not-this-computer', 'elsewhere'], ['not-here', 'notHere'], ['not-yet', 'notYet'], ['unreadable', 'unreadable'], ['pairing', 'pairing']]) expect(askFailed('stop', { code, status: 409, gate: open }).text).toBe(GATE_TEXT[k])
     expect(askFailed('stop', { code: 'constructor', status: 400, gate: open }).text).toBe(GATE_TEXT.notStopped)
+  })
+})
+
+describe('what cannot be read afterwards is not known', () => {
+  it('a stop that failed, by any word that does not refuse it', () => {
+    for (const code of ['not-saved', '', 'constructor']) expect(askFailed('stop', { code }), code).toEqual({ text: GATE_TEXT.unsureStop, unsaved: false })
+    expect(askFailed('go').text).toBe(GATE_TEXT.unsure); expect(askFailed('go', { code: 'not-saved' }).text).toBe(GATE_TEXT.notSaved) // nothing opens then, by the contract
+    expect(askFailed('stop', { code: 'not-here' }).text).toBe(GATE_TEXT.notHere)
+  })
+  it('an answer counts as done only when it says so', () => {
+    for (const kind of ['stop', 'go', 'off', 'hint', 'other', 'constructor']) expect(wasDone(kind, null), kind).toBe(false)
+    expect([wasDone('stop', closed('stopped')), wasDone('stop', gate()), wasDone('go', gate()), wasDone('go', closed('stopped')), wasDone('off', closed('vpn-gone')), wasDone('off', closed('retie', { hold: null })), wasDone('hint', gate({ hint: true })), wasDone('other', gate())]).toEqual([true, false, true, false, false, true, false, false])
   })
 })
 
@@ -232,6 +258,32 @@ describe('the whole gate, asked for when it is another one', () => {
     s.w.short({ rev: 2 }); await tick(); expect(s.asked).toBe(2)
     s.w.begin()(raw({ rev: 2, stop: true, way: 'closed', why: 'stopped' })); expect(s.moved).toBe(2) // the same: nothing to draw
     s.w.short({ rev: 3 }); s.answers[2].reject(new Error('no')); await tick(); expect(s.w.now().rev).toBe(2); s.w.short({ rev: 3 }); expect(s.asked).toBe(4)
+  })
+  const STOP = { way: 'closed', why: 'stopped' }; const full = (rev, more) => raw({ rev, saved: true, ...more }); const how = s => { const g = s.w.now(); return g && [g.way, g.why, g.stop, g.saved].join() }
+  it('when the whole gate cannot be had, the stream’s word is shown, both ways, and it goes on asking', async () => {
+    for (const [from, to, shown] of [[{ ...STOP, stop: true }, { way: 'direct', why: null }, 'direct,,false,'], [{}, STOP, 'closed,stopped,true,'], [{ way: 'vpn', hold: VPN }, { way: 'closed', why: 'vpn-gone' }, 'closed,vpn-gone,false,']]) {
+      const s = made(); s.w.begin()(full(1, from)); s.w.short({ rev: 2, ...to }); s.answers[0].reject(new Error('500')); await tick(); expect(how(s)).toBe(shown)
+      s.w.short({ rev: 2, ...to }); expect(s.asked).toBe(2); s.answers[1].reject(new Error('500')); await tick(); s.w.short({ rev: 2, ...to }); expect(s.asked).toBe(3)
+      s.w.short({ rev: 3, ...from, way: from.way ?? 'direct', why: from.why ?? null }); expect(how(s).split(',')[0]).toBe(from.way ?? 'direct') // and back, while that request is still out
+      s.answers[2].resolve(full(3, from)); await tick(); expect(s.w.now().saved).toBe(true); s.w.short({ rev: 3 }); await tick(); expect(s.asked).toBe(3)
+    }
+  })
+  it('nor waits long for a request that hangs', async () => {
+    vi.useFakeTimers(); try {
+      const s = made(); s.w.begin()(full(1, { ...STOP, stop: true })); s.w.short({ rev: 2, way: 'direct', why: null }); await vi.advanceTimersByTimeAsync(2900); expect(how(s)).toBe('closed,stopped,true,true')
+      await vi.advanceTimersByTimeAsync(200); expect(how(s)).toBe('direct,,false,'); s.w.short({ rev: 3, ...STOP }); expect(how(s)).toBe('closed,stopped,true,')
+      s.answers[0].resolve(full(2)); await vi.advanceTimersByTimeAsync(0); expect(how(s)).toBe('closed,stopped,true,') // an answer from before the stream's last word does not take it back
+      s.answers[1].resolve(full(3, { ...STOP, stop: true })); await vi.advanceTimersByTimeAsync(0); expect(how(s)).toBe('closed,stopped,true,true'); expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+  it('without any whole gate it is said how it stands, and nothing can be pressed', async () => {
+    const s = made(); s.w.short({ rev: 1, ...STOP }); s.answers[0].reject(new Error('500')); await tick()
+    expect(markOf(shownGate(s.w.now()))).toMatchObject({ word: 'stopped', acts: [] }); expect(gateModel(s.w.now())).toBeNull(); s.w.short({ rev: 2, way: 'new' }); expect(how(s)).toBe('closed,stopped,true,')
+  })
+  it('a stop that could not be saved stays called that until it is lifted or saved', () => {
+    const s = made(); const g = { ...STOP, stop: true }; s.w.unsaved(); s.w.begin()(raw({ rev: 1, ...g })); expect(s.w.now().saved).toBe(false); s.w.begin()(raw({ rev: 2, ...g })); expect(s.w.now().saved).toBe(false)
+    s.w.begin()(raw({ rev: 3, saved: true, ...g })); expect(s.w.now().saved).toBe(true); s.w.begin()(raw({ rev: 4, ...g })); expect(s.w.now().saved).toBeNull()
+    s.w.unsaved(); expect(s.w.now().saved).toBe(false); s.w.begin()(raw({ rev: 5 })); s.w.begin()(raw({ rev: 6, ...g })); expect(s.w.now().saved).toBeNull()
   })
   it('one this page does not understand is asked for once', async () => {
     const s = made(); s.w.short({ rev: 5 }); s.answers[0].resolve(raw({ v: 2, rev: 5 })); await tick(); s.w.short({ rev: 5 }); await tick(); expect([s.asked, s.w.now()]).toEqual([1, null])
@@ -336,8 +388,29 @@ describe('whose answer counts, and what is remembered of it', () => {
     expect(await bridge.askGate('stop')).toEqual({ text: '', unsaved: false }); expect(said).toEqual(['PUT {"stop":true} gate']); expect([bridge.held(), bridge.gateNow().stop]).toEqual([true, true])
     reply.put = [500, { error: 'not-saved' }]; reply.get = [200, raw({ rev: 3 })]
     expect(await bridge.askGate('stop')).toEqual({ text: GATE_TEXT.notSaved, unsaved: false }); expect(said.slice(1)).toEqual(['PUT {"stop":true} gate', 'GET gate']); expect([bridge.held(), bridge.gateNow().stop]).toEqual([false, false])
-    reply.put = [502, 'oops']; reply.get = [0]; expect((await bridge.askGate('go')).text).toBe(GATE_TEXT.notDone); expect(bridge.gateNow().rev).toBe(3)
+    reply.put = [502, 'oops']; reply.get = [0]; expect((await bridge.askGate('go')).text).toBe(GATE_TEXT.unsure); expect(bridge.gateNow().rev).toBe(3)
     reply.put = [0]; expect((await bridge.askGate('stop')).text).toBe(GATE_TEXT.unsureStop)
+  })
+  const STOPPED = more => raw({ rev: 2, way: 'closed', why: 'stopped', stop: true, ...more })
+  it('an older bridge at the same address: nothing the one before it said is shown any more', async () => {
+    for (const was of [STOPPED(), raw({ rev: 2, way: 'vpn', hold: VPN })]) for (const by of ['state', 'stream']) {
+      answer = { gate: was }; await bridge.info(); expect(bridge.gateNow().way).toBe(was.way)
+      made[0].onerror(); made[0].onopen(); const before = moved
+      if (by === 'state') { answer = { torrents: [] }; await bridge.state(); expect(bridge.knowsNoGate()).toBe(true) } else says({ _lib: 3 })
+      expect([bridge.gateNow(), moved > before]).toEqual([null, true])
+    }
+  })
+  it('a go on that fails too leaves the stop that could not be saved called that', async () => {
+    let put; let get; vi.stubGlobal('fetch', async (url, init) => { const [status, x] = init?.method === 'PUT' ? put : get; return new Response(JSON.stringify(x), { status }) })
+    put = [500, { error: 'not-saved' }]; get = [200, STOPPED()]; expect(await bridge.askGate('stop')).toEqual({ text: GATE_TEXT.stoppedOnce, unsaved: true })
+    expect((await bridge.askGate('go')).text).toBe(GATE_TEXT.notSaved); expect(gateModel(bridge.gateNow()).rows.find(r => r.k === 'stop').text).toBe(GATE_TEXT.stoppedOnce)
+  })
+  it('a 200 that does not say it was done is not believed', async () => {
+    let get; vi.stubGlobal('fetch', async (url, init) => init?.method === 'PUT' ? new Response('{}') : new Response(JSON.stringify(get[1]), { status: get[0] }))
+    get = [200, raw()]; expect((await bridge.askGate('stop')).text).toBe(GATE_TEXT.notStopped); get = [500, {}]; expect((await bridge.askGate('stop')).text).toBe(GATE_TEXT.unsureStop); get = [200, STOPPED()]; expect((await bridge.askGate('stop')).text).toBe('')
+  })
+  it('the page is told when the bridge stops answering, and when it is back', async () => {
+    answer = { gate: STOPPED() }; await bridge.info(); let before = moved; made[0].onerror(); expect([bridge.alive(), moved > before]).toEqual([false, true]); before = moved; made[0].onopen(); expect([bridge.alive() || (says({ _gate: { way: 'closed', why: 'stopped', n: 1, rev: 2, set: true } }), bridge.alive()), moved > before]).toEqual([true, true])
   })
   it('the stream’s number asks for the whole gate; a bridge in which nothing was ever set asks the owner', async () => {
     store.set(GATE_KEY, '1'); answer = raw({ rev: 7, set: false }); says({ _gate: { way: 'direct', why: null, n: 1, rev: 7, set: false } }); await vi.waitFor(() => expect(bridge.gateNow()?.rev).toBe(7))
