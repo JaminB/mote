@@ -2521,8 +2521,9 @@ mod tests {
         let code = |n: &str| &all.iter().find(|(f, ..)| f == n).unwrap().2;
         let run = body_of(code("lib.rs"), "asyncfnrun(");
         for want in [
-            "letwhy=matchsettings::port_clash(port,api_port,share_port){",
-            "None=>probe_port(port,ifresume.is_some(){5}else{1}).await,",
+            "letprobe=||probe_port(port,ifresume.is_some(){5}else{1});",
+            "letclash=settings::port_clash(port,api_port,share_port);",
+            "letwhy=may_listen(clash,gate.closed(),probe).await;",
         ] {
             assert!(run.contains(want), "{want} in run()");
         }

@@ -604,6 +604,7 @@ pub enum Act {
 ///   holds a refused tracker and that nobody else reads (an open stream holds the old handle).
 /// - In upkeep, a paused unread one for any reason but `Keep`; a running or read one later.
 /// - Once the gate opened, a running unread one too: it was given its trackers while no name could be asked for.
+///   One still checking its data later: the check would begin again.
 pub fn action(need: Reload, run: crate::store::Run, other_readers: bool, at: At) -> Act {
     use crate::store::Run;
     let reload = |yes: bool| if yes { Act::Reload } else { Act::Leave };
@@ -616,7 +617,7 @@ pub fn action(need: Reload, run: crate::store::Run, other_readers: bool, at: At)
         ),
         At::Upkeep | At::Opened if need == Reload::Keep => Act::Leave,
         At::Upkeep | At::Opened if run == Run::Paused && !other_readers => Act::Reload,
-        At::Opened if run.runs() && !other_readers => Act::Reload,
+        At::Opened if run == Run::Live && !other_readers => Act::Reload,
         At::Upkeep | At::Opened => Act::Later,
     }
 }
@@ -2433,7 +2434,7 @@ mod tests {
             (Upkeep, p,       [Leave, Leave, Reload, Later, Reload, Later]),
             (Upkeep, l,       [Leave, Leave, Later, Later, Later, Later]),
             (Upkeep, e,       [Leave, Leave, Later, Later, Later, Later]),
-            (Opened, ct,      [Leave, Leave, Reload, Later, Reload, Later]),
+            (Opened, ct,      [Leave, Leave, Later, Later, Later, Later]),
             (Opened, cf,      [Leave, Leave, Later, Later, Later, Later]),
             (Opened, p,       [Leave, Leave, Reload, Later, Reload, Later]),
             (Opened, l,       [Leave, Leave, Reload, Later, Reload, Later]),
