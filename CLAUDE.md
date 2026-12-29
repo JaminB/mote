@@ -211,7 +211,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
    or holds nothing while `gate.held` stands means closed, never direct. It is read before the engine's session is made, and that
    session has its way out from the gate alone (`session_options`, `egress/gate.rs`). A bridge without the lock, or with `--no-cache`,
-   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
+   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line.
+   A sixth is built and no route reaches it yet: the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request a
+   hash, a name, file numbers and states, and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
+   are off, off and none in every file without them, and `PUT /nearby/pairs/{pid}` refuses them (`Nearby::put_pair`): the route to come takes them only from this bridge's own computer (`own_computer`). (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -343,7 +346,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `peer_given` / `step` / `why` / `no_list` / `list_due` / `list_backoff` / `Motes::silenced` / `slowest_needed` / `geometry_of` /
    `Pull::forget_host` / `Motes::forgotten_since` / `Motes::back` in `relay_pull.rs`, the local peer's
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
-   `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
+   `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
    `remotes.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
@@ -694,6 +697,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 process against 127.0.0.1 through a cfg(test)-only scope)
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
+                wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json; nothing
+                reaches it yet (tested)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
                 meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)
@@ -2540,6 +2545,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
+* Download on another Mote (#280): only the book is there (`wants.rs`), with the cache's order for what is asked for (`cache.rs`). No route, no
+  runner and no page. The rules it keeps: `pick_evictions` clears the owner's torrents exactly as if nothing had been asked for, and what was asked
+  for on top until the whole fits; in a torrent of the owner's only the asked files go (`Go::asked_only`), and of them only the
+  pieces that lie wholly in them (`clear_lone_pieces`), so his file beside them stays whole. Whose the bytes are is kept once, per
+  torrent and file, apart from the requests (`Mark` in `wants.rs`), and every sum is worked out from it: a request can end, be trimmed or be asked again
+  without touching it, or its bytes would count as the owner's. A mark goes when the bytes are gone or the owner takes that file over (`taken_over`: kept, warmed,
+  played, changed, or the torrent added). After a time with an older bridge, a torrent whose last use is not the one noted in
+  its mark at the last save of `wants.json` is the owner's, and so is what he keeps; nothing is undone before `settle` said so. So whoever adds a torrent for a request, or moves
+  the last use of a marked one, saves the book after it. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
+  end (`CacheItem::watched`), and nothing else of the owner's, ever. **The bridge does not know that of any torrent yet**: `lastUsed` also moves when
+  a torrent is added or a mode is set, a viewing lease says that a file is open and not how far, and the library mirror's `w` is what a page said, with no way to
+  tell whether the file was downloaded again since. So `watched` is always false, and a full cache takes nothing. It needs a record of the bridge's own per file: watched to
+  the end, and nothing asked of the file since.
 * Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
   over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
   (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may

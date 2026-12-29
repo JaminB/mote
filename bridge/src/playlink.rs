@@ -612,6 +612,9 @@ impl Claimed {
             stream: true,
             via: None,
             new: true,
+            fetch: false,
+            fetch_ask: false,
+            fetch_room: None,
             back: None,
         }
     }

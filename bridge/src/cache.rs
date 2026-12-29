@@ -202,6 +202,7 @@ pub fn save_index<G>(
 }
 
 /// One cached torrent as eviction sees it.
+#[derive(Clone, Copy, Debug)]
 pub struct CacheItem<'a> {
     pub hash: &'a str,
     pub bytes: u64,
@@ -210,27 +211,257 @@ pub struct CacheItem<'a> {
     pub pinned: bool,
     /// Its data is being synced after its pause: a delete would wait for the disk under `ops`.
     pub saving: bool,
+    /// Whether another Mote asked for it (`wants.rs`).
+    pub asked: Asked,
+    /// The bridge knows for certain that its owner has watched all of it that is cached (`watched_out`).
+    /// Only `asked_room` reads it. Always false today: the bridge has no such knowledge yet.
+    #[allow(dead_code)]
+    pub watched: bool,
+}
+
+/// What of a cached torrent is there only because another Mote asked for it, and its owner has not
+/// taken it over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // no torrent is asked for yet (#280)
+pub enum Asked {
+    /// Nothing: it is the owner's.
+    No,
+    /// All of it, and nothing of it is being fetched.
+    Done,
+    /// All of it, still being fetched. `at`: when it was asked for.
+    Running { at: u64 },
+    /// So many `bytes` of a torrent of the owner's; so many of them `alone`, in files that hold nothing of the
+    /// owner's and can go by themselves. `run`: when it was asked for, while something of it is being fetched.
+    Part {
+        bytes: u64,
+        alone: u64,
+        run: Option<u64>,
+    },
+}
+
+/// What is to leave the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Go {
+    pub hash: String,
+    /// Only the files that another Mote asked for, and of them only the pieces that lie wholly in them
+    /// (`clear_lone_pieces`); the owner's in the torrent stay whole.
+    pub asked_only: bool,
+}
+
+impl CacheItem<'_> {
+    /// Nothing in it is the owner's.
+    fn all_asked(&self) -> bool {
+        matches!(self.asked, Asked::Done | Asked::Running { .. })
+    }
+
+    /// The owner's bytes.
+    fn own(&self) -> u64 {
+        match self.asked {
+            Asked::No => self.bytes,
+            Asked::Part { bytes, .. } => self.bytes.saturating_sub(bytes),
+            Asked::Done | Asked::Running { .. } => 0,
+        }
+    }
+
+    /// What goes when only what was asked for goes. 0: nothing can.
+    fn frees(&self) -> u64 {
+        match self.asked {
+            Asked::No => 0,
+            Asked::Part { alone, .. } => alone.min(self.bytes),
+            Asked::Done | Asked::Running { .. } => self.bytes,
+        }
+    }
+
+    /// When it was asked for, while it is being fetched.
+    fn runs(&self) -> Option<u64> {
+        match self.asked {
+            Asked::Running { at } => Some(at),
+            Asked::Part { run, .. } => run,
+            Asked::No | Asked::Done => None,
+        }
+    }
+
+    fn go(&self) -> Go {
+        Go {
+            hash: self.hash.to_string(),
+            asked_only: !self.all_asked(),
+        }
+    }
+}
+
+/// What goes so that the cache fits its limit. The owner's torrents go exactly as if nobody had asked for
+/// anything (`pick_owners`, by the owner's own bytes). What was asked for goes until the whole fits: first
+/// what is finished, least recently used first, then what is still being fetched, newest first. Of a torrent that is
+/// partly the owner's, only the asked files go (`Go::asked_only`), as far as they hold nothing of the owner's.
+/// The caller makes `pinned` from `unasked` files, or a request would pin a torrent and a newer one of the
+/// owner's would go in its place; for the same reason a request never changes `last_used`.
+/// What an asked download may clear of the owner's is decided once, before it starts: `asked_room`.
+pub fn pick_evictions(items: &[CacheItem], limit: u64) -> Vec<Go> {
+    let own: Vec<CacheItem> = items
+        .iter()
+        .filter(|i| !i.all_asked())
+        .map(|i| CacheItem {
+            bytes: i.own(),
+            ..*i
+        })
+        .collect();
+    let (out, turn) = pick_owners(&own, limit);
+    let all = |h: &str| Go {
+        hash: h.to_string(),
+        asked_only: false,
+    };
+    let mut out: Vec<Go> = out.into_iter().map(all).collect();
+    let mut asked: Vec<&CacheItem> = items
+        .iter()
+        .filter(|i| i.frees() > 0 && !i.pinned && !turn.contains(&i.hash))
+        .collect();
+    let mut total = items
+        .iter()
+        .filter(|i| !turn.contains(&i.hash))
+        .map(|i| u128::from(i.bytes))
+        .sum::<u128>();
+    asked.sort_by_key(|i| match i.runs() {
+        Some(at) => (1, u64::MAX - at, i.hash),
+        None => (0, i.last_used, i.hash),
+    });
+    for i in asked {
+        if total <= u128::from(limit) {
+            break;
+        }
+        total -= u128::from(i.frees());
+        if !i.saving {
+            out.push(i.go());
+        }
+    }
+    out
+}
+
+/// The files of a torrent as they would be without the requests of other Motes: what those made warm
+/// (`made_warm`) was `stream` before. So being fetched for another Mote pins nothing; being watched, kept,
+/// read, checked or copied still does.
+#[allow(dead_code)] // no torrent is asked for yet (#280)
+pub fn unasked(files: &[FileView], made_warm: &[u32]) -> Vec<FileView> {
+    let mut out = files.to_vec();
+    for i in made_warm {
+        if let Some(f) = out.get_mut(*i as usize).filter(|f| f.mode == Mode::Warm) {
+            f.mode = Mode::Stream;
+        }
+    }
+    out
+}
+
+/// May an asked download clear this torrent of the owner's? Only when everything cached of it is known to be
+/// watched to its end (`whole`, per file), and nothing in it is held, watched, shown next or to be kept.
+/// `have`: the cached bytes per file. Whatever is not known, a missing entry too, means no.
+#[allow(dead_code)] // nothing tells the bridge what was watched yet
+pub fn watched_out(files: &[FileView], have: &[u64], whole: &[bool]) -> bool {
+    let mut any = false;
+    for (i, f) in files.iter().enumerate() {
+        if f.active || f.next || f.hold != Hold::None {
+            return false;
+        }
+        if f.kept || have.get(i) == Some(&0) {
+            continue;
+        }
+        if f.mode == Mode::Keep || have.get(i).is_none() || whole.get(i) != Some(&true) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// What stays free on the cache's disk beside everything asked for.
+#[allow(dead_code)]
+pub const DISK_MARGIN: u64 = 2 << 30;
+
+/// What one asked download needs, beside what is there and what is on its way.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct Need<'a> {
+    /// Its own torrent: never cleared for itself.
+    pub hash: &'a str,
+    /// What it adds to the cache, and what it still has to write to the disk.
+    pub adds: u64,
+    pub writes: u64,
+    /// The asked bytes that cannot be cleared now: those of torrents still being fetched, at their full size, and
+    /// those in files that the owner had a part of.
+    pub asked_fixed: u64,
+    /// What the owner's own downloads still have to fetch, and the asked ones.
+    pub own_coming: u64,
+    pub asked_coming: u64,
+    pub limit: u64,
+    /// `None`: not known, which refuses nothing.
+    pub disk_free: Option<u64>,
+}
+
+/// Is there room for an asked download? -> what must be cleared before it starts (often nothing); `None`: no
+/// room, and nothing is cleared. Finished asked downloads go first (in a torrent of the owner's only the asked files),
+/// then the owner's torrents that are known to be watched, both least recently used first, and no more than needed.
+/// Nothing else of the owner's ever goes for it. One whose data is still being synced is counted, but not named: a
+/// delete would wait for the disk under `ops`.
+#[allow(dead_code)]
+pub fn asked_room(items: &[CacheItem], n: &Need) -> Option<Vec<Go>> {
+    let done = |i: &CacheItem| i.runs().is_none() && i.frees() > 0;
+    // wide enough that no sum is cut: something would be cleared from a sum that is too small
+    let sum = |v: &[u64]| v.iter().map(|b| u128::from(*b)).sum::<u128>();
+    let mut total = items
+        .iter()
+        // the asked rest is in `asked_fixed`
+        .map(|i| u128::from(i.own()) + if done(i) { u128::from(i.frees()) } else { 0 })
+        .sum::<u128>()
+        + sum(&[n.asked_fixed, n.own_coming, n.adds]);
+    let mut free = n.disk_free.map(u128::from);
+    let coming = sum(&[n.own_coming, n.asked_coming, n.writes, DISK_MARGIN]);
+    let fits = |total: u128, free: Option<u128>| {
+        total <= u128::from(n.limit) && free.is_none_or(|d| n.writes == 0 || d >= coming)
+    };
+    let mut may: Vec<&CacheItem> = items
+        .iter()
+        .filter(|i| i.hash != n.hash && i.bytes > 0 && !i.pinned && !i.saving)
+        .filter(|i| done(i) || (i.asked == Asked::No && i.watched))
+        .collect();
+    may.sort_by_key(|i| (i.asked == Asked::No, i.last_used, i.hash));
+    let mut may = may.into_iter();
+    let mut out = Vec::new();
+    while !fits(total, free) {
+        let i = may.next()?;
+        let bytes = u128::from(if i.asked == Asked::No {
+            i.bytes
+        } else {
+            i.frees()
+        });
+        total -= bytes;
+        free = free.map(|d| d + bytes);
+        out.push(Go {
+            asked_only: i.asked != Asked::No && !i.all_asked(),
+            ..i.go()
+        });
+    }
+    Some(out)
 }
 
 /// Least recently used first, skipping pinned items, until the total fits the limit.
 /// Ties break by hash so the choice is stable. One that is `saving` keeps its turn, and its bytes
 /// count as freed, but it is not in the answer: it goes in a later tick, once its save ended, and no
 /// newer one goes in its place.
-pub fn pick_evictions<'a>(items: &[CacheItem<'a>], limit: u64) -> Vec<&'a str> {
+/// -> what goes now, and all whose turn it is, the `saving` ones too
+fn pick_owners<'a>(items: &[CacheItem<'a>], limit: u64) -> (Vec<&'a str>, Vec<&'a str>) {
     let mut total: u64 = items.iter().map(|i| i.bytes).sum();
     let mut c: Vec<&CacheItem> = items.iter().filter(|i| !i.pinned).collect();
     c.sort_by(|a, b| a.last_used.cmp(&b.last_used).then(a.hash.cmp(b.hash)));
-    let mut out = Vec::new();
+    let (mut out, mut turn) = (Vec::new(), Vec::new());
     for i in c {
         if total <= limit {
             break;
         }
         total -= i.bytes;
+        turn.push(i.hash);
         if !i.saving {
             out.push(i.hash);
         }
     }
-    out
+    (out, turn)
 }
 
 /// Byte ranges `[start, end)` of a file whose pieces are verified on disk, merged.
@@ -347,6 +578,75 @@ pub fn clear_file_pieces(
             *b &= !(0x80u8 >> (p % 8));
         }
     }
+}
+
+/// The pieces that hold bytes of `[start, end)` and of nothing else in the torrent.
+fn lone_pieces(piece_len: u64, total_len: u64, start: u64, end: u64) -> std::ops::Range<u64> {
+    let end = end.min(total_len);
+    if piece_len == 0 || start >= end {
+        return 0..0;
+    }
+    let last = if end == total_len {
+        end.div_ceil(piece_len) // the torrent's last piece is a short one
+    } else {
+        end / piece_len
+    };
+    let first = start.div_ceil(piece_len);
+    first..last.max(first)
+}
+
+/// How much of each file is here in pieces that hold nothing of another file (`wants::Details::alone`).
+#[allow(dead_code)] // no torrent is asked for yet (#280)
+pub fn alone_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u64)]) -> Vec<u64> {
+    let of = |&(off, len): &(u64, u64)| {
+        let p = lone_pieces(piece_len, total_len, off, off.saturating_add(len));
+        let at = p.start.saturating_mul(piece_len);
+        let end = p.end.saturating_mul(piece_len).min(total_len);
+        let ranges = file_ranges(have, piece_len, total_len, at, end.saturating_sub(at));
+        ranges.iter().map(|(s, e)| e - s).sum()
+    };
+    files.iter().map(of).collect()
+}
+
+/// Clears in `have` the pieces that lie wholly in the files `clear` (`wants::Undo::clear`), taken together: one that
+/// any other file has a part of stays, on the disk too, so what was whole beside them is whole after it. The
+/// opposite of `clear_file_pieces`. `files`: every file's (offset in the torrent, length), in its order.
+/// -> the byte ranges of the torrent that went
+#[allow(dead_code)] // no torrent is asked for yet (#280)
+pub fn clear_lone_pieces(
+    have: &mut [u8],
+    piece_len: u64,
+    total_len: u64,
+    files: &[(u64, u64)],
+    clear: &[u32],
+) -> Vec<(u64, u64)> {
+    let go: std::collections::BTreeSet<u32> = clear.iter().copied().collect();
+    // files that lie next to each other share their pieces with nobody else
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &(off, len) in go.iter().filter_map(|i| files.get(*i as usize)) {
+        let end = off.saturating_add(len);
+        match runs.last_mut().filter(|r| r.1 == off) {
+            Some(r) => r.1 = end,
+            None => runs.push((off, end)),
+        }
+    }
+    let mut out = Vec::new();
+    for (start, end) in runs {
+        let pieces = lone_pieces(piece_len, total_len, start, end);
+        if pieces.is_empty() {
+            continue;
+        }
+        out.push((
+            pieces.start * piece_len,
+            (pieces.end * piece_len).min(total_len),
+        ));
+        for p in pieces {
+            if let Some(b) = have.get_mut((p / 8) as usize) {
+                *b &= !(0x80u8 >> (p % 8));
+            }
+        }
+    }
+    out
 }
 
 /// What the cache knows about one file when deciding what to fetch.
@@ -755,6 +1055,8 @@ mod tests {
             last_used,
             pinned,
             saving: false,
+            asked: Asked::No,
+            watched: false,
         };
         let items = [
             it("a", 10, 100, false),
@@ -762,17 +1064,17 @@ mod tests {
             it("c", 10, 70, false),
             it("d", 10, 200, false),
         ];
-        assert!(pick_evictions(&items, 40).is_empty(), "fits");
-        assert_eq!(pick_evictions(&items, 30), vec!["c"], "oldest unpinned");
-        assert_eq!(pick_evictions(&items, 15), vec!["c", "a", "d"]);
+        assert!(names(&items, 40).is_empty(), "fits");
+        assert_eq!(names(&items, 30), vec!["c"], "oldest unpinned");
+        assert_eq!(names(&items, 15), vec!["c", "a", "d"]);
         assert_eq!(
-            pick_evictions(&items, 0),
+            names(&items, 0),
             vec!["c", "a", "d"],
             "pinned survives even over the limit"
         );
         let tie = [it("z", 5, 1, false), it("y", 5, 1, false)];
-        assert_eq!(pick_evictions(&tie, 5), vec!["y"]);
-        assert!(pick_evictions(&[], 0).is_empty());
+        assert_eq!(names(&tie, 5), vec!["y"]);
+        assert!(names(&[], 0).is_empty());
         // the oldest is being synced: it waits, and no newer one goes for it
         let mut items = [
             it("a", 10, 100, false),
@@ -780,8 +1082,496 @@ mod tests {
             it("c", 10, 70, false),
         ];
         items[1].saving = true;
-        assert!(pick_evictions(&items, 20).is_empty());
-        assert_eq!(pick_evictions(&items, 10), vec!["c"], "still too much");
+        assert!(names(&items, 20).is_empty());
+        assert_eq!(names(&items, 10), vec!["c"], "still too much");
+    }
+
+    // ---- what other Motes asked for ----
+
+    /// A season of three episodes of 25 bytes in pieces of 10: 0-24, 25-49, 50-74, so the third piece is shared by
+    /// the first two, and the last one is short.
+    #[test]
+    fn only_pieces_that_lie_wholly_in_the_cleared_files_go() {
+        const EP: [(u64, u64); 3] = [(0, 25), (25, 25), (50, 25)];
+        let after = |files: &[(u64, u64)], total, clear: &[u32]| {
+            let mut have = vec![0xff];
+            let went = clear_lone_pieces(&mut have, 10, total, files, clear);
+            let mut gone: Vec<u64> = went
+                .iter()
+                .flat_map(|(s, e)| s / 10..e.div_ceil(10))
+                .collect();
+            gone.retain(|p| p * 10 < total);
+            let bits = (0..total.div_ceil(10)).filter(|p| have[0] & (0x80 >> p) == 0);
+            assert_eq!(gone, bits.collect::<Vec<_>>(), "the ranges are the pieces");
+            (gone, file_have(&have, 10, total, files))
+        };
+        assert_eq!(
+            after(&EP, 75, &[1]),
+            (vec![3, 4], vec![25, 5, 25]),
+            "the middle"
+        );
+        assert_eq!(
+            after(&EP, 75, &[0]),
+            (vec![0, 1], vec![5, 25, 25]),
+            "the first"
+        );
+        let last = (vec![5, 6, 7], vec![25, 25, 0]);
+        assert_eq!(after(&EP, 75, &[2]), last, "the last, with the short piece");
+        // two that lie together have the piece between them for themselves, in any order, named twice
+        let two = (vec![0, 1, 2, 3, 4], vec![0, 0, 25]);
+        assert_eq!(after(&EP, 75, &[1, 0, 1]), two);
+        assert_eq!(
+            after(&EP, 75, &[0, 2]).0,
+            [0, 1, 5, 6, 7],
+            "not the second's"
+        );
+        assert_eq!(after(&EP, 75, &[0, 1, 2]).1, [0, 0, 0]);
+        // shared at both ends; files inside one piece; exactly one piece; an empty file between
+        let odd = [
+            (0, 14),
+            (14, 22),
+            (36, 2),
+            (38, 2),
+            (40, 10),
+            (50, 0),
+            (50, 10),
+        ];
+        assert_eq!(after(&odd, 60, &[1]).0, [2]);
+        assert_eq!(after(&odd, 60, &[2]).0, [0; 0], "no piece of its own");
+        assert_eq!(after(&odd, 60, &[2, 3]).0, [0; 0]);
+        assert_eq!(after(&odd, 60, &[1, 2, 3]).0, [2, 3]);
+        assert_eq!(after(&odd, 60, &[4]).0, [4]);
+        assert_eq!(after(&odd, 60, &[4, 6]).0, [4, 5]);
+        assert_eq!(after(&odd, 60, &[5, 9]).0, [0; 0], "empty, and none");
+        // whatever is cleared, no other file loses a byte
+        for mix in 0..1u32 << odd.len() {
+            let clear: Vec<u32> = (0..odd.len() as u32)
+                .filter(|i| mix >> i & 1 == 1)
+                .collect();
+            let (_, left) = after(&odd, 60, &clear);
+            for (i, (_, len)) in odd.iter().enumerate() {
+                assert!(clear.contains(&(i as u32)) || left[i] == *len);
+            }
+        }
+        assert!(clear_lone_pieces(&mut [0xff], 0, 75, &EP, &[1]).is_empty());
+        clear_lone_pieces(&mut [], 10, 75, &EP, &[1]);
+    }
+
+    #[test]
+    fn what_came_with_a_neighbour_is_not_a_files_own() {
+        const EP: [(u64, u64); 3] = [(0, 25), (25, 25), (50, 25)];
+        let alone = |have: u8| alone_have(&[have], 10, 75, &EP);
+        assert_eq!(alone(0xff), [20, 20, 25]);
+        // only the first episode was fetched: the second "has" 5 bytes of its last piece
+        assert_eq!(file_have(&[0b1110_0000], 10, 75, &EP), [25, 5, 0]);
+        assert_eq!(alone(0b1110_0000), [20, 0, 0]);
+        assert_eq!(alone(0b0001_0001), [0, 10, 5]);
+        assert_eq!(alone_have(&[0xff], 10, 10, &[(0, 4), (4, 6)]), [0, 0]);
+        assert_eq!(alone_have(&[0xff], 0, 75, &EP), [0, 0, 0]);
+    }
+
+    fn item(hash: &'static str, bytes: u64, last_used: u64, asked: Asked) -> CacheItem<'static> {
+        CacheItem {
+            hash,
+            bytes,
+            last_used,
+            pinned: false,
+            saving: false,
+            asked,
+            watched: false,
+        }
+    }
+
+    /// The pick, where only whole torrents go.
+    fn names(items: &[CacheItem], limit: u64) -> Vec<String> {
+        let go = pick_evictions(items, limit).into_iter();
+        go.inspect(|g| assert!(!g.asked_only))
+            .map(|g| g.hash)
+            .collect()
+    }
+
+    fn go(hash: &str, asked_only: bool) -> Go {
+        Go {
+            hash: hash.into(),
+            asked_only,
+        }
+    }
+
+    /// The same for `asked_room`.
+    fn room_names(items: &[CacheItem], n: &Need) -> Option<Vec<String>> {
+        let go = asked_room(items, n)?.into_iter();
+        Some(
+            go.inspect(|g| assert!(!g.asked_only))
+                .map(|g| g.hash)
+                .collect(),
+        )
+    }
+
+    /// `pick_evictions` as it was before anything could be asked for.
+    fn before<'a>(items: &[CacheItem<'a>], limit: u64) -> Vec<&'a str> {
+        let mut total: u64 = items.iter().map(|i| i.bytes).sum();
+        let mut c: Vec<&CacheItem> = items.iter().filter(|i| !i.pinned).collect();
+        c.sort_by(|a, b| a.last_used.cmp(&b.last_used).then(a.hash.cmp(b.hash)));
+        let mut out = Vec::new();
+        for i in c {
+            if total <= limit {
+                break;
+            }
+            total -= i.bytes;
+            if !i.saving {
+                out.push(i.hash);
+            }
+        }
+        out
+    }
+
+    /// Every mix of up to six torrents, each one of nine kinds, at several limits.
+    fn every_mix(mut look: impl FnMut(&[CacheItem<'static>], u64)) {
+        const HASH: [&str; 6] = ["d", "a", "f", "b", "e", "c"];
+        const BYTES: [u64; 6] = [7, 20, 3, 11, 5, 16];
+        const USED: [u64; 6] = [3, 1, 4, 1, 5, 2];
+        for n in 0..=6u32 {
+            for mix in 0..9usize.pow(n) {
+                let mut items = [item("", 0, 0, Asked::No); 6];
+                for (k, i) in items.iter_mut().enumerate().take(n as usize) {
+                    let kind = mix / 9usize.pow(k as u32) % 9;
+                    let asked = match kind {
+                        0..=3 => Asked::No,
+                        4 => Asked::Part {
+                            bytes: BYTES[k] - 2,
+                            alone: BYTES[k] - 2 - k as u64 % 2,
+                            run: (k == 2 || k == 3).then_some(USED[k]),
+                        },
+                        5 | 6 => Asked::Done,
+                        _ => Asked::Running { at: USED[k] },
+                    };
+                    *i = CacheItem {
+                        pinned: matches!(kind, 1 | 6 | 8),
+                        saving: kind == 2,
+                        watched: matches!(kind, 1 | 3 | 4),
+                        ..item(HASH[k], BYTES[k], USED[k], asked)
+                    };
+                }
+                for limit in [0, 9, 25] {
+                    look(&items[..n as usize], limit);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_asked_item_never_makes_an_owners_item_go() {
+        every_mix(|items, limit| {
+            let own: Vec<CacheItem> = items
+                .iter()
+                .filter_map(|i| match i.asked {
+                    Asked::No => Some(*i),
+                    Asked::Part { bytes, .. } => Some(CacheItem {
+                        bytes: i.bytes - bytes,
+                        asked: Asked::No,
+                        ..*i
+                    }),
+                    _ => None,
+                })
+                .collect();
+            let got = pick_evictions(items, limit);
+            let whole = |i: &CacheItem| got.contains(&go(i.hash, false));
+            let part = |i: &CacheItem| got.contains(&go(i.hash, true));
+            let of_own: Vec<&str> = got
+                .iter()
+                .filter(|g| !g.asked_only && own.iter().any(|o| o.hash == g.hash))
+                .map(|g| g.hash.as_str())
+                .collect();
+            assert_eq!(of_own, before(&own, limit));
+            // and what was asked for goes until the whole fits, as far as it can
+            let left: u64 = items
+                .iter()
+                .filter(|i| !whole(i) && !i.saving)
+                .map(|i| i.bytes - if part(i) { i.frees() } else { 0 })
+                .sum();
+            let more = items
+                .iter()
+                .any(|i| i.frees() > 0 && !i.pinned && !whole(i) && !part(i));
+            for i in items.iter().filter(|i| part(i)) {
+                assert!(!i.pinned && !whole(i) && !i.all_asked() && i.frees() > 0);
+            }
+            assert!(left <= limit || !more, "over the limit beside an asked one");
+        });
+    }
+
+    #[test]
+    fn without_asked_items_the_pick_is_todays() {
+        every_mix(|items, limit| {
+            if items.iter().all(|i| i.asked == Asked::No) {
+                assert_eq!(names(items, limit), before(items, limit));
+            }
+        });
+    }
+
+    #[test]
+    fn finished_asked_goes_before_running_asked() {
+        let items = [
+            item("run", 10, 1, Asked::Running { at: 1 }),
+            item("new", 10, 9, Asked::Done),
+            item("old", 10, 5, Asked::Done),
+            item("own", 10, 0, Asked::No),
+        ];
+        assert!(names(&items, 40).is_empty());
+        assert_eq!(names(&items, 39), ["old"], "least recently used");
+        assert_eq!(names(&items, 10), ["old", "new", "run"]);
+        assert_eq!(names(&items, 9), ["own", "old", "new", "run"]);
+    }
+
+    #[test]
+    fn running_asked_goes_newest_first() {
+        let items = [
+            item("first", 10, 9, Asked::Running { at: 1 }),
+            item("third", 10, 1, Asked::Running { at: 3 }),
+            item("second", 10, 5, Asked::Running { at: 2 }),
+        ];
+        assert_eq!(names(&items, 20), ["third"]);
+        assert_eq!(names(&items, 0), ["third", "second", "first"]);
+    }
+
+    #[test]
+    fn the_asked_files_of_an_owners_torrent_go_first_and_alone() {
+        let part = |bytes, alone, run| Asked::Part { bytes, alone, run };
+        // 20 of his and 80 asked for in one torrent, then 80 more of his
+        let items = [
+            item("mixed", 100, 1, part(80, 80, None)),
+            item("own", 80, 2, Asked::No),
+        ];
+        assert_eq!(pick_evictions(&items, 100), [go("mixed", true)]);
+        assert!(pick_evictions(&items, 180).is_empty());
+        let his = [go("mixed", false)];
+        assert_eq!(
+            pick_evictions(&items, 99),
+            his,
+            "then his own, oldest first"
+        );
+        // in the order of what was asked for, and one that runs last
+        let items = [
+            item("mixed", 44, 5, part(40, 40, None)),
+            item("run", 14, 1, part(10, 10, Some(1))),
+            item("asked", 10, 3, Asked::Done),
+        ];
+        let all = [go("asked", false), go("mixed", true), go("run", true)];
+        assert_eq!(pick_evictions(&items, 67), all[..1]);
+        assert_eq!(pick_evictions(&items, 57), all[..2]);
+        assert_eq!(pick_evictions(&items, 8), all);
+        // files with something of the owner's in them do not go alone
+        let held = [item("mixed", 44, 1, part(40, 0, None))];
+        assert!(pick_evictions(&held, 4).is_empty());
+        // nor one that is in use or still being written
+        let mut one = [item("mixed", 44, 1, part(40, 40, None))];
+        one[0].saving = true;
+        assert!(pick_evictions(&one, 4).is_empty());
+        (one[0].saving, one[0].pinned) = (false, true);
+        assert!(pick_evictions(&one, 4).is_empty());
+        // a wrong count never wraps
+        let odd = [item("mixed", 4, 1, part(u64::MAX, u64::MAX, None))];
+        assert_eq!(pick_evictions(&odd, 0), [go("mixed", true)]);
+    }
+
+    #[test]
+    fn being_warmed_does_not_pin_an_asked_item() {
+        let files = [
+            fv(Mode::Warm, false, false, false),
+            fv(Mode::Stream, false, false, false),
+        ];
+        assert!(pinned(&files));
+        assert!(!pinned(&unasked(&files, &[0, 7])));
+        assert!(pinned(&unasked(&files, &[1])), "the owner warms it");
+    }
+
+    #[test]
+    fn a_read_a_check_and_a_keep_copy_still_pin_it() {
+        let watched = [fv(Mode::Warm, false, false, true)];
+        assert!(pinned(&unasked(&watched, &[0])), "being watched");
+        let keep = [fv(Mode::Keep, false, false, false)];
+        assert!(pinned(&unasked(&keep, &[0])), "being kept");
+        for k in 0..4 {
+            assert!(evict_pinned(k == 0, false, k == 1, k == 2, k == 3));
+        }
+        let mut items = [item("a", 10, 1, Asked::Done)];
+        items[0].pinned = true;
+        assert!(pick_evictions(&items, 0).is_empty());
+    }
+
+    fn need(adds: u64, limit: u64) -> Need<'static> {
+        Need {
+            hash: "this",
+            adds,
+            writes: adds,
+            asked_fixed: 0,
+            own_coming: 0,
+            asked_coming: 0,
+            limit,
+            disk_free: None,
+        }
+    }
+
+    #[test]
+    fn asked_room_never_counts_on_what_the_owner_may_still_want() {
+        every_mix(|items, limit| {
+            let Some(go) = asked_room(items, &need(4, limit)) else {
+                return;
+            };
+            let of = |i: &CacheItem| go.iter().find(|g| g.hash == i.hash).map(|g| g.asked_only);
+            for i in items.iter().filter(|i| of(i).is_some()) {
+                assert!(!i.pinned && !i.saving, "in use");
+                assert!(i.runs().is_none());
+                assert!(of(i) == Some(!i.all_asked()) || (i.asked == Asked::No && i.watched));
+            }
+            let left: u64 = items
+                .iter()
+                .map(|i| match of(i) {
+                    Some(false) => 0,
+                    None if i.runs().is_none() => i.own() + i.frees(),
+                    _ => i.own(),
+                })
+                .sum();
+            assert!(left + 4 <= limit, "and then it fits");
+        });
+    }
+
+    #[test]
+    fn a_cache_full_of_what_was_not_watched_has_no_room() {
+        let mut items = [item("old", 50, 1, Asked::No), item("new", 50, 2, Asked::No)];
+        assert_eq!(room_names(&items, &need(1, 100)), None);
+        items[1].watched = true;
+        assert_eq!(room_names(&items, &need(1, 100)), Some(vec!["new".into()]));
+        assert_eq!(
+            room_names(&items, &need(51, 100)),
+            None,
+            "not enough: nothing is cleared for nothing"
+        );
+        items[1].pinned = true;
+        assert_eq!(room_names(&items, &need(1, 100)), None, "watched again now");
+    }
+
+    #[test]
+    fn asked_room_clears_finished_asked_first_then_the_oldest_watched_and_no_more_than_needed() {
+        let mut items = [
+            item("late", 10, 7, Asked::No),
+            item("early", 10, 3, Asked::No),
+            item("asked", 10, 9, Asked::Done),
+            item(
+                "mixed",
+                10,
+                10,
+                Asked::Part {
+                    bytes: 5,
+                    alone: 3,
+                    run: None,
+                },
+            ),
+            item("this", 10, 1, Asked::No),
+        ];
+        for i in &mut items {
+            i.watched = true;
+        }
+        let own = 48; // 2 of `mixed` are asked for but cannot go alone: they come with `asked_fixed`
+        let all = [
+            go("asked", false),
+            go("mixed", true),
+            go("early", false),
+            go("late", false),
+        ];
+        let first = |n: usize| Some(all[..n].to_vec());
+        let room = |limit| asked_room(&items, &need(5, limit));
+        assert_eq!(room(own + 5), first(0));
+        assert_eq!(room(own + 4), first(1));
+        assert_eq!(room(own - 6), first(2));
+        assert_eq!(room(own - 9), first(3));
+        assert_eq!(room(own - 28), first(4));
+        assert_eq!(room(own - 29), None, "never what is his, never itself");
+        // one still being synced counts, but a delete of it would wait for the disk
+        let mut one = [item("asked", 10, 9, Asked::Done)];
+        one[0].saving = true;
+        assert_eq!(asked_room(&one, &need(5, 15)), Some(vec![]));
+        assert_eq!(asked_room(&one, &need(5, 14)), None);
+    }
+
+    #[test]
+    fn two_asked_cannot_together_overrun() {
+        let items = [item("runs", 1, 1, Asked::Running { at: 1 })];
+        let n = Need {
+            asked_fixed: 60, // `runs`, whole
+            asked_coming: 59,
+            ..need(40, 100)
+        };
+        assert_eq!(room_names(&items, &n), Some(vec![]));
+        assert_eq!(room_names(&items, &Need { adds: 41, ..n }), None);
+        assert_eq!(room_names(&items, &Need { own_coming: 1, ..n }), None);
+    }
+
+    #[test]
+    fn asked_room_keeps_the_disks_margin() {
+        let n = |free| Need {
+            own_coming: 3,
+            asked_coming: 2,
+            disk_free: Some(free),
+            ..need(10, 100)
+        };
+        assert_eq!(room_names(&[], &n(DISK_MARGIN + 15)), Some(vec![]));
+        assert_eq!(room_names(&[], &n(DISK_MARGIN + 14)), None);
+        let done = [item("asked", 1, 1, Asked::Done)];
+        assert_eq!(
+            room_names(&done, &n(DISK_MARGIN + 14)),
+            Some(vec!["asked".into()]),
+            "a finished asked one makes room on the disk too"
+        );
+        let all_there = Need { writes: 0, ..n(0) };
+        assert_eq!(room_names(&[], &all_there), Some(vec![]), "writes nothing");
+    }
+
+    #[test]
+    fn an_unknown_disk_refuses_nothing() {
+        assert_eq!(room_names(&[], &need(100, 100)), Some(vec![]));
+    }
+
+    #[test]
+    fn asked_room_never_wraps() {
+        let m = u64::MAX;
+        let items = [item("a", m, 1, Asked::No), item("b", m, 1, Asked::Done)];
+        let n = Need {
+            asked_fixed: m,
+            own_coming: m,
+            asked_coming: m,
+            disk_free: Some(m - 1),
+            ..need(m, m - 1)
+        };
+        assert_eq!(asked_room(&items, &n), None);
+    }
+
+    #[test]
+    fn only_what_is_known_to_be_watched_may_go() {
+        let done = fv(Mode::Warm, true, false, false);
+        let two = [done, done];
+        assert!(watched_out(&two, &[5, 5], &[true, true]));
+        assert!(!watched_out(&two, &[5, 5], &[true, false]), "one was not");
+        assert!(!watched_out(&two, &[5, 5], &[true]), "not known");
+        assert!(!watched_out(&two, &[5], &[true, true]), "bytes not known");
+        assert!(watched_out(&two, &[5, 0], &[true, false]), "not there");
+        assert!(!watched_out(&two, &[0, 0], &[true, true]), "nothing there");
+        assert!(!watched_out(&[], &[], &[]));
+        let not = |f: FileView| assert!(!watched_out(&[done, f], &[5, 5], &[true, true]));
+        not(FileView {
+            active: true,
+            ..done
+        });
+        not(FileView { next: true, ..done });
+        not(FileView {
+            hold: Hold::Stopped,
+            ..done
+        });
+        not(fv(Mode::Keep, true, false, false));
+        let kept = fv(Mode::Keep, true, true, false);
+        assert!(
+            watched_out(&[done, kept], &[5, 5], &[true, false]),
+            "a kept file is not in the cache"
+        );
     }
 
     #[test]

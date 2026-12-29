@@ -560,9 +560,14 @@ fn hidden_char(c: char) -> bool {
 /// A computer's name: control, zero-width and text-direction characters removed, at most 32
 /// characters.
 pub fn clean_name(s: &str) -> String {
+    clean_text(s, 32)
+}
+
+/// The same for any text of a stranger's, at most `max` characters.
+pub fn clean_text(s: &str, max: usize) -> String {
     s.chars()
         .filter(|c| !c.is_control() && !hidden_char(*c))
-        .take(32)
+        .take(max)
         .collect::<String>()
         .trim()
         .to_string()

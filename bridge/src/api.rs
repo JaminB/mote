@@ -5737,6 +5737,9 @@ mod tests {
             stream: false,
             via: None,
             new: false,
+            fetch: false,
+            fetch_ask: false,
+            fetch_room: None,
             back: None,
         };
         let data = Data {
@@ -5806,6 +5809,9 @@ mod tests {
             stream: true,
             via: Some(link),
             new: false,
+            fetch: false,
+            fetch_ask: false,
+            fetch_room: None,
             back: None,
         };
         for i in 0..crate::playlink::MAX_PLAYS {
@@ -5891,6 +5897,9 @@ mod tests {
                 stream: true,
                 via: None,
                 new: false,
+                fetch: false,
+                fetch_ask: false,
+                fetch_room: None,
                 back: None,
             }],
             ..Data::default()
@@ -6157,11 +6166,13 @@ mod tests {
                 last_used: 0,
                 pinned,
                 saving: false,
+                asked: crate::cache::Asked::No,
+                watched: false,
             };
             let mut items: Vec<_> = old.iter().map(|h| item(h, 1_000, false)).collect();
             items.push(item("new", new, true));
             let go = crate::cache::pick_evictions(&items, app.store.limit());
-            old.retain(|h| !go.contains(h));
+            old.retain(|h| !go.iter().any(|g| g.hash == *h));
         }
         assert_eq!((new, old.len()), (2_000, 10), "room for the new one only");
         assert_eq!(app.store.limit(), 12_000 * MB);

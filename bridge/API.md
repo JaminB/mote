@@ -2412,6 +2412,9 @@ Exactly `{"stream": bool}` (else `400`): let this allowed bridge stream from thi
 Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like `GET`. In `nearby.json` a pair carries
 `"stream"`; a file without it (before 0.9) loads with it off, and a 0.8 bridge ignores it and drops it on its next save
 (so streaming is off again, never on).
+A pair also carries `"fetch"`, `"fetchAsk"` and `"fetchRoom"` from 0.11 on (may it ask this bridge to download, with a question each time, at most
+how many bytes): off, off and none in a file without them, changed by no route yet, and dropped by an older bridge in the same way.
+One that cannot be read turns `fetch` off for that pair, and the pair stays.
 
 Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
 
@@ -2549,6 +2552,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
+<data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"marks":{…}},
+                               the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>. No route writes it yet
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
                                "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to
                                trackers.json.tmp then renamed); read strictly, every entry checked again; one that
