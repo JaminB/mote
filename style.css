@@ -1627,6 +1627,26 @@ p.hline { margin-bottom: 0; }
 .gmark[data-is="stopped"] { color: var(--text); }
 .gmark[data-is="stopped"] .gglyph { border-color: var(--warn); background: var(--warn); }
 @media (forced-colors: active) { .gmark[data-is="stopped"] .gglyph { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; } }
+/* networks (js/netsettings.js): the mark, the rows under "this mote", the sign-in */
+.nglyph { width: 11px; height: 10px; flex: none; background: var(--faint); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.nmark[data-is="on"] .nglyph { background: var(--accent); }
+.nmark[data-is="stopped"] .nglyph { background: var(--warn); }
+@media (forced-colors: active) { .nglyph { forced-color-adjust: none; background: CanvasText; } }
+.nets { margin-top: var(--s5); outline: none; }
+.nets .use { grid-template-columns: minmax(0, 1fr); }
+.ustate.stopped b { color: var(--warn); }
+.nets .ustate { overflow-wrap: anywhere; }
+.netform h3 { text-transform: none; }
+.netform p, .netform p.gate-msg { margin: 0 0 var(--s3); }
+.netform .uact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); }
+.netform [hidden], .netform .uact:empty { display: none; }
+.netform .ways { display: grid; gap: var(--s1); margin: 0 0 var(--s3); padding: 0; border: 0; }
+.netform .ways .opt { align-items: baseline; }
+.netform .ways .opt small { display: block; }
+.netform .ways input { flex: none; }
+.netform .shown { display: block; margin: 0 0 var(--s3); overflow-wrap: anywhere; user-select: all; font-size: var(--t-lead); }
+.netform details { margin: 0 0 var(--s3); font-size: var(--t-small); color: var(--dim); }
+.netform details ul { margin: var(--s2) 0 0; padding-left: var(--s4); }
 .nowgate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); margin-top: var(--s5); padding-top: var(--s3); border-top: 1px solid var(--line); }
 .nowgate > p { flex: 1 1 320px; max-width: 72ch; margin: 0; }
 #gate-note .acts { flex-wrap: wrap; }

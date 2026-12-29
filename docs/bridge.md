@@ -128,6 +128,33 @@ A row says how it stands: **off**, **waits for a device**, **checking…**, **wo
 
 **your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** shows a code for another Mote or a phone (bridge 0.11; with an older one it leads to the places under **devices**; see [Connect a device](devices.md#connect-a-device)).
 
+## Networks beside torrents
+
+**Not offered yet**: no released bridge speaks a network. This is how it will be.
+
+When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
+
+To sign in, press **sign in** in its row. The screen says who sees what there, from what your bridge knows about that network. Then choose the account:
+
+- **Keep one name**: Mote proposes a name, and the bridge makes a password for it. You can type another name, or press **another name**. Many networks cannot give you a new password, so look at it once with **show the password** and write it down if you want to keep the name.
+- **A new name each time Mote starts**: there is nothing to type, and neither the name nor its password is written down. It does not hide the address others see.
+- **I have an account**: type its name and password.
+
+Only the ways that network allows are there. Nothing is sent before you press **sign in**, and nothing of yours is shared. A network without an account has **turn on** in place of the sign-in, with what its servers see.
+
+- **sign out** or **turn off** ends it at once. The account stays, and **sign in** in the row brings it back.
+- **account** shows the name. **show the password** is there for a name that Mote made the password for; it hides again after half a minute, and when you close the screen or go to another tab. **use another account** opens the sign-in again. **forget this account** deletes the login from this computer. The account itself stays at the network.
+- When a sign-in is refused, the row says why. The account you used before is kept until the network takes the new one.
+- When a network does not answer, Mote tries again by itself, and the row says when. **try again** does it at once.
+- While [all torrent traffic is stopped](#stopping-all-torrent-traffic), or your VPN or proxy is not there, networks are stopped too, and the row says why. A network cannot go through a proxy or be held to a VPN yet: with either one set, it stays stopped.
+- When the bridge could not save a change, the row says so, and what may happen after a restart.
+
+You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off.
+
+While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands.
+
+This has been run in headless Chrome against a stand-in for the bridge only.
+
 ## Settings
 
 Settings are saved by the bridge in its own folder, so they apply to every browser paired with it. Some apply at once; the others say "applies at restart" and wait for **restart the bridge**, which pauses playback for a few seconds and keeps the page paired.

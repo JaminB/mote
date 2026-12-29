@@ -79,6 +79,8 @@ The dialog has a part for each network. What the plugin says about it stands in 
 - When you are signed in to a network already, or it is on, the dialog says that the plugin can use it at once.
 - When the bridge does not answer, does not do it, or answers what this page cannot read, the dialog says what stays on there. You can still press **remove anyway** or **turn off anyway**. This browser then remembers the network, and turns it off when that bridge answers it again. That ends it for your other browsers on that bridge too. It stays on when a plugin that is on here names it by then, or a plugin on the bridge's disk that this browser does not have. When this page cannot read such a plugin, the network stays on too, and Mote says so.
 
+You sign in to such a network, or turn it on, under **settings**, **this mote**: see [Networks beside torrents](bridge.md#networks-beside-torrents). Installing a plugin signs you in nowhere.
+
 What such a plugin can do:
 
 - **Search.** On Mote's search page it can send only words you typed there. When the words came with a link, with a tab that was opened again or from a remote, nothing is sent until you press **search … for these words** on that page. When you press something in its own tab it can search for anything, under your name there. Mote then shows "searches … for" with the words at the search box while it runs, and lists them under the plugin in the plugins section until you reload the page.
