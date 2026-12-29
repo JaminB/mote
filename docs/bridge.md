@@ -104,6 +104,7 @@ A bridge started at login opens no tab and prints no pairing link. On Windows a 
 Open **settings**, then **bridge** (or select the `bridge` dot in the header). It is about the program itself, and shows:
 
 - whether it runs, its version, system and address;
+- while torrents are stopped, from bridge 0.11 on: a mark **stopped** in the header, on every page, says so. Select it for the reason and **go on**;
 - figures: download and upload speed, peers, torrents, and what was fetched and sent since it started;
 - **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**, and from bridge 0.11 on [**stop all torrent traffic**](#stopping-all-torrent-traffic);
 - **on disk**: the cache's size against its limit, the **cache limit** itself, and the folders for the cache, kept files, and library and settings;
@@ -167,6 +168,7 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 - A browser that has seen the stop starts no torrents itself either while the bridge is away. It says so at the top of the page, with **use Mote without it** for that browser alone.
 - Only a browser on the bridge's own computer can stop or go on. Another device sees that it is stopped.
 - If the bridge cannot save the stop, the page says so: torrents are then stopped until the bridge restarts.
+- On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
 
 ### Finding peers

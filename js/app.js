@@ -106,7 +106,7 @@ import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, se
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, builtActs, builtRows } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, markOf, adviceOf, builtActs, builtRows } from './gate.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
@@ -269,7 +269,7 @@ function attach (t) {
     // keep or warm asked for them: that says so itself, in its own words
     // and the next song's was opened early: its own turn says so
     if (t.__failed && early === hash && !inUse(hash)) return
-    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast('Torrent error: ' + (e.message || e), 'bad')
+    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast(gateClosed()?.text ?? 'Torrent error: ' + (e.message || e), 'bad')
   })
   t.on('close', () => { if (S.live.get(hash) === t) S.live.delete(hash) })
   t.__t0 = Date.now()
@@ -852,6 +852,7 @@ function header (what) {
       if (x.text != null) setText(el.querySelector('.mtext') || el, x.text)
       if (x.title != null && el.title !== x.title) el.title = x.title
       if (x.href && el.tagName === 'A' && el.getAttribute('href') !== x.href) el.setAttribute('href', x.href)
+      if (x.is != null && (el.dataset.is || '') !== x.is) el.dataset.is = x.is
       if (x.live != null) el.querySelector('.dot, .mring').classList.toggle('live', x.live)
     }
   }
@@ -2210,7 +2211,7 @@ function headSize () {
 // says so. Also beside a bridge from before that setting, where nothing else would say why plugins get no answer.
 const gateBox = $('#gate-note')
 function drawGateNote () {
-  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate(), unset: engine.neverSet() })
+  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate(), unset: engine.neverSet() }) || (adviceOf(gateHere()) ? 'advice' : null)
   const stop = show === 'unset' && gateRow('stop')?.acts
   const is = show && show + (stop?.length ? ' stop' : '')
   if (show) headSize()
@@ -2219,7 +2220,9 @@ function drawGateNote () {
   const inIt = gateBox.contains(document.activeElement)
   gateBox.hidden = !show
   const msg = h('p', {}) // the box itself is what is read out
-  gateBox.replaceChildren(...(show
+  gateBox.replaceChildren(...(show === 'advice'
+    ? [h('div', { class: 'in' }, h('div', { class: 'say' }, h('p', {}, GATE_TEXT.advice)), h('div', { class: 'acts' }, gateButtons(adviceOf(gateHere()).acts, 'advice')))]
+    : show
     ? [h('div', { class: 'in' },
         h('div', { class: 'say' }, h('p', {}, show === 'away' ? GATE_TEXT.silent : GATE_TEXT[show]), msg),
         h('div', { class: 'acts' },
@@ -2239,7 +2242,7 @@ function goWithout (what) {
 /* ---- what the bridge holds back, and the stop by hand (gate.js says what and in which words, this draws it) ---- */
 // Nothing of it is drawn beside a bridge that cannot keep a stop (before 0.11). The buttons are for the person at this
 // computer: no phone presses them (data-pad="no"), and the bridge takes them from this computer alone.
-const GT = { busy: false, said: '', unsaved: false }
+const GT = { busy: false, said: '', unsaved: false, sheet: null } // sheet: draws the mark's open sheet anew
 const gateHere = () => engine.mode === 'bridge' ? shownGate(engine.gateNow()) : null
 const gateClosed = () => closedNow(gateHere())
 const gateRows = () => { const g = gateHere(); const m = gateModel(g, { unsaved: GT.unsaved }); return m ? { rows: builtRows(m.rows), note: m.note } : null }
@@ -2247,11 +2250,17 @@ const gateRow = k => gateRows()?.rows.find(r => r.k === k)
 // stop and go on share a name, so the keyboard stays on the button when one takes the other's place; not `disabled` meanwhile, for the same reason
 const gateButtons = (acts, at) => builtActs(acts).map((a, i) => {
   const k = `gate-${at}-${['stop', 'go'].includes(a.id) ? 'stop' : a.id}`
-  return h('button', { class: 'btn sm' + (i ? ' sec' : ''), type: 'button', 'aria-disabled': GT.busy ? 'true' : null, data: { k, act: k, pad: 'no' }, onclick: () => gateAct(a.id) }, a.label)
+  const note = at === 'note' || at === 'advice'
+  return h('button', { class: 'btn' + (note ? '' : ' sm') + (i || (['stop', 'off'].includes(a.id) && !note) ? ' sec' : ''), type: 'button', 'aria-disabled': GT.busy ? 'true' : null, data: { k, act: k, pad: 'no' }, onclick: () => gateAct(a.id) }, a.label)
 })
 function gateAct (id) {
   if (GT.busy) return
   if (id === 'restart') return askRestart()
+  if (id === 'more') {
+    BR.focus = 'gate-group'
+    if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
+    return
+  }
   if (id !== 'off') return askGate(id)
   confirmBox(GATE_TEXT.without + '?', [h('p', {}, GATE_TEXT.withoutBody)], [{ label: GATE_TEXT.without, padNo: true, run: () => askGate('off') }])
 }
@@ -2274,11 +2283,33 @@ function gateGroup () {
   const m = gateRows()
   if (!m?.rows.length) return null
   return h('fieldset', { class: 'bgroup', id: 'gate-group', tabindex: '-1', data: { pad: 'no' } }, h('legend', {}, 'torrent traffic'),
-    m.rows.map(r => h('div', { class: 'bfield' }, h('span', {}, r.label), h('small', {}, r.text), r.acts.length > 0 && h('div', { class: 'actions' }, gateButtons(r.acts, 'set')))),
-    GT.said && h('p', { class: 'small bad' }, GT.said), m.note && h('p', { class: 'small' }, m.note, ' '), h('p', { class: 'small' }, docsLink('more', 'bridge', 'stopping-all-torrent-traffic', 'gate-more')))
+    m.rows.map(r => h('div', { class: 'bfield' }, h('span', {}, r.label), h('small', {}, r.text, r.k === 'stop' && [' ', docsLink('more', 'bridge', 'stopping-all-torrent-traffic', 'gate-more')]), r.acts.length > 0 && h('p', {}, gateButtons(r.acts, 'set')))),
+    GT.said && h('p', { class: 'small bad' }, GT.said), m.note && h('p', { class: 'small' }, m.note))
+}
+// The mark's sheet: what holds back, why, and what may be pressed. It follows the bridge while it is open.
+$('#gate-mark').onclick = () => {
+  const head = h('h3', {}); const text = h('p', {}); const acts = h('span', { class: 'acts' })
+  const no = h('button', { class: 'btn sm sec', type: 'button', data: { pad: 'no' }, onclick: () => close() }, 'close')
+  let drawn = null
+  const draw = () => {
+    const mark = markOf(gateHere())
+    if (!mark) return close()
+    const now = JSON.stringify([mark, GT.busy])
+    if (now === drawn) return
+    drawn = now
+    const k = acts.contains(document.activeElement) && document.activeElement.dataset.k
+    setText(head, mark.word); setText(text, GT.unsaved && mark.text === gateClosed()?.text ? GATE_TEXT.stoppedOnce : mark.text)
+    acts.replaceChildren(no, ...gateButtons(mark.acts, 'sheet'))
+    if (k) (acts.querySelector(`[data-k="${k}"]`) || no).focus()
+  }
+  const close = modal(head, text, h('div', { class: 'foot wraps', data: { pad: 'no' } }, h('a', { class: 'link', href: href.network(), onclick: ev => { ev.preventDefault(); close(); gateAct('more') } }, 'network settings'), acts))
+  GT.sheet = draw
+  head.closest('.dlg').addEventListener('closed', () => { if (GT.sheet === draw) GT.sheet = null })
+  draw()
 }
 function drawGate () {
   if (!gateHere()?.stop) GT.unsaved = false
+  header({ gate: markOf(gateHere()) }); GT.sheet?.()
   drawGateNote(); drawNow()
   const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()
   if (was && now) {
@@ -4506,6 +4537,7 @@ function updateLive () {
       waited: t ? (Date.now() - (t.__t0 || Date.now())) / 1000 : 0,
       mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
       state: liveOf(hash)?.state || cacheTorrent(hash)?.state || null,
+      closed: gateClosed(),
       offline: !navigator.onLine
     })
     V.dot.className = 'dot ' + (line.tone === 'off' ? '' : line.tone)
@@ -4643,7 +4675,7 @@ async function openFile (hash, idx, order) {
     t = await connect(hash)
     if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
     await whenReady(t)
-  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast(err.held ? err.message : 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast(err.held ? err.message : gateClosed()?.text ?? 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   if (gone()) return abandon()
   if (replaced()) return
   const f = t.files[idx]
@@ -5115,6 +5147,7 @@ function factsOf (mine) {
     fallback: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.fallback === true,
     publicTrackers: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.publicTrackers === true,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
+    closed: gateClosed(),
     pieceWait: sv?.waited || 0,
     health: loaderHealth(mine.hash)
   }
@@ -6104,6 +6137,7 @@ function dockFacts () {
     idle: DS.busy ? (now - DS.recvAt) / 1000 : 0,
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
+    closed: gateClosed(),
     ahead: m ? m.ahead : null,
     convert: dc && !o ? { ...dc.fx, want: convWant() } : null
   }

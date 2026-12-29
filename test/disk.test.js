@@ -457,6 +457,8 @@ describe('setState', () => {
     const quiet = { liveOf: () => live({ peers: 0, down: 0 }) }
     expect(one(file('keep', 5), { ...quiet, since: () => STALLED_AFTER - 1 }).status).toBe('peers')
     expect(one(file('keep', 5), { ...quiet, since: () => STALLED_AFTER }).status).toBe('stalled')
+    expect(one(file('keep', 5), { ...quiet, since: () => STALLED_AFTER, stopped: true }).status).toBe('stopped') // the bridge lets no torrent out: that is no want of peers
+    expect(one(file('keep', 5, GB, { held: true }), { stopped: true }).status).toBe('paused'); expect(one(kept(), { stopped: true }).state).toBe('kept')
   })
   it('says what still moves before what needs the user', () => {
     const t = { [A]: [file('keep', 5)], [B]: [file('keep', 5)] }
