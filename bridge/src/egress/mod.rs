@@ -5,6 +5,7 @@ mod ask;
 mod bound;
 mod clock;
 mod dns;
+pub mod finder;
 mod gate;
 mod http;
 pub mod names;

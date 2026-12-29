@@ -130,8 +130,8 @@ const MAY_NETWORK: &[Row] = &[
     (
         "egress/stream.rs",
         &["TcpStream"],
-        "N",
-        "the one plain stream of a network beside BitTorrent, by the way that holds",
+        "N, P",
+        "the one plain stream of a network beside BitTorrent, by the way that holds; the search for proxies (`finder.rs`) has its connections from it",
     ),
     (
         "testnet.rs",
