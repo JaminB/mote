@@ -15,6 +15,7 @@
 //   live      Set of the ids of the remotes connected now
 //   wishes    the ticked keys (readWishes().on)
 //   now       Unix seconds
+//   proxy     this bridge can send torrents through a proxy (gate.js; the guide only)
 //   lost      the last read failed: what is above was true once (the tab only)
 import { plural } from './format.js'
 import { fmtDec, motesAvailable, motesWhy, settingFields } from './bridgeinfo.js'
@@ -204,23 +205,25 @@ function motes (f) {
     : say('waits', `${names(plays)} can play from this Mote, but ${verb(plays, 'has', 'have')} not asked since the bridge started.`)
 }
 
+const cameOver = f => pairsOf(f).filter(p => p.used > 0 && over(p.from))
+const reachedOver = f => remotesOf(f).filter(x => over(x.reached) && stateOf(f, x) === 'online')
 function away (f) {
   if (f.share.unread) return say('checking', 'Reading how sharing stands.')
-  const reached = remotesOf(f).filter(x => over(x.reached) && stateOf(f, x) === 'online')
-  const asked = pairsOf(f).filter(p => p.used > 0 && over(p.from || p.ip))
-  const proof = reached.length
-    ? `${names(reached)} ${verb(reached, 'answers', 'answer')} over Tailscale.`
-    : asked.length ? `${names(asked)} last asked over Tailscale ${since(f, Math.max(...asked.map(p => p.used)))}.` : ''
+  // the proof is a request that came in over Tailscale: that this one reaches another there says nothing of the way back
+  const asked = cameOver(f)
+  const proof = asked.length ? `${names(asked)} last asked over Tailscale ${since(f, Math.max(...asked.map(p => p.used)))}.` : ''
   const here = typeof f.share.tailscale === 'string'
+  const blocks = f.share.vpn === true ? ' A VPN seems to be on, and it can block Tailscale.' : ''
   if (!wished(f, 'away')) {
-    return proof && here && sharing(f) ? say('works', proof) : say('off', 'Mote does not check whether this one can be reached from elsewhere.')
+    return proof && here && sharing(f) ? say('works', proof + blocks) : say('off', 'Mote does not check whether this one can be reached from elsewhere.')
   }
-  if (!here) return say('missing', `Tailscale is not connected on this computer.${f.share.vpn === true ? ' A VPN seems to be on, and it can block Tailscale.' : ''}`)
+  if (!here) return say('missing', `Tailscale is not connected on this computer.${blocks}`)
   const missing = sharingMissing(f)
   if (missing) return missing
-  if (proof) return say('works', proof)
+  if (proof) return say('works', proof + blocks)
   if (!pairsOf(f).length && !remotesOf(f).length) return say('waits', 'Connect a device first. It needs Tailscale too.')
-  return say('waits', 'Mote says here once it has worked.', { label: 'not tried yet' })
+  const reached = reachedOver(f)
+  return say('waits', (reached.length ? `This Mote reaches ${names(reached)} over Tailscale, but nobody has asked it that way yet.` : 'No Mote has asked this one over Tailscale yet.') + ' Mote says here once it has worked.' + blocks, { label: 'not tried yet' })
 }
 
 const MEET_WAITS = { port: 'another program uses its port', network: 'this computer is on no network now' }
@@ -378,7 +381,8 @@ export function tickedOf (asked, facts) {
 }
 
 /**
- * The tab's rows -> { ready, rows: [{ key, name, does, opens, ticked, ...useState() }], fewer }.
+ * The tab's rows -> { ready, rows: [{ key, name, does, opens, ticked, guide, ...useState() }], fewer }.
+ * guide: awayGuide() has something to say for this row.
  * ready: may a tick be changed; not while something is still being read, since a tick would then be made without knowing
  * what is on. After a read that failed (`lost`) no row says how it stands, and nothing can be pressed. fewer: this bridge does not have them all. What is not in this version is left out.
  */
@@ -386,9 +390,9 @@ export function tabModel (asked, facts) {
   const ticked = tickedOf(asked, facts)
   const uses = USES.filter(u => !u.soon)
   const rows = uses.map(u => ({ u, s: useState(u.key, facts) })).filter(r => r.s)
-    .map(({ u, s }) => ({ key: u.key, name: u.name, does: u.does, opens: opensOf(u, s, ticked.includes(u.key), asked, facts), fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
+    .map(({ u, s }) => ({ guide: u.key === 'away' && ticked.includes('away') && (['missing', 'waits'].includes(s.state) || (s.state === 'works' && facts.share.vpn === true)), key: u.key, name: u.name, does: u.does, opens: opensOf(u, s, ticked.includes(u.key), asked, facts), fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
   if (facts.lost) {
-    const rest = r => ({ ...r, opens: '', action: null, setting: undefined, ...(r.fixed ? say('missing', 'The bridge does not answer.') : { state: 'off', label: 'not known', words: '' }) })
+    const rest = r => ({ ...r, opens: '', action: null, setting: undefined, guide: false, ...(r.fixed ? say('missing', 'The bridge does not answer.') : { state: 'off', label: 'not known', words: '' }) })
     return { ready: false, rows: rows.map(rest), fewer: false }
   }
   return { ready: !facts.share?.unread, rows, fewer: rows.length < uses.length }
@@ -403,6 +407,81 @@ function opensOf (u, state, ticked, asked, f) {
   if (u.fixed || (ticked && !requests.some(gives))) return ''
   const also = ticked ? [] : u.with.filter(k => !tickedOf(asked, f).includes(k)).map(k => `This also turns on ${quoted(useOf(k).name)}, at home too.`)
   return [u.opens, ...also, ...linksOpen(f, requests)].join(' ')
+}
+
+// Tailscale's own pages, looked at on 2026-12-28. What a step says of Tailscale is from there.
+const TS = 'https://tailscale.com/docs/'
+const TS_PAGES = {
+  start: { text: 'Tailscale: getting started', href: TS + 'how-to/quickstart' },
+  vpns: { text: 'Tailscale: beside other VPNs', href: TS + 'reference/faq/other-vpns' },
+  unattended: { text: 'Tailscale: when nobody is signed in', href: TS + 'how-to/run-unattended' },
+  expiry: { text: 'Tailscale: when a sign-in ends', href: TS + 'features/access-control/key-expiry' }
+}
+
+/**
+ * What is there and what to do for "away from home" -> { title, lead, have: [{ where, text, ok }], parts: [{ key, title,
+ * lines, steps, links }] }. ok: true, false, or null where this Mote cannot see it. Never an address, and nothing is asked
+ * of anyone: it is all from what the bridge has said.
+ */
+export function awayGuide (f) {
+  const here = typeof f.share?.tailscale === 'string'
+  const vpn = f.share?.vpn === true
+  const came = cameOver(f); const reached = reachedOver(f)
+  const known = !f.lost && !f.share?.unread
+  const have = !known ? [{ where: 'This computer', text: 'The bridge does not answer, so Mote does not know how it stands.', ok: null }] : [
+    { where: 'This computer', text: here ? 'It has a Tailscale address. Mote cannot see whether Tailscale works.' : 'Tailscale is not connected.', ok: here ? null : false },
+    ...(vpn ? [{ where: 'This computer', text: 'A VPN seems to be on.', ok: null }] : []),
+    { where: 'This computer', text: sharing(f) ? 'Sharing is on.' : 'Sharing is off.', ok: sharing(f) },
+    ...pairsOf(f).map(p => ({
+      where: nameOf(p),
+      text: came.includes(p) ? `Last asked over Tailscale ${since(f, p.used)}.` : 'Has not asked over Tailscale since the bridge started. Look there whether Tailscale is connected.',
+      ok: came.includes(p) ? true : null
+    })),
+    ...reached.filter(r => !came.some(p => nameOf(p) === nameOf(r))).map(r => ({ where: nameOf(r), text: 'This Mote reaches it over Tailscale.', ok: null })),
+    ...(pairsOf(f).length ? [] : [{ where: 'Your other device', text: 'No Mote is connected that could ask this one.', ok: false }])
+  ]
+  const blocked = {
+    key: 'vpn',
+    title: vpn ? 'the VPN on this computer' : 'if one of them uses a VPN',
+    lines: [
+      'A VPN can block Tailscale. On one Windows computer Tailscale could not be reached as soon as the VPN was on, also with split tunneling set. Tailscale says that in most cases the two do not work together without a workaround, and that iOS and Android run only one VPN at a time.',
+      'These can help. None of them is sure to.'
+    ],
+    steps: [
+      'Turn the VPN off on that device while you use Tailscale. That is what worked on the computer above. Sites and torrent peers then see that device’s own address.',
+      'If the VPN has split tunneling, let Tailscale’s programs and its addresses go past the VPN, then connect Tailscale again. Tailscale’s page names the addresses. It was not enough on the computer above.',
+      ...(f.proxy ? ['Use a proxy in Mote instead of the VPN: only torrents and plugin requests go through it, so Tailscale is left alone. We have not tried the two together.'] : [])
+    ],
+    links: [TS_PAGES.vpns]
+  }
+  const rest = [
+    {
+      key: 'tailscale',
+      title: 'Tailscale on both devices',
+      lines: ['Mote opens nothing to the internet. Tailscale is a program of its own that joins your devices into one private network.'],
+      steps: ['Install Tailscale on this computer and on the other device.', 'Sign in on both with the same account.', 'Look that both show as connected in Tailscale.'],
+      links: [TS_PAGES.start]
+    },
+    {
+      key: 'on',
+      title: 'keep this computer reachable',
+      lines: [],
+      steps: ['Leave it on and awake, with the bridge running.', 'On Windows, Tailscale disconnects when you sign out, unless “Run unattended” is on in its menu.', 'A sign-in to Tailscale ends after a time, 180 days by default. Then sign in again on that device.'],
+      links: [TS_PAGES.unattended, TS_PAGES.expiry]
+    }
+  ]
+  return {
+    title: 'away from home',
+    lead: came.length && here && sharing(f) && known ? 'It has worked since the bridge started.' : 'Mote cannot try this from inside your home, and asks no service outside to.',
+    have,
+    parts: [...(vpn ? [blocked, ...rest] : [...rest, blocked]), {
+      key: 'try',
+      title: 'try it',
+      lines: [],
+      steps: ['At home, with Tailscale on, on both: connect the other device, or, if it is connected, open this Mote’s list on it once. It then learns this computer’s Tailscale address.', 'Take it to another network. For a phone, turn its Wi-Fi off.', 'Open this Mote’s list there. The row here then says “works”.'],
+      links: []
+    }]
+  }
 }
 
 /** Where the switch that a row names is: its key under settings, network, or null (it is under devices, sharing). */

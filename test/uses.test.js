@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
-import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, startPlan, switchAt, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
+import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, awayGuide, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, startPlan, switchAt, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
 import { settingFields } from '../js/bridgeinfo.js'
 import { checkNearby } from '../js/nearby.js'
 
@@ -197,10 +198,15 @@ describe('uses: away from home', () => {
   it('tells “not tried yet” from “it worked”', () => {
     expect(useState('away', f())).toMatchObject({ state: 'waits', label: 'not tried yet' })
     const reached = f({ remotes: [{ id: 'aaaaaaa1', name: 'Desk', reached: '100.99.98.97' }] })
-    expect(see('away', reached)).toEqual(['works', 'Desk answers over Tailscale.'])
-    expect(useState('away', { ...reached, states: new Map() }).label).toBe('not tried yet')
+    // reaching another one is no proof of the way back
+    expect(see('away', reached)).toEqual(['waits', 'This Mote reaches Desk over Tailscale, but nobody has asked it that way yet. Mote says here once it has worked.'])
+    expect(see('away', { ...reached, states: new Map() })[1]).toBe('No Mote has asked this one over Tailscale yet. Mote says here once it has worked.')
     const asked = f({ nearby: near(pair('Laptop', 1, { used: NOW - 2 * 86400, from: '100.99.98.97' })) })
     expect(see('away', asked)).toEqual(['works', 'Laptop last asked over Tailscale 2 days ago.'])
+    // neither is the address of a pair that has not asked from there
+    for (const o of [{ from: '192.168.1.31' }, { ip: '100.99.98.97', from: null }, { used: null, from: '100.99.98.97' }]) expect(useState('away', f({ nearby: near(pair('Laptop', 1, o)) })).state, JSON.stringify(o)).toBe('waits')
+    // a VPN that came on later is said beside both
+    for (const x of [reached, asked]) expect(see('away', share(x, { vpn: true }))[1]).toMatch(/A VPN seems to be on, and it can block Tailscale\.$/)
     for (const x of [reached, asked]) expect(JSON.stringify(useState('away', x))).not.toMatch(/\d+\.\d+\.\d+\.\d+/)
   })
   it('waits for a device, and reads first', () => {
@@ -209,7 +215,63 @@ describe('uses: away from home', () => {
   })
   it('not ticked: off, or works where it did', () => {
     expect(useState('away', f({ wishes: [] })).state).toBe('off')
-    expect(useState('away', f({ wishes: [], remotes: [{ id: 'aaaaaaa1', name: 'Desk', reached: '100.99.98.97' }] })).state).toBe('works')
+    expect(useState('away', f({ wishes: [], remotes: [{ id: 'aaaaaaa1', name: 'Desk', reached: '100.99.98.97' }] })).state).toBe('off')
+    expect(useState('away', f({ wishes: [], nearby: near(pair('Laptop', 1, { used: NOW - 60, from: '100.99.98.97' })) })).state).toBe('works')
+  })
+  it('offers what to do while it is ticked and does not work, or a VPN is on', () => {
+    const guide = (x, key = 'away') => tabModel(true, x).rows.find(r => r.key === key).guide
+    const asked = f({ nearby: near(pair('Laptop', 1, { used: NOW - 60, from: '100.99.98.97' })) })
+    expect([f(), f({}, { tailscale: null }), asked, share(asked, { vpn: true }), f({ wishes: ['motes'] }), { ...f(), lost: true }].map(x => guide(x))).toEqual([true, true, false, true, false, false])
+    expect(guide(f({}, { on: false }), 'motes')).toBe(false)
+  })
+})
+
+describe('uses: the guide for away from home', () => {
+  const f = (more, s) => share(both({ wishes: ['motes', 'away'], ...more }), { tailscale: '100.101.102.103', ...s })
+  const have = x => awayGuide(x).have.map(h => [h.where, h.text, h.ok])
+  const all = x => JSON.stringify(awayGuide(x))
+  it('says what there is on which device, and what Mote cannot see', () => {
+    expect(have(f({ nearby: near(pair('Laptop', 1, { used: NOW - 60, from: '100.99.98.97' }), pair('Den', 2)) }))).toEqual([
+      ['This computer', 'It has a Tailscale address. Mote cannot see whether Tailscale works.', null],
+      ['This computer', 'Sharing is on.', true],
+      ['Laptop', expect.stringMatching(/^Last asked over Tailscale /), true],
+      ['Den', expect.stringMatching(/^Has not asked over Tailscale since the bridge started\./), null]
+    ])
+    const off = have(f({ nearby: near(), remotes: [] }, { tailscale: null, vpn: true, on: false, wanted: false }))
+    expect(off).toEqual([
+      ['This computer', 'Tailscale is not connected.', false], ['This computer', 'A VPN seems to be on.', null],
+      ['This computer', 'Sharing is off.', false], ['Your other device', 'No Mote is connected that could ask this one.', false]
+    ])
+    expect(have(f({ remotes: [{ id: 'aaaaaaa1', name: 'Desk', reached: '100.99.98.97' }] })).at(-1)).toEqual(['Desk', 'This Mote reaches it over Tailscale.', null])
+  })
+  it('claims nothing after a failed read', () => {
+    for (const x of [{ ...f(), lost: true }, share(f(), { unread: true }), { ...f(), share: null }]) {
+      if (x.share) expect(have(x)).toEqual([['This computer', 'The bridge does not answer, so Mote does not know how it stands.', null]])
+      expect(awayGuide(x).lead).toMatch(/^Mote cannot try this/)
+    }
+  })
+  it('puts the VPN first when one is on, and names a proxy only where the bridge has one', () => {
+    const keys = x => awayGuide(x).parts.map(p => p.key)
+    expect(keys(f())).toEqual(['tailscale', 'on', 'vpn', 'try'])
+    expect(keys(f({}, { vpn: true }))).toEqual(['vpn', 'tailscale', 'on', 'try'])
+    expect(all(f())).not.toMatch(/proxy/)
+    expect(all({ ...f(), proxy: true })).toMatch(/We have not tried the two together/)
+  })
+  it('shows no address, promises nothing about a VPN, and links only to Tailscale', () => {
+    for (const x of [f({}, { vpn: true }), f({ nearby: near(pair('Laptop', 1, { used: NOW - 60, from: '100.99.98.97' })) })]) expect(all(x)).not.toMatch(/\d+\.\d+\.\d+\.\d+/)
+    const vpn = awayGuide(f()).parts.find(p => p.key === 'vpn')
+    expect(vpn.lines.at(-1)).toBe('These can help. None of them is sure to.')
+    for (const l of awayGuide(f()).parts.flatMap(p => p.links)) expect(l.href).toMatch(/^https:\/\/tailscale\.com\/docs\/[a-z/-]+$/)
+  })
+  it('says the same as the troubleshooting page', () => {
+    const plain = s => s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*/g, '').replace(/’/g, "'").replace(/[“”]/g, '')
+    const raw = readFileSync(new URL('../docs/troubleshooting.md', import.meta.url), 'utf8').split('### Reaching this Mote from away')[1].split('\n## ')[0]
+    const doc = plain(raw)
+    const guide = plain(awayGuide({ ...f(), proxy: true }).parts.flatMap(p => [...p.lines, ...p.steps]).join('\n'))
+    for (const same of ['Mote opens nothing to the internet', 'on both with the same account', 'both show as connected in Tailscale', 'Leave it on and awake, with the bridge running', 'Tailscale disconnects when you sign out, unless Run unattended is on in its menu', '180 days by default', 'A VPN can block Tailscale', 'in most cases the two do not work together without a workaround', 'iOS and Android run only one VPN at a time', 'Turn the VPN off on that device while you use Tailscale', "let Tailscale's programs and its addresses go past the VPN, then connect Tailscale again", 'as soon as the VPN was on, also with split tunneling set', 'on it once', "turn its Wi-Fi off"]) {
+      expect(guide, same).toContain(same); expect(doc, same).toContain(same)
+    }
+    for (const l of awayGuide(f()).parts.flatMap(p => p.links)) expect(raw).toContain(l.href)
   })
 })
 
