@@ -2295,7 +2295,7 @@ Sealed: exactly one whole piece (the last one may be short).
 ### Downloading for another Mote (0.11)
 
 `wants.rs`, `want_host.rs`, `store/asked.rs`. A pair whose `fetch` the owner turned on can ask this bridge to download a torrent into its
-cache. No Mote asks yet, and no page gives the permission.
+cache. No Mote asks yet. The page gives the permission and shows the requests (`js/wants.js`).
 
 #### `POST /pair/{pid}/want?e=&c=&n=&m=`
 

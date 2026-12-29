@@ -902,7 +902,21 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askcard .notice { margin: 0 0 var(--s4); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
-.ract .pstream { margin-right: var(--s3); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
+/* what a connected device may do here, and what it asked for */
+p.small.mayintro { margin-bottom: var(--s3); }
+.pfetch { margin: var(--s2) 0 0; }
+.pfetch .opt { padding: var(--s1) 0; }
+.pmore { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s5); padding-left: calc(16px + var(--s2)); }
+.pmore .small { flex-basis: 100%; margin: 0; }
+.proom { display: flex; align-items: center; gap: var(--s2); margin: 0; }
+.proom select { width: auto; }
+#asked { scroll-margin-top: 160px; outline: none; }
+.row:has(.pfetch) { align-items: start; }
+.askt + .askacts { margin-top: var(--s3); justify-content: space-between; }
+.row.want { grid-template-columns: minmax(0, 1fr) auto; }
+.row.want .rt { white-space: normal; overflow-wrap: anywhere; }
+.askcard p { overflow-wrap: anywhere; }
+.row.want .ract { align-items: center; gap: var(--s2); }
 .playbox { display: flex; align-items: flex-start; gap: var(--s2); line-height: 1.4; }
 .playbox small, .codelist small { display: block; color: var(--dim); font-size: var(--t-small); }
 .codelist { list-style: none; margin: var(--s3) 0 0; padding: 0; }
@@ -972,6 +986,7 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
   @keyframes sheet { from { transform: translateY(24px); opacity: 0; } }
   .dock.book .ctl .wide, .dock.book .who, .dock.book .chleft { display: none; } .dock.book .who + .chap::before { content: none; } .dock .nextbook { max-width: 78vw; }
   .row { grid-template-columns: 40px 1fr; } .ract { grid-column: 2; }
+  #asked { scroll-margin-top: 200px; } .row.want { grid-template-columns: minmax(0, 1fr); } .row.want .ract { grid-column: 1; }
   .row.eprow { grid-template-columns: 72px 1fr; } .row.eprow .ficon { width: 72px; height: 40px; }
   /* an episode's watched mark and edit stay beside its title, not on a line of their own (44 px each on touch) */
   .row.eprow:has(> .ract) { grid-template-columns: 72px minmax(0, 1fr) auto; column-gap: var(--s2); }
