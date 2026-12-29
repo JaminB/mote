@@ -999,14 +999,14 @@ mod tests {
             {
                 let _g = app.store.ops.lock().await;
                 // with its data on the disk, and no word of what is there
-                take_out(&app.session, &app.store, id, Resume::Discard).await;
+                let out = take_out(&app.session, &app.store, id, Resume::Discard).await;
                 remove_resume_files(&app.store.dirs.engine, &hex(id));
                 let to = app.store.torrent_dir(&hex(id));
                 std::fs::create_dir_all(&to).unwrap();
                 for (n, b) in files {
                     std::fs::write(to.join(n), b).unwrap();
                 }
-                ensure_loaded(app, &hex(id), true, vec![]).await.unwrap();
+                out.load(app).await.unwrap();
             }
             settled(app, id).await;
         }
