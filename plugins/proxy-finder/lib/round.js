@@ -1,7 +1,7 @@
 'use strict'
 // Asking the bridge: a round over new addresses, and those that passed again. One call at a time, as Mote wants it.
 
-const { heard, told, dueCheck, dueRate } = require('./book.js')
+const { settle, heard, told, dueCheck, dueRate } = require('./book.js')
 
 const MOST = { greet: 32, check: 8, rate: 1 } // addresses of one call
 const PAUSE = 6000 // after "too many" or "still running"
@@ -29,10 +29,10 @@ async function step (ctx, name, list, go) {
     const part = list.slice(i, i + MOST[name])
     const got = await ask(ctx, name, part)
     let word = null
-    heard(ctx.book, got, ctx.now())
+    const mute = !heard(ctx.book, got, ctx.now())
     part.forEach((at, k) => {
       const r = got[k]
-      const what = told(ctx.book, ctx.m, name, at, r, ctx.now())
+      const what = told(ctx.book, ctx.m, name, at, r, ctx.now(), mute)
       ctx.count(name, r.is, what, at)
       if (what === go) on.push(at)
       if (STOPS.includes(r.is)) word = r.is
@@ -64,6 +64,7 @@ async function known (ctx, name, list) {
 }
 /** Those that passed and are due. */
 async function again (ctx) {
+  settle(ctx.book, ctx.now())
   const due = dueCheck(ctx.book, ctx.m, ctx.now())
   await known(ctx, 'check', due)
   if (!ctx.m.steps.includes('rate')) return

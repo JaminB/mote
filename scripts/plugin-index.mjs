@@ -7,15 +7,18 @@ export const NOT_LISTED_YET = {
 
 /**
  * Every plugin folder is listed, or named above.
- * dirs: the folders under plugins/; listed: the index's paths; waits: NOT_LISTED_YET (another repository has none). -> { problems, notes }
+ * dirs: the folders under plugins/; listed: the index's paths; waits: NOT_LISTED_YET (another repository has none).
+ * needs: the API level of each that waits; level: what the page offers. One waits only until the page offers what it needs.
+ * -> { problems, notes }
  */
-export function indexProblems (dirs, listed, waits = {}) {
+export function indexProblems (dirs, listed, waits = {}, needs = {}, level = 0) {
   const problems = []
   const notes = []
   for (const d of dirs) {
     const why = Object.hasOwn(waits, d) ? waits[d] : null
     const is = listed.has('plugins/' + d)
     if (is && why) problems.push(`plugins/${d} is listed and also named as not listed yet: take it out of scripts/plugin-index.mjs`)
+    else if (why && !(needs[d] > level)) problems.push(`plugins/${d} has to be listed now: the page offers API level ${level}. Take it out of scripts/plugin-index.mjs`)
     else if (why) notes.push(`not listed yet: plugins/${d}, ${why}`)
     else if (!is) problems.push(`plugins/${d} is not listed`)
   }

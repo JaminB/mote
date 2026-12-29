@@ -83,8 +83,44 @@ test('a press while it tests by itself goes before that test, and never says tha
   expect(w.calls.slice(n).map(c => c.step)).toEqual(['check']) // still running
   await w.press('find'); expect(await w.text()).toContain('Waiting for the end of a test')
   w.slow = 0; await pass(2 * MIN)
-  expect(w.calls[n + 1]).toMatchObject({ step: 'greet', list: [{ host: ONE, port: 1081 }] })
+  expect(w.calls[n + 1].step).toBe('greet'); expect(w.calls[n + 1].list[0]).toEqual({ host: ONE, port: 1081 })
   const t = await w.text(); expect(t).toContain('Done. 1 proxy passed.'); expect(t).toContain('use this'); expect(t).not.toContain('did not answer'); w.close()
+})
+
+test('of its own test only the call that runs is waited for', async () => {
+  const w = await world({ says: (step, host) => one(step, host.startsWith('203.0.113.') ? ONE : host) })
+  await w.press('find'); for (let i = 0; i < 60 && !(await w.text()).includes('Done.'); i++) await pass(MIN)
+  w.slow = 20000; const n = w.calls.length
+  for (let i = 0; i < 200 && w.calls.length === n; i++) await pass(5000)
+  expect(w.calls[n]).toMatchObject({ step: 'check' }); expect(w.calls[n].list).toHaveLength(8) // the first of several
+  await w.press('find'); await pass(25000)
+  expect(w.calls.slice(n).map(c => c.step)).toEqual(['check', 'greet']); w.close()
+})
+
+test('a stop while it waits asks no list', async () => {
+  const w = await world({ says: one })
+  await w.press('find'); await pass(61 * MIN); w.slow = 50000; const n = w.calls.length
+  for (let i = 0; i < 200 && w.calls.length === n; i++) await pass(5000)
+  await w.press('find'); expect(await w.text()).toContain('Waiting for the end of a test'); await w.press('stop'); await pass(MIN)
+  expect(w.read).toHaveLength(4); expect(await w.text()).toContain('Stopped.'); w.close()
+})
+
+test('after the clock was set back nothing waits for the old time', async () => {
+  const w = await world({ says: one })
+  await w.press('find'); await pass(MIN); const n = w.calls.length
+  vi.setSystemTime(Date.now() - 5 * 60 * MIN); await pass(2 * MIN)
+  expect(w.calls.length).toBeGreaterThan(n); expect(await w.text()).toContain('last passed')
+  await w.press('find'); await pass(MIN); expect(w.read).toHaveLength(8); w.close()
+})
+
+test('words that name a time count down and go', async () => {
+  const w = await world(); await w.press('find'); await pass(MIN)
+  expect(await w.text()).toContain('Try again in about 10 minutes'); await pass(5 * MIN)
+  expect(await w.text()).toContain('Try again in about 5 minutes'); await pass(6 * MIN)
+  const t = await w.text(); expect(t).not.toContain('Try again'); expect(t).not.toContain('Nobody answered'); w.close()
+  const no = await world({ says: one }); await no.press('find'); await pass(MIN); no.says = () => ({ is: 'not-now' }); await no.press('find'); await pass(MIN)
+  expect(await no.text()).toContain('this computer has no connection'); no.says = one; await pass(12 * MIN)
+  expect(await no.text()).not.toContain('this computer has no connection'); no.close()
 })
 
 test('each list is asked once an hour at most, also one that refused, and also after a reload', async () => {
@@ -99,7 +135,7 @@ test('each list is asked once an hour at most, also one that refused, and also a
   await pass(58 * MIN); await again.press('find'); await pass(MIN)
   expect(again.read).toEqual(['monosans', 'proxyscrape', 'iplocate', 'proxifly']); expect(await again.text()).not.toContain('Not read'); again.close()
   const none = await world({ lists: [] }); await none.press('find'); await pass(20 * MIN); await none.press('find'); await pass(MIN)
-  expect(none.read).toHaveLength(4); expect(await none.text()).toContain('Try again in about 40 minutes'); none.close()
+  expect(none.read).toHaveLength(4); expect(await none.text()).toContain('Try again in about 39 minutes'); none.close()
 })
 
 test('a list that gave no answer at all was not read: a minute later a press asks it again', async () => {
@@ -114,7 +150,7 @@ test('a list that gave no answer at all was not read: a minute later a press ask
   await pass(5 * MIN); await on.press('find'); await pass(MIN); expect(on.read).toHaveLength(4) // a refusal is an answer
   // offline an hour later: what was read stays, and only then the minute counts again
   await pass(60 * MIN); on.offline = true; await on.press('find'); await pass(MIN); expect(on.read).toHaveLength(8)
-  expect(await on.text()).toContain('Not read this time: monosans'); expect(await on.text()).toContain('38 tried today already')
+  expect(await on.text()).toContain('Not read this time: monosans'); expect(await on.text()).toContain('38 tried already')
   on.offline = false; await pass(MIN); await on.press('find'); await pass(MIN); expect(on.read).toHaveLength(12); on.close()
 })
 
@@ -128,7 +164,7 @@ test('while this computer is offline nothing is lost, and nothing waits a day', 
   t = await w.text(); expect(t).toContain('use this'); expect(t).toMatch(/answered (\d) of \1 tests/); w.close()
   const fresh = await world(); await fresh.press('find'); await pass(MIN)
   expect(await fresh.text()).toContain('Nobody answered at all'); const n = fresh.calls.length
-  await fresh.press('find'); await pass(MIN); expect(fresh.calls).toHaveLength(n); expect(await fresh.text()).toContain('Try again in about 9 minutes')
+  await fresh.press('find'); await pass(MIN); expect(fresh.calls).toHaveLength(n); expect(await fresh.text()).toContain('Try again in about 8 minutes')
   fresh.says = one; await pass(11 * MIN); await fresh.press('find'); await pass(MIN); expect(await fresh.text()).toContain('1 passed'); fresh.close()
 })
 
@@ -159,14 +195,14 @@ test('a second press the same day says so in plain words, and asks no list twice
   const n = w.calls.length
   await w.press('find'); await pass(MIN)
   expect(w.calls).toHaveLength(n); expect(w.read).toHaveLength(4)
-  const t = await w.text(); expect(t).toContain('tried today already. The lists change'); expect(t).toContain('70 tried today already')
+  const t = await w.text(); expect(t).toContain('tried already. Try again in about'); expect(t).toContain('70 tried already')
   w.close()
 })
 
-test('when the bridge rests an address it counts as tried today and as nothing worse', async () => {
+test('when the bridge rests an address it counts as tried already and as nothing worse', async () => {
   const w = await world({ says: () => ({ is: 'rests', again: 3600 }) })
   await w.press('find'); await pass(MIN)
-  const t = await w.text(); expect(t).toContain('0 tried'); expect(t).toContain('70 tried today already'); w.close()
+  const t = await w.text(); expect(t).toContain('0 tried'); expect(t).toContain('70 tried already'); w.close()
 })
 
 test('a gate that is held ends the round, and what it cut short is no miss', async () => {

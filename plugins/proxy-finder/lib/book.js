@@ -29,20 +29,35 @@ function open (raw, m, now) {
   tidy(b, m, now)
   return b
 }
+/** A clock that was set back leaves times ahead of now. They count as none: such a proxy is due at once, and offered once it passed again. */
+function settle (b, now) {
+  if (b.heard > now) b.heard = 0
+  for (const p of Object.values(b.found)) {
+    if (p.first > now) p.first = now
+    for (const k of ['counted', 'last', 'good', 'rated', 'silent']) if (p[k] > now) p[k] = 0
+  }
+}
 function tidy (b, m, now) {
-  for (const p of Object.values(b.found)) if (now - p.good > m.drop.forgetDays * DAY) delete b.found[p.host]
+  settle(b, now)
+  for (const p of Object.values(b.found)) if (now - (p.good || p.first) > m.drop.forgetDays * DAY) delete b.found[p.host]
   for (const k of ['rests', 'caught']) for (const h of Object.keys(b[k])) if (b[k][h] <= now) delete b[k][h]
   const all = Object.keys(b.rests)
   for (const h of all.slice(0, Math.max(0, all.length - RESTS))) delete b.rests[h]
 }
 
 /** Before the results of one call are told one by one: did anybody in it answer? */
-function heard (b, results, now) { if (results.some(r => HEARD.includes(r.is))) b.heard = now }
-/** Silence says nothing about an address while nobody else answers either: then it is more likely this computer's connection. */
-const quiet = (b, m, p, now) => !(b.heard > now - m.drop.silentMinutes * MIN) && !(p && p.silent && b.heard > p.silent)
+function heard (b, results, now) {
+  const any = results.some(r => HEARD.includes(r.is))
+  if (any) b.heard = now
+  return any
+}
 
-/** What the bridge said of one address in one step goes into the book. -> 'pass' | 'on' (try the next step) | 'miss' | 'caught' | null: nothing learned */
-function told (b, m, step, at, r, now) {
+/**
+ * What the bridge said of one address in one step goes into the book. mute: nobody in that call answered, which is no word about any of
+ * them: more likely it is this computer's connection. Only a proxy that was silent before, while others answered since, has a miss then.
+ * -> 'pass' | 'on' (try the next step) | 'miss' | 'caught' | null: nothing learned
+ */
+function told (b, m, step, at, r, now, mute = false) {
   const p = b.found[at.host]
   if (r.is === 'swapped' || r.is === 'changed') {
     b.caught[at.host] = now + m.drop.caughtDays * DAY
@@ -60,7 +75,7 @@ function told (b, m, step, at, r, now) {
     if (num(r.sites) >= m.check.sites) return passed(b, m, at, r, now)
   }
   if (r.is === 'no-answer') {
-    const none = quiet(b, m, p, now)
+    const none = mute && !(p && p.silent && b.heard > p.silent)
     if (p) p.silent = now
     if (none) { if (!p) b.rests[at.host] = now + m.drop.silentMinutes * MIN; return null }
   }
@@ -82,7 +97,7 @@ function passed (b, m, at, r, now) {
 }
 
 const share = p => p.tests.length ? p.tests.filter(Boolean).length / p.tests.length : 0
-const fresh = (p, m, now) => now - p.good <= m.offer.hours * HOUR
+const fresh = (p, m, now) => p.good <= now && now - p.good <= m.offer.hours * HOUR
 const offered = (p, m, now) => p.passes >= m.offer.passes && p.misses === 0 && !p.silent && fresh(p, m, now) && (!m.steps.includes('rate') || num(p.kbit) >= m.offer.kbit)
 const steady = (p, m) => p.tests.length >= m.steady.tests && share(p) >= m.steady.share && num(p.kbit) >= m.steady.kbit
 /** 0 to 1, by the weights of the method. */
@@ -106,7 +121,8 @@ function choose (b, m, merged, now, random = Math.random) {
   return { list: [...known, ...ready].slice(0, m.round.size), resting: others.length - ready.length, until }
 }
 /** Which of the found ones are due for another check, and which for their speed. */
+// both after settle()
 const dueCheck = (b, m, now) => Object.values(b.found).filter(p => now - p.last >= m.again.minutes * MIN)
 const dueRate = (b, m, now) => Object.values(b.found).filter(p => p.misses === 0 && !p.silent && now - p.rated >= m.again.rateMinutes * MIN)
 
-module.exports = { open, tidy, heard, told, score, share, fresh, offered, steady, ranked, choose, dueCheck, dueRate, HEARD, MIN }
+module.exports = { open, tidy, settle, heard, told, score, share, fresh, offered, steady, ranked, choose, dueCheck, dueRate, HEARD, MIN }

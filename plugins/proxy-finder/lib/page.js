@@ -19,14 +19,16 @@ const ago = ms => {
 const text = (t, more) => ({ type: 'text', text: t, ...more })
 const dim = t => text(t, { tone: 'dim', size: 'small' })
 
-/** Why nothing more is done now, or what came of a round. These are answers, not errors. */
-function said (word, s, m) {
+/** Why nothing more is done now, or what came of a round. These are answers, not errors. One that names a time goes when that is over. */
+function said (word, s, m, now) {
+  if (s.until && s.until <= now) return ''
+  const soon = `Try again in about ${plural(Math.ceil((s.until - now) / MIN), 'minute')}.`
   switch (word) {
     case 'done': return s.counts.passed ? `Done. ${plural(s.counts.passed, 'proxy', 'proxies')} passed.` : 'None found this time. That is usual: few of the listed addresses work. Press again to try others.'
-    case 'silent': return `Nobody answered at all. That is more likely this computer’s connection than theirs, so nothing counts against them. Try again in about ${plural(s.wait, 'minute')}.`
-    case 'today': return `Every address on the lists was tried today already. ${s.wait && s.wait <= 60 ? `Try again in about ${plural(s.wait, 'minute')}.` : 'The lists change through the day: try again later, or tomorrow.'}`
-    case 'no-lists': return `The lists could not be read, so no address is known. One that answered is asked again after ${m.lists.everyMinutes} minutes at the earliest. Try again in about ${plural(s.wait, 'minute')}.`
-    case 'no-answer': return `None of the lists answered. That is more likely this computer’s connection than theirs. Try again in about ${plural(s.wait, 'minute')}.`
+    case 'silent': return `Nobody answered at all. That is more likely this computer’s connection than theirs, so nothing counts against them. ${soon}`
+    case 'today': return `Every address on the lists was tried already. ${s.until && s.until - now <= 60 * MIN ? soon : 'The lists change through the day: try again later, or tomorrow.'}`
+    case 'no-lists': return `The lists could not be read, so no address is known. One that answered is asked again after ${m.lists.everyMinutes} minutes at the earliest. ${soon}`
+    case 'no-answer': return `None of the lists answered. That is more likely this computer’s connection than theirs. ${soon}`
     case 'limit': return 'The bridge is still busy with other tests. Try again in a moment.'
     case 'stopped': return 'Stopped.'
     case 'held': return 'No proxy can be tried now: torrents are stopped, wait for your choice of how they connect, or go through a VPN or a proxy. If Mote still asks for that choice, go on without for now, search here, then set the proxy you choose.'
@@ -54,14 +56,14 @@ function row (p, m, now, on) {
     type: 'item',
     icon: 'link',
     title: `${p.host}:${p.port}`,
-    subtitle: [`answered ${good} of ${plural(p.tests.length, 'test')}`, speed(p.kbit), `${p.ms} ms`, `last passed ${ago(now - p.good)}`].join(' · '),
+    subtitle: [`answered ${good} of ${plural(p.tests.length, 'test')}`, speed(p.kbit), `${p.ms} ms`, p.good ? `last passed ${ago(now - p.good)}` : 'not tried since the clock was set back'].join(' · '),
     meta: [can ? (steady(p, m) ? 'steady' : 'slow') : why].filter(Boolean),
     progress: Math.round(score(p, m, now) * 100) / 100,
     actions: can ? [{ type: 'button', label: 'use this', small: true, action: { event: 'use', value: p.host } }] : []
   }
 }
 
-/** s: { book, run: { at, of, waits } | null, word, wait, on, counts: { tried, answered, caught, passed, today }, lists: names not read } */
+/** s: { book, run: { at, of, waits } | null, word, until, on, counts: { tried, answered, caught, passed, today }, lists: names not read } */
 function main (s, m, now) {
   const list = ranked(s.book, m, now)
   const c = s.counts
@@ -75,11 +77,11 @@ function main (s, m, now) {
       : [{ type: 'button', label: 'find proxies', action: 'find' }] }
   ]
   if (s.run && s.run.of) kids.push({ type: 'meter', value: s.run.at / s.run.of, label: 'addresses tried' })
-  if (s.word) kids.push(text(said(s.word, s, m)))
+  if (said(s.word, s, m, now)) kids.push(text(said(s.word, s, m, now)))
   if (s.lists.length) kids.push(dim(`Not read this time: ${s.lists.join(', ')}.`))
   if (c.tried || c.today) {
     const n = list.filter(p => offered(p, m, now)).length
-    kids.push({ type: 'chips', items: [`${c.tried} tried`, `${c.answered} answered`, `${c.caught} caught tampering`, `${c.passed} passed`, `${n} to choose from`, ...(c.today ? [`${c.today} tried today already`] : [])] })
+    kids.push({ type: 'chips', items: [`${c.tried} tried`, `${c.answered} answered`, `${c.caught} caught tampering`, `${c.passed} passed`, `${n} to choose from`, ...(c.today ? [`${c.today} tried already`] : [])] })
   }
   if (list.length) {
     kids.push({ type: 'list', title: 'passed', children: list.slice(0, 300).map(p => row(p, m, now, s.on)) })
