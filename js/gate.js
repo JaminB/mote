@@ -55,6 +55,7 @@ export function gateMemory (storage) {
   return { on, keep, drop, hear }
 }
 
+const SAVE_MS = 3000 // `saved: false` that lasts this long is no moment before the writing any more
 const LATE_MS = 3000 // the whole gate has not come: the stream's own word is shown meanwhile
 /** What the stream says ({ way, why }) laid over the gate g that the page has (null: none yet, then it is only said how it stands). */
 function laidOver (g, raw) {
@@ -75,7 +76,12 @@ export function gateWatch ({ ask, moved }) {
   let asking = null; let asked = 0; let taken = 0; let line = 0
   let brief = null; let briefAt = 0; let behind = false; let laid = false // the stream's last short form, how many requests had begun when its number came, and whether it is laid over
   let once = false // the bridge said that it could not save the stop
+  let sure = false; let doubt = null // `saved: false`: is it known to last?
+  const settled = () => { clearTimeout(doubt); doubt = null; sure = false }
   const show = g => {
+    // a stop holds before it is written, and says `saved: false` until it is: not said to be unsaved unless that lasts, or the bridge's answer to the change says it
+    if (g?.saved !== false) settled()
+    else if (!sure) { doubt ||= setTimeout(() => { doubt = null; sure = true; show({ ...now, saved: false }) }, SAVE_MS); g = { ...g, saved: null } }
     if (g && !g.offer && now?.offer) g = { ...g, offer: now.offer }
     if (g?.saved === null && g.stop && once) g = { ...g, saved: false } // a bridge that does not say it itself
     if (!g?.stop || g.saved === true) once = false
@@ -83,15 +89,16 @@ export function gateWatch ({ ask, moved }) {
     if (JSON.stringify(now) !== JSON.stringify(had)) moved()
   }
   const lay = () => { const g = laidOver(now, brief); if (g !== now) { laid = true; show(g) } }
-  /** Before a request that answers with the whole gate -> take(raw), for its answer: one asked for before the last one taken says nothing new. */
+  /** Before a request that answers with the whole gate -> take(raw), for its answer: one asked for before the last one taken says nothing new. own: it is the answer to a change, which the bridge has finished. */
   const begin = () => {
     const at = ++asked; const mine = line
-    return raw => {
+    return (raw, own = false) => {
       const newer = isObj(raw) && rev !== null && raw.rev > rev // the answer to a change that took long, overtaken by others: its number says so
       if (mine !== line || (at < taken && !newer)) return
       taken = Math.max(taken, at); rev = isObj(raw) ? count(raw.rev) : null // also of a gate this page does not understand: it is not asked for each second
       const g = gateOf({ gate: raw }); const old = g && brief && !(want < rev) && want !== rev && briefAt >= at // the stream has said something newer meanwhile
       behind = laid = !!old
+      if (own && g?.saved === false) sure = true
       show(old ? laidOver(g, brief) : g)
     }
   }
@@ -118,11 +125,11 @@ export function gateWatch ({ ask, moved }) {
       const mine = asking = look().finally(() => { if (asking === mine) asking = null })
     },
     /** The bridge stopped, and could not save it. */
-    unsaved () { once = true; if (now?.stop && now.saved === null) show(now) },
+    unsaved () { once = true; sure = true; if (now?.stop && now.saved === null) show({ ...now, saved: false }) },
     /** The stream opened again: perhaps another run, whose numbers start afresh. What is shown stays until it has answered. */
-    again () { rev = want = brief = null; once = behind = laid = false; line++; asking = null },
+    again () { settled(); rev = want = brief = null; once = behind = laid = false; line++; asking = null },
     /** Another bridge, or none. */
-    lost () { const had = now; now = rev = want = brief = null; once = behind = laid = false; line++; asking = null; if (had) moved() }
+    lost () { settled(); const had = now; now = rev = want = brief = null; once = behind = laid = false; line++; asking = null; if (had) moved() }
   }
 }
 
@@ -235,7 +242,7 @@ export const GATE_TEXT = {
   // asking the bridge for a change that did not come about
   notHere: 'This bridge keeps nothing in this run, so this cannot be changed.',
   notYet: 'This bridge cannot do that yet.',
-  unreadable: 'Torrents are stopped already: Mote could not read its setting for the VPN or proxy. To go on, use Mote without it.',
+  unreadable: 'Torrents are stopped already: Mote could not read what was set (a stop, a VPN or a proxy). To go on, use Mote without it.',
   pairing: 'The bridge is taking a new pairing and starts again. Try once more when it is back.',
   notSaved: 'The bridge could not save it, so nothing has changed.',
   notDone: 'The bridge did not do it, so nothing has changed.',
@@ -244,7 +251,8 @@ export const GATE_TEXT = {
   either: 'Torrents go through a VPN or through a proxy, not both. Turn the other one off first.',
   noProxy: 'There is no proxy to check.',
   busy: 'The bridge is trying a proxy already, or has tried six in the last minute. Try again in a minute.',
-  overtaken: 'The proxy was turned off while it was being tried, so it is not used.',
+  overtaken: 'All torrent traffic was stopped after that, so nothing was changed.',
+  proxyOvertaken: 'The proxy was turned off while it was being tried, so it is not used.',
   busyHere: 'The bridge is still at the last change. Try again in a moment.',
   badBody: 'The bridge did not take what was typed, so nothing has changed.',
   notStopped: 'The bridge did not do it: torrents are not stopped.',
@@ -296,7 +304,7 @@ function checkWords ({ check, checkedAgo, caught }) {
 }
 const CLOSED = {
   stopped: () => 'You stopped all torrent traffic and plugin requests.',
-  unreadable: () => 'Stopped: Mote could not read its setting for the VPN or proxy.',
+  unreadable: () => 'Stopped: Mote could not read what was set (a stop, a VPN or a proxy).',
   starting: g => g.proxy ? 'Checking the proxy.' : 'Looking at your VPN.',
   'vpn-gone': g => `Stopped: ${vpnName(g)} is off. ${GATE_TEXT.still} Mote goes on by itself when it is back.`,
   'vpn-aside': g => `Stopped: this computer now sends through another connection, not ${vpnName(g)}.`,
@@ -451,6 +459,7 @@ export function askFailed (kind, { code = '', gate = null, was = null, more, tri
   if (SETS.includes(kind) ? !code && gate?.rev !== was?.rev && wasDone(kind, gate, more) : wasDone(kind, gate)) return said('')
   if (code === 'not-stored') return said(`${triedWords(tried).text} ${GATE_TEXT.notUsed}`)
   if (kind === 'stop' && code === 'not-saved' && !gate) return said(GATE_TEXT.unsureStop) // stopped for this run, by all accounts, but nobody has seen it
+  if (code === 'overtaken' && kind === 'proxy') return said(GATE_TEXT.proxyOvertaken)
   if (CODES.has(code)) return said(GATE_TEXT[CODES.get(code)])
   if (kind === 'proxy') return said(GATE_TEXT.unsureProxy)
   if (gate) return said(kind === 'stop' ? GATE_TEXT.notStopped : GATE_TEXT.notDone)

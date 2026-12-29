@@ -414,7 +414,7 @@ export async function askGate (kind, more) {
   const { body, error } = askBody(kind, more); if (error) return { text: error, unsaved: false, gate: null }
   const was = watch.now()
   const mine = connection; const take = watch.begin()
-  const heard = got => { if (mine === connection) { hearGate(got); take(got) } return got }
+  const heard = got => { if (mine === connection) { hearGate(got); take(got, true) } return got }
   try {
     const got = await call('/gate', { ...json(body), ...(kind === 'proxy' && { signal: AbortSignal.timeout(TRY_MS) }) })
     const gate = gateOf({ gate: got })
