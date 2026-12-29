@@ -75,6 +75,7 @@ import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, TEXT as WANT_TEXT } from './wants.js'
+import { checkBook, partsOf, askBodies, thereOf, askedWords, thereError, askable, thereLines, thereLink, askNote, lookEvery, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
@@ -652,18 +653,23 @@ function drawDiskLine () {
   // the finish is said once, to whoever is on the page; the player says its own
   if (DISK.was?.id === L.id && !tv) { const done = finishWords(DISK.was.state, st, L.name); if (done) say(done) }
   DISK.was = { id: L.id, state: st.state }
-  fillDiskLine(L, w, a => pressDisk(a, L.refs, L.name), { files: href.torrent(L.refs[0].h), adds: remote || elsewhere > 0 })
+  const motes = st.state === 'kept' ? [] : motesFor(L.refs)
+  const ask = st.state === 'fetching' ? null : thereLink(motes, partsNow(L.refs))
+  if (ask) w.links = [...w.links, ask]
+  fillDiskLine(L, w, (a, b) => a.id === 'onAny' ? openThere(b, L) : a.mote ? pressThere(a, L.refs, L.name) : pressDisk(a, L.refs, L.name), { files: href.torrent(L.refs[0].h), adds: remote || elsewhere > 0 })
+  drawThereLine(L, motes, !!ask)
 }
 // Patched in place, so focus and the pointer stay on the same spot; the links are made again only when they change.
 function fillDiskLine (L, w, press, { files = '', adds = false } = {}) {
-  const k = w.links.map(a => a.id).join() + adds
+  const k = w.links.map(a => a.id + (a.mote ? a.label : '')).join() + adds
   if (!L.words) {
     L.label = h('span', {}); L.words = h('span', { class: 'dd' }); L.bar = h('i')
     L.meter = h('div', { class: 'meter', role: 'presentation' }, L.bar)
     // the links have a place of their own: the words above change every second and must not push them about, and what
     // stops a fetch stands at the far end, never where the press that started it was
     L.acts = h('div', { class: 'dacts' })
-    L.el.replaceChildren(L.label, L.words, L.meter, L.acts)
+    L.there = h('div', { class: 'there' })
+    L.el.replaceChildren(L.label, L.words, L.meter, L.acts, L.there)
   }
   if (L.label.className !== 'cs ' + w.cls) L.label.className = 'cs ' + w.cls
   setText(L.label, w.label); setText(L.words, w.words)
@@ -676,7 +682,7 @@ function fillDiskLine (L, w, press, { files = '', adds = false } = {}) {
   const links = w.links.map((a, n) => a.id === 'files'
     ? h('a', { class: 'link', href: files, data: { k: 'disk:' + n, pad: 'skip' } }, a.label)
     // another Mote's item: warm and keep add it to the library, which is the owner's own press (as addButton)
-    : h('button', { class: 'link' + (a.mode === 'stream' ? ' stop' : ''), type: 'button', title: ACTION[a.id]?.tip, data: { k: 'disk:' + n, ...(adds && a.mode && a.mode !== 'stream' && { pad: 'no' }) }, onclick: () => press(a) }, a.label))
+    : h('button', { class: 'link' + (a.mode === 'stream' ? ' stop' : a.mote ? ' named' : ''), type: 'button', title: ACTION[a.id]?.tip, data: { k: 'disk:' + n, ...(((adds && a.mode && a.mode !== 'stream') || a.mote || a.id === 'onAny') && { pad: 'no' }) }, 'aria-haspopup': a.id === 'onAny' ? 'menu' : null, onclick: ev => press(a, ev.currentTarget) }, a.label))
   L.acts.replaceChildren(...links)
   // no link left: focus waits on the line and goes back to a link when there is one, instead of falling to the page
   lineFocus(L, { at, onLine: document.activeElement === L.el })?.focus({ preventScroll: true })
@@ -690,6 +696,121 @@ function lineFocus (L, { at, onLine = false }) {
   L.held = held
   if (held < 0) delete L.el.dataset.k; else { L.el.tabIndex = -1; L.el.dataset.k = 'disk:' + held }
   return to === 'line' ? L.el : to == null ? null : links[to]
+}
+
+/* ---- asking another Mote to download something there (js/there.js decides and words it) ---- */
+// books: what each said last, by its id; at: when it was asked; none of it is stored
+const TH = { books: new Map(), at: new Map(), busy: new Set(), n: 0, got: new Map() }
+const thereMotes = () => engine.mode === 'bridge' ? askable({ here: C.state?.remotes?.asks === true, remotes: R.list, listings: R.listings, status: R.status, books: TH.books }) : []
+const entryAt = hh => lib.get(hh) || merged().byHash?.get(hh)
+// refs: as pressDisk's
+const partsNow = refs => partsOf(refs, hh => { const e = entryAt(hh); return fileStates(hh)?.length || (e?.files && !e.partial && !e.cut ? e.files.length : 0) })
+// a private torrent is not asked for: the bridge refuses it too
+const motesFor = refs => [refs].flat().some(r => entryAt(r.h || r)?.facts?.state === 'private') ? [] : thereMotes()
+const askNoteNow = motes => askNote(motes, { way: wayOf(gateHere()), closed: !!gateClosed()?.known })
+
+// Every answer is the whole book. One that was asked for before the one in hand is late.
+async function bookFrom (id, call) {
+  const n = ++TH.n
+  TH.at.set(id, Date.now())
+  const b = checkBook(await call)
+  if (n < (TH.got.get(id) || 0)) return
+  TH.got.set(id, n)
+  if (b) TH.books.set(id, b)
+}
+function thereFailed (id, e) {
+  const l = R.listings.get(id)
+  if (e.status === 403 && l) { R.listings.set(id, { ...l, fetch: false }); TH.books.delete(id) } // its next list says it anew
+}
+setInterval(() => {
+  if (document.hidden) return
+  const r = pageRoute(); const now = Date.now()
+  for (const m of thereMotes()) {
+    const watching = (r.view === 'on' && r.id === m.id) || !!DISK.line?.el.isConnected || !!DK.menu
+    if (!m.reach || TH.busy.has(m.id) || now - (TH.at.get(m.id) || 0) < lookEvery({ open: !!m.book?.lines.some(isOpen), watching })) continue
+    bookFrom(m.id, engine.remotes.asked(m.id)).catch(e => thereFailed(m.id, e)).then(drawThere)
+  }
+}, 1000)
+function drawThere () { drawDisk(); drawThereList() }
+
+// One press asks, or takes back: no question here. a: a line of thereLines
+function pressThere (a, refs, name) {
+  const now = Date.now(); const again = now - DISK.pressed < 400 // as pressDisk's
+  DISK.pressed = now
+  const m = thereMotes().find(x => x.id === a.mote)
+  if (!m || again) return
+  const parts = partsNow(refs)
+  if (a.id.startsWith('back:')) return changeThere(m, (thereOf(m.book, parts)?.open || []).map(rid => () => engine.remotes.takeBack(m.id, rid)), THERE_TEXT.back)
+  return changeThere(m, askBodies(parts, name, nameOf).map(b => () => engine.remotes.ask(m.id, b)), THERE_TEXT.asked(m.name))
+}
+async function changeThere (m, calls, said) {
+  if (TH.busy.has(m.id)) return
+  TH.busy.add(m.id)
+  try { for (const call of calls) await bookFrom(m.id, call()); say(said) } catch (e) { thereFailed(m.id, e); toast(thereError(e, m.name), 'bad') }
+  TH.busy.delete(m.id)
+  drawThere()
+}
+// Under an item's line: what came of asking for it, and what to know before the first press.
+const DAY = 86400000
+function drawThereLine (L, motes, offered) {
+  const parts = partsNow(L.refs)
+  const rows = motes.flatMap(m => {
+    const at = thereOf(m.book, parts)
+    return !at || (at.state === 'no' && Date.now() - at.at * 1000 > DAY) ? [] : [{ m, ...askedWords(at, m.name) }]
+  })
+  const note = offered ? askNoteNow(motes) : ''
+  const sig = JSON.stringify([rows.map(r => [r.m.id, r.words, r.press, r.m.reach]), note])
+  if (sig === L.thereSig) return
+  L.thereSig = sig
+  const fk = L.there.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  L.there.replaceChildren(...rows.map(({ m, words, press }) => h('p', {}, h('span', {}, words),
+    press && m.reach && h('button', { class: 'link', type: 'button', data: { k: 'there:' + m.id, pad: 'no' }, 'aria-label': `${THERE_TEXT.press[press]}: ${L.name}`, onclick: () => pressThere({ id: (press === 'back' ? 'back:' : 'on:') + m.id, mote: m.id }, L.refs, L.name) }, THERE_TEXT.press[press]))),
+  ...(note ? [h('p', { class: 'small' }, note)] : []))
+  if (fk) L.there.querySelector(`[data-k="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true })
+}
+// With more than one Mote the page's link opens them, in the menu of a row.
+function openThere (btn, L) {
+  if (ROW.menu?.btn === btn) return closeRowMenu()
+  const lines = () => thereLines(motesFor(L.refs), partsNow(L.refs), { all: true })
+  openRowMenu(btn, { title: L.name }, {
+    entries: () => lines().map(a => ({ id: a.id, label: a.label, note: a.detail, why: a.disabled ? a.detail : '', pad: 'no' })),
+    acts: Object.fromEntries(lines().map(a => [a.id, () => pressThere(a, L.refs, L.name)]))
+  })
+}
+
+// The first shelf of a Mote's own page: everything that was asked of it.
+function thereList (id) {
+  const m = thereMotes().find(x => x.id === id)
+  if (!m?.book || (!m.book.lines.length && !m.room)) return null
+  return h('section', { class: 'dsec', id: 'asked-there', data: { id } }, h('h2', {}, THERE_TEXT.title), h('div', { class: 'thereb' }, thereRows(m)))
+}
+function thereRows (m) {
+  return [m.room && h('p', { class: 'small' }, THERE_TEXT.left(m.room)),
+    m.book.lines.length > 0 && h('div', { class: 'list' }, m.book.lines.map(l => {
+      const { words, press, fraction } = askedWords(l, m.name)
+      const name = l.name || nameOf(l.hash) || WANT_TEXT.noName
+      const run = () => changeThere(m, [() => press === 'back' ? engine.remotes.takeBack(m.id, l.rid) : engine.remotes.ask(m.id, { hash: l.hash, name, ...(l.files && { files: l.files }) })], press === 'back' ? THERE_TEXT.back : THERE_TEXT.asked(m.name))
+      return h('div', { class: 'row want' },
+        h('div', { class: 'rmain' }, lib.has(l.hash) ? h('a', { class: 'rt', href: href.torrent(l.hash) }, name) : h('span', { class: 'rt' }, name),
+          h('div', { class: 'rs' }, h('span', {}, whenLine({ who: '', at: l.at }, words))),
+          fraction !== null && h('div', { class: 'meter', role: 'presentation' }, h('i', { style: { width: (fraction * 100).toFixed(1) + '%' } }))),
+        press && m.reach && h('div', { class: 'ract', data: { pad: 'no' } }, h('button', { class: 'link', type: 'button', data: { k: 'ta:' + l.rid }, 'aria-label': `${THERE_TEXT.press[press]}: ${name}`, onclick: run }, THERE_TEXT.press[press])))
+    }))]
+}
+// In place, and only when something changed: a press must not land on a row that has just moved there.
+function drawThereList () {
+  const r = pageRoute()
+  if (r.view !== 'on') return
+  const box = document.getElementById('asked-there')
+  const m = thereMotes().find(x => x.id === r.id)
+  if (!box !== !thereList(r.id)) return showRemote({ quiet: true })
+  if (!box) return
+  const sig = JSON.stringify([m.reach, m.room, m.book.lines])
+  if (sig === box.sig) return
+  box.sig = sig
+  const fk = box.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  box.querySelector('.thereb').replaceChildren(...thereRows(m).filter(Boolean))
+  if (fk) box.querySelector(`[data-k="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true })
 }
 
 function drawDisk () {
@@ -1085,23 +1206,28 @@ function drawChoice () {
   const st = diskSet(refs)
   const remote = remoteOnly(refs)
   const elsewhere = remote ? 0 : new Set(refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const list = openLines(choices(st, fitsDisk(st, diskRoom(st)), { noun: e.noun, remote }))
+  const motes = st.state === 'kept' ? [] : motesFor(e.refs() || e.hash)
+  const there = thereLines(motes, partsNow(e.refs() || e.hash), { all: m.all })
+  const note = there.some(a => !a.disabled) ? askNoteNow(motes) : ''
+  const list = [...openLines(choices(st, fitsDisk(st, diskRoom(st)), { noun: e.noun, remote })), ...there]
   const nobody = st.hashes.length === 1 && markView(HL.cache.get(st.hashes[0]), HL.me, 0).r?.band === 'nobody'
   const head = headWords(st, { version: e.version, noun: e.noun, origin: remote ? badgeFor({ refs }) : '', nobody, elsewhere })
-  const key = e.id + list.map(a => a.id).join()
+  const key = e.id + list.map(a => a.id).join() + note
+  const was = m.key
   if (key !== m.key) {
     if (m.key) m.changed = Date.now()
     m.key = key
     const at = [...diskMenu.querySelectorAll('.di')].indexOf(document.activeElement)
     m.words = h('span', {}); m.bar = h('i')
     m.meter = h('div', { class: 'meter', role: 'presentation' }, m.bar)
-    m.items = list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', onclick: ev => choose(a, ev) }, h('b', {}, a.label), h('span', {})))
+    m.items = list.map(a => h('button', { type: 'button', class: 'di' + (a === there[0] ? ' first' : ''), role: 'menuitem', tabindex: '-1', onclick: ev => choose(a, ev) }, h('b', {}, a.label), h('span', {})))
     const items = h('div', { role: 'menu', 'aria-labelledby': 'disk-menu-h' }, m.items)
     m.filling = true // the item with the focus goes: that is no way out of the menu
-    diskMenu.replaceChildren(h('div', { class: 'dh', id: 'disk-menu-h' }, h('b', { dir: 'auto' }, e.name), m.words, m.meter), items)
+    diskMenu.replaceChildren(h('div', { class: 'dh', id: 'disk-menu-h' }, h('b', { dir: 'auto' }, e.name), m.words, m.meter), items, note && h('p', { class: 'dnote' }, note))
     if (at >= 0) m.items[Math.min(at, m.items.length - 1)].focus({ preventScroll: true })
     m.filling = false
   }
+  if (key !== was && was) placeChoice() // it grew or shrank: still inside the window
   setText(m.words, head)
   m.meter.hidden = st.state !== 'fetching'
   m.bar.style.width = (st.fraction * 100).toFixed(1) + '%'
@@ -1110,14 +1236,15 @@ function drawChoice () {
     setText(b.lastChild, a.detail)
     if (a.disabled) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled')
     // what adds to the library is the owner's own press, as on the item's page
-    b.dataset.pad = (remote || elsewhere) && (a.mode === 'warm' || a.mode === 'keep') ? 'no' : 'target'
+    b.dataset.pad = a.mote || a.id === 'onMore' || (remote || elsewhere) && (a.mode === 'warm' || a.mode === 'keep') ? 'no' : 'target'
   })
 }
 function choose (a, ev) {
   if (ev.currentTarget.getAttribute('aria-disabled') === 'true' || Date.now() - (DK.menu.changed || 0) < SETTLE) return
   const { e } = DK.menu
+  if (a.id === 'onMore') { DK.menu.all = true; return drawChoice() }
   if (ev.detail) DK.chosen = Date.now()
-  pressDisk(a, e.refs() || e.hash, e.name)
+  if (a.mote) pressThere(a, e.refs() || e.hash, e.name); else pressDisk(a, e.refs() || e.hash, e.name)
   if (DK.menu) closeChoice()
 }
 function placeChoice () {
@@ -1228,7 +1355,7 @@ const rowMenuBtn = (t, ctx, k = 'm:' + key(t.ref.h, t.ref.i)) => {
   const b = ib('more', 'More for ' + t.title, () => ROW.menu?.btn === b ? closeRowMenu() : openRowMenu(b, t, ctx), { cls: 'more', tip: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { k } })
   return b
 }
-const rowEntries = ctx => rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX, dockEmpty: !dockHolds() })
+const rowEntries = ctx => ctx.entries ? ctx.entries() : rowMenu({ ...ctx, queueFull: S.queue.length >= PO.QUEUE_MAX, dockEmpty: !dockHolds() })
 // Open while the queue gets full or gets room again: its entries say so in place.
 function tellRowMenu () {
   if (!ROW.menu) return
@@ -1250,7 +1377,7 @@ function openRowMenu (btn, t, ctx = { kind: 'song' }) {
   }
   rowMenuEl.replaceChildren(
     h('div', { class: 'dh', id: 'row-menu-h' }, h('b', { dir: 'auto' }, t.title)),
-    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', data: { k: a.id }, role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why || a.note)))))
+    h('div', { role: 'menu', 'aria-labelledby': 'row-menu-h' }, list.map(a => h('button', { type: 'button', class: 'di', data: { k: a.id, ...(a.pad && { pad: a.pad }) }, role: 'menuitem', tabindex: '-1', 'aria-disabled': a.why ? 'true' : null, onclick: () => act(a) }, h('b', {}, a.label), h('span', {}, a.why || a.note)))))
   Object.assign(rowMenuEl.style, { left: '0', top: '0' }) // where the last one stood may be off this window, and widen it
   rowMenuEl.hidden = false
   placeMenu(rowMenuEl, btn.getBoundingClientRect())
@@ -11461,6 +11588,8 @@ function showRemote ({ quiet = false } = {}) {
       st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove')))
     if (words.hint) body.push(h('p', { class: 'small' }, words.hint))
   } else if (!l) body.push(empty(words.view))
+  const askedThere = thereList(x.id)
+  if (askedThere) body.push(askedThere)
   cornersReset()
   if (l) {
     const groups = remoteShelves(l.entries)

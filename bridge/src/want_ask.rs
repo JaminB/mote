@@ -228,10 +228,12 @@ pub fn check_book(plain: &[u8]) -> Option<Value> {
             t => Some(number(t)?),
         };
         known.then_some(())?;
+        let files: Option<Vec<u32>> = serde_json::from_value(l.get("f")?.clone()).ok()?;
+        files.as_deref().is_none_or(wants::files_ok).then_some(())?;
         Some(json!({
             "rid": crate::nearby::hex(&crate::nearby::unhex::<8>(word("rid")?)?),
             "h": crate::nearby::hex(&crate::nearby::unhex::<20>(word("h")?)?),
-            "n": clean_text(word("n")?, 120), "at": number(l.get("at")?)?, "state": state, "why": why,
+            "n": clean_text(word("n")?, 120), "f": files, "at": number(l.get("at")?)?, "state": state, "why": why,
             "done": number(l.get("done")?)?, "total": total,
         }))
     };
@@ -337,7 +339,7 @@ pub(crate) mod tests {
     }
 
     fn line(state: &str, why: Value) -> Value {
-        json!({ "rid": "0101010101010101", "h": HASH, "n": "A film", "at": 5, "state": state,
+        json!({ "rid": "0101010101010101", "h": HASH, "n": "A film", "f": null, "at": 5, "state": state,
                 "why": why, "done": 1, "total": 2 })
     }
     fn book(l: Value) -> Value {
@@ -481,6 +483,8 @@ pub(crate) mod tests {
             ("h", json!("zz")),
             ("n", json!(5)),
             ("at", json!(-1)),
+            ("f", json!([2, 1])),
+            ("f", json!([])),
             ("done", json!(1u64 << 54)),
             ("total", json!("2")),
         ] {

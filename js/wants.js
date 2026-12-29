@@ -22,7 +22,7 @@ const STATES = new Map([['wait', [null]], ['line', ['turn', 'held']], ['details'
   ['no', ['refused', 'private', 'room', 'full', 'nofiles', 'nodetails', 'expired', 'removed', 'cleared', 'off', 'withdrawn']]])
 
 /** One request as both sides have it, or null for one this page does not understand. name: the key of its name. */
-function readLine (x, name) {
+export function readLine (x, name) {
   const rid = get(x, 'rid'); const hash = get(x, 'h'); const state = get(x, 'state'); const why = get(x, 'why') ?? null
   if (!RID.test(rid) || !HASH.test(hash) || !STATES.get(state)?.includes(why)) return null
   const done = num(get(x, 'done')); const total = get(x, 'total') ?? null

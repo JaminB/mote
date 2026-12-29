@@ -608,7 +608,11 @@ export const remotes = {
   // both (0.11): the device's own access here goes with it, in one write
   remove: (id, both = false) => call('/remotes/' + encodeURIComponent(id) + (both ? '?both=1' : ''), { method: 'DELETE' }),
   // the other bridge's list, as JSON: js/remotes.js checkListing() reads it as a stranger's data
-  listing: (id, etag) => pcall('/remotes/' + encodeURIComponent(id) + '/list' + (etag ? '?etag=' + encodeURIComponent(etag) : ''))
+  listing: (id, etag) => pcall('/remotes/' + encodeURIComponent(id) + '/list' + (etag ? '?etag=' + encodeURIComponent(etag) : '')),
+  // what was asked of it to download there (0.11, `asks` in /state's remotes); each answers its whole book (js/there.js)
+  asked: id => pcall('/remotes/' + encodeURIComponent(id) + '/wants'),
+  ask: (id, body) => pcall('/remotes/' + encodeURIComponent(id) + '/wants', jbody('POST', body)),
+  takeBack: (id, rid) => pcall('/remotes/' + encodeURIComponent(id) + '/wants/' + encodeURIComponent(rid), { method: 'DELETE' })
 }
 export const share = {
   get: () => pcall('/share'),

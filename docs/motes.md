@@ -46,6 +46,18 @@ A name longer than 16 characters is cut; point at the mark to read all of it. Wh
 
 It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once and asks them nothing more. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).
 
+## Download on another Mote
+
+With bridge 0.11 on both, one of your other Motes can download something for you, on its own computer. Its owner allows it once, there: **devices**, **sharing**, **can download on this Mote** beside this device (see [Download for another Mote](bridge.md#download-for-another-mote)). Until then nothing of it is shown here.
+
+- **download on Desk** (Desk being that Mote's name) stands beside **warm** and **keep** on a film's, season's, album's or audiobook's page, and in the choice on a tile. With several Motes the page says **download on…** and opens them.
+- One press is all. It starts there at once, unless its owner wants to be asked each time; the line says which.
+- The line then says how far it is, or why it did not start. **take back** ends it. What was asked is also listed under **asked there** on that Mote's own page under **devices**.
+- Nothing is downloaded here. Once it is there, that Mote's list shows it.
+- Desk downloads over its own connection. A VPN or a proxy of this device does not cover it, and the page says so.
+
+A private torrent cannot be asked for. A Mote you only have a link to cannot be asked.
+
 ## What the other Mote learns
 
 The bridge that lends learns which of its torrents you play, change or resume, when, and which pieces you fetch from it. It learns nothing else: not what you watch from the swarm, not your library.

@@ -418,7 +418,7 @@ a restart (of the page or of the bridge).
   missing key as "not supported"): `"plugins": { "available": true, "count": 3 }` (see
   [Plugin packages](#plugin-packages)), `"fetch": true`, `"lan": { "discover": true, "tickets":
   false }` (`tickets` is `true` only when the bridge runs with `--lan`).
-- `share`, `remotes` (added in 0.6.0; missing on older bridges): see [Other bridges](#other-bridges).
+- `share`, `remotes` (added in 0.6.0; missing on older bridges): see [Other bridges](#other-bridges). `remotes.asks` (0.11) is `true`: this bridge has the routes to ask another one to download.
 - `nearby` (added in 0.7.0; missing on older bridges): `asking` is how many bridges wait for the
   owner's answer. See [Bridges nearby](#bridges-nearby).
   `share.port` is the port the share listener is on, `null` when it is off.
@@ -2059,7 +2059,7 @@ said `"fetch": 1`; the request goes as its list does, sealed, to the same addres
 - `DELETE` takes a request back.
 
 All three answer that bridge's book, `{"ask", "room", "wants": [...]}` with the lines and states listed there, checked strictly. Else: `403` `refused` (this one may not ask, or no longer),
-`404` no such bridge, `409` one known by a link, `429` with `"busy"` (`open`, `burst`, or `now`: try again), `502` `unreachable` or `bad answer`. All within 10 s.
+`404` no such bridge, `409` one known by a link, `429` with `"why"` (`open`, `burst`, or `now`: try again), `502` `unreachable` or `bad answer`. All within 10 s.
 
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
@@ -2336,8 +2336,10 @@ A sealed `200` is the pair's own book:
 
 ```json
 { "v": 1, "ask": false, "room": { "of": 5368709120, "left": 5368709120 },
-  "wants": [ { "rid": "<16 hex>", "h": "<40 hex>", "n": "a name", "at": 1767000000, "state": "fetching", "why": null, "done": 1, "total": 2 } ] }
+  "wants": [ { "rid": "<16 hex>", "h": "<40 hex>", "n": "a name", "f": [0, 2], "at": 1767000000, "state": "fetching", "why": null, "done": 1, "total": 2 } ] }
 ```
+
+`f`: the file numbers as asked for, or `null` for all.
 
 | `state` | `why` |
 | --- | --- |

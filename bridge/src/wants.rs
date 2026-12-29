@@ -234,7 +234,7 @@ fn name_ok(n: &str) -> bool {
     !n.is_empty() && clean_text(n, NAME_MAX) == n
 }
 
-fn files_ok(f: &[u32]) -> bool {
+pub fn files_ok(f: &[u32]) -> bool {
     !f.is_empty() && f.len() <= FILES_MAX && f.windows(2).all(|w| w[0] < w[1])
 }
 
@@ -1633,7 +1633,7 @@ impl Wants {
         let wants: Vec<Value> = mine
             .map(|l| {
                 let (state, why) = words(l.state);
-                json!({ "rid": hex(&l.rid), "h": hex(&l.hash.0), "n": shown(l), "at": l.at,
+                json!({ "rid": hex(&l.rid), "h": hex(&l.hash.0), "n": shown(l), "f": l.files, "at": l.at,
                         "state": state, "why": why, "done": l.done, "total": l.total })
             })
             .collect();
@@ -3926,7 +3926,7 @@ mod tests {
             .cloned()
             .collect();
         keys.sort();
-        let all = ["at", "done", "h", "n", "rid", "state", "total", "why"];
+        let all = ["at", "done", "f", "h", "n", "rid", "state", "total", "why"];
         assert_eq!(keys, all);
         assert_eq!(w.book("p0000000", false, None)["wants"], json!([]));
         let own = w.owners_view(&|p| (p == A).then(|| "Den".into()));
@@ -3942,9 +3942,10 @@ mod tests {
             let i = w.at(&r).unwrap();
             // four bytes each, or two for one that JSON escapes
             w.lines[i].real = Some("\u{10348}".repeat(NAME_MAX));
+            w.lines[i].files = Some((u32::MAX - FILES_MAX as u32..u32::MAX).collect());
         }
         let b = serde_json::to_vec(&w.book(A, true, Some(u64::MAX))).unwrap();
-        assert!(b.len() < ANSWER_MAX / 2, "{}", b.len());
+        assert!(b.len() < ANSWER_MAX * 3 / 4, "{}", b.len());
     }
 
     // ---- the file ----

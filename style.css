@@ -721,6 +721,7 @@ body.dock-full .dmenu { z-index: var(--z-menu); }
 .meter.off + .dacts { margin-bottom: calc(var(--s2) + 2px); }
 .dacts { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s4); width: min(var(--disk-w), 100%); min-height: 20px; }
 .dacts .link { font-size: var(--t-small); text-transform: lowercase; }
+.dacts .link.named { text-transform: none; }
 /* under the bar's far end: away from what started it, and from what goes on with it */
 .dacts .stop { margin-left: auto; }
 .dsec .diskline { margin: 0 0 var(--s4); }
@@ -903,6 +904,12 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
 /* what a connected device may do here, and what it asked for */
+/* asking another Mote: under an item's line, and in its choice */
+.there { grid-column: 1 / -1; }
+.there p { display: flex; flex-wrap: wrap; gap: 0 var(--s4); align-items: baseline; margin: var(--s2) 0 0; color: var(--dim); font-size: var(--t-small); }
+.di.first { border-top: 1px solid var(--line); }
+.dnote { margin: 0; padding: var(--s2) var(--s4) var(--s3); max-width: 36ch; color: var(--dim); font-size: var(--t-small); line-height: 1.4; }
+.dmenu.sheet .dnote { max-width: none; padding: var(--s2) var(--gutter) var(--s4); }
 p.small.mayintro { margin-bottom: var(--s3); }
 .pfetch { margin: var(--s2) 0 0; }
 .pfetch .opt { padding: var(--s1) 0; }
