@@ -15,11 +15,13 @@ With the bridge running, open **settings**, then **this mote**. Tick what you wa
 | **My Motes share with each other** | Each of your Motes shows what the others have, and plays what another has downloaded. | Only Motes you connected can read this list and fetch what is downloaded. Private torrents are never lent. |
 | **Reach this Mote when I’m away from home** | The same, from another network. It needs Tailscale on both devices. | Mote never opens this computer to the internet. |
 | **Use my phone as the remote** | Move around, play, pause and search from the sofa. | This computer tells devices on your own networks which address they have there. |
+| **Keep my address from strangers** | Torrents go through your VPN or a proxy, or not at all. | Nothing. With a proxy fewer torrents start, and its owner can see what passes. |
+| **Let my other Motes download on this computer** | Pick something on another of your Motes, and this computer downloads it. | What a device you allow picks starts here at once, under this computer’s address, or through your VPN or proxy. |
 | **Play on a TV or speaker at home** | Send a film or a song to a device on your network. It needs a plugin. | Any device on your network that has this Mote’s link can use the bridge. It needs a restart of the bridge. |
 
 You only see the lines your bridge can do. Your list and files open to no other device until you connect it yourself. A line says **waits for a device** until you connect one. When something else is needed, it says **one thing is missing** and names it.
 
-Keeping your address from strangers, and letting your other Motes download on this computer, are not choices in this list yet.
+The lines for your address and for downloads need bridge 0.11, and can be changed only on the computer the bridge runs on. Which of the two, a VPN or a proxy, Mote offers depends on the bridge: see [Torrents only through a VPN](bridge.md#torrents-only-through-a-vpn) and [Torrents through a proxy](bridge.md#torrents-through-a-proxy).
 
 ## Connect a device
 

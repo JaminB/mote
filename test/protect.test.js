@@ -16,6 +16,12 @@ const direct = (more, after) => gate({ remind: remind(), ...more }, after)
 const rowOf = (g, id) => choiceModel(g).rows.find(r => r.id === id)
 
 describe('the choice', () => {
+  it('opens from “this mote” also while torrents are stopped by hand, and only with nothing set', () => {
+    const stopped = { way: 'closed', why: 'stopped', stop: true }
+    for (const g of [direct(), gate(stopped)]) expect(choiceModel(g, { remind: 'row' }).rows.map(r => [r.id, r.state])).toEqual([['vpn', 'ready'], ['proxy', 'form'], ['off', 'ready']])
+    const proxy = { host: 'proxy.example.org', port: 1080 }
+    for (const g of [null, choose(), gate({ ...stopped, proxy }), gate({ ...stopped, editable: false }), gate(stopped, { silent: true }), gate({ way: 'closed', why: 'proxy-down', proxy })]) expect(choiceModel(g, { remind: 'row' })).toBeNull()
+  })
   it('three rows, in order, nothing preselected, one line', () => {
     const m = choiceModel(choose())
     expect(m.line).toBe('A torrent is loaded from other people’s computers. They, and the servers that help find them, can see this computer’s internet address.')

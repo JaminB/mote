@@ -32,6 +32,9 @@ const choosing = g => !!g && !g.silent && !g.brief && g.way === 'closed' && g.wh
 // torrents go out on the computer's normal connection, and the page has the whole answer
 const direct = g => !!g && !g.silent && !g.brief && g.way === 'direct' && !g.hold && !g.proxy
 
+// the same, or stopped by hand with nothing set: what is chosen then counts once torrents go on
+const unheld = g => direct(g) || (!!g && !g.silent && !g.brief && g.why === 'stopped' && !g.hold && !g.proxy)
+
 function vpnRow (g, asked) {
   const row = (state, follows, press) => ({ id: 'vpn', label: PROTECT_TEXT.vpn, follows, state, ...(press && { press }) })
   // Android holds a VPN itself: a sentence, not a choice that does something
@@ -50,10 +53,10 @@ function vpnRow (g, asked) {
  * state: 'ready' (a press does it; press is holdPress's), 'choose' (several connections, or one that looks like no tunnel),
  * 'waiting' (no VPN to hold to: look again), 'looking' (not asked yet), 'say' (words only), 'form' (the proxy form).
  * Nothing is preselected, and closing sends nothing. asked: what came of a press on the VPN row, 'looking' | 'looked'.
- * remind: the same three, opened from the reminder, where torrents go out directly.
+ * remind: the same three, opened from the reminder, where torrents go out directly; 'row': from "this mote", also while stopped by hand.
  */
 export function choiceModel (gate, { first = false, asked = null, remind = false } = {}) {
-  if (!(remind ? direct(gate) : choosing(gate)) || !gate.editable) return null
+  if (!(remind === 'row' ? unheld(gate) : remind ? direct(gate) : choosing(gate)) || !gate.editable) return null
   const rows = [
     vpnRow(gate, asked),
     gate.can.proxy && { id: 'proxy', label: PROTECT_TEXT.proxy, follows: PROTECT_TEXT.proxyFollows, state: 'form' },

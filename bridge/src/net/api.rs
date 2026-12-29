@@ -15,7 +15,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{any, get, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -36,10 +36,25 @@ const ASK_AGAIN: &str = "5";
 
 /// Onto the other routes, before the guard is laid over all of them.
 pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
+    let to = to
+        .route("/{token}/net", get(nets))
+        .route("/{token}/net/drivers", get(drivers));
+    let to = match app.net.count() {
+        // what is searched, listed and made needs a network, whatever is asked
+        0 => to.route("/{token}/net/{*rest}", any(no_network)),
+        _ => work(to),
+    };
+    // an item that a network left is still an item
+    to.layer(from_fn_with_state(app.clone(), of_item))
+}
+
+async fn no_network() -> No {
+    No(404, "no-driver", None)
+}
+
+fn work(to: Router<Arc<App>>) -> Router<Arc<App>> {
     let small = || DefaultBodyLimit::max(SMALL);
-    to.route("/{token}/net", get(nets))
-        .route("/{token}/net/drivers", get(drivers))
-        .route("/{token}/net/{id}", put(turn).layer(small()))
+    to.route("/{token}/net/{id}", put(turn).layer(small()))
         .route("/{token}/net/{id}/search", post(search).layer(small()))
         .route(
             "/{token}/net/search/{sid}",
@@ -50,7 +65,6 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
             "/{token}/net/items",
             post(items).layer(DefaultBodyLimit::max(ITEMS_BODY)),
         )
-        .layer(from_fn_with_state(app.clone(), of_item))
 }
 
 /// Ticks each second, and at once when something changed. The gate's change is one of them, so nothing waits for a timer to end.

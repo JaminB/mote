@@ -3,14 +3,20 @@ import { describe, it, expect, vi } from 'vitest'
 import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, awayGuide, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, sharedRead, startPlan, switchAt, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
 import { settingFields } from '../js/bridgeinfo.js'
 import { checkNearby } from '../js/nearby.js'
+import { GATE_TEXT, gateOf, shownGate } from '../js/gate.js'
 
 const NOW = 1_800_000_000
 const KEYS = USES.map(u => u.key)
 
+/** What a 0.11 bridge says of torrent traffic; nothing is set. */
+const gate = more => gateOf({ gate: { v: 1, can: { stop: true, vpn: false, proxy: true, why: null }, editable: true, way: 'direct', why: null, stop: false, hold: null, proxy: null, ...more } })
+const VPN = { can: { stop: true, vpn: true, proxy: true, why: null } }
+const PROXIED = { way: 'proxy', proxy: { host: 'proxy.example.org', port: 1080, auth: false, check: 'pass', checkedAgo: 60 } }
 /** A bridge of today with nothing turned on, as its answers say it. */
 function facts (more = {}) {
   return {
-    info: { settings: { discover: true, meet: false, lan: false, fromMotes: false }, locked: [], fromMotes: { available: true, bytes: 0 }, meet: { on: false, waiting: null }, lan: { on: false }, renderers: 0 },
+    info: { settings: { discover: true, meet: false, lan: false, fromMotes: false }, locked: [], fromMotes: { available: true, bytes: 0 }, meet: { on: false, waiting: null }, lan: { on: false }, renderers: 0, wants: { can: true, why: null } },
+    gate: gate(),
     share: { available: true, on: false, wanted: false, waiting: null, tailscale: null, vpn: false, links: [] },
     nearby: near(),
     remotes: [],
@@ -67,7 +73,7 @@ describe('uses: what the owner ticked', () => {
     expect(PREF).toBe('uses')
     const all = writeWishes(['tv', 'fetch', 'address', 'remote', 'away', 'motes'])
     expect(all.length).toBeLessThan(200) // what library.js keeps of a pref
-    expect(readWishes(all)).toEqual({ asked: true, on: ['motes', 'away', 'remote', 'address', 'fetch', 'tv'] })
+    expect(readWishes(all)).toEqual({ asked: true, on: ['motes', 'away', 'remote', 'fetch', 'tv'] }) // “address” is what the bridge says, never a wish
     expect(readWishes(writeWishes([]))).toEqual({ asked: true, on: [] })
     expect(writeWishes(['remote', 'base', 'nonsense', 'remote'])).toBe('1 remote')
   })
@@ -83,31 +89,29 @@ describe('uses: no row where the bridge does not have it', () => {
   it('an unknown key, and a bridge that did not answer', () => {
     expect(useState('nothing', facts())).toBe(null)
     const none = { now: NOW }
-    expect(KEYS.filter(k => useState(k, none))).toEqual(['base', 'address', 'fetch'])
+    expect(KEYS.filter(k => useState(k, none))).toEqual(['base'])
     expect(see('base', none)).toEqual(['missing', 'The bridge does not answer.'])
     expect(see('base', facts())).toEqual(['works', 'The bridge is connected.'])
   })
   const without = (f, k) => { const s = { ...f.info.settings }; delete s[k]; return { ...f, info: { ...f.info, settings: s } } }
   it.each([
-    ['no switch to play from Motes', f => without(f, 'fromMotes'), ['motes', 'away']],
-    ['does not say whether it can', f => ({ ...f, info: { ...f.info, fromMotes: undefined } }), ['motes', 'away']],
-    ['cannot lend', f => ({ ...f, nearby: { ...f.nearby, lends: false } }), ['motes', 'away']],
-    ['no bridges nearby', f => ({ ...f, nearby: null }), ['motes', 'away']],
-    ['no sharing', f => ({ ...f, share: { available: false } }), ['motes', 'away']],
+    ['no switch to play from Motes', f => without(f, 'fromMotes'), ['motes', 'away', 'fetch']],
+    ['does not say whether it can', f => ({ ...f, info: { ...f.info, fromMotes: undefined } }), ['motes', 'away', 'fetch']],
+    ['cannot lend', f => ({ ...f, nearby: { ...f.nearby, lends: false } }), ['motes', 'away', 'fetch']],
+    ['no bridges nearby', f => ({ ...f, nearby: null }), ['motes', 'away', 'fetch']],
+    ['no sharing', f => ({ ...f, share: { available: false } }), ['motes', 'away', 'fetch']],
     ['does not say its Tailscale address', f => { const s = { ...f.share }; delete s.tailscale; return { ...f, share: s } }, ['away']],
     ['no meeting point', f => without(f, 'meet'), ['remote']],
     ['no lan mode', f => without(f, 'lan'), ['tv']],
-    ['keeps no settings', f => ({ ...f, info: { ...f.info, settings: null } }), ['motes', 'away', 'remote', 'tv']]
+    ['keeps no settings', f => ({ ...f, info: { ...f.info, settings: null } }), ['motes', 'away', 'remote', 'fetch', 'tv']],
+    ['0.10.2: neither the gate nor requests', f => ({ ...f, gate: null, info: { ...f.info, wants: undefined } }), ['address', 'fetch']]
   ])('%s', (_, change, gone) => {
     const f = change(facts({ wishes: KEYS }))
     expect(KEYS.filter(k => !useState(k, f))).toEqual(gone)
     for (const k of gone) for (const on of [true, false]) expect(plan(k, on, f)).toBe(null)
   })
-  it('what is not in this version is off with a tag, ticked or not, and is no switch', () => {
-    for (const k of ['address', 'fetch']) {
-      expect(useState(k, facts({ wishes: KEYS }))).toMatchObject({ state: 'off', tag: 'not in this version yet', action: null })
-      expect(plan(k, true, facts())).toBe(null)
-    }
+  it('what opens sheets of its own, and what does not exist, is no switch of this list', () => {
+    expect(plan('address', true, facts())).toBe(null)
     expect(plan('base', false, facts())).toBe(null)
     expect(plan('nothing', true, facts())).toBe(null)
   })
@@ -415,7 +419,7 @@ describe('uses: turning one on', () => {
   })
   it('never lets a pair play that its owner kept to the list', () => {
     const f = facts({ nearby: near(pair('Laptop', 1, { stream: false })) })
-    for (const k of KEYS) expect((plan(k, true, f)?.requests ?? []).some(r => r.path.startsWith('/nearby'))).toBe(false)
+    for (const k of KEYS) expect((plan(k, true, f)?.requests ?? []).some(r => r.body.stream !== undefined), k).toBe(false)
   })
   it('asks nothing: the row said what it opens; away ticks sharing too', () => {
     expect(plan('away', true, facts()).wishes).toEqual(['motes', 'away'])
@@ -540,9 +544,14 @@ const remote = (name, i, more) => ({ id: `aaaaaaa${i}`, name, addr: `192.168.1.$
 const old = { info: { torrents: { known: 0 }, settings: { discover: true, meet: false, lan: false, fromMotes: false }, locked: [], fromMotes: { available: true } }, share: { available: true, on: false, links: [] }, nearby: near(), remotes: [], pads: [] }
 
 describe('uses: the tab', () => {
-  it('leaves out what is not in this version, and says when this bridge has not all of the rest', () => {
+  it('has every use, and says when a newer bridge may have more', () => {
     const m = tabModel(true, facts())
-    expect(m.rows.map(r => r.key)).toEqual(['base', 'motes', 'away', 'remote', 'tv'])
+    expect(m.rows.map(r => r.key)).toEqual(['base', 'motes', 'away', 'remote', 'address', 'fetch', 'tv'])
+    expect(tabModel(true, facts({ gate: null }))).toMatchObject({ fewer: true })
+    // Android: no newer bridge would have it there
+    const android = facts({ gate: gate({ can: { stop: true, vpn: false, proxy: false, why: 'android' } }) }); android.info.wants = { can: false, why: 'android' }
+    expect(tabModel(true, android)).toMatchObject({ fewer: false })
+    expect(tabModel(true, android).rows.map(r => r.key)).toEqual(['base', 'motes', 'away', 'remote', 'tv'])
     expect(m).toMatchObject({ ready: true, fewer: false })
     expect(tabModel(true, facts({ nearby: null }))).toMatchObject({ fewer: true })
     expect(tabModel(true, facts({ share: { available: false, unread: true } })).ready).toBe(false)
@@ -677,7 +686,136 @@ describe('uses: the first run', () => {
     expect(pick(['motes', 'away', 'tv'], 'motes', false)).toEqual(['tv'])
     expect(pick(['motes', 'away'], 'away', false)).toEqual(['motes'])
     expect(pick(['motes'], 'tv', true)).toEqual(['motes', 'tv'])
-    expect(startPlan(['tv', 'motes', 'fetch'], facts())).toEqual({ requests: [{ method: 'PUT', path: '/settings', body: { lan: true, fromMotes: true } }], wishes: ['motes', 'tv'] })
+    expect(startPlan(['tv', 'motes', 'fetch'], facts())).toEqual({ requests: [{ method: 'PUT', path: '/settings', body: { lan: true, fromMotes: true } }], wishes: ['motes', 'fetch', 'tv'] })
+  })
+})
+
+describe('uses: keep my address from strangers', () => {
+  const g = more => facts({ gate: gate(more) })
+  const r = f => row(true, f, 'address')
+  it('is ticked when the bridge has something set, and never from the pref', () => {
+    expect(r(facts({ wishes: ['address'] }))).toMatchObject({ ticked: false, state: 'off', words: 'Torrents use this computer’s normal connection.', traffic: false })
+    expect(r(g(PROXIED))).toMatchObject({ ticked: true, state: 'works', traffic: true })
+    expect(tickedOf(false, g(PROXIED))).toEqual(['address'])
+    expect(press('tv', true, false, g(PROXIED)).wishes).toEqual(['tv'])
+  })
+  it('says how it stands in the words of “torrent traffic”', () => {
+    expect(r(g(PROXIED)).words).toMatch(/^Torrents and plugin requests go through the proxy at proxy\.example\.org\. .*Your own Motes still talk to each other directly\.$/)
+    expect(r(g({ ...VPN, way: 'vpn', hold: { id: 'a1', name: 'Tunnel One', kind: 'tunnel', v6: true } }))).toMatchObject({ ticked: true, state: 'works', words: expect.stringMatching(/^Torrents connect only through Tunnel One\./) })
+    const closed = why => r(g({ ...PROXIED, way: 'closed', why }))
+    expect(closed('proxy-down')).toMatchObject({ ticked: true, state: 'missing', label: 'stopped', words: 'The proxy is not answering.', traffic: true })
+    expect(closed('starting').state).toBe('checking')
+    expect(closed('stopped')).toMatchObject({ ticked: true, state: 'missing', label: 'stopped' })
+    // stopped or still to be chosen, with nothing set: that is no protection to untick
+    for (const why of ['stopped', 'choose']) expect(r(g({ way: 'closed', why, stop: why === 'stopped' })), why).toMatchObject({ ticked: false, state: 'off', traffic: true })
+    expect(r(g({ trying: true })).state).toBe('checking')
+    expect(r(g({ vpn: 'likely' })).words).toMatch(/seems to send through a VPN\. Mote does not hold to it/)
+  })
+  it('without the bridge’s stream says that it is not known, and nothing can be pressed', () => {
+    for (const x of [PROXIED, {}, { way: 'closed', why: 'stopped', stop: true }]) {
+      expect(r(facts({ gate: shownGate(gate(x), false) }))).toMatchObject({ state: 'off', label: 'not known', words: GATE_TEXT.notKnown, locked: true, opens: '', traffic: false, action: null })
+    }
+  })
+  it('a proxy whose check failed, or that never passed one, does not “work”', () => {
+    const p = (more, g) => r({ ...facts(), gate: gate({ ...PROXIED, proxy: { ...PROXIED.proxy, ...more }, ...g }) })
+    const again = { label: 'check again', act: 'check' }
+    for (const state of ['suspect', 'tampered']) expect(p({ state })).toMatchObject({ state: 'missing', label: 'one thing is missing', words: expect.stringMatching(/Its last check failed/), action: again })
+    expect(p({ state: 'suspect' }, { way: 'closed', why: 'proxy-tampered' })).toMatchObject({ label: 'stopped', action: again })
+    expect(p({ state: 'suspect' }, { editable: false }).action).toBe(null)
+    expect(p({ check: 'never', checkedAgo: null })).toMatchObject({ state: 'checking', label: 'not checked yet', words: expect.stringMatching(/Not checked for tampering yet\./), action: null })
+    expect(p({ check: 'unknown', checkedAgo: null }).label).toBe('not checked yet')
+    expect(p({ check: 'unknown', checkedAgo: 60 }).state).toBe('works') // one passed before
+  })
+  it('stopped by hand: whatever is chosen, torrents stay stopped until “go on”', () => {
+    const stop = { way: 'closed', why: 'stopped', stop: true }
+    for (const x of [stop, { ...PROXIED, ...stop }]) expect(r(g(x)).words).toBe('You stopped all torrent traffic and plugin requests. They stay stopped until you press “go on”.')
+  })
+  it('says before it is unticked that the proxy’s login is forgotten', () => {
+    expect(r(g({ ...PROXIED, proxy: { ...PROXIED.proxy, auth: true } })).opens).toBe(GATE_TEXT.offSays + ' Mote then forgets the proxy’s login.')
+  })
+  it('says beside the tick what the next press comes to', () => {
+    expect(r(g()).opens).toMatch(/^Ticking it asks for a proxy\./)
+    expect(r(g()).does).not.toMatch(/VPN/) // this bridge cannot hold to one
+    expect(r(g(VPN)).opens).toMatch(/^Ticking it asks for your VPN or a proxy\./)
+    expect(r(g(PROXIED)).opens).toBe(GATE_TEXT.offSays)
+    expect(r(g({ ...PROXIED, editable: false }))).toMatchObject({ locked: true, opens: GATE_TEXT.elsewhere, ticked: true })
+  })
+})
+
+describe('uses: let my other Motes download here', () => {
+  const f = (pairs, more) => both({ nearby: near(...pairs), ...more })
+  const lap = more => pair('Laptop', 1, more); const den = more => pair('Den', 2, more)
+  const may = (pid, on) => ({ method: 'PUT', path: '/nearby/pairs/' + pid, body: { fetch: on } })
+  const r = x => row(true, x, 'fetch')
+  it('one device: the tick allows it, and says so before', () => {
+    expect(r(f([lap()]))).toMatchObject({ ticked: false, state: 'off', opens: 'What Laptop picks starts here at once, under this computer’s address.' })
+    expect(press('fetch', true, true, f([lap()]))).toMatchObject({ requests: [may('p0000001', true)], ask: null, wishes: ['motes', 'fetch'] })
+  })
+  it('several: none is allowed by the tick, and the row asks for the first', () => {
+    const two = f([lap({ new: true }), den(), pair('Attic', 3)])
+    expect(press('fetch', true, true, two).requests).toEqual([])
+    expect(r(two).opens).toMatch(/^You allow it for each device\./)
+    const on = r({ ...two, wishes: ['motes', 'fetch'] })
+    expect(on).toMatchObject({ ticked: true, state: 'missing', setting: 'may', action: { label: 'let Den download', requests: [may('p0000002', true)] } })
+    expect(on.opens).toMatch(/starts here at once/) // beside the button too
+    expect(switchAt('may')).toBe(null)
+  })
+  it('never one that was not said to be the owner’s', () => {
+    const x = f([lap({ new: true })], { wishes: ['motes', 'fetch'] })
+    expect(press('fetch', true, true, { ...x, wishes: [] }).requests).toEqual([])
+    expect(r(x)).toMatchObject({ state: 'missing', action: null, words: 'Say under devices, sharing that Laptop is yours first.' })
+  })
+  it('turns sharing and the row above on first, and says so', () => {
+    const x = share(settings(f([lap()], { wishes: [] }), { fromMotes: false }), { on: false, wanted: false })
+    expect(press('fetch', true, true, x).requests.map(q => q.path)).toEqual(['/settings', '/share', '/nearby/pairs/p0000001'])
+    expect(r(x).opens).toMatch(/This also turns on “My Motes share with each other”\./)
+  })
+  it('is ticked by a permission given elsewhere; unticking takes them all away, asks, and leaves sharing', () => {
+    const x = f([lap({ fetch: true, used: NOW - 60 }), den({ fetch: true })], { wishes: [] })
+    expect(r(x)).toMatchObject({ ticked: true, state: 'works', words: 'Laptop and Den can download on this computer, under this computer’s address. Last heard from 1 min ago.' })
+    const p = press('fetch', false, true, x)
+    expect(p.requests).toEqual([{ ...may('p0000001', false), name: 'Laptop' }, { ...may('p0000002', false), name: 'Den' }])
+    expect(p.ask.lines[1]).toBe('Laptop and Den can no longer download here. What waits or runs for them ends at once.')
+    expect(press('fetch', false, true, f([lap()], { wishes: ['motes', 'fetch'] }))).toMatchObject({ requests: [], ask: null, wishes: ['motes'] })
+  })
+  it('says the way it goes, that it asks, and when nothing starts', () => {
+    const x = g => ({ ...f([lap({ fetch: true, fetchAsk: true, used: NOW - 60 })]), gate: gate(g) })
+    expect(r(x(PROXIED)).words).toMatch(/through your proxy\. Mote asks you each time\./)
+    expect(r(x({ way: 'closed', why: 'stopped', stop: true }))).toMatchObject({ state: 'missing', label: 'stopped', words: expect.stringMatching(/but nothing starts now\. You stopped all torrent traffic/) })
+    expect(r(f([lap({ fetch: true })]))).toMatchObject({ state: 'waits' })
+    expect(r(share(f([lap({ fetch: true })]), { on: false, wanted: false }))).toMatchObject({ state: 'missing', setting: 'share' })
+    expect(r(f([], { wishes: ['motes', 'fetch'] })).state).toBe('waits')
+  })
+  it('only a page on the bridge’s own computer may change it', () => {
+    for (const x of [f([lap()]), f([lap()], { wishes: ['fetch'] }), f([lap({ fetch: true })])]) {
+      const far = { ...x, gate: gate({ editable: false }) }
+      expect(r(far)).toMatchObject({ locked: true, action: null, opens: GATE_TEXT.elsewhere })
+      for (const on of [true, false]) expect(press('fetch', on, true, far)).toBe(null)
+    }
+  })
+  it('does not say “works” while the bridge’s stream is lost', () => {
+    const x = { ...f([lap({ fetch: true, used: NOW - 60 })]), gate: shownGate(gate(), false) }
+    expect(r(x)).toMatchObject({ label: 'not known', words: GATE_TEXT.notKnown, locked: true, opens: '' })
+    expect(press('fetch', false, true, x)).toBe(null)
+  })
+  it('takes the permission from every device, and names those that kept it', async () => {
+    const all = press('fetch', false, true, f([lap({ fetch: true }), den({ fetch: true }), pair('Attic', 3, { fetch: true })])).requests
+    const run = async bad => {
+      const asked = []
+      const said = await send(all, { may: async pid => { asked.push(pid); if (bad[pid]) throw Object.assign(new Error('x'), { status: bad[pid] }) } }).then(() => '', e => e.message)
+      expect(asked).toEqual(['p0000001', 'p0000002', 'p0000003'])
+      return said
+    }
+    expect(await run({})).toBe('')
+    expect(await run({ p0000001: 404 })).toBe('') // that device is gone
+    expect(await run({ p0000001: 500, p0000002: 404 })).toBe('This could not be changed for Laptop. Try again.')
+    expect(await run({ p0000001: 500, p0000003: 409 })).toBe('This could not be changed for Laptop and Attic. Try again.')
+    await expect(send([may('p0000001', true), may('p0000002', true)], { may: async () => { throw new Error('no') } })).rejects.toThrow('no') // giving stops at the first
+  })
+  it('sends the permission through its own call', async () => {
+    const asked = []
+    await send([may('p0000001', true), { path: '/nearby/pairs/p0000002', body: { stream: true } }], { may: async (...a) => { asked.push(['may', ...a]) }, stream: async (...a) => { asked.push(['stream', ...a]) } })
+    expect(asked).toEqual([['may', 'p0000001', { fetch: true }], ['stream', 'p0000002', true]])
   })
 })
 

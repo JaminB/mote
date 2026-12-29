@@ -857,10 +857,10 @@ describe('library: prefs', () => {
     await put({ v: 2, items: [], cols: [], prefs: { noBridge: 1 } })
     await reload()
     expect(readWishes(lib.pref(USES_PREF))).toEqual({ asked: false, on: [] })
-    lib.setPref(USES_PREF, writeWishes(['motes', 'away', 'remote', 'address', 'fetch', 'tv']))
+    lib.setPref(USES_PREF, writeWishes(['motes', 'away', 'remote', 'fetch', 'tv']))
     await lib.flush()
     await reload()
-    expect(readWishes(lib.pref(USES_PREF)).on).toHaveLength(6)
+    expect(readWishes(lib.pref(USES_PREF)).on).toHaveLength(5)
     expect(lib.pref('noBridge')).toBe(1)
   })
 
