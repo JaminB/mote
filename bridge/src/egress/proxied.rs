@@ -650,7 +650,7 @@ pub async fn keep(app: Arc<crate::App>) {
         // both are asked: the first forgets by being asked
         app.gate.used() | any
     };
-    keep_by(&Here, &app.gate, || crate::hello::own_ports(&app), busy).await
+    keep_by(&Here, &app.gate, || crate::own_ports(&app), busy).await
 }
 
 async fn keep_by<W: World + Sync>(

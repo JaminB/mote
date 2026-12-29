@@ -146,7 +146,8 @@ export function itemSummary (e, pid) {
     opened: e.opened || 0,
     kind: e.cls?.kind || null,
     files: e.files ? e.files.length : null,
-    annotation: e.pa?.[pid] ?? null
+    annotation: e.pa?.[pid] ?? null,
+    ...(e.net && { net: e.net }) // no torrent: which network, never who has it or where (`nw`)
   }
 }
 export function itemDetail (e, pid, { files = false } = {}) {
@@ -411,6 +412,7 @@ export function buildApi (plugin, deps) {
         if (list.length > API_LIMITS.health) throw new PluginError('limit', `at most ${API_LIMITS.health} torrents at once`)
         const rules = linkRules()
         const usable = []
+        let left = false // an item that is no torrent: nobody is asked about it, and it is not in the answer
         // A plugin that may not read the library must not tell a library item from a stranger's torrent: a listed one
         // is asked as any listed torrent is, and a private one (the bridge's own answer, from its info dict; nothing
         // is scraped) is told as a torrent nobody shares: pending first, then nobody, ageing like a real answer.
@@ -419,6 +421,7 @@ export function buildApi (plugin, deps) {
           if (typeof x !== 'string') throw bad('each torrent is an info-hash or a magnet link')
           const link = reduceMagnet(x, rules)
           if (!link) throw bad('not a magnet link or info-hash')
+          if (deps.lib.get(link.hash)?.net) { left = true; continue }
           if (carriesOwn(link) || usable.includes(link.hash)) continue
           // only what this plugin listed itself (never a row with its own trackers), or a library item it may read
           // (whatever trackers it names: the bridge reads its info dict and asks nothing about a private one)
@@ -426,6 +429,7 @@ export function buildApi (plugin, deps) {
           const held = !!deps.lib.get(link.hash)
           if (was === 'listed' || (readsLib && held)) usable.push(link.hash)
         }
+        if (!usable.length && left) return []
         if (!usable.length) throw new PluginError('limit', 'stream health is only for torrents this plugin listed, or library items with "library.read"')
         if (!deps.health || !(await deps.health.available())) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
         if (!healthBudget.spend()) throw new PluginError('limit', 'too many stream health checks; at most 6 a minute and 200 a day')

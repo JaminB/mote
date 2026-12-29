@@ -1911,6 +1911,16 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64, reserve: u64) 
     })
 }
 
+/// The ports the bridge itself has, or will have at the next start.
+pub(crate) fn own_ports(app: &App) -> Vec<u16> {
+    let mut own = vec![app.port, api::share_port_wanted(app)];
+    own.push(app.running.lock().unwrap().peer_port());
+    if let Some(s) = &app.settings {
+        own.push(s.lock().unwrap().peer_port());
+    }
+    own
+}
+
 /// The session's options, from the settings in effect at start and what the gate makes of them (`made`; the session has
 /// its handle from here alone). `dht_file`: the DHT table to keep,
 /// if any (`dht_state`, and `None` for a start without it). `peers`: peers per torrent

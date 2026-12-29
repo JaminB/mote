@@ -761,6 +761,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | --- | --- |
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
+| `_gate` | Top-level (0.11): the short form of [the gate](#the-gate). |
 | `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
@@ -1445,6 +1446,50 @@ it) is left as it is: off for this run, and until `on` is sent `{"told": true}` 
 A page will look on 16683, 21683 and 26683, so a save that moves `peerPort` to one of them is refused (`400`
 `peerPort is a port where browsers look for the bridge`). One that was saved before 0.10.2 stays in use, other settings
 can be saved beside it, and the door leaves that port alone.
+
+### The gate
+
+From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. Today it knows one hold, the owner's stop; a VPN
+to hold to and a proxy come later (`can` says what there is).
+
+`GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
+
+```json
+{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "why": null }, "editable": true,
+  "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
+  "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true }
+```
+
+`way`: `direct` or `closed` (later also `vpn` and `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
+owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
+`unsupported`, `starting`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
+under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
+while what stands in this run could not be written, so that the next start will not know it. `set`: `false` when the owner never
+set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
+`"android"` there. `hint`: the advice has not been answered.
+
+The short form `{ "way", "why", "n", "rev", "set" }` is `gate` in `GET /state` and `_gate` in every message of `GET /events`, the
+first too. "Fetching now" says `"quiet": true` while the gate is closed, and pausing or resuming files there never lifts it.
+
+While it is closed the engine sends and takes nothing (its torrents wait as they are, and go on without a restart), a magnet is refused with
+`409` `stopped`, and `/fetch`, `/health` and `.torrent` URLs answer as said there. What is on the disk still plays. Updates, the
+tracker list, lists from other Motes, lending to them and devices at home go on; taking pieces from other Motes waits with the torrent.
+
+`PUT /{token}/gate`, at most 1 KiB, exactly one of these, else `400` `bad-body`:
+
+| Body | |
+| --- | --- |
+| `{"stop": true}` | stop. It closes first and is saved then |
+| `{"stop": false}` | go on. It lifts the stop and no other hold |
+| `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable` |
+| `{"hint": false}` | the advice was answered |
+
+It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
+loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. `409`: `not-here` (a
+run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
+that cannot be read), `not-yet` (a VPN or a proxy), `pairing` (anything but the stop between a [new
+pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped for this run only (`saved` is `false`; the same body again tries to write it), after any other nothing was opened.
+Errors are `{"error": "<word>"}`.
 
 ### The door: `POST /hello`
 
@@ -2446,6 +2491,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
                                one with --no-cache, obey the record of the directory they would have used and never write it
 <data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
+<data>/gate.hint               there once the page's advice about the address was answered; owner-only, says nothing about the gate
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
                                dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
                                set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be

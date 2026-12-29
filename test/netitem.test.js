@@ -1,0 +1,282 @@
+// Library items that are no torrent (js/netitem.js): what they are fetched as, and that every way a document takes keeps `nw`,
+// also through a page that knows nothing of it (old-page.js).
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { networkOf, sourceOf, nwFits, networksOf, netNeeds, NET_TEXT, UNREAD, NW_MAX } from '../js/netitem.js'
+import { memoryBackend } from '../js/detail.js'
+import { canon, tomb } from '../js/docs.js'
+import { pack, unpack, clean } from '../js/libfile.js'
+import { plan, batchOf, previewModel } from '../js/libplan.js'
+import { trackersToRestore, overview } from '../js/cache.js'
+import { wantsPeek } from '../js/peek.js'
+import { checkable } from '../js/health.js'
+import { itemSummary, itemDetail } from '../js/plugin-api.js'
+import { pack as packNow, unpack as unpackNow } from '../js/comeback.js'
+import { newOrder, next, queueAdd } from '../js/playorder.js'
+import { createSync } from '../js/sync.js'
+import { oldPage } from './old-page.js'
+import { MemStorage } from './storage.js'
+
+const H = n => String(n).padStart(40, '0')
+const NET = H(7); const TOR = H(8)
+const NW = { n: 'example', s: 'somebody', d: 'music/An Album', k: 'AAAAAAAAAAAAAAAAAAAAAA' }
+const netDoc = (more = {}) => ({ h: NET, u: 1000, n: 'An Album', size: 30, tr: [], added: 10, opened: 10, fc: 2, mf: [[0, '01 - One.mp3', 10], [1, '02 - Two.mp3', 20]], nw: { ...NW }, ...more })
+const torDoc = (more = {}) => ({ h: TOR, u: 1000, n: 'A Torrent', size: 5, tr: ['wss://tracker.example.org'], added: 10, opened: 10, fc: 1, mf: [[0, 'a.mkv', 5]], ...more })
+const durable = () => ({ ...memoryBackend(), durable: true })
+
+describe('what an item is', () => {
+  it('is a torrent without nw, and no torrent with anything in it', () => {
+    for (const e of [null, {}, { nw: null }, { nw: undefined }]) expect(networkOf(e)).toBe(null)
+    expect(networkOf({ nw: NW })).toBe('example')
+    for (const nw of [0, '', 'x', [], {}, { n: 'Not An Id' }, { n: 5 }, { n: 'a' }]) expect(networkOf({ nw })).toBe(UNREAD)
+  })
+  it('only a torrent ever gets a magnet', () => {
+    expect(sourceOf({ h: TOR, n: 'A B', tr: ['wss://t.example.org'] })).toEqual({ magnet: `magnet:?xt=urn:btih:${TOR}&dn=A%20B&tr=wss%3A%2F%2Ft.example.org` })
+    expect(sourceOf({ h: TOR })).toEqual({ magnet: 'magnet:?xt=urn:btih:' + TOR })
+    expect(sourceOf({ h: NET, tr: ['wss://t.example.org'], nw: NW })).toEqual({ net: 'example' })
+    expect(sourceOf({ h: NET, nw: 1 })).toEqual({ net: UNREAD })
+    expect(sourceOf({ h: NET, net: 'example' })).toEqual({ net: 'example' }) // the entry without its document
+  })
+  it('reads the bridge\'s networks, null from a bridge that has none to name', () => {
+    expect(networksOf({ networks: ['example', 5, 'No Id'] })).toEqual(['example'])
+    expect(networksOf({ networks: [] })).toEqual([])
+    for (const x of [null, {}, { networks: 'example' }]) expect(networksOf(x)).toBe(null)
+  })
+  it('says what is missing', () => {
+    const at = { bridge: true, networks: null }
+    expect(netNeeds(UNREAD, at)).toBe(NET_TEXT.unread)
+    expect(netNeeds('example')).toBe(NET_TEXT.noBridge)
+    expect(netNeeds('example', { bridge: true })).toBe(NET_TEXT.asking)
+    expect(netNeeds('example', at)).toBe('This needs a newer bridge.')
+    expect(netNeeds('example', { bridge: true, networks: ['other'] })).toBe(NET_TEXT.bridge)
+    expect(netNeeds('example', { bridge: true, networks: ['example'] })).toBe('This needs a plugin for example.')
+    expect(netNeeds('example', { bridge: true, networks: [], app: true })).toBe(NET_TEXT.app)
+    expect(netNeeds('example', { bridge: true, networks: null, app: true })).toBe(NET_TEXT.bridge)
+  })
+})
+
+describe('nothing asks about it as a torrent', () => {
+  const e = { h: NET, tr: ['wss://tracker.example.org'], nw: NW, net: 'example', files: [{ p: 'a.mp3', l: 5, m: { kind: 'audio' } }] }
+  const t = { h: TOR, tr: ['wss://tracker.example.org'], files: [{ p: 'a.mp3', l: 5, m: { kind: 'audio' } }] }
+  it('no trackers are given to a bridge for it', () => {
+    const held = [{ infoHash: NET, magnet: 'magnet:?xt=urn:btih:' + NET }, { infoHash: TOR, magnet: 'magnet:?xt=urn:btih:' + TOR }]
+    expect(trackersToRestore([e, t], held, new Set())).toEqual([{ hash: TOR, magnet: `magnet:?xt=urn:btih:${TOR}&tr=wss%3A%2F%2Ftracker.example.org` }])
+  })
+  it('nothing reads its tags in the background, and no health is asked', () => {
+    expect(wantsPeek(t)).toBe(true); expect(wantsPeek(e)).toBe(false)
+    const item = { hash: NET, bridge: true, inLib: true }
+    expect(checkable(item)).toBe(true); expect(checkable({ ...item, net: 'example' })).toBe(false)
+  })
+  it('what only the bridge has is not offered for the library, where it would be a torrent', () => {
+    const o = overview({ torrents: [{ infoHash: NET, net: 'example', files: [] }, { infoHash: TOR, files: [] }, { infoHash: H(9), net: 'example', files: [{ length: 5, have: 5, complete: true }] }] })
+    expect(o.known.map(r => r.hash)).toEqual([TOR])
+    expect(o.rows.map(r => [r.hash, r.net])).toEqual([[H(9), true]])
+  })
+  it('a plugin hears which network, never who has it or where', () => {
+    expect(itemSummary(e, 'org.example.x').net).toBe('example')
+    expect(itemSummary(t, 'org.example.x')).not.toHaveProperty('net')
+    const said = JSON.stringify(itemDetail(e, 'org.example.x', { files: true }))
+    for (const part of [NW.s, NW.d, NW.k]) expect(said).not.toContain(part)
+  })
+  // app.js is not run by a test: its one way to an engine is read
+  it('app.js makes a magnet of an item only through sourceOf, and connects only through magnetOf', () => {
+    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+    expect(app).not.toMatch(/buildMagnet/)
+    expect(app.match(/engine\.add\([^)]*\)/g)).toEqual(['engine.add(magnetOf(hash)', 'engine.add(bytes)'])
+    expect(app.match(/engine\.fetchDetails\([^)]*\)/g)).toEqual(['engine.fetchDetails(magnetOf(hash)'])
+    expect(app.match(/connectTorrent\b.*/g)).toEqual(['connectTorrent = createConnector({', 'connectTorrent(hash, how) }'])
+    expect(app).toContain('const connect = async (hash, how) => { magnetOf(hash); return connectTorrent(hash, how) }')
+  })
+})
+
+/* ------------------------------------------------------------------ the library */
+
+let lib; let backend
+const load = async () => {
+  vi.resetModules()
+  const mod = await import('../js/library.js')
+  mod.configure({ backend })
+  await mod.load()
+  return mod
+}
+beforeEach(async () => {
+  vi.stubGlobal('localStorage', new MemStorage())
+  backend = durable()
+  lib = await load()
+})
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+
+describe('the library keeps it', () => {
+  it('through a save, a load, an edit and a resume point', async () => {
+    lib.applyRemote([netDoc(), torDoc()])
+    expect(lib.get(NET)).toMatchObject({ net: 'example', nw: NW }); expect(lib.get(TOR)).not.toHaveProperty('net')
+    lib.setProgress(NET, 1, 5, 200); lib.setOverride(NET, 0, { type: 'track', title: 'Uno' }); lib.touch(NET)
+    await lib.flush()
+    lib = await load()
+    expect(lib.get(NET)).toMatchObject({ net: 'example', nw: NW, pos: { 1: [5, 200, expect.any(Number)] } })
+    const doc = lib.wireDoc(NET)
+    expect(doc).toMatchObject({ nw: NW, tr: [] }); expect(doc).not.toHaveProperty('net') // derived, never stored
+    expect(lib.netOf(NET)).toBe('example'); expect(lib.netOf(TOR)).toBe(null); expect(lib.netOf(H(1))).toBe(null)
+  })
+  it('a stored `net` says nothing', () => {
+    lib.applyRemote([torDoc({ net: 'example' })])
+    expect(lib.get(TOR)).not.toHaveProperty('net')
+  })
+  it('a nw nobody here can read is kept as it is', () => {
+    lib.applyRemote([netDoc({ nw: { n: 'Later Form', x: [1] } })])
+    expect(lib.netOf(NET)).toBe(UNREAD); expect(lib.wireDoc(NET).nw).toEqual({ n: 'Later Form', x: [1] })
+  })
+  it.each([['here', () => lib.remove(NET)], ['on another device', () => lib.applyRemote([tomb(NET, 2000)])], ['by an import', () => lib.applyImport({ remove: [NET] })]])('removed %s and opened again from its old address, it does not come back as a torrent', async (_, remove) => {
+    lib.applyRemote([netDoc(), torDoc()])
+    await remove()
+    expect(lib.has(NET)).toBe(false); expect(lib.netOf(NET)).toBe('example')
+    lib.upsert(NET, {})
+    expect(lib.get(NET)).toMatchObject({ net: 'example', nw: NW })
+    lib.remove(TOR); lib.upsert(TOR, {})
+    expect(lib.netOf(TOR)).toBe(null)
+  })
+  it('sits in a playlist, in the queue and in the song to come back to', async () => {
+    lib.applyRemote([netDoc(), torDoc()])
+    const { id } = await lib.createPlaylist('mix', [{ h: NET, i: 0, title: 'One', artist: '' }, { h: TOR, i: 0, title: 'x', artist: '' }])
+    await lib.flush(); lib = await load()
+    expect(lib.playlist(id).songs.map(s => s.h)).toEqual([NET, TOR])
+    const order = newOrder('music', 1, { h: NET, i: 1 })
+    const queue = queueAdd([], { h: NET, i: 0 }, 'q1')
+    const back = unpackNow(packNow({ order, queue }), () => 'q1')
+    expect(back.order.now).toMatchObject({ h: NET, i: 1 }); expect(back.queue[0]).toMatchObject({ h: NET, i: 0 })
+    // one that cannot be fetched now is passed over and stays in the queue
+    const songs = [{ id: TOR + ':0', h: TOR, i: 0 }, { id: TOR + ':1', h: TOR, i: 1 }]
+    const to = next(songs, newOrder('music', 1, songs[0]), {}, s => s.h === NET ? 'away' : true, queue)
+    expect(to.song.h).toBe(TOR); expect(to.queue).toEqual(queue); expect(to.gone).toBe(0)
+  })
+})
+
+describe('a copy made anew from the bare id', () => {
+  const bare = u => ({ h: NET, u, added: u, opened: u })
+  it('does not make a torrent of the item: ours goes on, stamped past it, and is told', () => {
+    lib.applyRemote([netDoc()])
+    const told = vi.fn(); lib.onStamp(told)
+    const u = Date.now() + 5000
+    expect(lib.applyRemote([bare(u)]).applied).toEqual([NET])
+    expect(lib.wireDoc(NET)).toMatchObject({ nw: NW, n: 'An Album', u: u + 1 })
+    expect(told).toHaveBeenCalledWith(NET, 'normal')
+    expect(lib.applyRemote([bare(u)]).applied).toEqual([]) // once is enough
+  })
+  it('a newer copy with nw, a removal, and a torrent\'s bare copy are taken as ever', () => {
+    lib.applyRemote([netDoc(), torDoc()])
+    lib.applyRemote([netDoc({ u: 2000, n: 'Renamed' }), { h: TOR, u: 2000, n: 'bare', added: 1, opened: 1 }])
+    expect(lib.get(NET).n).toBe('Renamed'); expect(lib.get(TOR)).toMatchObject({ n: 'bare', u: 2000 })
+    lib.applyRemote([tomb(NET, 3000)])
+    expect(lib.has(NET)).toBe(false)
+  })
+  it('through sync: the bridge has the item again, and nothing goes back and forth', async () => {
+    const docs = new Map([[NET, bare(Date.now() - 1000)]]); let rev = 1; const pushes = []
+    const transport = {
+      push: async ({ items }) => {
+        pushes.push(items.map(d => d.h))
+        const back = []
+        for (const d of items) { const cur = docs.get(d.h); if (!cur || d.u > cur.u) { docs.set(d.h, d); rev++ } else if (canon(cur) !== canon(d)) back.push(cur) }
+        return { rev, rejected: [], items: back }
+      },
+      pull: async () => ({ rev, items: [...docs.values()] }),
+      get: async () => { throw Object.assign(new Error('none'), { status: 404 }) }
+    }
+    lib.applyRemote([netDoc()])
+    const sync = createSync({ transport, lib, fileLists: false }); lib.onStamp((id, kind) => sync.changed(id, kind))
+    await sync.connect({ available: true })
+    await sync.flush()
+    expect(docs.get(NET)).toMatchObject({ nw: NW, n: 'An Album' })
+    expect(sync.pending).toBe(0); expect(pushes).toEqual([[NET], [NET]])
+    sync.disconnect()
+  })
+})
+
+/* ---------------------------------------------------------------- library files */
+
+describe('library files', () => {
+  const fileItem = (more = {}) => ({ h: NET, u: 5, n: 'An Album', size: 30, tr: [], added: 10, opened: 10, files: [{ p: '01 - One.mp3', l: 10 }], nw: { ...NW }, ...more })
+  const opts = () => ({ migrate: lib.migrate, cleanOverride: lib.cleanOverride })
+  it('goes out and comes in whole', async () => {
+    lib.applyRemote([netDoc()])
+    const got = await unpack(await pack(await lib.snapshot()), opts())
+    expect(got.payload.items[0].nw).toEqual(NW); expect(got.payload.items[0]).not.toHaveProperty('net')
+    lib.remove(NET)
+    await lib.applyImport(batchOf(plan(await lib.snapshot(), got.payload)))
+    expect(lib.get(NET)).toMatchObject({ nw: NW, net: 'example' })
+  })
+  it('takes no trackers with it; one with a nw no page writes is left out whole, and counted', () => {
+    const run = nw => clean({ items: [fileItem({ nw, tr: ['wss://tracker.example.org'] })] }, { cleanOverride: x => x })
+    expect(run(NW).payload.items[0]).toMatchObject({ nw: NW, tr: [] }); expect(run(NW).dropped).not.toHaveProperty('items')
+    expect(run({ n: 'later', more: 1 }).payload.items[0].nw).toEqual({ n: 'later', more: 1 })
+    for (const nw of [1, 'x', [], { n: 'example', d: 'x'.repeat(NW_MAX) }]) { expect(nwFits(nw)).toBe(false); expect(run(nw)).toMatchObject({ payload: { items: [] }, dropped: { items: 1 } }) }
+    const plain = run(null).payload.items[0]
+    expect(plain).not.toHaveProperty('nw'); expect(plain.tr).toEqual(['wss://tracker.example.org'])
+  })
+  it('the preview says what was left out', () => {
+    const p = plan({ items: [] }, { items: [] })
+    expect(JSON.stringify(previewModel(p, { parts: [], dropped: { items: 2 } }))).toContain('2 items')
+  })
+  it.each(['add', 'replace'])('a file makes nothing else of a torrent, nor a torrent of anything else (%s)', mode => {
+    const run = (here, inFile) => batchOf(plan({ items: [here] }, { items: [inFile] }, { mode })).put[0]
+    const { nw, ...bare } = fileItem({ u: 9, n: 'Newer' })
+    expect(run(bare, fileItem({ u: 99, n: 'Newest' }))).not.toHaveProperty('nw')
+    expect(run(fileItem(), bare)).toMatchObject({ nw, n: 'Newer' })
+    expect(run(fileItem(), fileItem({ u: 9, n: 'Newer', nw: { ...nw, s: 'another' } })).nw).toEqual(nw)
+  })
+})
+
+/* -------------------------------------------------- a page that knows nothing of it */
+
+describe('the page of 0.10.2', () => {
+  const old = oldPage('bridge-v0.10.2')
+  afterAll(() => old.remove())
+  const loadOld = async () => {
+    const mod = await old.load('library.js')
+    mod.configure({ backend })
+    await mod.load()
+    return mod
+  }
+  it('is really the older one', async () => {
+    const text = JSON.stringify(Object.keys(await loadOld()))
+    expect(text).not.toContain('netOf')
+  })
+  it('loads, plays, edits, saves and syncs the item, and this page finds it whole', async () => {
+    lib.applyRemote([netDoc(), torDoc()]); await lib.flush()
+    const was = await loadOld()
+    expect(was.get(NET).files[0].p).toBe('01 - One.mp3')
+    // what opening it there does, and what comes after
+    was.upsert(NET, { n: 'An Album', tr: ['wss://tracker.example.org'] }); was.touch(NET)
+    was.setProgress(NET, 0, 5, 200); was.setWatched(NET, 1, true); was.setOverride(NET, 0, { type: 'track', title: 'Uno' }); was.learn(NET, 0, { title: 'One', dur: 9 })
+    expect(was.syncDocs().find(d => d.h === NET).nw).toEqual(NW)
+    expect(await was.flush()).toBe(true)
+    lib = await load()
+    expect(lib.get(NET)).toMatchObject({ net: 'example', nw: NW, w: { 1: expect.any(Number) }, ov: { 0: { title: 'Uno' } } })
+    // its document goes back through the bridge's mirror
+    const there = was.wireDoc(NET)
+    vi.stubGlobal('localStorage', new MemStorage()); backend = durable(); lib = await load()
+    lib.applyRemote([there])
+    expect(lib.get(NET)).toMatchObject({ net: 'example', nw: NW })
+  })
+  it('takes it from the bridge, and from a file, and gives it back', async () => {
+    const was = await loadOld()
+    was.applyRemote([netDoc()])
+    expect(was.wireDoc(NET).nw).toEqual(NW)
+    const { unpack: oldUnpack, pack: oldPack } = await old.load('libfile.js')
+    const oldPlan = await old.load('libplan.js')
+    const file = await oldPack(await was.snapshot())
+    const got = await unpack(file, { migrate: lib.migrate, cleanOverride: lib.cleanOverride })
+    expect(got.payload.items[0].nw).toEqual(NW)
+    was.remove(NET)
+    const back = await oldUnpack(await pack(got.payload), { migrate: was.migrate, cleanOverride: was.cleanOverride })
+    await was.applyImport(oldPlan.batchOf(oldPlan.plan(await was.snapshot(), back.payload)))
+    expect(was.wireDoc(NET).nw).toEqual(NW)
+  })
+  it('keeps it in a playlist it changes', async () => {
+    const P = await old.load('playlists.js')
+    const made = P.makePlaylist({ id: '_plabcdefghijkl', name: 'mix', songs: [{ h: NET, i: 0, title: 'One', artist: '' }] }).doc
+    const more = P.cleanPlaylist(P.addSongs(made, [{ h: TOR, i: 0, title: 'x', artist: '' }]).doc)
+    expect(P.songsOf(more).map(s => s.h)).toEqual([NET, TOR])
+    lib.applyRemote([netDoc(), more])
+    expect(lib.playlist('_plabcdefghijkl').songs[0]).toMatchObject({ h: NET, i: 0 })
+  })
+})

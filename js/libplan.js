@@ -34,6 +34,13 @@ function emptyOut (e) {
 // How two entries compare: without the stamp, pictures and empty containers.
 const norm = e => { const r = emptyOut(withoutArt(e)); delete r.u; return r }
 
+// What an item is never changes: where both have it, the one here says whether it is a torrent (netitem.js), so no file makes
+// something else of a torrent, or a torrent of something else.
+function sameKind (out, local) {
+  if (local.nw != null) out.nw = local.nw; else delete out.nw
+  return out
+}
+
 /** Section 4 of the design: local and incoming are v2 entries of one torrent -> the merged entry, no `u`. */
 export function mergeEntry (local, incoming) {
   const inWins = wins(incoming, local)
@@ -70,7 +77,7 @@ export function mergeEntry (local, incoming) {
   }
   out.ov = ov
   out.pa = { ...other.pa, ...base.pa }
-  return emptyOut(out)
+  return emptyOut(sameKind(out, local))
 }
 
 /** The words for what changed from `a` to `b` (both v2 entries, compared without pictures). */
@@ -135,7 +142,7 @@ export function plan (local, file, { mode = 'add', parts = {}, hasArt = () => fa
     if (!loc) { adds.push({ h: inc.h, name: nameOf(inc), kind: kindOf(inc), entry: noU(inc) }); continue }
     if (mode === 'replace') {
       // the library becomes the file; a part not taken from it stays as it is here
-      const entry = noU(withoutArt(inc))
+      const entry = sameKind(noU(withoutArt(inc)), loc)
       if (!take.progress) { delete entry.pos; delete entry.w; if (loc.pos) entry.pos = loc.pos; if (loc.w) entry.w = loc.w }
       if (!take.edits) { delete entry.ov; if (loc.ov) entry.ov = loc.ov }
       const art = take.art && hasPictures(inc)
@@ -319,7 +326,7 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
   const pl = pls.put.length
   const nothing = p.mode === 'add' && n === 0 && !pl
   const dropped = meta.dropped || {}
-  const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin'), dropped.lists && plural(dropped.lists, 'playlist')].filter(Boolean)
+  const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin'), dropped.lists && plural(dropped.lists, 'playlist'), dropped.items && plural(dropped.items, 'item')].filter(Boolean)
   const notices = []
   if (p.mode === 'replace' && localParts.progress && !meta.parts.includes('progress')) notices.push('This file has no progress or watched marks. Replacing removes yours.')
   // a file's edits can be playlists alone: then what replaces the edits here is still nothing

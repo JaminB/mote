@@ -165,6 +165,12 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 - **local peer discovery**: finds peers on your network. With incoming connections on, it also announces your running torrents to it. Applies at restart.
 - **peers per torrent**: 5 to 500. Empty is the default, 250 (on macOS, Linux and Android it may be held lower by the system's open-file limit; the field then shows the number in effect). Applies at restart.
 
+### Stopping all torrent traffic
+
+From bridge 0.11 (not released yet) one stop holds everything the bridge would send for torrents and plugins: trackers, the DHT, peers, stream health and **plugin requests**. It stays until you go on, also after a restart and after an update, and **resume all** does not lift it. It can be set and lifted only in a browser on the bridge's own computer; other paired devices see it. What was already downloaded still plays. Updates, the public tracker list, your other Motes and devices at home go on.
+
+If the bridge cannot read what was set, it stops too. It has been run only in tests so far.
+
 ### Sending and incoming
 
 - **send to peers**: uploads while a torrent is fetching, never after it is done. Off: fetch only; some peers then send more slowly. Applies at restart.
