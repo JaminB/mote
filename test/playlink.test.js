@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT } from '../js/playlink.js'
+import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT } from '../js/playlink.js'
 
 const KEY = 'p3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40'
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -62,6 +62,16 @@ describe('the notice of a new device', () => {
     expect(two).toMatchObject({ pid: DEN.pid, count: '1 of 2' })
     expect(two.text).toContain('play what this computer has downloaded')
     expect(newPairNotice({ pairs: [{ ...DEN, stream: false }] }).text).not.toContain('downloaded')
+    expect(two.text).not.toContain('once you say')
+  })
+  it('says what “it is mine” starts, and what this Mote gave when it opened a code itself (0.11)', () => {
+    expect(newPairNotice({ pairs: [{ ...DEN, back: true }] })).toMatchObject({ back: true, stream: true, text: expect.stringContaining('This Mote plays from it once you say it is yours.') })
+    expect(newPairNotice({ pairs: [{ ...DEN, back: true, stream: false }] }).text).toContain('sees its list once')
+    // the row under sharing says the same beside the same button
+    expect(backLine({ stream: true })).toBe('This Mote plays from it once you say it is yours.')
+    const gave = newPairNotice({ pairs: [{ ...DEN, via: null }] })
+    expect(gave.title).toBe('Den can play from here')
+    expect(gave.text).toContain('since you opened its code')
   })
 })
 

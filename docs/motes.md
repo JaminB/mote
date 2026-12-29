@@ -4,7 +4,7 @@ When two of your computers run the bridge on the same home network (or over Tail
 
 ## On the computer that has the files
 
-To let another of your bridges play from this one, allow it first (see [Nearby](devices.md#nearby)), then open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**, or tick "also let … play what this computer has downloaded" on the card when you allow it. It is off for every bridge until you tick it.
+To let another of your bridges play from this one, [connect it](devices.md#connect-a-device): **share files with it** is ticked there, and works in both directions with bridge 0.11. With an older bridge, or for one you connected before, open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**. No bridge can play from this one before you did one of the two.
 
 With bridge 0.10 on both, a code does this in one step, also over Tailscale: see [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
 
