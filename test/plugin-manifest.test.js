@@ -112,7 +112,7 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ permissions: ['lan'] })).join()).toMatch('reserved')
     expect(errs(base({ permissions: ['ui', 'ui'] })).join()).toMatch('listed twice')
     expect(errs(base({ permissions: 'ui' })).join()).toMatch('must be a list')
-    expect(Object.keys(PERMISSIONS)).toHaveLength(17)
+    expect(Object.keys(PERMISSIONS)).toHaveLength(18)
   })
   it('pictures: .json files of the package, their permission and level 8, without code or beside it', () => {
     const { main, ...none } = base({ api: 8, files: ['main.js', 'a.json', 'b.json'], permissions: ['visuals'], contributes: { visuals: ['a.json', 'b.json'] } })
