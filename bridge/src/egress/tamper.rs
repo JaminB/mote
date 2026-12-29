@@ -2,9 +2,8 @@
 // against the bridge's own roots. The handshake is all: once it is done nobody in between can read or change a byte, so
 // a file from the site would prove nothing more. "Failed" is only what somebody in the path must have done. What the
 // site's own fault or a wrong clock can do as well, and every silence, is "unknown": it proves nothing.
-#![allow(dead_code)] // until the proxy watch asks
 
-use super::{rules, socks};
+use super::{clock, rules, socks};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{verify_server_name, Resumption, WebPkiServerVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -22,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub struct Target {
     pub host: &'static str,
     /// Who runs it. No two rows have the same.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub operator: &'static str,
 }
 
@@ -109,6 +109,150 @@ fn certificate(e: &CertificateError) -> Outcome {
     }
 }
 
+// ---- how fast it is ----
+
+/// A file whose bytes never change.
+pub struct File {
+    path: &'static str,
+    len: usize,
+    /// SHA-256.
+    hash: &'static str,
+}
+
+impl File {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+}
+
+/// On `mote.watch`, made by `scripts/speed-file.mjs`; a test there reads these lines.
+pub const SPEED: File = File {
+    path: "/speed-1.bin",
+    len: 256 * 1024,
+    hash: "12e65a65a85555b86ac52646a8075a41e6c8159372df100bce670c9c9a63b9ca",
+};
+
+/// How long the file may take, from the question to its last byte: 256 KiB at 70 kbit/s.
+const FILE_WAIT: Duration = Duration::from_secs(30);
+/// What comes before the file.
+const HEAD_MOST: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// Until the answer began, and from there to its end.
+    Whole(Duration, Duration),
+    /// The connection ended, or the time did, before the file.
+    Short,
+    /// Other bytes. Behind a good certificate that can hardly be the proxy.
+    Changed,
+    /// The site gave another answer than the file.
+    Site,
+    /// It never came to that. `Pass` is not among these.
+    Not(Outcome),
+}
+
+/// The file through the proxy. Its certificate is held to the same rule as in `check`.
+pub async fn fetch<S>(dial: impl Future<Output = Result<S, SocksErr>>, file: &File) -> Fetched
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    load(dial, &TARGETS[0], file, &Trust::own(), FILE_WAIT).await
+}
+
+async fn load<S>(
+    dial: impl Future<Output = Result<S, SocksErr>>,
+    t: &Target,
+    file: &File,
+    trust: &Trust,
+    wait: Duration,
+) -> Fetched
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let start = async { shake(dial.await.map_err(End::Proxy)?, t.host, trust).await };
+    let start = tokio::time::timeout(rules::TAMPER_START_WAIT, start).await;
+    match start.unwrap_or(Err(End::Late)) {
+        Err(e) => Fetched::Not(outcome(&e)),
+        Ok((s, c)) => tokio::time::timeout(wait, take(s, c, t.host, file))
+            .await
+            .unwrap_or(Fetched::Short),
+    }
+}
+
+/// One plain question, and no more of the answer than the file has.
+async fn take<S>(mut s: S, mut c: ClientConnection, host: &str, file: &File) -> Fetched
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    use std::io::{Read, Write};
+    let ask = format!(
+        "GET {} HTTP/1.1\r\nHost: {host}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        file.path
+    );
+    if c.writer().write_all(ask.as_bytes()).is_err() {
+        return Fetched::Short;
+    }
+    let from = clock::now();
+    let mut began = None;
+    let (mut got, mut b) = (vec![], [0; 4096]);
+    // where the file starts in `got`
+    let mut body = None;
+    loop {
+        // an error: nothing more for now, or the end without a goodbye
+        while let Ok(n @ 1..) = c.reader().read(&mut b) {
+            got.extend_from_slice(&b[..n]);
+        }
+        if !got.is_empty() && began.is_none() {
+            began = Some(clock::gone(from));
+        }
+        if body.is_none() {
+            if let Some(n) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                if !is_the_file(&got[..n], file.len) {
+                    return Fetched::Site;
+                }
+                body = Some(n + 4);
+            } else if got.len() > HEAD_MOST {
+                return Fetched::Site;
+            }
+        }
+        if let (Some(at), Some(began)) = (body, began) {
+            if got.len() - at >= file.len {
+                let end = clock::gone(from);
+                return match hash_of(&got[at..at + file.len]) == file.hash {
+                    true => Fetched::Whole(began, end - began),
+                    false => Fetched::Changed,
+                };
+            }
+        }
+        if exchange(&mut s, &mut c, &mut b).await.is_err() {
+            return Fetched::Short;
+        }
+    }
+}
+
+/// `head`: up to the empty line.
+fn is_the_file(head: &[u8], len: usize) -> bool {
+    let Ok(head) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let mut lines = head.split("\r\n");
+    let ok = lines.next().is_some_and(|l| l.starts_with("HTTP/1.1 200"));
+    let fields: Vec<(String, &str)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim()))
+        .collect();
+    let of = |k: &str| fields.iter().find(|(f, _)| f == k).map(|(_, v)| *v);
+    ok && of("content-length") == Some(&len.to_string())
+        && of("transfer-encoding").is_none()
+        && of("content-encoding").is_none()
+}
+
+fn hash_of(b: &[u8]) -> String {
+    use aws_lc_rs::digest::{digest, SHA256};
+    let h = digest(&SHA256, b);
+    h.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// `dial` is the connection to `t.to()` through the proxy. The whole of it takes at most `TAMPER_START_WAIT`, the
 /// dialling too.
 pub async fn check<S>(dial: impl Future<Output = Result<S, SocksErr>>, t: &Target) -> Outcome
@@ -129,7 +273,7 @@ where
 {
     let all = async {
         match dial.await {
-            Ok(s) => shake(s, t.host, trust).await,
+            Ok(s) => shake(s, t.host, trust).await.map(drop),
             Err(e) => Err(End::Proxy(e)),
         }
     };
@@ -249,45 +393,56 @@ impl ServerCertVerifier for Strict {
 
 /// By hand, because the crate that does this for tokio is none of the bridge's own, and because an error of the
 /// certificate is then the end at once, whatever the proxy does next.
-async fn shake<S>(mut s: S, host: &'static str, trust: &Trust) -> Result<(), End>
+async fn shake<S>(mut s: S, host: &'static str, trust: &Trust) -> Result<(S, ClientConnection), End>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    fn cut<E>(_: E) -> End {
-        End::Cut
-    }
     let name = ServerName::try_from(host).map_err(cut)?;
     let mut c = ClientConnection::new(Arc::new(trust.config()), name).map_err(cut)?;
     // done only when the certificate, the site's signature and its last word are all found good
+    let mut b = [0; 4096];
     while c.is_handshaking() {
-        let mut out = vec![];
-        while c.wants_write() {
-            c.write_tls(&mut out).map_err(cut)?;
-        }
-        s.write_all(&out).await.map_err(cut)?;
-        s.flush().await.map_err(cut)?;
-        let mut b = [0; 4096];
-        let n = s.read(&mut b).await.map_err(cut)?;
-        let mut new = &b[..n];
-        if new.is_empty() {
+        exchange(&mut s, &mut c, &mut b).await?;
+    }
+    Ok((s, c))
+}
+
+fn cut<E>(_: E) -> End {
+    End::Cut
+}
+
+/// Sends what there is to send, and waits for what comes next. `b` is small: `rustls` takes nothing more while over 16 KiB
+/// of what it has opened are unread, and they are read only after this.
+async fn exchange<S>(s: &mut S, c: &mut ClientConnection, b: &mut [u8]) -> Result<(), End>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut out = vec![];
+    while c.wants_write() {
+        c.write_tls(&mut out).map_err(cut)?;
+    }
+    s.write_all(&out).await.map_err(cut)?;
+    s.flush().await.map_err(cut)?;
+    let n = s.read(b).await.map_err(cut)?;
+    let mut new = &b[..n];
+    if new.is_empty() {
+        return Err(End::Cut);
+    }
+    while !new.is_empty() {
+        // nothing is taken after the other side said goodbye: without this the loop would never end
+        if c.read_tls(&mut new).map_err(cut)? == 0 {
             return Err(End::Cut);
         }
-        while !new.is_empty() {
-            // nothing is taken after the other side said goodbye: without this the loop would never end
-            if c.read_tls(&mut new).map_err(cut)? == 0 {
-                return Err(End::Cut);
-            }
-            c.process_new_packets().map_err(|e| match e {
-                Error::InvalidCertificate(e) => End::Certificate(e),
-                _ => End::Cut,
-            })?;
-        }
+        c.process_new_packets().map_err(|e| match e {
+            Error::InvalidCertificate(e) => End::Certificate(e),
+            _ => End::Cut,
+        })?;
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::socks::testkit::{At, Does, FakeProxy, Manners};
     use super::*;
     use aws_lc_rs::rand::SystemRandom;
@@ -396,6 +551,10 @@ mod tests {
         Page,
         /// Hears the first words and is silent.
         Stalls,
+        /// Answers the question with this, and goes.
+        Says(&'static [u8]),
+        /// The same, and stays.
+        Holds(&'static [u8]),
     }
 
     /// One connection.
@@ -416,6 +575,16 @@ mod tests {
             let mut b = [0; 4096];
             if let Acts::Shakes = acts {
                 let _ = StreamOwned::new(c, s).read(&mut b);
+                return;
+            }
+            if let Acts::Says(a) | Acts::Holds(a) = acts {
+                let mut s = StreamOwned::new(c, s);
+                let n = s.read(&mut b).unwrap_or(0);
+                assert_eq!(&b[..n], ASKED.as_bytes());
+                let _ = s.write_all(a).and_then(|()| s.flush());
+                if let Acts::Holds(_) = acts {
+                    while s.read(&mut b).is_ok_and(|n| n > 0) {}
+                }
                 return;
             }
             let _ = s.read(&mut b);
@@ -480,6 +649,132 @@ mod tests {
             socks::connect(s, None, SITE.to()).await
         };
         ask(dial, &SITE, trust, wait).await
+    }
+
+    // ---- the file ----
+
+    const ASKED: &str =
+        "GET /f.bin HTTP/1.1\r\nHost: site.example\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+    const TEN: File = File {
+        path: "/f.bin",
+        len: 10,
+        hash: "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882", // of 0123456789
+    };
+
+    async fn loads(w: &World, cert: Vec<u8>, acts: Acts, wait: Duration) -> Fetched {
+        loads_it(w, cert, acts, &TEN, wait).await
+    }
+
+    async fn loads_it(w: &World, cert: Vec<u8>, acts: Acts, f: &File, wait: Duration) -> Fetched {
+        let m = Manners {
+            leads_to: Some(site(cert, &w.key, acts)),
+            ..Manners::default()
+        };
+        let proxy = FakeProxy::start(m).await;
+        let dial = async {
+            let s = tokio::net::TcpStream::connect(proxy.addr).await.unwrap();
+            socks::connect(s, None, SITE.to()).await
+        };
+        load(dial, &SITE, f, &w.trust, wait).await
+    }
+
+    #[tokio::test]
+    async fn the_file_comes_whole_or_it_says_why_not() {
+        let w = world();
+        let whole = b"HTTP/1.1 200 OK\r\ncontent-LENGTH: 10\r\nX: y\r\n\r\n0123456789";
+        for acts in [Acts::Says(whole), Acts::Holds(whole)] {
+            let got = loads(&w, w.honest("site.example"), acts, LONG).await;
+            assert!(matches!(got, Fetched::Whole(..)), "{got:?}");
+        }
+        for (says, is) in [
+            (
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456780"[..],
+                Fetched::Changed,
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n012345678",
+                Fetched::Short,
+            ),
+            (b"HTTP/1.1 200 OK\r\nContent-Le", Fetched::Short),
+            (
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\n\r\n0123456789",
+                Fetched::Site,
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n0123456789x",
+                Fetched::Site,
+            ),
+            (b"HTTP/1.1 200 OK\r\n\r\n0123456789", Fetched::Site),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nTransfer-Encoding: chunked\r\n\r\n",
+                Fetched::Site,
+            ),
+            (&[b'x'; HEAD_MOST + 1], Fetched::Site),
+        ] {
+            let got = loads(&w, w.honest("site.example"), Acts::Says(says), LONG).await;
+            assert_eq!(got, is, "{}", String::from_utf8_lossy(&says[..20]));
+        }
+        // it stops in the middle
+        let half = Acts::Holds(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234");
+        let wait = Duration::from_millis(500);
+        let got = loads(&w, w.honest("site.example"), half, wait).await;
+        assert_eq!(got, Fetched::Short);
+    }
+
+    #[tokio::test]
+    async fn no_file_is_asked_for_behind_a_wrong_certificate() {
+        let w = world();
+        for (name, is) in [("other.example", NAME), ("site.example", ISSUER)] {
+            let by = key();
+            let c = match is == NAME {
+                true => w.honest(name),
+                false => cert(name, &w.key, "Root", &by, false),
+            };
+            // it would fail its own test if it were asked
+            let got = loads(&w, c, Acts::Says(b""), LONG).await;
+            assert_eq!(got, Fetched::Not(is), "{name}");
+        }
+    }
+
+    /// The same recipe as in `scripts/speed-file.mjs`.
+    fn speed_file() -> Vec<u8> {
+        use aws_lc_rs::digest::{digest, SHA256};
+        let one = |i| digest(&SHA256, format!("mote speed {i}").as_bytes());
+        let all: Vec<u8> = (0..SPEED.len / 32)
+            .flat_map(|i| one(i).as_ref().to_vec())
+            .collect();
+        assert_eq!((all.len(), hash_of(&all).as_str()), (SPEED.len, SPEED.hash));
+        all
+    }
+
+    /// As large as it is, over a real handshake.
+    #[tokio::test]
+    async fn the_speed_file_comes_whole() {
+        let w = world();
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", SPEED.len);
+        let says = [head.into_bytes(), speed_file()].concat();
+        let f = File {
+            path: TEN.path,
+            ..SPEED
+        };
+        let acts = Acts::Says(Box::leak(says.into()));
+        let got = loads_it(&w, w.honest("site.example"), acts, &f, LONG).await;
+        assert!(matches!(got, Fetched::Whole(..)), "{got:?}");
+    }
+
+    #[test]
+    fn the_speed_file_is_where_the_site_has_it() {
+        speed_file();
+        assert_eq!(
+            (TARGETS[0].host, SPEED.path),
+            ("mote.watch", "/speed-1.bin")
+        );
+    }
+
+    /// Where a proxy leads that makes a certificate for whatever is asked for. Good for one connection.
+    pub(in crate::egress) fn swapper() -> SocketAddr {
+        let w = world();
+        site(w.honest(TARGETS[0].host), &w.key, Acts::Shakes)
     }
 
     const NAME: Outcome = Outcome::Failed(Bad::Name);

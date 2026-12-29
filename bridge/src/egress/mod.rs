@@ -6,6 +6,7 @@ mod bound;
 #[allow(dead_code)]
 // until the connections are watched (G11)
 mod clock;
+pub mod finder;
 mod gate;
 mod http;
 pub mod names;

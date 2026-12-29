@@ -244,6 +244,8 @@ pub(crate) struct App {
     pub pressure: Mutex<downloads::Pressure>,
     /// The way out for torrents and plugins, or that there is none (`egress`).
     pub gate: egress::Gate,
+    /// The addresses a plugin had tried.
+    pub finder: egress::finder::Shelf,
     /// Stop all: background resolves and peeks wait until resume all (memory only). Read with the gate: `stopped`.
     pub quiet: AtomicBool,
     /// Counts stop alls, so a resume all that waited (tracker checks) never undoes a newer one.
@@ -1081,6 +1083,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         level: tokio::sync::watch::Sender::new(downloads::Level::default()),
         pressure: Mutex::default(),
         gate: gate.clone(),
+        finder: Default::default(),
         quiet: AtomicBool::new(false),
         stops: Default::default(),
         stop_resolves: tokio::sync::Notify::new(),

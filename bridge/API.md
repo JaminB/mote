@@ -1539,7 +1539,7 @@ and a SOCKS5 proxy; a VPN to hold to comes later (`can` says what there is).
 `GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
 
 ```json
-{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": true, "ask": false, "why": null }, "editable": true,
+{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": true, "test": true, "ask": false, "why": null }, "editable": true,
   "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
   "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true }
 ```
@@ -1617,6 +1617,33 @@ When it is stored the way closes (`starting`), the watch proves the proxy, and t
 
 `POST /{token}/gate/test` with the same body does only that try, stores nothing and answers `200` with those four fields. For both: `403` as above, and `429` `busy`
 while another try runs or after six in a minute.
+
+**Looking for proxies** (for a plugin). `POST /{token}/proxy/test`, at most 4 KiB: `{"step": "greet", "list": [{"host": "203.0.113.7", "port": 1080}]}` tries one step at each address and answers
+`{"results": [{"is": "ok", "ms": 850}]}` in the order of the list. Only for a page on this computer (`403` as above). `400` `bad-body`; `429` `busy` while another call runs. `can.test` of `GET /gate` says that
+this bridge has it.
+
+| `step` | List | What the bridge does |
+| --- | --- | --- |
+| `greet` | up to 32 | connects and greets, without a login, within 5 s; 8 at once |
+| `check` | up to 8 | a TLS handshake through the proxy with `mote.watch` and with `one.one.one.one`, each on a connection of its own and at most 20 s. `ok` has `sites`: with how many of the two it was made, 1 or 2 |
+| `rate` | 1 | fetches `https://mote.watch/speed-1.bin` (256 KiB) through the proxy and compares it with the hash it knows, within 50 s. `ok` has `kbit`: at least 0, 250, 500, 1000, 1500, 2500 or 4000 kbit/s |
+
+| `is` | |
+| --- | --- |
+| `ok` | with `ms`, rounded up to 50 |
+| `no-answer`, `not-socks5`, `needs-login` | no proxy for this. It is left alone for 24 h, but not one that was a proxy in the last 24 h |
+| `no-route` | it leads to neither site |
+| `unknown` | the site gave another answer, or its certificate could not be judged (a wrong clock does that too) |
+| `short` | the file did not come whole |
+| `swapped`, `changed` | the certificate was not the site's, or the file was another. It is left alone for 30 days |
+| `rests` | tried already, and nothing was sent now. `again`: seconds until it may be tried again. It is no failure |
+| `not-allowed` | no public IPv4 address in numbers, a port below 1024 or one of another service, this computer or its own network. Nothing was sent |
+| `busy` | the same address twice in this call |
+| `held` | the gate lets no test out: it is closed, a VPN is held to, or a proxy is set, whether it works or not; or that changed meanwhile |
+| `not-now` | this computer's own trouble: no network, no clock, or nobody can say which addresses are its own |
+
+After the last three it may be tried again at once, at the same port. Between two tests of one kind at an address lie 5 minutes; one port of a computer in 24 h; 2,000 different addresses in 24 h. When
+nobody in a call answers at all, they rest 10 minutes and not a day. This is kept in memory only, for all plugins together, and no address goes into the log. "Not caught" is all that `ok` says of a proxy.
 
 **Behind a proxy** torrents and plugin requests go through it and nowhere else, over TCP: no DHT, no local discovery, no incoming connections, no `udp:` trackers,
 and none whose name is one of a home network (`.lan`, `.local` and the like).

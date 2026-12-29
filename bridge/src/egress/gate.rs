@@ -722,8 +722,7 @@ impl Gate {
         let keeps = self.own().is_some();
         let android = cfg!(target_os = "android").then_some("android");
         v["v"] = json!(1);
-        v["can"] =
-            json!({ "stop": true, "vpn": false, "proxy": true, "ask": false, "why": android });
+        v["can"] = json!({ "stop": true, "vpn": false, "proxy": true, "test": true, "ask": false, "why": android });
         v["editable"] = json!(own && keeps);
         v["saved"] = json!(now.safe());
         v["names"] = json!(if v["proxy"].is_null() {
@@ -2050,7 +2049,9 @@ mod tests {
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }
-        assert!(["stop", "proxy"].iter().all(|k| v["can"][k] == true));
+        assert!(["stop", "proxy", "test"]
+            .iter()
+            .all(|k| v["can"][k] == true));
         assert!(["vpn", "ask"].iter().all(|k| v["can"][k] == false));
         assert_eq!(v["proxy"]["state"], "unproven");
         assert_eq!(v["proxy"]["check"], "never");
