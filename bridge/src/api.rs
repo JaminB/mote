@@ -2310,6 +2310,7 @@ pub fn share_port(app: &App) -> Option<u16> {
 }
 
 /// Every port this bridge has, or will have at the next start.
+#[cfg(any(feature = "networks", windows, target_os = "linux"))]
 pub(crate) fn own_ports(app: &App) -> Vec<u16> {
     let mut own = vec![app.port, share_port_wanted(app)];
     own.push(app.running.lock().unwrap().peer_port());
