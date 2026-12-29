@@ -1,11 +1,14 @@
 // The routes of the networks, and the places where the rest of the bridge asks the layer. Everything here stands behind the guard of
 // api.rs: only a page with the token reaches it.
 
-use super::facts::{AccountKind, Can};
+use super::account::{self, Account, Kind};
+use super::facts::{AccountKind, Can, Facts};
 use super::handles::Asker;
 use super::id::{self, Listed};
 use super::layer::{Around, Ask, May, No};
-use crate::api::{self, err, jerr, parse_hash, parse_mode, DeleteWhat, Reader, Span, X_STATUS};
+use crate::api::{
+    self, err, jerr, parse_hash, parse_mode, DeleteWhat, Own, Reader, Span, X_STATUS,
+};
 use crate::cache::Mode;
 use crate::egress::Never;
 use crate::store::{self, Fail, KeptAction};
@@ -57,6 +60,13 @@ fn work(to: Router<Arc<App>>) -> Router<Arc<App>> {
     to.route("/{token}/net/{id}", put(turn).layer(small()))
         .route("/{token}/net/{id}/search", post(search).layer(small()))
         .route(
+            "/{token}/net/{id}/account",
+            put(set_account).delete(forget_account).layer(small()),
+        )
+        .route("/{token}/net/{id}/account/name", post(account_name))
+        .route("/{token}/net/{id}/account/show", post(show_password))
+        .route("/{token}/net/{id}/signin", post(sign_in))
+        .route(
             "/{token}/net/search/{sid}",
             get(results).delete(delete_search),
         )
@@ -85,13 +95,18 @@ pub async fn run(app: Arc<App>) {
         app.net.tick(&Around {
             starved: app.level.borrow().starved,
             watched: &|h, i| watched(&app, h, i),
-            own: &|| Never {
-                ports: crate::own_ports(&app),
-                ips: (crate::nearby::ifaces().into_iter().flatten())
-                    .map(|i| i.ip.into())
-                    .collect(),
-            },
+            own: &|| own_places(&app),
         });
+    }
+}
+
+/// This computer's own addresses and ports, which no network is dialled at.
+fn own_places(app: &App) -> Never {
+    Never {
+        ports: crate::own_ports(app),
+        ips: (crate::nearby::ifaces().into_iter().flatten())
+            .map(|i| i.ip.into())
+            .collect(),
     }
 }
 
@@ -177,6 +192,125 @@ async fn turn(State(app): S, Path((_t, id)): Path<(String, String)>, b: Bytes) -
     match go() {
         Ok(v) => Json(v).into_response(),
         Err(n) => n.into_response(),
+    }
+}
+
+/// What only a page on this bridge's own computer may do: it sets, shows and forgets a login. -> which network
+fn owners(app: &App, own: bool, id: &str) -> Result<usize, No> {
+    if !own {
+        return Err(No(403, "not-this-computer", None));
+    }
+    app.net.slot_of(id).ok_or(No(404, "no-driver", None))
+}
+
+/// `{ kind, share }`, and by kind `user` with `pass` or `make`, or nothing. -> and whether the password was made here
+fn account(b: &[u8], f: &Facts) -> Result<(Account, bool), No> {
+    let o = body(b, &["kind", "share", "user", "pass", "make"])?;
+    let kind = Kind::parse(text(&o, "kind")?).filter(|k| k.fits(f));
+    let kind = kind.ok_or(no("kind"))?;
+    let share = o.get("share").and_then(Value::as_bool).ok_or(no("share"))?;
+    if share && !f.can(Can::Share) {
+        return Err(no("share"));
+    }
+    let has = |k: &str| o.contains_key(k);
+    let made = match (kind, has("pass"), o.get("make")) {
+        (Kind::Fresh, false, None) if !has("user") => {
+            let login = None;
+            return Ok((Account { kind, share, login }, false));
+        }
+        (Kind::Fresh, ..) => return Err(no("key")),
+        (Kind::Kept, false, Some(Value::Bool(true))) => true,
+        (_, _, Some(_)) => return Err(no("make")),
+        _ => false,
+    };
+    let user = text(&o, "user")?;
+    let login = match made {
+        true => {
+            let pass = account::password().ok_or(No(500, "no-random", None))?;
+            account::login(f, user, &pass)
+        }
+        false => account::login(f, user, text(&o, "pass")?),
+    };
+    let login = Some(login.map_err(no)?);
+    Ok((Account { kind, share, login }, made))
+}
+
+async fn set_account(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    let chosen = owners(&app, own, &id)
+        .and_then(|n| account(&b, app.net.facts(n)).map(|(a, made)| (n, a, made)));
+    let (n, a, made) = match chosen {
+        Ok(v) => v,
+        Err(no) => return no.into_response(),
+    };
+    // to its end, also when the page goes away meanwhile
+    let done = tokio::spawn(async move {
+        let never = || own_places(&app);
+        app.net.sign_in_as(n, a, made, never).await
+    });
+    match done.await.unwrap_or(Err(No(500, "not-saved", None))) {
+        Ok(()) => connecting(),
+        Err(no) => no.into_response(),
+    }
+}
+
+fn connecting() -> Response {
+    (StatusCode::ACCEPTED, Json(json!({ "state": "connecting" }))).into_response()
+}
+
+async fn forget_account(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+) -> Response {
+    let n = match owners(&app, own, &id) {
+        Ok(n) => n,
+        Err(no) => return no.into_response(),
+    };
+    let done = tokio::spawn(async move { app.net.forget_account(n).await });
+    match done.await.unwrap_or(Err(No(500, "not-saved", None))) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(no) => no.into_response(),
+    }
+}
+
+async fn account_name(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+) -> Response {
+    match owners(&app, own, &id).and_then(|n| app.net.propose_name(n)) {
+        Ok(user) => Json(json!({ "user": user })).into_response(),
+        Err(no) => no.into_response(),
+    }
+}
+
+/// The only answer with a password in it.
+async fn show_password(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+) -> Response {
+    match owners(&app, own, &id).and_then(|n| app.net.show_password(n)) {
+        Ok(pass) => {
+            let no_store = [(header::CACHE_CONTROL, "no-store")];
+            (no_store, Json(json!({ "pass": pass }))).into_response()
+        }
+        Err(no) => no.into_response(),
+    }
+}
+
+async fn sign_in(State(app): S, Own(own): Own, Path((_t, id)): Path<(String, String)>) -> Response {
+    let Some(n) = app.net.slot_of(&id) else {
+        return No(404, "no-driver", None).into_response();
+    };
+    match app.net.sign_in_again(n, own).await {
+        Ok(()) => connecting(),
+        Err(no) => no.into_response(),
     }
 }
 

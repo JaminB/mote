@@ -103,6 +103,8 @@ pub struct Facts {
     pub name_form: Option<NameForm>,
     pub unused_name_days: Option<u32>,
     pub made_up_names: MadeUp,
+    /// May a new made-up name at each start of the bridge be offered there? Each one leaves an account behind.
+    pub new_each_start: bool,
     pub clear_login: bool,
     pub clear_data: bool,
     pub checks: bool,

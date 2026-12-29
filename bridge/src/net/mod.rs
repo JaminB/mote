@@ -3,6 +3,7 @@
 // Until a real driver is in, a released build uses only part of it. The test build has one and shows what nothing uses.
 #![cfg_attr(not(test), allow(dead_code))]
 
+mod account;
 pub mod api;
 mod driver;
 mod drivers;
@@ -16,6 +17,8 @@ mod registry;
 mod rules;
 mod settings;
 
+#[cfg(test)]
+mod account_tests;
 #[cfg(test)]
 mod none_tests;
 #[cfg(all(test, not(windows)))]

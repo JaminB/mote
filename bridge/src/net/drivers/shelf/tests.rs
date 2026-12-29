@@ -210,11 +210,7 @@ async fn beside_the_other_network_each_is_asked_for_its_own() {
         data: Some(dir.join("data")),
     };
     let other = crate::net::drivers::example::Example::new(fake.addr);
-    let login = Login {
-        user: "example-owner".into(),
-        pass: "example-word".into(),
-        url: None,
-    };
+    let login = Login::new("example-owner", "example-word");
     let there = Slot {
         driver: other,
         login: Some(login),

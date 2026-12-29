@@ -9,5 +9,6 @@
 # Both raised with the networks page (#377): the page itself grew by what came into main since then, most of it js; its run was the first that was over, plus 1 %.
 # Both raised with torrents and plugin requests through a proxy (#371), on top of downloads for other Motes: 61,870 and 62,044 bytes over in that pull request's run; its size + 1 %.
 # Raised with holding to a VPN (#376), as part of the bridge library: that run, plus 1 %.
-mote-github.apk 20886044
-mote-play.apk 20868470
+# All set anew with the login for networks (#293, step 6): its routes, the made-up names, the time limits for a silent server; that run, plus 1 %.
+mote-github.apk 20903489
+mote-play.apk 20885915

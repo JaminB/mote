@@ -17,14 +17,14 @@ describe('the bridge\'s facts', () => {
   })
   const good = {
     id: ['ab', 'a234567890123456'], name: ['Übermut 2'], rules: [null, 'https://a.example.org/x'], foreign: [true], can: [['share'], ['search', 'browse', 'share']], kinds: [['music', 'film', 'book']], shares: [['music']],
-    sources: ['servers'], account: ['none', 'url-user-pass'], firstSignInMakesAccount: [false], passwordReset: [true], onePlace: [false], oneAnswer: [false], lists: [false],
+    sources: ['servers'], account: ['none', 'url-user-pass'], firstSignInMakesAccount: [false], newEachStart: [false], passwordReset: [true], onePlace: [false], oneAnswer: [false], lists: [false],
     nameForm: [null, { min: 2, max: 2, chars: 'word' }, { min: 1, max: 9, chars: 'any' }], unusedNameDays: [null, 1], madeUpNames: ['allowed', 'against'], clearLogin: [false], clearData: [false], checks: [true], line: [false],
     ordered: [false], listSeen: [false], sharersFirst: [false], seen: [{ operator: [], others: [] }, { operator: ['fetches'], others: ['counts', 'fetches', 'messages'] }],
     limits: [{ searchesAMinute: 0, collect: null, signInsADay: 3, sameAddress: 1 }], hosts: [[], ['a.example.org']], talk: [{ direct: true, rooms: true }]
   }
   const bad = {
     id: ['A', 'a', 'a-b', 7, 'a2345678901234567'], name: ['', ' ', 'x'.repeat(41), 'a\u202eb', 3], rules: ['http://a.example.org/', 'x', 'https://u:p@a.example.org/', 'https://a.example.org/' + 'x'.repeat(200), 4], foreign: ['yes', null], can: [['fly'], 'search', ['browse', 'browse', 'share']], kinds: [[], ['games']], shares: [[], ['film'], ['games'], null],
-    sources: ['moon'], account: ['key'], firstSignInMakesAccount: [1], passwordReset: [null], onePlace: ['no'], oneAnswer: [0], lists: [0],
+    sources: ['moon'], account: ['key'], firstSignInMakesAccount: [1], newEachStart: ['yes'], passwordReset: [null], onePlace: ['no'], oneAnswer: [0], lists: [0],
     nameForm: [{}, { min: 0, max: 3, chars: 'any' }, { min: 4, max: 3, chars: 'any' }, { min: 1, max: 3, chars: 'greek' }, 5], unusedNameDays: [0, -1, 1.5, '30'], madeUpNames: [null, 'maybe'], clearLogin: [0], clearData: ['x'], checks: [null], line: [1],
     ordered: [1], listSeen: [1], sharersFirst: [1], seen: [null, { operator: [] }, { operator: [], others: ['thoughts'] }, { operator: ['x'], others: [] }],
     limits: [null, {}, { ...EXAMPLE.limits, collect: -1 }, { ...EXAMPLE.limits, sameAddress: '2' }], hosts: [null, ['A.example.org'], ['a b'], ['.x'], ['x'.repeat(254)], Array(9).fill('a.example.org')], talk: [null, { direct: true }, { direct: 1, rooms: false }]
@@ -48,6 +48,9 @@ describe('the bridge\'s facts', () => {
     expect(statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: { user: 'x' }, share: { on: true } }, { id: 'shelf', on: false, state: 'odd', account: null, share: { on: true } }, { id: 'NO', on: true }, { id: 'example' }, 3] })).toEqual([
       { id: 'example', on: true, state: 'ready', account: true, shares: true }, { id: 'shelf', on: false, state: 'unavailable', account: false, shares: false }])
     for (const v of [null, {}, { networks: 1 }]) expect(statesOf(v)).toBe(null)
+    // no export, backup or plugin can get the name from here
+    const told = statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: { kind: 'own', user: 'example-name', accepted: true } }] })
+    expect(JSON.stringify(told)).not.toContain('example-name')
   })
 })
 

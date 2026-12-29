@@ -32,6 +32,7 @@ static FACTS: Facts = Facts {
     name_form: None,
     unused_name_days: None,
     made_up_names: MadeUp::Unsaid,
+    new_each_start: false,
     clear_login: false,
     clear_data: false,
     checks: true,
@@ -201,6 +202,7 @@ impl Driver for Shelf {
         Box::pin(async move {
             let ask = ["read", &f.source, &f.folder, &f.name, &offset.to_string()];
             let mut r = self.ask(Some(&f.source), &ask).await?;
+            ev.say(Turn::Asked);
             let v = line(&mut r).await?.ok_or(NetErr::Protocol)?;
             let size = match &v[..] {
                 [no] if no == "gone" => return Err(NetErr::Gone),
@@ -219,6 +221,9 @@ impl Driver for Shelf {
 pub async fn slot() -> crate::net::layer::Slot {
     let s = crate::testnet::Shelves::start().await;
     s.fill(3 << 20);
-    let (driver, login) = (Shelf::new(s.addr), None);
-    crate::net::layer::Slot { driver, login }
+    crate::net::layer::Slot {
+        driver: Shelf::new(s.addr),
+        #[cfg(test)]
+        login: None,
+    }
 }

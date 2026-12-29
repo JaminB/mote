@@ -3,7 +3,7 @@
 
 mod ask;
 mod bound;
-mod clock;
+pub(crate) mod clock;
 mod dns;
 pub mod finder;
 mod gate;

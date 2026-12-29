@@ -180,6 +180,8 @@ async fn a_play_that_cannot_be_fetched_says_why() {
         driver: super::drivers::example::Example::new(addr),
         login: None,
     };
+    let none = json!({ "v": 1, "on": true, "account": null, "next": [], "made": [] });
+    super::settings::save(&k.dir.join("data"), "example", &none).unwrap();
     let net = Net::new(vec![slot(k.fake.addr)], k.gate.clone(), places());
     assert_eq!(can(&net, &h, 0, 500_000), r#"Not("signed-out")"#);
 
@@ -189,11 +191,7 @@ async fn a_play_that_cannot_be_fetched_says_why() {
         l.local_addr().unwrap()
     };
     let mut there = slot(gone);
-    there.login = Some(super::driver::Login {
-        user: "example-owner".into(),
-        pass: "example-word".into(),
-        url: None,
-    });
+    there.login = Some(super::driver::Login::new("example-owner", "example-word"));
     let net = Net::new(vec![there], k.gate.clone(), places());
     let beat = beating(&net, &k.starved);
     until("no answer", || net.json()["networks"][0]["why"] == "server").await;

@@ -47,11 +47,7 @@ pub(super) fn folder() -> PathBuf {
 }
 
 pub(super) fn bridge(fake: &Fake, gate: &Gate, dir: &std::path::Path, data: bool) -> Arc<Net> {
-    let login = Login {
-        user: "example-owner".into(),
-        pass: "example-word".into(),
-        url: None,
-    };
+    let login = Login::new("example-owner", "example-word");
     let slot = Slot {
         driver: Example::new(fake.addr),
         login: Some(login),
