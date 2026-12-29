@@ -181,7 +181,7 @@ impl Gate {
     /// open the way to a proxy that nobody has checked.
     pub fn learned(&self, p: &Proxy, told: Told) {
         let mut now = self.0.now.lock().unwrap();
-        if proxy_of(&now.record) == Some(p) {
+        if proxy_of(&now.record).is_some_and(|q| q.is(p)) {
             now.proxy = Some(told);
             self.turn(&now);
         }
@@ -214,14 +214,19 @@ impl Gate {
         now.held |= holds(&record);
         let watched = watched(&record);
         // one that was stopped meanwhile is proved anew as well: nobody watched it
-        if watched != *self.0.proxy.borrow() {
+        let other = match (&watched, &*self.0.proxy.borrow()) {
+            (Some(new), Some(old)) => !new.is(old),
+            (new, old) => new.is_some() != old.is_some(),
+        };
+        if other {
             now.proxy = None;
         }
         now.record = record;
         self.turn(now);
-        self.0
-            .proxy
-            .send_if_modified(|p| std::mem::replace(p, watched.clone()) != watched);
+        // a mark alone is the watch's own word, and does not start it again
+        if other {
+            self.0.proxy.send_replace(watched);
+        }
     }
 
     /// Decide again, under the lock, so that two changes cannot cross. The engine is shut or opened first; then
@@ -516,6 +521,7 @@ impl Gate {
             login: login.and_then(|(u, p)| record::login_ok(u, p)),
             by: record::By::Owner,
             tampered: None,
+            suspect: None,
         };
         let hold = Hold::Proxy(p.clone());
         let g = Gate::with(Loaded::Set(record::Record { stop: false, hold }), s);
@@ -581,6 +587,7 @@ mod tests {
             login: login_ok("Tt-user-7", "Tt-pass-7"),
             by: By::Owner,
             tampered: None,
+            suspect: None,
         })
     }
 

@@ -126,6 +126,16 @@ impl Watch {
         }
     }
 
+    /// As the record has it. One that a single site had caught is asked again by itself, and that site has to be content.
+    pub fn of(p: &Proxy) -> Watch {
+        let mut w = Watch::new(p.tampered.is_some());
+        if let (None, Some(by)) = (p.tampered, p.suspect) {
+            w.state = State::Suspect(by);
+            w.check_again();
+        }
+        w
+    }
+
     pub fn state(&self) -> State {
         self.state
     }
@@ -153,6 +163,13 @@ impl Watch {
             false => Next::At(self.greet_at),
         };
         match self.state {
+            // without an answer (no network yet, say) the question stands
+            State::Suspect(by) if checks.is_none() && self.again.is_some() && running => {
+                match now >= self.check_at {
+                    true => Next::Now(Step::Check(by)),
+                    false => Next::At(self.check_at),
+                }
+            }
             State::Suspect(_) | State::Tampered => checks.unwrap_or(Next::Never),
             State::Down | State::Refused => greet,
             State::Starting if self.greeted.is_some() => checks.unwrap_or(Next::Never),
@@ -443,8 +460,9 @@ async fn find<W: World>(
 /// What the watch says, at each change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Told {
-    /// `Tampered` is to be written into the record, and `Suspect` is not.
     pub now: ProxyNow,
+    /// The site that alone caught it. Like `Tampered` this goes into the record.
+    pub suspect: Option<usize>,
     /// When a check last found nothing wrong, by the clock of `World`.
     pub passed: Option<u64>,
     pub cannot_be_checked: bool,
@@ -454,6 +472,7 @@ pub struct Told {
 impl Told {
     const NOTHING: Told = Told {
         now: ProxyNow::Unproven,
+        suspect: None,
         passed: None,
         cannot_be_checked: false,
         perhaps_the_login: false,
@@ -484,13 +503,13 @@ pub async fn run<W: World + Sync>(
     own_ports: impl Fn() -> Vec<u16>,
     mut ties: Ties,
 ) {
-    let mut watch = Watch::new(p.tampered.is_some());
+    let mut watch = Watch::of(p);
     let mut at: Option<SocketAddr> = None;
     let login = p.login.as_ref();
     loop {
         let Some(now) = w.now() else {
             // no clock: nothing can be said to be fresh
-            tell(&ties.told, &Watch::new(p.tampered.is_some()), None);
+            tell(&ties.told, &Watch::of(p), None);
             tokio::time::sleep(NAP).await;
             continue;
         };
@@ -569,6 +588,10 @@ fn tell(to: &watch::Sender<Told>, w: &Watch, at: Option<SocketAddr>) {
     };
     let new = Told {
         now,
+        suspect: match w.state() {
+            State::Suspect(by) => Some(by),
+            _ => None,
+        },
         passed: w.passed(),
         cannot_be_checked: w.cannot_be_checked(),
         perhaps_the_login: w.perhaps_the_login(),
@@ -1152,6 +1175,7 @@ mod tests {
             login: None,
             by: By::Owner,
             tampered: None,
+            suspect: None,
         }
     }
 
@@ -1285,6 +1309,38 @@ mod tests {
         s.says(PASS, PASS);
         w.again.notify_one();
         assert_eq!(w.after(1).await, ProxyNow::Ok(at(1)));
+    }
+
+    /// P2 of the review: what one site found is not forgotten by a restart, and silence does not clear it.
+    #[tokio::test(start_paused = true)]
+    async fn one_suspected_before_is_opened_only_by_that_site() {
+        let p = Proxy {
+            suspect: Some(1),
+            ..proxy("10.1.0.1")
+        };
+        for (a, b, want) in [
+            (PASS, PASS, ProxyNow::Ok(at(1))),
+            (DULL, PASS, ProxyNow::Ok(at(1))),
+            (PASS, DULL, ProxyNow::Suspect),
+            (DULL, DULL, ProxyNow::Suspect),
+            (PASS, FAIL, ProxyNow::Suspect),
+            (FAIL, PASS, ProxyNow::Tampered),
+        ] {
+            let s = Stage::new();
+            s.says(a, b);
+            let w = Watched::over(&s, p.clone());
+            assert_eq!(w.after(1).await, want, "{a:?} {b:?}");
+            let site = (want == ProxyNow::Suspect).then_some(1);
+            assert_eq!(w.told.borrow().suspect, site);
+        }
+        // no network at the start: asked again by itself
+        let s = Stage::new();
+        s.says(DULL, DULL);
+        let w = Watched::over(&s, p);
+        assert_eq!(w.after(1).await, ProxyNow::Suspect);
+        s.says(PASS, PASS);
+        assert_eq!(w.after(1800).await, ProxyNow::Ok(at(1)));
+        assert_eq!(w.told.borrow().suspect, None);
     }
 
     #[tokio::test(start_paused = true)]

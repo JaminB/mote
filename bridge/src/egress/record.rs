@@ -7,6 +7,7 @@
 // field is always there and no other is taken, so a new one needs a higher `v`: an older bridge then leaves the
 // file alone and stays closed, instead of setting it aside.
 
+use super::tamper::TARGETS;
 use super::watch::{AdapterId, Kind};
 use crate::pairing::private_tmp;
 use serde_json::{json, Map, Value};
@@ -49,6 +50,21 @@ pub struct Proxy {
     /// When both sites of a tampering check failed (Unix seconds). Gone when both are content again, asked by the owner,
     /// and of course for a proxy set anew.
     pub tampered: Option<u64>,
+    /// Only this site said so, by its place in `TARGETS`. After a restart, too, nothing but its own good word opens.
+    pub suspect: Option<usize>,
+}
+
+impl Proxy {
+    /// The same proxy, whatever was found of it.
+    pub fn is(&self, o: &Proxy) -> bool {
+        let marks = (self.tampered, self.suspect);
+        let bare = Proxy {
+            tampered: marks.0,
+            suspect: marks.1,
+            ..o.clone()
+        };
+        *self == bare
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,7 +260,8 @@ fn hold(v: &Value) -> Result<Hold, NotOurs> {
             }))
         }
         Some("proxy") => {
-            let fields = ["kind", "host", "port", "login", "by", "tampered"];
+            let fields = ["kind", "host", "port", "login", "by", "tampered", "suspect"];
+            let site = |v: &Value| TARGETS.iter().position(|t| Some(t.host) == v.as_str());
             let o = object(v, &fields).ok_or(bad("hold"))?;
             let port = o["port"].as_u64().and_then(|p| u16::try_from(p).ok());
             let login = |v: &Value| {
@@ -257,6 +274,7 @@ fn hold(v: &Value) -> Result<Hold, NotOurs> {
                 login: maybe(&o["login"], login).ok_or(bad("login"))?,
                 by: o["by"].as_str().and_then(by_ok).ok_or(bad("by"))?,
                 tampered: maybe(&o["tampered"], Value::as_u64).ok_or(bad("tampered"))?,
+                suspect: maybe(&o["suspect"], site).ok_or(bad("suspect"))?,
             }))
         }
         _ => Err(bad("hold")),
@@ -272,6 +290,7 @@ pub fn file_bytes(r: &Record) -> Vec<u8> {
         }),
         Hold::Proxy(p) => json!({
             "kind": "proxy", "host": p.host.text(), "port": p.port, "by": p.by.word(), "tampered": p.tampered,
+            "suspect": p.suspect.and_then(|n| TARGETS.get(n)).map(|t| t.host),
             "login": p.login.as_ref().map(|l| json!({ "user": l.user(), "pass": l.pass() })),
         }),
     };
@@ -595,6 +614,7 @@ mod tests {
                 login: login_ok("Gg-user-5", "Gg-pass-5"),
                 by: By::Plugin("org.example.proxies".into()),
                 tampered: Some(9),
+                suspect: Some(1),
             }),
             ..off()
         }
@@ -642,6 +662,8 @@ mod tests {
             (proxy(), &["hold", "login"], Value::Null),
             (proxy(), &["hold", "by"], json!("owner")),
             (proxy(), &["hold", "tampered"], Value::Null),
+            (proxy(), &["hold", "suspect"], Value::Null),
+            (proxy(), &["hold", "suspect"], json!("mote.watch")),
         ] {
             let b = with(&r, at, Some(to));
             let got = parse_file(&b).unwrap_or_else(|e| panic!("{at:?}: {e:?}"));
