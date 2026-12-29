@@ -1456,13 +1456,15 @@ VPN to hold to; a proxy comes later (`can` says what there is).
 `GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
 
 ```json
-{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "why": "unsupported" }, "editable": true,
+{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "look": true, "why": "unsupported" }, "editable": true,
   "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
-  "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true }
+  "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true,
+  "remind": { "age": 86400, "n": 0, "never": false } }
 ```
 
 `way`: `direct`, `vpn` or `closed` (later also `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
-owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
+owner's stop), `unreadable` (what was set cannot be read), `choose` (a new installation: the owner has not chosen yet
+how torrents connect, see below), `retie` (the bridge must start again first, and does by itself),
 `starting` (nothing certain yet; it opens by itself), `vpn-gone` (the chosen connection is not there), `vpn-aside` (it is, but the
 system sends another way; it opens by itself when that is over), `vpn-turned` (another program sent one of the bridge's own connections past it:
 it stays closed until that connection has gone and come back, or the owner sends `{"stop": false}` or chooses it again; from the second
@@ -1472,7 +1474,10 @@ under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
 why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and everywhere until
-this was tried with a real VPN (`HOLD` in `bound.rs`). `hint`: the advice has not been answered.
+this was tried with a real VPN (`HOLD` in `bound.rs`). `can.look`: whether this
+system lets the bridge see its connections; `false` on Android, where `vpn` is `unknown` whatever is on. `remind`: how many seconds ago the owner last chose or answered a reminder
+(or this bridge first knew of it), how many reminders he has answered since the last choice, and whether he wants none; `null` where this page may not change the gate. When to remind is the page's to
+say. `hint`, for a page from before that: `n` is 0 and `never` is `false`.
 
 Under a VPN hold `hold` is `{ "kind": "tunnel", "name": "...", "there": true, "v6": false }`: `kind` as in `offer`, `there` says whether the connection is up (its change
 raises `rev`), `v6` that no IPv6 goes out. `names`, who answers for names: `system` without a hold; under one `adapter` (the servers the system has
@@ -1499,7 +1504,9 @@ tracker list, lists from other Motes, lending to them, taking pieces from them a
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
 | `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
 | `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`. It is looked at first (at most 3 s), then it closes and is saved. Last a name is looked up through it (at most 10 s): the answer's `names` is `none` if no server answers there, and it is held to all the same |
-| `{"hint": false}` | the advice was answered |
+| `{"hint": false}` | a reminder was answered: `n` goes up, the time begins anew |
+| `{"hint": "never"}` | the same, and none is wanted any more. A later choice does not change that |
+| `{"hint": "again"}` | they are wanted again, from now on |
 
 It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
@@ -1515,6 +1522,12 @@ writing where the disk holds no stop and no hold but what this run could not fin
 if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
 something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
 Errors are `{"error": "<word>"}`.
+
+**The choice of a new installation.** The first start in a data directory in which no bridge has run writes `"ask": true` into `gate.json`, before any other
+file. Until the owner has chosen, the gate is `closed` with `why` `choose`: torrents and networks of peers send nothing, whoever adds them; plugins'
+requests (and a `.torrent` by address) go on. `{"off": true}`, a VPN or a proxy is the choice, once it is saved; the stop, "go on" and `hint` are none. A page can close
+its question without an answer, and nothing is sent then. A directory with any file of an earlier run is never asked, nor is one whose `gate.json` was
+lost. If the mark cannot be written, nothing is asked. A second bridge and one with `--no-cache` wait with the bridge whose directory it is.
 
 **Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and
 bound to its IPv4 address, so none can leave by another. Once a second, and whenever the system tells of a change, the bridge looks which
@@ -2584,13 +2597,15 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
 <data>/gate.json               what the owner asked of the gate (0.11.0): {"v":1,…}, a stop, a VPN's connection or a proxy with
                                its login; owner-only (as pairing.json; on Windows it has the directory's rights). Only
-                               there once something was asked. Read before the engine starts, and while it says stop, or
+                               there once something was asked, or in a new installation (`"ask":true`). Read before the engine starts, and while it says stop, or
                                cannot be read, nothing goes out for torrents. One that is no record is renamed
                                gate.json.unusable-<time> and torrents stay stopped; one of a newer bridge, or that could
                                not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
                                one with --no-cache, obey the record of the directory they would have used and never write it
 <data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
-<data>/gate.hint               there once the page's advice about the address was answered; owner-only, says nothing about the gate
+<data>/gate.hint               when the owner was last asked about a VPN or a proxy: {"v":2,"at","n","never"}; owner-only, says
+                               nothing about the gate. There from the first start of 0.11.0 on. One that cannot be read
+                               counts as answered now; one of a newer bridge is left alone
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
                                dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
                                set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be

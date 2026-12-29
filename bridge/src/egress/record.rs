@@ -3,8 +3,9 @@
 // came back (a backup, a power cut), and closed. Whatever cannot be told is closed: "no record" is said only when both files are certainly not
 // there, and nothing here ever turns a hold into none.
 //
-// The file is `{"v":1,"stop","hold"}`, or `{"v":1,"unreadable":true}` where one stood that was no record. Every
-// field is always there and no other is taken, so a new one needs a higher `v`: an older bridge then leaves the
+// The file is `{"v":1,"stop","hold"}`, or `{"v":1,"unreadable":true}` where one stood that was no record. `"ask":true`
+// stands beside "off" until the owner of a new installation has chosen; it has no `gate.held`, since a lost one must
+// not stop somebody who has long chosen. Every other field is always there and no other is taken, so a new one needs a higher `v`: an older bridge then leaves the
 // file alone and stays closed, instead of setting it aside.
 
 use super::watch::{AdapterId, Kind};
@@ -29,6 +30,8 @@ pub struct Record {
     /// The stop by hand. Only the owner's "go on" ends it.
     pub stop: bool,
     pub hold: Hold,
+    /// The owner of a new installation has not chosen yet how torrents connect. Never beside a hold: that is a choice.
+    pub ask: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -218,11 +221,18 @@ pub fn parse_file(bytes: &[u8]) -> Result<Record, NotOurs> {
     if object(&v, &["v", "unreadable"]).is_some_and(|o| o["unreadable"] == true) {
         return Err(NotOurs::Closed);
     }
-    let o = object(&v, &["v", "stop", "hold"]).ok_or(Not("other fields"))?;
-    Ok(Record {
+    let ask = v.get("ask").is_some();
+    let fields = ["v", "stop", "hold", "ask"];
+    let o = object(&v, &fields[..3 + usize::from(ask)]).ok_or(Not("other fields"))?;
+    let r = Record {
         stop: o["stop"].as_bool().ok_or(Not("stop"))?,
         hold: hold(&o["hold"])?,
-    })
+        ask,
+    };
+    if ask && (o["ask"] != true || r.hold != Hold::Off) {
+        return Err(Not("ask"));
+    }
+    Ok(r)
 }
 
 fn hold(v: &Value) -> Result<Hold, NotOurs> {
@@ -274,9 +284,11 @@ pub fn file_bytes(r: &Record) -> Vec<u8> {
             "login": p.login.as_ref().map(|l| json!({ "user": l.user(), "pass": l.pass() })),
         }),
     };
-    json!({ "v": VERSION, "stop": r.stop, "hold": hold })
-        .to_string()
-        .into_bytes()
+    let mut v = json!({ "v": VERSION, "stop": r.stop, "hold": hold });
+    if r.ask {
+        v["ask"] = json!(true);
+    }
+    v.to_string().into_bytes()
 }
 
 /// What a page may see of it: that there is a login, never the login.
@@ -562,6 +574,19 @@ pub fn save(dir: &Path, r: &Record) -> Result<(), Unsaved> {
     })
 }
 
+/// A new installation: nothing goes out for torrents until the owner has chosen. Written before anything else that
+/// makes it an installation (`fresh` in `lib.rs`). If it cannot be, nothing is asked.
+pub fn ask_first(dir: &Path) {
+    let r = Record {
+        stop: false,
+        hold: Hold::Off,
+        ask: true,
+    };
+    if let Err(e) = save(dir, &r) {
+        elogln!("{FILE}: {}. How torrents connect is not asked", e.why);
+    }
+}
+
 /// `r` holds nothing back or says what stood there before, and could not be written. Does the disk stop nothing more
 /// than `r` does? Then it may count without being written. `own`: a witness there is that of a stop of this run that
 /// was not saved; it goes. `None`: something is held there, or it cannot be told. `Some(false)`: this run may open,
@@ -626,6 +651,7 @@ mod tests {
         Record {
             stop: false,
             hold: Hold::Off,
+            ask: false,
         }
     }
 
@@ -680,6 +706,79 @@ mod tests {
         for r in [off(), stopped, vpn(), proxy()] {
             assert!(parse_file(&file_bytes(&r)) == Ok(r));
         }
+    }
+
+    fn ask() -> Record {
+        Record { ask: true, ..off() }
+    }
+
+    #[test]
+    fn parse_file_takes_ask_true_only() {
+        let text = r#"{"hold":{"kind":"off"},"stop":false,"v":1,"ask":true}"#;
+        assert!(parse_file(text.as_bytes()) == Ok(ask()));
+        for r in [
+            ask(),
+            Record {
+                stop: true,
+                ..ask()
+            },
+        ] {
+            assert!(parse_file(&file_bytes(&r)) == Ok(r));
+        }
+        for to in [json!(false), json!(null), json!(1), json!("true")] {
+            assert!(parse_file(&with(&ask(), &["ask"], Some(to))) == Err(NotOurs::Not("ask")));
+        }
+        // one that has chosen is asked nothing
+        for r in [vpn(), proxy()] {
+            assert!(parse_file(&with(&r, &["ask"], Some(json!(true)))) == Err(NotOurs::Not("ask")));
+        }
+        assert!(parse_file(&with(&ask(), &["stop"], None)).is_err());
+    }
+
+    #[test]
+    fn a_record_without_ask_is_todays_bytes() {
+        let v: Value = serde_json::from_slice(&file_bytes(&off())).unwrap();
+        assert_eq!(
+            v,
+            json!({ "v": 1, "stop": false, "hold": { "kind": "off" } })
+        );
+        for r in [off(), vpn(), proxy()] {
+            assert!(!String::from_utf8(file_bytes(&r)).unwrap().contains("ask"));
+        }
+    }
+
+    #[test]
+    fn ask_alone_has_no_witness_and_a_lost_one_is_not_asked() {
+        let d = Tmp::new("ask");
+        ask_first(&d.0);
+        assert!(load(&d.0, 1) == Loaded::Set(ask()));
+        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 1);
+        // a stop over it has one, and "go on" takes it away again
+        save(
+            &d.0,
+            &Record {
+                stop: true,
+                ..ask()
+            },
+        )
+        .unwrap();
+        assert!(d.0.join(HELD).exists());
+        save(&d.0, &ask()).unwrap();
+        assert!(load(&d.0, 1) == Loaded::Set(ask()));
+        assert!(!d.0.join(HELD).exists());
+        std::fs::remove_file(d.0.join(FILE)).unwrap();
+        assert!(load(&d.0, 1) == Loaded::None);
+    }
+
+    #[test]
+    fn a_failed_save_asks_nothing() {
+        let d = Tmp::new("ask-failed");
+        ask_first(&d.0.join("away"));
+        assert!(load(&d.0, 1) == Loaded::None);
+        // no way out that could not be written opens
+        ask_first(&d.0);
+        assert_eq!(already(&d.0, &off(), true), None);
+        assert_eq!(already(&d.0, &ask(), true), Some(true));
     }
 
     #[test]

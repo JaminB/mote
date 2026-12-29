@@ -12,6 +12,7 @@ mod proxied;
 #[allow(dead_code)]
 // until a proxy can be set (G16)
 mod record;
+mod remind;
 #[allow(dead_code)]
 // each goes into use with the file that reads it; the line goes with the last one
 mod rules;
@@ -39,6 +40,7 @@ pub use bound::{first, watch, HOLD};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
+pub use record::ask_first;
 pub use watch::AdapterId;
 #[cfg(test)]
 pub use watch::Kind;

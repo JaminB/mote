@@ -803,6 +803,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         log::none();
     }
 
+    // before anything of ours but the log is written: from the next file on it is an existing installation
+    if fresh(&dirs.data, persistent) {
+        egress::ask_first(&dirs.data);
+    }
+
     let locks = settings::Locks {
         lan: flags.lan,
         cache_limit: flags.cache_limit.is_some(),
@@ -1452,6 +1457,32 @@ async fn choose_dirs(
     );
     let record = Some(dirs.data.clone());
     Ok((dirs, true, limit, Some(lock), None, record))
+}
+
+/// What a run leaves in its data directory. In an app there is never a `pairing.json`.
+const OF_A_RUN: [&str; 14] = [
+    pairing::FILE,
+    settings::FILE,
+    "index.json",
+    "library.json",
+    "torrents",
+    "gate.json",
+    "gate.held",
+    "gate.hint",
+    DHT_FILE,
+    tracklist::FILE,
+    door::FILE,
+    share::FILE,
+    remotes::FILE,
+    nearby::FILE,
+];
+
+/// Is this the first start of a new installation? Then the owner chooses how torrents connect before any does. Of one
+/// that has been used nothing may be asked, so one file of a run is enough, and so is one that cannot be told.
+/// `kept`: the directory is this run's own and stays.
+fn fresh(data: &Path, kept: bool) -> bool {
+    let not_there = |f: &&str| matches!(std::fs::symlink_metadata(data.join(f)), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    kept && OF_A_RUN.iter().all(not_there)
 }
 
 /// The directory whose record of the gate a run without a cache obeys: the one it would have used. `None` when the usual
@@ -3357,6 +3388,55 @@ mod tests {
         };
         assert_eq!(record_dir(&env, &named), Some(d.join("away")));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_fresh_directory_asks() {
+        let d = std::env::temp_dir().join(format!("mote-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Cache")).unwrap();
+        // what a start makes before it asks, also one that ended right after
+        for f in ["lock", paths::PID_FILE, log::FILE] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        assert!(fresh(&d, true));
+        assert!(
+            !fresh(&d, false),
+            "a second bridge, or a run without a cache"
+        );
+        for f in OF_A_RUN {
+            std::fs::write(d.join(f), "").unwrap();
+            assert!(!fresh(&d, true), "{f}");
+            std::fs::remove_file(d.join(f)).unwrap();
+        }
+        // it cannot be told
+        assert!(!fresh(&d.join("a\0b"), true));
+        assert!(fresh(&d, true));
+        egress::ask_first(&d);
+        assert!(!fresh(&d, true), "asked once");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A crash in between leaves a directory that is asked at the next start.
+    #[test]
+    fn the_mark_is_on_the_disk_before_everything_else() {
+        let src = include_str!("lib.rs");
+        let run = &src[src.find("async fn run(").unwrap()..];
+        let at = |what: &str| run.find(what).unwrap_or_else(|| panic!("{what}"));
+        let mark = at("egress::ask_first(&dirs.data)");
+        for later in [
+            "settings::load(",
+            "Door::load(",
+            "place.load(",
+            "Gate::start(",
+            "Store::new(",
+            "dht_state(",
+            "start_session(",
+            "pairing::save(",
+        ] {
+            assert!(mark < at(later), "{later}");
+        }
+        assert!(at("choose_dirs(") < mark);
     }
 
     /// The engine's options and its handle come from the gate, in one place.

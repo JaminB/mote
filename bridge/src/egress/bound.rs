@@ -59,6 +59,9 @@ pub async fn plain_look() -> Option<Sample> {
     got.ok()??
 }
 
+/// Does this system let the bridge see its connections? Android lets no app.
+pub const CAN_LOOK: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
+
 /// `now`: for a look that failed, which never leaves the last one in place.
 pub fn add(looks: &mut Looks, chosen: &AdapterId, got: Option<&Sample>, now: Option<Moment>) {
     match (got, now) {

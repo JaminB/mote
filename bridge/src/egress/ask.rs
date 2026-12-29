@@ -1,12 +1,14 @@
 // What the owner's page may ask of the gate, and whether that page is on this computer.
 
 use super::record::{by_ok, host_ok, login_ok, By, Proxy};
+use super::remind::{self, Times};
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 use std::net::SocketAddr;
 use std::path::Path;
 
 pub const BODY_LIMIT: usize = 1024;
-/// Whether the owner has answered the advice. A file of its own: it says nothing about the way out, and an older
+/// When the owner was last asked about a VPN or a proxy (`remind.rs`). A file of its own: it says nothing about the way out, and an older
 /// bridge would set every setting aside for a field it does not know.
 const HINT: &str = "gate.hint";
 
@@ -17,12 +19,21 @@ pub enum Ask {
     Stop(bool),
     /// Without a VPN or a proxy. The stop is not touched.
     Off,
-    /// The advice was answered with "not now".
-    Told,
+    /// The reminder was answered.
+    Hint(Hint),
     /// A connection to hold to, by the id it was offered with.
     Vpn(String),
     /// The owner's proxy: not to be had yet (G16).
     Proxy(Proxy),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// "Not now".
+    Later,
+    /// "Don't remind me", and its undoing.
+    Never,
+    Again,
 }
 
 /// Why it was not done. The page gets the word.
@@ -74,7 +85,7 @@ struct Body {
     #[serde(default, deserialize_with = "given")]
     off: Option<bool>,
     #[serde(default, deserialize_with = "given")]
-    hint: Option<bool>,
+    hint: Option<Value>,
     #[serde(default, deserialize_with = "given")]
     vpn: Option<Vpn>,
     #[serde(default, deserialize_with = "given")]
@@ -122,6 +133,15 @@ fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<
     T::deserialize(d).map(Some)
 }
 
+fn hint(v: &Value) -> Option<Hint> {
+    match v {
+        Value::Bool(false) => Some(Hint::Later),
+        Value::String(s) if s == "never" => Some(Hint::Never),
+        Value::String(s) if s == "again" => Some(Hint::Again),
+        _ => None,
+    }
+}
+
 /// Exactly one of the bodies, or nothing. A key given twice is refused by serde.
 pub fn parse_ask(body: &[u8]) -> Option<Ask> {
     // serde would take a list for the fields in their order
@@ -132,7 +152,7 @@ pub fn parse_ask(body: &[u8]) -> Option<Ask> {
     match (b.stop, b.off, b.hint, b.vpn, b.proxy, b.by.as_deref()) {
         (Some(stop), None, None, None, None, None) => Some(Ask::Stop(stop)),
         (None, Some(true), None, None, None, None) => Some(Ask::Off),
-        (None, None, Some(false), None, None, None) => Some(Ask::Told),
+        (None, None, Some(h), None, None, None) => hint(&h).map(Ask::Hint),
         (None, None, None, Some(v), None, None) => Some(Ask::Vpn(v.id)),
         (None, None, None, None, Some(p), Some(by)) => proxy(p, by).map(Ask::Proxy),
         _ => None,
@@ -153,15 +173,22 @@ pub fn own_computer(
         && origin.is_some_and(allowed)
 }
 
-/// Missing, broken or of a later version: not answered.
-pub fn told(dir: &Path) -> bool {
-    std::fs::read(dir.join(HINT)).is_ok_and(|b| b == TOLD)
+/// At the start, written anew where that is needed. What cannot be written counts for this run.
+pub fn times(dir: &Path, now: u64) -> Times {
+    let bytes = match std::fs::read(dir.join(HINT)) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return remind::answered_now(now),
+    };
+    let (t, write) = remind::read(bytes.as_deref(), now);
+    if write {
+        let _ = keep_times(dir, &t);
+    }
+    t
 }
 
-const TOLD: &[u8] = br#"{"v":1,"told":true}"#;
-
-pub fn tell(dir: &Path) -> std::io::Result<()> {
-    crate::pairing::save_private(dir, HINT, TOLD)
+pub fn keep_times(dir: &Path, t: &Times) -> std::io::Result<()> {
+    crate::pairing::save_private(dir, HINT, &remind::bytes(t))
 }
 
 #[cfg(test)]
@@ -174,7 +201,9 @@ mod tests {
             (r#"{"stop":true}"#, Ask::Stop(true)),
             (r#" { "stop" : false } "#, Ask::Stop(false)),
             (r#"{"off":true}"#, Ask::Off),
-            (r#"{"hint":false}"#, Ask::Told),
+            (r#"{"hint":false}"#, Ask::Hint(Hint::Later)),
+            (r#"{"hint":"never"}"#, Ask::Hint(Hint::Never)),
+            (r#"{"hint":"again"}"#, Ask::Hint(Hint::Again)),
             (r#"{"vpn":{"id":"a1"}}"#, Ask::Vpn("a1".into())),
             (
                 r#"{"proxy":{"host":"192.0.2.1","port":1080},"by":"owner"}"#,
@@ -221,6 +250,10 @@ mod tests {
             r#"{"stop":true,"more":1}"#,
             r#"{"off":false}"#,
             r#"{"hint":true}"#,
+            r#"{"hint":null}"#,
+            r#"{"hint":"Never"}"#,
+            r#"{"hint":["never"]}"#,
+            r#"{"hint":"never","off":true}"#,
             r#"{"vpn":{}}"#,
             r#"{"vpn":{"id":1}}"#,
             r#"{"vpn":["a1"],"off":true}"#,
@@ -272,18 +305,30 @@ mod tests {
     }
 
     #[test]
-    fn the_advice_is_answered_only_by_its_own_file() {
+    fn the_times_are_kept_in_a_file_of_their_own() {
         let d = std::env::temp_dir().join(format!("mote-gate-hint-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        // no directory: it cannot be written, and counts all the same
+        let new = times(&d, 100);
+        assert_eq!((new.at, new.n, new.never), (100, 0, false));
         std::fs::create_dir_all(&d).unwrap();
-        assert!(!told(&d));
-        for other in [&b""[..], b"{}", br#"{"v":2,"told":true}"#] {
-            std::fs::write(d.join(HINT), other).unwrap();
-            assert!(!told(&d));
-        }
-        tell(&d).unwrap();
-        assert!(told(&d));
+        assert_eq!(times(&d, 100), new);
+        assert_eq!(times(&d, 200), new, "written at the first start");
+        // the clock was set back
+        assert_eq!(times(&d, 50).at, 50);
+        assert_eq!(times(&d, 200).at, 50);
+        keep_times(&d, &remind::never(new, 300)).unwrap();
+        assert!(times(&d, 400).never);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp file");
+        // a newer bridge's is left alone
+        let newer = br#"{"v":3}"#;
+        std::fs::write(d.join(HINT), newer).unwrap();
+        assert_eq!(times(&d, 500), remind::answered_now(500));
+        assert_eq!(std::fs::read(d.join(HINT)).unwrap(), newer);
+        // one that is there and cannot be read
+        std::fs::remove_file(d.join(HINT)).unwrap();
+        std::fs::create_dir(d.join(HINT)).unwrap();
+        assert_eq!(times(&d, 500), remind::answered_now(500));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
