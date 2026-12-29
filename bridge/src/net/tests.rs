@@ -764,7 +764,7 @@ async fn a_search_nobody_answers_ends_and_too_many_wait() {
 
 /// A future that is ready at once.
 fn futures<T: std::fmt::Debug>(f: impl std::future::Future<Output = Result<T, No>>) -> T {
-    let mut f = Box::pin(f);
+    let mut f = std::pin::pin!(f);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     match f.as_mut().poll(&mut cx) {
         std::task::Poll::Ready(r) => r.unwrap(),

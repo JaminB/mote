@@ -338,15 +338,6 @@ fn free_of(own: &[u16]) -> Vec<u16> {
     ports.filter(|p| !own.contains(p)).collect()
 }
 
-pub(crate) fn own_ports(app: &App) -> Vec<u16> {
-    let mut own = vec![app.port, crate::api::share_port_wanted(app)];
-    own.push(app.running.lock().unwrap().peer_port());
-    if let Some(s) = &app.settings {
-        own.push(s.lock().unwrap().peer_port());
-    }
-    own
-}
-
 /// Opens or closes the door as the owner has it now. `restarted`: the program before may still have the port.
 pub async fn follow(app: &Arc<App>, restarted: bool) {
     let Some(door) = &app.door else { return };
@@ -388,7 +379,7 @@ async fn pass(app: &Arc<App>, door: &Mutex<crate::door::Door>, until: Option<Ins
     if door.lock().unwrap().is_open() {
         return;
     }
-    let ports = free_of(&own_ports(app));
+    let ports = free_of(&crate::api::own_ports(app));
     let Some((found, used)) = first_free(&ports, until, wants).await else {
         return;
     };

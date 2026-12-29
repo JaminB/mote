@@ -55,6 +55,10 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
 
 /// Ticks each second, and at once when something changed. The gate's change is one of them, so nothing waits for a timer to end.
 pub async fn run(app: Arc<App>) {
+    // a bridge without a driver has nothing to look after
+    if app.net.ids().is_empty() {
+        return;
+    }
     let mut gate = app.gate.state();
     loop {
         tokio::select! {
@@ -72,7 +76,7 @@ pub async fn run(app: Arc<App>) {
                 v.watch || v.idle
             },
             own: &|| Never {
-                ports: crate::hello::own_ports(&app),
+                ports: api::own_ports(&app),
                 ips: (crate::nearby::ifaces().into_iter().flatten())
                     .map(|i| i.ip.into())
                     .collect(),

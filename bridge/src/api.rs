@@ -2309,6 +2309,16 @@ pub fn share_port(app: &App) -> Option<u16> {
     app.share_listener.lock().unwrap().as_ref().map(|(p, _)| *p)
 }
 
+/// Every port this bridge has, or will have at the next start.
+pub(crate) fn own_ports(app: &App) -> Vec<u16> {
+    let mut own = vec![app.port, share_port_wanted(app)];
+    own.push(app.running.lock().unwrap().peer_port());
+    if let Some(s) = &app.settings {
+        own.push(s.lock().unwrap().peer_port());
+    }
+    own
+}
+
 /// The port the share listener has, or would take next: open, saved, else the default.
 pub(crate) fn share_port_wanted(app: &App) -> u16 {
     share_port(app)

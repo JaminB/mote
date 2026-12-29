@@ -509,9 +509,10 @@ async fn a_renderer_reads_an_item_by_its_ticket() {
     assert_eq!(r.no(), (404, "no such file".into()));
     let now = crate::api::now() * 1000;
     let ticket = crate::tickets::new_id().unwrap();
-    let mut t = b.app.tickets.lock().unwrap();
-    t.issue(ticket.clone(), &h, 0, now);
-    drop(t);
+    {
+        let mut t = b.app.tickets.lock().unwrap();
+        t.issue(ticket.clone(), &h, 0, now);
+    }
     let r = b
         .send(Request::builder().uri(format!("/s/{ticket}/x.flac")), "")
         .await;
