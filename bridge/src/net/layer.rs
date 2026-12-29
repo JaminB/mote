@@ -100,6 +100,9 @@ pub struct Net {
     /// How many looks have begun.
     #[cfg(test)]
     pub looked: AtomicUsize,
+    /// How many records could not be written.
+    #[cfg(test)]
+    pub unwritten: AtomicUsize,
 }
 
 /// What a network does one at a time.
@@ -396,6 +399,8 @@ impl Net {
             no_sync: Default::default(),
             #[cfg(test)]
             looked: Default::default(),
+            #[cfg(test)]
+            unwritten: Default::default(),
         })
     }
 
@@ -1415,6 +1420,8 @@ impl Net {
         }
         let saved = item.save(&self.places.cache.join(h));
         if let Err(e) = &saved {
+            #[cfg(test)]
+            self.unwritten.fetch_add(1, Ordering::Relaxed);
             log::line(
                 log::Level::Error,
                 &format!("networks: an item's record: {}", e.kind()),
@@ -2070,7 +2077,10 @@ impl Net {
             if l.unsaid != 0 {
                 if l.unsaid <= now.max(1) {
                     l.unsaid = u64::MAX;
-                    unsaid.push(h);
+                    // one save is for all files of an item
+                    if !unsaid.contains(&h) {
+                        unsaid.push(h);
+                    }
                 }
                 continue;
             }

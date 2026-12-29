@@ -284,10 +284,14 @@ async fn a_record_that_cannot_be_written_is_tried_again_before_the_fetch() {
     std::fs::create_dir(&block).unwrap();
     until("evicted", || k.net.evict(&h, &|_, _| false)).await;
     let mut r = k.net.read(&h, 0, 0, true).unwrap();
+    until("not written", || {
+        k.net.unwritten.load(Ordering::Relaxed) > 0
+    })
+    .await;
     some().await;
     assert_eq!(k.driver.opened.lock().unwrap().len(), 1);
     std::fs::remove_dir(&block).unwrap();
-    // again and again: on a busy computer the save may fail only after the clock was moved
+    // again and again: on a busy computer a second save may fail only after the clock was moved
     until("fetched", || {
         k.net.ahead.fetch_add(31_000, Ordering::Relaxed);
         k.driver.opened.lock().unwrap().len() == 2
