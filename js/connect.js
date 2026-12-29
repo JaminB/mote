@@ -245,7 +245,7 @@ const FIREWALL = name => `If ${name} asks whether the bridge may use the network
 const HERE = 'If this computer asks whether the bridge may use the network, allow it on private networks.'
 
 /**
- * How a connection just made stands -> { state: 'asking' | 'works' | 'waits' | 'missing', title, lines, away }.
+ * How a connection just made stands -> { state: 'asking' | 'works' | 'waits' | 'missing', title, lines, away, isAway }.
  * takes: this one from the other: 'asking' | 'plays' | 'list' (it lets this one see only) | 'off' (switched off here) |
  *   'offline' | null (no such direction). gives: the other from this one: 'plays' | 'list' | 'quiet' (allowed, has not
  *   asked yet) | 'mine' (its owner presses "it is mine" there) | 'card' (its digits come up here) | 'sharing' | 'allowed' |
@@ -270,8 +270,9 @@ export function answer ({ name, takes, gives, reached = '' }) {
     if (gives === 'allowed') { lines.push(`${name} cannot play from this Mote: 16 devices are connected here already.`); worse('missing') }
     if (gives === 'full') { lines.push(`${name} cannot play from this Mote: it remembers 8 others already.`); worse('missing') }
   }
-  const away = isPrivate(reached) && isTailscale(reached) ? 'They are connected over Tailscale, so it works away from home too.' : 'Away from home: not known.'
-  return { state, title: { works: TEXT.works, waits: gives === 'quiet' ? 'connected' : gives === 'card' ? 'connected. one step is left' : TEXT.waits, missing: TEXT.missing }[state], lines, away }
+  const isAway = isPrivate(reached) && isTailscale(reached)
+  const away = isAway ? 'They are connected over Tailscale, so it works away from home too.' : 'Away from home: not known.'
+  return { state, title: { works: TEXT.works, waits: gives === 'quiet' ? 'connected' : gives === 'card' ? 'connected. one step is left' : TEXT.waits, missing: TEXT.missing }[state], lines, away, isAway }
 }
 
 /** takes for answer(): status: statusOf's word for its list; relay: it lets this one play; on: play from your other Motes here; tried: ms since the first try. */

@@ -10667,7 +10667,7 @@ function codeParts (c, { url, rows, visible }) {
       h('div', { class: 'ficon' }, h('span', { class: 'dot live', 'aria-hidden': 'true' })),
       h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name), h('div', { class: 'rs' }, h('span', {}, [x.addr, x.state === 'known' ? CTEXT.known : x.text].filter(Boolean).join(' · ')))),
       h('div', { class: 'ract' }, x.act === 'ask' && h('button', { class: 'btn sm', type: 'button', disabled: !!N.starting || null, data: { k: 'cn:' + x.bid }, 'aria-label': `Connect ${x.name} at ${x.addr}`, onclick: () => connectAsk(c, x) }, CTEXT.connect))))),
-    turnsOn({ tick: c.tick, plays: playFacts() }) && small(CTEXT.askTurnsOn)],
+    turnsOn({ tick: true, plays: playFacts() }) && small(CTEXT.askTurnsOn)],
     foot(true)
   ]
 }
@@ -10709,7 +10709,7 @@ async function connectedBy (o, how) {
   CN.asks.delete(o.id)
   const ip = o.addr.split(':')[0]; const first = !how.second && how.tick
   if (!how.second) CN.back.push({ name: o.name, ip, at: Date.now(), tick: how.tick })
-  await playHere(how.tick)
+  await playHere(true) // the tick was about what this Mote gives
   R.last.delete(o.remote); R.listings.delete(o.remote); R.status.delete(o.remote)
   await refreshCache(); await loadRemotes()
   if (CN.screen?.ask?.id === o.id) CN.screen.close()
@@ -10839,7 +10839,7 @@ function showAnswer (a) {
     const b = (k, label, run, cls = '') => h('button', { class: 'btn sm' + cls, type: 'button', data: { k }, onclick: run }, label)
     box.replaceChildren(...[
       h('div', { class: 'done' }, h('span', { class: 'dot ' + ({ works: 'live', missing: 'warn' }[m.state] ?? 'wait'), 'aria-hidden': 'true' }),
-        h('div', { role: 'status' }, h('h3', {}, m.title), m.lines.map(t => h('p', {}, t)), m.away && small(m.away, ' ', h('a', { class: 'link', href: href.mote(), data: { k: 'ca-mote' }, onclick: () => close() }, 'this mote')))),
+        h('div', { role: 'status' }, h('h3', {}, m.title), m.lines.map(t => h('p', {}, t)), m.away && small(m.away, ' ', !m.isAway && h('button', { class: 'link', type: 'button', data: { k: 'ca-away' }, onclick: showAwayGuide }, 'what to do')))),
       old.length > 0 && m.state !== 'asking' && small(sameWords(old.map(o => o.name)), ' ', h('button', { class: 'link', type: 'button', data: { k: 'ca-old' }, onclick: async () => {
         for (const o of old.splice(0)) try { await engine.remotes.remove(o.id) } catch (e) { toast(e.message, 'bad') }
         await refreshCache(); await loadRemotes(); sig = ''; draw()

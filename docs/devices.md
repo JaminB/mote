@@ -20,8 +20,8 @@ Both screens then say what works, or the one thing that is missing.
 
 What the press turns on is said beside it:
 
-- On the computer that shows the code: sharing, for the Motes you connect, and its name on this home network for 10 minutes. If you had links or connected Motes before, they can read the list again too; the screen says so. Close the screen before anyone connected, and sharing goes off again and the code ends. If you copied the link, both stay, so that it still works.
-- On the device that opens it: sharing, for the Motes you connect, if the box is ticked, and **play from your other Motes**. If connecting fails, sharing goes off again.
+- On the computer that shows the code: sharing, for the Motes you connect, and its name on this home network for 10 minutes. If you had links or connected Motes before, they could read the list again too: then the screen says so first, and nothing happens until you press **show the code**. Close the screen before anyone connected, and the code ends and sharing goes off again; if somebody is asking at that moment, it goes off once you denied that or it is over, while Mote stays open. If you copied the link, both stay, so that it still works. Sharing then stays on until you turn it off.
+- On the device that opens it: sharing, for the Motes you connect, if the box is ticked, and **play from your other Motes**. If connecting fails, sharing goes off again; **play from your other Motes** stays on, and the page says so.
 
 Your computer's name shows on your home network only while you connect, for 10 minutes at most, and it never starts again by itself. If you made it visible yourself under **devices**, then **sharing**, that stays.
 
@@ -31,10 +31,10 @@ A phone or a browser without the bridge becomes a remote with the same code (see
 
 ### On the same home network, without a camera
 
-1. Press **connect a device** on both computers. Each finds the other under "found on this network" after a few seconds.
+1. Press **connect a device** on both computers. Each finds the other under "found on this network" after a few seconds, with its name and address.
 2. On one, press **connect** beside the other's name. It shows four digits.
 3. On the other, a card appears: "… wants to connect". Type the four digits there. The fourth is the yes; there is nothing else to press. If the other computer shows no code, press **deny**.
-4. If the box was ticked, that computer now asks the other way round by itself and shows four digits of its own. Type them on the first one. Now both can play from each other.
+4. If the box was ticked there, that computer now asks the other way round by itself and shows four digits of its own. Type them on the first one. Now both can play from each other. The box on that second card stands as you left it when you connected: unticked, the other one only sees the list.
 
 Three wrong tries deny the request. The card never shows the digits: whoever types them has seen the other screen, which keeps a stranger on your network from passing for your computer. A phone used as a remote cannot type them.
 
