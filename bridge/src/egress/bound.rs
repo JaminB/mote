@@ -84,9 +84,28 @@ pub struct First {
     pub vpn: bool,
 }
 
-/// May a VPN be chosen? Not before this was tried by hand with a real VPN on each system. Until then a record that
-/// holds to one, as a test build may have left it, stays closed.
-pub const HOLD: bool = false;
+/// May a VPN be chosen? One for each system, since each ties its sockets in its own way: it is turned on once this was
+/// tried by hand with a real VPN there, and says nothing of the others. Until then a record that holds to one, as a
+/// test build may have left it, stays closed.
+pub const HOLD_WINDOWS: bool = false;
+pub const HOLD_LINUX: bool = false;
+pub const HOLD_MACOS: bool = false;
+
+/// The one of the system this is built for.
+pub const HOLD: bool = own(HOLD_WINDOWS, HOLD_LINUX, HOLD_MACOS);
+
+/// Android is none of the three, though it is a Linux: it lets no app see the connections.
+const fn own(windows: bool, linux: bool, macos: bool) -> bool {
+    if cfg!(windows) {
+        windows
+    } else if cfg!(target_os = "linux") {
+        linux
+    } else if cfg!(target_os = "macos") {
+        macos
+    } else {
+        false
+    }
+}
 
 /// Before the session is made: under a hold with the VPN up it is then made open. `may`: `HOLD`.
 pub async fn first(record: &Loaded, may: bool) -> First {
@@ -389,6 +408,34 @@ pub mod tests {
             v4,
             seen: 1,
         }
+    }
+
+    /// Turning it on for one system turns it on nowhere else.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_vpn_can_be_chosen_only_where_its_own_system_is_on() {
+        let place = || super::super::gate::Place {
+            dir: None,
+            mine: false,
+        };
+        let s = crate::settings::Settings::default();
+        let systems = [
+            ((true, false, false), cfg!(windows)),
+            ((false, true, false), cfg!(target_os = "linux")),
+            ((false, false, true), cfg!(target_os = "macos")),
+            ((false, false, false), false),
+        ];
+        for ((windows, linux, macos), here) in systems {
+            let on = own(windows, linux, macos);
+            let first = first(&Loaded::None, on).await;
+            let g = Gate::start(Loaded::None, place(), first, None, &s);
+            let can = &g.full(true)["can"];
+            assert_eq!(can["vpn"], here, "{windows} {linux} {macos}");
+            assert_eq!(can["why"].is_null(), here);
+        }
+        // none was tried with a real VPN yet
+        let all = [HOLD_WINDOWS, HOLD_LINUX, HOLD_MACOS];
+        assert_eq!((all, HOLD), ([false; 3], false));
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
