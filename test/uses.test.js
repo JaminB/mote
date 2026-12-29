@@ -489,8 +489,8 @@ describe('uses: who is greeted how', () => {
 })
 
 describe('uses: the first run', () => {
-  it('ticks three, says what each opens, and start only lets this Mote play from the others', () => {
-    expect(FIRST).toEqual(['motes', 'away', 'remote'])
+  it('ticks two, not away from home, says what each opens, and start only lets this Mote play from the others', () => {
+    expect(FIRST).toEqual(['motes', 'remote'])
     expect(firstRows(facts()).map(r => r.key)).toEqual(['motes', 'away', 'remote', 'tv'])
     for (const r of firstRows(facts())) expect(r.opens && r.tag, r.key).toBeTruthy()
     expect(startPlan(FIRST, facts())).toEqual({ requests: [{ method: 'PUT', path: '/settings', body: { fromMotes: true } }], wishes: FIRST })

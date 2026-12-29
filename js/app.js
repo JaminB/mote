@@ -9198,8 +9198,8 @@ function firstRun () {
     h('div', { class: 'actions' },
       h('button', { class: 'btn', type: 'button', disabled: off, data: { k: 'uf-start' }, onclick: () => startUses(false) }, UTEXT.start),
       h('button', { class: 'btn sec', type: 'button', disabled: off, data: { k: 'uf-connect' }, onclick: () => startUses(true) }, UTEXT.startConnect),
-      h('button', { class: 'link', type: 'button', disabled: off, data: { k: 'uf-no' }, onclick: () => { lib.setPref(USES_PREF, writeWishes([])); leaveFirst() } }, UTEXT.notNow)),
-    h('p', { class: 'small' }, UTEXT.later))]
+      h('button', { class: 'link', type: 'button', disabled: off, data: { k: 'uf-no' }, onclick: () => { lib.setPref(USES_PREF, writeWishes([])); leaveFirst() } }, UTEXT.notNow),
+      h('span', { class: 'small' }, UTEXT.later)))]
 }
 async function startUses (connect) {
   if (UC.busy) return

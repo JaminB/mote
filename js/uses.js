@@ -441,7 +441,7 @@ export function removal (d) {
 
 export const LINE_PREF = 'usesline' // library pref: the line on home was answered
 
-export const FIRST = ['motes', 'away', 'remote'] // ticked when the first run opens
+export const FIRST = ['motes', 'remote'] // ticked when the first run opens; away from home is the owner's to add
 
 /**
  * What home shows about this -> 'screen' (the first run) | 'line' | 'wait' (still being read) | null.
