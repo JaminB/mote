@@ -125,7 +125,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    falls back to `/guest`. It becomes one pair with `stream` on through `POST /knock` (`"v": 2`): the MAC is checked first (wrong ones have a limit apart
    from the four-digit knocks'), the reveal's MAC covers both public keys, both ids and both nonces, and nothing is kept before it is right. The
    first right reveal uses the link up for good within its 10 minutes; it never replaces a pair, whatever `bid` it claims, and the owner is shown the new pair
-   until they acknowledge it. Write order: used, then the pair, then the answer; to revoke, the pair, then the link: a crash between two writes leaves less access, never
+   until they acknowledge it. A claim may offer **both directions** (0.11, `Back` in `playlink.rs`): only when the claiming page asked with the token, and only
+   to the bridge whose key the code names (`pin_of`), so nobody who read the code is let in; the offer is only in the reveal and part of the pair's secret, since who read the code has every MAC's key, and the other direction has a secret of its own.
+   The link's bridge keeps it in the pair, never among `hosts`, and asks that bridge nothing before the owner's "it is mine" (`Nearby::mine`). That protects the link's owner; the claiming side is open to that bridge from the `yes` on, and its pair is `new` until its page has shown it. Write order: used, then the pair, then the answer; to revoke, the pair, then the link: a crash between two writes leaves less access, never
    more. Turning `stream` off, removing a pair or stopping sharing also cuts answers under way (`Lender::forget` / `only`), once it is saved: a change that failed or took nothing away cuts nothing (`pair_changed`).
    The same port answers one other message, the **meeting point** (`meet.rs`, setting `meet`, off by default, applied at
    once; sharing never turns it on, and it never makes a search answered): a STUN Binding request of exactly 20 bytes (no
@@ -333,7 +335,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the meeting point's `stun_request_ok` / `sender_of` / `Meet::answer` / `socket_wanted` in `meet.rs` with the settings patch for `meet`,
    `Steady` / `Told::due` in `steady.rs`,
    the play links' `key_ok` / `key_in_path` / `parse_new` / `Play::stands` / `Play::to_json` / `parse_knock` / `PlayKnock::proves` / `host_nonce` / `Claimer` / `ways` / `claim` in
-   `playlink.rs`, `Shares::add_play` / `spend` / `burn` / `same_machine` / `knock_way` in `share.rs`, `Nearby::play_knock` / `seen` / `unpair_link` in `nearby.rs`, `parse_play` in `remotes.rs`,
+   `playlink.rs`, `Shares::add_play` / `spend` / `burn` / `same_machine` / `knock_way` in `share.rs`, `Back::parse` / `pin_of` / `Claimer::pinned` / `both` there too, `Nearby::play_knock` / `seen` / `mine` / `seen_change` / `unpair_link` in `nearby.rs`, `offer_back` in `api.rs`, `parse_play` in `remotes.rs`,
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `only` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` / `late_counts` /
@@ -554,7 +556,10 @@ js/playlink.js  play links: a code's row and time, the notice of a new device, t
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
                 one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,
                 who gets the first run or the line on home, and every word of them; app.js draws it (`UC`, `showMote`, `greetHome`) (tested)
-js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
+js/connect.js   connect a device: the link `#c=` that holds a play code and a remote's pairing, what the screen turns on and takes back,
+                which half a device takes, what each press gives (its words), the other way round after four digits, the answer; app.js draws
+                it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
+js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
                 ids as GitHub makes them, the outline; caps in MD_LIMITS; never HTML (tested)
@@ -587,7 +592,10 @@ js/door.js      the door from the page's side: who may ask, asking the three por
 js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, from 0.11 on: a VPN it holds to, a proxy, the stop by hand), checked;
                 what may be shown and pressed for it, what the browser itself may do beside it, all its words, the bodies of its requests, what is
                 said when a change did not come about, and when the whole gate is asked for (`gateWatch`: only when the stream's `rev` is another one; while it cannot be had, the stream's short form is laid over what is shown). Beside a bridge
-                without `can.stop` the page shows nothing of it and asks nothing (tested)
+                without `can.stop` the page shows nothing of it and asks nothing. The switch for the VPN and the proxy's form need `can.vpn` and
+                `can.proxy`; which connections there are comes from `GET /gate` alone, asked for when the group or the choice is opened. A press is the answer: no
+                question after it, what happens stands beside the button. The proxy's password leaves its field as it is sent, and is kept nowhere (tested)
+js/proxy-presets.js  proxies whose provider says how to reach them, as data; one nobody has tried with Mote is not shown (tested)
 js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
@@ -763,7 +771,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `gate`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `gate`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `connect`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -1976,8 +1984,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   knock guard) or at most 5 s late (searches and the meeting point); the start's console line and log are not rewritten, a new line
   says the new address (at most 3 in 10 minutes). LAN mode's line names the address at the start only. Visibility nearby is by
   subnet, so on another subnet this bridge stays hidden until the owner shows it there.
-  **Lending to a pair** (0.9, `relay_host.rs`, `stream` per pair in `nearby.json`, off by default; the allow prompt's
-  box and the pair row's **can play from here**): unit-tested, and over HTTP in process on 127.0.0.1 (ask, allow with
+  **Lending to a pair** (0.9, `relay_host.rs`, `stream` per pair in `nearby.json`; the bridge's default is off, the page's box beside the four digits
+  is ticked (the owner's decision of 0.11: typing the digits is the yes to what the box says), and the pair row has **can play from here**): unit-tested, and over HTTP in process on 127.0.0.1 (ask, allow with
   stream on, the epoch learnt from a sealed 409, `have` and every held piece opened and hash-checked, and the refusals:
   a piece not held, past the end, private, over 16 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
   not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,

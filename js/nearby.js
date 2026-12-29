@@ -47,7 +47,7 @@ export function checkNearby (json) {
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
-      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true }
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true }
     }),
     blocked: each(json, 'blocked', 32, get => {
       const bid = BID(get('bid'))
@@ -94,16 +94,23 @@ export const TEXT = {
   held: 'More requests are waiting.',
   stopAsks: 'stop taking requests',
   stopped: 'Not taking requests',
-  region: 'Request from another bridge',
+  region: 'Request from another Mote',
+  digits: 'the four digits',
+  notIt: left => `Those are not the digits. ${left === 1 ? 'One try is' : `${left} tries are`} left.`,
+  threeWrong: 'Denied: the digits were wrong three times.',
   clash: 'Another device already uses this name.',
   denied: 'Denied',
   gone: 'That request is over.',
   allowFull: '16 bridges are allowed already. Remove one first.',
   removeAsk: name => `remove ${name}?`,
   removeBody: 'It loses access at once. It can ask again.',
-  allowedToast: name => `${name} can see this bridge’s list`,
-  streamAsk: name => `also let ${name} play what this computer has downloaded`,
-  streamNote: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.',
+  removeBoth: 'It loses access at once, and this Mote forgets it too. Things you opened from it stay in your library.',
+  allowedToast: name => `${name} can see this Mote’s list`,
+  streamBox: 'Share files with it',
+  streamAsk: name => `let ${name} play what this computer has downloaded`,
+  streamNote: 'It can play what this computer has downloaded, and so learns what that is. Never private torrents.',
+  streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
+  streamBack: 'If it shares too, this Mote then asks it for the same.',
   streamRow: 'can play from here',
   streamOn: name => `${name} can play what this computer has downloaded`,
   streamOff: name => `${name} no longer plays from here`,
@@ -140,20 +147,40 @@ export const blockedLine = b => `blocked ${day(b.at)}`
 export function promptOf (n, { fullscreen = false } = {}) {
   const a = n?.asking[0]
   if (!a || fullscreen) return null
-  return {
+  const p = {
     rid: a.rid,
+    typed: true,
     name: a.name,
-    title: `${a.name} wants to see this bridge’s list`,
+    title: `${a.name} wants to connect`,
     ip: a.ip,
-    code: a.code,
-    check: 'check that it shows the same code',
+    code: a.code, // never on the screen: whoever sees it here could type it without looking at the other device
+    check: `Type the code ${a.name} shows. If ${a.name} shows no code, press deny.`,
     clash: a.clash ? TEXT.clash : '',
     count: n.asking.length > 1 ? `1 of ${n.asking.length}` : '',
     held: n.held > 0,
-    // the box starts unticked: streaming is the owner's own choice, never the default
-    stream: n.lends ? TEXT.streamAsk(a.name) : ''
+    // the box is ticked when it is shown: typing the digits lets it play, and the owner sees that and can untick it
+    stream: n.lends
   }
+  return n.timed ? p : comparing(p, a.name)
 }
+
+/** Wrong entries for one request, after which it is denied. */
+export const TRIES = 3
+/**
+ * The digits typed on the card. was: what it holds, { rid, value, wrong }, or null; p: promptOf's; text: the field now; ready:
+ * pressOk, so that no key meant for the card before counts. -> { rid, value, wrong, act }; act: 'yes' | 'wrong' (typed
+ * anew) | 'no' (three times wrong) | null
+ */
+export function typeDigits (was, p, text, ready) {
+  const { wrong } = was?.rid === p.rid ? was : { wrong: 0 }
+  const value = ready ? String(text ?? '').replace(/\D/g, '').slice(0, 4) : ''
+  if (value.length < 4) return { rid: p.rid, value, wrong, act: null }
+  if (value === p.code) return { rid: p.rid, value, wrong, act: 'yes' }
+  return { rid: p.rid, value: '', wrong: wrong + 1, act: wrong + 1 >= TRIES ? 'no' : 'wrong' }
+}
+
+/** The card beside a bridge before 0.11: as it was, both compare the code and the owner presses "allow". */
+const comparing = (p, name) => ({ ...p, typed: false, title: `${name} wants to see this bridge’s list`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
 
 /** The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key). */
 export function answerBody (rid, allow, block, stream, lends) {
@@ -169,11 +196,12 @@ export const answerError = (status, error = '') => status === 404 ? TEXT.gone : 
 
 const FULL = 'This bridge already remembers 8 others. Remove one first.'
 /** One ask's words. -> { text, note, act } where act: 'cancel' | 'ask' | null */
-export function outWords ({ state, name, code }) {
+export function outWords ({ state, name, code }, timed = true) {
   const again = text => ({ text, note: '', act: 'ask' })
   switch (state) {
-    case 'wait': return code
+    case 'wait': return code && !timed
       ? { text: `Waiting for ${name} to allow it · code ${code}`, note: `Check that ${name} shows the same code.`, act: 'cancel' }
+      : code ? { text: `Type ${code} on ${name}`, note: `If ${name} shows a code itself, check that it is the same and press “allow” there.`, act: 'cancel' }
       : { text: `Asking ${name}…`, note: '', act: 'cancel' }
     case 'no': return { text: `${name} said no.`, note: '', act: null }
     case 'off': return again(`${name} isn’t taking requests right now.`)
@@ -193,7 +221,7 @@ export function outWords ({ state, name, code }) {
  * that no longer let it in; starting: the bid being asked right now, before there is an answer.
  * -> [{ bid, name, addr, state, text, note, act, id }]; act: 'ask' | 'cancel' | 'open' | null, id: what it acts on
  */
-export function nearbyRows ({ found = [], out = [], remotes = [], revoked = new Set(), starting = null }) {
+export function nearbyRows ({ found = [], out = [], remotes = [], revoked = new Set(), starting = null, timed = true }) {
   const row = f => {
     const base = { bid: f.bid, name: f.name, addr: f.addr.split(':')[0], note: '', act: null, id: null }
     if (starting === f.bid) return { ...base, state: 'wait', text: `Asking ${f.name}…` }
@@ -201,7 +229,7 @@ export function nearbyRows ({ found = [], out = [], remotes = [], revoked = new 
     const id = remotes.find(r => r.id === f.known || r.addr === f.addr)?.id
     // connected since, by a link or from another page: how an earlier ask ended does not matter then
     if (id && !revoked.has(id) && o?.state !== 'wait') return { ...base, state: 'known', text: 'connected', act: 'open', id }
-    if (o) { const w = outWords(o); return { ...base, ...w, state: o.state, id: w.act === 'cancel' ? o.id : null } }
+    if (o) { const w = outWords(o, timed); return { ...base, ...w, state: o.state, id: w.act === 'cancel' ? o.id : null } }
     return { ...base, state: 'found', text: '', act: 'ask' }
   }
   const missed = out.filter(o => o.state === 'wait' && !found.some(f => f.bid === o.bid))
