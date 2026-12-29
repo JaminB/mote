@@ -47,7 +47,7 @@ pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place, CAN};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
-pub use proxied::{keep, pin_of, url};
+pub use proxied::{keep, pin_of, url, Tried};
 #[cfg(test)]
 pub(crate) use socks::testkit;
 pub use way::{Pass, Purpose};

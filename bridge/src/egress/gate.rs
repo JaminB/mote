@@ -1,7 +1,7 @@
 // The gate: the one way that holds at a moment, its number, and what is given out under it.
 
 use super::ask::{self, Ask, No};
-use super::proxied::{self, Told};
+use super::proxied::{self, Here, Told, Tried};
 use super::record::{self, Bad, Hold, Loaded, Proxy, Record};
 use super::watch::{Adapter, Look, Verdict};
 use super::way::{
@@ -16,7 +16,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -72,10 +72,24 @@ struct Inner {
     pressed: AtomicBool,
     says: tokio::sync::watch::Sender<Pass>,
     /// The proxy to watch: the one in the record, and none while the owner has stopped everything.
-    proxy: tokio::sync::watch::Sender<Option<Proxy>>,
+    proxy: tokio::sync::watch::Sender<Option<Watched>>,
+    /// The number of the last one.
+    proxies: AtomicU64,
     /// A plugin wanted to use it since this was last asked.
     used: AtomicBool,
     again: Arc<tokio::sync::Notify>,
+    /// When a proxy was tried out last.
+    tries: tokio::sync::Mutex<Vec<super::clock::Moment>>,
+}
+
+/// So many proxies may be tried out in a minute.
+const TRIES: usize = 6;
+
+/// A proxy to watch, and which one it is since the start: the same set anew is another.
+#[derive(Clone)]
+pub struct Watched {
+    n: u64,
+    pub proxy: Proxy,
 }
 
 struct Now {
@@ -101,9 +115,35 @@ fn proxy_of(l: &Loaded) -> Option<&Proxy> {
 }
 
 /// The one to watch: nothing goes to a proxy while everything is stopped by hand.
-fn watched(l: &Loaded) -> Option<Proxy> {
+fn watched(l: &Loaded) -> Option<&Proxy> {
     let stopped = matches!(l, Loaded::Set(r) if r.stop);
-    proxy_of(l).filter(|_| !stopped).cloned()
+    proxy_of(l).filter(|_| !stopped)
+}
+
+/// The record with what was found of its proxy, when it says something else or is not on the disk. "Not caught" is
+/// said only by an open watch, and one that was caught opens only by the good word that this needs.
+fn marked(now: &Now) -> Option<Record> {
+    let Loaded::Set(r) = &now.record else {
+        return None;
+    };
+    let (Hold::Proxy(p), Some(told)) = (&r.hold, now.proxy) else {
+        return None;
+    };
+    let (tampered, suspect) = match told.now {
+        ProxyNow::Tampered => (p.tampered.or_else(|| Some(crate::api::now())), None),
+        ProxyNow::Suspect => (None, told.suspect),
+        ProxyNow::Ok(_) => (None, None),
+        _ => return None,
+    };
+    let same = (tampered, suspect) == (p.tampered, p.suspect);
+    (!same || !now.saved).then(|| Record {
+        hold: Hold::Proxy(Proxy {
+            tampered,
+            suspect,
+            ..p.clone()
+        }),
+        stop: r.stop,
+    })
 }
 
 fn holds(l: &Loaded) -> bool {
@@ -146,7 +186,12 @@ impl Gate {
             can,
             settings: s.clone(),
             made: Made { opts, way_out },
-            proxy: tokio::sync::watch::Sender::new(watched(&loaded)),
+            proxy: tokio::sync::watch::Sender::new(watched(&loaded).map(|p| Watched {
+                n: 1,
+                proxy: p.clone(),
+            })),
+            tries: Default::default(),
+            proxies: AtomicU64::new(1),
             used: AtomicBool::new(false),
             again: Default::default(),
             now: Mutex::new(Now {
@@ -180,7 +225,7 @@ impl Gate {
         proxy_of(&self.0.now.lock().unwrap().record).is_some()
     }
 
-    pub fn proxy(&self) -> tokio::sync::watch::Receiver<Option<Proxy>> {
+    pub fn proxy(&self) -> tokio::sync::watch::Receiver<Option<Watched>> {
         self.0.proxy.subscribe()
     }
 
@@ -195,14 +240,50 @@ impl Gate {
         self.0.used.swap(false, Ordering::Relaxed)
     }
 
-    /// What the watch over `p` says. It counts for that very proxy only: what was found of one before this one would
-    /// open the way to a proxy that nobody has checked.
-    pub fn learned(&self, p: &Proxy, told: Told) {
+    /// What the watch over `w` says. It counts for that one only: what was found of one before it, or of the same before
+    /// the owner set it anew, would open or close the way for a proxy that nobody has asked.
+    pub fn learned(&self, w: &Watched, told: Told) {
         let mut now = self.0.now.lock().unwrap();
-        if proxy_of(&now.record).is_some_and(|q| q.is(p)) {
-            now.proxy = Some(told);
-            self.turn(&now);
+        if self.0.proxy.borrow().as_ref().is_some_and(|p| p.n == w.n) {
+            self.show(&mut now, |now| {
+                now.proxy = Some(told);
+                self.turn(now);
+            });
         }
+    }
+
+    /// Is what the watch found of the proxy not in the record yet?
+    pub fn unmarked(&self) -> bool {
+        self.own().is_some() && marked(&self.0.now.lock().unwrap()).is_some()
+    }
+
+    /// Writes it there, so that a restart does not forget it. It writes a file: not on the runtime's threads.
+    pub fn mark(&self) {
+        let _file = self.file();
+        let Some(dir) = self.own() else { return };
+        let new = marked(&self.0.now.lock().unwrap());
+        if let Some(r) = new {
+            // it counts here whether the disk takes it or not
+            let _ = self.keep(dir, r, true);
+        }
+    }
+
+    /// Tries a proxy out (`proxied::try_out`), one at a time and only so often: `None` when it is not its turn. Each may
+    /// leave a lookup behind that hangs, and nobody is to search the network with this.
+    pub async fn prove(&self, p: &Proxy, own_ports: &[u16]) -> Option<Tried> {
+        let mut last = self.0.tries.try_lock().ok()?;
+        let now = super::clock::now()?;
+        last.retain(|t| t.until(now).is_some_and(|ms| ms < 60_000));
+        if last.len() >= TRIES {
+            return None;
+        }
+        last.push(now);
+        Some(proxied::try_out(&Here::TRY, p, own_ports).await)
+    }
+
+    /// Does this run write the record?
+    pub fn keeps(&self) -> bool {
+        self.own().is_some()
     }
 
     /// What the session is made with.
@@ -231,27 +312,43 @@ impl Gate {
     fn set(&self, now: &mut Now, record: Loaded) {
         self.show(now, |now| {
             now.held |= holds(&record);
-            let watched = watched(&record);
-            // one that was stopped meanwhile is proved anew as well: nobody watched it
-            let other = match (&watched, &*self.0.proxy.borrow()) {
-                (Some(new), Some(old)) => !new.is(old),
-                (new, old) => new.is_some() != old.is_some(),
+            // one that was stopped meanwhile is proved anew as well: nobody watched it. A mark alone is the watch's own
+            // word, and does not start it again
+            let same = match (watched(&record), &*self.0.proxy.borrow()) {
+                (Some(new), Some(old)) => new.is(&old.proxy),
+                (new, old) => new.is_none() && old.is_none(),
             };
-            if other {
-                now.proxy = None;
-            }
             now.record = record;
-            self.turn(now);
-            // a mark alone is the watch's own word, and does not start it again
-            if other {
-                self.0.proxy.send_replace(watched);
+            match same {
+                true => self.turn(now),
+                false => self.anew(now),
             }
+        });
+    }
+
+    /// The proxy in the record has to prove itself from the start.
+    fn anew(&self, now: &mut Now) {
+        now.proxy = None;
+        self.turn(now);
+        self.0.proxy.send_modify(|p| {
+            let n = self.0.proxies.fetch_add(1, Ordering::SeqCst) + 1;
+            *p = watched(&now.record).map(|p| Watched {
+                n,
+                proxy: p.clone(),
+            });
         });
     }
 
     /// Every change of what a page shows goes through here.
     fn show(&self, now: &mut Now, change: impl FnOnce(&mut Now)) {
-        let shown = |now: &Now| (self.now().n, now.record.clone(), now.saved);
+        let shown = |now: &Now| {
+            (
+                self.now().n,
+                now.record.clone(),
+                now.saved,
+                now.proxy.map(|t| t.words()),
+            )
+        };
         let was = shown(now);
         change(now);
         now.rev += u64::from(shown(now) != was);
@@ -272,13 +369,20 @@ impl Gate {
         let dir = self.own().ok_or(No::NotHere)?;
         let was = self.0.now.lock().unwrap().record.clone();
         let new = match (ask, &was) {
-            (Ask::Vpn(_) | Ask::Proxy(_), _) => return Err(No::NotYet),
+            (Ask::Vpn(_), _) => return Err(No::NotYet),
+            (Ask::Again, _) => {
+                if watched(&was).is_none() {
+                    return Err(No::Proxyless);
+                }
+                self.0.again.notify_one();
+                return Ok(());
+            }
             (Ask::Told, _) => {
                 ask::tell(dir).map_err(|e| not_saved(&e.kind().to_string()))?;
                 self.0.told.store(true, Ordering::SeqCst);
                 return Ok(());
             }
-            (Ask::Stop(_), Loaded::Unreadable(_)) => return Err(No::Unreadable),
+            (Ask::Stop(_) | Ask::Proxy(_), Loaded::Unreadable(_)) => return Err(No::Unreadable),
             // what is off already needs no file
             (Ask::Stop(false) | Ask::Off, Loaded::None) => return Ok(()),
             (Ask::Stop(stop), Loaded::None) => Record {
@@ -293,8 +397,19 @@ impl Gate {
                 stop: matches!(l, Loaded::Set(r) if r.stop),
                 hold: Hold::Off,
             },
+            // whoever sets it has tried it out (`prove`)
+            (Ask::Proxy(p), l) => Record {
+                stop: matches!(l, Loaded::Set(r) if r.stop),
+                hold: Hold::Proxy(p.clone()),
+            },
         };
-        self.keep(dir, new, *ask == Ask::Stop(true))
+        self.keep(dir, new, *ask == Ask::Stop(true))?;
+        if matches!(ask, Ask::Proxy(_)) {
+            // it was tried out just now, so what was known of it before counts no more, if it is the one it was
+            let mut now = self.0.now.lock().unwrap();
+            self.show(&mut now, |now| self.anew(now));
+        }
+        Ok(())
     }
 
     /// With `file` held. `closes`: it counts before it is written, and still does if that fails. Anything else
@@ -355,10 +470,22 @@ impl Gate {
         let android = cfg!(target_os = "android").then_some("android");
         v["v"] = json!(1);
         v["can"] =
-            json!({ "stop": true, "vpn": false, "proxy": false, "ask": false, "why": android });
+            json!({ "stop": true, "vpn": false, "proxy": true, "ask": false, "why": android });
         v["editable"] = json!(own && keeps);
         v["saved"] = json!(now.saved);
-        v["names"] = json!("system");
+        v["names"] = json!(if v["proxy"].is_null() {
+            "system"
+        } else {
+            "proxy"
+        });
+        if let Some(p) = v["proxy"].as_object_mut() {
+            let t = now.proxy.unwrap_or(Told::NOTHING);
+            let (state, check, maybe) = t.words();
+            p.insert("state".into(), state.into());
+            p.insert("check".into(), check.into());
+            p.insert("maybeLogin".into(), maybe.into());
+            p.insert("checkedAgo".into(), t.checked_ago().into());
+        }
         v["vpn"] = json!("unknown");
         v["hint"] = json!(keeps && !self.0.told.load(Ordering::SeqCst));
         v
@@ -668,10 +795,16 @@ impl Gate {
             tampered: None,
             suspect: None,
         };
-        let hold = Hold::Proxy(p.clone());
+        let hold = Hold::Proxy(p);
         let g = Gate::with(Loaded::Set(record::Record { stop: false, hold }), s);
-        g.learned(&p, Told::now(ProxyNow::Ok(at)));
+        g.told(ProxyNow::Ok(at));
         g
+    }
+
+    /// The watch says this of the proxy that is set now.
+    pub fn told(&self, now: ProxyNow) {
+        let w = self.proxy().borrow().clone().unwrap();
+        self.learned(&w, Told::now(now));
     }
 
     pub fn pinned(r: Loaded, pin: SocketAddr) -> Gate {
@@ -689,8 +822,7 @@ impl Gate {
 
     /// The watch says that it is gone.
     pub fn proxy_down(&self) {
-        let p = self.proxy().borrow().clone().unwrap();
-        self.learned(&p, Told::now(ProxyNow::Down));
+        self.told(ProxyNow::Down);
     }
 
     pub fn made(&self) -> Made {
@@ -807,14 +939,12 @@ mod tests {
         assert!(why(&g) == Some(Why::Starting) && !e.way_out.is_open() && g.proxied());
         assert!(e.opts.proxy.is_some() && !e.opts.dht && !e.opts.listen && !e.opts.udp_trackers);
         let at = SocketAddr::from(([10, 1, 0, 9], 1080));
-        let learned = |p: &Proxy, now| g.learned(p, Told::now(now));
+        let first = g.proxy().borrow().clone().unwrap();
         let other = Proxy {
             port: 1081,
             ..p.clone()
         };
-        learned(&other, ProxyNow::Ok(at));
-        assert!(g.closed(), "of another proxy");
-        learned(&p, ProxyNow::Ok(at));
+        g.told(ProxyNow::Ok(at));
         assert!(matches!(g.now().way, Way::Proxied(_)) && e.way_out.is_open());
         for now in [
             ProxyNow::Down,
@@ -822,9 +952,9 @@ mod tests {
             ProxyNow::Suspect,
             ProxyNow::Tampered,
         ] {
-            learned(&p, now);
+            g.told(now);
             assert!(g.closed() && !e.way_out.is_open(), "{now:?}");
-            learned(&p, ProxyNow::Ok(at));
+            g.told(ProxyNow::Ok(at));
             assert!(!g.closed());
         }
         // stopped and gone on: nobody watched it meanwhile
@@ -836,7 +966,9 @@ mod tests {
         // another one needs another session, and so does none at all
         put(set(false, Hold::Proxy(other.clone())));
         assert!(why(&g) == Some(Why::Starting));
-        learned(&other, ProxyNow::Ok(([10, 1, 0, 9], 1081).into()));
+        g.learned(&first, Told::now(ProxyNow::Ok(at)));
+        assert!(why(&g) == Some(Why::Starting), "a word about another proxy");
+        g.told(ProxyNow::Ok(([10, 1, 0, 9], 1081).into()));
         assert!(why(&g) == Some(Why::Retie) && !e.way_out.is_open());
         put(set(false, Hold::Off));
         assert!(g.closed() && !e.way_out.is_open(), "never direct in place");
@@ -860,15 +992,15 @@ mod tests {
         let at = SocketAddr::from(([10, 1, 0, 4], 1080));
         let g = start(Some(at));
         assert!(g.closed() && g.engine().opts.proxy.as_ref().unwrap().addr == at);
-        g.learned(&p, Told::now(ProxyNow::Ok(at)));
+        g.told(ProxyNow::Ok(at));
         assert!(!g.closed() && g.engine().way_out.is_open());
         // it lives elsewhere now: the session is not led there but made again
-        g.learned(&p, Told::now(ProxyNow::Ok(([10, 1, 0, 5], 1080).into())));
+        g.told(ProxyNow::Ok(([10, 1, 0, 5], 1080).into()));
         assert!(why(&g) == Some(Why::Retie) && !g.engine().way_out.is_open());
         // made without an address it can never send
         let g = start(None);
         assert_eq!(g.engine().way_out.tie(), librqbit::Tie::Pending);
-        g.learned(&p, Told::now(ProxyNow::Ok(at)));
+        g.told(ProxyNow::Ok(at));
         assert!(why(&g) == Some(Why::Retie) && !g.engine().way_out.is_open());
     }
 
@@ -939,8 +1071,7 @@ mod tests {
         session.add_torrent(add, Some(opts)).await.unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(f.heard().is_empty(), "nothing while it is closed");
-        let p = g.proxy().borrow().clone().unwrap();
-        g.learned(&p, Told::now(ProxyNow::Ok(f.addr)));
+        g.told(ProxyNow::Ok(f.addr));
         let asked = Heard::ToAddr(1, peer);
         let mut left = 200;
         while !f.heard().contains(&asked) {
@@ -1435,8 +1566,10 @@ mod tests {
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }
-        assert_eq!(v["can"]["stop"], true);
-        assert!(["vpn", "proxy", "ask"].iter().all(|k| v["can"][k] == false));
+        assert!(["stop", "proxy"].iter().all(|k| v["can"][k] == true));
+        assert!(["vpn", "ask"].iter().all(|k| v["can"][k] == false));
+        assert_eq!(v["proxy"]["state"], "unproven");
+        assert_eq!(v["proxy"]["check"], "never");
         assert_eq!(
             (&v["editable"], &g.full(false)["editable"]),
             (&json!(true), &json!(false))
@@ -1478,5 +1611,127 @@ mod tests {
         };
         g.set(&mut g.0.now.lock().unwrap(), Loaded::Set(r));
         assert_eq!(now(), (first.0 + 1, first.1 + 2));
+    }
+
+    use crate::egress::socks::testkit::{FakeProxy, Heard, Manners};
+
+    fn at_fake(f: &FakeProxy, pass: &str) -> Proxy {
+        Proxy {
+            host: host_ok("127.0.0.1").unwrap(),
+            port: f.addr.port(),
+            login: login_ok("Tt-user-7", pass),
+            by: By::Owner,
+            tampered: None,
+            suspect: None,
+        }
+    }
+
+    async fn fake() -> FakeProxy {
+        FakeProxy::start(Manners {
+            login: Some(("Tt-user-7", "Tt-pass-7")),
+            ..Default::default()
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_try_stores_nothing_and_there_are_six_a_minute() {
+        let f = fake().await;
+        let d = Tmp::new("try");
+        let g = at(&d);
+        let t = g.prove(&at_fake(&f, "Tt-pass-7"), &[]).await.unwrap();
+        // it leads nowhere, so the check says nothing
+        assert_eq!(
+            (t.answers, t.login, t.check, t.may_be_stored()),
+            ("yes", "ok", "unknown", true)
+        );
+        let names = f.heard().iter().any(|h| matches!(h, Heard::ToName(1, ..)));
+        assert!(names, "both sites are asked by name");
+        let t = g.prove(&at_fake(&f, "wrong"), &[]).await.unwrap();
+        assert_eq!((t.login, t.may_be_stored()), ("refused", false));
+        assert!(!format!("{t:?}{}", t.says()).contains("Tt-"));
+        let own = [f.addr.port()];
+        let heard = f.heard().len();
+        let t = g.prove(&at_fake(&f, "Tt-pass-7"), &own).await.unwrap();
+        assert_eq!((t.answers, f.heard().len()), ("not-allowed", heard));
+        let theirs = Proxy {
+            by: By::Plugin("some.plugin".into()),
+            ..at_fake(&f, "Tt-pass-7")
+        };
+        let t = g.prove(&theirs, &[]).await.unwrap();
+        assert_eq!((t.answers, f.heard().len()), ("not-allowed", heard));
+        for n in 5..=7 {
+            let t = g.prove(&theirs, &[]).await;
+            assert_eq!(t.is_some(), n <= TRIES, "{n}");
+        }
+        assert!(!g.closed() && std::fs::read_dir(&d.0).unwrap().count() == 0);
+    }
+
+    #[tokio::test]
+    async fn one_try_at_a_time() {
+        let f = fake().await;
+        let g = direct();
+        let p = at_fake(&f, "Tt-pass-7");
+        let (a, b) = tokio::join!(g.prove(&p, &[]), g.prove(&p, &[]));
+        assert!(a.is_some() && b.is_none());
+    }
+
+    #[test]
+    fn a_proxy_set_closes_and_only_off_leads_back_to_direct() {
+        let d = Tmp::new("set-proxy");
+        let g = at(&d);
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        g.change(&Ask::Proxy(p.clone())).unwrap();
+        assert!(why(&g) == Some(Why::Starting) && !g.made().way_out.is_open());
+        assert!(record::read(&d.0) == set(false, proxy()));
+        let to = SocketAddr::from(([10, 1, 0, 9], 1080));
+        g.told(ProxyNow::Ok(to));
+        assert_eq!(why(&g), Some(Why::Retie), "made for a direct way");
+        assert!(g.0.pressed.load(Ordering::SeqCst));
+
+        let g = at(&d);
+        assert!(g.closed());
+        g.told(ProxyNow::Ok(to));
+        let v = g.full(true);
+        assert_eq!((&v["way"], &v["names"]), (&json!("proxy"), &json!("proxy")));
+        assert_eq!(v["proxy"]["state"], "ok");
+        for now in [ProxyNow::Down, ProxyNow::Refused] {
+            g.told(now);
+            assert!(g.closed() && at(&d).closed());
+        }
+        assert_eq!(g.full(true)["proxy"]["state"], "refused");
+        g.change(&Ask::Stop(true)).unwrap();
+        assert_eq!(g.change(&Ask::Again), Err(No::Proxyless), "nobody watches");
+        g.change(&Ask::Stop(false)).unwrap();
+        g.change(&Ask::Again).unwrap();
+        g.change(&Ask::Off).unwrap();
+        assert_eq!(why(&g), Some(Why::Retie));
+        assert_eq!(g.change(&Ask::Again), Err(No::Proxyless));
+        assert!(!at(&d).closed());
+        // what could not be written leaves all as it was
+        let g = at(&d);
+        std::fs::create_dir(d.0.join("gate.json.tmp")).unwrap();
+        assert_eq!(g.change(&Ask::Proxy(p)), Err(No::NotSaved));
+        assert!(!g.closed() && !g.proxied());
+    }
+
+    #[test]
+    fn the_revision_rises_with_what_the_watch_says() {
+        let g = Gate::with(set(false, proxy()), &Settings::default());
+        let rev = || g.short()["rev"].as_u64().unwrap();
+        let first = rev();
+        g.told(ProxyNow::Down);
+        let down = rev();
+        assert!(down > first);
+        g.told(ProxyNow::Down);
+        assert_eq!(rev(), down);
+        let w = g.proxy().borrow().clone().unwrap();
+        let unchecked = Told {
+            cannot_be_checked: true,
+            ..Told::now(ProxyNow::Down)
+        };
+        g.learned(&w, unchecked);
+        assert_eq!(rev(), down + 1);
+        assert_eq!(g.full(true)["proxy"]["check"], "unknown");
     }
 }

@@ -1,6 +1,6 @@
 // What the owner's page may ask of the gate, and whether that page is on this computer.
 
-use super::record::{by_ok, host_ok, login_ok, By, Proxy};
+use super::record::{by_ok, host_ok, login_ok, Proxy};
 use serde::{Deserialize, Deserializer};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -21,8 +21,10 @@ pub enum Ask {
     Told,
     /// A connection to hold to, by the id it was offered with: understood, and not to be had yet (G12).
     Vpn(String),
-    /// The owner's proxy: not to be had yet (G16).
+    /// This proxy, to be tried out first.
     Proxy(Proxy),
+    /// **Check again**, of a proxy that was caught.
+    Again,
 }
 
 /// Why it was not done. The page gets the word.
@@ -31,6 +33,8 @@ pub enum No {
     /// This run keeps nothing, or another one writes the record.
     NotHere,
     NotYet,
+    /// There is none, or everything is stopped by hand.
+    Proxyless,
     /// A stop cannot be written into a record that cannot be read: a newer bridge may have made it. All is closed
     /// already, and `Off` is the way out.
     Unreadable,
@@ -42,6 +46,7 @@ impl No {
         match self {
             No::NotHere => "not-here",
             No::NotYet => "not-yet",
+            No::Proxyless => "no-proxy",
             No::Unreadable => "unreadable",
             No::NotSaved => "not-saved",
         }
@@ -57,6 +62,8 @@ struct Body {
     off: Option<bool>,
     #[serde(default, deserialize_with = "given")]
     hint: Option<bool>,
+    #[serde(default, deserialize_with = "given")]
+    again: Option<bool>,
     #[serde(default, deserialize_with = "given")]
     vpn: Option<Vpn>,
     #[serde(default, deserialize_with = "given")]
@@ -93,8 +100,8 @@ fn proxy(p: ProxyBody, by: &str) -> Option<Proxy> {
         host: host_ok(&p.host)?,
         port: (p.port > 0).then_some(p.port)?,
         login,
-        // a plugin asks by another way than the owner's page
-        by: by_ok(by).filter(|b| *b == By::Owner)?,
+        // a plugin proposes one, and the page sends it once the owner has said yes: then only a public address
+        by: by_ok(by)?,
         tampered: None,
         suspect: None,
     })
@@ -105,6 +112,16 @@ fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<
     T::deserialize(d).map(Some)
 }
 
+fn nothing_else(b: &Body) -> bool {
+    let more = [
+        b.stop.is_some(),
+        b.off.is_some(),
+        b.hint.is_some(),
+        b.vpn.is_some(),
+    ];
+    !more.contains(&true) && b.proxy.is_none() && b.by.is_none()
+}
+
 /// Exactly one of the bodies, or nothing. A key given twice is refused by serde.
 pub fn parse_ask(body: &[u8]) -> Option<Ask> {
     // serde would take a list for the fields in their order
@@ -112,6 +129,10 @@ pub fn parse_ask(body: &[u8]) -> Option<Ask> {
         return None;
     }
     let b: Body = serde_json::from_slice(body).ok()?;
+    if b.again.is_some() {
+        let alone = nothing_else(&b);
+        return (alone && b.again == Some(true)).then_some(Ask::Again);
+    }
     match (b.stop, b.off, b.hint, b.vpn, b.proxy, b.by.as_deref()) {
         (Some(stop), None, None, None, None, None) => Some(Ask::Stop(stop)),
         (None, Some(true), None, None, None, None) => Some(Ask::Off),
@@ -149,7 +170,26 @@ pub fn tell(dir: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::record::By;
     use super::*;
+
+    #[test]
+    fn by_is_kept_and_check_again_stands_alone() {
+        let by = |by: &str| {
+            let body = format!(r#"{{"proxy":{{"host":"192.0.2.1","port":1080}},"by":"{by}"}}"#);
+            match parse_ask(body.as_bytes()) {
+                Some(Ask::Proxy(p)) => Some(p.by),
+                _ => None,
+            }
+        };
+        assert_eq!(by("owner"), Some(By::Owner));
+        assert_eq!(by("plugin:some.plugin"), by_ok("plugin:some.plugin"));
+        assert!(by("plugin:some.plugin").is_some());
+        assert!(by("").is_none() && by("Owner").is_none());
+        assert!(parse_ask(br#"{"again":true}"#) == Some(Ask::Again));
+        assert!(parse_ask(br#"{"again":true,"by":"owner"}"#).is_none());
+        assert!(parse_ask(br#"{"again":null}"#).is_none());
+    }
 
     #[test]
     fn parse_ask_takes_each_body() {
@@ -211,7 +251,12 @@ mod tests {
             r#"{"vpn":["a1"],"off":true}"#,
             r#"{"vpn":{"id":"a1","name":"x"}}"#,
             r#"{"proxy":{"host":"192.0.2.1","port":1080}}"#,
-            r#"{"proxy":{"host":"192.0.2.1","port":1080},"by":"plugin:a"}"#,
+            r#"{"proxy":{"host":"192.0.2.1","port":1080},"by":"plugin:"}"#,
+            r#"{"proxy":{"host":"192.0.2.1","port":1080},"by":"plugin:A b"}"#,
+            r#"{"proxy":{"host":"192.0.2.1","port":1080},"by":"somebody"}"#,
+            r#"{"proxy":{"host":"192.0.2.1","port":1080}}"#,
+            r#"{"again":false}"#,
+            r#"{"again":true,"off":true}"#,
             r#"{"proxy":{"host":"192.0.2.1","port":65536},"by":"owner"}"#,
             r#"{"proxy":{"host":"192.0.2.1","port":1080,"v":4},"by":"owner"}"#,
             r#"{"proxy":{"host":"192.0.2.1","port":0},"by":"owner"}"#,
