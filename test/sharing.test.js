@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
-import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError, vouchOf } from '../js/sharing.js'
+import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError, vouchOf, vouchCalls } from '../js/sharing.js'
 import { NETSET_TEXT } from '../js/netsettings.js'
 import { entry } from './fixtures.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -128,10 +128,18 @@ describe('how it stands', () => {
   it('what nobody can tell of is shared on a press, and only what was shown', async () => {
     const b = createNetworkBridge(); b.shared = [row(A, 0, 'untold'), row(A, 1, 'untold'), row(B, 0)]
     const v = vouchOf(await b.networks.sum('example'), true); expect(v.text).toBe('1 album, 2 songs from before: share them too?')
-    b.shared.push(row(C, 0, 'untold')); await expect(b.networks.vouch(v.all)).rejects.toMatchObject({ message: 'changed' }); expect(shareError({ message: 'changed' })).toBe(T.changed)
-    await b.networks.vouch(vouchOf(await b.networks.sum('example'), true).all); expect(b.shared.every(r => r.state === 'shared')).toBe(true)
+    b.shared.push(row(C, 0, 'untold')); await expect(b.networks.vouch({ all: v.all })).rejects.toMatchObject({ message: 'changed' }); expect(shareError({ message: 'changed' })).toBe(T.changed)
+    await b.networks.vouch({ all: vouchOf(await b.networks.sum('example'), true).all }); expect(b.shared.every(r => r.state === 'shared')).toBe(true)
     expect(vouchOf(await b.networks.sum('example'), true)).toBe(null); expect(vouchOf({ untold: { albums: 1, songs: 2, all: 'x' } }, false)).toBe(null)
     for (const s of [null, {}, { untold: { songs: 1, albums: 1 } }, { untold: { songs: '9', albums: 1, all: 'x' } }]) expect(vouchOf(s, true)).toBe(null)
+  })
+  it('one album of a torrent with several: only that one goes along', async () => {
+    const b = createNetworkBridge(); b.shared = [row(A, 0, 'untold'), row(B, 0, 'untold'), row(B, 1, 'untold')]
+    expect(vouchCalls([b.shared[0]], b.shared)).toEqual([{ vouch: { h: A } }])
+    const calls = vouchCalls([b.shared[1]], b.shared); expect(calls).toEqual([{ at: [B, 1], share: false }, { vouch: { h: B } }])
+    for (const c of calls) await (c.vouch ? b.networks.vouch(c.vouch) : b.networks.leave(c.at, c.share))
+    expect(b.shared.map(r => r.state)).toEqual(['untold', 'shared', 'left'])
+    for (const w of ['private', 'tracker', 'asked']) expect(shareError({ message: w })).not.toMatch(/Try again/)
   })
   it('what the bridge would not do', () => {
     expect(shareError({ message: 'left-full' })).toMatch(/full/); expect(shareError({ message: 'not-this-computer' })).toBe(T.elsewhere)

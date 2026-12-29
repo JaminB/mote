@@ -33,6 +33,7 @@ export const SHARING_TEXT = {
   again: 'share again',
   songs: 'songs',
   vouch: 'share them too',
+  vouchOne: 'share this too',
   vouchWhy: 'Mote cannot tell where this came from, or whether another Mote asked for it. If you know that others may have it, you can share it too.',
   changed: 'Something came or went meanwhile. Look at the list and press again.',
   elsewhere: 'To share something again, go to the computer the bridge runs on.',
@@ -227,8 +228,17 @@ export function vouchOf (sum, own) {
   if (!own || typeof u?.all !== 'string' || ![u.songs, u.albums].every(Number.isSafeInteger) || u.songs < 1 || u.albums < 0) return null
   return { text: `${u.albums ? many(u.albums, 'album') + ', ' : ''}${many(u.songs, 'song')} from before: share them too?`, all: u.all }
 }
+/**
+ * The same for one album. The bridge takes the word for a whole torrent, so what else of it waits is left out first, song by song: nothing
+ * goes along that was not pressed. -> [{ at: [h, i], share: false } | { vouch: { h } }]
+ */
+export function vouchCalls (songs, rows) {
+  const hs = new Set(songs.filter(s => s.state === 'untold').map(s => s.h)); const mine = new Set(songs.map(s => s.h + ':' + s.i))
+  const others = rows.filter(r => hs.has(r.h) && r.state === 'untold' && !mine.has(r.h + ':' + r.i))
+  return [...others.map(r => ({ at: [r.h, r.i], share: false })), ...[...hs].map(h => ({ vouch: { h } }))]
+}
 /** Why the bridge did not do it. */
 export function shareError (err) {
-  const no = { 'left-full': 'The list of what you left out is full. Leave out whole artists or albums, or stop sharing.', changed: T.changed, 'left-unreadable': NETSET_TEXT.leftLost, 'not-this-computer': T.elsewhere, 'not-saved': 'The bridge could not read or write its list, so nothing was changed. Look whether the disk is full.' }
+  const no = { 'left-full': 'The list of what you left out is full. Leave out whole artists or albums, or stop sharing.', changed: T.changed, private: 'It is from a private torrent, so it is never shared.', tracker: 'Its torrent uses a tracker that is not on a public list, so it is never shared.', asked: 'Another Mote asked for it. It can be shared once you play or keep it.', 'left-unreadable': NETSET_TEXT.leftLost, 'not-this-computer': T.elsewhere, 'not-saved': 'The bridge could not read or write its list, so nothing was changed. Look whether the disk is full.' }
   return Object.hasOwn(no, err?.message) ? no[err.message] : 'The bridge did not do it. Try again.'
 }

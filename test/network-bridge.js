@@ -133,8 +133,8 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         if (two === 'names') { Object.assign(b.names, body); return { status: 200, json: { taken: Object.keys(body).length, saved: true } } }
         if (two === 'vouch') {
           if (!b.own) return no(403, 'not-this-computer')
-          if (body.all !== b.untold().all) return no(409, 'changed')
-          const n = b.untold().items; for (const r of b.shared) if (r.state === 'untold') r.state = 'shared'
+          if (!body.h && body.all !== b.untold().all) return no(409, 'changed')
+          const n = body.h ? 1 : b.untold().items; for (const r of b.shared) if (r.state === 'untold' && (!body.h || r.h === body.h)) r.state = 'shared'
           return { status: 200, json: { items: n } }
         }
         if (two === 'looked') { b.sum.why = null; return { status: 204, json: null } }
@@ -147,7 +147,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         }
         const meant = b.shared.filter(r => r.h === two && (three === undefined || r.i === +three))
         if (body.share && meant.some(r => b.leftArtists.has(by(r)))) return no(409, 'artist-left')
-        for (const r of meant) if (['shared', 'left'].includes(r.state)) { r.state = body.share ? 'shared' : 'left'; r.alone = !body.share }
+        for (const r of meant) if (['shared', 'left', 'untold'].includes(r.state)) { r.state = body.share ? 'shared' : 'left'; r.alone = !body.share }
         return { status: 200, json: { saved: true } }
       }
       const net = drivers.find(d => d.id === one)
@@ -213,7 +213,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     shared: (id, after = '', limit = 500) => call('GET', `/net/${id}/shared?after=${after}&limit=${limit}`),
     leave: (at, share) => call('PUT', '/net/shared/' + at.join('/'), { share }),
     leaveArtist: (artist, share) => call('PUT', '/net/shared/artist', { artist, share }),
-    vouch: all => call('POST', '/net/shared/vouch', { all }),
+    vouch: what => call('POST', '/net/shared/vouch', what),
     names: body => call('PUT', '/net/shared/names', body),
     again: id => call('POST', `/net/${id}/signin`),
     forget: id => call('DELETE', `/net/${id}/account`),
