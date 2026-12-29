@@ -695,6 +695,17 @@ pub fn alone_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u6
     files.iter().map(of).collect()
 }
 
+/// How much of each file lies in pieces that another file has a part of (`wants::Details::shared`).
+#[allow(dead_code)] // no torrent is asked for yet (#280)
+pub fn shared_bytes(piece_len: u64, total_len: u64, files: &[(u64, u64)]) -> Vec<u64> {
+    let of = |&(off, len): &(u64, u64)| {
+        let p = lone_pieces(piece_len, total_len, off, off.saturating_add(len));
+        let end = p.end.saturating_mul(piece_len).min(total_len);
+        len.saturating_sub(end.saturating_sub(p.start.saturating_mul(piece_len)))
+    };
+    files.iter().map(of).collect()
+}
+
 /// Clears in `have` the pieces that lie wholly in the files `clear` (`wants::Undo::clear`), taken together: one that
 /// any other file has a part of stays, on the disk too, so what was whole beside them is whole after it. The
 /// opposite of `clear_file_pieces`. `files`: every file's (offset in the torrent, length), in its order.

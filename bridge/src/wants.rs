@@ -389,6 +389,8 @@ struct Asks {
     /// Bytes of it that the owner already had, in pieces of this file alone (`Details::alone`). They cannot be told
     /// from the others any more, so such a file is never cleared alone.
     had: u64,
+    /// Bytes of it in pieces that another file has a part of (`Details::shared`): clearing it alone leaves them.
+    shared: u64,
     who: BTreeSet<String>,
     /// A request turned it from `stream` to `warm`.
     warm: bool,
@@ -406,6 +408,14 @@ impl Asks {
     fn bytes(&self, coming: bool) -> u64 {
         let here = self.here.filter(|_| !coming).unwrap_or(self.len);
         here.min(self.len).saturating_sub(self.had)
+    }
+
+    /// What clearing this file alone frees at least: a shared piece counts as here first.
+    fn frees(&self) -> u64 {
+        match self.had {
+            0 => self.bytes(false).saturating_sub(self.shared),
+            _ => 0,
+        }
     }
 }
 
@@ -483,6 +493,9 @@ pub struct Details {
     /// Per file: how much of it is here in pieces that hold nothing of another file (`cache::alone_have`). The rest
     /// came with a neighbour, and stays with it. Missing: all that is here.
     pub alone: Vec<u64>,
+    /// Per file: how much of its length lies in pieces that another file has a part of (`cache::shared_bytes`).
+    /// Missing: nothing.
+    pub shared: Vec<u64>,
     /// The files that are `warm` or `keep` now and that no request made so: the owner fetches them himself.
     pub owners: Vec<u32>,
 }
@@ -493,7 +506,8 @@ pub struct Room<'a> {
     /// The pair's `fetch_room`.
     pub own_limit: Option<u64>,
     pub limit: u64,
-    /// As the cache's pick sees them, with `asked` from `asked_now`, asked after `start`.
+    /// As the cache's pick sees them. What `asked` says is not read: `details` may learn that something is the
+    /// owner's, and sums up what holds after that.
     pub items: &'a [CacheItem<'a>],
     /// What the owner's own downloads still have to fetch.
     pub own_coming: u64,
@@ -575,6 +589,14 @@ impl Wants {
         self.at(rid).map(|i| &self.lines[i])
     }
 
+    /// Does it name a file that is here only because another pair asked for it? Then it goes the whole way, though all
+    /// is here: from now on the file counts against this pair's own limit too, and `details` looks at that.
+    fn others_asked(&self, pid: &str, w: &Want) -> bool {
+        let on = |f: &u32| w.files.as_ref().is_none_or(|w| w.contains(f));
+        let m = self.marks.get(&w.hash.0);
+        m.is_some_and(|m| m.files.iter().any(|(f, a)| on(f) && !a.who.contains(pid)))
+    }
+
     fn undoing(&self, hash: &Id20) -> bool {
         self.marks.get(&hash.0).is_some_and(Mark::undoing)
     }
@@ -590,7 +612,7 @@ impl Wants {
         }
         asks.push_back(now);
         let visible = !self.undoing(&w.hash) && !self.hidden_from(Some(pid)).contains(&w.hash);
-        let there = known.whole && !known.private && visible;
+        let there = known.whole && !known.private && visible && !self.others_asked(pid, &w);
         let same = |l: &Line| l.pid == pid && l.hash == w.hash && l.files == w.files;
         for l in self.lines.iter().filter(|l| same(l)) {
             if l.open() {
@@ -620,11 +642,6 @@ impl Wants {
         };
         if let Some(m) = self.marks.get_mut(&w.hash.0).filter(|_| there) {
             m.who.insert(pid.to_string());
-            for (f, a) in &mut m.files {
-                if w.files.as_ref().is_none_or(|w| w.contains(f)) {
-                    a.who.insert(pid.to_string());
-                }
-            }
         }
         self.room_in_book(pid);
         self.lines.push(Line {
@@ -760,7 +777,7 @@ impl Wants {
         let Some(i) = self.at(rid) else {
             return Next::Nothing;
         };
-        if !matches!(self.lines[i].state, State::Details(_)) {
+        if self.unsettled || !matches!(self.lines[i].state, State::Details(_)) {
             return Next::Nothing;
         }
         if d.private {
@@ -816,6 +833,7 @@ impl Wants {
             let mut a = was.cloned().unwrap_or(Asks {
                 len,
                 had,
+                shared: d.shared.get(*f as usize).map_or(0, |s| len.min(*s)),
                 who: BTreeSet::new(),
                 warm: false,
                 back: false,
@@ -840,7 +858,13 @@ impl Wants {
             limit: r.limit,
             disk_free: r.disk_free,
         };
-        let clear = asked_room(r.items, &need);
+        let asked = self.asked_now();
+        let now = |h: &str| Some(*asked.get(&Id20::new(unhex(h)?))?);
+        let mut items = r.items.to_vec();
+        for it in &mut items {
+            it.asked = now(it.hash).unwrap_or(Asked::No);
+        }
+        let clear = asked_room(&items, &need);
         self.lines[i].real = real_name(&d.name);
         self.lines[i].total = Some(total);
         let clear = match clear {
@@ -1165,8 +1189,8 @@ impl Wants {
                 State::Line(w) => *w = if held { Wait2::Held } else { Wait2::Turn },
                 State::Fetching(h) => *h = held,
                 State::Details(h) => {
-                    *h = held;
-                    if !held {
+                    let was = std::mem::replace(h, held);
+                    if !held && !was {
                         l.ran += past;
                     }
                     if l.ran >= DETAILS_WITHIN_S {
@@ -1293,16 +1317,16 @@ impl Wants {
         let of = |(h, m): (&[u8; 20], &Mark)| {
             let hash = Id20::new(*h);
             let run = run.get(&hash).copied();
-            let bytes = |alone: bool| {
-                let f = m.files.values().filter(|a| !alone || a.had == 0);
-                f.fold(0u64, |s, a| s.saturating_add(a.bytes(false)))
+            let sum = |of: fn(&Asks) -> u64| {
+                let f = m.files.values();
+                f.fold(0u64, |s, a| s.saturating_add(of(a)))
             };
             let asked = match (m.brought, run) {
                 (true, Some(at)) => Asked::Running { at },
                 (true, None) => Asked::Done,
                 (false, run) => Asked::Part {
-                    bytes: bytes(false),
-                    alone: bytes(true),
+                    bytes: sum(|a| a.bytes(false)),
+                    alone: sum(Asks::frees),
                     run,
                 },
             };
@@ -1398,7 +1422,7 @@ impl Wants {
         }
         let mark = |(h, m): (String, Mark)| {
             let pids = |who: &BTreeSet<String>| who.iter().all(|p| crate::nearby::pid_ok(p));
-            let file = |a: &Asks| pids(&a.who) && a.had <= a.len;
+            let file = |a: &Asks| pids(&a.who) && a.had <= a.len && a.shared <= a.len;
             let ok = name_ok(&m.name) && pids(&m.who) && m.files.values().all(file);
             ok.then_some((unhex(&h)?, m))
         };
@@ -1549,6 +1573,7 @@ mod tests {
             private: false,
             files: f.to_vec(),
             alone: vec![],
+            shared: vec![],
             owners: vec![],
         }
     }
@@ -2343,9 +2368,10 @@ mod tests {
         for t in 1..=100 {
             w.tick(t * 60, true); // held: it does not count
         }
-        w.tick(1_000_000, false); // the computer slept: a minute at most
+        w.tick(1_000_000, false); // held until now
+        w.tick(1_500_000, false); // the computer slept: a minute at most
         for t in 1..29 {
-            w.tick(1_000_000 + t * 60, false);
+            w.tick(1_500_000 + t * 60, false);
             assert!(w.pending().is_empty());
         }
         w = again(&w);
@@ -2644,6 +2670,112 @@ mod tests {
         };
         assert_eq!(w.details(&r, &files(&[(15, 15)]), &r20), Next::There);
         assert!(w.pending().is_empty());
+    }
+
+    /// A file so small that others have a part of all its pieces: clearing it frees nothing, and nothing counts on it.
+    #[test]
+    fn a_file_within_shared_pieces_frees_nothing() {
+        use crate::cache::{clear_lone_pieces, shared_bytes};
+        let at = [(0, 3), (3, 4), (7, 33)];
+        let shared = shared_bytes(10, 40, &at);
+        assert_eq!(shared, [3, 4, 3]);
+        for (f, len, frees) in [(1, 4, 0), (2, 33, 30)] {
+            let mut w = Wants::default();
+            let r = listed(w.ask(A, some(1, &[f]), &Known::default(), false, 5));
+            w.start(&r, true);
+            let mut here = [(3, 3), (4, 0), (33, 0)];
+            let d = Details {
+                shared: shared.clone(),
+                ..files(&here)
+            };
+            w.details(&r, &d, &room(999));
+            here[f as usize].1 = len;
+            w.measured(&id(1), &here.map(|(_, have)| have));
+            let asked = Asked::Part {
+                bytes: len,
+                alone: frees,
+                run: None,
+            };
+            assert_eq!(w.asked_now()[&id(1)], asked);
+            let gone = clear_lone_pieces(&mut [0xf0], 10, 40, &at, &[f]);
+            assert_eq!(gone.iter().map(|(s, e)| e - s).sum::<u64>(), frees);
+        }
+    }
+
+    #[test]
+    fn a_file_another_pair_brought_counts_against_the_own_limit_first() {
+        let mut w = Wants::default();
+        let r = beside(&mut w, A, 1, &[1], &[(4, 4), (10, 0)]);
+        w.measured(&id(1), &[4, 10]);
+        assert_eq!(state(&w, &r), State::There);
+        let whole = Known {
+            whole: true,
+            ..Known::default()
+        };
+        let d = files(&[(4, 4), (10, 10)]);
+        // the owner's file: it is there, and counts for nobody
+        let own = w.ask(B, some(1, &[0]), &whole, false, 9);
+        assert!(matches!(own, Taken::There(_)) && w.used(B) == 0);
+        for (limit, then) in [(9, Next::Ended), (10, Next::There)] {
+            let r = listed(w.ask(B, some(1, &[1]), &whole, false, 9));
+            assert_eq!(w.used(B), 0);
+            w.start(&r, true);
+            let of = Room {
+                own_limit: Some(limit),
+                ..room(999)
+            };
+            assert_eq!(w.details(&r, &d, &of), then, "{limit}");
+        }
+        assert_eq!((w.used(A), w.used(B)), (10, 10));
+        // counted already: there at once
+        let again = w.ask(B, some(1, &[1]), &whole, false, 9);
+        assert!(matches!(again, Taken::There(_)));
+    }
+
+    #[test]
+    fn nothing_starts_from_details_before_the_book_is_settled() {
+        let mut w = Wants::default();
+        let r = ask(&mut w, A, 1);
+        w.start(&r, false);
+        let mut w = Wants::parse_file(&saved(&w)).unwrap();
+        let d = files(&[(5, 0)]);
+        assert_eq!(w.details(&r, &d, &room(99)), Next::Nothing);
+        assert_eq!(state(&w, &r), State::Details(false));
+        let pids = [A.to_string()];
+        w.settle(&pids, &pids, untouched);
+        assert!(matches!(w.details(&r, &d, &room(99)), Next::Fetch { .. }));
+    }
+
+    /// The owner warmed a file of a torrent that only requests had brought, and nobody told the book: its bytes are
+    /// his in the same moment, whatever the list of the cache said before.
+    #[test]
+    fn the_room_is_summed_up_after_what_turned_out_to_be_his() {
+        for (limit, fits) in [(19, false), (20, true)] {
+            let mut w = Wants::default();
+            there(&mut w, A, 1, 10);
+            let r = listed(w.ask(B, some(1, &[1]), &Known::default(), false, 9));
+            w.start(&r, true);
+            let hash = hex(&id(1).0);
+            let items = [CacheItem {
+                hash: &hash,
+                bytes: 10,
+                last_used: 1,
+                pinned: false,
+                saving: false,
+                asked: w.asked_now()[&id(1)],
+                watched: false,
+            }];
+            let d = Details {
+                owners: vec![0],
+                ..files(&[(10, 10), (10, 0)])
+            };
+            let of = Room {
+                items: &items,
+                ..room(limit)
+            };
+            let got = w.details(&r, &d, &of);
+            assert_eq!(matches!(got, Next::Fetch { .. }), fits, "{limit}: {got:?}");
+        }
     }
 
     /// The last piece of his episode reaches into the next one, so that one "has" a little before anybody asks.
@@ -3308,6 +3440,6 @@ mod tests {
         is(&v["lines"][0], l);
         let m = &v["marks"][hex(&id(1).0)];
         is(m, "name at brought remove used who files");
-        is(&m["files"]["0"], "len had who warm back goes");
+        is(&m["files"]["0"], "len had shared who warm back goes");
     }
 }
