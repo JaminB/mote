@@ -160,6 +160,13 @@ describe('the permission and the gate', () => {
     expect(g(by).can.test).toBe(true); expect(gateOf({ gate: { v: 1, can: { test: 'yes' }, way: 'direct' } }).can).not.toHaveProperty('test')
     expect(wasDone('proxy', g(by), { ...A, by })).toBe(true); expect(wasDone('proxy', g('owner'), { ...A, by })).toBe(false); expect(wasDone('proxy', g('owner'), A)).toBe(true)
   })
+  it('the page takes from the engine only what it has', () => {
+    const src = readFileSync('js/engine.js', 'utf8'); const app = readFileSync('js/app.js', 'utf8')
+    const has = new Set([...src.matchAll(/^export (?:async )?(?:function|const|let|class) (\w+)/gm)].map(m => m[1]))
+    for (const [, all] of src.matchAll(/^export \{([^}]*)\}/gm)) for (const x of all.split(',')) has.add(x.trim().split(/\s+as\s+/).at(-1))
+    const names = new Set([...app.matchAll(/(?<![\w.$'"`/])engine\.([A-Za-z]\w*)/g)].map(m => m[1]))
+    expect(names).toContain('testProxies'); expect([...names].filter(n => !has.has(n))).toEqual([])
+  })
   it('is asked for through Mote\'s dialog alone, whose button waits', () => {
     const app = readFileSync('js/app.js', 'utf8'); const at = app.indexOf('function proxySheet'); const body = app.slice(at, app.indexOf('\n}\n', at))
     expect(body).toMatch('if (!arm.on || busy || over) return'); expect(body).toMatch("askGate('proxy', { host, port, by }, true)")
