@@ -30,6 +30,7 @@ mod library;
 mod licenses;
 mod meet;
 mod nearby;
+mod net;
 mod netguard;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there
 mod owner;
