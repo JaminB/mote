@@ -1,17 +1,17 @@
 // One gate for all traffic (#273, #277): what the bridge sends for torrents and plugins goes out the way the owner
-// allowed, or not at all. Built up in steps; nothing outside this directory uses it yet.
+// allowed, or not at all. Built up in steps: the stop by hand works, a VPN hold (G11) and a proxy (G13) only close.
 
 mod ask;
 mod bound;
 #[allow(dead_code)]
-// until the gate asks how old a look is (G8)
+// until the connections are watched (G11)
 mod clock;
 mod gate;
 mod http;
-mod names;
+pub mod names;
 mod proxied;
 #[allow(dead_code)]
-// until the gate reads it (G8)
+// until a VPN or a proxy can be set (G12, G16)
 mod record;
 #[allow(dead_code)]
 // each goes into use with the file that reads it; the line goes with the last one
@@ -23,7 +23,7 @@ mod sample_linux;
 #[allow(dead_code)]
 mod sample_macos;
 #[allow(dead_code)]
-// until the gate looks (G8); with it the systems' own below and above
+// until the connections are watched (G11); with it the systems' own below and above
 mod sample_poll;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(dead_code)]
@@ -37,8 +37,14 @@ mod sources;
 mod tamper;
 mod tie;
 #[allow(dead_code)]
-// until the gate looks at the connections (G8)
+// until the connections are watched (G11)
 mod watch;
 #[allow(dead_code)]
-// until the gate decides by it (G8)
+// until every way can be opened (G11, G13)
 mod way;
+
+pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
+pub use gate::{follow, opens, said, Gate, GateErr, Made, Place, CAN};
+pub use http::{own_client, tls, NoDns};
+pub use names::places;
+pub use way::{Pass, Purpose};

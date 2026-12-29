@@ -68,7 +68,7 @@ pub(super) fn view_of(f: &Facts) -> FileView {
 
 /// Why background work waits right now, if it does.
 pub fn blocked(app: &App) -> Option<&'static str> {
-    downloads::background_blocked(*app.level.borrow(), app.quiet.load(Ordering::SeqCst))
+    downloads::background_blocked(*app.level.borrow(), app.stopped())
 }
 
 /// Why a peek of this file is refused, if it is. Data on disk is always readable; missing data waits
@@ -475,7 +475,7 @@ pub fn refresh_downloads(app: &App) -> Value {
     let v = downloads::snapshot(&downloads::Input {
         at: t,
         level: *app.level.borrow(),
-        quiet: app.quiet.load(Ordering::SeqCst),
+        quiet: app.stopped(),
         torrents,
         resolving,
     });
@@ -620,6 +620,47 @@ mod tests {
         lease(&format!(r#"["{hx}",0]"#));
         stop_all(&app).await;
         assert!(!looks().0[0] && app.quiet.load(Ordering::SeqCst));
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_gates_hold_writes_no_held_flag() {
+        let d = std::env::temp_dir().join(format!("mote-gate-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let made = d.join("made");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let info = test_torrent(&made, &[("a", vec![7; 50_000]), ("b", vec![8; 50_000])]);
+        let app = test_app(&d, u64::MAX).await;
+        let h = test_register(&app, &info).await;
+        let hx = hex(h.info_hash());
+        app.store.set_hold(&hx, 1, Hold::Stopped);
+        let held = || -> Vec<bool> {
+            let e = app.store.entry(&hx).unwrap();
+            e.files.iter().map(|f| f.held).collect()
+        };
+        assert!(!app.stopped() && blocked(&app).is_none());
+
+        app.gate.stop(true);
+        assert!(app.stopped() && blocked(&app) == Some("stopped"));
+        assert_eq!(refresh_downloads(&app)["quiet"], Value::Bool(true));
+        assert!(!app.quiet.load(Ordering::SeqCst));
+        assert_eq!(held(), [false, true], "what the owner paused, and no more");
+        // a magnet somebody asks for is refused, not left waiting
+        let magnet = format!("magnet:?xt=urn:btih:{H}");
+        let r = crate::store::add(&app, magnet.as_bytes(), false).await;
+        assert!(matches!(r, Err(Fail::Conflict(m)) if m == "stopped"));
+
+        // `resume all` lifts the owner's pauses, never the gate
+        resume_all(&app).await.map_err(|f| f.logged()).unwrap();
+        assert_eq!(held(), [false, false]);
+        assert!(app.gate.closed() && app.stopped());
+        app.store.set_hold(&hx, 1, Hold::Stopped);
+        app.gate.stop(false);
+        assert!(!app.stopped());
+        assert_eq!(held(), [false, true], "and what was paused stays paused");
         app.session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }

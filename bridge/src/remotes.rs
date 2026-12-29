@@ -649,8 +649,8 @@ pub(crate) fn client_from(from: Option<Ipv4Addr>) -> Result<reqwest::Client, Rel
         .pool_max_idle_per_host(0)
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("mote-bridge/", env!("CARGO_PKG_VERSION")))
-        .tls_backend_preconfigured(crate::fetch::tls())
-        .dns_resolver(crate::fetch::NoDns)
+        .tls_backend_preconfigured(crate::egress::tls())
+        .dns_resolver(crate::egress::NoDns)
         .build()
         .map_err(|_| RelayErr::Unreachable)
 }

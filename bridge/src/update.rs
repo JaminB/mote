@@ -322,10 +322,11 @@ fn set(app: &App, f: impl FnOnce(&mut Status)) {
     f(&mut app.update.lock().unwrap());
 }
 
-async fn get(url: &str, max: u64, total: u64, app: Option<&App>) -> Result<Vec<u8>, String> {
+/// `tell`: how far it is goes into the status.
+async fn get(url: &str, max: u64, total: u64, app: &App, tell: bool) -> Result<Vec<u8>, String> {
     let mut sink = |n: u64, t: u64| {
-        if let Some(a) = app {
-            set(a, |s| {
+        if tell {
+            set(app, |s| {
                 s.received = n;
                 s.total = t;
             });
@@ -338,6 +339,7 @@ async fn get(url: &str, max: u64, total: u64, app: Option<&App>) -> Result<Vec<u
         Duration::from_secs(total),
         Duration::from_secs(30),
         crate::netguard::Scope::Public,
+        &app.gate,
         &mut sink,
     )
     .await
@@ -355,8 +357,8 @@ pub async fn run(app: Arc<App>) {
         format!("{LATEST}{MANIFEST}.sig"),
     );
     let (m, sig) = match tokio::join!(
-        get(&mu, MANIFEST_MAX as u64, 30, None),
-        get(&su, SIG_LEN as u64, 30, None)
+        get(&mu, MANIFEST_MAX as u64, 30, &app, false),
+        get(&su, SIG_LEN as u64, 30, &app, false)
     ) {
         (Ok(m), Ok(s)) => (m, s),
         _ => return set(&app, |s| s.fail(E_NETWORK)),
@@ -388,7 +390,7 @@ pub async fn run(app: Arc<App>) {
         s.phase = Phase::Downloading;
         s.found = Some(v);
     });
-    let asset = match get(&asset_url(&v, name), ASSET_MAX, 600, Some(&app)).await {
+    let asset = match get(&asset_url(&v, name), ASSET_MAX, 600, &app, true).await {
         Ok(a) => a,
         Err(_) => return set(&app, |s| s.fail(E_NETWORK)),
     };
