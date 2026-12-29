@@ -518,6 +518,13 @@ export const share = {
   revoke: id => pcall('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
 }
 // Bridges on the same network (bridge/API.md, "Bridges nearby"): js/nearby.js reads and words the answers.
+// Networks beside torrents (js/networks.js reads the answers), asked only of a bridge whose /bridge names networks.
+export const networks = {
+  drivers: () => pcall('/net/drivers'),
+  get: () => pcall('/net'),
+  off: id => pcall(`/net/${id}`, jbody('PUT', { on: false })),
+  forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' })
+}
 export const nearby = {
   get: () => pcall('/nearby'),
   set: change => pcall('/nearby', jbody('PUT', change)),

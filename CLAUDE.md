@@ -33,7 +33,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
-   wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
+   wiped on removal), added plugin repositories, the disk-copy bookkeeping and the networks left on at a bridge that did not answer (ids, under the sum of its token), and, in the store `books`, what was looked up
    about each audiobook (`bookinfo.js`: summary, author, dates, a small cover, the pick it answers; checked again when read, never
    synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
    summary, genre, year, a small picture or the checked address of a Cinemeta poster (exactly
@@ -352,7 +352,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    a view tree checked by `plugin-view.js` and drawn with Mote's own components, text as text. Every
    package passes `plugin-zip.js` / `plugin-package.js` / `plugin-manifest.js` before it is stored,
    whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
-   consent dialog; an update that adds a permission or host asks again. Network access goes only to
+   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, which `API_LEVEL` does not offer yet). Network access goes only to
    declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
    `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
    Plugin messages are walked as trees with node and depth caps before anything reads them. Every link
@@ -477,6 +477,8 @@ js/library.js   the library: index (localStorage) + detail (IndexedDB), migratio
 js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
 js/netitem.js   library items that are no torrent (`nw`): what an item is fetched as, why one cannot be fetched (tested; also over the
                 library of 0.10.2, `test/old-page.js`)
+js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
+                networks in the dialog, which networks appear, a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
