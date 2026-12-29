@@ -15,10 +15,12 @@ const turn = async () => { for (let i = 0; i < 40; i++) await new Promise(resolv
 const pass = async ms => { for (let t = 0; t < ms; t += 5000) { vi.advanceTimersByTime(Math.min(5000, ms - t)); await turn() } }
 
 const SITES = { 'raw.githubusercontent.com/monosans': 'monosans', 'api.proxyscrape.com': 'proxyscrape', 'raw.githubusercontent.com/iplocate': 'iplocate', 'raw.githubusercontent.com/proxifly': 'proxifly' }
-async function world ({ says = () => ({ is: 'no-answer' }), gate = { can: { test: true }, editable: true }, answer = 'set', lists = true } = {}) {
-  const w = { calls: [], read: [], asked: [], says, gate, lists }
+async function world ({ says = () => ({ is: 'no-answer' }), gate = { can: { test: true }, editable: true }, answer = 'set', lists = true, kept = new Map() } = {}) {
+  const w = { calls: [], read: [], asked: [], says, gate, lists, slow: 0 }
   const activation = createActivation({ now: () => Date.now() })
   const deps = fakeDeps({ activation, now: () => Date.now() })
+  // what the plugin kept, for a second world as after a reload
+  deps.store = { kv: () => ({ get: async k => kept.has(k) ? JSON.parse(kept.get(k)) : null, set: async (k, v) => { kept.set(k, JSON.stringify(v)) } }) }
   deps.net.fetch = async url => {
     const id = Object.entries(SITES).find(([k]) => String(url).includes(k))[1]
     w.read.push(id)
@@ -31,7 +33,7 @@ async function world ({ says = () => ({ is: 'no-answer' }), gate = { can: { test
     now: () => Date.now(),
     activation,
     gate: () => w.gate,
-    test: async b => { w.calls.push(b); return { results: b.list.map(a => w.says(b.step, a.host, a.port)) } },
+    test: async b => { w.calls.push(b); if (w.slow) await new Promise(resolve => { setTimeout(resolve, w.slow) }); return { results: b.list.map(a => w.says(b.step, a.host, a.port)) } },
     sheet: m => { w.asked.push(m); return { answer: Promise.resolve(answer), close () {} } }
   })
   const r = await runPlugin(readPluginDir(DIR), { deps, level: 11 })
@@ -72,8 +74,69 @@ test('ten minutes later it is offered, by itself, and used only through Mote\'s 
   w.close()
 })
 
+test('a press while it tests by itself goes before that test, and never says that the bridge did not answer', async () => {
+  const w = await world({ says: one })
+  await w.press('find'); await pass(MIN)
+  w.slow = 50000; const n = w.calls.length
+  for (let i = 0; i < 200 && w.calls.length === n; i++) await pass(5000)
+  expect(w.calls.slice(n).map(c => c.step)).toEqual(['check']) // still running
+  await w.press('find'); expect(await w.text()).toContain('Waiting for the end of a test')
+  w.slow = 0; await pass(2 * MIN)
+  expect(w.calls[n + 1]).toMatchObject({ step: 'greet', list: [{ host: ONE, port: 1081 }] })
+  const t = await w.text(); expect(t).toContain('Done. 1 proxy passed.'); expect(t).toContain('use this'); expect(t).not.toContain('did not answer'); w.close()
+})
+
+test('each list is asked once an hour at most, also one that did not come, and also after a reload', async () => {
+  const kept = new Map()
+  const w = await world({ says: one, lists: ['monosans'], kept })
+  for (let i = 0; i < 3; i++) { await w.press('find'); await pass(MIN) }
+  expect(w.read).toEqual(['monosans', 'proxyscrape', 'iplocate', 'proxifly'])
+  expect(await w.text()).toContain('Not read this time: ProxyScrape'); w.close()
+  const again = await world({ says: one, kept })
+  await again.press('find'); await pass(MIN)
+  expect(again.read).toEqual([]); expect(await again.text()).toContain('Not read this time: ProxyScrape')
+  await pass(58 * MIN); await again.press('find'); await pass(MIN)
+  expect(again.read).toEqual(['monosans', 'proxyscrape', 'iplocate', 'proxifly']); expect(await again.text()).not.toContain('Not read'); again.close()
+  const none = await world({ lists: [] }); await none.press('find'); await pass(20 * MIN); await none.press('find'); await pass(MIN)
+  expect(none.read).toHaveLength(4); expect(await none.text()).toContain('try again in about 40 minutes'); none.close()
+})
+
+test('while this computer is offline nothing is lost, and nothing waits a day', async () => {
+  const w = await world({ says: one })
+  await w.press('find'); await pass(12 * MIN); expect(await w.text()).toContain('use this')
+  w.says = () => ({ is: 'no-answer' })
+  await pass(25 * MIN); let t = await w.text(); expect(t).toContain(ONE); expect(t).toContain('did not answer the last time'); expect(t).not.toContain('use this')
+  await w.press('find'); await pass(MIN); expect(await w.text()).toContain('Nobody answered at all') // only the found one was left to try
+  w.says = one; await pass(12 * MIN)
+  t = await w.text(); expect(t).toContain('use this'); expect(t).toMatch(/answered (\d) of \1 tests/); w.close()
+  const fresh = await world(); await fresh.press('find'); await pass(MIN)
+  expect(await fresh.text()).toContain('Nobody answered at all'); const n = fresh.calls.length
+  await fresh.press('find'); await pass(MIN); expect(fresh.calls).toHaveLength(n); expect(await fresh.text()).toContain('Try again in about 9 minutes')
+  fresh.says = one; await pass(11 * MIN); await fresh.press('find'); await pass(MIN); expect(await fresh.text()).toContain('1 passed'); fresh.close()
+})
+
+test('only what was really tried counts as tried', async () => {
+  for (const [is, words] of [['held', 'No proxy can be tried now'], ['not-now', 'No proxy can be tried now'], ['not-allowed', 'None found this time']]) {
+    const w = await world({ says: () => ({ is }) }); await w.press('find'); await pass(MIN)
+    const t = await w.text(); expect(t, is).not.toMatch(/[1-9]\d* tried"/); expect(t, is).toContain(words); w.close()
+  }
+})
+
+test('after a reload it promises no test before a press, and says how old a pass is', async () => {
+  const kept = new Map()
+  const w = await world({ says: one, kept }); await w.press('find'); await pass(MIN); w.close()
+  const r = await world({ says: one, kept }); await pass(30 * MIN)
+  expect(r.calls).toEqual([]); let t = await r.text()
+  expect(t).toContain('passed once; press find proxies to try it again'); expect(t).toContain('last passed 31 minutes ago'); expect(t).not.toContain('tried again in about')
+  await r.press('find'); await pass(MIN); expect(await r.text()).toContain('use this'); r.close()
+  await pass(26 * 60 * MIN)
+  const old = await world({ says: one, kept }); t = await old.text()
+  expect(t).toContain('last passed 26 hours ago'); expect(t).toContain('press find proxies to try it again first'); expect(t).not.toContain('use this')
+  await old.press('find'); await pass(MIN); expect(await old.text()).toContain('use this'); old.close()
+})
+
 test('a second press the same day says so in plain words, and asks no list twice in an hour', async () => {
-  const w = await world()
+  const w = await world({ says: (step, host) => ({ is: host === ONE ? 'needs-login' : 'no-answer' }) })
   await w.press('find'); await pass(MIN)
   expect(await w.text()).toContain('None found this time')
   const n = w.calls.length
@@ -96,6 +159,7 @@ test('a gate that is held ends the round, and what it cut short is no miss', asy
   await pass(35 * MIN)
   expect(w.calls.length - n).toBeLessThanOrEqual(4) // it does not go on asking every minute
   const t = await w.text(); expect(t).toContain('torrents are stopped, wait for your choice'); expect(t).toContain('answered 2 of 2 tests'); expect(t).toContain('use this')
+  w.says = one; await pass(15 * MIN); expect(await w.text()).not.toContain('No proxy can be tried now') // the hold is over
   w.close()
 })
 
@@ -125,7 +189,7 @@ test('a list that cannot be read is named, and the others do', async () => {
 
 test('stop ends it, and "too many" is waited out', async () => {
   let n = 0
-  const w = await world({ says: () => { if (++n === 33) throw Object.assign(new Error(), { status: 429 }); return { is: 'no-answer' } } })
+  const w = await world({ says: () => { if (++n === 33) throw Object.assign(new Error(), { status: 429 }); return { is: 'needs-login' } } })
   await w.press('find'); expect(await w.text()).toContain('"label":"stop"')
   await pass(3000); expect(w.calls).toHaveLength(2)
   await w.press('stop'); await pass(MIN)

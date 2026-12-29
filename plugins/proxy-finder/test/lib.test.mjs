@@ -41,10 +41,10 @@ test('the lists together: one port for each address, how many name it, and only 
 test('a round takes those that passed, then those on two lists, then others; never what rests, was caught, or only confirms', () => {
   const b = book.open(null, M, T)
   good(b, 1, 1000, at(30))
-  b.rests['203.0.113.2'] = T + HOUR; b.caught['203.0.113.3'] = T + HOUR
-  const { list, resting } = book.choose(b, M, all(), T, () => 0.5)
+  b.rests['203.0.113.2'] = T + HOUR; b.rests['192.0.2.1'] = T + MIN; b.caught['203.0.113.3'] = T + HOUR
+  const { list, resting, until } = book.choose(b, M, all(), T, () => 0.5)
   expect(list[0]).toEqual({ host: '203.0.113.30', port: 1080 })
-  expect(resting).toBe(1)
+  expect(resting).toBe(1); expect(until).toBe(T + HOUR)
   const hosts = list.map(a => a.host)
   for (const no of ['203.0.113.2', '203.0.113.3', '192.0.2.1', '192.0.2.9']) expect(hosts).not.toContain(no)
   expect(new Set(hosts).size).toBe(hosts.length)
@@ -59,20 +59,21 @@ test('offered after two passes ten minutes apart and enough speed, and not befor
   expect(book.told(b, M, 'check', at(1), OK, T)).toBe('pass')
   expect(book.told(b, M, 'rate', at(1), { is: 'ok', ms: 9, kbit: 1000 }, T)).toBe('pass')
   const p = b.found['203.0.113.1']
-  expect(book.offered(p, M)).toBe(false)
-  book.told(b, M, 'check', at(1), OK, T + 9 * MIN); expect(p.passes).toBe(1); expect(book.offered(p, M)).toBe(false)
-  book.told(b, M, 'check', at(1), OK, T + 10 * MIN); expect(book.offered(p, M)).toBe(true)
-  p.kbit = 250; expect(book.offered(p, M)).toBe(false)
-  p.kbit = null; expect(book.offered(p, M)).toBe(false); expect(book.offered(p, less({ steps: ['greet', 'check'] }))).toBe(true)
-  p.kbit = 1000; expect(book.offered(p, less({ offer: { ...M.offer, passes: 3 } }))).toBe(false)
-  book.told(b, M, 'check', at(1), { is: 'no-route' }, T + 20 * MIN); expect(book.offered(p, M)).toBe(false) // not while it does not answer
+  expect(book.offered(p, M, T + 10 * MIN)).toBe(false)
+  book.told(b, M, 'check', at(1), OK, T + 9 * MIN); expect(p.passes).toBe(1); expect(book.offered(p, M, T + 10 * MIN)).toBe(false)
+  book.told(b, M, 'check', at(1), OK, T + 10 * MIN); expect(book.offered(p, M, T + 10 * MIN)).toBe(true)
+  p.kbit = 250; expect(book.offered(p, M, T + 10 * MIN)).toBe(false)
+  p.kbit = null; expect(book.offered(p, M, T + 10 * MIN)).toBe(false); expect(book.offered(p, less({ steps: ['greet', 'check'] }), T + 10 * MIN)).toBe(true)
+  p.kbit = 1000; expect(book.offered(p, M, T + 10 * MIN + DAY)).toBe(true); expect(book.offered(p, M, T + 11 * MIN + DAY)).toBe(false)
+  p.kbit = 1000; expect(book.offered(p, less({ offer: { ...M.offer, passes: 3 } }), T + 10 * MIN)).toBe(false)
+  book.told(b, M, 'check', at(1), { is: 'no-route' }, T + 20 * MIN); expect(book.offered(p, M, T + 10 * MIN)).toBe(false) // not while it does not answer
 })
 
-test('one site of the two is no pass, and no miss either', () => {
+test('one site of the two is no pass, and a miss for one that passed before', () => {
   const b = book.open(null, M, T)
-  expect(book.told(b, M, 'check', at(1), { ...OK, sites: 1 }, T)).toBeNull(); expect(b.found).toEqual({}); expect(b.rests['203.0.113.1']).toBe(T + DAY)
-  const p = good(b, 2, 1000, at(2)); const was = structuredClone(p)
-  expect(book.told(b, M, 'check', at(2), { ...OK, sites: 1 }, T + 30 * MIN)).toBeNull(); expect(p).toEqual({ ...was, last: T + 30 * MIN })
+  expect(book.told(b, M, 'check', at(1), { ...OK, sites: 1 }, T)).toBe('miss'); expect(b.found).toEqual({}); expect(b.rests['203.0.113.1']).toBe(T + DAY)
+  const p = good(b, 2, 1000, at(2))
+  expect(book.told(b, M, 'check', at(2), { ...OK, sites: 1 }, T + 30 * MIN)).toBe('miss'); expect(p).toMatchObject({ tests: [true, true, false], misses: 1 }); expect(book.offered(p, M, T + 30 * MIN)).toBe(false)
   expect(book.told(b, less({ check: { sites: 1 } }), 'check', at(3), { ...OK, sites: 1 }, T)).toBe('pass')
 })
 
@@ -81,10 +82,24 @@ test('two misses in a row drop a proxy; a gate that is held, or a rest, is no mi
   for (const is of ['held', 'not-now', 'busy', 'rests', 'unknown']) expect(book.told(b, M, 'check', at(1), { is, again: 60 }, T + HOUR), is).toBeNull()
   const last = p.last; expect(book.told(b, M, 'check', at(1), { is: 'greet-first' }, T + 2 * HOUR)).toBe('greet'); expect(p.last).toBe(last) // still due
   expect(p.misses).toBe(0); expect(p.tests).toEqual([true, true])
-  book.told(b, M, 'check', at(1), { is: 'no-answer' }, T + HOUR); expect(p.misses).toBe(1)
+  const heard = t => book.heard(b, [{ is: 'ok' }], t)
+  heard(T + HOUR); book.told(b, M, 'check', at(1), { is: 'no-answer' }, T + HOUR); expect(p.misses).toBe(1)
   book.told(b, M, 'check', at(1), OK, T + HOUR + 10 * MIN); expect(p.misses).toBe(0)
-  book.told(b, M, 'check', at(1), { is: 'no-route' }, T + 2 * HOUR); book.told(b, M, 'check', at(1), { is: 'no-answer' }, T + 3 * HOUR)
+  book.told(b, M, 'check', at(1), { is: 'no-route' }, T + 2 * HOUR); heard(T + 3 * HOUR); book.told(b, M, 'check', at(1), { is: 'no-answer' }, T + 3 * HOUR)
   expect(b.found).toEqual({}); expect(b.rests['203.0.113.1']).toBe(T + 27 * HOUR)
+})
+
+test('silence counts only while somebody else answers', () => {
+  const b = book.open(null, M, T); const p = good(b); const mute = t => book.told(b, M, 'check', at(1), { is: 'no-answer' }, t)
+  for (let i = 1; i < 6; i++) expect(mute(T + i * HOUR)).toBeNull()
+  expect(p).toMatchObject({ misses: 0, tests: [true, true] }); expect(book.offered(p, M, T + 5 * HOUR)).toBe(false); expect(book.dueCheck(b, M, T + 6 * HOUR)).toEqual([p])
+  expect(book.told(b, M, 'greet', at(2), { is: 'no-answer' }, T)).toBeNull(); expect(b.rests['203.0.113.2']).toBe(T + 10 * MIN)
+  book.told(b, M, 'check', at(1), OK, T + 6 * HOUR); expect(book.offered(p, M, T + 6 * HOUR)).toBe(true)
+  // it alone is silent, and others answered since: gone the second time
+  expect(mute(T + 7 * HOUR)).toBeNull(); book.heard(b, [{ is: 'no-answer' }, { is: 'not-socks5' }], T + 8 * HOUR)
+  expect(mute(T + 9 * HOUR)).toBe('miss'); expect(mute(T + 10 * HOUR)).toBeNull(); expect(b.found).not.toEqual({})
+  book.heard(b, [{ is: 'ok' }], T + 11 * HOUR); expect(mute(T + 11 * HOUR)).toBe('miss'); expect(b.found).toEqual({})
+  for (const is of ['no-answer', 'rests', 'held', 'not-now', 'not-allowed', 'busy', 'greet-first']) { book.heard(b, [{ is }], T + DAY); expect(b.heard, is).toBe(T + 11 * HOUR) }
 })
 
 test('one that was caught is gone for thirty days, whatever it did before', () => {
@@ -109,7 +124,7 @@ test('forgotten after seven days, and a spoiled book is an empty one', () => {
   const b = book.open(null, M, T); const p = good(b)
   expect(Object.keys(book.open(b, M, p.good + 7 * DAY).found)).toHaveLength(1)
   expect(book.open(b, M, p.good + 7 * DAY + 1).found).toEqual({})
-  for (const raw of [null, 5, 'x', [], { found: [], rests: 'x', caught: null }, { found: { a: null, b: { port: 'x' } }, rests: { c: 'soon' } }]) expect(book.open(raw, M, T)).toEqual({ found: {}, rests: {}, caught: {} })
+  for (const raw of [null, 5, 'x', [], { found: [], rests: 'x', caught: null }, { found: { a: null, b: { port: 'x' } }, rests: { c: 'soon' } }]) expect(book.open(raw, M, T)).toEqual({ found: {}, rests: {}, caught: {}, heard: 0 })
 })
 
 test('score and order go by the weights; steady needs enough tests', () => {
@@ -126,11 +141,11 @@ test('score and order go by the weights; steady needs enough tests', () => {
 test('the page about the method says the numbers of method.json, whatever they are', () => {
   const was = JSON.stringify(page.method(M))
   const other = less({
-    sources: M.sources.map(s => ({ ...s, name: 'list ' + s.id })), lists: { everyMinutes: 61 }, ports: { from: 1025 }, round: { size: 201, onLists: 3 }, check: { sites: 1 }, offer: { passes: 5, minutesApart: 11, kbit: 1500 },
-    again: { minutes: 13, rateMinutes: 62 }, score: { ...M.score, weights: { answered: 1, speed: 1, delay: 1, age: 2 } }, steady: { share: 0.7, tests: 6, kbit: 3500 }, drop: { misses: 3, restHours: 25, caughtDays: 31, forgetDays: 8 }
+    sources: M.sources.map(s => ({ ...s, name: 'list ' + s.id })), lists: { everyMinutes: 61 }, ports: { from: 1025 }, round: { size: 201, onLists: 3 }, check: { sites: 1 }, offer: { passes: 5, minutesApart: 11, kbit: 1500, hours: 25 },
+    again: { minutes: 13, rateMinutes: 62 }, score: { ...M.score, tests: 21, weights: { answered: 1, speed: 1, delay: 1, age: 2 } }, steady: { share: 0.7, tests: 6, kbit: 3500 }, drop: { misses: 3, silentMinutes: 14, restHours: 26, caughtDays: 31, forgetDays: 8 }
   })
   const now = JSON.stringify(page.method(other))
-  for (const s of ['list monosans, list proxyscrape', 'list iplocate, list proxifly', 'every 61 minutes', 'a port below 1025', '201 addresses', '3 lists or more', '5 times, at least 11 minutes apart', '1 site of 2', '1.5 Mbit/s', 'every 13 minutes', 'every 62', '70 % of 6 tests', '3.5 Mbit/s', '20 %: how often', '40 %: how long', '3 misses', '25 hours', '31 days', '8 days']) {
+  for (const s of ['list monosans, list proxyscrape', 'list iplocate, list proxifly', 'every 61 minutes', 'a port below 1025', '201 addresses', '3 lists or more', '5 times, at least 11 minutes apart', '1 site of 2', '1.5 Mbit/s', 'every 13 minutes', 'every 62', '70 % of 6 tests', '3.5 Mbit/s', '20 %: how often', '40 %: how long', '3 misses', '26 hours', 'not more than 25 hours ago', 'for 14 minutes', 'its last 21 tests', '31 days', '8 days']) {
     expect(now).toContain(s); expect(was).not.toContain(s)
   }
   expect(was).toContain('once the lists were read'); expect(JSON.stringify(page.method(M, 12))).toContain('On the lists read last: 12.')

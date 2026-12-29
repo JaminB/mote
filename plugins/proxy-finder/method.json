@@ -10,12 +10,13 @@
   "round": { "size": 200, "onLists": 2 },
   "steps": ["greet", "check", "rate"],
   "check": { "sites": 2 },
-  "offer": { "passes": 2, "minutesApart": 10, "kbit": 500 },
+  "offer": { "passes": 2, "minutesApart": 10, "kbit": 500, "hours": 24 },
   "again": { "minutes": 10, "rateMinutes": 60 },
   "score": {
+    "tests": 20,
     "weights": { "answered": 0.5, "speed": 0.2, "delay": 0.15, "age": 0.15 },
     "full": { "kbit": 4000, "ms": 3000, "days": 7 }
   },
   "steady": { "share": 0.8, "tests": 4, "kbit": 2500 },
-  "drop": { "misses": 2, "restHours": 24, "caughtDays": 30, "forgetDays": 7 }
+  "drop": { "misses": 2, "restHours": 24, "silentMinutes": 10, "caughtDays": 30, "forgetDays": 7 }
 }

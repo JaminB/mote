@@ -1,7 +1,7 @@
 'use strict'
 // Asking the bridge: a round over new addresses, and those that passed again. One call at a time, as Mote wants it.
 
-const { told, dueCheck, dueRate } = require('./book.js')
+const { heard, told, dueCheck, dueRate } = require('./book.js')
 
 const MOST = { greet: 32, check: 8, rate: 1 } // addresses of one call
 const PAUSE = 6000 // after "too many" or "still running"
@@ -17,7 +17,7 @@ async function ask (ctx, step, list) {
     if (!ctx.alive()) throw new Stop('stopped')
     try { return await ctx.test(step, list.map(({ host, port }) => ({ host, port }))) } catch (err) {
       const code = err && err.code
-      if (code !== 'limit' || i >= TRIES) throw new Stop(['unavailable', 'activation'].includes(code) ? code : 'failed')
+      if (code !== 'limit' || i >= TRIES) throw new Stop(['unavailable', 'activation', 'limit'].includes(code) ? code : 'failed')
       await ctx.wait(PAUSE)
     }
   }
@@ -29,6 +29,7 @@ async function step (ctx, name, list, go) {
     const part = list.slice(i, i + MOST[name])
     const got = await ask(ctx, name, part)
     let word = null
+    heard(ctx.book, got, ctx.now())
     part.forEach((at, k) => {
       const r = got[k]
       const what = told(ctx.book, ctx.m, name, at, r, ctx.now())

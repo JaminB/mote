@@ -10,8 +10,9 @@ record, or behaves otherwise later.
 
 Nothing before you press **find proxies**. Then:
 
-* `raw.githubusercontent.com` and `api.proxyscrape.com`, for the lists, each at most once an hour;
-* through your bridge, the listed addresses, at most 200 a press. Those that passed are tried again every 10 minutes while Mote is open;
+* `raw.githubusercontent.com` and `api.proxyscrape.com`, for the lists, each at most once an hour, also when it did not come;
+* through your bridge, the listed addresses, at most 200 a press. From that press on, those that passed are
+  tried again every 10 minutes for as long as Mote stays open;
 * `mote.watch` and `one.one.one.one`, only through a proxy that is being tried.
 
 It needs a bridge that can try proxies, on the computer you use Mote on. While a VPN or a proxy is set, nothing is tried.

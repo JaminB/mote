@@ -4,36 +4,54 @@
 
 const m = require('./method.json')
 const { parse, merge } = require('./lib/lists.js')
-const { open, tidy, choose, dueCheck, dueRate, MIN } = require('./lib/book.js')
+const { open, tidy, choose, dueCheck, dueRate, HEARD, MIN } = require('./lib/book.js')
 const { round, again, Stop } = require('./lib/round.js')
 const page = require('./lib/page.js')
 
 const none = () => ({ tried: 0, answered: 0, caught: 0, passed: 0, today: 0 })
-const s = { book: null, run: null, word: '', counts: none(), lists: [], low: null }
-const read = {} // id -> { at, list }
+// on: those that passed are being tried again by themselves; wait: minutes until another press is of use
+const s = { book: null, run: null, word: '', counts: none(), lists: [], low: null, on: false, wait: 0 }
+const read = {} // id -> { at: the last attempt, ok, list, low }, kept over a reload
+const NOT_SENT = ['rests', 'held', 'not-now', 'not-allowed', 'busy']
 let loading = null
 let work = Promise.resolve() // one thing at a time
 let loop = null
 let quiet = 0 // no tests by themselves before that
+let own = false // one of them is running
 
 const refresh = () => mote.ui.refresh().catch(() => {})
 const wait = ms => new Promise(resolve => { setTimeout(resolve, ms) })
-const load = () => (loading = loading || mote.storage.get('book').catch(() => null).then(raw => { s.book = open(raw, m, Date.now()) }))
+const load = () => (loading = loading || (async () => {
+  for (const src of m.sources) {
+    const raw = await mote.storage.get('list:' + src.id).catch(() => null)
+    if (raw && Number.isFinite(raw.at) && raw.at <= Date.now()) read[src.id] = { at: raw.at, ok: raw.ok === true, ...parse(String(raw.text || ''), m.ports.from) }
+  }
+  s.book = open(await mote.storage.get('book').catch(() => null), m, Date.now())
+})())
+const keep = id => {
+  const x = read[id]
+  const text = [...x.list.map(a => a.host + ':' + a.port), ...x.low].join('\n')
+  return mote.storage.set('list:' + id, { at: x.at, ok: x.ok, text }).catch(() => {})
+}
 const save = () => { tidy(s.book, m, Date.now()); return mote.storage.set('book', s.book).catch(() => {}) }
 
+/** Each list is asked once in its time, also when it did not come: the attempt is written down before it is made. */
 async function lists () {
   s.lists = []
   for (const src of m.sources) {
     const was = read[src.id]
-    if (was && Date.now() - was.at < m.lists.everyMinutes * MIN) continue
+    if (was && Date.now() - was.at < m.lists.everyMinutes * MIN) { if (!was.ok) s.lists.push(src.name); continue }
+    read[src.id] = { list: [], low: [], ...was, at: Date.now(), ok: false }
+    await keep(src.id)
     try {
       const r = await mote.net.fetch({ url: src.url, as: 'text' })
       const got = r.status === 200 ? parse(r.body, m.ports.from) : { list: [] }
       if (!got.list.length) throw new Error('nothing in it')
-      read[src.id] = { at: Date.now(), gives: src.gives, ...got }
+      Object.assign(read[src.id], got, { ok: true })
+      await keep(src.id)
     } catch { s.lists.push(src.name) }
   }
-  s.low = new Set(Object.values(read).filter(x => x.gives === 'candidates').flatMap(x => x.low)).size
+  s.low = new Set(m.sources.filter(x => x.gives === 'candidates').flatMap(x => read[x.id].low)).size
   return merge(Object.fromEntries(Object.entries(read).map(([id, x]) => [id, x.list])), m.sources)
 }
 
@@ -41,34 +59,44 @@ const contextOf = (run, count) => ({
   test: (step, list) => mote.proxy.test(step, list),
   wait,
   now: Date.now,
-  alive: () => !run || !run.over,
+  alive: () => run ? !run.over : !s.run, // a press goes before a test of its own accord
   book: s.book,
   m,
   count,
   changed: async () => { await save(); await refresh() }
 })
 
+const minutesTo = t => Math.max(1, Math.ceil((t - Date.now()) / MIN))
+
 async function find (run, begun) {
+  run.waits = false
   await begun
   const merged = await lists()
   if (run.over) throw new Stop('stopped')
-  const { list, resting } = choose(s.book, m, merged, Date.now())
+  const { list, resting, until } = choose(s.book, m, merged, Date.now())
   s.counts.today = resting
-  if (!list.length) return resting ? 'today' : 'no-lists'
+  if (!list.length) {
+    s.wait = minutesTo(resting ? until : Math.min(...m.sources.map(x => read[x.id].at)) + m.lists.everyMinutes * MIN)
+    return resting ? 'today' : 'no-lists'
+  }
   run.of = list.length
   await refresh()
   const passed = new Set()
+  let any = false
   await round(contextOf(run, (step, is, what, at) => {
-    if (step === 'greet') { run.at++; if (is === 'rests') s.counts.today++; else s.counts.tried++; if (is === 'ok') s.counts.answered++ }
+    if (step === 'greet') { run.at++; if (is === 'rests') s.counts.today++; if (!NOT_SENT.includes(is)) s.counts.tried++; if (is === 'ok') s.counts.answered++ }
+    if (HEARD.includes(is)) any = true
     if (what === 'caught') s.counts.caught++
     if (what === 'pass') { passed.add(at.host); s.counts.passed = passed.size }
   }), list)
+  if (s.counts.tried && !any) { s.wait = m.drop.silentMinutes; return 'silent' }
+  if (!s.counts.tried && s.counts.today) { s.wait = 0; return 'today' }
   return 'done'
 }
-const wordOf = err => err instanceof Stop ? err.word : ['unavailable', 'activation'].includes(err && err.code) ? err.code : 'failed'
+const wordOf = err => err instanceof Stop ? err.word : ['unavailable', 'activation', 'limit'].includes(err && err.code) ? err.code : 'failed'
 
 function start () {
-  const run = { at: 0, of: 0, over: false }
+  const run = { at: 0, of: 0, over: false, waits: own }
   // begun while the press still counts; the lists come after
   const begun = mote.proxy.test('greet', [])
   begun.catch(() => {})
@@ -84,13 +112,21 @@ function start () {
 
 /** From the first press on: those that passed are tried again when they are due. */
 function keepOn () {
+  s.on = true
   if (loop) return
   const tick = () => {
     const now = Date.now()
     if (!s.run && now >= quiet && (dueCheck(s.book, m, now).length || dueRate(s.book, m, now).length)) {
-      work = work.then(() => again(contextOf(null, () => {}))).catch(err => { quiet = Date.now() + m.again.minutes * MIN; if (wordOf(err) === 'held') s.word = 'held' }).then(refresh)
+      own = true
+      work = work.then(() => again(contextOf(null, () => {}))).then(() => { if (s.word === 'held') s.word = '' }, err => {
+        const word = wordOf(err)
+        if (word === 'stopped') return // a press came: its round tries these too
+        quiet = Date.now() + m.again.minutes * MIN
+        if (word === 'held' && !s.run) s.word = word
+        if (['unavailable', 'activation'].includes(word)) s.on = false // another bridge, for example: from the next press on
+      }).then(() => { own = false; return refresh() })
     }
-    work.then(() => { loop = setTimeout(tick, MIN) })
+    work.then(() => { loop = s.on ? setTimeout(tick, MIN) : null })
   }
   loop = setTimeout(tick, MIN)
 }
