@@ -1308,6 +1308,10 @@ fn health_refusal(r: crate::healthnet::Refusal) -> (StatusCode, String) {
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable: torrent traffic is stopped".into(),
         ),
+        Refusal::Proxied => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable: not asked behind a proxy".into(),
+        ),
         Refusal::Bad(m) => (StatusCode::BAD_REQUEST, m),
     }
 }

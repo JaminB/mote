@@ -46,7 +46,8 @@ pub struct Proxy {
     pub port: u16,
     pub login: Option<Login>,
     pub by: By,
-    /// When both sites of a tampering check failed (Unix seconds). Only a proxy set anew has none again.
+    /// When both sites of a tampering check failed (Unix seconds). Gone when both are content again, asked by the owner,
+    /// and of course for a proxy set anew.
     pub tampered: Option<u64>,
 }
 

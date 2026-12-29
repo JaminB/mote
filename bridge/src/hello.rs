@@ -338,7 +338,7 @@ fn free_of(own: &[u16]) -> Vec<u16> {
     ports.filter(|p| !own.contains(p)).collect()
 }
 
-fn own_ports(app: &App) -> Vec<u16> {
+pub(crate) fn own_ports(app: &App) -> Vec<u16> {
     let mut own = vec![app.port, crate::api::share_port_wanted(app)];
     own.push(app.running.lock().unwrap().peer_port());
     if let Some(s) = &app.settings {

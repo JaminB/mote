@@ -377,6 +377,15 @@ pub fn tracker_shareable(raw: &str) -> bool {
         })
 }
 
+/// Can this name be one of the public internet? All that can be told of a name that a proxy looks up, whose own network
+/// may answer to names as well: not `localhost`, one word, a home network's, or a number that a resolver reads as an address.
+pub fn public_name(host: &str) -> bool {
+    let h = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let last = h.rsplit('.').next().unwrap_or("");
+    let number = last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
+    h.contains('.') && !number && last != "localhost" && !local_name(&h)
+}
+
 /// A name only a home network answers (and that says where the owner is).
 fn local_name(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
@@ -849,6 +858,39 @@ mod tests {
     }
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn a_name_for_the_proxy_is_one_of_the_public_internet() {
+        for h in [
+            "a.example",
+            "A.Example.",
+            "xn--bcher-kva.example",
+            "1.2.example",
+            "0x7f.example",
+        ] {
+            assert!(public_name(h), "{h}");
+        }
+        for h in [
+            "",
+            ".",
+            "localhost",
+            "LOCALHOST.",
+            "a.localhost",
+            "nas",
+            "nas.",
+            "nas.local",
+            "x.lan.",
+            "x.home.arpa",
+            "x.INTERNAL",
+            "10.0.0.1",
+            "127.1",
+            "10.0.0.0x1",
+            "0X7f.0x1",
+            "a.example..",
+        ] {
+            assert!(!public_name(h), "{h}");
+        }
     }
 
     #[test]

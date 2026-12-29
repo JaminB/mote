@@ -1,13 +1,13 @@
 // The watch over the proxy in use: does it answer, does it take the login, and was it caught opening connections? It
 // decides what `way::decide` is told (`ProxyNow`). First the decisions, pure, with the times given to them; then what
 // asks the proxy. Nothing here ever goes around the proxy, and nobody else than the proxy looks the check's sites up.
-#![allow(dead_code)] // until the gate starts it
 
-use super::record::{addr_allowed, Host, Login, Proxy};
+use super::record::{addr_allowed, Hold, Host, Loaded, Login, Proxy};
 use super::rules::{PROXY_GREET_EVERY, PROXY_MISSES, TAMPER_EVERY, TAMPER_START_WAIT};
 use super::socks::{self, SocksErr};
 use super::tamper::{self, Outcome, Target, TARGETS};
 use super::way::{ProxyNow, ProxyUse};
+use super::Gate;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -449,6 +449,23 @@ pub struct Told {
     pub perhaps_the_login: bool,
 }
 
+impl Told {
+    const NOTHING: Told = Told {
+        now: ProxyNow::Unproven,
+        passed: None,
+        cannot_be_checked: false,
+        perhaps_the_login: false,
+    };
+
+    #[cfg(test)]
+    pub fn now(now: ProxyNow) -> Told {
+        Told {
+            now,
+            ..Told::NOTHING
+        }
+    }
+}
+
 /// How the gate speaks to a running watch.
 pub struct Ties {
     /// Something goes through the proxy, or would.
@@ -459,7 +476,12 @@ pub struct Ties {
 }
 
 /// The watch over `p`, for as long as it is in the record. Never returns; whoever changes the record drops it.
-pub async fn run<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], mut ties: Ties) {
+pub async fn run<W: World + Sync>(
+    w: &W,
+    p: &Proxy,
+    own_ports: impl Fn() -> Vec<u16>,
+    mut ties: Ties,
+) {
     let mut watch = Watch::new(p.tampered.is_some());
     let mut at: Option<SocketAddr> = None;
     let login = p.login.as_ref();
@@ -477,7 +499,7 @@ pub async fn run<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], mut ties:
             (Next::Now(Step::Greet), _) => {
                 // one that works is not looked up again: its address stays while it answers
                 if at.is_none() || watch.state() != State::Ok {
-                    let new = find(w, p, at, own_ports).await;
+                    let new = find(w, p, at, &own_ports()).await;
                     // a name nobody can look up now says nothing against the address it had
                     let new = new.or(at.filter(|_| new == Err(NoAddr::NoName)).ok_or(()));
                     if at.is_some() && new.ok() != at {
@@ -509,7 +531,7 @@ pub async fn run<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], mut ties:
                 watch.checked(w.now().unwrap_or(now), t, o, rand::random());
             }
             // caught in an earlier run, and now to be checked again: it has no address yet
-            (Next::Now(Step::Check(t)), None) => match find(w, p, None, own_ports).await {
+            (Next::Now(Step::Check(t)), None) => match find(w, p, None, &own_ports()).await {
                 Ok(a) => at = Some(a),
                 Err(_) => {
                     let none = Outcome::Unknown(tamper::Dull::NoAnswer);
@@ -570,12 +592,97 @@ pub fn url(p: &ProxyUse) -> String {
     format!("socks5h://{login}{}", p.addr)
 }
 
+// ---- under the gate ----
+
+/// How long the start of the bridge waits for the proxy's name.
+const PIN_WAIT: Duration = Duration::from_secs(5);
+
+/// Where the proxy in the record is, for the session to be made with. Without an answer it is made without one and
+/// never sends; once the watch finds the proxy, the bridge starts again.
+pub async fn pin_of(record: &Loaded) -> Option<SocketAddr> {
+    let Loaded::Set(r) = record else { return None };
+    let Hold::Proxy(p) = &r.hold else { return None };
+    // the ports are not known yet. This opens nothing: the watch asks again before it does
+    let found = timeout(PIN_WAIT, find(&Here, p, None, &[])).await;
+    found.ok()?.ok()
+}
+
+/// How often it is asked whether anything goes through the proxy.
+const BUSY_EVERY: Duration = Duration::from_secs(5);
+
+/// For so long after it was set, or after a start, a proxy is looked at whether anything runs or not: else the first
+/// request of a plugin would always be refused.
+const PROVED_FIRST: Duration = Duration::from_secs(60);
+
+/// For the whole run: watches the proxy that is in the record, and tells the gate.
+pub async fn keep(app: Arc<crate::App>) {
+    let busy = || {
+        let any = app.session.with_torrents(|it| {
+            let mut runs = false;
+            it.for_each(|(_, h)| runs |= !h.is_paused());
+            runs
+        });
+        // both are asked: the first forgets by being asked
+        app.gate.used() | any
+    };
+    keep_by(&Here, &app.gate, || crate::hello::own_ports(&app), busy).await
+}
+
+async fn keep_by<W: World + Sync>(
+    w: &W,
+    gate: &Gate,
+    own_ports: impl Fn() -> Vec<u16>,
+    busy: impl Fn() -> bool,
+) {
+    let mut record = gate.proxy();
+    loop {
+        let p = record.borrow_and_update().clone();
+        let Some(p) = p else {
+            if record.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let (running, r) = watch::channel(true);
+        let (told, mut heard) = watch::channel(Told::NOTHING);
+        let ties = Ties {
+            running: r,
+            again: gate.again(),
+            told,
+        };
+        let asks = async {
+            tokio::time::sleep(PROVED_FIRST).await;
+            loop {
+                tokio::time::sleep(BUSY_EVERY).await;
+                running.send_if_modified(|was| std::mem::replace(was, busy()) != *was);
+            }
+        };
+        let tells = async {
+            while heard.changed().await.is_ok() {
+                let t = *heard.borrow_and_update();
+                gate.learned(&p, t);
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            r = record.changed() => if r.is_err() {
+                return;
+            },
+            () = run(w, &p, &own_ports, ties) => {}
+            () = asks => {}
+            () = tells => {}
+        }
+    }
+}
+
 // ---- trying one out, before it is stored ----
 
 /// The whole of a try: the lookup, the greeting and the checks.
+#[allow(dead_code)] // until the routes ask for it
 const TRY_WAIT: Duration = Duration::from_secs(45);
 
 /// Each a word of a fixed set. Nothing the other side sent is in it, nor what the system said.
+#[allow(dead_code)] // until the routes ask for it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tried {
     /// `yes`, `no`, `not-socks5`, `no-name`, `not-allowed`.
@@ -588,6 +695,7 @@ pub struct Tried {
     pub at: Option<SocketAddr>,
 }
 
+#[allow(dead_code)] // until the routes ask for it
 pub async fn try_out<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16]) -> Tried {
     let mut got = Tried {
         answers: "no",
@@ -599,6 +707,7 @@ pub async fn try_out<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16]) -> Tr
     got
 }
 
+#[allow(dead_code)] // until the routes ask for it
 async fn try_into<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], got: &mut Tried) {
     let login = p.login.as_ref();
     let at = match find(w, p, None, own_ports).await {
@@ -1039,13 +1148,7 @@ mod tests {
 
     impl Watched {
         fn over(s: &Arc<Stage>, p: Proxy) -> Watched {
-            let unproven = Told {
-                now: ProxyNow::Unproven,
-                passed: None,
-                cannot_be_checked: false,
-                perhaps_the_login: false,
-            };
-            let (told, t) = watch::channel(unproven);
+            let (told, t) = watch::channel(Told::NOTHING);
             let (running, r) = watch::channel(true);
             let again = Arc::new(Notify::new());
             let ties = Ties {
@@ -1054,7 +1157,7 @@ mod tests {
                 told,
             };
             let s = s.clone();
-            let task = tokio::spawn(async move { run(&s, &p, &[6680], ties).await });
+            let task = tokio::spawn(async move { run(&s, &p, || vec![6680], ties).await });
             Watched {
                 told: t,
                 running,
@@ -1314,5 +1417,66 @@ mod tests {
             login: None,
         };
         assert_eq!(url(&v6), "socks5h://[2001:db8::1]:1080");
+    }
+
+    /// The gate and the watch together: proved, gone, back, stopped by hand, another one, none.
+    #[tokio::test(start_paused = true)]
+    async fn the_gate_goes_by_the_watch() {
+        use super::super::record::Record;
+        let s = Stage::new();
+        let named = proxy("proxy.example.org");
+        let set = |stop, hold| Loaded::Set(Record { stop, hold });
+        let of = |p: &Proxy| Hold::Proxy(p.clone());
+        let gate = Gate::pinned(set(false, of(&named)), at(1));
+        let busy = std::sync::atomic::AtomicBool::new(true);
+        let all = keep_by(
+            &s,
+            &gate,
+            || vec![6680],
+            || gate.used() | busy.load(Ordering::SeqCst),
+        );
+        let after = |secs| tokio::time::sleep(Duration::from_secs(secs));
+        let open = || !gate.closed() && gate.engine().way_out.is_open();
+        let test = async {
+            assert!(gate.closed());
+            after(1).await;
+            assert!(open());
+            s.manners(None);
+            after(100).await;
+            assert!(gate.closed());
+            s.manners(Some(Manners::default()));
+            after(301).await;
+            assert!(open());
+            // nothing runs: it is left alone, and stays as it was
+            busy.store(false, Ordering::SeqCst);
+            after(10).await;
+            let n = || s.dialled.lock().unwrap().len();
+            let before = n();
+            after(7200).await;
+            assert!(n() == before && open());
+            // a plugin's request is reason enough
+            gate.run(super::super::Purpose::Plugin, async {})
+                .await
+                .unwrap();
+            after(6).await;
+            assert_eq!(n(), before + 1);
+            gate.put(set(true, of(&named)));
+            busy.store(true, Ordering::SeqCst);
+            let before = n();
+            after(7200).await;
+            assert!(n() == before && gate.closed(), "stopped by hand");
+            gate.put(set(false, of(&named)));
+            after(1).await;
+            assert!(open(), "and proved anew");
+            assert!(n() > before);
+            gate.put(set(false, Hold::Off));
+            let before = n();
+            after(7200).await;
+            assert!(n() == before && gate.closed());
+        };
+        tokio::select! {
+            () = all => panic!("it ended"),
+            () = test => {}
+        }
     }
 }
