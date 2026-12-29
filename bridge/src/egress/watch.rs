@@ -340,6 +340,12 @@ fn carries(i: &IfaceNow, to: &[IpAddr; 2], s: &Sample) -> bool {
     i.up && to.iter().all(his)
 }
 
+/// One that was switched off keeps its name and number, and the engine's tied sockets do not count it as gone: it is
+/// off by the system's word, or by having no address to send from.
+fn is_on(i: &IfaceNow) -> bool {
+    i.up && !i.v4.is_empty()
+}
+
 /// IPv6 decides nothing: under a hold Mote sends none.
 pub fn judge(chosen: &AdapterId, s: &Sample, os: Os) -> Verdict {
     judge_by(ASIDE_CLOSES, chosen, s, os)
@@ -347,7 +353,7 @@ pub fn judge(chosen: &AdapterId, s: &Sample, os: Os) -> Verdict {
 
 /// Without `aside_closes` it is enough that the tied sockets leave by it, wherever the system sends the others.
 fn judge_by(aside_closes: bool, chosen: &AdapterId, s: &Sample, os: Os) -> Verdict {
-    let Some(him) = find(chosen, s, os).filter(|i| i.up) else {
+    let Some(him) = find(chosen, s, os).filter(|i| is_on(i)) else {
         return Verdict::Gone;
     };
     let all = |probes| V4.map(|to| went(to, probes, him, &s.ifaces));
@@ -375,7 +381,7 @@ fn judge_by(aside_closes: bool, chosen: &AdapterId, s: &Sample, os: Os) -> Verdi
 /// The chosen connection's number, while it is up. Another one than at the last look: it went and came back in
 /// between, which is a new appearance (`Adapter::seen`). Never to tie by, since the next adapter may get the same.
 pub fn number(chosen: &AdapterId, s: &Sample, os: Os) -> Option<u32> {
-    find(chosen, s, os).filter(|i| i.up).map(|i| i.index)
+    find(chosen, s, os).filter(|i| is_on(i)).map(|i| i.index)
 }
 
 /// What to tie the sockets to that `Sample::tied` asks for: the chosen connection, if it is up and has an IPv4 address.
@@ -644,6 +650,32 @@ mod tests {
             s = good(os);
             s.ifaces[1].up = false;
             assert_eq!(on(&s, os), Verdict::Gone);
+        }
+    }
+
+    /// Its name and number stay, and nothing but this look says that it is off.
+    #[test]
+    fn one_switched_off_is_gone_and_back_is_a_new_appearance() {
+        for os in ALL_OS {
+            let who = vpn(os).who();
+            let not_up: fn(&mut IfaceNow) = |i| i.up = false;
+            let no_address: fn(&mut IfaceNow) = |i| i.v4.clear();
+            let both: fn(&mut IfaceNow) = |i| (i.up, i.v4) = (false, vec![]);
+            for off in [not_up, no_address, both] {
+                // the other signs still good, all to the normal connection, or none
+                for (routes, tied) in [
+                    (v4(VPN, VPN), v4(VPN, VPN)),
+                    (v4(HOME, HOME), left(V4, [None, None])),
+                    (left(V4, [None, None]), left(V4, [None, None])),
+                ] {
+                    let mut s = good(os);
+                    off(&mut s.ifaces[1]);
+                    (s.routes, s.tied) = (routes, tied);
+                    assert_eq!(on(&s, os), Verdict::Gone, "{s:?}");
+                    assert_eq!(number(&who, &s, os), None);
+                }
+            }
+            assert_eq!(number(&who, &good(os), os), Some(7));
         }
     }
 

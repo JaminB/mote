@@ -1845,6 +1845,16 @@ mod tests {
             assert!(matches!(g.now().way, Way::Bound(a) if a.v4 == want));
             tokio::time::sleep(long).await;
         }
+        // switched off: it keeps its name, its number and here even its address
+        root("ip link set mote0 down");
+        wait(&g, false).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(why(&g) == Some(Why::VpnGone), "{:?}", why(&g));
+        root("ip link set mote0 up");
+        for net in ["96.0.0.0/8", "160.0.0.0/8"] {
+            root(&format!("ip route add {net} dev mote0"));
+        }
+        wait(&g, true).await;
         // up, and the system sends another way
         root("ip route del 96.0.0.0/8 dev mote0");
         wait(&g, false).await;
