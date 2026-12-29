@@ -26,11 +26,12 @@ mod sample_windows;
 mod socks;
 #[cfg(test)]
 mod sources;
+mod stream;
 mod tamper;
 mod tie;
 mod watch;
 #[allow(dead_code)]
-// until a VPN's own program is asked (`Asked`) and a network has traffic of its own (`Purpose::Net`)
+// until a VPN's own program is asked (`Asked`); and without `networks` nobody is `Purpose::Net`
 mod way;
 
 pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
@@ -42,6 +43,8 @@ pub use proxied::{keep, pin_of, url, Tried};
 pub use record::ask_first;
 #[cfg(test)]
 pub(crate) use socks::testkit;
+#[cfg_attr(not(feature = "networks"), allow(unused_imports))]
+pub use stream::{Dest, Never, NoStream, Stream};
 pub use watch::AdapterId;
 #[cfg(test)]
 pub use watch::Kind;
