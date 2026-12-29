@@ -186,7 +186,7 @@ fn same_volume(cache: Option<&Room>, keep: Option<&Room>) -> Option<bool> {
 /// The nearest entry that is there: the keep directory is made with the first kept file. An entry
 /// that is there and leads nowhere (a junction or a link whose disk is gone) is the answer too, and
 /// then cannot be read: the disk above it is not the one asked for.
-fn existing(dir: &Path) -> Option<&Path> {
+pub fn existing(dir: &Path) -> Option<&Path> {
     for d in dir.ancestors() {
         match std::fs::symlink_metadata(d) {
             Ok(_) => return Some(d),
