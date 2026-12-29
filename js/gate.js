@@ -380,6 +380,8 @@ export function holdPress (g) {
 export const holdAfter = (shown, now) => now?.act === 'vpn' && shown?.act === 'vpn' && shown.name !== now.name ? { act: 'set' } : now?.act === 'off' ? null : now
 /** Is this keydown only Enter or Space still held down? Then it presses nothing: what it would hit is not what was meant. */
 export const heldKey = ev => ev.repeat === true && ['Enter', ' '].includes(ev.key)
+/** Does this press have to wait? busy: how many changes are under way, stopping: one of them is a stop. A stop waits for nothing but itself: the bridge takes changes in the order they come. */
+export const mustWait = (kind, { busy = 0, stopping = false } = {}) => kind === 'stop' ? stopping : busy > 0
 /** Is this click the second of a double one? The first has been taken; the button may have changed since. */
 export const secondClick = ev => ev?.detail > 1
 /** The connections to choose from, or null where nothing can be chosen (any more). -> { list: [{ id, name, text, can }], text } */

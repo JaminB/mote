@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
+import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
 import { PRESETS, shownPresets } from '../js/proxy-presets.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
@@ -185,7 +185,7 @@ describe('what may be pressed', () => {
   })
   it('must 2: the second click of a double one does nothing', () => {
     expect([undefined, { detail: 0 }, { detail: 1 }, { detail: 2 }, { detail: 3 }].map(secondClick)).toEqual([false, false, false, true, true])
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch("|| secondClick(ev)) return //"); expect(app).toMatch("gateAct(r.on ? 'off' : 'vpn', ev)"); expect(app).toMatch('onclick: ev => gateAct(a.id, ev)'); expect(app).toMatch('if (busy || secondClick(ev)) return')
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch('|| secondClick(ev)) return'); expect(app).toMatch("gateAct(r.on ? 'off' : 'vpn', ev)"); expect(app).toMatch('onclick: ev => gateAct(a.id, ev)'); expect(app).toMatch('if (busy || secondClick(ev)) return')
   })
   it('the press takes the connection it named, or lets the owner choose', () => {
     const vpn = name => ({ act: 'vpn', id: 'a1', name })
@@ -557,7 +557,9 @@ describe('whose answer counts, and what is remembered of it', () => {
   it('must 1 of the second look: no request waits for another in the browser’s cache, and a stop waits for no other press', async () => {
     const said = []; vi.stubGlobal('fetch', async (url, init) => { said.push([init?.method || 'GET', init?.cache]); return new Response(JSON.stringify(raw())) })
     await bridge.askGate('off'); await bridge.readGate(); await bridge.info(); await bridge.tryProxy({ host: 'proxy.example.org', port: 1 }); expect(said).toEqual([['PUT', 'no-store'], ['GET', 'no-store'], ['GET', 'no-store'], ['POST', 'no-store']])
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch("if ((GT.busy && id !== 'stop') || secondClick(ev)) return"); expect(app).toMatch("if (GT.busy && kind !== 'stop') return")
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch('if (mustWait(id, GT) || secondClick(ev)) return'); expect(app).toMatch('if (mustWait(kind, GT)) return')
+    expect(mustWait('stop', { busy: 1 })).toBe(false); expect(mustWait('stop', { busy: 1, stopping: true })).toBe(true) // one stop at a time
+    for (const id of ['go', 'off', 'vpn', 'proxy']) { expect(mustWait(id, { busy: 1 })).toBe(true); expect(mustWait(id, { busy: 0 })).toBe(false) }
   })
   it('which connections there are comes from /gate alone, and stays until it is read again', async () => {
     answer = raw(); await bridge.readGate(); expect(bridge.gateNow().offer).toHaveLength(1)
