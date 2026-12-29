@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { gateOf, GATE_TEXT } from '../js/gate.js'
-import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, checkingWords, beingProved, UNHEARD_MS, reminderOf, remindWords, remindRow, DAY, shownLately } from '../js/protect.js'
+import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, checkingWords, beingProved, UNHEARD_MS, reminderOf, remindWords, remindRow, DAY, shownLately, atMost, HINT_MS } from '../js/protect.js'
 
 const CAN = { stop: true, vpn: true, proxy: true, why: null }
 const ONE = { id: 'a1', name: 'Tunnel One', kind: 'tunnel' }
@@ -360,11 +360,36 @@ describe('a line nobody answers: once a day', () => {
   it('a day is a day', () => { expect(DAY).toBe(86400000) })
 })
 
+describe('waiting for the reminder’s answer', () => {
+  const run = async (p, ms) => {
+    vi.useFakeTimers()
+    try {
+      let done = false; const w = atMost(p, HINT_MS).then(v => { done = true; return v })
+      await vi.advanceTimersByTimeAsync(ms)
+      return { done, w, timers: vi.getTimerCount() }
+    } finally { vi.useRealTimers() }
+  }
+  it('2 s at most', () => { expect(HINT_MS).toBe(2000) })
+  it('an answer that hangs is waited for that long and no longer', async () => {
+    expect((await run(new Promise(() => {}), HINT_MS - 1)).done).toBe(false)
+    expect((await run(new Promise(() => {}), HINT_MS)).done).toBe(true)
+  })
+  it.each([['an answer', () => Promise.resolve({ text: '' })], ['a rejected one', () => Promise.reject(new Error('gone'))]])('%s ends the wait at once, and never fails it', async (_, p) => {
+    const r = await run(p(), 0)
+    expect(r).toMatchObject({ done: true, timers: 0 })
+    await expect(r.w).resolves.toBeUndefined()
+  })
+})
+
 describe('the reminder in the page', () => {
   const app = readFileSync('js/app.js', 'utf8')
   it('opening "what can be done" answers it, and a choice in the sheet is sent after that answer', () => {
-    expect(app).toMatch("if (id === 'ways') { PT.answered = engine.askGate('hint'); return openHow(true) }")
-    expect(app).toMatch(/await PT\.answered\n {2}const r = await engine\.askGate\(kind, more\)/)
+    expect(app).toMatch("const answered = atMost(engine.askGate('hint'), HINT_MS).then(() => { if (PT.answered === answered) PT.answered = null })")
+    expect(app).toMatch(/await PT\.answered[^\n]*\n {2}const r = await engine\.askGate\(kind, more\)/)
+  })
+  it('only what chooses a way waits for it: never the stop, never "go on"', () => {
+    expect(app).toMatch("if (['off', 'vpn', 'proxy'].includes(kind)) await PT.answered")
+    expect(app.match(/await PT\.answered/g)).toHaveLength(1)
   })
   it('the time it was drawn is kept in this browser alone, and asked before it comes again', () => {
     expect(app).toMatch("if (show === 'advice') keepReminded()")

@@ -111,7 +111,7 @@ import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins 
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
 import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
-import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, WAIT_MS } from './protect.js'
+import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, atMost, HINT_MS, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
@@ -2341,7 +2341,11 @@ function gateAct (id, ev) {
   // one press ends the reminder
   if (['ways', 'hint', 'never'].includes(id)) { PT.remind = false; drawGateNote() }
   // opening it is an answer too; a choice made in the sheet is sent after it (askGate), so that the choice counts
-  if (id === 'ways') { PT.answered = engine.askGate('hint'); return openHow(true) }
+  if (id === 'ways') {
+    const answered = atMost(engine.askGate('hint'), HINT_MS).then(() => { if (PT.answered === answered) PT.answered = null })
+    PT.answered = answered
+    return openHow(true)
+  }
   if (id === 'more') {
     BR.focus = 'gate-group'
     if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
@@ -2370,7 +2374,7 @@ async function askGate (kind, more, quiet = false) {
   if (kind === 'stop') GT.stopping = true
   GT.said = null; drawGate()
   const tried = !!gateHere()?.trying
-  await PT.answered
+  if (['off', 'vpn', 'proxy'].includes(kind)) await PT.answered // a choice goes after the reminder's answer; a stop waits for nothing
   const r = await engine.askGate(kind, more)
   if (kind === 'off' && tried && !r.text) GT.calledOff = true
   if (long) GT.trying = false; else GT.busy--

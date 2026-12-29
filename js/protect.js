@@ -170,6 +170,13 @@ export function waitingPress () {
   }
 }
 
+export const HINT_MS = 2000
+/** Resolves once p is settled, either way, and after ms at the latest: what waits for it is never held back or failed by it. */
+export const atMost = (p, ms) => new Promise(resolve => {
+  const t = setTimeout(resolve, ms)
+  const done = () => { clearTimeout(t); resolve() }
+  Promise.resolve(p).then(done, done)
+})
 export const DAY = 86400000
 /**
  * A line nobody answers is drawn at most once a day. last: when it was last drawn, as kept (ms, a string or null); now: ms.
