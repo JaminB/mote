@@ -17,6 +17,11 @@ describe('a pull request with a new driver', () => {
   it('may not touch the layer or another driver', () => {
     for (const bad of ['layer.rs', 'mod.rs', 'tests.rs', 'drivers/one/mod.rs']) expect(problems([...own, NET + bad], lines, ['one']), bad).toHaveLength(1)
   })
+  it('counts as a driver of one file too', () => {
+    expect(problems([NET + 'drivers/two.rs', ...LISTS], lines, ['one'])).toEqual([])
+    expect(problems([NET + 'drivers/two.rs', NET + 'layer.rs'], {}, ['one'])).toHaveLength(1)
+    expect(problems([NET + 'drivers/one.rs', NET + 'layer.rs'], {}, ['one'])).toEqual([])
+  })
   it('may add no other line to the lists, none twice, and take none away', () => {
     for (const bad of ['+pub mod other;', '+pub mod two;', '+mod two;', '-pub mod one;', '+', '+use std::fs;', '+#[cfg(feature = "driver-one")]', '+#[cfg(any(test, feature = "test-drivers"))] pub mod x;']) {
       expect(problems(own, { ...lines, [MODS]: [...lines[MODS], bad] }, ['one']), bad).toHaveLength(1)
