@@ -13,6 +13,8 @@ On a first visit, the home page says what Mote is and has a box for a link. Besi
 
 You can get the bridge later from the `webrtc` dot in the header.
 
+When a new bridge connects for the first time and nothing is set up yet, Mote asks **what is this mote for?** Leave ticked what you want and press **start**, or **not now** to leave everything off. Your list and files open to no other device until you connect it yourself. If you have used Mote before, one line on home leads to the same list instead, and nothing is changed for you. In the Android app it is always that line.
+
 Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, press **settings**, then **plugins**, then **about Mote**; in a browser, [`#/about`](https://mote.watch/#/about) opens it too.
 
 On iPhone and iPad there is no bridge (iOS does not let a page reach a program on the device), so the page says so and works with WebRTC peers only.
@@ -68,7 +70,7 @@ In the header's corner, first what Mote is doing and connected to, then, after a
 - With the bridge, **fetching** and a number appear while it fetches something you chose to warm or keep. Select it to see what. See [Files on disk](files.md#keep-files-on-disk).
 - A ring with a dot in it, **remote**, appears while a phone controls this Mote; select it to see which. It is always there once this device is paired as the remote of another Mote, and then it opens that remote. See [Remotes](remotes.md).
 - **open** adds a torrent.
-- **settings** has five tabs: **plugins** (see [Plugins and sources](plugins.md)), **playback** (how songs run into each other), **bridge** (the running bridge: what it fetches, its disk, updates) and **network** (how it connects), both in [The bridge](bridge.md#the-bridges-page), and **backup** (your library as a file, see [Backups](files.md)). Plugins, playback and backup work without a bridge.
+- **settings** has six tabs: **this mote** (what you use Mote for, see [What this Mote is for](bridge.md#what-this-mote-is-for)), **plugins** (see [Plugins and sources](plugins.md)), **playback** (how songs run into each other), **bridge** (the running bridge: what it fetches, its disk, updates) and **network** (how it connects), both in [The bridge](bridge.md#the-bridges-page), and **backup** (your library as a file, see [Backups](files.md)). Plugins, playback and backup work without a bridge.
 - **help** opens these pages.
 
 The search box (press `/` to reach it) searches the whole library. Its syntax is in [The library](library.md#search).

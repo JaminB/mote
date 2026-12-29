@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { LABEL, PREF, USES, plan, readWishes, useState, writeWishes } from '../js/uses.js'
+import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, startPlan, switchAt, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
 import { settingFields } from '../js/bridgeinfo.js'
 import { checkNearby } from '../js/nearby.js'
 
@@ -126,7 +126,17 @@ describe('uses: my Motes share with each other', () => {
   })
   it('ticked, no device yet: waits, with sharing off as it should be', () => {
     const f = settings(facts({ wishes: ['motes'] }), { fromMotes: true })
-    expect(useState('motes', f)).toEqual({ state: 'waits', label: 'waits for a device', words: 'Nothing is open until you connect the first device.', action: null })
+    expect(useState('motes', f)).toEqual({ state: 'waits', label: 'waits for a device', words: 'Sharing stays off until you connect the first device.', action: null })
+  })
+  it('M2: never says that nothing is open while sharing or the meeting point is on', () => {
+    const f = share(settings(facts({ wishes: ['motes', 'remote'] }), { fromMotes: true, meet: true }), ON)
+    const words = (key, links = []) => useState(key, share(f, { links })).words
+    expect(words('motes')).toBe('Sharing is on, but no Mote is connected yet.')
+    expect(words('motes', [{ id: 'x' }])).toBe('Sharing is on, but no Mote is connected yet. Whoever has your link can see this Mote’s list.')
+    expect(words('motes', [{ id: 'x' }, { id: 'y' }])).toMatch(/Whoever has one of your 2 links can see/)
+    expect(words('remote')).toBe('The meeting point is on, but no phone is paired in this browser.')
+    expect(useState('remote', settings(f, { meet: false })).words).toBe('The meeting point stays off until you connect the first phone.')
+    for (const key of ['motes', 'remote']) expect(words(key, [{ id: 'x' }]), key).not.toMatch(/Nothing is open|stays off/)
   })
   it('works, with what came from them', () => {
     expect(see('motes', both())).toEqual(['works', 'Desk answers. Nothing was played from there yet.'])
@@ -218,9 +228,9 @@ describe('uses: my phone as the remote', () => {
     expect(see('remote', f({}, undefined, { on: true, waiting: 'port' }))).toEqual(['missing', '“meeting point” is on, but another program uses its port.'])
     expect(see('remote', f({}, undefined, { on: true, waiting: 'new' }))[1]).toMatch(/has not started yet/)
   })
-  it('not ticked: phones from before work as they did', () => {
+  it('not ticked: works only while a phone is connected', () => {
     const pads = [pad('Pocket phone', 'a', (NOW - 60) * 1000), pad('Tablet', 'b')]
-    expect(see('remote', facts({ pads }))).toEqual(['works', 'Pocket phone was last here 1 min ago.'])
+    expect(see('remote', facts({ pads }))).toEqual(['off', 'Pocket phone was last here 1 min ago.'])
     expect(see('remote', facts({ pads, live: new Set(['a', 'b']) }))).toEqual(['works', 'Pocket phone and Tablet are connected.'])
   })
 })
@@ -271,11 +281,9 @@ describe('uses: turning one on', () => {
     const f = facts({ nearby: near(pair('Laptop', 1, { stream: false })) })
     for (const k of KEYS) expect((plan(k, true, f)?.requests ?? []).some(r => r.path.startsWith('/nearby'))).toBe(false)
   })
-  it('away ticks sharing too, and says so once', () => {
-    const p = plan('away', true, facts())
-    expect(p.wishes).toEqual(['motes', 'away'])
-    expect(p.ask.lines).toContain('This also ticks “My Motes share with each other”.')
-    expect(plan('away', true, facts({ wishes: ['motes'] })).ask.lines.join()).not.toMatch(/also ticks/)
+  it('asks nothing: the row said what it opens; away ticks sharing too', () => {
+    expect(plan('away', true, facts()).wishes).toEqual(['motes', 'away'])
+    for (const f of [facts(), both({ wishes: [] })]) for (const k of ['motes', 'away', 'remote', 'tv']) expect(plan(k, true, f).ask).toBeNull()
   })
   it('a phone, a TV, and a switch that cannot be set', () => {
     expect(plan('remote', true, facts({ pads: [pad('Pocket phone', 'a')] })).requests).toEqual([{ method: 'PUT', path: '/settings', body: { meet: true } }])
@@ -315,7 +323,9 @@ describe('uses: turning one off', () => {
     const p = plan('motes', false, both({ wishes: ['motes', 'away'] }))
     expect(p.requests).toEqual([])
     expect(p.keeps).toEqual(['Sharing and “play from your other Motes” stay on: “Reach this Mote when I’m away from home” needs them.'])
-    expect(p.ask.lines).toEqual(expect.arrayContaining(p.keeps))
+    expect(p.ask).toBeNull() // nobody loses anything
+    const some = plan('motes', false, settings(both({ wishes: ['motes', 'tv'], remotes: [{ id: 'aaaaaaa1', name: 'Desk' }] }), { lan: true }))
+    expect(some.ask.lines).toEqual(expect.arrayContaining(some.keeps))
     // the last one that needs it takes it along
     expect(plan('away', false, both({ wishes: p.wishes })).requests).toHaveLength(2)
   })
@@ -323,7 +333,10 @@ describe('uses: turning one off', () => {
     const f = settings(facts({ wishes: ['remote', 'tv'], pads: [pad('Pocket phone', 'a')] }), { meet: true, lan: true })
     expect(plan('remote', false, f)).toMatchObject({ requests: [{ body: { meet: false } }], wishes: ['tv'] })
     expect(plan('remote', false, f).ask.lines).toHaveLength(2)
-    expect(plan('remote', false, { ...f, pads: [] }).ask.lines).toHaveLength(1)
+    // the switch is the bridge's: a phone may be paired in another browser
+    expect(plan('remote', false, { ...f, pads: [] }).ask.lines).toContain('A phone paired in another browser may not find this computer any more.')
+    expect(plan('remote', false, settings({ ...f, pads: [] }, { meet: false })).ask).toBeNull()
+    expect(plan('tv', false, f).ask).toBeNull()
     expect(plan('tv', false, f).requests).toEqual([{ method: 'PUT', path: '/settings', body: { lan: false } }])
     const fixed = plan('tv', false, settings(f, {}, { locked: ['lan'] }))
     expect(fixed.requests).toEqual([])
@@ -381,5 +394,188 @@ describe('uses: answers that are not what they should be', () => {
     delete f.share.tailscale
     expect(useState('away', f)).toBeNull()
     expect(plan('motes', false, f).requests.map(r => r.path)).toEqual(['/share', '/settings'])
+  })
+})
+
+/* ---- the tab, the first run, the line ---- */
+
+const row = (asked, f, key) => tabModel(asked, f).rows.find(r => r.key === key)
+const remote = (name, i, more) => ({ id: `aaaaaaa${i}`, name, addr: `192.168.1.${i}:6683`, reached: null, ...more })
+const old = { info: { torrents: { known: 0 }, settings: { discover: true, meet: false, lan: false, fromMotes: false }, locked: [], fromMotes: { available: true } }, share: { available: true, on: false, links: [] }, nearby: near(), remotes: [], pads: [] }
+
+describe('uses: the tab', () => {
+  it('leaves out what is not in this version, and says when this bridge has not all of the rest', () => {
+    const m = tabModel(true, facts())
+    expect(m.rows.map(r => r.key)).toEqual(['base', 'motes', 'away', 'remote', 'tv'])
+    expect(m).toMatchObject({ ready: true, fewer: false })
+    expect(tabModel(true, facts({ nearby: null }))).toMatchObject({ fewer: true })
+    expect(tabModel(true, facts({ share: { available: false, unread: true } })).ready).toBe(false)
+  })
+  it('shows an owner who was never asked what works as ticked, and keeps it with the first tick', () => {
+    const f = both({ wishes: [] })
+    expect(row(false, f, 'motes')).toMatchObject({ ticked: true, state: 'works' })
+    expect(row(false, f, 'remote').ticked).toBe(false)
+    expect(row(true, f, 'motes').ticked).toBe(false) // asked, and not wanted
+    expect(press('remote', true, false, f).wishes).toEqual(['motes', 'remote'])
+    expect(press('motes', false, false, f).wishes).toEqual([])
+    expect(tickedOf(false, settings(facts(), { lan: true }))).toEqual(['tv'])
+    expect(tickedOf(false, facts())).toEqual([])
+    expect(press('address', true, false, f)).toBeNull()
+  })
+  it('says in the row what a press opens, and what an older bridge does beside it', () => {
+    const f = share(both({ wishes: [] }), { on: false, wanted: false })
+    const opens = (x, asked = true) => row(asked, x, 'motes').opens
+    expect(opens(f)).toMatch(/^Only Motes you connected.*makes a link/)
+    expect(opens({ ...f, nearby: { ...f.nearby, timed: true } })).toMatch(/never lent\.$/)
+    expect(opens(share(f, { links: [{ id: 'x' }] }))).toMatch(/never lent\. The link you made for the list works again too\.$/)
+    expect(opens({ ...f, wishes: ['motes'] })).toMatch(/makes a link/) // its button turns sharing on
+    expect(opens(both())).toBe('')
+    expect(opens(settings(both(), { fromMotes: false }))).toBe('') // a button that lets nobody in
+    expect(opens(both({ nearby: near(pair('Den', 1, { stream: false })) }))).toMatch(/^Only Motes/)
+    expect(row(true, facts({ wishes: ['tv'] }), 'tv').opens).toMatch(/^Any device on your network/)
+    expect(row(true, facts(), 'base').opens).toBe('')
+    // the button of a ticked row says what the meeting point opens
+    const phone = settings(facts({ wishes: ['remote'], pads: [pad('Pocket phone', 'a')] }), { meet: false })
+    expect(row(true, phone, 'remote').opens).toBe(USES.find(u => u.key === 'remote').opens)
+    expect(row(true, settings(phone, { meet: true }, { meet: { on: true, waiting: null } }), 'remote').opens).toBe('')
+  })
+  it('M1: “away” says that it turns on the first one at home too, and that old links work again', () => {
+    const f = share(both({ wishes: [] }), { on: false, wanted: false, links: [{ id: 'x' }] })
+    const opens = x => row(true, x, 'away').opens
+    expect(press('away', true, true, f).requests[0]).toMatchObject({ path: '/share', body: { on: true } })
+    expect(opens(f)).toBe('Mote never opens this computer to the internet. Away from home it works only with Tailscale. This also turns on “My Motes share with each other”, at home too. The link you made for the list works again too.')
+    const three = share(f, { links: [{}, {}, {}] })
+    for (const timed of [undefined, true]) expect(opens({ ...three, nearby: { ...f.nearby, timed } }), timed).toMatch(/The 3 links you made for the list work again too\.$/)
+    expect(opens({ ...f, wishes: ['motes'] })).not.toMatch(/also turns on/)
+    expect(opens(share(f, ON))).not.toMatch(/link/) // it is on already
+  })
+  it('M3: after a failed read nothing says “works”, and nothing can be pressed', () => {
+    const f = settings(both({ wishes: ['motes', 'remote'], pads: [pad('Pocket phone', 'a')], live: new Set(['a']) }), { meet: false })
+    expect(tabModel(true, f).rows.filter(r => r.state === 'works').length).toBeGreaterThan(1)
+    const m = tabModel(true, { ...f, lost: true })
+    expect(m.ready).toBe(false)
+    expect(m.rows.map(r => r.ticked)).toEqual(tabModel(true, f).rows.map(r => r.ticked))
+    expect(m.rows[0]).toMatchObject({ fixed: true, state: 'missing', words: 'The bridge does not answer.' })
+    for (const r of m.rows.slice(1)) expect([r.state, r.label, r.words, r.action, r.opens], r.key).toEqual(['off', 'not known', '', null, ''])
+    expect(devices(f).some(d => d.dot)).toBe(true)
+    expect(devices({ ...f, lost: true }).map(d => [d.dot, d.text])).toEqual(devices(f).map(d => ['', d.kind]))
+    expect(tabModel(true, { ...f, lost: false })).toEqual(tabModel(true, f))
+  })
+  it('asks only where somebody is cut off', () => {
+    const ask = (key, f) => press(key, false, true, f).ask
+    const off = more => both({ nearby: near(), remotes: [], ...more })
+    expect(ask('motes', off())).toBeNull()
+    expect(ask('motes', share(off(), { links: [{}] }))).not.toBeNull()
+    expect(ask('motes', off({ remotes: [remote('Den', 1)] }))).not.toBeNull()
+    expect(ask('motes', off({ nearby: near(pair('Den', 1)) }))).not.toBeNull()
+  })
+  it('knows where a switch is', () => {
+    expect(['share', 'stream', 'lan', 'fromMotes', undefined].map(switchAt)).toEqual([null, null, 'lan', 'fromMotes', null])
+  })
+})
+
+describe('uses: your devices', () => {
+  it('is one row for a Mote that shares both ways, when name and address fit', () => {
+    const f = both({ remotes: [remote('Laptop', 1)], states: new Map([['aaaaaaa1', 'online']]) })
+    expect(devices(f)).toEqual([{ k: 'mote:p0000001', name: 'Laptop', kind: 'Mote', dot: 'live', text: 'Mote · shares both ways', pid: 'p0000001', rid: 'aaaaaaa1', pad: null }])
+    expect(devices({ ...f, remotes: [remote('Laptop', 9)] })).toHaveLength(2) // another address
+    expect(devices({ ...f, remotes: [remote('Desk', 1)] })).toHaveLength(2) // another name
+    expect(devices({ ...f, remotes: [remote('Laptop', 1), remote('Laptop', 1, { id: 'aaaaaaa2' })] })).toHaveLength(3) // no telling which
+    expect(devices({ ...f, nearby: near(pair('Laptop', 1), pair('Laptop', 2, { from: '192.168.1.1' })) })).toHaveLength(3)
+  })
+  it.each([
+    [{ nearby: near(pair('Den', 1, { used: NOW - 120 })), remotes: [] }, ON, 'Mote · plays from this one · last asked 2 min ago', 'live'],
+    [{ nearby: near(pair('Den', 1, { stream: false, new: true })), remotes: [] }, ON, 'Mote · sees this one’s list · new: say under devices, sharing whether it is yours', ''],
+    [{ nearby: near(pair('Den', 1)), remotes: [] }, { on: false, wanted: false }, 'Mote · sharing is off here', ''],
+    [{ nearby: near(), remotes: [remote('Den', 1)], states: new Map() }, ON, 'Mote · this one sees its list · looking for it', 'wait'],
+    [{ nearby: near(), remotes: [remote('Den', 1)], states: new Map([['aaaaaaa1', 'offline']]) }, ON, 'Mote · this one sees its list · not reached now', ''],
+    [{ nearby: near(), remotes: [remote('Den', 1, { addr: 7 })], states: new Map([['aaaaaaa1', 'bad']]) }, ON, 'Mote · this one sees its list · no list from it now', ''],
+    [{ nearby: near(), remotes: [remote('Den', 1)] }, ON, 'Mote · this one plays from it', 'live']
+  ])('words %#', (more, s, text, dot) => {
+    expect(devices(share(both({ states: new Map([['aaaaaaa1', 'online']]), ...more }), s))).toMatchObject([{ name: 'Den', text, dot }])
+  })
+  it('lists the phones after the Motes', () => {
+    const f = facts({ pads: [pad('Pocket', 'p1', (NOW - 60) * 1000), pad('Sofa', 'p2'), pad('Hall', 'p3')], live: new Set(['p3']) })
+    expect(devices(f).map(d => [d.pad, d.text, d.dot])).toEqual([['p1', expect.stringMatching(/^remote · last here 1 min/), ''], ['p2', 'remote · not here yet', ''], ['p3', 'remote · connected', 'live']])
+  })
+  it('says what removing ends', () => {
+    expect(removal({ name: 'Den', pid: 'p', rid: 'r' }).lines).toHaveLength(2)
+    expect(removal({ name: 'Den', pid: 'p' }).lines).toEqual([expect.stringMatching(/no longer see/)])
+    expect(removal({ name: 'Den', rid: 'r' }).lines).toEqual([expect.stringMatching(/forgets it/)])
+    expect(removal({ name: 'Pocket', pad: 'x' })).toMatchObject({ title: 'remove Pocket?', lines: [expect.stringMatching(/loses control/)] })
+  })
+})
+
+describe('uses: who is greeted how', () => {
+  const say = (o, f) => greet({ bridge: true, asked: false, seen: false, lan: false, app: false, paired: true, empty: true, kept: false, facts: { ...old, ...f }, ...o })
+  it('shows the first run only on a Mote where nothing was ever set up, right after its first pairing', () => {
+    expect(say()).toBe('screen')
+    expect(say({ facts: null })).toBe('wait')
+    expect(say({ seen: true })).toBe('screen')
+    for (const o of [{ paired: false }, { app: true }, { empty: false }, { kept: true }, { facts: { unread: true } }]) {
+      expect(say(o), JSON.stringify(o)).toBe('line')
+      expect(say({ ...o, seen: true }), JSON.stringify(o)).toBeNull()
+    }
+    for (const o of [{ bridge: false }, { asked: true }, { lan: true }]) expect(say(o), JSON.stringify(o)).toBeNull()
+  })
+  it.each([
+    ['a pair', { nearby: near(pair('Den', 1)) }], ['a remote', { remotes: [remote('Den', 1)] }], ['a phone', { pads: [pad('Pocket', 'p1')] }],
+    ['a link', { share: { ...old.share, links: [{}] } }], ['sharing', { share: { ...old.share, ...ON } }], ['no word on sharing', { share: null }], ['no word on pairs', { nearby: null }],
+    ['torrents', { info: { ...old.info, torrents: { known: 1 } } }], ['an older bridge', { info: { ...old.info, torrents: undefined } }],
+    ...['fromMotes', 'meet', 'lan'].map(k => [k, { info: { ...old.info, settings: { ...old.info.settings, [k]: true } } }])
+  ])('%s: only the line', (_, f) => expect(say({}, f)).toBe('line'))
+})
+
+describe('uses: the first run', () => {
+  it('ticks two, not away from home, says what each opens, and start only lets this Mote play from the others', () => {
+    expect(FIRST).toEqual(['motes', 'remote'])
+    expect(firstRows(facts()).map(r => r.key)).toEqual(['motes', 'away', 'remote', 'tv'])
+    for (const r of firstRows(facts())) expect(r.opens && r.tag, r.key).toBeTruthy()
+    expect(startPlan(FIRST, facts())).toEqual({ requests: [{ method: 'PUT', path: '/settings', body: { fromMotes: true } }], wishes: FIRST })
+    expect(startPlan([], facts())).toEqual({ requests: [], wishes: [] })
+    // a tick takes along what it needs, visibly, both ways
+    expect(pick([], 'away', true)).toEqual(['motes', 'away'])
+    expect(pick(['motes', 'away', 'tv'], 'motes', false)).toEqual(['tv'])
+    expect(pick(['motes', 'away'], 'away', false)).toEqual(['motes'])
+    expect(pick(['motes'], 'tv', true)).toEqual(['motes', 'tv'])
+    expect(startPlan(['tv', 'motes', 'fetch'], facts())).toEqual({ requests: [{ method: 'PUT', path: '/settings', body: { lan: true, fromMotes: true } }], wishes: ['motes', 'tv'] })
+  })
+})
+
+describe('uses: what goes to the bridge', () => {
+  // a bridge that writes down what it is asked, and answers as older files make it answer
+  const bridge = answers => {
+    const asked = []
+    const get = path => async () => { asked.push('GET ' + path); if (answers[path] instanceof Error) throw answers[path]; return answers[path] }
+    return {
+      asked,
+      read: { info: get('/bridge'), share: get('/share'), nearby: get('/nearby'), remotes: get('/remotes') },
+      write: { settings: async b => { asked.push(['settings', b]); if (b.meet) throw new Error('not saved') }, share: async b => { asked.push(['share', b]) }, stream: async (pid, on) => { asked.push(['stream', pid, on]) } }
+    }
+  }
+  it('is only read on load, whatever was set up before, and the rows say what it amounts to', async () => {
+    const was = both({ wishes: [] })
+    const b = bridge({ '/bridge': was.info, '/share': was.share, '/nearby': was.nearby, '/remotes': was.remotes })
+    const f = { ...was, ...await readAll(b.read) }
+    expect(greet({ bridge: true, paired: true, empty: true, facts: f })).toBe('line')
+    expect(row(false, f, 'motes').state).toBe('works')
+    devices(f); firstRows(f)
+    expect(b.asked).toEqual(['GET /bridge', 'GET /share', 'GET /nearby', 'GET /remotes'])
+  })
+  it('one answer that fails leaves it unread', async () => {
+    expect(await readAll(bridge({ '/share': new Error('x') }).read)).toEqual({ unread: true })
+  })
+  it('goes one after the other and stops at the first that fails', async () => {
+    const b = bridge({})
+    await send([{ path: '/share', body: { on: false } }, { path: '/nearby/pairs/p0000001', body: { stream: true } }], b.write)
+    await expect(send([{ path: '/settings', body: { meet: true } }, { path: '/share', body: { on: true } }], b.write)).rejects.toThrow('not saved')
+    expect(b.asked).toEqual([['share', { on: false }], ['stream', 'p0000001', true], ['settings', { meet: true }]])
+  })
+})
+
+describe('uses: the words', () => {
+  it('has them all, and no pref longer than the library keeps', () => {
+    for (const [k, v] of Object.entries(TEXT)) expect([v].flat().every(x => typeof x === 'string' && x), k).toBe(true)
+    expect(LINE_PREF).not.toBe(PREF)
   })
 })

@@ -62,7 +62,7 @@ export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 's
   'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice']
 // Names Mote took once plugins could already have them: refused only where the plugin is not installed yet
 // (newNameProblems), so one that has such a name goes on working and updating, and can be restored.
-export const LATER_NAMES = ['network', 'backup', 'playback']
+export const LATER_NAMES = ['network', 'backup', 'playback', 'thismote']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
 export const RETIRED = {
   'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed',

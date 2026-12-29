@@ -981,6 +981,15 @@ export function upsert (h, patch) {
 }
 // A setting, saved with the index (this browser only: never synced or exported). null or
 // undefined removes it. Not an onChange event: the catalog does not depend on it.
+/** The pref as it is stored now: another tab may have changed it since this page read it. One not saved yet counts first. */
+export function freshPref (k) {
+  if (mode === 'index' && !own.has(k)) {
+    let m = null
+    try { m = store.readManifest() } catch { /* then as this page has it */ }
+    if (m) prefs = prefsWith(prefs, [[k, [m.meta?.prefs?.[k]]]])
+  }
+  return prefs[k]
+}
 export function setPref (k, v) {
   own.set(k, [v ?? null, storedPref(k)])
   prefs = prefsWith(prefs, [[k, own.get(k)]])

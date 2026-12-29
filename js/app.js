@@ -92,6 +92,7 @@ import {
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
+import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -109,7 +110,7 @@ import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNamePro
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, markOf, adviceOf, gateKey, stillSaid, builtActs, builtRows } from './gate.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
@@ -272,7 +273,7 @@ function attach (t) {
     // keep or warm asked for them: that says so itself, in its own words
     // and the next song's was opened early: its own turn says so
     if (t.__failed && early === hash && !inUse(hash)) return
-    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast('Torrent error: ' + (e.message || e), 'bad')
+    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast(gateClosed()?.text ?? 'Torrent error: ' + (e.message || e), 'bad')
   })
   t.on('close', () => { if (S.live.get(hash) === t) S.live.delete(hash) })
   t.__t0 = Date.now()
@@ -548,15 +549,15 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed() })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
   }
   const head = h('div', { class: 'nowhead' }, h('h2', { class: 'bh' }, 'fetching now'),
     m && h('span', { class: 'nowall' }, m.stopAll && btn('stop||', 'stop all'), m.resumeAll && btn('resumeall||', 'resume all')))
-  if (!m) return [head, h('p', { class: 'small' }, engine.downloads() ? '' : 'This bridge does not list what it fetches. Bridge 0.6 does.')]
-  if (m.empty) return [head, m.note && h('p', { class: 'small' }, m.note), h('p', { class: 'small' }, 'nothing is fetching.')]
+  if (!m) return [head, h('p', { class: 'small' }, engine.downloads() ? '' : 'This bridge does not list what it fetches. Bridge 0.6 does.'), gateLine()].filter(Boolean)
+  if (m.empty) return [head, m.note && h('p', { class: 'small' }, m.note), h('p', { class: 'small' }, 'nothing is fetching.'), gateLine()].filter(Boolean)
   return [head, m.note && h('p', { class: 'small', role: 'status' }, m.note),
     h('div', { class: 'nowlist' }, ...m.groups.map(g => h('div', { class: 'nowgroup' },
       h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, g.name), g.action ? btn(g.action, g.label) : h('span', {})),
@@ -566,7 +567,7 @@ function nowPanel () {
         h('p', { class: 'nowline small' }, [f.why, f.text].filter(Boolean).join(' · ')),
         h('div', { class: 'meter nowmeter', role: 'presentation' }, h('i', { style: { width: (f.fraction * 100).toFixed(1) + '%' } })))),
       g.more && h('p', { class: 'small' }, g.more)))),
-    m.more && h('p', { class: 'small' }, m.more)].filter(Boolean)
+    m.more && h('p', { class: 'small' }, m.more), gateLine()].filter(Boolean)
 }
 
 function runAct (act) {
@@ -606,7 +607,7 @@ const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, 
 const versionsOf = r => wholeCat().byRef.get(key(r.h, r.i))?.item?.versions
 const diskSet = refs => {
   const now = Date.now()
-  return setState(refs, { fileOf: fileCache, liveOf, dl: dlSnap(), pending: DISK.pending, since: hh => DISK.growth.since(hh, now), now })
+  return setState(refs, { fileOf: fileCache, liveOf, dl: dlSnap(), stopped: !!gateClosed()?.known, pending: DISK.pending, since: hh => DISK.growth.since(hh, now), now })
 }
 // null while the bridge does not know the torrent's files
 const fileStates = hash => { const t = cacheTorrent(hash); return t?.files?.length ? t.files.map((_, i) => fileCache(hash, i)) : null }
@@ -726,11 +727,11 @@ function pressDisk (a, refs, name) {
   const stop = a.mode === 'stream'
   let words
   let tell = say
-  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0) } else {
+  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0, { closed: !!gateClosed()?.known, known: !!fileStates(refs) }) } else {
     // a file another version still needs is not stopped with this one
     const plan = stop ? stopPlan(refs, { versionsOf, modeOf: p => askedMode(DISK.pending, fileCache(p.h, p.i), p.h, p.i), wholeOf: p => !!fileCache(p.h, p.i)?.ready }) : { stop: refs, stay: [] }
     for (const r of plan.stop) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
-    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length })
+    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length, closed: !!gateClosed()?.known, known: refs.every(r => fileStates(r.h)) })
     if (plan.stay.length) tell = toast // seen as well as heard: less was stopped than pressed for
   }
   DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
@@ -810,7 +811,7 @@ async function sendModes () {
           } else if (err.status === 404 && /unknown torrent/.test(err.message) && !e.again) {
             // the bridge forgot it since /state was read: get the file details, once
             e.again = true; dropTorrent(hash)
-          } else if (still) failAsk(hash, e, bridgeError(err.status, err.message, { resolving: e.again }))
+          } else if (still) failAsk(hash, e, bridgeError(err.status, err.message, { resolving: e.again, closed: gateClosed() }))
         }
         drawDisk()
       }
@@ -859,7 +860,7 @@ async function fileDetails (hash) {
     e.resolving = false
   } catch (err) {
     if (over()) return
-    failAsk(hash, e, err.name === 'TimeoutError' ? NO_DETAILS : bridgeError(err.status, err.message, { resolving: true }))
+    failAsk(hash, e, err.name === 'TimeoutError' ? gateClosed()?.text ?? NO_DETAILS : bridgeError(err.status, err.message, { resolving: true, closed: gateClosed() }))
   }
   drawDisk()
   sendModes()
@@ -891,6 +892,7 @@ function header (what) {
       if (x.text != null) setText(el.querySelector('.mtext') || el, x.text)
       if (x.title != null && el.title !== x.title) el.title = x.title
       if (x.href && el.tagName === 'A' && el.getAttribute('href') !== x.href) el.setAttribute('href', x.href)
+      if (x.is != null && (el.dataset.is || '') !== x.is) el.dataset.is = x.is
       if (x.live != null) el.querySelector('.dot, .mring').classList.toggle('live', x.live)
     }
   }
@@ -1865,6 +1867,7 @@ async function drawRoute () {
       case 'search': return showSearch(r)
       case 'plugins': return showPlugins()
       case 'bridge': case 'network': return showBridge()
+      case 'mote': return showMote()
       case 'bridges': return showBridges()
       case 'on': return showRemote()
       case 'apps': return showApps()
@@ -1885,7 +1888,7 @@ async function handlePairing (str) {
 
 function renderMode () {
   if (engine.mode === 'bridge') { doorDone(); setTimeout(noteLook) } else { hideNote(); NOTE.asked = null }
-  drawGateNote()
+  drawGate()
   header({ bridge: engine.mode === 'bridge', looking: LOOK.on && !inPage(), info: BR.info })
 }
 $('#mode').onclick = () => { const m = bridgeMark(HEAD); if (m.guide) bridgeHelp(); else location.hash = m.href }
@@ -2059,7 +2062,9 @@ async function takeLink ({ port, token }, was) {
 async function saveLink ({ port, token }) {
   if (engine.inTouch()) { doorDone(token); return toast('Bridge connected') }
   if (rechecking && !rechecking.quiet) { await rechecking; return LINKS.open({ port, token }) } // this browser may have a pairing by now
+  const first = !engine.savedPairing()
   try { engine.pair(port, token) } catch (e) { return toast(e.message, 'bad') }
+  if (first) UC.paired = true
   doorDone(token)
   if (!await recheckBridge()) toast('The bridge has not answered yet. Check that it is running; Mote keeps looking.', 'bad')
   LOOK.start()
@@ -2177,6 +2182,7 @@ async function takeDoor (answer, mended = false) {
   D.trying = null
   if (found && engine.liveToken() === wrote.token) {
     if (await PROOF.connected(wrote.token)) { sayOver(D.old, 'renewed'); D.old = null }
+    if (!was && !mended) UC.paired = true
     return true
   }
   if (found || run !== D.run) return false
@@ -2251,31 +2257,113 @@ function headSize () {
 // says so. Also beside a bridge from before that setting, where nothing else would say why plugins get no answer.
 const gateBox = $('#gate-note')
 function drawGateNote () {
-  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate() })
+  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate(), unset: engine.neverSet() }) || (adviceOf(gateHere()) ? 'advice' : null)
+  const stop = show === 'unset' && gateRow('stop')?.acts
+  const is = show && show + (stop?.length ? ' stop' : '')
   if (show) headSize()
-  if ((gateBox.dataset.is || null) === show) return
-  if (show) gateBox.dataset.is = show; else delete gateBox.dataset.is
+  if ((gateBox.dataset.is || null) === is) return
+  if (is) gateBox.dataset.is = is; else delete gateBox.dataset.is
   const inIt = gateBox.contains(document.activeElement)
   gateBox.hidden = !show
   const msg = h('p', {}) // the box itself is what is read out
-  gateBox.replaceChildren(...(show
+  gateBox.replaceChildren(...(show === 'advice'
+    ? [h('div', { class: 'in' }, h('div', { class: 'say' }, h('p', {}, GATE_TEXT.advice)), h('div', { class: 'acts' }, gateButtons(adviceOf(gateHere()).acts, 'advice')))]
+    : show
     ? [h('div', { class: 'in' },
-        h('div', { class: 'say' }, h('p', {}, show === 'older' ? GATE_TEXT.older : GATE_TEXT.silent), msg),
+        h('div', { class: 'say' }, h('p', {}, show === 'away' ? GATE_TEXT.silent : GATE_TEXT[show]), msg),
         h('div', { class: 'acts' },
-          show === 'older' ? h('a', { class: 'btn', href: href.bridge(), data: { k: 'gate-update' } }, GATE_TEXT.update) : h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
+          show === 'older' ? h('a', { class: 'btn', href: href.bridge(), data: { k: 'gate-update' } }, GATE_TEXT.update) : show === 'unset' ? gateButtons(stop || [], 'note') : h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
             const b = ev.currentTarget
             b.disabled = true; msg.textContent = 'Looking for the bridge…'
             if (!await recheckBridge() && gateBox.contains(b)) { b.disabled = false; msg.textContent = ''; setTimeout(() => { msg.textContent = 'The bridge has not answered yet. Check that it is running; Mote keeps looking.' }); if (document.activeElement === document.body) b.focus() }
           } }, GATE_TEXT.tryAgain),
-          !HOST && h('button', { class: 'btn sec', type: 'button', data: { k: 'gate-without' }, onclick: () => goWithout(show) }, GATE_TEXT.without)))]
+          (!HOST || show === 'unset') && h('button', { class: 'btn sec', type: 'button', data: { k: 'gate-without' }, onclick: () => goWithout(show) }, GATE_TEXT.without)))]
     : []))
   if (!show && noteBox.hidden) { NOTE.size?.disconnect(); document.documentElement.style.removeProperty('--head-h') }
   if (inIt && !show) view.focus({ preventScroll: true })
 }
 function goWithout (what) {
-  confirmBox(GATE_TEXT.without + '?', [h('p', {}, what === 'older' ? GATE_TEXT.withoutOlder : GATE_TEXT.withoutHere)], [{ label: GATE_TEXT.without, padNo: true, run: () => { engine.dropGate(); if (engine.mode !== 'bridge') route() } }])
+  confirmBox(GATE_TEXT.without + '?', [h('p', {}, what === 'older' ? GATE_TEXT.withoutOlder : what === 'unset' ? GATE_TEXT.withoutUnset : GATE_TEXT.withoutHere)], [{ label: GATE_TEXT.without, padNo: true, run: () => { engine.dropGate(); if (engine.mode !== 'bridge') route() } }])
 }
-engine.onGate(drawGateNote)
+/* ---- what the bridge holds back, and the stop by hand (gate.js says what and in which words, this draws it) ---- */
+// Nothing of it is drawn beside a bridge that cannot keep a stop (before 0.11). The buttons are for the person at this
+// computer: no phone presses them (data-pad="no"), and the bridge takes them from this computer alone.
+const GT = { busy: false, said: null, sheet: null } // sheet: draws the mark's open sheet anew
+const gateHere = () => engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null
+const gateClosed = () => closedNow(gateHere())
+const gateRows = () => { const g = gateHere(); const m = gateModel(g); return m ? { rows: builtRows(m.rows), note: m.note } : null }
+const gateRow = k => gateRows()?.rows.find(r => r.k === k)
+// stop and go on share a name, so the keyboard stays on the button when one takes the other's place; not `disabled` meanwhile, for the same reason
+const gateButtons = (acts, at) => builtActs(acts).map((a, i) => {
+  const k = `gate-${at}-${['stop', 'go'].includes(a.id) ? 'stop' : a.id}`
+  const note = at === 'note' || at === 'advice'
+  return h('button', { class: 'btn' + (note ? '' : ' sm') + (i || (['stop', 'off'].includes(a.id) && !note) ? ' sec' : ''), type: 'button', 'aria-disabled': GT.busy ? 'true' : null, data: { k, act: k, pad: 'no' }, onclick: () => gateAct(a.id) }, a.label)
+})
+function gateAct (id) {
+  if (GT.busy) return
+  if (id === 'restart') return askRestart()
+  if (id === 'more') {
+    BR.focus = 'gate-group'
+    if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
+    return
+  }
+  if (id !== 'off') return askGate(id)
+  confirmBox(GATE_TEXT.without + '?', [h('p', {}, GATE_TEXT.withoutBody)], [{ label: GATE_TEXT.without, padNo: true, run: () => askGate('off') }])
+}
+async function askGate (kind) {
+  if (GT.busy) return
+  GT.busy = true; GT.said = null; drawGate()
+  const r = await engine.askGate(kind)
+  GT.busy = false; GT.said = { text: r.unsaved ? '' : r.text, of: gateKey(gateHere()) } // a stop that was not saved is said by the group itself
+  drawGate()
+  if (r.text) return toast(r.text, 'bad')
+  if (kind !== 'hint') toast(kind === 'stop' ? GATE_TEXT.nowStopped : gateClosed()?.text ?? GATE_TEXT.nowOn)
+}
+/** Under "fetching now". */
+function gateLine () {
+  const r = gateRow('stop')
+  return r && h('div', { class: 'nowgate' }, h('p', { class: 'small' }, r.text), gateButtons(r.acts, 'now'))
+}
+/** The group in the settings' tab "network". */
+function gateGroup () {
+  const m = gateRows(); const said = stillSaid(GT.said, gateHere())
+  if (!m?.rows.length) return null
+  return h('fieldset', { class: 'bgroup', id: 'gate-group', tabindex: '-1', data: { pad: 'no' } }, h('legend', {}, 'torrent traffic'),
+    m.rows.map(r => h('div', { class: 'bfield' }, h('span', {}, r.label), h('small', {}, r.text, r.k === 'stop' && [' ', docsLink('more', 'bridge', 'stopping-all-torrent-traffic', 'gate-more')]), r.acts.length > 0 && h('p', {}, gateButtons(r.acts, 'set')))),
+    said && h('p', { class: 'small bad' }, said), m.note && h('p', { class: 'small' }, m.note))
+}
+// The mark's sheet: what holds back, why, and what may be pressed. It follows the bridge while it is open.
+$('#gate-mark').onclick = () => {
+  const head = h('h3', {}); const text = h('p', {}); const acts = h('span', { class: 'acts' })
+  const no = h('button', { class: 'btn sm sec', type: 'button', data: { pad: 'no' }, onclick: () => close() }, 'close')
+  let drawn = null
+  const draw = () => {
+    const mark = markOf(gateHere())
+    if (!mark) return close()
+    const now = JSON.stringify([mark, GT.busy])
+    if (now === drawn) return
+    drawn = now
+    const k = acts.contains(document.activeElement) && document.activeElement.dataset.k
+    setText(head, mark.word); setText(text, mark.text)
+    acts.replaceChildren(no, ...gateButtons(mark.acts, 'sheet'))
+    if (k) (acts.querySelector(`[data-k="${k}"]`) || no).focus()
+  }
+  const close = modal(head, text, h('div', { class: 'foot wraps', data: { pad: 'no' } }, h('a', { class: 'link', href: href.network(), onclick: ev => { ev.preventDefault(); close(); gateAct('more') } }, 'network settings'), acts))
+  GT.sheet = draw
+  head.closest('.dlg').addEventListener('closed', () => { if (GT.sheet === draw) GT.sheet = null })
+  draw()
+}
+function drawGate () {
+  header({ gate: markOf(gateHere()) }); GT.sheet?.()
+  drawGateNote(); drawNow()
+  const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()
+  if (was && now) {
+    const fk = was.contains(document.activeElement) && focusKeyOf(document.activeElement)
+    was.replaceWith(now)
+    if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  } else if (!was !== !now && !typing()) showBridge({ quiet: true })
+}
+engine.onGate(drawGate)
 // The bridge was heard to hold torrents while this browser had some of its own: they were ended, and what played from them ends too.
 engine.whenEnded(hashes => {
   const mine = x => !!x && hashes.includes(x.hash)
@@ -2878,7 +2966,7 @@ function showSection (r, { quiet = false } = {}) {
     case 'files': kids = filesView(items); break
     case 'disk': kids = diskView(); break
     case 'about': kids = frontView(true); break
-    default: kids = homeView(c, items)
+    default: kids = greetHome(() => homeView(c, items))
   }
   if (STRIP.draws === draws) renderSubnav(null)
   view.replaceChildren(...kids.filter(Boolean))
@@ -4493,6 +4581,7 @@ function updateLive () {
       waited: t ? (Date.now() - (t.__t0 || Date.now())) / 1000 : 0,
       mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
       state: liveOf(hash)?.state || cacheTorrent(hash)?.state || null,
+      closed: gateClosed(),
       offline: !navigator.onLine
     })
     V.dot.className = 'dot ' + (line.tone === 'off' ? '' : line.tone)
@@ -4641,7 +4730,7 @@ async function openFile (hash, idx, order) {
     t = await connect(hash)
     if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
     await whenReady(t)
-  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast(err.held ? err.message : 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast(err.held ? err.message : gateClosed()?.text ?? 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   if (gone()) return abandon()
   if (replaced()) return
   const f = t.files[idx]
@@ -5113,6 +5202,7 @@ function factsOf (mine) {
     fallback: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.fallback === true,
     publicTrackers: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.publicTrackers === true,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
+    closed: gateClosed(),
     pieceWait: sv?.waited || 0,
     health: loaderHealth(mine.hash)
   }
@@ -6102,6 +6192,7 @@ function dockFacts () {
     idle: DS.busy ? (now - DS.recvAt) / 1000 : 0,
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
+    closed: gateClosed(),
     ahead: m ? m.ahead : null,
     convert: dc && !o ? { ...dc.fx, want: convWant() } : null
   }
@@ -9277,15 +9368,228 @@ function networkPage () {
     g.id === 'devices' && h('p', { class: 'small' }, 'Who is connected is under ', h('a', { class: 'link', href: href.devices(), data: { k: 'bn-devices' } }, 'devices'), '.'),
     g.fields.map(f => bridgeField(f, f.key === 'lan' ? lan : null)),
     g.id === 'devices' && door)
-  const [left, right] = [['speed', 'devices'], ['peers', 'inout']].map(ids => groups.filter(g => ids.includes(g.id)))
+  const [left, right] = [['speed', 'devices'], ['peers', 'inout']].map(ids => groups.filter(g => ids.includes(g.id)).map(draw))
+  const traffic = gateGroup()
   return [
     h('p', { class: 'small' }, 'How the bridge connects. Saved by the bridge, for every browser paired with it. ', docsLink('what each setting does', 'bridge', 'settings')),
     bridgeBar(info),
-    groups.length > 0 && h('form', { class: 'bset bcols', onsubmit: ev => ev.preventDefault() }, [left, right].map(col => h('div', { class: 'bcol' }, col.map(draw)))),
+    (groups.length > 0 || traffic) && h('form', { class: 'bset bcols', onsubmit: ev => ev.preventDefault() }, [left, [traffic, ...right]].map(col => h('div', { class: 'bcol' }, col))),
     !groups.some(g => g.id === 'devices') && door,
     !groups.some(g => g.fields.some(f => f.key === 'lan')) && lan // no settings to stand under, still open to the network
   ]
 }
+
+/* ---- this mote: what it is for (uses.js decides and words everything) ---- */
+// The tab, the first run and the line on home. Nothing here is a remote's to press (pad-tv.js REFUSED_VIEWS, data-pad="no"),
+// and nothing is sent but by a press.
+// lost: the last read failed; asking: the read under way; paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
+const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false, asking: null }
+const usesAsked = () => readWishes(lib.freshPref(USES_PREF)) // another tab may have changed it
+function useFacts () {
+  if (padOk()) padLoad()
+  return {
+    info: BR.info, share: R.share, nearby: N.data, remotes: R.list, states: R.status, listings: R.listings,
+    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost
+  }
+}
+// Throws when one of the answers did not come: the loaders themselves keep what they had, without a word.
+const readUses = () => (UC.asking ||= readUsesNow().then(() => { UC.lost = false }, e => { UC.lost = true; throw e }).finally(() => { UC.asking = null }))
+async function readUsesNow () {
+  await loadBridgeInfo()
+  const [share, near, remotes] = [R.share, N.data, R.list]
+  await Promise.all([loadShare(), nearbyOn() && loadNearby(), loadRemotes()])
+  if (R.share === share || R.share?.unread || (nearbyOn() && N.data === near) || R.list === remotes) throw new Error('The bridge did not answer.')
+  for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id)
+  UC.read = true
+}
+function showMote ({ quiet = false } = {}) {
+  const r = pageRoute()
+  if (r.view !== 'mote') return
+  if (!quiet) { leaveForPage(r); UC.sig = ''; UC.read = UC.silent = false }
+  document.title = 'this mote · Mote'
+  const head = h('h1', { class: 'display' }, 'this mote')
+  if (engine.mode !== 'bridge') { UC.sig = ''; return view.replaceChildren(head, noBridge('No bridge is connected.'), ...[doorBox()].filter(Boolean)) }
+  if (!usesAsked().asked && !lib.pref(LINE_PREF)) lib.setPref(LINE_PREF, 1) // whoever is here needs no line that leads here
+  UC.timer ||= setInterval(() => {
+    if (pageRoute().view !== 'mote') { clearInterval(UC.timer); UC.timer = null; return }
+    if (!document.hidden && !UC.busy && !BR.restarting) refreshMote()
+  }, 3000)
+  if (!UC.read) {
+    view.replaceChildren(head, h('p', { class: 'quietline' }, 'reading the bridge…'))
+    return refreshMote()
+  }
+  const { asked } = usesAsked(); const facts = useFacts()
+  const m = tabModel(asked, facts); const devs = devices(facts)
+  // words that change (a time, an amount) are changed in place: never a new button under a press, nor the opener of a dialog
+  const sig = JSON.stringify([m.ready, m.fewer, m.rows.map(x => ({ ...x, state: 0, label: 0, words: 0 })), devs.map(d => [d.k, d.name]), asked, UC.busy, BR.missing, BR.gone, BR.restarting, BR.info?.pending])
+  if (quiet && sig === UC.sig) {
+    const swap = (was, now) => { if (was && was.outerHTML !== now.outerHTML) was.replaceWith(now) }
+    for (const x of m.rows) swap(view.querySelector(`[data-use="${x.key}"] .ustate`), useState(x))
+    for (const d of devs) swap(byFocusKey('k:ud:' + d.k)?.previousElementSibling, deviceWords(d))
+    return
+  }
+  if (quiet && !$('#modal').hidden) return // drawn once the dialog is closed, so that the keyboard goes back to what opened it
+  UC.sig = sig
+  const fk = focusKeyOf(document.activeElement); const y = scrollY
+  view.replaceChildren(head, ...(bridgeAway() || [bridgeBar(BR.info), h('div', { class: 'ucols', data: { pad: 'no' } },
+    h('section', { 'aria-labelledby': 'uses-h' },
+      h('h2', { class: 'bh', id: 'uses-h' }, UTEXT.tab),
+      h('div', { class: 'uses', onkeydown: useKeys }, m.rows.map(x => useRow(x, m.ready && !UC.busy, asked))),
+      m.fewer && h('p', { class: 'small' }, UTEXT.fewer),
+      h('p', { class: 'small' }, UTEXT.under[0], h('a', { class: 'link', href: href.network(), data: { k: 'us-net' } }, UTEXT.under[1]), UTEXT.under[2])),
+    h('section', { class: 'upanel', 'aria-labelledby': 'udevs-h' },
+      h('h2', { class: 'bh', id: 'udevs-h' }, UTEXT.devices),
+      devs.length ? h('ul', { class: 'udevs' }, devs.map(d => h('li', {},
+        deviceWords(d),
+        h('button', { class: 'link danger', type: 'button', disabled: UC.busy || UC.lost || null, data: { k: 'ud:' + d.k }, 'aria-label': `Remove ${d.name}`, onclick: () => askRemoval(d) }, 'remove'))))
+        : h('p', { class: 'small' }, UTEXT.none),
+      h('button', { class: 'btn', type: 'button', data: { k: 'us-connect' }, onclick: askConnect }, UTEXT.connect),
+      h('p', { class: 'small' }, UTEXT.connectNote)))]).filter(Boolean))
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  if (quiet) scrollTo(0, y)
+}
+function refreshMote () {
+  return readUses().then(() => showMote({ quiet: true }), () => {
+    if (UC.read) return showMote({ quiet: true }) // it says that the bridge does not answer; asked again in a moment
+    if (UC.silent) return
+    UC.silent = true
+    bridgeSilent('mote', h('h1', { class: 'display' }, 'this mote'))
+  })
+}
+const useState = x => h('p', { class: 'ustate ' + x.state, id: `use-${x.key}-s` }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[x.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, x.label), ' ', x.words)
+const deviceWords = d => h('div', {}, h('b', {}, h('span', { class: 'dot ' + d.dot, 'aria-hidden': 'true' }), d.name), h('span', {}, d.text))
+function useRow (x, ready, asked) {
+  const id = 'use-' + x.key
+  const at = switchAt(x.setting)
+  return h('div', { class: 'use' + (x.ticked || x.fixed ? '' : ' off'), data: { use: x.key } },
+    x.fixed ? h('span', {}) : h('input', { type: 'checkbox', id, checked: x.ticked || null, disabled: !ready || null, 'aria-describedby': (x.opens ? id + '-o ' : '') + id + '-s', data: { k: id }, onclick: ev => { ev.preventDefault(); askUse(x.key, !x.ticked, asked) } }),
+    h('div', {},
+      h(x.fixed ? 'b' : 'label', x.fixed ? {} : { for: id }, x.name),
+      !x.fixed && h('p', {}, x.does),
+      x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
+      useState(x),
+      (x.action || x.setting) && h('p', { class: 'uact' },
+        x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: () => doUses(x.action.requests) }, x.action.label),
+        x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')))))
+}
+// Up and down go from tick to tick, as in a list; Tab still reaches everything.
+function useKeys (ev) {
+  const d = { ArrowDown: 1, ArrowUp: -1 }[ev.key]
+  if (!d || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+  const all = [...ev.currentTarget.querySelectorAll('input:not(:disabled)')]
+  const at = all.indexOf(ev.target)
+  if (at < 0) return
+  ev.preventDefault(); ev.stopPropagation()
+  all[at + d]?.focus()
+}
+const askLines = (ask, run, danger = false) => confirmBox(ask.title, ask.lines.map(t => h('p', {}, t)), [{ label: ask.yes, danger, padNo: true, run }])
+function askUse (key, on, asked) {
+  const p = !UC.busy && press(key, on, asked, useFacts())
+  if (!p) return
+  if (p.ask) return askLines(p.ask, () => doUses(p.requests, p.wishes))
+  doUses(p.requests, p.wishes).then(done => { if (done && p.keeps.length) toast(p.keeps.join(' ')) })
+}
+function askRemoval (d) {
+  askLines({ ...removal(d), yes: 'remove' }, () => busyUses(async () => {
+    if (d.pad) {
+      if (!await padUpdate(r => dropPad(r, d.pad))) return
+      PAD.host?.sessions().find(s => s.id === d.pad)?.send({ t: 'no', why: 'gone' })
+      PAD.host?.kick(d.pad); padHostSync()
+      return
+    }
+    if (d.pid) await N.reads.after(engine.nearby.unpair(d.pid))
+    if (d.rid) { await engine.remotes.remove(d.rid); R.listings.delete(d.rid); R.status.delete(d.rid); R.last.delete(d.rid) }
+    await refreshCache()
+  }), true)
+}
+function askConnect () {
+  const go = tab => () => { location.hash = href.devices(tab) }
+  confirmBox(UTEXT.connect, [h('p', {}, UTEXT.connectAsk)], [
+    { label: UTEXT.connectMote, padNo: true, run: go('sharing') }, { label: UTEXT.connectPad, padNo: true, run: go('remotes') }])
+}
+const USE_IO = {
+  settings: async body => {
+    BR.info = await engine.saveBridgeSettings(body)
+    if ('meet' in body) meetSaved(BR.info)
+    if ('fromMotes' in body) healthInfo(BR.info)
+  },
+  share: async body => { R.share = await R.shares.after(engine.share.set(body)) },
+  stream: async (pid, on) => { N.data = checkNearby(await N.reads.after(engine.nearby.stream(pid, on))) }
+}
+// One change at a time, then everything is read again: also after a failure, so the rows show what is.
+async function busyUses (change) {
+  if (UC.busy) return false
+  const fk = focusKeyOf(document.activeElement) // a disabled control lets go of the keyboard
+  UC.busy = true; showMote({ quiet: true })
+  let done = false
+  try { await change(); done = true } catch (e) { toast(e.message || 'not saved', 'bad') }
+  await readUses().catch(() => {})
+  UC.busy = false; showMote({ quiet: true })
+  if (fk && pageRoute().view === 'mote' && [document.body, view, null].includes(document.activeElement)) byFocusKey(fk)?.focus({ preventScroll: true })
+  return done
+}
+// wishes: the ticks afterwards, saved only once the bridge did its part
+const doUses = (requests, wishes) => busyUses(async () => {
+  await sendUses(requests, USE_IO)
+  if (wishes) lib.setPref(USES_PREF, writeWishes(wishes))
+})
+
+// Home: the first run in its place, or one line above it, or neither (uses.js greet).
+function greetHome (draw) {
+  const is = greet({
+    bridge: engine.mode === 'bridge' && nearbyKnown(), asked: usesAsked().asked, seen: !!lib.pref(LINE_PREF) || !!lib.status().readOnly, lan: overLan(location), app: !!HOST,
+    paired: UC.paired, empty: nothingHere(), kept: C.state?.library?.items > 0 || C.state?.library?.tombstones > 0, facts: UC.facts
+  })
+  if (is === 'wait') readFirst()
+  if (is === 'screen') return firstRun()
+  const kids = draw()
+  return is === 'line' ? [homeLine(), ...kids] : kids
+}
+async function readFirst () {
+  if (UC.reading) return
+  UC.reading = true
+  if (padOk()) padLoad()
+  const read = await readAll({ info: engine.bridgeInfo, share: engine.share.get, nearby: async () => checkNearby(await engine.nearby.get()), remotes: engine.remotes.list })
+  UC.facts = { ...read, pads: PAD.rec?.pads || [] }
+  UC.reading = false
+  if (pageRoute().view === 'home') refreshSection()
+}
+const homeLine = () => h('p', { class: 'notice bridgebar wide', data: { pad: 'no' } }, UTEXT.line, ' ',
+  h('a', { class: 'link', href: href.mote(), data: { k: 'ul-go' }, onclick: () => lib.setPref(LINE_PREF, 1) }, UTEXT.lineLink), ' · ',
+  h('button', { class: 'link', type: 'button', data: { k: 'ul-no' }, onclick: () => { lib.setPref(LINE_PREF, 1); refreshSection(true); view.focus({ preventScroll: true }) } }, UTEXT.notNow))
+function firstRun () {
+  const off = UC.busy || null
+  return [h('div', { class: 'ufirst', data: { pad: 'no' } },
+    h('h1', { class: 'display' }, UTEXT.title), h('p', { class: 'ulead' }, UTEXT.lead),
+    h('div', { class: 'uses', onkeydown: useKeys }, firstRows(UC.facts).map(x => {
+      const id = 'first-' + x.key; const on = UC.pick.includes(x.key)
+      return h('div', { class: 'use' + (on ? '' : ' off'), data: { use: x.key } },
+        h('input', { type: 'checkbox', id, checked: on || null, disabled: off, 'aria-describedby': id + '-d', data: { k: id }, onchange: ev => { UC.pick = pickUse(UC.pick, x.key, ev.target.checked); drawPicks() } }),
+        h('div', {}, h('label', { for: id }, x.name), h('div', { id: id + '-d' }, h('p', {}, x.does), h('p', { class: 'opens' }, x.opens))),
+        h('span', { class: 'utag' }, x.tag))
+    })),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn', type: 'button', disabled: off, data: { k: 'uf-start' }, onclick: () => startUses(false) }, UTEXT.start),
+      h('button', { class: 'btn sec', type: 'button', disabled: off, data: { k: 'uf-connect' }, onclick: () => startUses(true) }, UTEXT.startConnect),
+      h('button', { class: 'link', type: 'button', disabled: off, data: { k: 'uf-no' }, onclick: () => { lib.setPref(USES_PREF, writeWishes([])); leaveFirst() } }, UTEXT.notNow),
+      h('span', { class: 'small' }, UTEXT.later)))]
+}
+function drawPicks () {
+  for (const el of view.querySelectorAll('.ufirst .use')) { const on = UC.pick.includes(el.dataset.use); el.querySelector('input').checked = on; el.classList.toggle('off', !on) }
+}
+async function startUses (connect) {
+  if (UC.busy) return
+  const p = startPlan(UC.pick, { ...UC.facts, now: 0 })
+  UC.busy = true; refreshSection(true)
+  try {
+    await sendUses(p.requests, USE_IO)
+    lib.setPref(USES_PREF, writeWishes(p.wishes))
+  } catch (e) { UC.busy = false; toast(e.message || 'not saved', 'bad'); return refreshSection(true) }
+  UC.busy = false
+  leaveFirst()
+  if (connect) askConnect()
+}
+function leaveFirst () { refreshSection(true); scrollTo(0, 0); view.focus({ preventScroll: true }) }
 
 /* The bridge setting about plugins, drawn in the plugins tab and only while a bridge offers it. In a box of its own:
    the bridge answers later than the page is drawn, and a redraw of it all would lose what is typed above. */
@@ -9597,7 +9901,7 @@ setInterval(() => {
   if (!remotesOn()) return
   const r = pageRoute()
   for (const x of R.list) {
-    const watching = r.view === 'bridges' || (r.view === 'on' && r.id === x.id) || SRC.filter === x.id
+    const watching = r.view === 'bridges' || r.view === 'mote' || (r.view === 'on' && r.id === x.id) || SRC.filter === x.id
     if (pollDue({ now: Date.now(), last: R.last.get(x.id) || 0, visible: !document.hidden, watching, busy: !!backgroundHold() })) askListing(x.id)
   }
 }, 3000)

@@ -10,7 +10,7 @@ import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 import { HOST, HOST_TEXT } from './host.js'
 import { refuses as refusesPage } from './oldbridge.js'
 import { isPairing } from './pairlink.js'
-import { gateMemory, GATE_KEY } from './gate.js'
+import { gateMemory, gateWatch, gateOf, holdSeen, askBody, askFailed, wasDone, GATE_KEY } from './gate.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
@@ -105,20 +105,30 @@ export const keepGate = () => { gate.keep(); gateMoved() }
 export const dropGate = () => { gate.drop(); gateMoved() }
 let older = false // the last whole /state came with no `gate` at all, and nothing else said one: a bridge from before it, which goes direct
 let told = false // this connection's bridge has said something of a gate
+let unset = false // the connected bridge holds nothing, and says that nothing was ever set in it
 let connection = 0
+// The whole gate of the connected bridge, for what the page shows of it: asked for only when the stream says it is another one.
+const watch = gateWatch({ ask: () => call('/gate'), moved: gateMoved })
+export const gateNow = watch.now
 function setOlder (now) { if (now === older) return; older = now; if (gate.on()) gateMoved() }
+const isPaired = () => !!HOST || liveToken() === savedNow()?.token
 function hearGate (raw) {
   if (raw === undefined) return
   told = true; setOlder(false)
-  if ((HOST || liveToken() === savedNow()?.token) && gate.hear(raw)) gateMoved()
+  const says = holdSeen(raw); const was = unset
+  if (says !== 'keep') unset = says === 'unset'
+  if (was !== unset && gate.on()) gateMoved()
+  if (isPaired() && gate.hear(raw)) gateMoved()
 }
 export const knowsNoGate = () => older
+export const neverSet = () => unset && isPaired() // a tab still on another bridge does not ask about this browser's mark
 const withGate = path => async init => {
-  const base = cfg?.base; const mine = connection
+  const base = cfg?.base; const mine = connection; const take = watch.begin()
   const got = await call(path, init)
   if (cfg?.base !== base || mine !== connection) return got // what the connection before said is not this one's
   hearGate(got?.gate)
-  if (path === '/state' && !told && Array.isArray(got?.torrents)) setOlder(true)
+  if (path === '/bridge') take(got?.gate); else watch.short(got?.gate)
+  if (path === '/state' && !told && Array.isArray(got?.torrents)) { watch.lost(); setOlder(true) } // nothing the bridge before it said holds here
   return got
 }
 globalThis.addEventListener?.('storage', e => { if (e.key === GATE_KEY || e.key === null) gateMoved() }) // another tab heard it, or let it go
@@ -201,18 +211,19 @@ export function probe (ms = FIRST_MS, may = () => true) {
       es.onopen = () => {
         clearTimeout(timer)
         if (first) {
-          if (settled) { if (events === es) { connection++; told = false } return } // the browser opened it again by itself: perhaps another bridge by now
+          if (settled) { if (events === es) { connection++; told = unset = false; watch.again() } return } // the browser opened it again by itself: perhaps another bridge by now
           if (!may()) return fail()
         }
         settled = true
         if (events && events !== es) events.close()
         events = es
         tries = 0
-        connection++; told = false; if (cfg?.base !== base) older = false // the same address: it stays until this connection has answered, so that the change is told
+        connection++; told = unset = false; if (cfg?.base !== base) { older = false; watch.lost() } else watch.again() // the same address: it stays until this connection has answered, so that the change is told
         resting = false
         reopen = () => open(false)
         cfg = { base, alive: true }
         tellNet(null)
+        if (watch.now()) gateMoved()
         resolve(true)
       }
       es.onerror = () => {
@@ -220,6 +231,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         if (!settled && first) return fail()
         if (events !== es) { es.close(); return } // replaced, or never took over
         cfg.alive = false
+        if (watch.now()) gateMoved()
         for (const fn of askListeners) fn(0)
         tellNet(null)
         for (const t of torrents.values()) t.emit('bridge-lost')
@@ -231,8 +243,9 @@ export function probe (ms = FIRST_MS, may = () => true) {
       }
       es.onmessage = ev => {
         if (events !== es) return
-        if (cfg && !cfg.alive) { cfg.alive = true; tellNet(null) }
+        if (cfg && !cfg.alive) { cfg.alive = true; if (watch.now()) gateMoved(); tellNet(null) }
         let all; try { all = JSON.parse(ev.data) } catch { return }
+        if (!told && !('_gate' in all) && !('gate' in all)) watch.lost() // an older bridge by now: what the one before it said holds no more
         latest.clear()
         for (const [hash, s] of Object.entries(all)) {
           if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
@@ -240,7 +253,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
           if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
           if (hash === '_net') { tellNet(s); continue }
-          if (hash === '_gate' || hash === 'gate') { hearGate(s); continue }
+          if (hash === '_gate' || hash === 'gate') { hearGate(s); watch.short(s); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
           t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
@@ -403,6 +416,26 @@ export const addTrackers = magnet => post(magnet, false, '?trackers=1').then(() 
 // This bridge: version, uptime, traffic, directories and settings (404 from bridges before 0.5).
 const askInfo = withGate('/bridge')
 export const info = () => askInfo()
+/**
+ * A change of the gate. kind: as in gate.js askBody. What the bridge answers is the gate from then on; when it does not do it, or says
+ * nothing, the gate is read afresh, so that nobody has to guess. -> { text, unsaved }: '' when it was done (gate.js askFailed).
+ */
+export async function askGate (kind) {
+  const mine = connection; const take = watch.begin()
+  const heard = got => { if (mine === connection) { hearGate(got); take(got) } return got }
+  try {
+    const got = await call('/gate', json(askBody(kind).body))
+    if (!wasDone(kind, gateOf({ gate: got }))) throw new Error('') // an answer that does not say it was done is no better than none
+    heard(got); return { text: '', unsaved: false }
+  } catch (e) {
+    let code = ''; try { code = JSON.parse(e.message).error } catch { /* no word of the bridge's */ }
+    const again = watch.begin(); let got = null
+    try { got = await call('/gate'); if (mine === connection) { hearGate(got); again(got) } } catch { /* it does not answer */ }
+    const r = askFailed(kind, { code, gate: gateOf({ gate: got }) })
+    if (r.unsaved && mine === connection) watch.unsaved()
+    return r
+  }
+}
 export const saveSettings = patch => call('/settings', json(patch))
 export const restart = () => call('/restart', { method: 'POST' })
 export const quit = () => call('/quit', { method: 'POST' })
