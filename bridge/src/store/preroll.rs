@@ -108,7 +108,7 @@ fn picked_all(app: &App) -> Vec<(String, usize)> {
 pub(super) fn pick_now(app: &App) -> Vec<(String, usize)> {
     let t = now();
     let level = *app.level.borrow();
-    if !downloads::preroll_allowed(level, app.quiet.load(Ordering::SeqCst), disk_full(app)) {
+    if !downloads::preroll_allowed(level, app.stopped(), disk_full(app)) {
         return Vec::new();
     }
     let files = app.viewers.lock().unwrap().next_files(t);

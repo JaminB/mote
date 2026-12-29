@@ -1065,7 +1065,7 @@ mod tests {
         pause_all(&app).await;
         let need = reload_of(&app, h, &[own.into()]);
         assert_eq!(need, crate::trackers::Reload::Gain, "one is due");
-        assert!(!refresh_trackers(&app).await);
+        assert!(!refresh_trackers(&app, crate::trackers::At::Upkeep).await);
         assert!(reload_refused(&app, h.clone(), None).await.is_err());
         assert!(in_session(&app, id));
         app.session.stop().await;
