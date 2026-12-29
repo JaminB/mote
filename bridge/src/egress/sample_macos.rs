@@ -11,9 +11,9 @@ pub fn ifaces() -> Option<Vec<IfaceNow>> {
 }
 
 /// The name is all it says. Cable and Wi-Fi are both `en`, so they are "other", and a mesh is a tunnel like any
-/// other: only its address, from the block such nets use, tells it.
+/// other: only its address, from the block such nets use, tells it. PPP may be a VPN or the dialled internet itself.
 fn kind(name: &str, v4: &[Ipv4Addr]) -> Kind {
-    let tunnels = ["utun", "ipsec", "ppp", "tun", "tap"];
+    let tunnels = ["utun", "ipsec", "tun", "tap"];
     if !tunnels.iter().any(|t| name.starts_with(t)) {
         return Kind::Other;
     }
@@ -48,6 +48,7 @@ mod tests {
         assert_eq!(kind("utun4", &[]), Kind::Tunnel);
         assert_eq!(kind("utun4", &cgnat), Kind::Mesh);
         assert_eq!(kind("ipsec0", &other), Kind::Tunnel);
+        assert_eq!(kind("ppp0", &other), Kind::Other);
         for name in ["en0", "lo0", "bridge0", "awdl0"] {
             assert_eq!(kind(name, &cgnat), Kind::Other);
         }

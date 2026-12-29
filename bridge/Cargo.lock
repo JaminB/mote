@@ -1698,6 +1698,7 @@ dependencies = [
  "axum",
  "crc32fast",
  "flate2",
+ "hyper-util",
  "libc",
  "librqbit",
  "miniz_oxide",

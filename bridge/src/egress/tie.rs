@@ -1,5 +1,4 @@
 // Tying a socket to one network adapter, or to its address.
-#![allow(dead_code)] // until the watch looks
 
 /// IPv4 only, as everything under a hold. The caller has bound it to the adapter's address before: only both together
 /// held on every system (a number goes to the very next adapter, and an address alone leaks on Linux). `name` and `index`
