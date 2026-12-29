@@ -133,6 +133,13 @@ const BRIDGE_ERRORS = {
   504: 'the site did not answer in time'
 }
 
+// A signal that ends with either. `any` leaves nothing behind on `mine`, which lives as long as the page; browsers without it keep a listener per request.
+function either (mine, outer) {
+  if (AbortSignal.any) return AbortSignal.any(outer ? [mine, outer] : [mine])
+  const ctl = new AbortController()
+  for (const s of [mine, outer]) if (s?.aborted) ctl.abort(s.reason); else s?.addEventListener('abort', () => ctl.abort(s.reason), { once: true })
+  return ctl.signal
+}
 /**
  * What this browser asks by itself for plugins (their requests, their pictures, repositories): never past a hold (gate.js).
  * known(): waits until the bridge has said whether it has one, if it can; may(): asked right before the request.
@@ -145,10 +152,8 @@ export function directSender ({ known = async () => {}, may, fetch }) {
     async send (url, init = {}) {
       await known()
       if (!may()) throw heldBack()
-      const mine = now.signal; const outer = init.signal; const ctl = new AbortController()
-      const pass = s => { if (s?.aborted) ctl.abort(s.reason); else s?.addEventListener('abort', () => ctl.abort(s.reason), { once: true }) }
-      pass(mine); pass(outer)
-      return fetch(url, { ...init, signal: ctl.signal }).catch(e => { throw mine.aborted ? mine.reason : e })
+      const mine = now.signal
+      return fetch(url, { ...init, signal: either(mine, init.signal) }).catch(e => { throw mine.aborted ? mine.reason : e })
     },
     end () { const was = now; now = new AbortController(); was.abort(heldBack()) }
   }

@@ -99,7 +99,7 @@ export const onGate = fn => { gateListeners.add(fn); return () => gateListeners.
 export const held = gate.on
 export const keepGate = () => { gate.keep(); gateMoved() }
 export const dropGate = () => { gate.drop(); gateMoved() }
-let older = false // a whole /state of this connection came with no `gate` at all, and nothing else said one: a bridge from before it, which goes direct
+let older = false // the last whole /state came with no `gate` at all, and nothing else said one: a bridge from before it, which goes direct
 let told = false // this connection's bridge has said something of a gate
 let connection = 0
 function setOlder (now) { if (now === older) return; older = now; if (gate.on()) gateMoved() }
@@ -196,12 +196,15 @@ export function probe (ms = FIRST_MS, may = () => true) {
       if (first) looking = () => { clearTimeout(timer); if (!settled) fail() }
       es.onopen = () => {
         clearTimeout(timer)
-        if (first) { if (settled) return; if (!may()) return fail() }
+        if (first) {
+          if (settled) { if (events === es) { connection++; told = false } return } // the browser opened it again by itself: perhaps another bridge by now
+          if (!may()) return fail()
+        }
         settled = true
         if (events && events !== es) events.close()
         events = es
         tries = 0
-        connection++; older = told = false // perhaps another bridge by now
+        connection++; told = false; if (cfg?.base !== base) older = false // the same address: it stays until this connection has answered, so that the change is told
         resting = false
         reopen = () => open(false)
         cfg = { base, alive: true }

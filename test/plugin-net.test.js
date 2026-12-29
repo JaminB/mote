@@ -198,6 +198,14 @@ describe('what the browser itself asks for plugins', () => {
     const d = directSender({ known: async () => { held = true }, may: () => !held, fetch })
     await expect(d.send('https://archive.org/')).rejects.toMatchObject({ held: true, message: HELD_BACK }); expect(fetch).not.toHaveBeenCalled()
   })
+  it('leaves nothing on the page\'s own signal, and works where AbortSignal.any is missing', async () => {
+    const add = vi.spyOn(AbortSignal.prototype, 'addEventListener'); const any = AbortSignal.any
+    try {
+      const d = directSender({ may: () => true, fetch: async () => new Response('x') }); await d.send('https://archive.org/', { signal: new AbortController().signal }); expect(add).not.toHaveBeenCalled()
+      AbortSignal.any = undefined; const old = directSender({ may: () => true, fetch: hang }); const got = old.send('https://archive.org/').catch(e => e); await Promise.resolve(); old.end(); expect(await got).toMatchObject({ held: true })
+      const c = new AbortController(); c.abort(new Error('mine')); expect((await old.send('https://archive.org/', { signal: c.signal }).catch(e => e)).message).toBe('mine')
+    } finally { AbortSignal.any = any; add.mockRestore() }
+  })
   it('a hold ends what is under way, and says why; the next one starts afresh', async () => {
     const d = directSender({ may: () => true, fetch: hang })
     const a = send(req(), HOSTS, { fetch: d.send }).catch(e => e); const b = d.send('https://archive.org/x').catch(e => e); await Promise.resolve()

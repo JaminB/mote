@@ -235,9 +235,23 @@ describe('whose answer counts, and what is remembered of it', () => {
     let look = bridge.probe(); made.at(-1).onopen(); await look; made[0] = made.at(-1)
     answer = { settings: {} }; await bridge.info(); expect(bridge.knowsNoGate()).toBe(false)
     answer = { torrents: [] }; await bridge.state(); expect([bridge.knowsNoGate(), bridge.held(), moved]).toEqual([true, true, 1]); await bridge.state(); expect(moved).toBe(1)
+    made.at(-1).onmessage({ data: '{"_gate":{}}' }); expect(bridge.knowsNoGate()).toBe(false)
     const late = bridge.state(); look = bridge.probe(); made.at(-1).onopen(); await look; await late; expect(bridge.knowsNoGate()).toBe(false) // an answer of the connection before says nothing of this one
     await bridge.state(); expect(bridge.knowsNoGate()).toBe(true); made.at(-1).onmessage({ data: '{"_gate":{}}' }); expect(bridge.knowsNoGate()).toBe(false)
     answer = { torrents: [], gate: { way: 'vpn', why: null, n: 1 } }; await bridge.state(); expect(bridge.knowsNoGate()).toBe(false)
+  })
+  it('the bridge is updated while the page is open: a new stream, and the page is told that it is older no more', async () => {
+    store.set(GATE_KEY, '1'); answer = { torrents: [] }; await bridge.state(); expect([bridge.knowsNoGate(), moved]).toEqual([true, 1])
+    const look = bridge.probe(); made.at(-1).onopen(); await look; expect([bridge.knowsNoGate(), moved]).toEqual([true, 1]) // not before it has answered
+    made.at(-1).onmessage({ data: JSON.stringify({ _gate: HELD }) }); expect([bridge.knowsNoGate(), bridge.held(), moved]).toEqual([false, true, 2])
+  })
+  it('an older bridge answers on a stream the browser opened again by itself: the page is told', async () => {
+    says({ _gate: HELD }); expect(moved).toBe(1); answer = { torrents: [] }; await bridge.state(); expect([bridge.knowsNoGate(), moved]).toEqual([false, 1])
+    made[0].onerror(); made[0].onopen(); await bridge.state(); expect([bridge.knowsNoGate(), bridge.held(), moved]).toEqual([true, true, 2])
+  })
+  it('another address starts afresh', async () => {
+    store.set(GATE_KEY, '1'); answer = { torrents: [] }; await bridge.state(); expect(bridge.knowsNoGate()).toBe(true)
+    bridge.pair(other.port, other.token); const look = bridge.probe(); made.at(-1).onopen(); await look; expect(bridge.knowsNoGate()).toBe(false)
   })
   it('a tab that is still on another bridge does not count', () => {
     store.set('mote:bridge', JSON.stringify(other)); says({ _gate: HELD }); expect(bridge.held()).toBe(false)
