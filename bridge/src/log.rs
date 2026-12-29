@@ -543,7 +543,7 @@ const HIDDEN: &str = "[redacted]";
 /// `#b=<port>.<token>` loses both. Any other run of 32 or more hex digits (the token, a link key, a
 /// ticket, a pair's secret) goes, also glued to letters, except 40 standing alone (an info-hash).
 /// Every secret the bridge makes is hex: a secret in another format must extend this. One that somebody typed (a
-/// proxy's login) is told with `hide`.
+/// proxy's login) is told with `hide` and `hide_name`.
 pub fn redact(text: &str) -> String {
     // hidden texts last: one taken out of an address before would keep `urls` from knowing it
     without_hidden(&by_form(text))
@@ -564,14 +564,26 @@ struct Secret {
     held: std::sync::Weak<()>,
     /// As it is, and as an address or a quoted text writes it.
     forms: Vec<String>,
+    /// Only where it stands alone.
+    alone: bool,
 }
 
 static SECRETS: Mutex<Vec<Secret>> = Mutex::new(Vec::new());
 /// So many that nobody holds any more stay hidden as well: a line about one can come late.
 const LET_GO: usize = 32;
 
-/// Take `text` out of every line from now on.
+/// Take a password out of every line from now on. One under 4 characters only where it stands alone, or it would eat
+/// half the log.
 pub fn hide(text: &str) -> Hidden {
+    hide_by(text, text.chars().count() < 4)
+}
+
+/// The same for a user name, which may be a common word: only where it stands alone, whatever its length.
+pub fn hide_name(text: &str) -> Hidden {
+    hide_by(text, true)
+}
+
+fn hide_by(text: &str, alone: bool) -> Hidden {
     let encoded = |keep: fn(u8) -> bool| -> String {
         let one = |b: u8| match keep(b) {
             true => char::from(b).to_string(),
@@ -597,42 +609,59 @@ pub fn hide(text: &str) -> Hidden {
     forms.retain(|f| !f.is_empty());
     let mut all = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
     // a file read again and again tells the same one each time: it must not push the others out
-    if let Some(s) = all.iter_mut().find(|s| s.forms == forms) {
+    if let Some(s) = all
+        .iter_mut()
+        .find(|s| s.alone == alone && s.forms == forms)
+    {
         let mark = s.held.upgrade().unwrap_or_default();
         s.held = std::sync::Arc::downgrade(&mark);
         return Hidden(mark);
     }
     let mark = std::sync::Arc::new(());
-    let gone = all.iter().filter(|s| s.held.strong_count() == 0).count();
-    if gone > LET_GO {
-        let first = all.iter().position(|s| s.held.strong_count() == 0);
-        first.map(|i| all.remove(i));
+    let gone = |all: &[Secret]| all.iter().filter(|s| s.held.strong_count() == 0).count();
+    while gone(&all) > LET_GO {
+        let Some(i) = all.iter().position(|s| s.held.strong_count() == 0) else {
+            break;
+        };
+        all.remove(i);
     }
     all.push(Secret {
         held: std::sync::Arc::downgrade(&mark),
         forms,
+        alone,
     });
     Hidden(mark)
 }
 
-/// A text under 4 characters goes only where it stands alone, or it would eat half the log.
+/// Is what stands at `a..b` no part of a longer word, name (`mote-bridge`, `mote.watch`) or scheme (`http://`)?
+fn stands_alone(text: &str, a: usize, b: usize) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let part = |c: &mut dyn Iterator<Item = char>| {
+        let first = c.next();
+        word(first) || (matches!(first, Some('-' | '.')) && word(c.next()))
+    };
+    !part(&mut text[..a].chars().rev())
+        && !part(&mut text[b..].chars())
+        && !text[b..].starts_with("://")
+}
+
 fn without_hidden(text: &str) -> String {
     let all = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut forms: Vec<&String> = all.iter().flat_map(|s| &s.forms).collect();
+    let mut each: Vec<(&String, bool)> = all
+        .iter()
+        .flat_map(|s| s.forms.iter().map(|f| (f, s.alone)))
+        .collect();
     // one may lie inside another
-    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    each.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
     let mut out = text.to_string();
-    for f in forms {
-        if f.chars().count() >= 4 {
+    for (f, alone) in each {
+        if !alone {
             out = out.replace(f.as_str(), HIDDEN);
             continue;
         }
         let (mut done, mut from) = (String::new(), 0);
         for (i, _) in out.match_indices(f.as_str()) {
-            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-            let alone =
-                !word(out[..i].chars().next_back()) && !word(out[i + f.len()..].chars().next());
-            if alone {
+            if stands_alone(&out, i, i + f.len()) {
                 done += &out[from..i];
                 done += HIDDEN;
                 from = i + f.len();
@@ -1465,6 +1494,28 @@ mod tests {
     }
 
     #[test]
+    fn a_user_name_goes_only_where_it_stands_alone() {
+        let _held = hide_name("Nn8word");
+        for (line, want) in [
+            ("login Nn8word refused", "login [redacted] refused"),
+            ("as Nn8word.", "as [redacted]."),
+            ("Nn8word: no", "[redacted]: no"),
+            ("(user=Nn8word)", "(user=[redacted])"),
+            ("say \"Nn8word\"", "say \"[redacted]\""),
+            ("//Nn8word:pw@h", "//[redacted]:pw@h"),
+            ("Nn8words", "Nn8words"),
+            ("aNn8word", "aNn8word"),
+            ("Nn8word-bridge", "Nn8word-bridge"),
+            ("the-Nn8word", "the-Nn8word"),
+            ("Nn8word.watch", "Nn8word.watch"),
+            ("Nn8word_x", "Nn8word_x"),
+        ] {
+            assert_eq!(redact(line), want);
+        }
+        assert_eq!(without_hidden("Nn8word://x"), "Nn8word://x");
+    }
+
+    #[test]
     fn hidden_texts_that_nobody_holds_make_room() {
         let held = hide("Vv-held-0");
         drop(hide("Vv-first"));
@@ -1477,6 +1528,17 @@ mod tests {
         }
         assert_eq!(redact("Vv-held-0 Vv-gone-99-"), "[redacted] [redacted]");
         assert_eq!(redact("Vv-gone-0-"), "Vv-gone-0-");
+        // many let go at once
+        let many: Vec<Hidden> = (0..200).map(|i| hide(&format!("Vv-many-{i}-"))).collect();
+        drop(many);
+        hide("Vv-one-more");
+        let all = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+        let left = all
+            .iter()
+            .filter(|s| s.forms[0].starts_with("Vv-many"))
+            .count();
+        assert!(left <= LET_GO, "{left}");
+        drop(all);
         drop(held);
     }
 

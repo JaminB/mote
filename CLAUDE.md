@@ -197,9 +197,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. A fifth kind is built and no route reaches it yet: the gate's record
    (`egress/record.rs`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
-   the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json`, with the empty
-   `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, or is gone
-   while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
+   the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json` (on Windows both have the directory's own rights), with the empty
+   `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
+   or holds nothing while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -562,6 +562,8 @@ js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/oldbridge.js  at mote.watch, a bridge from before 0.10.1 (it answers the old address only) told from no bridge, and the words (tested)
 js/door.js      the door from the page's side: who may ask, asking the three ports, one press, what an answer means, coming back
                 after a new pairing, when the notice counts as seen, the words. Imported by app.js alone, never by remote/ (tested)
+js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, from 0.11 on: a VPN it holds to, a proxy, the stop by hand), checked;
+                what may be shown and pressed for it, what the browser itself may do beside it, all its words, the bodies of its requests (tested)
 js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
@@ -613,8 +615,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 egress/ one gate for all traffic, built up in steps and not in use yet: rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), record.rs (what the owner
-                asked for: gate.json and gate.held, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine is made with), clock.rs (a clock
-                that counts sleep, the only one read there), the others hold a comment that says what comes there
+                asked for: gate.json and gate.held, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine
+                is made with), clock.rs (a clock that counts sleep, the only one read there), socks.rs (the SOCKS5 client over a stream it is given,
+                opening none; its fake proxy for tests, `testkit`; tested), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
@@ -729,7 +732,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `gate`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -2239,7 +2242,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
   Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters
   too; 40 only standing alone or written `0x…`, an info-hash): a secret in another format must extend `redact`. What somebody typed (a proxy's login)
-  is told to it with `log::hide`, and then goes from every line, whatever it looks like. Not caught: a passkey
+  is told to it with `log::hide`, and then goes from every line, whatever it looks like
+  (a password under 4 characters, and with `hide_name` a user name, only where it stands alone); `elogln!` prints to the console before that. Not caught: a passkey
   in a tracker written without its scheme, or in a `Debug`-printed `Url`. A peer's address (from 0.8.0, before the
   tag): librqbit's lines go through `log::addresses` (an IPv4 `a.b.c.d[:port]`, exactly four dotted numbers that make an
   address, and a bracketed or plain IPv6 one become `[address]`; a version such as `0.8.0` stays), and its fields

@@ -212,6 +212,7 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
             "timespec",
         ],
     ),
+    ("egress/record.rs", &["MoveFileExW"]),
     ("hello.rs", &["setsockopt"]),
     ("lib.rs", &["RLIMIT_NOFILE", "getrlimit", "rlimit"]),
     (

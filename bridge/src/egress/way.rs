@@ -429,11 +429,7 @@ mod tests {
     }
 
     fn set(stop: bool, hold: Hold) -> Loaded {
-        Loaded::Set(Record {
-            stop,
-            hold,
-            hint: false,
-        })
+        Loaded::Set(Record { stop, hold })
     }
 
     fn vpn() -> Hold {
