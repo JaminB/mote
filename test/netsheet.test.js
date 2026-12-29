@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { h as make, doc } from './fakedom.js'
-import { NETSET_TEXT as T, netsOf, readNets, signInModel, firstKind, loginBody, outcomeOf, netError, sumWords } from '../js/netsettings.js'
+import { NETSET_TEXT as T, netsOf, netRow, readNets, signInModel, beginWith, olderOf, loginBody, outcomeOf, netError, sumWords } from '../js/netsettings.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
 import { createNetworkBridge } from './network-bridge.js'
 
@@ -17,15 +17,17 @@ function h (tag, props, ...kids) {
 }
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
 
-function sheet ({ id = 'example', before = null, get = null } = {}) {
-  const b = createNetworkBridge(); b.accounts.clear()
+function sheet ({ id = 'example', before = null, get = null, on = null, older = new Map() } = {}) {
+  const b = on || createNetworkBridge()
+  if (!on) b.accounts.clear()
   if (before) b.accounts.set('example', before)
-  b.turn('example', before ? 'ready' : 'off'); b.turn('shelf', 'off'); b.accept = 'connecting'
+  if (!on) { b.turn('example', before ? 'ready' : 'off'); b.turn('shelf', 'off'); b.accept = 'connecting' }
   let states = readNets(b.net()); let now = null; let page = null
   const list = () => netsOf(PLUGIN, { drivers: [EXAMPLE, SHELF], states })
   const deps = {
-    h, signInModel, firstKind, loginBody, outcomeOf, netError, sumWords,
+    h, signInModel, beginWith, olderOf, loginBody, outcomeOf, netError, sumWords,
     NETSET_TEXT: T,
+    NS: { older },
     engine: { networks: b.networks },
     netNow: x => list().find(n => n.id === x),
     setText: (el, t) => el.replaceChildren(t),
@@ -88,6 +90,38 @@ describe('the sign-in sheet, pressed', () => {
   it('cancel that the bridge did not hear says so', async () => {
     const s = sheet(); await tick(); await s.choose('fresh'); await s.press(T.signInShare); s.b.fail = { status: 500 }; await s.press(T.cancel)
     expect(s.text()).toContain(T.notCancelled('Example')); expect(await s.choose('own')).toBe(true)
+  })
+  it('cancel after the bridge refused the login: nothing was sent, so nothing is turned off', async () => {
+    const s = sheet({ before: { kind: 'own', user: 'old-name', pass: 'x' } }); await tick(); await s.choose('fresh')
+    let no; s.b.networks.account = () => new Promise((resolve, reject) => { no = () => reject(Object.assign(new Error('too-many-waiting'), { status: 409 })) })
+    await s.press(T.signInShare); await s.press(T.cancel); no(); await tick()
+    expect(s.b.states.get('example')).toBe('ready'); expect(s.b.accounts.get('example').user).toBe('old-name'); expect(s.b.log.some(x => x.body?.on === false)).toBe(false)
+    expect(s.text()).toContain(T.notSent('Example')); expect(await s.choose('own')).toBe(true)
+    // no answer at all is another matter: it may have been sent
+    await s.choose('fresh'); s.b.networks.account = () => new Promise((resolve, reject) => { no = () => reject(new Error('gone')) })
+    await s.press(T.signInShare); await s.press(T.cancel); no(); await tick(); expect(s.b.states.get('example')).toBe('off')
+  })
+  it('cancel names the account that is signed out by it, and that one is offered next, not the called-off name', async () => {
+    for (const before of [{ kind: 'own', user: 'old-name', pass: 'x' }, { kind: 'kept', user: 'old-name', pass: 'x' }]) {
+      const older = new Map(); const s = sheet({ before, older }); await tick()
+      await s.choose('kept'); s.field('net-user').value = 'new-name'; await s.press(T.signInShare); await s.press(T.cancel)
+      expect(s.text()).toContain(T.cancelled('Example', 'old-name')); expect(s.text()).toMatch(/The account before, old-name, is signed out/)
+      const [now] = readNets(s.b.net()); expect(now).toMatchObject({ state: 'off', account: { user: 'new-name', waits: true } })
+      const row = netRow(netsOf(PLUGIN, { drivers: [EXAMPLE, SHELF], states: [now] }).find(n => n.id === 'example'), { own: true, speaks: ['example'] })
+      expect(row.acts.map(a => a.id)).toEqual(['signin', 'account']) // the sheet, never "on", which would try the called-off name
+      const next = sheet({ on: s.b, older }); await tick(); expect(next.marked()).toBe(before.kind); expect(next.field('net-user').value).toBe('old-name')
+      if (before.kind === 'kept') { await next.press(T.signInShare); expect(next.puts().at(-1)).toMatchObject({ kind: 'kept', user: 'old-name', make: true }) }
+    }
+  })
+  it('a called-off login of another kind leaves the account before in its place', async () => {
+    const older = new Map(); const s = sheet({ before: { kind: 'kept', user: 'old-name', pass: 'x' }, older }); await tick(); await own(s); await s.press(T.signInShare); await s.press(T.cancel)
+    expect(s.text()).toContain('old-name'); expect(older.size).toBe(0); expect(s.b.accounts.get('example').user).toBe('old-name')
+  })
+  it('a long name of one\'s own is compared whole', async () => {
+    const s = sheet(); await tick(); const user = 'n'.repeat(180)
+    expect(readNets({ networks: [{ id: 'example', on: true, state: 'ready', since: 5, account: { kind: 'own', user } }] })[0].account.user).toBe(user)
+    const n = { ...s.deps.netNow('example'), now: readNets({ networks: [{ id: 'example', on: true, state: 'ready', since: 5, account: { kind: 'own', user } }] })[0] }
+    expect(outcomeOf(n, 5, s.deps.netAt(), { kind: 'own', user }).is).toBe('ready'); expect(outcomeOf(n, 5, s.deps.netAt(), { kind: 'own', user: user + 'x' }).is).toBe('other')
   })
   it('is not done by the account before, when the bridge did not answer the first question after it', async () => {
     let silent = false

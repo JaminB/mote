@@ -41,7 +41,7 @@ import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, 
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, sharers, headOf, placesOf, shareError, whyLine, vouchOf } from './sharing.js'
-import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, sumWords, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
+import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
@@ -9526,14 +9526,15 @@ async function netFacts () {
 /* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
 // states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
 // names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
-const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null }
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map() }
 const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length)
-function resetNets () { resetShared(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
+function resetNets () { resetShared(); NS.older.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
 function heardNets (v) {
   // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
   if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
   if (v === null) return lookNets()
   NS.states = readNets(v) || NS.states
+  for (const n of NS.states || []) if (n.state === 'ready' || !n.account) NS.older.delete(n.id)
   lookNets()
 }
 function lookNets () {
@@ -9742,11 +9743,13 @@ function netFocus (id) {
 function netSignIn (id) {
   const n = netNow(id); if (!n?.facts) return
   const m = signInModel(n); const f = n.facts
-  let kind = m.kinds.length ? firstKind(n) : null
+  const first = m.kinds.length ? beginWith(n, NS.older.get(id)) : null
+  let kind = first && first.kind; let older = null
   // sent: the kind that was sent and has no outcome yet, as: that login without its password; turn: a call that was called off says nothing any more
   let busy = false; let open = true; let floor = null; let sent = null; let as = null; let typed = false; let naming = false; let turn = 0; let asked = null; let pinning = false
   const field = (label, name, more) => { const el = h('input', { name, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', data: { pad: 'no' }, ...more }); return [el, h('label', { class: 'field' }, h('span', {}, label), el)] }
   const [user, userRow] = field(NETSET_TEXT.name, 'net-user', { maxlength: f.nameForm?.max ?? 255, oninput: () => { typed = true } })
+  if (first?.user) { user.value = first.user; typed = true }
   const [pass, passRow] = field(NETSET_TEXT.pass, 'net-pass', { type: 'password', autocomplete: 'new-password' })
   const msg = h('p', { class: 'small gate-msg', role: 'status' }); const ways = h('p', { class: 'uact' }); const notes = h('div', {}); const its = h('ul', {})
   const other = h('button', { class: 'link', type: 'button', onclick: () => propose(true) }, NETSET_TEXT.otherName)
@@ -9792,7 +9795,7 @@ function netSignIn (id) {
     if (busy || (ev && secondClick(ev))) return
     const { body, error, field: at } = kind ? loginBody(kind, { user: user.value, pass: pass.value }, f, !!give?.checked) : {}
     if (error) { say(error, true); return (at === 'pass' ? pass : user).focus() }
-    pass.value = ''; wait(true); sent = null; as = kind && { kind, user: body.user }; waiting(NETSET_TEXT.asking)
+    pass.value = ''; wait(true); sent = null; as = kind && { kind, user: body.user }; older = as && (olderOf(netNow(id), as) || NS.older.get(id) || null); waiting(NETSET_TEXT.asking)
     const mine = ++turn
     let no = null
     try { await (asked = kind ? engine.networks.account(id, body) : engine.networks.on(id, true)) } catch (err) { no = netError(err, netNow(id) || n, { what: kind ? 'signin' : 'on', gate: gateHere() }) }
@@ -9820,9 +9823,10 @@ function netSignIn (id) {
   async function cancel () {
     if (!busy) return
     turn++; sent = null; say(NETSET_TEXT.cancelling); press.focus()
-    await Promise.resolve(asked).catch(() => {}) // "off" after the login, never before it
-    let text = (kind ? NETSET_TEXT.cancelled : NETSET_TEXT.cancelledOn)(n.name)
-    try { await engine.networks.off(id) } catch { text = NETSET_TEXT.notCancelled(n.name) }
+    // "off" after the login, never before it. A bridge that refused the login sent nothing and stays as it was, so then there is no "off"
+    const refused = await Promise.resolve(asked).then(() => false, err => err?.status >= 400)
+    let text = refused ? NETSET_TEXT.notSent(n.name) : kind ? NETSET_TEXT.cancelled(n.name, older?.on && older.user) : NETSET_TEXT.cancelledOn(n.name)
+    if (!refused) try { await engine.networks.off(id); if (kind === 'kept' && older) NS.older.set(id, older) } catch { text = NETSET_TEXT.notCancelled(n.name) }
     readNetsNow(); wait(false)
     if (open) say(text); else toast(text)
   }

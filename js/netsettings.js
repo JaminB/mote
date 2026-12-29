@@ -14,7 +14,7 @@ const KINDS = ['kept', 'fresh', 'own']
 const secs = v => Number.isSafeInteger(v) && v >= 0 ? v : null
 const word = v => typeof v === 'string' && /^[a-z-]{1,32}$/.test(v) ? v : null
 // a name there: on one line, without marks that turn the text around it
-const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 100) || null : null
+const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 1000) || null : null // a network without a longest name takes 255 letters
 
 /** GET /net or `_net` of the stream -> [{ id, on, state, why, whyUser, since, retryAt, account, saved, leftSaved, share, shares }], null when it is no such answer. */
 export function readNets (answer) {
@@ -111,7 +111,9 @@ export const NETSET_TEXT = {
   asking: 'Asking the bridge…',
   cancel: 'cancel',
   cancelling: 'Stopping it…',
-  cancelled: name => `Mote stopped. ${name} may have got the login before that. You are signed out there now.`,
+  // older: the account that was signed in until then
+  cancelled: (name, older = null) => `Mote stopped. ${name} may have got the login before that. ${older ? `The account before, ${isolate(older)}, is signed out there now too.` : 'You are signed out there now.'}`,
+  notSent: name => `Mote stopped before anything was sent to ${name}. Nothing changed there.`,
   cancelledOn: name => `Mote stopped. ${name} is off.`,
   notCancelled: name => `The bridge did not say that it stopped, so it may still sign in. The row of ${name} says how it stands.`,
   typeName: 'Type a name.',
@@ -214,6 +216,8 @@ export function netRow (n, at) {
   if (login && !s.account && ['off', 'signed-out'].includes(s.state)) {
     return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind, leftOut], [sheet, !s.saved && own && act('delete', T.deleteIt)])
   }
+  // a name that was called off or signed out before the network took it: another account may be kept behind it, so the owner says which one
+  if (s.state === 'off' && login && s.account.waits) return row('off', [T.signedOut, own === false && T.elsewhere, saved], [sheet, account])
   if (s.state === 'off') return row('off', [login ? T.signedOut : T.isOff, saved], [login ? act('on', T.signIn) : act('signin', T.turnOn), account])
   if (s.state === 'stopped') return row('stopped', [beside(stoppedWords(gate)), saved], [gate && (gate.why === 'choose' && gate.editable ? act('choose', GATE_TEXT.chooseHow) : act('gate', T.traffic)), out, s.share?.on && share, account])
   if (s.state === 'connecting') {
@@ -292,6 +296,17 @@ export function loginBody (kind, typed, f, give = false) {
   if (new TextEncoder().encode(pass).length > 128 || /\p{Cc}/u.test(pass)) return { error: T.badPass, field: 'pass' }
   return { body: { kind, share, user, pass } }
 }
+/** The account that a new sign-in would take the place of: the one that the network took. sent: the login that goes out. -> { kind, user, on } | null */
+export function olderOf (n, sent) {
+  const a = n?.now?.account
+  return a && a.user && !a.waits && a.user !== nameOf(sent?.user) ? { kind: a.kind, user: a.user, on: n.now.on } : null
+}
+/** What the sign-in begins with: the account before a called-off one, else the name that waits (its password is still there), else nothing typed. */
+export function beginWith (n, older = null) {
+  const a = n.now?.account; const kinds = kindsOf(n.facts)
+  if (older && kinds.includes(older.kind)) return { kind: older.kind, user: older.kind === 'fresh' ? '' : older.user }
+  return { kind: firstKind(n), user: a?.waits && a.kind === 'kept' && firstKind(n) === 'kept' ? a.user : '' }
+}
 /**
  * How the sign-in that was just sent stands. floor: `since` of the first answer after it was taken: what says less is from before, and
  * without one (null) nothing is known yet. as: the login that was sent, { kind, user }, null for a network without one.
@@ -300,7 +315,8 @@ export function loginBody (kind, typed, f, give = false) {
 export function outcomeOf (n, floor, at, as = null) {
   if (!n?.now || floor === null || (n.now.since !== null && n.now.since < floor)) return { is: 'wait', text: T.asking }
   const { state, account, whyUser } = n.now
-  if (as && ((state === 'ready' && (account?.kind !== as.kind || (as.user && account.user !== as.user))) || (state === 'refused' && as.user && whyUser && whyUser !== as.user))) return { is: 'other', text: '' }
+  const user = as && nameOf(as.user) // as the bridge's answer is read
+  if (as && ((state === 'ready' && (account?.kind !== as.kind || (user && account.user !== user))) || (state === 'refused' && user && whyUser && whyUser !== user))) return { is: 'other', text: '' }
   const r = netRow(n, { ...at, own: true })
   return { is: { works: 'ready', checking: 'wait' }[r.state] || (n.now.state === 'connecting' || n.now.state === 'stopped' ? 'later' : 'no'), text: r.words }
 }
