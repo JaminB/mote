@@ -368,10 +368,6 @@ export function markOf (g) {
   return g.likely ? { word: 'VPN, probably', stopped: false, text: 'This computer seems to send through a VPN. Mote does not hold to it.', acts: acts(g.can.vpn ? [act('vpn', GATE_TEXT.holdTo)] : []) } : null
 }
 
-/** The line shown once under the header, where Mote can offer something and has seen no VPN; else null. */
-export const adviceOf = g => !g?.silent && g?.way === 'direct' && g.hint && g.editable && !g.likely && (g.can.vpn || g.can.proxy)
-  ? { text: GATE_TEXT.advice, acts: [act('more', GATE_TEXT.adviceMore), act('hint', GATE_TEXT.adviceNo)] }
-  : null
 
 /**
  * The group in the settings, or null when there is nothing to show. rows: { k, label, text, on (a switch) or absent, locked, acts }.

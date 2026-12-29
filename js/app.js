@@ -110,8 +110,8 @@ import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNamePro
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, adviceOf, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
-import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, WAIT_MS } from './protect.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
+import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, atMost, HINT_MS, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
@@ -2287,17 +2287,19 @@ function headSize () {
 // says so. Also beside a bridge from before that setting, where nothing else would say why plugins get no answer.
 const gateBox = $('#gate-note')
 function drawGateNote () {
-  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate(), unset: engine.neverSet() }) || (adviceOf(gateHere()) ? 'advice' : null)
+  const remind = PT.remind ? reminderOf({ gate: gateHere(), byHand: true, playing: !theater.hidden }) : null // not while a film is open
+  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate(), unset: engine.neverSet() }) || (remind ? 'advice' : null)
   const stop = show === 'unset' && gateRow('stop')?.acts
   const is = show && show + (stop?.length ? ' stop' : '')
   if (show) headSize()
   if ((gateBox.dataset.is || null) === is) return
   if (is) gateBox.dataset.is = is; else delete gateBox.dataset.is
+  if (show === 'advice') keepReminded()
   const inIt = gateBox.contains(document.activeElement)
   gateBox.hidden = !show
   const msg = h('p', {}) // the box itself is what is read out
   gateBox.replaceChildren(...(show === 'advice'
-    ? [h('div', { class: 'in' }, h('div', { class: 'say' }, h('p', {}, GATE_TEXT.advice)), h('div', { class: 'acts' }, gateButtons(adviceOf(gateHere()).acts, 'advice')))]
+    ? [h('div', { class: 'in' }, h('div', { class: 'say' }, h('p', {}, remindWords(remind).text)), h('div', { class: 'acts' }, gateButtons(remindWords(remind).acts, 'advice')))]
     : show
     ? [h('div', { class: 'in' },
         h('div', { class: 'say' }, h('p', {}, show === 'away' ? GATE_TEXT.silent : GATE_TEXT[show]), msg),
@@ -2336,6 +2338,14 @@ function gateAct (id, ev) {
   if (mustWait(id, GT) || secondClick(ev)) return
   if (id === 'restart') return askRestart()
   if (id === 'choose') return openHow()
+  // one press ends the reminder
+  if (['ways', 'hint', 'never'].includes(id)) { PT.remind = false; drawGateNote() }
+  // opening it is an answer too; a choice made in the sheet is sent after it (askGate), so that the choice counts
+  if (id === 'ways') {
+    const answered = atMost(engine.askGate('hint'), HINT_MS).then(() => { if (PT.answered === answered) PT.answered = null })
+    PT.answered = answered
+    return openHow(true)
+  }
   if (id === 'more') {
     BR.focus = 'gate-group'
     if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
@@ -2364,13 +2374,14 @@ async function askGate (kind, more, quiet = false) {
   if (kind === 'stop') GT.stopping = true
   GT.said = null; drawGate()
   const tried = !!gateHere()?.trying
+  if (['off', 'vpn', 'proxy'].includes(kind)) await PT.answered // a choice goes after the reminder's answer; a stop waits for nothing
   const r = await engine.askGate(kind, more)
   if (kind === 'off' && tried && !r.text) GT.calledOff = true
   if (long) GT.trying = false; else GT.busy--
   if (kind === 'stop') GT.stopping = false
   GT.said = { text: r.unsaved ? '' : r.text, of: gateKey(gateHere()) } // a stop that was not saved is said by the group itself
   drawGate(); if (!long) gateFocus()
-  if (r.text) { if (!quiet) toast(r.text, 'bad') } else if (kind !== 'hint') {
+  if (r.text) { if (!quiet) toast(r.text, 'bad') } else if (!['hint', 'never', 'again'].includes(kind)) { // the reminder's answers change nothing of the traffic
     if (gateDone(kind, r.gate) === checkingWords(r.gate)) PT.wait.sayOnce() // the answer says it: a press meanwhile does not say it again
     toast(gateDone(kind, r.gate)) // of the answer itself: what is shown may still be the one before
   }
@@ -2457,14 +2468,14 @@ function proxyForm () {
 // wait: the press that met it; pick: the first run's radio; block: what that block was last drawn from
 // early: a torrent's page that was arrived at before the gate was heard (the address the page began with)
 // shut: closes the choice's dialog; asked: what came of a press on its VPN row; refused: the torrent's page that asked while the choice was being proved
-const PT = { wait: waitingPress(), pick: null, block: 'null', arrived: false, early: null, timer: null, looked: false, shut: null, asked: null, refused: null }
+const PT = { wait: waitingPress(), pick: null, block: 'null', arrived: false, early: null, timer: null, looked: false, shut: null, asked: null, refused: null, remind: false, reminding: false, answered: null }
 /**
  * A press that would start a torrent. byHand false: it starts nothing and says nothing. at: the address the press stands
  * on. -> true: nothing starts now
  */
 function meetsChoice (again, byHand = true, at = pageHash()) {
   const g = gateHere(); const coming = comingNow(g)
-  if (!coming && g?.why !== 'choose') return false
+  if (!coming && g?.why !== 'choose') { if (byHand) remindLater(); return false }
   if (!coming && g.brief) { engine.readGate(); return false } // only the stream's word so far: the bridge refuses it and says why
   const to = atPress(g, { byHand, coming, remote: PAD.byRemote, firstRun: pageRoute().view === 'home' && !!view.querySelector('.ufirst') })
   if (!to) return !coming
@@ -2477,6 +2488,22 @@ function meetsChoice (again, byHand = true, at = pageHash()) {
   }
   return true
 }
+// The reminder, at a start by hand: drawn only after the start was sent, never beside something that plays.
+function remindLater () {
+  const g = gateHere()
+  if (PT.remind || !g || g.way !== 'direct' || !(g.editable || g.brief) || shownLately(reminded(), Date.now())) return
+  const playing = !!S.video || (!!S.play && !audio.paused); const remote = !!PAD.byRemote
+  const byHand = navigator.userActivation?.isActive !== false // the next song by itself is nobody's press
+  setTimeout(async () => {
+    await engine.readGate() // is a VPN running by now?
+    if (!reminderOf({ gate: gateHere(), byHand, playing, remote })) return
+    PT.remind = true; drawGateNote()
+  })
+}
+// When the line was last drawn here. Of this browser alone: not in the library, so never synced or exported.
+const REMINDED = 'mote:reminded'
+function reminded () { try { return localStorage.getItem(REMINDED) } catch { return null } }
+function keepReminded () { try { localStorage.setItem(REMINDED, String(Date.now())) } catch { /* it comes again, no worse */ } }
 const comingNow = g => PT.wait.coming(g, Date.now(), engine.knowsNoGate())
 // An add starts nothing: while the choice is being proved it leaves the waiting press alone.
 const meetsAdd = () => { if (!comingNow(gateHere())) meetsChoice(() => {}) }
@@ -2508,7 +2535,7 @@ function choiceMoved () {
   lookWhileWaiting()
   settleChoice()
 }
-const vpnRowState = () => choiceModel(gateHere())?.rows.find(r => r.id === 'vpn')?.state
+const vpnRowState = () => choiceModel(gateHere(), { remind: PT.reminding })?.rows.find(r => r.id === 'vpn')?.state
 const choiceShown = () => !!document.querySelector('.choice-at')
 // Only while the VPN row is on the screen and waits: which connections there are is asked, else nobody would see it come.
 function lookWhileWaiting () {
@@ -2550,7 +2577,7 @@ function dropWithDialog (shut) {
 }
 /** -> true: it opened a dialog of its own. */
 function makeChoice (id) {
-  const m = choiceModel(gateHere()); const row = m?.rows.find(r => r.id === id)
+  const m = choiceModel(gateHere(), { remind: PT.reminding }); const row = m?.rows.find(r => r.id === id)
   if (!row) return false
   if (id === 'off') askGate('off')
   else if (id === 'proxy') proxyForm()
@@ -2559,10 +2586,11 @@ function makeChoice (id) {
   else { openHow(); engine.readGate() } // no VPN yet: the sheet says so and looks again
   return id === 'proxy' || (id === 'vpn' && row.state !== 'ready')
 }
-function openHow () {
+/** remind: from the reminder's line, with the choice long made. */
+function openHow (remind = false) {
   if (document.querySelector('.choice-sheet')) return
-  PT.asked = null
-  const model = () => choiceModel(gateHere(), { asked: PT.asked })
+  PT.asked = null; PT.reminding = remind
+  const model = () => choiceModel(gateHere(), { asked: PT.asked, remind })
   // asked for a VPN that was not there: it says that it looks, and what it found
   const lookForVpn = async () => {
     if (PT.asked === 'looking') return
@@ -2575,7 +2603,8 @@ function openHow () {
     const m = model(); if (!m) return null
     const press = (r, ev) => {
       if (GT.busy || backdropSlip(ev.detail, ev.timeStamp - born)) return // as the backdrop: not the click that opened it
-      if (r.id === 'off' || r.id === 'proxy') makeChoice(r.id); else if (r.state === 'ready' || r.state === 'choose') holdTo(); else lookForVpn()
+      if (r.id === 'off' && remind) { makeChoice(r.id); close() } // the way stays direct: nothing else would shut it
+      else if (r.id === 'off' || r.id === 'proxy') makeChoice(r.id); else if (r.state === 'ready' || r.state === 'choose') holdTo(); else lookForVpn()
     }
     return [h('div', { class: 'choice-sheet choice-at' }, sheetHead(GATE_TEXT.howHead), h('p', {}, m.line),
       h('ul', { class: 'choice-list' }, m.rows.map(r => h('li', {},
@@ -2614,7 +2643,8 @@ function gateGroup () {
   if (!m?.rows.length) return null
   return h('fieldset', { class: 'bgroup', id: 'gate-group', tabindex: '-1', data: { pad: 'no' } }, h('legend', {}, 'torrent traffic'),
     m.rows.map(r => h('div', { class: 'bfield' }, r.k === 'hold' ? gateSwitch(r) : h('span', {}, r.label), h('small', { id: `gate-${r.k}-n` }, r.text, r.k === 'stop' && [' ', docsLink('more', 'bridge', 'stopping-all-torrent-traffic', 'gate-more')]), r.acts.length > 0 && h('p', {}, gateButtons(r.acts, 'set')))),
-    said && h('p', { class: 'small bad' }, said), m.note && h('p', { class: 'small' }, m.note))
+    said && h('p', { class: 'small bad' }, said), m.note && h('p', { class: 'small' }, m.note),
+    remindRow(gateHere()) && h('p', {}, gateButtons(remindRow(gateHere()).acts, 'set')))
 }
 // The mark's sheet: what holds back, why, and what may be pressed. It follows the bridge while it is open.
 $('#gate-mark').onclick = () => { openMark(); if (gateHere()?.proxy) engine.readGate() } // how long ago it was checked is told only when it is asked
@@ -5100,6 +5130,7 @@ function openTheater (hash, idx) {
     untrapTheater = trapFocus(theater)
   }
   theater.hidden = false
+  drawGateNote() // the reminder's line waits until the film is closed
   placeAsk()
   document.body.style.overflow = 'hidden'
   // not while a dialog is open above us: its close handler hands focus over (ui.js modal).
@@ -6068,6 +6099,7 @@ function closeTheater (navigate) {
   placeAsk()
   document.body.style.overflow = ''
   S.video = null; moteSaid = null
+  drawGateNote()
   updateViewing()
   untrapTheater?.(); untrapTheater = null
   if (had) {
