@@ -61,7 +61,7 @@ The dialog names the plugin, who made it, its version, its license and where it 
 - "Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play."
 - "Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are."
   See [Plugins that name a network](#plugins-that-name-a-network).
-- "Test free proxies from lists it reads, which shows them your address, and suggest one. You confirm each."
+- "Have your bridge try free proxies at addresses it names, which shows them your address and can tell them what the plugin knows, and suggest one. None is used before you agree."
   No plugin can ask for this yet: it comes with a later bridge. Your bridge does the tests, and only after you press something in the plugin. What a free proxy sees of you stands in the question that comes before one is used.
 
 A plugin that may check how well torrents would stream (the **health** permission) asks only about torrents it showed you itself, or about your library's items when it may also see your library, at most 50 torrents a request, 6 requests a minute and 200 requests a day (counted from when the page was loaded). It gets the score and how many people share each torrent, never how fast your own connection is. [Privacy](privacy.md#plugins) has the details.

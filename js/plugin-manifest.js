@@ -35,7 +35,7 @@ export const PERMISSIONS = {
   media: 'Sort library items into a new kind, which then moves out of its usual section.',
   visuals: 'Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play.',
   networks: 'Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are.',
-  proxy: 'Test free proxies from lists it reads, which shows them your address, and suggest one. You confirm each.'
+  proxy: 'Have your bridge try free proxies at addresses it names, which shows them your address and can tell them what the plugin knows, and suggest one. None is used before you agree.'
 }
 // Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
 export const RESERVED = {

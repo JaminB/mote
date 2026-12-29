@@ -2,7 +2,8 @@
 // what it is told; which addresses may be tried at all, and how often, the bridge decides (egress/finder.rs). Pure: the bridge's calls, the
 // clock and Mote's own dialog are handed in (app.js).
 //
-// A plugin is told how the addresses it named did. It is never told which proxy is in use, nor why none can be tried now; and none is used
+// A plugin is told how the addresses it named did. With somebody at such an address it can tell him something by which ones it names, and
+// hear something from him in the word and the time; nothing here prevents that, so the permission says it. It is never told which proxy is in use, nor why none can be tried now; and none is used
 // before the user has said so in Mote's dialog.
 import { PluginError } from './plugin-rpc.js'
 import { createBudget, BUDGETS } from './plugin-api.js'
@@ -12,7 +13,7 @@ export const STEPS = { greet: 32, check: 8, rate: 1 } // addresses of one call, 
 const WORDS = {
   ok: ['ms', 'sites', 'kbit'],
   rests: ['again'],
-  ...Object.fromEntries(['no-answer', 'not-socks5', 'needs-login', 'no-route', 'unknown', 'short', 'swapped', 'changed', 'not-allowed', 'busy', 'held', 'not-now'].map(w => [w, []]))
+  ...Object.fromEntries(['no-answer', 'not-socks5', 'needs-login', 'no-route', 'unknown', 'short', 'swapped', 'changed', 'not-allowed', 'busy', 'greet-first', 'held', 'not-now'].map(w => [w, []]))
 }
 export const PROXY_TEXT = {
   title: 'Use this free proxy?',

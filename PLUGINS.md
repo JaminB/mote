@@ -154,7 +154,7 @@ The install dialog shows each requested permission in these words.
 | `media` | Sort library items into a new kind, which then moves out of its usual section. |
 | `visuals` | Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play. Needs `"api": 8` |
 | `networks` | Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are. Needs `"api": 10`: not offered yet |
-| `proxy` | Test free proxies from lists it reads, which shows them your address, and suggest one. You confirm each. Needs `ui` and `"api": 11`: not offered yet ([Proxies](#proxies)) |
+| `proxy` | Have your bridge try free proxies at addresses it names, which shows them your address and can tell them what the plugin knows, and suggest one. None is used before you agree. Needs `ui` and `"api": 11`: not offered yet ([Proxies](#proxies)) |
 
 Parsing HTML and XML (`mote.parse`) needs no permission.
 
@@ -260,11 +260,16 @@ at most 12 a minute, and one can take a minute: never wait for it inside `event(
 `short` (the file did not come whole); `swapped`, `changed` (caught: the certificate or the file was another's); `rests` (tried a short
 while ago, so nothing was sent; `again`: seconds until it can be; no fault of anybody's); `not-allowed` (an address or port that is never tried); `busy` (named
 twice in the call); `held` (torrents are stopped, or held to a VPN or a proxy: no proxy can be tried now) and `not-now` (this computer's own
-trouble). After `held` and `not-now` nothing is known about the address: do not count it as a miss. How long an address rests is in
+trouble). `greet-first`: `check` and `rate` go only where a proxy answered a greeting in the last 24 hours, as far as this run of the bridge knows;
+greet it, then ask again. After these three nothing is known about the address: do not count it as a miss. How long an address rests is in
 `bridge/API.md`, "Looking for proxies". `ok` means "not caught", never "safe": say it so.
 
 `proxy.propose({ host, port })` needs a press each time. Mote asks in its own words whether to use that proxy, tries it once more, and answers
 `set`, `declined` or `failed`. The plugin is never told why it failed, nor which proxy is in use.
+
+What a test tells others: whoever is at an address sees the user's address, and which address and port you have tried is itself a message
+that somebody there can read. So a plugin with `proxy` can tell a stranger what it knows, also one that is not among its `hosts`; the
+permission's words say so.
 
 ## Contributions
 
