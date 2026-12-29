@@ -2261,6 +2261,11 @@ impl crate::relay_host::Holder for Lending {
             .filter_map(|h| Id20::from_str(h).ok())
             .collect()
     }
+
+    /// In the index only, and written once: a file without the mark changes nothing.
+    fn lent(&self, id: Id20, files: &[usize]) {
+        self.0.store.unwatch(&hex(id), files);
+    }
 }
 
 #[cfg(test)]

@@ -536,23 +536,19 @@ describe('library: learning, progress, overrides', () => {
     expect(lib.get(H(1)).w[1]).toBeGreaterThan(0)
   })
 
-  it('says once when a file is watched to its end, and when it is played again', () => {
+  it('tells where a player is, and what the owner marks by hand', () => {
     const told = []
     const off = lib.onWatched((...a) => told.push(a))
-    lib.setProgress(H(1), 0, 100, 1000)
-    lib.setProgress(H(1), 0, 950, 1000)
-    lib.setProgress(H(1), 0, 955, 1000)
-    lib.setProgress(H(1), 0, 1000, 1000)
-    expect(told, 'not at every step of the credits').toEqual([[H(1), 0, true]])
-    lib.setProgress(H(1), 0, 5, 1000)
-    lib.setProgress(H(1), 0, 10, 1000)
-    lib.setProgress(H(1), 0, 960, 1000)
-    lib.setWatched(H(1), 1, true)
-    lib.setWatched(H(1), 0, false)
-    expect(told.slice(1)).toEqual([[H(1), 0, false], [H(1), 0, true], [H(1), 1, true], [H(1), 0, false]])
+    const at = (t, over, replay = false, d = 1000) => [H(1), 0, { t, d, over, replay }]
+    for (const t of [100, 950, 1000, 5, 10]) lib.setProgress(H(1), 0, t, 1000)
+    lib.setProgress(H(1), 0, 10, NaN)
+    expect(told).toEqual([at(100, false), at(950, true), at(1000, true), at(5, false, true), at(10, false), at(10, false, false, 0)])
+    told.length = 0
+    lib.setWatched(H(1), 1, true); lib.setWatched(H(1), 0, false)
+    expect(told).toEqual([[H(1), 1, true], [H(1), 0, false]])
     lib.setWatched(H(9), 0, true) // not in the library
     off(); lib.setWatched(H(1), 0, true)
-    expect(told.length).toBe(5)
+    expect(told.length).toBe(2)
   })
   it('setWatched toggles and always clears the resume point', () => {
     lib.setProgress(H(1), 1, 100, 1000)

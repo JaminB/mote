@@ -698,7 +698,7 @@ async fn tell_watched(
     Path((_t, hash)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
-    use store::watched::{open_now, parse_told};
+    use store::watched::{held_open, parse_told};
     let (id, _) = match parse_hash(&hash) {
         Ok(h) => h,
         Err(r) => return r,
@@ -709,7 +709,7 @@ async fn tell_watched(
     };
     let done = app
         .store
-        .tell_watched(id, &told, now(), |i| open_now(&app, id, i));
+        .tell_watched(id, &told, now(), |i| held_open(&app, id, i));
     match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),

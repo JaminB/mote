@@ -544,7 +544,7 @@ js/disk.js      keep and warm without playing: which files an item's press cover
                 and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
-js/watchtell.js tells the bridge which files were watched to the end: grouped, in order, never twice (tested)
+js/watchtell.js tells the bridge which files were watched to the end, and which are not after all until it has heard it (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next and the next song, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
@@ -2551,9 +2551,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the last use of a marked one, saves the book after it. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
   end (`CacheItem::watched`), and nothing else of the owner's, ever. The bridge's own record of that
   is there (`store/watched.rs`, `FileEntry::watched`), but nothing reads it yet: `CacheItem::watched` is false until the runner asks `watched_now`. The page tells it
-  (`js/watchtell.js`, `PUT /t/{hash}/watched`) the moment it marks a file, and the bridge takes it back by itself. In doubt a file is not watched, which only keeps it:
-  a word that is lost, a tab from before 0.11, a mark that came by a sync, an older bridge in between. A torrent counts only when every file with bytes of its own
-  is watched, so the first minute of another episode or a sample keeps all of it; subtitles, pictures and notes up to 20 MiB go along. Not tried with real films.
+  (`js/watchtell.js`, `PUT /t/{hash}/watched`): that a file is watched only when this page played at least half of it (what another day or browser played it does not know)
+  or the owner marked it by hand, so the library's tick says more than the bridge hears. That one is not watched is kept in localStorage (`mote:unwatched`) until the bridge
+  has taken it, and said again with each connection, or a stale mark would stand; a lost `true` only keeps a file. The bridge takes it back by itself too, also at a piece lent
+  to another Mote, and does not take it for a file that a reader no page answers for (a TV) has open. In doubt a file is not watched: a tab from before 0.11, a mark that came by
+  a sync, an older bridge in between. A torrent counts only when every file with bytes of its own
+  is watched, so the first minute of another episode or a sample keeps all of it; subtitles go along, and pictures and notes while together they are under a tenth of what was watched. Not tried with real films.
 * Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
   over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
   (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may

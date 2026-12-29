@@ -2552,7 +2552,7 @@ mod tests {
         let b = Arc::new(testkit::Host {
             lender: Arc::new(Lender::with_epoch(E).reading_within(PATIENT)),
             nearby: Mutex::new(n),
-            torrents: Arc::new(testkit::Torrents(vec![(t.id, held)])),
+            torrents: Arc::new(testkit::Torrents(vec![(t.id, held)], Default::default())),
             port: Default::default(),
         });
         let port = testkit::serve(b.clone()).await;

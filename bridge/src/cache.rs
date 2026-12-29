@@ -571,15 +571,30 @@ pub fn own_bytes(
     out
 }
 
-/// A file that nobody watches and that is of no use without the film or the songs beside it: subtitles, pictures, notes.
-pub fn comes_beside(path: &str, len: u64) -> bool {
-    const KINDS: [&str; 20] = [
-        "srt", "vtt", "ass", "ssa", "sub", "idx", "sup", "smi", "nfo", "txt", "jpg", "jpeg", "png",
-        "gif", "webp", "sfv", "md5", "cue", "m3u", "log",
+/// What a file is that nobody plays by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// Of no use without its film.
+    Subtitles,
+    /// Pictures and notes: of no use without what they lie beside, unless they are the content.
+    Extra,
+}
+
+/// A small file that may be there only for the films or songs beside it.
+pub fn comes_beside(path: &str, len: u64) -> Option<Beside> {
+    const SUBTITLES: [&str; 8] = ["srt", "vtt", "ass", "ssa", "sub", "idx", "sup", "smi"];
+    const EXTRA: [&str; 12] = [
+        "nfo", "txt", "jpg", "jpeg", "png", "gif", "webp", "sfv", "md5", "cue", "m3u", "log",
     ];
     let name = path.rsplit('/').next().unwrap_or("");
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    len <= 20 << 20 && ext.is_some_and(|e| KINDS.contains(&e.as_str()))
+    let ext = ext.filter(|_| len <= 20 << 20)?;
+    let is = |of: &[&str]| of.contains(&ext.as_str());
+    match (is(&SUBTITLES), is(&EXTRA)) {
+        (true, _) => Some(Beside::Subtitles),
+        (_, true) => Some(Beside::Extra),
+        _ => None,
+    }
 }
 
 /// Has librqbit's per-file counter (`file_progress`) run ahead of the bitfield: at or past the

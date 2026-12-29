@@ -615,8 +615,9 @@ watched after all. `204`; `404` for a torrent or file that is not here (then not
 
 The bridge keeps the time per file (`watched` in `index.json`) and takes it away by itself when the file is played again
 (a read that is no `?peek=1`; the end of the play that set it is not one, nor what is read in its second half while a player still has
-it open), set to `warm` or `keep`, resumed, or deleted. Once, at the first start of a bridge that keeps this, it takes over the marks its copy
-of the library holds, only those newer than the torrent's `lastUsed` and than the file on the disk. Nothing acts on it yet: it is for making room for
+it open), lent piece by piece to another Mote, set to `warm` or `keep`, resumed, or deleted. While more readers have the file open than
+pages say they show it (a TV), `true` is answered with `204` and not kept: that reader may stop anywhere. Once, at the first start of a bridge that keeps this, it takes over the marks its copy
+of the library holds, only those newer by a day than the torrent's `lastUsed` and than the file on the disk (a page's clock is not the bridge's). Nothing acts on it yet: it is for making room for
 what another Mote asks for (#280), and whatever is not certain counts as not watched.
 
 ### `PUT /{token}/t/{hash}/{i}/mode` and `PUT /{token}/t/{hash}/mode`
@@ -2272,7 +2273,8 @@ nothing while librqbit checks it, and nothing from the cache when the index says
 those bytes; padding files are zeros. The piece is read whole from the files the index names (`join_inside`) and sent
 only if its SHA-1 is the one in the info dict. A piece not lent is `404`.
 
-Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed`, announces
+Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed` (only that a file was watched to its end, see
+`PUT /t/{hash}/watched`, no longer holds once a piece of it is lent), announces
 nothing and fetches nothing; `upload` and `upLimit` do not apply to it. It takes no `ops`.
 
 #### `GET /pair/{pid}/have/{tid}?e=&c=&n=&m=`

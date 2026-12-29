@@ -103,6 +103,10 @@ let older = false // the last whole /state came with no `gate` at all, and nothi
 let told = false // this connection's bridge has said something of a gate
 let unset = false // the connected bridge holds nothing, and says that nothing was ever set in it
 let connection = 0
+const connectedListeners = new Set()
+/** fn(): the stream to a bridge has opened, for the first time or again: perhaps another bridge by now. */
+export const onConnected = fn => { connectedListeners.add(fn); return () => connectedListeners.delete(fn) }
+function connected () { if (cfg) cfg.takesWatched = null; for (const fn of connectedListeners) fn() }
 // The whole gate of the connected bridge, for what the page shows of it: asked for only when the stream says it is another one.
 const watch = gateWatch({ ask: () => call('/gate'), moved: gateMoved })
 export const gateNow = watch.now
@@ -207,7 +211,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
       es.onopen = () => {
         clearTimeout(timer)
         if (first) {
-          if (settled) { if (events === es) { connection++; told = unset = false; watch.again() } return } // the browser opened it again by itself: perhaps another bridge by now
+          if (settled) { if (events === es) { connection++; told = unset = false; watch.again(); connected() } return } // the browser opened it again by itself: perhaps another bridge by now
           if (!may()) return fail()
         }
         settled = true
@@ -218,6 +222,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         resting = false
         reopen = () => open(false)
         cfg = { base, alive: true }
+        connected()
         if (watch.now()) gateMoved()
         resolve(true)
       }
@@ -484,16 +489,22 @@ export async function viewing (client, lease) {
   return r?.ok ? 'ok' : 'failed'
 }
 // Files watched to the end, or not after all (js/watchtell.js decides). Only to a bridge whose /bridge says `watched`,
-// asked once per connection: an older one is sent nothing. A word that is lost leaves them "not watched".
+// asked once per connection: an older one is sent nothing.
+// -> true: taken, or it has no such file; null: no bridge here that takes it; false: it did not arrive, or failed
 export async function tellWatched (hash, files, watched) {
   const c = cfg
-  if (!c) return
+  if (!c) return null
   if (c.takesWatched == null) {
+    const mine = connection
     const r = await fetch(c.base + '/bridge', { signal: AbortSignal.timeout(10000) }).catch(() => null)
     const v = r?.ok ? await r.json().then(i => i?.watched === true, () => undefined) : undefined
-    if (v !== undefined) c.takesWatched = v
+    if (v === undefined || mine !== connection) return false
+    c.takesWatched = v
   }
-  if (c.takesWatched) await fetch(`${c.base}/t/${hash}/watched`, { ...json({ files, watched }), signal: AbortSignal.timeout(10000) }).catch(() => {})
+  if (!c.takesWatched) return null
+  // "not watched" must outlive the page
+  const r = await fetch(`${c.base}/t/${hash}/watched`, { ...json({ files, watched }), keepalive: !watched, signal: AbortSignal.timeout(10000) }).catch(() => null)
+  return !!r && (r.ok || r.status === 404)
 }
 // On pagehide: the request must outlive the page.
 export function release (client) {

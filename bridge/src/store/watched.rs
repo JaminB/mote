@@ -6,7 +6,7 @@
 //! Every doubt ends in "not watched", which only means that the file stays.
 
 use super::*;
-use crate::cache::{comes_beside, own_bytes, watched_out};
+use crate::cache::{comes_beside, own_bytes, watched_out, Beside};
 use serde::Deserialize;
 
 /// Files one request may name (a page sends more in several).
@@ -67,10 +67,25 @@ fn marks_of(doc: &str) -> Marks {
     m
 }
 
-/// May a mark from before the bridge kept its own be taken over? Only one that is newer than everything the bridge
-/// knows to have happened to the torrent (`last_used`) and to the file's data on the disk (`written`).
+/// An old mark has the time of the page that set it, and that clock may run ahead of the bridge's.
+const CLOCKS_APART_S: u64 = 86_400;
+
+/// May a mark from before the bridge kept its own be taken over? Only one that is newer, by more than two clocks
+/// differ, than everything the bridge knows to have happened to the torrent (`last_used`) and to the file's data on
+/// the disk (`written`).
 fn takes_old(at: u64, now: u64, last_used: u64, written: Option<u64>) -> bool {
-    at <= now && at > last_used && written.is_some_and(|w| at > w)
+    let after = |t: u64| at > t.saturating_add(CLOCKS_APART_S);
+    at <= now && after(last_used) && written.is_some_and(after)
+}
+
+/// Who has a file open now?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    Nobody,
+    /// Only pages that say what they show.
+    Pages,
+    /// A reader no page answers for (a TV, another player): it may be anywhere in the file.
+    Reader,
 }
 
 fn written_at(p: &Path) -> Option<u64> {
@@ -79,16 +94,17 @@ fn written_at(p: &Path) -> Option<u64> {
 }
 
 impl Store {
-    /// The page's word. `open`: does a player have this file open now?
+    /// The page's word. A file that somebody else is reading is not marked: his one read began before the mark, so
+    /// nothing would take it back when he stops halfway.
     pub fn tell_watched(
         &self,
         id: Id20,
         told: &Told,
         now: u64,
-        open: impl Fn(usize) -> bool,
+        open: impl Fn(usize) -> Open,
     ) -> Result<(), Fail> {
         let hx = hex(id);
-        let open: Vec<usize> = told.files.iter().copied().filter(|i| open(*i)).collect();
+        let open: Vec<(usize, Open)> = told.files.iter().map(|&i| (i, open(i))).collect();
         let mut idx = self.index.lock().unwrap();
         let e = idx
             .torrents
@@ -98,12 +114,13 @@ impl Store {
             return Err(Fail::NotFound("no such file".into()));
         }
         let mut ending = self.ending.lock().unwrap();
-        for &i in &told.files {
-            e.files[i].watched = told.watched.then_some(now);
+        for (i, open) in open {
+            let on = told.watched && open != Open::Reader;
+            e.files[i].watched = on.then_some(now);
             ending.remove(&(id, i));
-        }
-        if told.watched {
-            ending.extend(open.into_iter().map(|i| (id, i)));
+            if on && open == Open::Pages {
+                ending.insert((id, i));
+            }
         }
         drop((ending, idx));
         self.mark_dirty();
@@ -189,6 +206,24 @@ impl Store {
     }
 }
 
+/// Who has the file open: more readers than pages that show it means that one is nobody's page.
+pub fn held_open(app: &App, id: Id20, i: usize) -> Open {
+    let pages = app.viewers.lock().unwrap().showing(now(), &hex(id), i);
+    let act = app.store.activity.lock().unwrap().get(&(id, i)).cloned();
+    let readers = act.map_or(0, |a| {
+        a.opening.load(Ordering::SeqCst) + a.readers.load(Ordering::SeqCst)
+    });
+    open_as(pages, readers)
+}
+
+fn open_as(pages: usize, readers: usize) -> Open {
+    match (pages, readers) {
+        (0, 0) => Open::Nobody,
+        (p, r) if r > p => Open::Reader,
+        _ => Open::Pages,
+    }
+}
+
 /// Does a page's player hold this file, or is it being read?
 pub fn open_now(app: &App, id: Id20, i: usize) -> bool {
     let v = app.viewers.lock().unwrap().view(now(), &hex(id), i);
@@ -230,13 +265,24 @@ fn known(
         })
         .collect();
     let mut own = own_bytes(have, piece, total, at, &whole, &loose);
-    for (i, b) in own.iter_mut().enumerate() {
-        let beside = e
-            .files
-            .get(i)
-            .is_some_and(|f| f.mode != Mode::Keep && !f.held && comes_beside(&f.path, f.length));
-        if beside && !place(i) {
-            *b = 0;
+    let beside: Vec<Option<Beside>> = (0..at.len())
+        .map(|i| {
+            let f = e.files.get(i).filter(|f| f.mode != Mode::Keep && !f.held);
+            f.filter(|_| !place(i) && !whole[i])
+                .and_then(|f| comes_beside(&f.path, f.length))
+        })
+        .collect();
+    let sum = |of: &dyn Fn(usize) -> bool| -> u128 {
+        let on = own.iter().enumerate().filter(|(i, _)| of(*i));
+        on.map(|(_, b)| u128::from(*b)).sum()
+    };
+    // more than a trifle beside what was watched: then the pictures are the content
+    let small = sum(&|i| beside[i] == Some(Beside::Extra)) * 10 < sum(&|i| whole[i]);
+    for (b, beside) in own.iter_mut().zip(&beside) {
+        match beside {
+            Some(Beside::Subtitles) => *b = 0,
+            Some(Beside::Extra) if small => *b = 0,
+            _ => {}
         }
     }
     (whole, own)
@@ -344,20 +390,20 @@ mod tests {
     #[test]
     fn the_page_marks_and_unmarks_and_nothing_unknown() {
         let s = with("tell", 3);
-        s.tell_watched(id(), &told(&[0, 2], true), 50, |_| false)
+        s.tell_watched(id(), &told(&[0, 2], true), 50, |_| Open::Nobody)
             .unwrap();
         assert_eq!(marks(&s), [Some(50), None, Some(50)]);
-        s.tell_watched(id(), &told(&[2], false), 60, |_| false)
+        s.tell_watched(id(), &told(&[2], false), 60, |_| Open::Nobody)
             .unwrap();
         assert_eq!(marks(&s), [Some(50), None, None]);
         // one file that is not there refuses all
         assert!(s
-            .tell_watched(id(), &told(&[1, 3], true), 70, |_| false)
+            .tell_watched(id(), &told(&[1, 3], true), 70, |_| Open::Nobody)
             .is_err());
         assert_eq!(marks(&s), [Some(50), None, None]);
         let other = Id20::from_str(&"b".repeat(40)).unwrap();
         assert!(s
-            .tell_watched(other, &told(&[0], true), 70, |_| false)
+            .tell_watched(other, &told(&[0], true), 70, |_| Open::Nobody)
             .is_err());
     }
 
@@ -366,6 +412,7 @@ mod tests {
     fn played_again_it_is_not_watched() {
         let s = with("again", 1);
         let mark = |open: bool| {
+            let open = if open { Open::Pages } else { Open::Nobody };
             s.tell_watched(id(), &told(&[0], true), 50, |_| open)
                 .unwrap()
         };
@@ -389,9 +436,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_without_a_page_keeps_its_file() {
+        let s = with("tv", 1);
+        s.read_by_player(id(), 0, 0); // the TV's only request
+        let mark = |open| {
+            s.tell_watched(id(), &told(&[0], true), 50, |_| open)
+                .unwrap()
+        };
+        mark(Open::Reader); // elsewhere, while the TV reads
+        s.sweep_ending(|_, _| false); // it stops at 40 %
+        assert_eq!(marks(&s), [None]);
+        mark(Open::Nobody);
+        mark(Open::Reader);
+        assert_eq!(marks(&s), [None], "nor does an older mark stay");
+        assert_eq!(open_as(0, 0), Open::Nobody);
+        assert_eq!(open_as(1, 0), Open::Pages, "read to its end");
+        assert_eq!(open_as(2, 2), Open::Pages);
+        assert_eq!(open_as(1, 2), Open::Reader, "a TV beside a page");
+        assert_eq!(open_as(0, 1), Open::Reader);
+    }
+
+    #[test]
     fn a_hold_that_ends_takes_the_mark_away() {
         let s = with("ends", 2);
-        s.tell_watched(id(), &told(&[0, 1], true), 50, |_| false)
+        s.tell_watched(id(), &told(&[0, 1], true), 50, |_| Open::Nobody)
             .unwrap();
         assert!(end_holds(&s, H, &[1], Err(Fail::Conflict("no".into()))).is_err());
         assert_eq!(marks(&s), [Some(50), Some(50)]);
@@ -435,11 +503,16 @@ mod tests {
 
     #[test]
     fn an_old_mark_must_be_newer_than_all_the_bridge_knows() {
-        assert!(takes_old(100, 200, 99, Some(99)));
+        let day = CLOCKS_APART_S;
+        assert!(takes_old(day + 100, day + 200, 99, Some(99)));
+        assert!(!takes_old(day + 100, day + 200, 100, Some(99)));
+        assert!(!takes_old(day + 100, day + 200, 99, Some(100)));
         assert!(!takes_old(100, 200, 100, Some(50)), "used since");
         assert!(!takes_old(100, 200, 50, Some(100)), "fetched since");
         assert!(!takes_old(100, 200, 50, None), "not known");
         assert!(!takes_old(201, 200, 50, Some(50)), "a clock ahead");
+        // marked at 23 by a phone 3 hours ahead; played again at 21
+        assert!(!takes_old(23 * 3600, 23 * 3600 + 1800, 21 * 3600, Some(0)));
     }
 
     /// Over a real info dict and real files.
@@ -465,20 +538,24 @@ mod tests {
             s.index.lock().unwrap().torrents.insert(hx.clone(), e);
         };
         // 0: newer than its data; 1: older; 2: it has a place too; 3: no mark
-        let doc = json!({ "w": { "0": t + 100, "1": t - 100, "2": t + 100 }, "pos": { "2": [5, 10, t] } });
-        let take = || s.take_old_marks(t + 200, |h| (h == hx).then(|| doc.to_string()));
+        let doc = json!({ "w": { "0": t + 2 * CLOCKS_APART_S, "1": t - 100, "2": t + 2 * CLOCKS_APART_S }, "pos": { "2": [5, 10, t] } });
+        let take = || {
+            s.take_old_marks(t + 3 * CLOCKS_APART_S, |h| {
+                (h == hx).then(|| doc.to_string())
+            })
+        };
         let got = || {
             let e = s.entry(&hx).unwrap();
             e.files.iter().map(|f| f.watched).collect::<Vec<_>>()
         };
         put(t - 500);
         take();
-        assert_eq!(got(), [Some(t + 100), None, None, None]);
+        assert_eq!(got(), [Some(t + 2 * CLOCKS_APART_S), None, None, None]);
         put(t - 500);
         take();
         assert_eq!(got(), [None; 4], "once");
         s.index.lock().unwrap().marks = None;
-        put(t + 150);
+        put(t + CLOCKS_APART_S);
         take();
         assert_eq!(got(), [None; 4], "the torrent was used since");
     }
@@ -552,6 +629,21 @@ mod tests {
         assert_eq!(known_of(&e, None, &[0xff]).1, [10, 10]);
     }
 
+    #[test]
+    fn pictures_that_are_the_content_stay() {
+        let mut e = entry(vec![file(Mode::Warm, false, false); 3]);
+        e.files[0].watched = Some(5);
+        e.files[1].path = "a/1.jpg".into();
+        e.files[2].path = "a/2.nfo".into();
+        assert_eq!(known_of(&e, None, &[0xff]).1, [10, 10, 10]);
+        // under a tenth of what was watched, together
+        e.files[0].length = 101;
+        (e.files[1].length, e.files[2].length) = (4, 6);
+        assert_eq!(known_of(&e, None, &[0xff; 2]).1, [101, 0, 0]);
+        e.files[0].length = 100;
+        assert_eq!(known_of(&e, None, &[0xff; 2]).1, [100, 4, 6]);
+    }
+
     /// The whole of it over a real session: marked it may go, played again or warmed it stays.
     #[cfg(not(windows))]
     #[tokio::test]
@@ -576,7 +668,10 @@ mod tests {
         let id = h.info_hash();
         assert_eq!(file_bytes(&app.session, &h), [40_000, 40_000]);
         let out = || watched_now(&app, &h, &app.store.entry(&hx).unwrap());
-        let tell = |f: &[usize], on| app.store.tell_watched(id, &told(f, on), now(), |_| false);
+        let tell = |f: &[usize], on| {
+            app.store
+                .tell_watched(id, &told(f, on), now(), |_| Open::Nobody)
+        };
         assert!(!out());
         tell(&[0], true).unwrap();
         assert!(!out(), "the other one is not watched yet");
@@ -585,6 +680,12 @@ mod tests {
         app.store.read_by_player(id, 1, 0);
         assert!(!out(), "played again");
         tell(&[1], true).unwrap();
+        // a piece of the first file lent to another Mote; the second one's mark stays
+        assert!(out());
+        crate::relay_host::Holder::lent(&Lending(app.clone()), id, &[0]);
+        assert!(!out(), "streamed to another Mote");
+        assert!(app.store.entry(&hx).unwrap().files[1].watched.is_some());
+        tell(&[0], true).unwrap();
         set_mode(&app, &hx, Some(0), Mode::Warm).await.unwrap();
         assert!(!out(), "warmed by a press");
         tell(&[0], true).unwrap();

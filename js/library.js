@@ -116,9 +116,9 @@ export const onError = fn => { errorListeners.add(fn); return () => errorListene
 export const onStamp = fn => { stampListeners.add(fn); return () => stampListeners.delete(fn) }
 /** fn(names): these playlists were stored, and the growing library took their room: they are only in memory now. Told once for each list. */
 export const onPushedOut = fn => { pushedListeners.add(fn); return () => pushedListeners.delete(fn) }
-/** fn(h, idx, on): here a file was watched to its end, or marked as watched (on), or it is played again or unmarked. Not what a sync brings, and never an item that is no torrent. */
+/** fn(h, idx, what): a player of this page is at a place (what: { t, d, over, replay }), or the owner marked the file by hand (true or false). Not what a sync brings, and never an item that is no torrent. For watchtell.js. */
 export const onWatched = fn => { watchedListeners.add(fn); return () => watchedListeners.delete(fn) }
-const tellWatched = (h, idx, on) => { if (items.get(h)?.nw == null) watchedListeners.forEach(fn => fn(h, idx, on)) }
+const tellWatched = (h, idx, what) => { if (items.get(h)?.nw == null) watchedListeners.forEach(fn => fn(h, idx, what)) }
 const emit = () => listeners.forEach(fn => fn())
 const fail = kind => errorListeners.forEach(fn => fn(kind))
 
@@ -1054,17 +1054,16 @@ export function setProgress (h, idx, t, d, { tail = null } = {}) {
   // a tenth of an hour-long chapter, or of a book in one file, is far more than end credits
   const near = t >= WATCHED_RATIO * d && (e.files?.[idx]?.m?.type !== 'chapter' || d - t <= CHAPTER_TAIL)
   if (d > 0 && (tail != null ? t >= d - Math.min(tail, d / 10) : near || t > d - TAIL)) {
-    const first = !e.w?.[idx] || !!e.pos[idx] // not again every few seconds of the credits
     delete e.pos[idx]
     e.w = e.w || {}
     e.w[idx] = sec()
     changed(h)
-    if (first) tellWatched(h, idx, true)
+    tellWatched(h, idx, { t, d, over: true, replay: false })
   } else {
-    const again = e.w?.[idx] && !e.pos[idx]
+    const replay = !!e.w?.[idx] && !e.pos[idx]
     e.pos[idx] = [Math.floor(t), Math.floor(d || 0), sec()]
     quiet(h)
-    if (again) tellWatched(h, idx, false)
+    tellWatched(h, idx, { t, d: finite(d) ? d : 0, over: false, replay })
   }
 }
 
