@@ -351,7 +351,8 @@ describe('from the review: Mote\'s own field and sheet', () => {
   it('a folder of more than 2,000 files is never fetched as a whole', async () => {
     const w = world(many(2100)); const { items } = await w.find(); w.kit.sheet = m => m.busy ? new Promise(() => {}) : { act: 'warm', picks: picksOf(m) }
     expect(await refused(w.pressed('fetch', items[0].folder))).toMatchObject({ code: 'limit' })
-    expect(await w.kit.nets.open('org.a', items[0].folder)).toBe(true); expect(w.bridge.log.at(-1).body).toMatchObject({ count: 200 }); expect(w.kit.sheets.at(-1).sum).toMatch('Only the ticked ones')
+    expect(await w.kit.nets.open('org.a', items[0].folder)).toBe(true); expect(w.bridge.log.at(-1).body).toMatchObject({ count: 200 }); const m = w.kit.sheets.at(-1); const says = { rest: 'and more files, which are not fetched', sum: 'This folder has more than 2,000 files. Only the ticked ones are fetched.' }
+    expect(m).toMatchObject(says); expect(m.some).toEqual(says)
   })
   it('S2: an answer that does not say where it came from is no item', async () => {
     const w = world(); const { items } = await w.find(); const real = w.bridge.networks.items

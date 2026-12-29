@@ -413,7 +413,7 @@ export const NET_STATES = ['unavailable', ...STATES]
 const files = n => n === 1 ? '1 file' : `${n.toLocaleString('en-US')} files`
 export const USE_TEXT = {
   line: (plugin, name, query) => `${plugin} searches ${name} for: ${quoted(query)}`,
-  untyped: 'These words came with the address of this page. Nobody typed them here, so nothing was sent.',
+  untyped: names => `These words came with a link or an address, so they were not sent to ${names}.`,
   agree: name => `search ${name} for these words`,
   unsure: names => names.length === 1
     ? `${names[0]} is still on at the bridge: a plugin on its disk, which this page cannot read, may use it.`
@@ -437,7 +437,9 @@ export const USE_TEXT = {
   sum: (n, size) => `${files(n)}, ${size}`,
   folder: (n, size) => `This folder has ${files(n)}, ${size}. Only the ticked ones are fetched.`,
   whole: (n, size) => `This folder has ${files(n)}, ${size}. All of them are fetched.`,
+  over: n => `This folder has more than ${files(n)}. Only the ticked ones are fetched.`,
   rest: n => `and ${files(n)} more`,
   restOut: n => `and ${files(n)} more, which are not fetched`,
+  restOver: 'and more files, which are not fetched',
   tooMany: n => `this folder has more than ${n.toLocaleString('en-US')} files; choose some of them`
 }

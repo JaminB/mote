@@ -2,6 +2,7 @@
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
 import { sharedResolve } from './peek.js'
+import { NET_TEXT } from './netitem.js'
 import { isPlayKey } from './playlink.js'
 import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
@@ -306,7 +307,14 @@ class BFile {
     this.path = f.path; this.length = f.length; this.name = f.path.split('/').pop()
   }
 
-  get _url () { return `${cfg.base}/t/${this._t.infoHash}/${this._i}` }
+  // Every byte of a file comes over this address. Of an item from a network only a file that holdItem's `may` allows: a caller that
+  // forgets to ask is refused here, and nobody else is asked for the file.
+  get _url () {
+    const { infoHash, _may: may } = this._t
+    if (may && !may(this._i)) throw Object.assign(new Error(NET_TEXT.press), { held: true })
+    return `${cfg.base}/t/${infoHash}/${this._i}`
+  }
+
   get streamURL () { return this._url }
   get downloadURL () { return this._url + '?dl=1' }
   get downloaded () { return this._t._fp?.[this._i] || 0 }
@@ -316,12 +324,12 @@ class BFile {
   stream (o = {}) {
     const start = o.start ?? 0; const last = Math.min(o.end ?? this.length - 1, this.length - 1)
     if (this.length === 0 || last < start) return new ReadableStream({ start (c) { c.close() } })
+    // a peek (tags, covers) must not make the bridge treat the file as watched (bridge/API.md, ?peek=1)
+    const url = this._url + (o.peek ? '?peek=1' : '')
     const ctl = new AbortController(); let reader
     const end = () => ctl.abort(); const over = () => long.delete(end)
     const quiet = e => { over(); if (away) return never(); throw e }
     long.add(end)
-    // a peek (tags, covers) must not make the bridge treat the file as watched (bridge/API.md, ?peek=1)
-    const url = this._url + (o.peek ? '?peek=1' : '')
     return new ReadableStream({
       async start () {
         const r = await fetch(url, { headers: { Range: `bytes=${start}-${last}` }, signal: ctl.signal }).catch(quiet)
@@ -370,9 +378,13 @@ export async function add (source, { bg = false } = {}) {
   t.fill(info)
   return t
 }
-/** An item that is no torrent, which the bridge holds: from its own answer (/state), never by a magnet. */
-export function holdItem (info) {
+/**
+ * An item that is no torrent, which the bridge holds: from its own answer (/state), never by a magnet.
+ * may(i): may this file be read? Reading one that is not whole makes the bridge ask somebody for it. Without it, none may.
+ */
+export function holdItem (info, may = () => false) {
   const t = torrents.get(info.infoHash) || new BTorrent(info.infoHash)
+  t._may = may
   if (t.ready) return t
   torrents.set(info.infoHash, t)
   t.fill({ ...info, length: info.length ?? info.files.reduce((n, f) => n + f.length, 0), announce: [] })

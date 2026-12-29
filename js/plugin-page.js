@@ -187,9 +187,9 @@ export function providerPageDone (rec, res, page) {
 
 // `again`: a plugin whose answers come bit by bit has its search() called again, for as long as its section stands on the screen
 export const AGAIN = { min: 1000, max: 5000, rounds: 30 }
-/** A round after the first arrived: its rows take the place of the ones before. */
+/** The first page arrived once more: its rows take the place of the ones before (a later round, or words now agreed to). */
 export function providerRound (rec, res, round) {
-  if (round) rec.pages = []
+  rec.pages = []
   providerPageDone(rec, res, 1)
   rec.round = round
   rec.again = round < AGAIN.rounds ? res.again || 0 : 0

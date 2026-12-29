@@ -431,6 +431,8 @@ export function createPluginNetworks (deps) {
     const list = rows || []
     const size = deps.size(list.reduce((t, r) => t + r.size, 0))
     const hidden = list.length - ROWS
+    const out = hidden > 0 ? (list.cut ? USE_TEXT.restOver : USE_TEXT.restOut(hidden)) : null
+    const ticked = list.cut ? USE_TEXT.over(list.length) : USE_TEXT.folder(list.length, size) // cut: there are more than were read
     return {
       title: lead ? `${quoted(s.name)} · ${callName(n)}` : list.length === 1 ? list[0].name : callName(n),
       lead,
@@ -439,9 +441,9 @@ export function createPluginNetworks (deps) {
       problem,
       rows: list.slice(0, ROWS).map(r => ({ file: r.file, name: r.name, size: deps.size(r.size), picked: picked ? picked.has(r.file) : null })),
       // files without a box go with the others only while every box is ticked: `some` is what holds as soon as one is not
-      rest: hidden > 0 ? USE_TEXT.rest(hidden) : null,
-      sum: rows && (picked && !list.cut ? USE_TEXT.whole(list.length, size) : USE_TEXT[picked ? 'folder' : 'sum'](list.length, size)),
-      some: rows && picked ? { rest: hidden > 0 ? USE_TEXT.restOut(hidden) : null, sum: USE_TEXT.folder(list.length, size) } : null,
+      rest: hidden > 0 && !(picked && list.cut) ? USE_TEXT.rest(hidden) : out,
+      sum: rows && (!picked ? USE_TEXT.sum : list.cut ? () => ticked : USE_TEXT.whole)(list.length, size),
+      some: rows && picked ? { rest: out, sum: ticked } : null,
       acts: rows?.length ? acts : [],
       more
     }

@@ -691,6 +691,7 @@ describe('search rows from a network', () => {
   it('a round replaces the rows, and the rounds end', () => {
     const rec = { pages: [], more: false }
     providerRound(rec, { items: [1], more: false, again: 2000 }, 0); expect(rec).toMatchObject({ again: 2000, round: 0 }); expect(rec.pages.flat()).toHaveLength(1)
+    providerRound(rec, { items: [2, 3, 4], more: false }, 0); expect(rec.pages.flat()).toEqual([2, 3, 4]) // the first round again: words now agreed to
     providerRound(rec, { items: [1, 2], more: false, again: 2000 }, 1); expect(rec.pages.flat()).toHaveLength(2)
     providerRound(rec, { items: [3], more: false, again: 2000 }, AGAIN.rounds); expect(rec.again).toBe(0)
     providerRound(rec, { items: [], more: false, notice: 'off' }, 1); expect(rec).toMatchObject({ again: 0, notice: 'off' }); expect(rec.pages.flat()).toEqual([])

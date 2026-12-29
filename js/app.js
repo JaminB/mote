@@ -96,7 +96,7 @@ import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoW
 import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
-import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
+import { upNext, upNextLine, playsAlone, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
 import { headerModel, bridgeMark, NARROW } from './topbar.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT } from './pwa.js'
@@ -295,14 +295,20 @@ function askNetworks () {
 }
 /** The bridge has it in its own index: it plays, is kept and saved from there, like a torrent's file. */
 const heldNet = hash => { const t = engine.mode === 'bridge' && cacheTorrent(hash); return !!t?.net && t.net === netOf(hash) }
-// files of such items that the user started here himself, by pressing play or in Mote's sheet
+// files of such items that the user started here himself: with one of Mote's own play buttons or links, or in its sheet
 const startedNet = new Set()
 const started = (hh, i) => { if (netOf(hh)) startedNet.add(key(hh, i)) }
 /** May Mote read this file by itself? Any of a torrent; of an item from a network only one that is whole or that the user chose. */
 const chosenNet = (hh, i) => !netOf(hh) || chosenFile(fileCache(hh, i), startedNet.has(key(hh, i)))
-let pressedAt = -Infinity // the user's last press in this page, or a remote's (padDo)
-for (const ev of ['pointerdown', 'keydown', 'click']) addEventListener(ev, e => { if (e.isTrusted) pressedAt = performance.now() }, true)
-const justPressed = () => performance.now() - pressedAt < 5000
+/** What the engine asks at every read of such an item. The file in the player was let in by openFile and may go on, also when its keeping is stopped. */
+const mayRead = (hh, i) => chosenNet(hh, i) || [S.play, S.video].some(x => x?.hash === hh && x.idx === i)
+// A link to a file is its play button. Pressed by hand or by a remote (padDo), never by a script, and not where a plugin draws the page.
+let padPresses = false
+addEventListener('click', e => {
+  const a = (e.isTrusted || padPresses) && e.target.closest?.('a[href]')
+  const r = a && pageRoute().view !== 'plugin' && parseRoute(a.getAttribute('href'))
+  if (r?.view === 'torrent' && r.idx != null) started(r.hash, r.idx)
+}, true)
 /** Why it cannot be fetched, null for a torrent and for what the bridge holds. */
 function notFetched (hash) {
   const net = netOf(hash)
@@ -333,7 +339,7 @@ const connectTorrent = createConnector({
   live: S.live,
   connecting: S.connecting,
   find: hash => engine.find(hash),
-  add: (hash, bg) => heldNet(hash) ? engine.holdItem(cacheTorrent(hash)) : engine.add(magnetOf(hash), { bg }),
+  add: (hash, bg) => heldNet(hash) ? engine.holdItem(cacheTorrent(hash), i => mayRead(hash, i)) : engine.add(magnetOf(hash), { bg }),
   attach
 })
 const connect = async (hash, how) => { if (!heldNet(hash)) magnetOf(hash); return connectTorrent(hash, how) }
@@ -3171,6 +3177,7 @@ function playRef (ref, { fromStart = false, order } = {}) {
   adoptRemote(ref.h) // from another bridge's list: playing adds it to the library first
   const f = lib.get(ref.h)?.files?.[ref.i]
   if (fromStart) S.start.set(key(ref.h, ref.i), 0)
+  started(ref.h, ref.i)
   if (f?.m.kind === 'audio') return openFile(ref.h, ref.i, order)
   rememberOrigin()
   location.hash = href.torrent(ref.h, ref.i)
@@ -3986,7 +3993,7 @@ function trackRow (al, t) {
   return h('div', { class: 'row trk', data: { ref: key(t.ref.h, t.ref.i) } },
     h('span', { class: 'num' }, t.track ?? ''),
     h('div', { class: 'rmain' },
-      h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
+      h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => playFile(t.ref.h, t.ref.i) }, t.title),
       other && h('div', { class: 'rs' }, h('span', {}, other))),
     h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''),
     rowMenuBtn(t))
@@ -3999,7 +4006,7 @@ function albumVersionRow (v) {
   return withCorner(h('div', { class: 'row' },
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
-      h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, albumVersionLine(v)),
+      h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => playFile(r.h, r.i) }, albumVersionLine(v)),
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
 }
 
@@ -4033,7 +4040,7 @@ function playList (id, shuffle) {
 function playEntry (id, { id: entry, h: hh, i }) {
   followLists()
   LV.was.set(id, lib.playlist(id)?.songs || [])
-  openFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
+  playFile(hh, i, orderFrom(LIST_CTX + id, { id: entry, h: hh, i }))
 }
 // A list that plays has changed: its entries may have other ids now (listview.js idsAfter). Before anything reads the order.
 function followLists () {
@@ -4644,6 +4651,7 @@ function chip (x) { return x ? h('span', { class: 'chip' }, x) : null }
 function diskChip (hash, idx) { const m = refMark(hash, idx); return m ? h('span', { class: 'cs ' + m }, MARK_LABEL[m]) : null }
 // In the file view audio plays in the dock right here; everything else opens the theater.
 function playFromList (hash, idx, kind) {
+  started(hash, idx)
   if (kind === 'audio') openFile(hash, idx)
   else location.hash = href.torrent(hash, idx)
 }
@@ -4816,11 +4824,13 @@ function updateRowDisk (hash, idx, r, fs, live) {
 
 /* ----------------------------------------------------------------- playback */
 
+/** The user pressed play for this file: it may be read from now on. What nobody pressed for calls openFile. */
+function playFile (hash, idx, order) { started(hash, idx); return openFile(hash, idx, order) }
 // order: the order a song was reached in (playorder.js); without one, the song was pressed and brings its album.
 async function openFile (hash, idx, order) {
   adoptRemote(hash)
   // an address, a countdown: nobody pressed for this file, and reading it would ask somebody for it
-  const why = notFetched(hash) || (!chosenNet(hash, idx) && !justPressed() ? NET_TEXT.press : null)
+  const why = notFetched(hash) || (chosenNet(hash, idx) ? null : NET_TEXT.press)
   if (why) { // nothing is opened, and what plays goes on
     for (const at of [S.hold, S.rate, S.exact, S.start]) at.delete(key(hash, idx))
     S.going = null
@@ -4830,7 +4840,6 @@ async function openFile (hash, idx, order) {
     if (theater.hidden) return putPage(href.torrent(hash))
     return closeTheater(true)
   }
-  started(hash, idx)
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
@@ -5472,9 +5481,11 @@ function syncStep () {
   const { prev, next } = around(tv.hash, tv.idx)
   tv.prev.disabled = !prev; tv.next.disabled = !next
 }
-function step (d) {
+// alone: nobody pressed for it
+function step (d, alone = false) {
   if (!tv) return
   const n = around(tv.hash, tv.idx)[d < 0 ? 'prev' : 'next']
+  if (n && !alone) started(n.h, n.i)
   if (n) location.hash = href.torrent(n.h, n.i)
 }
 
@@ -5488,10 +5499,10 @@ function offerNext (mine) {
     // other videos (lectures, clips) go on to the torrent's next file, as they always did
     const type = lib.get(mine.hash)?.files?.[mine.idx]?.m?.type
     const after = around(mine.hash, mine.idx).next
-    if (type !== 'movie' && type !== 'episode' && after && chosenNet(after.h, after.i)) step(1)
+    if (type !== 'movie' && type !== 'episode' && after && chosenNet(after.h, after.i)) step(1, true)
     return
   }
-  mine.upnext = startCountdown(next, Date.now(), { auto: lib.pref('autonext') !== 0 && chosenNet(next.h, next.i) })
+  mine.upnext = startCountdown(next, Date.now(), { auto: playsAlone(next, lib.pref('autonext') !== 0, chosenNet) })
   clearInterval(mine.upTick)
   mine.upTick = setInterval(() => drawUpNext(mine), 250)
   drawUpNext(mine)
@@ -5500,7 +5511,7 @@ function offerNext (mine) {
 function drawUpNext (mine) {
   const r = countdown(tv === mine ? mine.upnext : null, Date.now())
   if (!r.show) { clearInterval(mine.upTick); mine.upCard?.remove(); mine.upCard = null; return }
-  if (r.fire) return playNext(mine)
+  if (r.fire) return playNext(mine, true)
   const x = mine.upnext
   const counting = r.left != null
   const autoOn = lib.pref('autonext') !== 0
@@ -5512,7 +5523,7 @@ function drawUpNext (mine) {
       h('div', { class: 'actions' },
         h('button', { class: 'btn sm', type: 'button', data: { k: 'upnext-play' }, onclick: () => playNext(mine) }, [icon('play'), 'play now']),
         h('button', { class: 'btn sec sm un-stop', type: 'button', onclick: () => { mine.upnext = null; drawUpNext(mine); tv?.video?.focus?.() } })),
-      h('button', { class: 'link un-auto', type: 'button', onclick: () => { const on = lib.pref('autonext') !== 0; lib.setPref('autonext', on ? 0 : null); mine.upnext = { ...mine.upnext, auto: !on && !mine.upnext.cancelled }; drawUpNext(mine) } }))
+      h('button', { class: 'link un-auto', type: 'button', onclick: () => { const on = lib.pref('autonext') !== 0; lib.setPref('autonext', on ? 0 : null); mine.upnext = { ...mine.upnext, auto: playsAlone(mine.upnext.next, !on && !mine.upnext.cancelled, chosenNet) }; drawUpNext(mine) } }))
     mine.stage.append(card)
   }
   const card = mine.upCard
@@ -5522,8 +5533,10 @@ function drawUpNext (mine) {
   set('.un-stop', counting ? 'cancel' : 'close')
   set('.un-auto', autoOn ? 'don\u2019t play the next one by itself' : 'play the next one by itself').hidden = x.next.auto === false
 }
-function playNext (mine) {
+// alone: the count came to its end
+function playNext (mine, alone = false) {
   const x = mine.upnext
+  if (x && !alone) started(x.next.ref.h, x.next.ref.i)
   mine.upnext = null
   drawUpNext(mine)
   if (x && tv === mine) location.hash = href.torrent(x.next.ref.h, x.next.ref.i)
@@ -5836,7 +5849,7 @@ function captureThumb (hash, idx, v) {
 
 async function loadSubtitles (t, idx, v) {
   const files = t.files.map((f, i) => ({ p: f.path, l: f.length, m: lib.get(t.infoHash)?.files?.[i]?.m }))
-  const pick = subtitlesFor(files, idx).filter(s => s.loadable && files[s.i].l < 2e6).slice(0, 4)
+  const pick = subtitlesFor(files, idx).filter(s => s.loadable && files[s.i].l < 2e6 && chosenNet(t.infoHash, s.i)).slice(0, 4)
   const first = pick.find(s => !s.forced) || pick[0]
   for (const s of pick) {
     const sf = t.files[s.i]
@@ -6022,9 +6035,10 @@ function playBook (b, { fromStart = false } = {}) {
   // the timer stopped it on another visit: the way back is still offered
   if (awake) S.wayBack = { id: b.id, time: awake }
 }
-// t seconds into file `at`. hold: moving through a paused book leaves it paused.
-function playBookAt (chapters, at, t, { hold = false } = {}) {
+// t seconds into file `at`. hold: moving through a paused book leaves it paused. alone: the file before it came to its end.
+function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
   const { ref } = chapters[at]
+  if (!alone) started(ref.h, ref.i)
   adoptRemote(ref.h) // before its place is kept: the library has nowhere to keep it otherwise
   const k = key(ref.h, ref.i)
   if (isPlaying(ref) && audio.readyState) {
@@ -7093,7 +7107,8 @@ function stepAudio (d, alone = false) {
   if (song) return stepSong(d < 0 ? 'previous' : 'next', song, alone)
   if (!S.play) return
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
-  if (n && (!alone || chosenNet(n.h, n.i))) openFile(n.h, n.i)
+  if (n && !alone) started(n.h, n.i)
+  if (n && chosenNet(n.h, n.i)) openFile(n.h, n.i)
 }
 
 /* ---- the order songs play in (playorder.js) ---- */
@@ -7250,6 +7265,7 @@ function stepSong (why, now, alone) {
   if (to.again && S.kept) { setOrder(to.order); S.kept.from = 0; if (to.play) playKept(); else renderDock(); return } // nothing in the element to start again
   if (to.again) { setOrder(to.order); drawModes(); markNowPlaying(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
+  if (why !== 'end' && !alone) started(to.song.h, to.song.i)
   openFile(to.song.h, to.song.i, to.order)
 }
 function setShuffle (on) {
@@ -7361,7 +7377,7 @@ function comeBack () {
   cameBack = true
   if (S.kept) renderDock(); else keepMusic()
 }
-function playKept () { const { order, from } = S.kept; if (from != null) S.start.set(key(order.now.h, order.now.i), from); openFile(order.now.h, order.now.i, order) }
+function playKept () { const { order, from } = S.kept; if (from != null) S.start.set(key(order.now.h, order.now.i), from); playFile(order.now.h, order.now.i, order) }
 // As far into the song as play will start it.
 function comePlace () {
   const { h: hh, i } = S.kept.order.now; const e = lib.get(hh)
@@ -7406,7 +7422,7 @@ const dockHolds = () => !!(S.play || S.opening || S.kept)
 const queueId = () => 'q' + newSeed().toString(36) + Date.now().toString(36)
 function queueSong (ref, front = false) {
   const to = enqueue({ queue: S.queue, song: ref, id: queueId(), front, dock: { any: dockHolds(), song: !!SB, ended: audio.ended && !onItsWay() }, repeat: modes().repeat, far: !lib.has(ref.h) })
-  if (to.act === 'play') return void openFile(ref.h, ref.i)
+  if (to.act === 'play') return void playFile(ref.h, ref.i)
   if (to.act === 'full') return toast(to.say, 'bad')
   S.queue = to.queue
   drawModes()
@@ -7647,7 +7663,7 @@ function nextInBook () {
   if (!dk?.book) return false
   const { chapters, at } = dk.book
   if (at + 1 >= chapters.length) bookOver()
-  else if (chosenNet(chapters[at + 1].ref.h, chapters[at + 1].ref.i)) playBookAt(chapters, at + 1, 0)
+  else if (chosenNet(chapters[at + 1].ref.h, chapters[at + 1].ref.i)) playBookAt(chapters, at + 1, 0, { alone: true })
   else toast(NET_TEXT.press)
   return true
 }
@@ -7712,6 +7728,7 @@ async function saveFile (hash, idx, dirHandle) {
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
   const why = notFetched(hash)
   if (why) { toast(why); return false }
+  started(hash, idx) // download is a press for this file
   S.saving.set(hash, (S.saving.get(hash) || 0) + 1) // from the press on: nothing else lets go of the torrent while it connects
   try { return await saveNow(hash, idx, dirHandle) } finally {
     const n = S.saving.get(hash) - 1
@@ -8607,6 +8624,7 @@ function runProviders (text, list) {
 async function loadProviderPage (s, text, rec, page, round = 0, agreed = false) {
   clearTimeout(rec.timer); rec.timer = null
   rec.loading = true
+  if (agreed) rec.pages = [] // what it found without leave to search
   if (!round) rerenderProvider(s, text)
   try {
     const granted = PL.host.get(s.pid)?.rec.granted
@@ -8659,7 +8677,7 @@ function fillProvider (sec, s, text, rec) {
   const ask = rec.untyped && NETS.searches(s.pid)
   if (ask) {
     // the plugin ran without leave to send anything: what it found otherwise stays below
-    head.append(h('p', { class: 'quietline untyped' }, USE_TEXT.untyped, ' ', h('button', { class: 'btn sm', type: 'button', disabled: rec.loading || null, data: { k: 'pask:' + s.pid + ':' + s.id, pad: 'no' }, onclick: () => { rec.err = null; loadProviderPage(s, text, rec, 1, 0, true) } }, USE_TEXT.agree(ask))))
+    head.append(h('p', { class: 'quietline untyped' }, USE_TEXT.untyped(ask), ' ', h('button', { class: 'btn sm', type: 'button', disabled: rec.loading || null, data: { k: 'pask:' + s.pid + ':' + s.id, pad: 'no' }, onclick: () => { rec.err = null; loadProviderPage(s, text, rec, 1, 0, true) } }, USE_TEXT.agree(ask))))
     if (!rec.pages.length) { sec.replaceChildren(head); return }
   }
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
@@ -8842,7 +8860,7 @@ const NETS = createPluginNetworks({
   emit: (pid, data) => PL.host?.emitTo(pid, 'networks', data),
   sheet: netSheet,
   take: takeNetItem,
-  play: ({ h: hh, i }) => { started(hh, i); openFile(hh, i) }, // agreed to in the sheet
+  play: ({ h: hh, i }) => { playFile(hh, i) }, // agreed to in the sheet
   stop: async (hh, i) => { putTorrent(await engine.setMode(hh, i, 'stream')); afterCacheChange() },
   file: async (hh, i) => { if (!await readState()) throw new Error('the bridge did not answer'); return hadFile(hh, i) },
   had: (hh, i) => hadFile(hh, i),
@@ -12487,9 +12505,19 @@ function padText (v) {
 }
 
 function padDo (s, m) {
-  pressedAt = performance.now()
   PAD.acks.set(s.id, Math.max(PAD.acks.get(s.id) || 0, m.s ?? 0))
-  let ok = true // true, NOPE_EDGE, or anything else for refused (padNope)
+  let ok // true, NOPE_EDGE, or anything else for refused (padNope)
+  padPresses = true
+  try { ok = padCarry(m) } finally { padPresses = false }
+  if (movedFocus(m, ok)) PAD.focusAt = Date.now()
+  const no = padNope(m, ok)
+  if (no) { s.send(no.msg); if (no.toast) toast(PAD_TEXT.refused) }
+  padSend(true)
+  clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
+}
+/** Carries a remote's message out. -> as `ok` in padDo */
+function padCarry (m) {
+  let ok = true
   if (RM.at.open() && !padPastLayer(m)) ok = false
   else if (m.t === 'key') ok = padKey(m.k, m.to)
   else if (m.t === 'text') ok = padText(m.v)
@@ -12504,11 +12532,7 @@ function padDo (s, m) {
   } else if (m.t === 'vol') { const v = padSound(); if (v) { v.muted = false; v.volume = m.v } else ok = false } else if (m.t === 'go') ok = padGoTo(m.to)
   else if (m.t === 'sub') ok = padSub(m.i)
   else if (m.t === 'rate') ok = padRate(m.v)
-  if (movedFocus(m, ok)) PAD.focusAt = Date.now()
-  const no = padNope(m, ok)
-  if (no) { s.send(no.msg); if (no.toast) toast(PAD_TEXT.refused) }
-  padSend(true)
-  clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
+  return ok
 }
 
 // A section of the strip (level 2): the page's own hash for that name (pad-tv padGo), never a route from the
