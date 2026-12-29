@@ -40,11 +40,12 @@ describe('what the bridge says of its gate', () => {
 
 describe('what the browser itself may do', () => {
   it('no answer, or one that is not whole, says nothing', () => {
-    for (const x of [undefined, null, {}, 'direct', [], 0, { way: 'direct' }, { way: 'new', n: 1 }, { way: 'closed', n: -1 }, { way: 'direct', n: 1 }, { v: 1, way: 'direct', why: null, n: 1 }, raw({ stop: undefined }), raw({ v: 2 }), raw({ way: undefined })]) expect(holdSeen(x), JSON.stringify(x)).toBe('keep')
+    for (const x of [undefined, null, {}, 'direct', [], 0, { way: 'direct' }, { way: 'new', n: 1 }, { way: 'direct', why: 'stopped', n: 1 }, { way: 'direct', why: null, n: 1, stop: 1 }, { way: 'direct', why: null, n: -1 }, { way: 'direct', n: 1 }, { v: 1, way: 'direct', why: null, n: 1 }, raw({ stop: undefined }), raw({ v: 2 }), raw({ way: undefined })]) expect(holdSeen(x), JSON.stringify(x)).toBe('keep')
   })
   it('only one plain answer says that nothing is held', () => {
     expect(holdSeen({ way: 'direct', why: null, n: 3 })).toBe('clear'); expect(holdSeen(raw())).toBe('clear')
-    for (const x of [{ way: 'vpn', n: 1 }, { way: 'proxy', n: 1 }, ...[...WHYS, 'new'].map(why => ({ way: 'closed', why, n: 1 })), raw({ stop: true }), raw({ stop: 1 }), raw({ hold: VPN }), raw({ proxy: PROXY }), { way: 'direct', why: 'stopped', n: 1 }]) expect(holdSeen(x), JSON.stringify(x)).toBe('set')
+    for (const x of [{ way: 'vpn', n: 1 }, { way: 'proxy', n: 1 }, ...[...WHYS, 'new'].map(why => ({ way: 'closed', why, n: 1 })), raw({ stop: true }), raw({ hold: VPN }), raw({ proxy: PROXY }),
+      { v: 1, way: 'closed', why: 'stopped', stop: true }, { v: 2, way: 'vpn', n: 1 }, { v: 2, way: 'new', stop: true }, { v: 2, way: 'new', hold: {} }]) expect(holdSeen(x), JSON.stringify(x)).toBe('set')
   })
   it('it is remembered until a whole answer or the owner lifts it', () => {
     const kept = new Map(); let full = false; let writes = 0
