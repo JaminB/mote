@@ -46,7 +46,7 @@ pub fn start(
 }
 
 /// For tests of the rest of the bridge: the layer without a network, and one whole file that one left in the cache. -> its id
-#[cfg(test)]
+#[cfg(all(test, not(windows)))] // where those tests are
 pub fn left(
     dirs: &crate::paths::Dirs,
     gate: &crate::egress::Gate,

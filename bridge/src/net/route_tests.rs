@@ -653,7 +653,7 @@ async fn its_id_is_never_taken_for_a_torrents() {
     assert_eq!((r.code, &r.json()["t"]), (200, &json!({})));
 
     // no other Mote reads of it: the lists for guests and pairs are made of torrents
-    assert!(crate::api::share_torrents(&b.app).is_empty());
+    assert!(crate::api::share_torrents(&b.app, None).is_empty());
 
     // only the library knows it
     let doc = json!({ "h": h, "u": 5, "nw": v["nw"], "n": "A name" });
