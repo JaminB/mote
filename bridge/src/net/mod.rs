@@ -45,6 +45,32 @@ pub fn start(
     Net::new(slots, gate.clone(), places)
 }
 
+/// For tests of the rest of the bridge: the layer without a network, and one whole file that one left in the cache. -> its id
+#[cfg(test)]
+pub fn left(
+    dirs: &crate::paths::Dirs,
+    gate: &crate::egress::Gate,
+    size: usize,
+    used: u64,
+) -> (String, std::sync::Arc<Net>) {
+    use driver::Driver;
+    let facts = drivers::example::Example::new(([127, 0, 0, 1], 9).into()).facts();
+    let file = id::Listed {
+        name: "a song.flac".into(),
+        size: size as u64,
+        raw: None,
+    };
+    let at = ("example-person", "Music", &["Music".to_string()][..]);
+    let (h, mut item) =
+        item::Item::make(facts, at, [7; 16], vec![(file, None)], used).expect("an item");
+    item.files[0].safe.add(0, size as u64);
+    item.files[0].checked = true;
+    let dir = dirs.cache.join(&h);
+    item.save(&dir).unwrap();
+    std::fs::write(dir.join("0.part"), vec![1; size]).unwrap();
+    (h, start(Vec::new(), gate, dirs, true))
+}
+
 /// A file at a source, as the network names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Remote {

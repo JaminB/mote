@@ -1538,6 +1538,22 @@ impl Net {
     }
 
     /// Per item: its id, its bytes in the cache, when it was last used, and whether it must stay.
+    /// What is still to be fetched of what the owner wants: warm, to be kept, and watched. Nothing comes from a network that is
+    /// not built in any more.
+    pub fn coming(&self, watched: Watched) -> u64 {
+        let st = self.st();
+        let of = |(h, x): (&String, &Item)| {
+            if self.slot_of(&x.net).is_none() {
+                return 0;
+            }
+            let all = x.files.iter().enumerate();
+            let wanted = all.filter(|(i, f)| f.mode != Mode::Stream || watched(h, *i));
+            wanted
+                .map(|(_, f)| f.length.saturating_sub(f.here()))
+                .sum::<u64>()
+        };
+        st.items.iter().map(of).sum()
+    }
     pub fn sizes(&self, watched: Watched) -> Vec<(String, u64, u64, bool)> {
         let st = self.st();
         let one = |(h, i): (&String, &Item)| {
