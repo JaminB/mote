@@ -71,7 +71,8 @@ pub fn entry_ok(line: &str) -> Option<String> {
 }
 
 /// The same for a run behind a proxy, which has no UDP: `http` or `https`. The redirects that librqbit's client follows
-/// unchecked are then followed by the proxy, from where it stands, and reach nothing here.
+/// unchecked are then followed by the proxy, from where it stands: the home network, if the
+/// proxy stands there.
 pub fn web_ok(line: &str) -> Option<String> {
     entry_of(line, &["http", "https"])
 }
