@@ -317,6 +317,9 @@ describe('bridgeError', () => {
     expect(bridgeError(504, 'no metadata from peers within 60 s', { resolving: true })).toBe(words)
     expect(bridgeError(409, 'stopped', { resolving: true })).toMatch(/Resume there/)
     expect(bridgeError(409, 'larger than the cache limit', { resolving: true })).toMatch(/Keep it instead/)
+    const closed = { word: 'stopped', text: 'You stopped it.' } // the bridge lets no torrent out: that is why, and not a want of peers
+    for (const [status, t] of [[404, 'unknown torrent'], [504, 'no metadata'], [409, 'stopped']]) expect(bridgeError(status, t, { resolving: true, closed })).toBe(closed.text)
+    expect(bridgeError(409, 'larger than the cache limit', { resolving: true, closed })).toMatch(/Keep it instead/); expect(bridgeError(404, '', { closed })).toMatch(/does not know/)
     expect(bridgeError(504, 'late')).toBe('late')
   })
 })
