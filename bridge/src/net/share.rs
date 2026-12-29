@@ -906,6 +906,49 @@ impl Sharing {
         Ok(matches!(f.left, Kept::Known(_, Disk::Same)))
     }
 
+    /// Puts back an item that is not here any more, or a file of it. `None`: it is not left out. By its id, so nothing of a network.
+    pub fn back(&self, h: &str, file: Option<u32>) -> Option<Result<bool, &'static str>> {
+        let mut any = false;
+        let r = self.leave(|l| {
+            let was = l.all.len();
+            l.all.retain(|e| match (e, file) {
+                (Entry::Item(x), None) => x != h,
+                (Entry::File(x, i), f) => x != h || f.is_some_and(|f| f != *i),
+                _ => true,
+            });
+            any = l.all.len() < was;
+            Ok(())
+        });
+        (any || r.is_err()).then_some(r)
+    }
+
+    /// Takes off the list what is not here any more, or it would be full one day for good. Artists stay. `net`: the items of networks.
+    /// -> how many
+    pub fn drop_gone(
+        &self,
+        here: impl Fn(&str) -> bool,
+        net: &[Holding],
+    ) -> Result<(usize, bool), &'static str> {
+        let mut n = 0;
+        let saved = self.leave(|l| {
+            let files = |t: &Holding| (0..t.files.len() as u32).map(Some).collect::<Vec<_>>();
+            let all = net.iter().flat_map(|t| {
+                let of = files(t).into_iter().chain([None]);
+                of.filter_map(|i| l.entry(t, i)).collect::<Vec<_>>()
+            });
+            let marks: BTreeSet<Entry> = all.collect();
+            let was = l.all.len();
+            l.all.retain(|e| match e {
+                Entry::Item(h) | Entry::File(h, _) => here(h),
+                Entry::Mark(_) => marks.contains(e),
+                Entry::Artist(_) => true,
+            });
+            n = was - l.all.len();
+            Ok(())
+        })?;
+        Ok((n, saved))
+    }
+
     /// Leaves an item or one file of it out of every network's sharing, or puts it back.
     pub fn set(&self, t: &Holding, file: Option<u32>, share: bool) -> Saved {
         let artist = {

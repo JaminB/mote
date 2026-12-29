@@ -31,6 +31,7 @@ pub fn join(to: Router<Arc<App>>) -> Router<Arc<App>> {
         .route("/{token}/net/shared/names", put(set_names).layer(names))
         .route("/{token}/net/shared/artist", put(artist).layer(small()))
         .route("/{token}/net/shared/looked", post(looked).layer(small()))
+        .route("/{token}/net/shared/gone", post(gone).layer(small()))
         .route("/{token}/net/shared/{h}", put(item).layer(small()))
         .route("/{token}/net/shared/{h}/{i}", put(file).layer(small()))
 }
@@ -225,7 +226,14 @@ async fn leave(app: Arc<App>, own: bool, h: String, i: Option<String>, b: Bytes)
         let i = i
             .map(|i| i.parse::<u32>().map_err(|_| no("i")))
             .transpose()?;
-        let t = holding(app, &h).ok_or(No(404, "unknown", None))?;
+        let unknown = No(404, "unknown", None);
+        let Some(t) = holding(app, &h) else {
+            // of what is gone an entry can still be taken back
+            return match share && !is_here(app, &h) {
+                true => app.net.share.back(&h, i).ok_or(unknown),
+                false => Err(unknown),
+            };
+        };
         if i.is_some_and(|i| i as usize >= t.files.len()) {
             return Err(No(404, "unknown", None));
         }
@@ -260,6 +268,23 @@ async fn artist(State(app): S, Own(own): Own, b: Bytes) -> Response {
         Ok(app.net.share.set_artist(text(&o, "artist")?, share))
     })
     .await
+}
+
+/// Takes everything off the list of what was left out that is not here any more.
+async fn gone(State(app): S, Own(own): Own) -> Response {
+    if let Err(no) = may(own, true) {
+        return no.into_response();
+    }
+    let go = tokio::task::spawn_blocking(move || {
+        let r = app
+            .net
+            .share
+            .drop_gone(|h| is_here(&app, h), &app.net.holdings());
+        app.net.look_again();
+        let (dropped, saved) = r.map_err(refused)?;
+        Ok(json!({ "dropped": dropped, "saved": saved }))
+    });
+    answer(go.await.unwrap_or(Err(refused("not-saved"))))
 }
 
 async fn looked(State(app): S, Own(own): Own) -> Response {

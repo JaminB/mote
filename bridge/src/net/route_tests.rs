@@ -1147,6 +1147,22 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
     assert_eq!(rows().await.0, vec![json!("shared"); 2]);
     assert_eq!(b.own("POST", "/net/shared/looked", "").await.code, 204);
 
+    // of a torrent that is gone nothing is known, and only here the list is cleared of it
+    assert_eq!(b.ask("POST", "/net/shared/gone", "").await.code, 403);
+    let r = b.own("POST", "/net/shared/gone", "").await;
+    assert_eq!(
+        (r.code, r.json()),
+        (200, json!({ "dropped": 0, "saved": true }))
+    );
+    let r = b.own("PUT", &format!("/net/shared/{OTHER}"), yes).await;
+    assert_eq!(r.no(), (404, "unknown".into()));
+    // "off" holds, also with a word on sharing that has nothing to do
+    b.app.net.turn(0, true);
+    let r = b
+        .ask("PUT", "/net/example", r#"{"on":false,"share":false}"#)
+        .await;
+    assert_eq!((r.code, r.json()["on"].clone()), (200, json!(false)));
+
     // a torrent with a tracker of its own, and what another Mote asked for while its book cannot be read
     let own = |t: Vec<String>| {
         let mut i = b.app.store.index.lock().unwrap();
@@ -1161,6 +1177,21 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
     own(vec!["udp://tracker.example.org:1".into()]);
     assert_eq!(fresh().await, vec![json!("tracker"); 2]);
     own(vec![]);
+    let record = |all: Option<bool>, asked: &[u32]| {
+        let mut i = b.app.store.index.lock().unwrap();
+        let o = &mut i.torrents.get_mut(&h).unwrap().origin;
+        *o = Some(crate::cache::Origin {
+            all,
+            asked: asked.iter().copied().collect(),
+        });
+    };
+    record(Some(false), &[]);
+    assert_eq!(fresh().await, vec![json!("tracker"); 2]);
+    record(None, &[]);
+    assert_eq!(fresh().await, vec![json!("untold"); 2]);
+    record(Some(true), &[1]);
+    assert_eq!(fresh().await, [json!("shared"), json!("asked")]);
+    record(Some(true), &[]);
     std::fs::write(b.app.store.dirs.data.join("wants.json"), "x").unwrap();
     assert_eq!(fresh().await, vec![json!("asked"); 2]);
 
@@ -1189,6 +1220,13 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
         ("PUT", &one[..], r#"{"share":1}"#, 400, "share"),
         ("PUT", &one[..], r#"{"share":false,"x":1}"#, 400, "key"),
         ("PUT", "/net/shared/artist", no, 400, "artist"),
+        (
+            "PUT",
+            "/net/shared/artist",
+            r#"{"artist":"Unknown Artist","share":false}"#,
+            409,
+            "no-artist",
+        ),
     ] {
         let r = b.ask(m, path, body).await;
         assert_eq!(r.no(), (code, word.into()), "{m} {path} {body}");

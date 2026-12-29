@@ -733,6 +733,33 @@ fn who_has_no_name_cannot_be_left_out() {
     assert_eq!(s.set_artist("Unknown Artist", false), Err("no-artist"));
 }
 
+#[test]
+fn what_is_gone_can_be_taken_off_the_list() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    s.set(&nothing(A), Some(1), false).unwrap();
+    s.set(&nothing(B), None, false).unwrap();
+    s.set_artist("Example Artist", false).unwrap();
+    let net = [fetched(&d, A, "Here"), fetched(&d, B, "Gone")];
+    s.set(&net[0], Some(0), false).unwrap();
+    s.set(&net[1], None, false).unwrap();
+    assert_eq!(s.back(A, Some(0)), None);
+    assert_eq!(s.back(A, Some(1)), Some(Ok(true)));
+    assert_eq!(s.back(A, None), None);
+    s.set(&nothing(A), Some(1), false).unwrap();
+    // the torrent B and one folder are not here any more
+    assert_eq!(s.drop_gone(|h| h == A, &net[..1]), Ok((2, true)));
+    assert_eq!(s.drop_gone(|h| h == A, &net[..1]), Ok((0, true)));
+    s.set_artist("Example Artist", true).unwrap();
+    both(&s);
+    let two = ["one.flac", "two.flac"];
+    let all = [torrent(&d, A, &two), torrent(&d, B, &two)];
+    assert_eq!(states(&s, &all), ["shared", "left", "shared", "shared"]);
+    assert_eq!(states(&s, &net[..1]), ["left", "shared"]);
+    assert_eq!(states(&s, &net[1..]), ["shared", "shared"]);
+}
+
 /// `GET /net` asks this while it holds the lock of all the work.
 #[test]
 fn a_large_library_is_written_beside_those_who_only_ask() {
