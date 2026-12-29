@@ -172,7 +172,7 @@ describe('what may be pressed', () => {
     for (const key of ['Enter', ' ']) { expect(heldKey({ key, repeat: true })).toBe(true); expect(heldKey({ key, repeat: false })).toBe(false) }
     for (const key of ['Tab', 'a', 'ArrowDown']) expect(heldKey({ key, repeat: true })).toBe(false)
     const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose'\)\) \{ ev\.preventDefault\(\)/)
-    expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(2) // the sheets, and the proxy's form
+    expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(3) // the sheets, the proxy's form, and the question about one a plugin suggested
     expect(app).toMatch("querySelector('.gate-sheet [data-k=gate-close]')?.focus()")
   })
   it('must 1: a hold to what looks like the normal connection goes on saying so', () => {
