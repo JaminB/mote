@@ -321,14 +321,31 @@ fn mac_digits(mac: &str) -> Option<String> {
 
 /// This machine's IPv4 addresses; `None` when the system does not list them.
 pub fn ifaces() -> Option<Vec<Iface>> {
-    use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
+    use network_interface::{NetworkInterface, NetworkInterfaceConfig};
+    Some(with_masks(NetworkInterface::show().ok()?, None))
+}
+
+/// `ifaces`, for one who asks "is this me?": an address whose netmask the system does not say is there too, alone.
+pub fn own_addresses() -> Option<Vec<Iface>> {
+    use network_interface::{NetworkInterface, NetworkInterfaceConfig};
     let all = NetworkInterface::show().ok()?;
+    Some(with_masks(all, Some(Ipv4Addr::BROADCAST)))
+}
+
+/// `unsaid`: the netmask of an address that comes without one; `None` leaves it out.
+fn with_masks(
+    all: Vec<network_interface::NetworkInterface>,
+    unsaid: Option<Ipv4Addr>,
+) -> Vec<Iface> {
+    use network_interface::Addr;
     let mut out = Vec::new();
     for i in all {
         let mac = i.mac_addr.as_deref().and_then(mac_digits);
         for a in &i.addr {
             if let Addr::V4(v) = a {
-                let Some(mask) = v.netmask else { continue };
+                let Some(mask) = v.netmask.or(unsaid) else {
+                    continue;
+                };
                 out.push(Iface {
                     name: i.name.clone(),
                     ip: v.ip,
@@ -339,7 +356,7 @@ pub fn ifaces() -> Option<Vec<Iface>> {
             }
         }
     }
-    Some(out)
+    out
 }
 
 /// The home network this machine is on, as the page and nearby.json name it. `default_route`: the
@@ -2722,6 +2739,32 @@ mod tests {
     const NONCE: &str = "00112233445566ff";
     const BID: &str = "aaaaaaaaaaaaaaaa";
     const GUEST: &str = "bbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn an_address_without_a_netmask_is_still_this_computers() {
+        use network_interface::{Addr, NetworkInterface, V4IfAddr};
+        let of = |ip: [u8; 4], netmask: Option<[u8; 4]>| NetworkInterface {
+            name: "x".into(),
+            addr: vec![Addr::V4(V4IfAddr {
+                ip: ip.into(),
+                broadcast: None,
+                netmask: netmask.map(Ipv4Addr::from),
+            })],
+            mac_addr: None,
+            index: 1,
+            internal: false,
+        };
+        let all = vec![
+            of([192, 168, 0, 7], Some([255, 255, 255, 0])),
+            of([8, 8, 8, 9], None),
+        ];
+        let said = |l: Vec<Iface>| -> Vec<_> { l.iter().map(|i| (i.ip, i.mask)).collect() };
+        let home = ([192, 168, 0, 7].into(), [255, 255, 255, 0].into());
+        assert_eq!(said(with_masks(all.clone(), None)), [home]);
+        let me = ([8, 8, 8, 9].into(), Ipv4Addr::BROADCAST);
+        let own = with_masks(all, Some(Ipv4Addr::BROADCAST));
+        assert_eq!(said(own), [home, me]);
+    }
 
     fn ip(s: &str) -> Ipv4Addr {
         s.parse().unwrap()

@@ -904,7 +904,7 @@ impl Gate {
             false => Some("unsupported"),
         };
         v["v"] = json!(1);
-        v["can"] = json!({ "stop": true, "vpn": vpn, "proxy": true, "ask": false, "look": bound::CAN_LOOK, "why": why });
+        v["can"] = json!({ "stop": true, "vpn": vpn, "proxy": true, "test": true, "ask": false, "look": bound::CAN_LOOK, "why": why });
         v["editable"] = json!(own && keeps);
         v["saved"] = json!(now.safe());
         v["names"] = match r.hold {
@@ -3915,7 +3915,9 @@ mod tests {
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }
-        assert!(["stop", "proxy"].iter().all(|k| v["can"][k] == true));
+        assert!(["stop", "proxy", "test"]
+            .iter()
+            .all(|k| v["can"][k] == true));
         assert!(["vpn", "ask"].iter().all(|k| v["can"][k] == false));
         assert_eq!(v["proxy"]["state"], "unproven");
         assert_eq!(v["proxy"]["check"], "never");

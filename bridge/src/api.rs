@@ -22,6 +22,7 @@
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   GET|PUT /{token}/gate                 may torrents and plugins send anything (egress/); changed on this computer only
 //!   POST   /{token}/gate/test             tries a proxy out, stores nothing; on this computer only
+//!   POST   /{token}/proxy/test            is there a proxy at these addresses? for a plugin; on this computer only
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
 //!   PUT    /{token}/door                  may browsers here find this bridge by themselves (door.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
@@ -200,6 +201,12 @@ pub fn router(app: Arc<App>) -> Router {
             "/{token}/gate/test",
             post(gate_test)
                 .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT))
+                .layer(axum::middleware::map_response(no_store)),
+        )
+        .route(
+            "/{token}/proxy/test",
+            post(proxy_test)
+                .layer(DefaultBodyLimit::max(crate::egress::finder::BODY_LIMIT))
                 .layer(axum::middleware::map_response(no_store)),
         )
         .route(
@@ -1426,6 +1433,33 @@ async fn gate_test(State(app): S, Own(own): Own, body: Bytes) -> Response {
     match app.gate.prove(&p, &crate::own_ports(&app)).await {
         Some(t) => Json(tried_json(&t)).into_response(),
         None => jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
+    }
+}
+
+/// One step of a plugin's search for proxies, at addresses from its lists (`egress::finder`).
+async fn proxy_test(State(app): S, Own(own): Own, body: Bytes) -> Response {
+    use crate::egress::finder;
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, "not-this-computer");
+    }
+    let Some(ask) = finder::parse(&body) else {
+        return jerr(StatusCode::BAD_REQUEST, "bad-body");
+    };
+    let Some(mut book) = app.finder.take() else {
+        return jerr(StatusCode::TOO_MANY_REQUESTS, "busy");
+    };
+    let gate = app.gate.clone();
+    // a task of its own: a page that goes away in the middle must not make the bridge forget whom it has asked
+    let done = tokio::spawn(async move {
+        let (here, sites) = (Arc::new(finder::Here), Arc::new(finder::Ours));
+        finder::run(here, sites, &gate, &mut book.1, ask).await
+    });
+    match done.await {
+        Ok(l) => {
+            let l: Vec<Value> = l.into_iter().map(finder::Is::to_json).collect();
+            Json(json!({ "results": l })).into_response()
+        }
+        Err(_) => jerr(StatusCode::INTERNAL_SERVER_ERROR, "failed"),
     }
 }
 
@@ -6001,6 +6035,64 @@ mod tests {
             200
         );
         assert!(!app.stopped());
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(windows))]
+    /// Only addresses that are refused before anything is sent: the tests of what is sent are in `finder.rs`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_for_proxies_is_asked_for_on_this_computer_and_one_at_a_time() {
+        use tower::ServiceExt;
+        let d = std::env::temp_dir().join(format!("mote-finder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let site = "https://mote.example";
+        Arc::get_mut(&mut app).unwrap().origins = vec![site.into()];
+        let ask = async |peer: &str, origin: Option<&str>, step: &str, host: &str| {
+            let peer: SocketAddr = peer.parse().unwrap();
+            let body = format!(r#"{{"step":"{step}","list":[{{"host":"{host}","port":1080}}]}}"#);
+            let mut req = Request::builder()
+                .method("POST")
+                .uri(format!("/{}/proxy/test", app.token))
+                .header(header::HOST, format!("127.0.0.1:{}", app.port))
+                .extension(ConnectInfo(peer));
+            if let Some(o) = origin {
+                req = req.header(header::ORIGIN, o);
+            }
+            let req = req.body(Body::from(body)).unwrap();
+            let res = router(app.clone()).oneshot(req).await.unwrap();
+            let status = res.status().as_u16();
+            let b = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+            let v = serde_json::from_slice::<Value>(&b.unwrap()).unwrap_or(Value::Null);
+            (status, v)
+        };
+        let (here, home) = ("127.0.0.1:50000", "192.168.0.9");
+        let refused = json!({ "results": [{ "is": "not-allowed" }] });
+        for host in [home, "127.0.0.1", "192.0.2.7", "proxy.example"] {
+            let got = ask(here, Some(site), "greet", host).await;
+            assert_eq!(got, (200, refused.clone()), "{host}");
+        }
+        for (peer, origin) in [("192.0.2.7:50000", Some(site)), (here, None)] {
+            let (code, v) = ask(peer, origin, "greet", home).await;
+            assert_eq!((code, &v["error"]), (403, &json!("not-this-computer")));
+        }
+        for (step, code, word) in [
+            ("check", 200, Value::Null),
+            ("rate", 200, Value::Null),
+            ("udp", 400, json!("bad-body")),
+        ] {
+            let (got, v) = ask(here, Some(site), step, home).await;
+            assert_eq!((got, &v["error"]), (code, &word), "{step}");
+        }
+        let book = app.finder.take().unwrap();
+        let (code, v) = ask(here, Some(site), "greet", home).await;
+        assert_eq!((code, &v["error"]), (429, &json!("busy")));
+        drop(book);
+        app.gate.stop(true);
+        let held = json!({ "results": [{ "is": "held" }] });
+        assert_eq!(ask(here, Some(site), "greet", home).await, (200, held));
         app.session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
