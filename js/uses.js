@@ -410,7 +410,7 @@ export const switchAt = setting => setting && !(GIVES.has(setting) && setting !=
 
 /**
  * The connected Motes and remotes in one list -> [{ k, name, kind, dot, text, pid, rid, pad }].
- * A Mote that this one lets in (pid) and one whose list this one reads (rid) are one row when one address and one name fit
+ * A Mote that this one lets in (pid) and one whose list this one reads (rid) are one row when one code made both (`pair`, bridge 0.11), or when one address and one name fit
  * exactly one of each: that is a guess for the eye only, and removing the row says both.
  */
 export function devices (f) {
@@ -419,8 +419,9 @@ export function devices (f) {
   const same = (p, r) => nameOf(p) === nameOf(r) && addrs(p).some(a => addrs(r).includes(a))
   const taken = new Set()
   const rows = pairsOf(f).map(p => {
-    const fits = remotes.filter(r => same(p, r))
-    const r = fits.length === 1 && pairsOf(f).filter(q => same(q, fits[0])).length === 1 ? fits[0] : null
+    const made = remotes.find(r => r.pair === p.pid && !taken.has(r.id))
+    const fits = remotes.filter(r => !r.pair && same(p, r))
+    const r = made ?? (fits.length === 1 && pairsOf(f).filter(q => same(q, fits[0])).length === 1 ? fits[0] : null)
     if (r) taken.add(r.id)
     return moteRow(f, p, r)
   })
@@ -536,6 +537,7 @@ export const TEXT = {
   none: 'No other device is connected.',
   connect: 'connect a device',
   connectNote: 'A computer, an Android phone with the Mote app, or any phone as a remote.',
+  // beside a bridge before 0.11 (connect.js does the rest)
   connectAsk: 'What do you want to connect?',
   connectMote: 'another Mote',
   connectPad: 'a phone as the remote',

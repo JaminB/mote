@@ -62,6 +62,14 @@ describe('the notice of a new device', () => {
     expect(two).toMatchObject({ pid: DEN.pid, count: '1 of 2' })
     expect(two.text).toContain('play what this computer has downloaded')
     expect(newPairNotice({ pairs: [{ ...DEN, stream: false }] }).text).not.toContain('downloaded')
+    expect(two.text).not.toContain('once you say')
+  })
+  it('says what “it is mine” starts, and what this Mote gave when it opened a code itself (0.11)', () => {
+    expect(newPairNotice({ pairs: [{ ...DEN, back: true }] })).toMatchObject({ back: true, stream: true, text: expect.stringContaining('This Mote plays from it once you say it is yours.') })
+    expect(newPairNotice({ pairs: [{ ...DEN, back: true, stream: false }] }).text).toContain('sees its list once')
+    const gave = newPairNotice({ pairs: [{ ...DEN, via: null }] })
+    expect(gave.title).toBe('Den can play from here')
+    expect(gave.text).toContain('since you opened its code')
   })
 })
 
