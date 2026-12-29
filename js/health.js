@@ -154,13 +154,13 @@ export const takesHealth = info => !!info && typeof info.health === 'object' && 
 const HASH = /^[0-9a-f]{40}$/
 export const isHash = h => typeof h === 'string' && HASH.test(h)
 /**
- * item: { hash, bridge, onDisk, own, inLib, asked }. Asked about unasked only for a torrent in this library (inLib: a
+ * item: { hash, bridge, onDisk, own, inLib, asked, net }. Asked about unasked only for a torrent in this library (inLib: a
  * library item is checked whatever trackers it names: the bridge reads its info dict and asks nothing about a private
  * one); an item only another bridge holds never is. asked: a plugin result row the page may check (`badgesRow`).
- * Never in-page mode, never a file complete on disk, never a plugin result that kept the plugin's own trackers (own:
+ * Never in-page mode, never an item that is no torrent (net), never a file complete on disk, never a plugin result that kept the plugin's own trackers (own:
  * it may be a private torrent's, and the bridge cannot tell).
  */
-export const checkable = item => !!item && isHash(item.hash) && item.bridge === true && !item.onDisk && !item.own && (item.inLib === true || item.asked === true)
+export const checkable = item => !!item && isHash(item.hash) && item.bridge === true && !item.onDisk && !item.own && !item.net && (item.inLib === true || item.asked === true)
 /**
  * A plugin's result row gets a glyph: a library item always; any other only when the plugin holds `health` or the
  * user pressed "check health" on that list (allowed), and never a result that kept the plugin's own trackers.
