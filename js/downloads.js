@@ -83,8 +83,9 @@ function ofBytes (have, len) {
 
 const pct = (have, len) => len ? Math.floor(have / len * 100) : 100
 
-function fileText (f) {
+function fileText (f, stopped) {
   if (f.status === 'paused') return 'paused'
+  if (stopped) return `${pct(f.have, f.length)}% · ${ofBytes(f.have, f.length)} · ${stopped}`
   if (f.status === 'waiting') return 'waiting for the stream'
   const parts = [`${pct(f.have, f.length)}%`, ofBytes(f.have, f.length)]
   if (f.why !== 'peek') {
@@ -104,10 +105,10 @@ export function actionOf (key) {
 
 const nameOf = p => p.split('/').pop() || p
 
-function groupOf (it, title, motes) {
+function groupOf (it, title, motes, stopped) {
   const name = it.name || title?.(it.infoHash) || it.infoHash.slice(0, 12)
   if (it.state === 'resolving') {
-    return { key: 't:' + it.infoHash, hash: it.infoHash, name, line: `${whyWord('metadata')} · ${it.since} s`, action: null, label: '', more: '', files: [] }
+    return { key: 't:' + it.infoHash, hash: it.infoHash, name, line: `${whyWord('metadata')} · ${stopped || it.since + ' s'}`, action: null, label: '', more: '', files: [] }
   }
   const files = it.files.map(f => {
     const op = f.why === 'peek' ? null : f.status === 'paused' ? 'resume' : 'pause'
@@ -116,7 +117,7 @@ function groupOf (it, title, motes) {
       idx: f.index,
       name: nameOf(f.path),
       why: whyWord(f.why),
-      text: fileText(f),
+      text: fileText(f, stopped),
       fraction: f.length ? f.have / f.length : 1,
       action: op && actionKey(op, it.infoHash, f.index),
       label: op || ''
@@ -129,6 +130,7 @@ function groupOf (it, title, motes) {
   const p = peersOf(it.peers, m?.fromMotes, m?.giving)
   const line = [fmtSpeed(it.down) + ' down', fmtSpeed(it.up) + ' up', peersText(p.peers, p.mote ? (m.name || '') : null)]
   if (it.state !== 'live') line.push(it.state)
+  if (stopped) line.splice(0, line.length, stopped) // nothing goes in or out, and that is not for want of peers
   return {
     key: 't:' + it.infoHash,
     hash: it.infoHash,
@@ -145,19 +147,20 @@ function groupOf (it, title, motes) {
  * The panel: a group per torrent, a row per file. title(hash) names a torrent the bridge sent without a
  * name (a magnet still resolving) from the library. motes(hash) -> { fromMotes (`/state`), giving
  * (stages.js moteWatch), name (remotes.js lenderName) } or null: one of your other Motes is not counted
- * as a peer, and is named while it gives pieces.
+ * as a peer, and is named while it gives pieces. closed: why the bridge lets no torrent out at all ({ word, text, own: the owner
+ * stopped it }, gate.js closedNow) or null: pause and resume of a file stay, and none of them lifts it.
  */
-export function panelModel (snap, { title, motes } = {}) {
+export function panelModel (snap, { title, motes, closed = null } = {}) {
   if (!snap) return null
-  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes))
+  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes, closed?.word))
   const fetching = snap.items.some(it => it.state === 'resolving' || it.files.some(f => f.status !== 'paused' && f.why !== 'peek'))
   const rest = snap.items.length - groups.length
   return {
     empty: groups.length === 0,
     more: rest ? `and ${rest} more ${rest === 1 ? 'torrent' : 'torrents'}` : '',
-    note: NOTE[blocked(snap)] || '',
-    stopAll: fetching,
-    resumeAll: snap.quiet || snap.held > 0,
+    note: closed ? closed.own ? '' : closed.text : NOTE[blocked(snap)] || '',
+    stopAll: fetching && !closed,
+    resumeAll: !closed && (snap.quiet || snap.held > 0),
     groups
   }
 }

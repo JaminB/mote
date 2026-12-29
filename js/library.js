@@ -1435,12 +1435,26 @@ export function applyRemote (docs, sent = null) {
     if (dirty.has(id)) { settle(id); dirty.delete(id) }
     const local = home.get(id)
     const answer = sent?.has(id) && (local?.u ?? null) === sent.get(id)
-    if (!answer && !D.wins(d, local)) continue
+    if (!answer && !D.wins(d, local)) {
+      // The other way round: this page made the bare copy, on its way to an address before the bridge had answered, and theirs
+      // knows better. What was done here since stays, what only they know is filled in, and it goes out stamped past both.
+      if (home !== store || d.nw == null || D.isTomb(d) || !local || D.isTomb(local) || local.nw != null) continue
+      const has = Object.fromEntries(Object.entries(local).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)))
+      const ours = { ...D.wire(d), ...has, nw: d.nw, u: D.stamp(Math.max(local.u || 0, d.u || 0)) }
+      home.put(id, ours); adopt(id, ours); applied.push(id)
+      stampListeners.forEach(fn => fn(id, 'normal'))
+      continue
+    }
     if (local && D.canon(D.wire(local)) === D.canon(D.wire(d))) continue
-    if (home === store && local?.nw != null && d.nw == null && !D.isTomb(d)) {
+    // removed here since the page began: a tombstone does not hold the `nw`, `nets` does
+    const nw = home === store && d.nw == null && !D.isTomb(d) ? local?.nw ?? (D.isTomb(local) ? nets.get(id) : null) : null
+    if (nw != null) {
       // Every page keeps `nw`: this copy was made anew from the bare id by one that had not got the item (an old address opened
-      // before the first sync). Taken over, the item would be a torrent for every browser: ours goes on, stamped past it.
-      const ours = { ...local, u: D.stamp(Math.max(local.u || 0, d.u || 0)) }
+      // before the first sync). Taken over, the item would be a torrent for every browser: ours goes on, stamped past it; what
+      // was removed here comes back as that copy, with its `nw`. In one case an older state then wins over a newer change (B marks
+      // a file watched, C makes a bare copy, A answers first with what it had before B's mark): accepted, else the whole item is lost.
+      const ours = { ...(local.nw != null ? local : { ...d, nw }), u: D.stamp(Math.max(local.u || 0, d.u || 0)) }
+      if (!items.has(id)) arrivedIds.push(id)
       home.put(id, ours); adopt(id, ours); applied.push(id)
       stampListeners.forEach(fn => fn(id, 'normal'))
       continue

@@ -772,3 +772,26 @@ describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => 
     expect(pipeline({ kind: 'video', mode: 'bridge', peers: 0, mote: null, waited: SLOW_META_AFTER }).steps.find(x => x.id === 'meta').warn).toBe(false)
   })
 })
+
+describe('while the bridge lets no torrent out', () => {
+  const closed = { word: 'stopped', text: 'Stopped: your VPN is off.' }
+  const all = { mode: 'bridge', closed, waited: 500, idle: 500 }
+  it('the loader says that, and never that peers are missing', () => {
+    for (const more of [{}, { metadata: true, peers: 3 }, { metadata: true, received: 5, peers: 3, media: { loaded: true, ready: true, ahead: 1, left: 90 } }, { kind: 'image', metadata: true, received: 1 }, { seek: { at: 60 }, metadata: true, media: { loaded: true, ready: false, ahead: 0, left: 90 } }]) {
+      const r = pipeline({ ...all, ...more })
+      expect(r, JSON.stringify(more)).toMatchObject({ headline: 'stopped', detail: closed.text, announce: 'stopped. ' + closed.text, fraction: null, hint: null, done: false })
+    }
+  })
+  it('what is on disk plays, and is not called stopped', () => {
+    for (const more of [{ local: 'cache', metadata: true }, { local: 'kept', metadata: true }, { source: 'disk', metadata: true, received: 1, media: { loaded: true, ready: false, ahead: 0, left: 90 } }]) expect(pipeline({ ...all, ...more }).headline, JSON.stringify(more)).not.toBe('stopped')
+    const enough = { metadata: true, received: 9, audio: 'ok', media: { loaded: true, ready: true, enough: true, ahead: 60, left: 90 } }; expect(pipeline({ ...all, ...enough }).done).toBe(true)
+    expect(dockState({ ...all, loaded: true, paused: false, ready: true }).phase).toBe('play'); expect(dockState({ ...all, opening: true, local: 'kept' }).label).not.toBe('stopped')
+    expect(dockState({ ...all, loaded: true, paused: false, waiting: true, source: 'disk' }).label).not.toBe('stopped'); expect(dockState({ ...all, loaded: true, paused: true }).label).toBe('')
+  })
+  it('so do the dock and the torrent’s page', () => {
+    for (const more of [{ opening: true }, { opening: true, metadata: true, peers: 2 }, { loaded: true, paused: false, waiting: true }]) expect(dockState({ ...all, ...more })).toMatchObject({ label: 'stopped', detail: closed.text, warn: true })
+    for (const more of [{}, { metadata: true }, { metadata: true, peers: 4 }]) expect(torrentLine({ ...all, torrent: true, ...more })).toEqual({ tone: 'off', text: 'stopped', notice: { text: closed.text, hint: null } })
+    expect(torrentLine({ ...all, torrent: true, held: true }).text).toBe(LABEL.held); expect(torrentLine({ ...all, torrent: true, metadata: true, state: 'paused' }).text).toBe(LABEL.idle)
+  })
+  it('nothing changes without it', () => { for (const x of [undefined, null]) expect(pipeline({ mode: 'bridge', waited: 500, closed: x })).toEqual(pipeline({ mode: 'bridge', waited: 500 })) })
+})

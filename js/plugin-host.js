@@ -11,7 +11,7 @@
 // opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
-import { grantDiff, retired, newNameProblems, defaults, pick, settingsProblem, carrySettings, sameKeeper, retypeOf } from './plugin-manifest.js'
+import { grantDiff, grantOf, retired, newNameProblems, defaults, pick, settingsProblem, carrySettings, sameKeeper, retypeOf } from './plugin-manifest.js'
 import { newDataId } from './plugin-store.js'
 import { providerInput } from './plugin-sources.js'
 
@@ -296,7 +296,7 @@ export function createPluginHost (opts) {
       sha256: pkg.sha256,
       bytes: pkg.bytes,
       source,
-      granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
+      granted: grantOf(m),
       enabled: true,
       installed: t,
       updated: t,
@@ -339,7 +339,7 @@ export function createPluginHost (opts) {
         sha256: pkg.sha256,
         bytes: pkg.bytes,
         source,
-        granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
+        granted: grantOf(m),
         updated: now(),
         settings,
         retype: retypeOf(was, [...lost, ...retype], settings, m),
