@@ -536,6 +536,20 @@ describe('library: learning, progress, overrides', () => {
     expect(lib.get(H(1)).w[1]).toBeGreaterThan(0)
   })
 
+  it('tells where a player is, and what the owner marks by hand', () => {
+    const told = []
+    const off = lib.onWatched((...a) => told.push(a))
+    const at = (t, over, replay = false, d = 1000) => [H(1), 0, { t, d, over, replay }]
+    for (const t of [100, 950, 1000, 5, 10]) lib.setProgress(H(1), 0, t, 1000)
+    lib.setProgress(H(1), 0, 10, NaN)
+    expect(told).toEqual([at(100, false), at(950, true), at(1000, true), at(5, false, true), at(10, false), at(10, false, false, 0)])
+    told.length = 0
+    lib.setWatched(H(1), 1, true); lib.setWatched(H(1), 0, false)
+    expect(told).toEqual([[H(1), 1, true], [H(1), 0, false]])
+    lib.setWatched(H(9), 0, true) // not in the library
+    off(); lib.setWatched(H(1), 0, true)
+    expect(told.length).toBe(2)
+  })
   it('setWatched toggles and always clears the resume point', () => {
     lib.setProgress(H(1), 1, 100, 1000)
     lib.setWatched(H(1), 1, true)

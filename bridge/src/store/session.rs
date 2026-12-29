@@ -2110,6 +2110,7 @@ mod tests {
             mode: Mode::Keep,
             kept: kept.map(PathBuf::from),
             held: false,
+            watched: None,
         };
         assert!(kept_copy_ok(&d, &f(Some("a"), 3)));
         assert!(!kept_copy_ok(&d, &f(Some("a"), 4)), "another length");
@@ -2185,6 +2186,7 @@ mod tests {
             mode: Mode::Keep,
             kept: kept.then(|| "a".into()),
             held: false,
+            watched: None,
         };
         let other = |name: &str, length: usize| FileEntry {
             path: format!("t/{name}"),
@@ -2192,6 +2194,7 @@ mod tests {
             mode: Mode::Stream,
             kept: None,
             held: false,
+            watched: None,
         };
         let (b, c) = (other("b", end - cut), other("c", all.len() - end));
         let index = |a: FileEntry| {

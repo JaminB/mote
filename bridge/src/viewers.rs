@@ -356,6 +356,14 @@ impl Viewers {
         out
     }
 
+    /// How many pages show this file, playing or paused.
+    pub fn showing(&self, now: u64, hash: &str, idx: usize) -> usize {
+        let has = |v: &[(String, usize)]| v.iter().any(|(h, i)| h == hash && *i == idx);
+        self.live(now)
+            .filter(|l| has(&l.watch) || has(&l.idle))
+            .count()
+    }
+
     /// The info-hashes a live lease watches a file of.
     pub fn watched(&self, now: u64) -> std::collections::HashSet<String> {
         self.live(now)

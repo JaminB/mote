@@ -4,6 +4,7 @@
 # Lowered with uTP, UPnP, the block lists and the file regex left out of librqbit: that pull request's run, plus 1 %.
 # Lowered again with the bridge's own updater left out (42 kB for arm64, 48 kB for x86_64), plus 1 %.
 # Raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; that run, plus 1 %.
+# Both raised for the settings of a pair that may ask for downloads: 2,684 and 7,286 bytes over in that pull request's run; its size + 1 %.
 # x86_64 raised for the check that no tracker hears of a network item's id, in builds without the layer too (#293): 566 bytes over in that pull request's run; its size + 1 %.
-libmote_bridge_jni-arm64-v8a.so 7313596
-libmote_bridge_jni-x86_64.so 8577688
+libmote_bridge_jni-arm64-v8a.so 7389443
+libmote_bridge_jni-x86_64.so 8669969
