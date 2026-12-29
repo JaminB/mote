@@ -2,10 +2,15 @@
 // nothing of Mote's cache, routes, plugins or library; every socket of it comes from the gate.
 #![allow(dead_code)] // until the routes are there
 
+mod driver;
 mod facts;
 mod handles;
 mod id;
+mod item;
+mod layer;
+mod ranges;
 mod rules;
+mod settings;
 
 /// A file at a source, as the network names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

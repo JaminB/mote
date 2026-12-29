@@ -83,6 +83,18 @@ impl Gate {
         Stream::new(made, pass.n, state).ok_or(NoStream::Gate(GateErr::Changed))
     }
 
+    /// Would `connect` try now? With the way's name for the owner's screen.
+    pub fn streams(&self, who: Purpose) -> (bool, &'static str) {
+        let way = self.now().way;
+        let via = match way {
+            Way::Direct => "direct",
+            Way::Bound(_) => "vpn",
+            Way::Proxied(_) => "proxy",
+            Way::Closed(_) => "closed",
+        };
+        (may(who, &way).is_ok(), via)
+    }
+
     /// Without a hold: straight to a checked address.
     async fn dial(&self, to: &Dest, who: Purpose, never: &Never) -> Result<TcpStream, NoStream> {
         let mut last = NoStream::Refused;
