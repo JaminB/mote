@@ -52,8 +52,20 @@ pub fn save(dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
 
 /// Write a file that holds secrets: through a temp file, owner-only from the start.
 pub fn save_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::rename(private_tmp(dir, file, bytes)?, dir.join(file))
+    std::fs::rename(private_tmp(dir, file, bytes)?, dir.join(file))?;
+    settle(dir);
+    Ok(())
 }
+
+/// What was renamed or removed in there is on the disk too, or a power cut could bring the old file back. A disk that cannot do it
+/// says so, and there is nothing else to try.
+#[cfg(unix)]
+pub fn settle(dir: &Path) {
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+}
+
+#[cfg(not(unix))]
+pub fn settle(_: &Path) {}
 
 /// Its temp file, on the disk and still to be renamed.
 pub fn private_tmp(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
