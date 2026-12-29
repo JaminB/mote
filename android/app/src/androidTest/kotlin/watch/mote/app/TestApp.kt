@@ -45,6 +45,7 @@ object FakeBridge : BridgeLib {
     private set
   @Volatile private var broken = false
   val seen = CopyOnWriteArrayList<String>() // "<Host> <Origin> <path>" of each request
+  val changes = CopyOnWriteArrayList<String>() // "<Origin> <path>" of each PUT /gate: what would lift the owner's stop
   @Volatile private var server: ServerSocket? = null
   @Volatile private var now = 0L
   val port get() = server!!.localPort
@@ -68,6 +69,7 @@ object FakeBridge : BridgeLib {
     val path = lines[0].split(' ')[1]
     val told = if (path.endsWith("/downloads/stop")) String(CharArray(header("Content-Length")?.toInt() ?: 0) { from.read().toChar() }) else ""
     seen += "${header("Host")} ${header("Origin")} $path$told"
+    if (lines[0].startsWith("PUT ") && "/gate" in path) changes += "${header("Origin")} $path"
     if (path == "/$token/downloads/stop") Thread.sleep(answerTakes)
     val (code, body) = when (path) {
       "/$token/ping" -> "200 OK" to "pong"

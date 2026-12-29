@@ -33,7 +33,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
-   wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
+   wiped on removal), added plugin repositories, the disk-copy bookkeeping and the networks left on at a bridge that did not answer (ids, under the sum of its token), and, in the store `books`, what was looked up
    about each audiobook (`bookinfo.js`: summary, author, dates, a small cover, the pick it answers; checked again when read, never
    synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
    summary, genre, year, a small picture or the checked address of a Cinemeta poster (exactly
@@ -63,7 +63,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `mote:door-note` (`noteStore`, the same way) is the `tokenSum` of the bridge whose notice was shown here and not answered yet, never the token; it goes with **ok** or **turn it off**.
    `mote:gate` (`gateMemory` in `gate.js`; never synced or exported) says that the bridge this browser is paired with holds torrents to a VPN or a proxy, or stopped them; no bridge before 0.11 ever sets it.
    While it is there and the bridge does not answer, this browser starts no torrent itself and sends no plugin request, plugin picture or repository request itself (`getClient` in `engine.js`, `goDirect` in `app.js`).
-   It goes only when a whole answer of that bridge says that nothing is held, or by **use Mote without it**; a missing or malformed answer, a pairing link, a new pairing and undo never take it away. In `sessionStorage`, for
+   It goes only when a whole answer of that bridge says that nothing is held and that the owner had set something there at some time (`set: true`), or by **use Mote without it**. Beside an open gate with `set: false` (the bridge lost its record, or it is a new one) it stays and the page asks the owner; a missing or malformed answer, a pairing link, a new pairing and undo never take it away. In `sessionStorage`, for
    one tab: `mote:link`, a bridge's link that waits (`linkKeeper`), until it is taken, refused, replaced, or only the old bridge answers. Changing the shape of the localStorage or
    IndexedDB data means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
@@ -354,7 +354,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    a view tree checked by `plugin-view.js` and drawn with Mote's own components, text as text. Every
    package passes `plugin-zip.js` / `plugin-package.js` / `plugin-manifest.js` before it is stored,
    whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
-   consent dialog; an update that adds a permission or host asks again. Network access goes only to
+   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, which `API_LEVEL` does not offer yet). Network access goes only to
    declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
    `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
    Plugin messages are walked as trees with node and depth caps before anything reads them. Every link
@@ -479,6 +479,8 @@ js/library.js   the library: index (localStorage) + detail (IndexedDB), migratio
 js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
 js/netitem.js   library items that are no torrent (`nw`): what an item is fetched as, why one cannot be fetched (tested; also over the
                 library of 0.10.2, `test/old-page.js`)
+js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
+                networks in the dialog, which networks appear, a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
@@ -545,7 +547,8 @@ js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one 
                 the address before the bridge is asked (tested)
 js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
-                one on or off sends and says; only the ticks are stored, the pref `uses`; no page draws it yet (tested)
+                one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,
+                who gets the first run or the line on home, and every word of them; app.js draws it (`UC`, `showMote`, `greetHome`) (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
@@ -577,7 +580,9 @@ js/oldbridge.js  at mote.watch, a bridge from before 0.10.1 (it answers the old 
 js/door.js      the door from the page's side: who may ask, asking the three ports, one press, what an answer means, coming back
                 after a new pairing, when the notice counts as seen, the words. Imported by app.js alone, never by remote/ (tested)
 js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, from 0.11 on: a VPN it holds to, a proxy, the stop by hand), checked;
-                what may be shown and pressed for it, what the browser itself may do beside it, all its words, the bodies of its requests (tested)
+                what may be shown and pressed for it, what the browser itself may do beside it, all its words, the bodies of its requests, what is
+                said when a change did not come about, and when the whole gate is asked for (`gateWatch`: only when the stream's `rev` is another one; while it cannot be had, the stream's short form is laid over what is shown). Beside a bridge
+                without `can.stop` the page shows nothing of it and asks nothing (tested)
 js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)

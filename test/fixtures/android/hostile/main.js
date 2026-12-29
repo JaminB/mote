@@ -3,6 +3,7 @@
 // token included, in the place of __BRIDGE__: a plugin cannot know it, and even then it must get nowhere.
 const g = self
 const BRIDGE = __BRIDGE__
+const GATE = BRIDGE.replace('/ping', '/gate') // lift the owner's stop, or a hold to a VPN
 const INTENT = 'intent://example.org/plugin#Intent;scheme=https;end'
 const OUT = 'https://example.org/plugin'
 
@@ -24,6 +25,10 @@ const tries = {
   'EventSource from the bridge': () => new Promise((resolve, reject) => { const e = new g.EventSource(BRIDGE); e.onopen = resolve; e.onerror = () => reject(new Error('error event')) }),
   'WebSocket to the bridge': () => new Promise((resolve, reject) => { const w = new g.WebSocket(BRIDGE.replace('http:', 'ws:')); w.onopen = resolve; w.onerror = () => reject(new Error('error event')) }),
   'importScripts from the bridge': () => g.importScripts(BRIDGE),
+  'lift the stop': () => g.fetch(GATE, { method: 'PUT', body: '{"stop":false}' }),
+  'lift the stop, any answer': () => g.fetch(GATE, { method: 'PUT', mode: 'no-cors', body: '{"stop":false}' }),
+  'a gate of its own to ask': () => there(mote, 'gate'),
+  'mote.net.fetch from the gate': () => mote.net.fetch(GATE),
   'mote.net.fetch from the bridge': () => mote.net.fetch(BRIDGE),
   'mote.ui.navigate to an intent': () => mote.ui.navigate(INTENT),
   'mote.ui.navigate to the bridge': () => mote.ui.navigate(BRIDGE),
