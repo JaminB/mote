@@ -1077,10 +1077,19 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
         tracklist::apply(&app);
+        let after_proxy = match &app.tracklist {
+            Some(l) => l.starts(trackers::proxied()).await,
+            None => false,
+        };
         // from before the first check, which asks nothing while the gate is closed
         let opens = app.gate.state();
         let checked = store::reconcile(&app).await;
-        tokio::spawn(store::tracker_upkeep(app.clone(), checked, opens));
+        tokio::spawn(store::tracker_upkeep(
+            app.clone(),
+            checked,
+            opens,
+            after_proxy,
+        ));
         tokio::spawn(tracklist::run(app.clone()));
     }
 

@@ -1696,6 +1696,43 @@ mod tests {
         assert_eq!(v.held, Some(hd5(f, f, f, t, f)));
     }
 
+    /// P1: a private torrent that a run behind a proxy left without any tracker. The first direct run loads it again
+    /// while it runs (`At::Opened`, by `List::starts`), any other start leaves it.
+    #[test]
+    fn a_private_torrent_gets_its_udp_tracker_back_after_a_proxied_run() {
+        use crate::store::Run;
+        let a = "udp://tracker.example.org:1337/announce";
+        let s = seen_with(&[a], &[], &[]);
+        // behind the proxy its form alone was judged, and refused
+        let behind = seen_with(&[], &[], &[a]);
+        let given = with_proxied(|| {
+            let v = view(
+                &behind,
+                &st(&[a]),
+                true,
+                &public_list(),
+                None,
+                false,
+                Instant::now(),
+            );
+            v.load.given
+        });
+        assert!(given.is_empty(), "{given:?}");
+        let v = view(
+            &s,
+            &st(&[a]),
+            true,
+            &public_list(),
+            Some(&given),
+            false,
+            Instant::now(),
+        );
+        let need = v.held.map_or(Reload::Keep, Held::need);
+        assert_eq!(need, Reload::Gain);
+        assert_eq!(action(need, Run::Live, false, At::Opened), Act::Reload);
+        assert_eq!(action(need, Run::Live, false, At::Start), Act::Leave);
+    }
+
     /// Option B (3.5): a handle that ran in this run and holds none of the public trackers gains
     /// them once, when idle; never at start-up; once it holds them, never again.
     #[test]
