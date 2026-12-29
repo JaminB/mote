@@ -831,14 +831,15 @@ mod tests {
             &[("whole", data.clone()), ("missing", vec![3; 50_000])],
         );
         std::fs::remove_file(made.join("missing")).unwrap();
-        let file = [b"d4:info", info.as_slice(), b"e"].concat();
+        // the tracker in the file, as the bridge gives it: the engine keeps no other over a restart
+        let head = format!("d8:announce{}:{url}4:info", url.len());
+        let file = [head.as_bytes(), info.as_slice(), b"e"].concat();
 
         let g = Gate::direct(&s);
         let first = start(&g).await;
         let opts = AddTorrentOptions {
             overwrite: true,
             output_folder: Some(made.to_str().unwrap().into()),
-            trackers: Some(vec![url]),
             ..Default::default()
         };
         let add = AddTorrent::TorrentFileBytes(file.into());
@@ -855,6 +856,7 @@ mod tests {
         let whole = tokio::time::timeout(soon, h.wait_until_initialized());
         whole.await.expect("it is checked").unwrap();
         assert!(!h.is_paused(), "it is running");
+        assert_eq!(h.shared().trackers.len(), 1, "with its tracker");
         assert!(!hears(3).await, "and sends nothing");
         // `a_present_range_of_a_held_torrent_still_reads`
         let mut got = vec![0; data.len()];
