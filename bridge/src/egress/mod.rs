@@ -34,6 +34,7 @@ mod sample_windows;
 mod socks;
 #[cfg(test)]
 mod sources;
+mod stream;
 mod tamper;
 mod tie;
 #[allow(dead_code)]
@@ -50,4 +51,6 @@ pub use names::places;
 pub use proxied::{keep, pin_of, url, Tried};
 #[cfg(test)]
 pub(crate) use socks::testkit;
+#[cfg_attr(not(feature = "networks"), allow(unused_imports))]
+pub use stream::{Dest, Never, NoStream, Stream};
 pub use way::{Pass, Purpose};

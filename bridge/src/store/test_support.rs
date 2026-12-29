@@ -144,7 +144,10 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         engine: d.to_path_buf(),
     };
     let sem = tokio::sync::Semaphore::new;
+    let gate = egress::Gate::direct(&Default::default());
     Arc::new(App {
+        #[cfg(feature = "networks")]
+        net: net::start(Vec::new(), &gate, &dirs, true),
         session: test_session(d, None).await,
         token: String::new(),
         port: 0,
@@ -204,7 +207,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         next_token: Default::default(),
         level: tokio::sync::watch::Sender::new(downloads::Level::default()),
         pressure: Default::default(),
-        gate: egress::Gate::direct(&Default::default()),
+        gate,
         quiet: AtomicBool::new(false),
         stops: Default::default(),
         stop_resolves: Default::default(),

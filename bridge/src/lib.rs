@@ -30,6 +30,8 @@ mod library;
 mod licenses;
 mod meet;
 mod nearby;
+#[cfg(feature = "networks")]
+mod net;
 mod netguard;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there
 mod owner;
@@ -38,6 +40,8 @@ mod paths;
 mod peers;
 mod playlink;
 mod plugins;
+#[cfg(all(feature = "networks", any(test, feature = "test-drivers")))]
+mod testnet;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
 mod relay;
 mod relay_host;
@@ -116,6 +120,9 @@ fn sites(arg: Option<String>, site: &str, also: Option<&str>) -> (String, Vec<St
 pub(crate) const SESSION_DIR: &str = ".session";
 
 pub(crate) struct App {
+    /// Networks beside BitTorrent (`net/`).
+    #[cfg(feature = "networks")]
+    pub net: Arc<net::Net>,
     pub session: Arc<Session>,
     pub token: String,
     pub port: u16,
@@ -995,6 +1002,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         .flatten()
         .map(Arc::new);
     let app = Arc::new(App {
+        #[cfg(feature = "networks")]
+        net: net::start(net::slots().await, &gate, &dirs, persistent),
         session: session.clone(),
         token: token.clone(),
         port,
@@ -1087,6 +1096,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     });
     tokio::spawn(egress::follow(app.clone(), resume.is_some()));
     tokio::spawn(egress::keep(app.clone()));
+    #[cfg(feature = "networks")]
+    tokio::spawn(net::api::run(app.clone()));
     tokio::spawn(store::follow_lenders(app.clone()));
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
@@ -1219,6 +1230,9 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     if let Some(w) = &app.wants {
         w.save(&app.store);
     }
+    // last, and after `pause_all`: from then on nothing of the networks begins again
+    #[cfg(feature = "networks")]
+    app.net.stop();
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }

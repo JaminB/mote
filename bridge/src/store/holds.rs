@@ -480,6 +480,8 @@ pub fn refresh_downloads(app: &App) -> Value {
         torrents,
         resolving,
     });
+    #[cfg(feature = "networks")]
+    let v = crate::net::api::with_rows(app, v);
     *app.downloads.lock().unwrap() = Arc::from(v.to_string());
     v
 }

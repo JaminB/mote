@@ -534,7 +534,8 @@ mod tests {
             .find("let tv_read = renderer.then(|| store::RendererRead::new(&act));")
             .unwrap();
         assert!(tv < serve.find("store::Opening::new(&act)").unwrap());
-        assert!(serve.contains("let _open = &tv_read;"));
+        assert!(serve.contains("deliver(&app, guarded, &fname, &span, dl, renderer, tv_read)"));
+        assert!(body(api, "pub(crate) fn deliver(").contains("let _open = &tv_read;"));
     }
 
     #[test]
