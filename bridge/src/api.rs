@@ -898,7 +898,7 @@ async fn serve(
         }
     };
     let guarded = crate::streams::Guarded::new(tracked, slot, crate::streams::STALL, watched);
-    deliver(&app, guarded, &fname, &span, dl, renderer)
+    deliver(&app, Box::pin(guarded), &fname, &span, dl, renderer)
 }
 
 /// The part of a file that is asked for.
@@ -944,7 +944,7 @@ impl Span {
 /// The answer that carries them. `bytes` begins at the span's start and ends with it.
 pub(crate) fn deliver(
     app: &Arc<App>,
-    bytes: impl AsyncRead + Send + 'static,
+    bytes: std::pin::Pin<Box<dyn AsyncRead + Send>>,
     fname: &str,
     span: &Span,
     dl: bool,

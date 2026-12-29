@@ -493,7 +493,7 @@ pub async fn serve(
     let watched = move || watched(&a, &h2, i);
     let bytes = crate::streams::Waits::new(reader, tv);
     let bytes = crate::streams::Guarded::new(bytes, slot, crate::streams::STALL, watched);
-    api::deliver(&app, bytes, &name, &span, dl, renderer)
+    api::deliver(&app, Box::pin(bytes), &name, &span, dl, renderer)
 }
 
 // ---- asked by the rest of the bridge ----
