@@ -65,7 +65,8 @@ mod update;
 mod update;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
-#[allow(dead_code)] // nothing asks yet (#280): its route comes next
+mod want_host;
+#[allow(dead_code)] // the asking side comes next (#280)
 mod wants;
 
 use librqbit::{
@@ -193,6 +194,8 @@ pub(crate) struct App {
     pub reached: Mutex<std::collections::HashMap<String, std::net::Ipv4Addr>>,
     /// Bridges nearby (`<data>/nearby.json` and this run's requests); `None` like `remotes`.
     pub nearby: Option<Mutex<nearby::Nearby>>,
+    /// What other Motes asked this one to download (`want_host.rs`); `None` without a data directory and on Android.
+    pub wants: Option<Arc<want_host::Host>>,
     /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
     pub lender: Arc<relay_host::Lender>,
     /// Streaming from other Motes (`relay_pull.rs`): the setting `fromMotes`, what paired bridges
@@ -979,6 +982,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         h.listening(port, &token);
     }
 
+    let nearby = persistent.then(|| load_nearby(&dirs.data)).flatten();
+    let wants = (nearby.is_some() && !cfg!(target_os = "android"))
+        .then(|| want_host::Host::load(&dirs.data, api::now()))
+        .flatten()
+        .map(Arc::new);
     let app = Arc::new(App {
         session: session.clone(),
         token: token.clone(),
@@ -1036,10 +1044,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
             .map(Mutex::new),
         remote_op: tokio::sync::Mutex::new(()),
         reached: Mutex::default(),
-        nearby: persistent
-            .then(|| load_nearby(&dirs.data))
-            .flatten()
-            .map(Mutex::new),
+        nearby: nearby.map(Mutex::new),
+        wants,
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
         meet: Mutex::new(meet::Meet::new(s.meet)),
@@ -1137,7 +1143,10 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     if flags.share && app.shares.is_none() {
         logln!("\nCould not start sharing: it needs the bridge's data directory (not with --no-cache, or while another bridge uses it).");
     }
-    if share::start_on(flags.share, saved_on) && app.shares.is_some() {
+    let shares = share::start_on(flags.share, saved_on) && app.shares.is_some();
+    // before anybody can ask, and before the runner: what is still the asked one's, and who may ask
+    want_host::settle(&app, shares);
+    if shares {
         app.keep.lock().unwrap().share.want(true);
         api::open_sharing(&app, true).await;
     }
@@ -1158,6 +1167,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     // the listener is bound; before the first tick, which may move a keep file to the same part
     store::sweep_parts_at_start(app.clone()).await;
     tokio::spawn(store::housekeeping(app.clone()));
+    tokio::spawn(store::asked::run(app.clone()));
     let server = axum::serve(
         listener,
         api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),
@@ -1188,6 +1198,9 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     // drop fails by now: the pieces since then are written here
     store::flush_at_exit(&app).await;
     store::save_at_exit(&app.store).await;
+    if let Some(w) = &app.wants {
+        w.save(&app.store);
+    }
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }

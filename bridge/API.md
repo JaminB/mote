@@ -412,6 +412,8 @@ a restart (of the page or of the bridge).
 }
 ```
 
+- `asked` (0.11), per torrent: the names of the Motes that something here was fetched for, else `null`. Per file: `true` while it is `warm` only for
+  such a request, so the cache may clear it before it is whole ([Downloading for another Mote](#downloading-for-another-mote-011)).
 - `plugins`, `fetch`, `lan` (added with plugin support; older bridges lack them, so treat a
   missing key as "not supported"): `"plugins": { "available": true, "count": 3 }` (see
   [Plugin packages](#plugin-packages)), `"fetch": true`, `"lan": { "discover": true, "tickets":
@@ -609,7 +611,7 @@ bitfield copy); polling every 2-5 s while the player is open is fine.
 
 ### `PUT /{token}/t/{hash}/watched`
 
-Added in 0.11, where `/bridge` has `watched`: an id (32 hex digits) that names this bridge's marks, `null` with `--no-cache`. A new one ends every mark. It is lost with
+Added in 0.11, where `/bridge` has `watched` (its `wants` says whether other Motes can be let ask this one to download; `why` not: `android` or `no-data-dir`): an id (32 hex digits) that names this bridge's marks, `null` with `--no-cache`. A new one ends every mark. It is lost with
 the marks (a new index, an older bridge in between), so a page that keeps a "not watched" for later knows whom it is for. Body: `{"files":[0,3],"watched":true}`, 1 to 5000
 file indexes, exactly these two fields. The page's word that these files were watched to their end, or that they are not
 watched after all. `204`; `404` with the text `unknown torrent` or `no such file` for one that is not here (then nothing of the request is taken; a `404` without those words is a token refused); `400` for any other body.
@@ -777,6 +779,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
 | `_gate` | Top-level (0.11): the short form of [the gate](#the-gate). |
+| `_wants` | Top-level (0.11): `{"wait", "new"}`: how many requests of other Motes wait for the owner's answer, and how many have started since `POST /wants/seen`. Missing where nothing can be asked (`wants.can` in `GET /bridge`). |
 | `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
@@ -1310,6 +1313,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
                "connecting": 40, "connects": { "tried": 2210, "made": 201 } },
   "torrents": { "known": 30, "loaded": 4, "live": 2 },
   "renderers": 0, "tickets": 0,
+  "wants": { "can": true, "why": null },
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
                 "autostart": true, "trackerList": true, "fromMotes": false, "incoming": false,
@@ -1888,10 +1892,11 @@ on their way to that device are cut. `500` when a file could not be written: ask
 
 ### The share listener (guests)
 
-The share listener serves exactly five routes and nothing else: no token routes, no CORS, no
+The share listener serves exactly six routes and nothing else: no token routes, no CORS, no
 tickets, and no torrent data for a guest. `GET /guest/{key}/list` is described here; `POST /knock` and
 `GET /pair/{pid}/list` are in [Bridges nearby](#the-share-listeners-other-two-routes), and the two that
-lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
+lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09), and the one a pair asks for a download through in
+[Downloading for another Mote](#downloading-for-another-mote-011). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
 `Host` and the share port (else `403`), from a private (RFC 1918), CGNAT/Tailscale
 (`100.64.0.0/10`) or loopback peer (else `403`), with no
 `Origin` header (else `403`: no page can read an answer; a tag's no-cors `GET` carries no
@@ -2287,6 +2292,81 @@ now, and nothing it would not (a failed piece costs the asking bridge a long wai
 
 Sealed: exactly one whole piece (the last one may be short).
 
+### Downloading for another Mote (0.11)
+
+`wants.rs`, `want_host.rs`, `store/asked.rs`. A pair whose `fetch` the owner turned on can ask this bridge to download a torrent into its
+cache. No Mote asks yet, and no page gives the permission.
+
+#### `POST /pair/{pid}/want?e=&c=&n=&m=`
+
+- `POST` only (else `405`); `Host`, peer and no `Origin` as for `/pair/{pid}/list` (`403`); `Content-Type: application/octet-stream` (else `415`).
+- `e`, `c` and `n` as for lending. The body is sealed: a nonce and ChaCha20-Poly1305 under the pair's secret, bound to the request;
+  at most 1024 bytes before sealing, and it must arrive within 5 s.
+- `m = HMAC(HMAC(S, "want"), "want\n{pid}\n{e}\n{c}\n{n}\n{sha256 of the body as sent}")`, checked before the body is opened. An unknown pair,
+  one that may not ask, a wrong `m` and any other spelling are the same empty `404`.
+- Then the counter, once under this run's epoch: else a sealed `409` `{"epoch": "<16 hex>", "next": n}`. At most 2 requests of a pair and 4 of
+  all are answered at a time, and one `look` of a pair a second: else an empty `429`.
+
+The body is one of these, with exactly these fields (else a sealed `400`):
+
+```json
+{ "v": 1, "op": "ask", "h": "<40 hex>", "n": "a name", "len": 123, "f": [0, 2] }
+{ "v": 1, "op": "drop", "rid": "<16 hex>" }
+{ "v": 1, "op": "look" }
+```
+
+`len` (how many bytes the asker expects) and `f` (file numbers, ascending, at most 64; missing: all files) may be left out. The bridge takes the hash and the
+file numbers from it, shows the name to its owner, and uses `len` only after the owner said yes to a question. Trackers are its own.
+
+A sealed `200` is the pair's own book:
+
+```json
+{ "v": 1, "ask": false, "room": { "of": 5368709120, "left": 5368709120 },
+  "wants": [ { "rid": "<16 hex>", "h": "<40 hex>", "n": "a name", "at": 1767000000, "state": "fetching", "why": null, "done": 1, "total": 2 } ] }
+```
+
+| `state` | `why` |
+| --- | --- |
+| `wait` | for the owner's answer; it ends after 7 days |
+| `line` | `turn`: for its turn (16 run at once); `held`: nothing runs here now, for whatever reason |
+| `details` | looks for the file details; `held` or `null` |
+| `fetching` | `held` or `null` |
+| `there` | whole, in the cache |
+| `no` | why it ended, for example `private`, `room` (the pair's own limit), `full` (the cache or the disk), `cleared`, `off` |
+
+A sealed `429` `{"busy": "open"}` (64 open requests of a pair, 256 of all) or `{"busy": "burst"}` (30 in a minute): nothing was listed.
+
+What the bridge does with a request:
+
+- It starts by itself, unless the owner wants to be asked each time. Then it waits, except for what is whole here already and in the pair's list: nothing is
+  downloaded for that.
+- One that gets nothing for 5 minutes, without a pause, lets another that waits go first, and comes back later.
+- It never keeps a file, and never starts one that the owner paused.
+- It starts only if there is room. For it the bridge clears what was asked for before, and torrents of the owner's only where every file is known to be watched to
+  the end. If that would take more than the request needs and one torrent, the request ends as `full`. So does it if two readings of the disk show less than
+  half of what went: then nothing more is cleared for the disk, for any request, for a day or until clearly more is free (1 GiB, or half of what went if that
+  is more), over restarts too.
+- It waits (`held`) while the owner watches something that is not whole, and while a download of the owner's own (warm, or to be kept) goes on: one
+  that got less than 1 MiB in 60 s does not count until it does again.
+- A file that lies between others in a torrent of the owner's is cleared by a hole in it. On a disk that can make none (exFAT, for example) it stays, still
+  as asked for.
+- When the cache is over its limit, or its disk has less than 2 GiB free, what was asked for goes first.
+- A torrent that is here only because of a request is, but for the pairs that asked for it, in no pair's list and in no link's, and is lent to nobody else, until the owner keeps, plays or changes it.
+
+A pair's list says `"fetch": 1` while it may ask (beside `relay`, outside the etag).
+
+#### `GET /{token}/wants`
+
+What other Motes asked for: `{"wait", "new", "wants": [...], "left": [...]}`. `wants` has every request of every pair with the pair's name (`who`); one that its asker took back stays here for a day (`no`, `withdrawn`; the latest 128 of each pair), counts in no limit, is never in the asker's
+own book, and cannot be removed. `left` has the torrents with something
+that was asked for by a request no book has any more. `409` where nothing can be asked.
+
+The changes below answer the same, are saved to `wants.json` first, and are taken only from a page on the computer the bridge runs on (else `403`). `404` for an id that is gone.
+
+- `POST /{token}/wants/seen`: the owner has looked; `new` is 0.
+- `POST /{token}/wants/{rid}` with exactly `{"allow": bool}`: the answer to one in `wait`.
+- `DELETE /{token}/wants/{rid}`: stops it; what is there stays in the cache. `?data=1`: that goes too. With a torrent's hash in place of `rid`: what is `left` of it.
+
 ### Playing from a pair (0.9)
 
 `relay_pull.rs`, `relay_peer.rs`, the setting `fromMotes` (off by default, applied at once). The other side of the two
@@ -2428,8 +2508,15 @@ Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like
 `"stream"`; a file without it (before 0.9) loads with it off, and a 0.8 bridge ignores it and drops it on its next save
 (so streaming is off again, never on).
 A pair also carries `"fetch"`, `"fetchAsk"` and `"fetchRoom"` from 0.11 on (may it ask this bridge to download, with a question each time, at most
-how many bytes): off, off and none in a file without them, changed by no route yet, and dropped by an older bridge in the same way.
+how many bytes): off, off and none in a file without them, and dropped by an older bridge in the same way.
 One that cannot be read turns `fetch` off for that pair, and the pair stays.
+
+Or exactly one of these (0.11), taken only from a page on the computer the bridge runs on (else `403` `not-this-computer`):
+
+- `{"fetch": bool}`: this bridge may ask this one to download ([below](#downloading-for-another-mote-011)). `409` while it is `new`, and where
+  nothing can be asked (`wants.can`). Turned off, what waits or runs for it ends at once, and what has come stays in the cache, first to go.
+- `{"fetchAsk": bool}`: each request waits for the owner's answer.
+- `{"fetchRoom": n}`: the most bytes its requests may hold here: 5, 10, 20, 50, 100 or 200 GiB, or `null` for no limit of its own.
 
 Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
 
@@ -2569,8 +2656,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
-<data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"marks":{…}},
-                               the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>. No route writes it yet
+<data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"withdrawn":[…],"marks":{…}},
+                               the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
                                "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to
                                trackers.json.tmp then renamed); read strictly, every entry checked again; one that

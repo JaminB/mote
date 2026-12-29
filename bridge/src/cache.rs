@@ -240,15 +240,14 @@ pub struct CacheItem<'a> {
     /// Whether another Mote asked for it (`wants.rs`).
     pub asked: Asked,
     /// The bridge knows for certain that its owner has watched all of it that is cached (`watched_out`).
-    /// Only `asked_room` reads it. Always false today: the bridge has no such knowledge yet.
-    #[allow(dead_code)]
+    /// Only `asked_room` reads it, and only `begin` in `store/asked.rs` asks it (`watched_now`), when nothing else
+    /// makes room; false everywhere else.
     pub watched: bool,
 }
 
 /// What of a cached torrent is there only because another Mote asked for it, and its owner has not
 /// taken it over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // no torrent is asked for yet (#280)
 pub enum Asked {
     /// Nothing: it is the owner's.
     No,
@@ -362,10 +361,37 @@ pub fn pick_evictions(items: &[CacheItem], limit: u64) -> Vec<Go> {
     out
 }
 
+/// The disk of the cache is under `DISK_MARGIN` by `short` bytes: what was asked for goes, in the order of
+/// `pick_evictions`, until that is made up; if all of it does not make it up, nothing goes on being fetched either.
+/// Nothing of the owner's.
+pub fn pick_for_disk(items: &[CacheItem], short: u64) -> Vec<Go> {
+    let own = |i: &&CacheItem| i.asked != Asked::No;
+    let asked: Vec<CacheItem> = items.iter().filter(own).copied().collect();
+    // none of the owner's is over a limit that holds all of his
+    let all: u128 = asked.iter().map(|i| u128::from(i.bytes)).sum();
+    let his: u128 = asked.iter().map(|i| u128::from(i.own())).sum();
+    let limit = all.saturating_sub(u128::from(short)).max(his);
+    let mut out = pick_evictions(&asked, u64::try_from(limit).unwrap_or(u64::MAX));
+    let gone = |i: &&CacheItem, out: &[Go]| out.iter().any(|g| g.hash == i.hash);
+    let freed: u128 = asked
+        .iter()
+        .filter(|i| gone(i, &out))
+        .map(|i| u128::from(i.frees()))
+        .sum();
+    if freed < u128::from(short) {
+        let runs = asked
+            .iter()
+            .filter(|i| i.runs().is_some() && !i.pinned && !i.saving && !gone(i, &out))
+            .map(|i| i.go())
+            .collect::<Vec<_>>();
+        out.extend(runs);
+    }
+    out
+}
+
 /// The files of a torrent as they would be without the requests of other Motes: what those made warm
 /// (`made_warm`) was `stream` before. So being fetched for another Mote pins nothing; being watched, kept,
 /// read, checked or copied still does.
-#[allow(dead_code)] // no torrent is asked for yet (#280)
 pub fn unasked(files: &[FileView], made_warm: &[u32]) -> Vec<FileView> {
     let mut out = files.to_vec();
     for i in made_warm {
@@ -397,12 +423,10 @@ pub fn watched_out(files: &[FileView], have: &[u64], whole: &[bool]) -> bool {
 }
 
 /// What stays free on the cache's disk beside everything asked for.
-#[allow(dead_code)]
 pub const DISK_MARGIN: u64 = 2 << 30;
 
 /// What one asked download needs, beside what is there and what is on its way.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
 pub struct Need<'a> {
     /// Its own torrent: never cleared for itself.
     pub hash: &'a str,
@@ -425,7 +449,6 @@ pub struct Need<'a> {
 /// then the owner's torrents that are known to be watched, both least recently used first, and no more than needed.
 /// Nothing else of the owner's ever goes for it. One whose data is still being synced is counted, but not named: a
 /// delete would wait for the disk under `ops`.
-#[allow(dead_code)]
 pub fn asked_room(items: &[CacheItem], n: &Need) -> Option<Vec<Go>> {
     let done = |i: &CacheItem| i.runs().is_none() && i.frees() > 0;
     // wide enough that no sum is cut: something would be cleared from a sum that is too small
@@ -683,7 +706,6 @@ fn lone_pieces(piece_len: u64, total_len: u64, start: u64, end: u64) -> std::ops
 }
 
 /// How much of each file is here in pieces that hold nothing of another file (`wants::Details::alone`).
-#[allow(dead_code)] // no torrent is asked for yet (#280)
 pub fn alone_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u64)]) -> Vec<u64> {
     let of = |&(off, len): &(u64, u64)| {
         let p = lone_pieces(piece_len, total_len, off, off.saturating_add(len));
@@ -695,11 +717,20 @@ pub fn alone_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u6
     files.iter().map(of).collect()
 }
 
+/// How much of each file lies in pieces that another file has a part of (`wants::Details::shared`).
+pub fn shared_bytes(piece_len: u64, total_len: u64, files: &[(u64, u64)]) -> Vec<u64> {
+    let of = |&(off, len): &(u64, u64)| {
+        let p = lone_pieces(piece_len, total_len, off, off.saturating_add(len));
+        let end = p.end.saturating_mul(piece_len).min(total_len);
+        len.saturating_sub(end.saturating_sub(p.start.saturating_mul(piece_len)))
+    };
+    files.iter().map(of).collect()
+}
+
 /// Clears in `have` the pieces that lie wholly in the files `clear` (`wants::Undo::clear`), taken together: one that
 /// any other file has a part of stays, on the disk too, so what was whole beside them is whole after it. The
 /// opposite of `clear_file_pieces`. `files`: every file's (offset in the torrent, length), in its order.
 /// -> the byte ranges of the torrent that went
-#[allow(dead_code)] // no torrent is asked for yet (#280)
 pub fn clear_lone_pieces(
     have: &mut [u8],
     piece_len: u64,
@@ -1419,6 +1450,33 @@ mod tests {
         ];
         assert_eq!(names(&items, 20), ["third"]);
         assert_eq!(names(&items, 0), ["third", "second", "first"]);
+    }
+
+    #[test]
+    fn a_nearly_full_disk_takes_only_what_was_asked_for_and_stops_the_rest() {
+        let items = [
+            item("own", 90, 1, Asked::No),
+            item("done", 10, 5, Asked::Done),
+            item("run", 10, 9, Asked::Running { at: 1 }),
+            item("begun", 0, 9, Asked::Running { at: 2 }),
+        ];
+        let pick = |short| {
+            let all = pick_for_disk(&items, short).into_iter();
+            all.map(|g| g.hash).collect::<Vec<_>>()
+        };
+        assert!(pick(0).is_empty());
+        assert_eq!(pick(1), ["done"]);
+        assert_eq!(pick(20), ["done", "run"]);
+        assert_eq!(pick(21), ["done", "run", "begun"], "it would only grow");
+        assert_eq!(pick(u64::MAX).len(), 3);
+        // his own part of a torrent stays
+        let part = Asked::Part {
+            bytes: 40,
+            alone: 30,
+            run: None,
+        };
+        let mixed = [item("mixed", 100, 1, part)];
+        assert_eq!(pick_for_disk(&mixed, 60), [go("mixed", true)]);
     }
 
     #[test]
