@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
 import { PRESETS, shownPresets } from '../js/proxy-presets.js'
 
-const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
+const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'vpn-turned', 'vpn-twice', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
 const ALL = { stop: true, vpn: true, proxy: true, ask: false, why: null }
 const VPN = { kind: 'vpn', name: 'Tunnel One', there: true, tie: 'device', v6: true }
 const PROXY = { host: 'proxy.example.org', port: 1080, auth: true, by: 'owner', state: 'ok', check: 'pass', checkedAgo: 312 }
@@ -110,7 +110,8 @@ describe('the words', () => {
     expect(markOf(gate({ way: 'vpn', hold: VPN }))).toMatchObject({ word: 'VPN', stopped: false, text: expect.stringMatching('only through Tunnel One. Mote cannot check') })
     const none = gate({ way: 'vpn', hold: VPN, names: 'none' }); for (const t of [markOf(none).text, row(none, 'hold').text]) expect(t).toMatch('no name server through Tunnel One'); expect(markOf(gate({ way: 'vpn', hold: VPN, names: 'adapter' })).text).not.toMatch('name server')
     expect(markOf(gate({ way: 'vpn', hold: { ...VPN, v6: false } })).text).toMatch(GATE_TEXT.noV6); expect(markOf(gate({ way: 'vpn' })).text).toMatch('your VPN')
-    for (const kind of ['wired', 'wifi', 'other', undefined]) expect(offerWords(kind)).toBe(GATE_TEXT.ordinary)
+    for (const kind of ['wired', 'wifi']) expect(offerWords(kind)).toBe(GATE_TEXT.ordinary)
+    for (const kind of ['other', 'mesh', 'of-a-newer-bridge', undefined]) expect(offerWords(kind)).toBe('Mote cannot tell whether this is a VPN.')
     expect(offerWords('tunnel')).toBe('')
   })
   it('of a proxy: what the last check said, and when', () => {
@@ -167,7 +168,7 @@ describe('what may be pressed', () => {
   it('a press on it: one VPN is held to at once, anything else is chosen', () => {
     const offer = (...kinds) => ({ offer: kinds.map((kind, i) => ({ id: 'a' + (i + 1), name: 'N' + i, kind })) })
     expect(holdPress(gate())).toEqual({ act: 'vpn', id: 'a1', name: 'Tunnel One' })
-    for (const o of [offer(), offer('wired'), offer('tunnel', 'tunnel'), offer('tunnel', 'wifi'), { offer: undefined }]) expect(holdPress(gate(o))).toEqual({ act: 'set' })
+    for (const o of [offer(), offer('wired'), offer('tunnel', 'tunnel'), offer('tunnel', 'wifi'), offer('other'), offer('mesh'), offer('wifi'), offer('of-a-newer-bridge'), { offer: undefined }]) expect(holdPress(gate(o))).toEqual({ act: 'set' })
     for (const g of [gate({ way: 'vpn', hold: VPN }), closed('unreadable'), closed('stopped', { hold: VPN })]) expect(holdPress(g)).toEqual({ act: 'off' })
     for (const g of [null, gate({ editable: false }), gate({ can: { stop: true } }), gate({ way: 'proxy', proxy: PROXY }), closed('proxy-down'), shownGate(gate(), false)]) expect(holdPress(g)).toBeNull()
   })
@@ -180,8 +181,27 @@ describe('what may be pressed', () => {
   })
   it('must 1: a hold to what looks like the normal connection goes on saying so', () => {
     const g = kind => gate({ way: 'vpn', hold: { ...VPN, name: 'Home', kind } })
-    for (const kind of ['wired', 'wifi', 'other']) for (const t of [row(g(kind), 'hold').text, markOf(g(kind)).text]) expect(t).toMatch(GATE_TEXT.ordinary)
-    for (const kind of ['tunnel', 'vpn']) for (const t of [row(g(kind), 'hold').text, markOf(g(kind)).text]) expect(t).not.toMatch(GATE_TEXT.ordinary)
+    for (const kind of ['wired', 'wifi']) for (const t of [row(g(kind), 'hold').text, markOf(g(kind)).text]) expect(t).toMatch(GATE_TEXT.ordinary)
+    for (const kind of ['other', 'mesh']) for (const t of [row(g(kind), 'hold').text, markOf(g(kind)).text]) { expect(t).toMatch(GATE_TEXT.unsureKind); expect(t).not.toMatch(GATE_TEXT.ordinary) }
+    for (const kind of ['tunnel', 'vpn']) for (const t of [row(g(kind), 'hold').text, markOf(g(kind)).text]) expect(t).not.toMatch(/looks like your normal|cannot tell/)
+  })
+  it('the VPN’s program sent Mote past it: it does not open by itself, and one press uses the VPN again', () => {
+    const g = closed('vpn-turned', { hold: VPN })
+    expect(whyWords(g)).toMatch('Stopped: your VPN program sent Mote past the VPN, so others may have seen this computer’s own address.')
+    expect(markOf(g)).toMatchObject({ word: 'stopped', acts: [{ id: 'useAgain', label: 'use the VPN again' }, { id: 'set', label: 'choose another' }, { id: 'off', label: 'turn off' }] })
+    expect(row(g, 'hold')).toMatchObject({ on: true, text: expect.stringContaining(whyWords(g)), acts: [{ id: 'useAgain' }, { id: 'set' }] }) // also with one VPN connected; the switch turns it off
+    expect(ids(markOf(closed('vpn-turned', { hold: VPN, can: { stop: true } })).acts)).toEqual(['useAgain', 'off']); expect(ids(row(closed('vpn-turned', { hold: VPN, can: { stop: true } }), 'without').acts)).toEqual(['useAgain', 'off'])
+    const away = closed('vpn-turned', { hold: VPN, editable: false }); expect(markOf(away).acts).toEqual([]); expect(row(away, 'hold').acts).toEqual([])
+    expect(ids(row(closed('vpn-gone'), 'hold').acts)).toEqual([])
+    expect(askBody('go')).toEqual({ body: { stop: false } }); expect(readFileSync('js/app.js', 'utf8')).toMatch("['saveGo', 'useAgain'].includes(id) ? 'go' : id")
+    // nothing is stopped by hand, yet a press that failed is not taken for done; and one that was done but is turned aside again says so
+    expect(wasDone('go', g)).toBe(false); expect(askFailed('go', { gate: g }).text).toBe(GATE_TEXT.notDone); expect(wasDone('go', gate({ way: 'vpn', hold: VPN }))).toBe(true)
+    expect(gateDone('go', g)).toBe(whyWords(g)); expect(gateDone('go', gate({ way: 'vpn', hold: VPN }))).toBe('Torrents and plugin requests now connect only through Tunnel One.')
+  })
+  it('two connections with one address: said as the reason and when it is chosen', () => {
+    const says = 'Two connections have the same address, so Mote cannot tell them apart. Turn one of them off.'
+    expect(whyWords(closed('vpn-twice'))).toBe(says); expect(ids(markOf(closed('vpn-twice')).acts)).toEqual(['set', 'off'])
+    expect(askFailed('vpn', { code: 'vpn-twice', gate: gate(), more: { name: 'Tunnel One' } }).text).toBe(says)
   })
   it('must 2: the second click of a double one does nothing', () => {
     expect([undefined, { detail: 0 }, { detail: 1 }, { detail: 2 }, { detail: 3 }].map(secondClick)).toEqual([false, false, false, true, true])
@@ -246,9 +266,18 @@ describe('what may be pressed', () => {
     expect(markOf(closed('retie', { hold: null }))).toMatchObject({ text: expect.stringMatching('starting again'), acts: [] }) // after "use Mote without it": it does so by itself
     expect(row(gate(), 'without')).toBeUndefined(); expect(row(closed('stopped'), 'without')).toBeUndefined()
   })
-  it('the stop by hand offers only to go on; while it looks, and for a reason it does not know, nothing', () => {
+  it('a reason this page does not know: closed, with a way out and what that means', () => {
+    for (const g of [closed('of-a-newer-bridge', { hold: null }), closed('of-a-newer-bridge', { hold: null, can: { stop: true } }), closed('of-a-newer-bridge', { hold: VPN }), closed('of-a-newer-bridge', { hold: null, proxy: PROXY })]) {
+      expect(markOf(g)).toMatchObject({ stopped: true, text: 'Stopped, for a reason this page does not know. Reload the page.', acts: [{ id: 'off', label: 'turn off' }] }); expect(offWords(g)).toBe(GATE_TEXT.offSays)
+      const rows = gateModel(g).rows.filter(r => r.text.includes(GATE_TEXT.offSays)); expect(rows).toHaveLength(1); expect(rows[0].k === 'hold' ? rows[0].on && !rows[0].locked : ids(rows[0].acts).includes('off')).toBe(true)
+      expect(wasDone('off', g)).toBe(false); expect(askFailed('off', { gate: g }).text).toBe(GATE_TEXT.notDone) // still closed: a press that failed is not taken for done
+    }
+    const away = closed('of-a-newer-bridge', { editable: false, hold: null }); expect(markOf(away).acts).toEqual([]); expect(gateModel(away).rows.flatMap(r => r.acts)).toEqual([])
+    expect(row(closed('of-a-newer-bridge', { hold: null, proxy: PROXY }), 'proxy').text).toMatch('does not know')
+  })
+  it('the stop by hand offers only to go on; while it looks, nothing', () => {
     expect(ids(markOf(closed('stopped', { hold: VPN })).acts)).toEqual(['go']); expect(markOf(closed('stopped', { can: {} })).acts).toEqual([])
-    expect(markOf(closed('starting')).acts).toEqual([]); expect(markOf(closed('of-a-newer-bridge')).acts).toEqual([])
+    expect(markOf(closed('starting')).acts).toEqual([])
   })
 })
 
@@ -282,10 +311,11 @@ describe('the stop by hand, as the page shows it', () => {
   it('what cannot be read may be a stop, a VPN or a proxy, and both sentences say so', () => {
     for (const t of [whyWords(closed('unreadable')), GATE_TEXT.unreadable]) expect(t).toMatch('could not read what was set (a stop, a VPN or a proxy)')
   })
-  it('overtaken: by a stop, or for a proxy by turning it off', () => {
+  it('overtaken: by whatever was pressed later, or for a proxy by turning it off', () => {
     const stopped = closed('stopped', { hold: VPN })
-    for (const kind of ['go', 'off', 'vpn', 'check']) expect(askFailed(kind, { code: 'overtaken', gate: stopped }).text, kind).toBe('All torrent traffic was stopped after that, so nothing was changed.')
+    for (const kind of ['go', 'off', 'vpn', 'check']) expect(askFailed(kind, { code: 'overtaken', gate: stopped }).text, kind).toBe('Something else was pressed after that, so this was not done.')
     expect(askFailed('proxy', { code: 'overtaken', gate: gate() }).text).toBe('The proxy was turned off while it was being tried, so it is not used.')
+    for (const g of [null, gate({ way: 'vpn', hold: VPN }), gate({ way: 'proxy', proxy: PROXY })]) expect(askFailed('proxy', { code: 'overtaken', gate: g, more: { host: 'other.example.org', port: 1 } }).text).toBe(GATE_TEXT.overtaken) // a VPN or another proxy took its place
   })
   it('turning it off out of a record that cannot be read gives up a stop as well, and says so', () => {
     expect(offWords(closed('unreadable'))).toMatch('also if you had stopped them'); expect(offWords(closed('vpn-gone'))).toBe(GATE_TEXT.offSays); expect(offWords(null)).toBe(GATE_TEXT.offSays)
@@ -432,8 +462,8 @@ describe('what the page sends', () => {
     }
   })
   it('a proxy is an address or a name alone', () => {
-    for (const ok of ['127.0.0.1', '10.0.0.1', 'localhost', 'proxy-nl.example.org', 'my_proxy.lan']) expect(proxyHostOk(ok), ok).toBe(true)
-    for (const bad of ['', ' ', 'a b', 'a/b', 'u@h', 'h:1080', '::1', '[::1]', '127.1', '1.2.3.256', '01.2.3.4', '2130706433', '0x7f000001', 'a.0x7f', 'a..b', '-a.org', 'a.org.', 'é.org', 'x'.repeat(254), 7, null]) expect(proxyHostOk(bad), String(bad)).toBe(false)
+    for (const ok of ['127.0.0.1', '10.0.0.1', 'localhost', 'proxy-nl.example.org', 'a'.repeat(63) + '.org']) expect(proxyHostOk(ok), ok).toBe(true)
+    for (const bad of ['', ' ', 'my_proxy.lan', '_a.org', 'a_.org', 'a-.org', 'a'.repeat(64) + '.org', 'a b', 'a/b', 'u@h', 'h:1080', '::1', '[::1]', '127.1', '1.2.3.256', '01.2.3.4', '2130706433', '0x7f000001', 'a.0x7f', 'a..b', '-a.org', 'a.org.', 'é.org', 'x'.repeat(254), 7, null]) expect(proxyHostOk(bad), String(bad)).toBe(false)
   })
 })
 

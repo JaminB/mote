@@ -191,11 +191,14 @@ From bridge 0.11 on (not released yet), **stop all torrent traffic** is on the *
 
 On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.
 
-- **only use torrents through my VPN**: connect your VPN in its own program, then turn this on. With one VPN connected Mote holds to it at once. With several, or when what is connected does not look like a VPN, it asks which connection you mean.
+- **only use torrents through my VPN**: connect your VPN in its own program, then turn this on. With one VPN connected Mote holds to it at once. With several, or when what is connected does not look like a VPN, it asks which connection you mean. Of some connections Mote cannot tell whether they are a VPN, such as the VPNs built into Windows; it says so and never takes one by itself.
 - Torrents and plugin requests then connect only through that connection. When it is off they stop, and go on by themselves when it is back. What is on your disk still plays.
 - Mote uses IPv4 only while it holds to a VPN. A VPN that carries IPv6 only cannot be chosen.
 - If Mote finds no name server through the VPN, it says so: trackers with names are then not asked, so fewer torrents start.
 - **start again now** appears when the bridge has to start again to hold to the VPN. It does so by itself after a while too.
+- Some VPN programs let chosen programs skip the VPN. If yours does that with Mote, torrents stop, and others may have seen this computer's own address. It does not go on by itself while the VPN stays on: take Mote off that list in the VPN program, then press **use the VPN again**.
+- If two connections have the same address, Mote cannot tell them apart and stops. Turn one of them off.
+- If the bridge stops for a reason the page does not know, reload the page. **turn off** is there too; torrents then use your normal connection.
 - Mote cannot check what the VPN does with your traffic.
 - Turning it off sends torrents over your computer's normal connection again, at once.
 
