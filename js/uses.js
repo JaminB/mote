@@ -15,7 +15,7 @@
 //   live      Set of the ids of the remotes connected now
 //   wishes    the ticked keys (readWishes().on)
 //   now       Unix seconds
-//   proxy     the page offers a proxy with this bridge (gateRows; the guide only)
+//   proxy     the page offers a proxy with this bridge (gateRow; the guide only)
 //   lost      the last read failed: what is above was true once (the tab only)
 import { plural } from './format.js'
 import { fmtDec, motesAvailable, motesWhy, settingFields } from './bridgeinfo.js'

@@ -265,6 +265,7 @@ torrent gets public trackers only when a request waits for them (above).
 Going back to a 0.8 bridge after 0.9: it sets aside a `settings.json` that holds `fromMotes` (written only when it
 is on) and starts with the default settings, as below; turn `fromMotes` off before going back. The same goes for
 `meet` and a bridge before 0.10, and for `sharePlugins` and one before 0.10.1.
+A bridge before 0.11 does not know the [stop](#the-gate): it leaves `gate.json` alone, and its torrents run as soon as it starts.
 
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
@@ -359,7 +360,7 @@ The bridge cannot change that; its own public list is UDP only, so it adds no su
 
 An `http(s)://` `.torrent` URL is now downloaded under the `/fetch` rules (public addresses only,
 redirects checked, at most 8 MiB, 30 s) instead of by librqbit: a URL on the LAN or this machine
-is refused with `400` and the `/fetch` block message.
+is refused with `400` and the `/fetch` block message. While [the gate](#the-gate) is closed it is not asked for (`504`).
 
 ### `GET /{token}/state`
 
@@ -761,6 +762,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | --- | --- |
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
+| `_gate` | Top-level (0.11): the short form of [the gate](#the-gate). |
 | `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
@@ -929,6 +931,10 @@ because of CORS. What it cannot do: reach this machine, the LAN, link-local clou
 other non-public address; send cookies, credentials, `Origin` or `Referer`; keep any state
 between calls. It is an anonymous, size- and time-bounded HTTP client, nothing more. Note that
 upstream sites see the user's IP address, as with any fetch from the user's machine.
+
+While [the gate](#the-gate) is closed nothing is looked up or sent: `502` `torrent traffic and plugin requests are
+stopped in the bridge`. A request under way ends with the same answer when the gate closes or its way changes. `lan`
+requests to one's own devices go on.
 
 ```json
 { "url": "https://example.org/search?q=sintel",
@@ -1442,6 +1448,57 @@ A page will look on 16683, 21683 and 26683, so a save that moves `peerPort` to o
 `peerPort is a port where browsers look for the bridge`). One that was saved before 0.10.2 stays in use, other settings
 can be saved beside it, and the door leaves that port alone.
 
+### The gate
+
+From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. Today it knows one hold, the owner's stop; a VPN
+to hold to and a proxy come later (`can` says what there is).
+
+`GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
+
+```json
+{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "why": null }, "editable": true,
+  "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
+  "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true }
+```
+
+`way`: `direct` or `closed` (later also `vpn` and `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
+owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
+`unsupported`, `starting`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
+under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
+while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
+set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
+`"android"` there. `hint`: the advice has not been answered.
+
+The short form `{ "way", "why", "n", "rev", "set" }` is `gate` in `GET /state` and `_gate` in every message of `GET /events`, the
+first too. "Fetching now" says `"quiet": true` while the gate is closed, and pausing or resuming files there never lifts it.
+
+While it is closed the engine sends and takes nothing (its torrents wait as they are, and go on without a restart), a magnet is refused with
+`409` `stopped`, and `/fetch`, `/health` and `.torrent` URLs answer as said there. What is on the disk still plays. Updates, the
+tracker list, lists from other Motes, lending to them, taking pieces from them and devices at home go on.
+
+`PUT /{token}/gate`, at most 1 KiB, exactly one of these, else `400` `bad-body`:
+
+| Body | |
+| --- | --- |
+| `{"stop": true}` | stop. It closes at once, also while an earlier change is still being written, and is saved then |
+| `{"stop": false}` | go on. It lifts the stop and no other hold |
+| `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
+| `{"hint": false}` | the advice was answered |
+
+It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
+loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
+this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
+run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
+that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
+`overtaken` (it would have opened, and a stop was pressed after it: nothing was done), `not-yet` (a VPN or a proxy), `pairing` (anything but the stop between a [new
+pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped all the same (`saved` is `false`; the same body again tries to write it).
+The next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
+the empty `gate.held` could be written: then the stop ends with this run. After any other body nothing was opened. Going on needs no
+writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
+if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
+something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
+Errors are `{"error": "<word>"}`.
+
 ### The door: `POST /hello`
 
 Not a route of the API: a listener of its own (`hello.rs`), on `127.0.0.1` only, at the first free one of 16683, 21683 and
@@ -1519,7 +1576,7 @@ start flag or a link.
 `POST /{token}/health` (the ordinary guard; body at most 8 KiB). The facts the page scores "will this
 stream" with (`js/health.js`): how many share each torrent by the public trackers' own counts (a BEP 15
 scrape over UDP), and what this bridge measured itself. The bridge never scores. Answered in a
-temporary run and while everything is stopped; `403` `turned off in the bridge settings` with the
+temporary run and after stop all; `503` `unavailable: torrent traffic is stopped` while [the gate](#the-gate) is closed; `403` `turned off in the bridge settings` with the
 setting `health` off; `429` after 30 requests in a minute.
 
 ```json
@@ -1771,6 +1828,9 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
   `used` (one device claimed it; the pair with `via` = this `id` in `GET /nearby`), `expired` (10 minutes over) or `void` (its key
   came in a request's path, or the bridge stopped before anyone claimed it). One that is over stays over, whatever the clock does. `left`: seconds an open one can still be claimed. `key`: only while it is open, and only for a page on
   this computer (a loopback peer); else `null`: with `--lan` a page elsewhere is served in the clear.
+- `pin` (0.11): says which bridge a play link of this run is from: 32 hex, the first 16 bytes of `SHA-256("mote-play-host-1" ‖ hpk)`.
+  No secret; another in every run, as is `hpk` (`null` without a data directory). A bridge that has it knows
+  [both directions](#both-directions-011) and `"stream": false` below. The page puts it into the code it shows.
 - `torrents`: torrents in this bridge's index, which is what guests see.
 - `used`, `from`: the last guest request with this link and the address it came from, since the
   bridge started (`null` before). Kept in memory only.
@@ -1803,7 +1863,8 @@ turns the setting off, and never moves sharing to another port than the saved on
 
 Makes a link. Answers like `GET /share`; `409` at 8 links. No body or `{"play": false}`: an ordinary link. `{"play": true}`
 (0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 that are open or whose pair
-is still there (the oldest other one makes room: expired, void, or used and its pair removed; revoke one to get room). Any other body is `400`. An ordinary link is never changed into a play link.
+is still there (the oldest other one makes room: expired, void, or used and its pair removed; revoke one to get room). `{"play": true, "stream": false}` (0.11): the pair it makes sees the list
+and does not play from here until the owner lets it; a bridge without `pin` in `GET /share` answers `400`. Any other body is `400`. An ordinary link is never changed into a play link.
 
 #### `DELETE /{token}/share/links/{id}`
 
@@ -1861,6 +1922,9 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
                 "via": "link", "addrs": ["100.101.102.103", "192.168.1.20"], "reached": "100.101.102.103" } ] }
 ```
 
+`pair` (0.11, only beside `via: "nearby"`): the `pid` of the pair in `GET /nearby` that the same claim made, so the same device the other
+way round; else `null`. That pair may have been removed since.
+
 `via` (0.7) is `link`, or `nearby` for a bridge that allowed this one. The routes below work for both.
 `addrs` (0.7.2): every address stored for it, Tailscale first. `reached` (0.7.2): the address its list last
 came from in this run (`null` before the first answer, after one that failed, and after a restart); kept in
@@ -1893,12 +1957,22 @@ Opens a [play link](#play-links-010) another bridge made. The body is that of `P
 each route refuses the other's kind of key (`400`). Only from a page on this computer (`403`). It does not turn `fromMotes`
 on: the page does, with the user's press.
 
+Two more fields (0.11): `pin`, the `pin` of the bridge that made the link as its code says it (any other bridge that answers is `bad`,
+also when it knows the key), and `both`, a boolean: that bridge may see this one's list and play from it too
+([both directions](#both-directions-011)). `both` without `pin` is `400`. The page sends it only for what the owner pressed. A
+bridge without `pin` in its own `GET /share` refuses both fields (`400`).
+
 Answers like `POST /remotes` without `updated` (`via` is `nearby`: it is a pair), plus `same`: the ids of entries this bridge
 already had for the same bridge. They stay as they are; the page may offer to
 remove them, but must never preselect that: `same` rests on the `bid` alone, which every bridge says in answer to a search and anybody
 can claim, so whoever made this link may name another bridge's. Takes up to about 25 s (two addresses,
 a repeated reveal, the first list); a page that closes meanwhile stops nothing. Send it once: a second request for the same code
 answers `used`.
+
+`both` in the answer (0.11): `null` when it was not asked for, `"yes"`, or why the claim went one way only: `"sharing"` (sharing is not on
+here, or stopped meanwhile), `"allowed"` (16 bridges are allowed here already) or `"full"` (the other bridge has no place left
+among the 8 it can ask). The code is used up all the same.
+After `sharing` or `allowed` the other computer may still offer it; what it then adds does not answer. Remove it there.
 
 Errors have a `why` beside `error` when the other side was asked:
 
@@ -1921,7 +1995,8 @@ bridges, `500` when the claim could not be started.
 
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
-`PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`).
+`PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`). The device's own access, the pair in `pair`, stays; with
+`?both=1` (0.11) it goes in the same write. A bridge before 0.11 ignores the word: there a page deletes the pair first, then this.
 
 #### `GET /{token}/remotes/{id}/list?etag=<etag>`
 
@@ -2112,6 +2187,30 @@ terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-co
   Tailscale address so has that one and no home address. The
   one its lists name is then not learnt ([above](#get-tokenremotesidlistetagetag)): it is reached over Tailscale, also at home.
 
+#### Both directions (0.11)
+
+A claim may offer that its own bridge lends to the link's bridge as well. Knock and `open` are as above; the reveal has one
+more field, `"both": {"pid": "p0000abc", "port": 6683}`: the id of the pair the claiming bridge will make, and its share port. With
+`B = pid ‖ port` (8 ASCII characters, 2 bytes big-endian) its label is `mote-play-reveal-2`, followed by `B`, and `S` is derived with
+the link's raw key ‖ `B` ‖ the claimer's name in place of the raw key. So nobody without the key can add, change or take off the offer. Who has
+read the code can alter it on the way, but then no `yes` fits: the claim ends as `lost`, and the pair it left at the link's bridge opens nothing. `yes` has
+`"both": bool` and `tag = HMAC(S, "ok-both\n" + pid + "\n" + ("1" | "0"))`: whether the link's bridge noted it (`false`: its 8 places are
+taken, or the claim's address is none it may ask). A claim without the field is byte for byte as in 0.10.
+
+- **The claiming side.** Its page asked for it, with the token. It offers only to the bridge the code's `pin` names, checked before the
+  reveal: whoever merely read the code can use it up, but cannot answer it and be let in. With the `yes` it writes the other
+  bridge and its own pair for it (with `stream`) in one write of `nearby.json`; without one it stores neither. That pair is `new` and has
+  no `via` until the page sends `{"seen": true}`, which it does by itself once it has shown the result.
+- **The link's side** keeps the offer in the new pair (`back` in `nearby.json`: `pid` and `port`) and asks that bridge nothing. Only
+  `{"seen": true, "back": true}` from the page, the owner's "it is mine", makes it one of the bridges in `GET /remotes`. Removing the pair
+  or revoking the link before that takes the offer away too. This protects the link's owner. The claiming side is open to that bridge from the
+  moment of the `yes`.
+- The other direction's secret is `HMAC(S, "mote-play-back-1")`, so no request or answer of one direction fits the other.
+- Nothing is replaced on either side: a device that connects again is a second entry.
+- Sharing has to be on at the claiming side. A page that turns it on for this lets in again whoever could read before: every link and pair of
+  `GET /share` and `GET /nearby`. It says so beforehand, and turns sharing off again when the claim fails, or `both` is not `yes`, and it was off before.
+- A bridge from before 0.11 that reads such a `nearby.json` drops the offer and keeps what was made.
+
 A device that plays from here can see which parts of which films this computer has.
 
 ### Lending pieces to a pair (0.9)
@@ -2242,7 +2341,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
-               "stream": false, "via": null, "new": false } ],
+               "stream": false, "via": null, "new": false, "back": false } ],
   "blocked": [ { "bid": "0123456789abcdef", "name": "x", "at": 1797616100 } ],
   "out": [ { "id": "0a1b2c3d", "bid": "aaaaaaaaaaaaaaaa", "name": "ATTIC", "addr": "192.168.1.22:6683", "code": "1093",
              "state": "wait", "left": 580, "remote": null } ],
@@ -2254,7 +2353,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 
 - `stream` is the pair's "can play from here". `via` (0.10): the [play link](#play-links-010) that made this pair (its `id` in
   `GET /share`), else `null`. `new` (0.10): a play link made it and the owner has not acknowledged it; kept over restarts. Show it
-  until then, with **remove**: whoever got hold of the code first would appear here.
+  until then, with **remove**: whoever got hold of the code first would appear here. `back` (0.11): it offered that this bridge plays from
+  it too, and waits for the owner's word; it may stay `true` after an older page's `{"seen": true}`.
 - `left` (0.11): seconds this bridge stays visible on a network it is on now when that has an end (`for`, below); `null` when it
   is not visible, or visible without an end. `visible` and `net` count such a time too.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
@@ -2318,9 +2418,14 @@ One that cannot be read turns `fetch` off for that pair, and the pair stays.
 
 Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
 
+Or exactly `{"seen": true, "back": true}` (0.11): the owner says that it is theirs. As above, and a pair with `back` becomes a bridge to ask
+as well (`GET /remotes`, `pair` there). `409` when 8 are remembered already: nothing changed, and the pair stays `new`. For a pair without `back` it is
+`{"seen": true}`. The page sends it only for a press on a notice that says so.
+
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
 Takes access away at the next request (a bridge allowed a moment ago and not told yet is not told any more), or unblocks. `204`, also for an unknown id.
+`?both=1` for a pair (0.11): the bridges of `GET /remotes` that name it in `pair` are forgotten in the same write.
 
 ## Meeting point (UDP 6683)
 
@@ -2454,6 +2559,15 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                trackers.json.tmp then renamed); read strictly, every entry checked again; one that
                                is not the bridge's own is renamed trackers.json.unusable-<time>. None in a temporary run
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
+<data>/gate.json               what the owner asked of the gate (0.11.0): {"v":1,…}, a stop, a VPN's connection or a proxy with
+                               its login; owner-only (as pairing.json; on Windows it has the directory's rights). Only
+                               there once something was asked. Read before the engine starts, and while it says stop, or
+                               cannot be read, nothing goes out for torrents. One that is no record is renamed
+                               gate.json.unusable-<time> and torrents stay stopped; one of a newer bridge, or that could
+                               not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
+                               one with --no-cache, obey the record of the directory they would have used and never write it
+<data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
+<data>/gate.hint               there once the page's advice about the address was answered; owner-only, says nothing about the gate
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
                                dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
                                set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be

@@ -1014,6 +1014,10 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                         return Err(Fail::Busy(why.into()));
                     }
                 }
+                // the engine would only wait for its way out
+                if app.gate.closed() {
+                    return Err(stopped(background));
+                }
                 let name = m.name.clone().unwrap_or_default();
                 // A magnet with no trackers at all (a plugin's): the metadata is asked of the public
                 // list too, waiting for it only while none of it is known usable. One with
@@ -1076,7 +1080,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
         Some(t) if t.starts_with("http://") || t.starts_with("https://") => {
             // Downloaded under the same rules as POST /fetch (public addresses only), not by
             // librqbit's own client, then handled like uploaded bytes.
-            let bytes = download_torrent(t).await?;
+            let bytes = download_torrent(t, &app.gate).await?;
             let (info, tr) = split_torrent(&bytes).map_err(Fail::BadRequest)?;
             let m = parse_info(&info);
             let h = m.as_ref().map(|m| hex(m.hash)).unwrap_or_default();
@@ -1125,11 +1129,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
     // just before must not register behind it.
     if resolved {
-        may_register(
-            background,
-            app.quiet.load(Ordering::SeqCst),
-            stop.as_mut().enable(),
-        )?;
+        may_register(background, app.stopped(), stop.as_mut().enable())?;
     }
     let a = app.clone();
     to_end(g, async move {
@@ -1228,13 +1228,13 @@ fn may_register(background: bool, quiet: bool, notified: bool) -> Result<(), Fai
 }
 
 /// A .torrent from an http(s) URL, through the `/fetch` guard: at most 8 MiB, 30 s.
-async fn download_torrent(url: &str) -> Result<Vec<u8>, Fail> {
+async fn download_torrent(url: &str, gate: &crate::egress::Gate) -> Result<Vec<u8>, Fail> {
     use crate::{fetch::FetchErr, netguard};
     let body = serde_json::json!({ "url": url, "maxBytes": netguard::HARD_MAX_BYTES,
                                    "timeoutMs": netguard::HARD_TIMEOUT_MS });
     let req = netguard::parse_request(body.to_string().as_bytes())
         .map_err(|(_, m)| Fail::BadRequest(m))?;
-    match crate::fetch::run(req, netguard::Scope::Public).await {
+    match crate::fetch::run(req, netguard::Scope::Public, gate).await {
         Ok(o) if o.status == 200 && !o.truncated => Ok(o.body),
         Ok(o) if o.truncated => Err(Fail::BadRequest(".torrent larger than 8 MiB".into())),
         Ok(o) => Err(Fail::BadRequest(format!(
@@ -1248,6 +1248,16 @@ async fn download_torrent(url: &str) -> Result<Vec<u8>, Fail> {
         Err(FetchErr::Upstream(m)) => Err(Fail::Upstream(m)),
         Err(FetchErr::Busy) => Err(Fail::Conflict("too many downloads at once; retry".into())),
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn closed_torrent_by_address_opens_nothing() {
+    let gate = crate::egress::Gate::direct(&Default::default());
+    gate.stop(true);
+    // a name of the documentation: refused before it is asked for
+    let got = download_torrent("http://a.example/x.torrent", &gate).await;
+    assert!(matches!(got, Err(Fail::Upstream(m)) if m == crate::fetch::STOPPED));
 }
 
 async fn list_only(app: &App, add: AddTorrent<'_>) -> Result<librqbit::ListOnlyResponse, Fail> {
@@ -1705,6 +1715,7 @@ pub fn state_json(app: &App) -> Value {
         },
         "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
         "torrents": torrents,
+        "gate": app.gate.short(),
         "library": library_json(app),
         "plugins": {
             "available": app.plugins.is_some(),
@@ -2518,6 +2529,9 @@ mod tests {
         ] {
             assert!(run.contains(want), "{want} in run()");
         }
+        // the probe never listens: the gate may be closed
+        let probe = body_of(code("lib.rs"), "fnport_free(");
+        assert!(!probe.contains("TcpListener") && !probe.contains(".listen("));
         let info = body_of(code("api.rs"), "fninfo_json(");
         assert!(info.contains("incoming_json(running.incoming,app.session.listen_addr(),"));
         let reached = "peers::sample(&app.session,app.incoming_reached";
@@ -2901,7 +2915,7 @@ mod tests {
             for (sig, want) in [
                 (
                     "pub(super)asyncfnrefresh_trackers(",
-                    "due=act==Act::Reload&&!app.store.saves.leave(h.info_hash());",
+                    "letleft=act==Act::Reload&&app.store.saves.leave(h.info_hash());letdue=act==Act::Reload&&!left;",
                 ),
                 ("asyncfnrecount(", "||app.store.saves.busy(id)"),
                 (
@@ -3770,7 +3784,6 @@ mod tests {
         // each site asks with its own `At`, and no other
         for (sig, at) in [
             ("pub(super)fnrefused_reload_due(", "At::BeforeStart"),
-            ("asyncfnrefresh_trackers(", "At::Upkeep"),
             ("pubasyncfnreconcile(", "At::Start"),
             ("asyncfnpause_only(", "At::Upkeep"),
         ] {
@@ -3787,12 +3800,12 @@ mod tests {
         let pause = body_of(&code, "asyncfnpause_only(");
         assert!(pause.contains("action(need,Run::Paused,readers,at)!=crate::trackers::Act::Leave"));
         assert!(body_of(&code, "asyncfnrefresh_trackers(")
-            .contains("crate::trackers::action(r,run_of(h),readers,At::Upkeep)"));
+            .contains("letrun=run_of(h);letact=crate::trackers::action(r,run,readers,at);"));
         // the reloads of a woken pass wait for the last round of asks
         let upkeep = body_of(&code, "pubasyncfntracker_upkeep(");
         assert!(upkeep.contains(
             "letleft=ask_trackers(&app,&ask).await;\
-                                 letmore=refresh_after(left)&&refresh_trackers(&app).await;"
+                                 letmore=refresh_after(left)&&refresh_trackers(&app,At::Upkeep).await;"
         ));
         let reload = body_of(&code, "pubasyncfnreload_refused(");
         assert!(reload.contains("letdue=refused_reload_due(app,&h,own);"));

@@ -11,9 +11,9 @@ pub const TEXT: &str = concat!(
     "This program contains librqbit and its sibling crates (https://github.com/ikatson/rqbit)\n",
     "and librqbit-dualstack-sockets.\n\n",
     // the commit is `rev` in Cargo.toml (tested)
-    "It contains a modified copy of librqbit. The modified source and a list of the changes\n",
+    "It contains modified copies of both. The modified source and a list of the changes\n",
     "(MOTE-CHANGES.md):\n",
-    "https://github.com/JaminB/rqbit/tree/a13446951354d63c7b618b5cb8d12cb9e41b810f\n\n",
+    "https://github.com/JaminB/rqbit/tree/b1f73a8085b6411e622297fc03350e4a02bc4d15\n\n",
     "Copyright 2021 Igor Katson\n",
     "Copyright 2025 Igor Katson (librqbit-dualstack-sockets)\n\n",
     "Licensed under the Apache License, Version 2.0; its full text follows.\n\n",
@@ -59,7 +59,7 @@ mod tests {
         };
         let (git, rev) = (quoted("git = "), quoted("rev = "));
         assert_eq!(rev.len(), 40, "a full commit");
-        assert!(TEXT.contains("contains a modified copy of librqbit"));
+        assert!(TEXT.contains("contains modified copies of both"));
         assert!(TEXT.contains(&format!("{git}/tree/{rev}\n")), "{rev}");
         assert_eq!(TEXT.matches(git).count(), 1, "no other commit named");
         // plain text any console can show
