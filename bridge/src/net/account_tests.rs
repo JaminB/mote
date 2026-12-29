@@ -358,11 +358,8 @@ async fn a_bridge_that_starts_again_and_again_makes_three_names_and_waits() {
     assert_eq!(hellos(&k).len(), 3);
     // a press does not get round it
     k.net.sign_in_again(0, true).await.unwrap();
-    some().await;
-    assert_eq!(
-        (hellos(&k).len(), &now(&k)["why"]),
-        (3, &json!("too-many-names"))
-    );
+    until("refused again", || now(&k)["why"] == "too-many-names").await;
+    assert_eq!(hellos(&k).len(), 3);
 
     // times to come, of a clock that was set back, are now: once, not at each start
     k.beat.abort();
